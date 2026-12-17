@@ -11,7 +11,7 @@ const QVector<NativeMacroSignature>& nativeMacroSignatures() {
         {"OpenQuery",{"text","long","long"},1},{"OpenForm",{"text","long","text","text","long","long","text"},1},
         {"OpenReport",{"text","long","text","text","long","text"},1},{"OpenModule",{"text","text"},0},{"RunCommand",{"long"},1},
         {"SelectObject",{"long","text","boolean"},2},{"Close",{"long","text","long"},0},{"DeleteObject",{"long","text"},2},{"Rename",{"text","long","text"},3},{"RunCode",{"text"},1},{"Echo",{"boolean","text"},1},{"Requery",{"text"},0},{"StopAllMacros",{},0},{"StopMacro",{},0},{"CancelEvent",{},0},{"RunMacro",{"text","long","text"},1},
-        {"MoveSize",{"long","long","long","long"},0}};
+        {"MoveSize",{"long","long","long","long"},0},{"SendKeys",{"text","boolean"},1}};
     return signatures;
 }
 bool nativeMacroNameValid(const QString& name) {
@@ -112,6 +112,15 @@ QVector<NativeMacroAction> parseNativeMacro(const QJsonObject& definition,const 
             else throw VbaRuntimeError(13,"Native macro action argument type invalid");
         }
         if(action.name=="MoveSize") (void)nativeMacroMoveSizeArguments(action.arguments);
+        if(action.name=="SendKeys") {
+            // Validate the entire sequence before an earlier action can change data.
+            // Only literal text after an unconditional focus request is supported.
+            const auto keys=QString::fromStdString(action.arguments.front().asText());
+            static const QRegularExpression literals(R"(\A(?:[\p{L}\p{N} .,]|\{[a-zA-Z0-9]\})+\z)");
+            if(actions.isEmpty() || actions.back().name!="GoToControl" || actions.back().condition ||
+               action.condition || keys.size()>255 || !literals.match(keys).hasMatch())
+                throw VbaRuntimeError(3251,"Macro SendKeys requires literal text immediately after GoToControl");
+        }
         if(action.name=="OpenModule") {
             const auto request=nativeModuleOpenArguments(action.arguments);
             if(request.name.size()>64 || request.procedure.size()>255) throw VbaRuntimeError(5,"Invalid OpenModule name");

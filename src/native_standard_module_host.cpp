@@ -129,6 +129,14 @@ public:
                 if(action.name=="MessageBox") nativeMacroMessageBox(owner_,action.arguments,[&](const QString& expression) {return host.eval(expression.toUtf8().toStdString());},[&] {host.check();});
                 else if(action.name=="MoveSize") nativeProjectMoveSize(db_,owner_,action.arguments);
                 else if(action.name=="SetValue") {QPointer<AccessFormPreview> active;for(const auto& document:nativeLoadedProjectDocuments(db_,owner_)) if(document && document==activePreviewDocument()) active=document;if(active) runNativeMacroSetValue(*active,action.arguments);else nativeMacroSetValue(host,action.arguments,[&] {host.check();});}
+                else if(action.name=="SendKeys") {
+                    QPointer<AccessFormPreview> active;
+                    for(const auto& document:nativeLoadedProjectDocuments(db_,owner_))
+                        if(document && document==activePreviewDocument()) active=document;
+                    if(!active) throw VbaRuntimeError(2046,"Macro SendKeys requires an active project form");
+                    runNativeMacroKeys(*active,action.arguments);
+                    host.check();
+                }
                 else if(action.name=="RunCode") {
                     const auto expression=action.arguments.front().asText();const auto target=nativeMacroFunctionName(QString::fromUtf8(expression));
                     QMap<QString,QString> names;(void)standardVbaModuleSources(db_,&names);if(names.contains(target.toCaseFolded())) throw VbaRuntimeError(3251,"RunCode Function/module name conflict");

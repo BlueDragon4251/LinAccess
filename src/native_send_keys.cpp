@@ -53,6 +53,7 @@ private:
         if (end<0) throw VbaRuntimeError(5,"Unclosed SendKeys key token");
         const auto token=source_.mid(position_,end-position_); position_=end+1;
         if (token.size()==1 && QString("+^%~()[]{}").contains(token)) { literal(token,modifiers); return; }
+        if (token.size()==1 && token[0].unicode()<128 && token[0].isLetterOrNumber()) { literal(token,modifiers); return; }
         const auto parts=token.simplified().split(' ');
         if (parts.empty() || parts.size()>2) throw VbaRuntimeError(5,"Invalid SendKeys key token");
         int count=1;

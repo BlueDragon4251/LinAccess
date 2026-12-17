@@ -11,4 +11,5 @@ linaccess::VbaValue invokeNativePreviewCommand(AccessFormPreview& preview,std::s
 void enterNativeUiExecution();
 void leaveNativeUiExecution() noexcept;
 
+void runNativeMacroKeys(AccessFormPreview&,const std::vector<linaccess::VbaValue>&);
 void runNativeMacroSetValue(AccessFormPreview&,const std::vector<linaccess::VbaValue>&);

@@ -1061,6 +1061,32 @@ public:
             throw;
         }
     }
+    void macroKeys(const std::vector<linaccess::VbaValue>& arguments) {
+        auto* active=activePreviewDocument();
+        QPointer<AccessFormPreview> form=&preview_;
+        if(preview_.opened_ && active && active->db_.connectionName()==preview_.db_.connectionName() &&
+           active->db_.databaseName()==preview_.db_.databaseName()) form=active;
+        // An asynchronous batch may follow focus inside this form, never into
+        // another document, the database window, a dialog or a different app.
+        const auto resolve=[form]() -> QWidget* {
+            if(!form || form->closed_ || form->openCancelled_ || !form->isVisible() ||
+               form->documentKind()!=linaccess::AccessDocumentKind::Form) return nullptr;
+            auto* edit=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+            if(!edit || edit->isReadOnly() || !edit->isEnabled() || edit->window()!=form->window()) return nullptr;
+            for(const auto& control:form->controls_) {
+                if(!control) continue;
+                if(control==edit) return edit;
+                if(auto* combo=qobject_cast<QComboBox*>(control.data()); combo && combo->lineEdit()==edit) return edit;
+            }
+            return nullptr;
+        };
+        if(!resolve()) throw linaccess::VbaRuntimeError(2110,"Macro SendKeys requires a focused form editor");
+        const bool wait=arguments.size()==2 && arguments[1].kind==linaccess::VbaValue::Kind::Boolean && arguments[1].boolean;
+        linaccess::sendNativeKeys(form,QString::fromStdString(arguments.front().asText()),wait,
+            [form](int number) {
+                if(form && form->status_) form->status_->setText("SendKeys: Fehler "+QString::number(number));
+            },resolve);
+    }
     void sendKeys(std::string_view keys,bool wait) override {
         ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
         QPointer<QWidget> owner;
@@ -1129,6 +1155,12 @@ void leaveNativeUiExecution() noexcept {--nativeExecutionDepth();disposeClosedFo
 linaccess::VbaValue invokeNativePreviewCommand(AccessFormPreview& preview,std::string_view name,const std::vector<linaccess::VbaValue>& arguments) {
     ++nativeExecutionDepth();const auto unwind=qScopeGuard([] {--nativeExecutionDepth();disposeClosedForms();});
     return makePreviewApplicationObject(preview)->member("DoCmd",{}).object->member(name,arguments);
+}
+
+void runNativeMacroKeys(AccessFormPreview& preview,const std::vector<linaccess::VbaValue>& arguments) {
+    enterNativeUiExecution();
+    const auto unwind=qScopeGuard([] {leaveNativeUiExecution();});
+    PreviewVbaHost(preview).macroKeys(arguments);
 }
 
 void runNativeMacroSetValue(AccessFormPreview& preview,const std::vector<linaccess::VbaValue>& arguments) {

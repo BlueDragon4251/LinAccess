@@ -28,6 +28,9 @@ transaction, document, modal and error guards:
 | Rename | NewName, explicit numeric ObjectType and OldName |
 | Requery | optional ControlName |
 | RunCode | one supported Function call, including parentheses; return ignored |
+| GoToControl | control name, including a bracketed name |
+| SendKeys | literal text immediately after unconditional GoToControl, optional Boolean Wait, restricted to the same form |
+| MoveSize | horizontal position, vertical position, width, height in twips, at least one supplied |
 | StopMacro | none; terminates this RunMacro invocation, including repetitions |
 | StopAllMacros | none; terminates the active native macro invocation tree |
 | Echo | Boolean EchoOn, optional single-line status text |

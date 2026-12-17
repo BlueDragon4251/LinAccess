@@ -112,6 +112,44 @@ End Sub
     assert(QTest::qWaitFor([&] { return first->text()=="abcXYZ"; },2000));
     first->clear(); assert(queued.executeProcedure("QueuedThenYield",none).status==linaccess::VbaExecutionStatus::Completed);
     assert(first->text()=="abcXYZ" && object->member("Tag",{}).asText()=="queue-drained");
+    // A real SaveAsText source is compiled as a whole before focus or text changes.
+    assert(query.exec("CREATE TABLE _la_access_artifacts(kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB)"));
+    const auto addGrid=[&](const QString& name,const QByteArray& keys,const QByteArray& wait) {
+        const auto grid=QByteArray("Version =0\nColumnsShown =3\nBegin\nAction =\"GoToControl\"\nArgument =\"[first]\"\nEnd\n"
+            "Begin\nAction =\"SendKeys\"\nArgument =\"")+keys+"\"\nArgument =\""+wait+"\"\nEnd\n"
+            "Begin\nAction =\"GoToControl\"\nArgument =\"[second]\"\nEnd\n"
+            "Begin\nAction =\"SetValue\"\nArgument =\"[second]\"\nArgument =\"[first]\"\nEnd\n"
+            "Begin\nAction =\"StopMacro\"\nEnd\n";
+        assert(query.prepare("INSERT INTO _la_access_artifacts VALUES('macro',?,'source_only','access-saveastext',?)"));
+        query.addBindValue(name); query.addBindValue(grid); assert(query.exec());
+    };
+    addGrid("KeyWait","{1}2","-1");
+    addGrid("KeyQueue","{3}","0");
+    addGrid("KeyInvalid","{1}^o","0");
+    const auto commands=makePreviewApplicationObject(queued)->member("DoCmd",{}).object;
+    second->setFocus();
+    bool refusedKeys=false;
+    try { commands->member("RunMacro",{VbaValue::string("KeyInvalid")}); }
+    catch(const linaccess::VbaRuntimeError& error) {refusedKeys=error.number==3251;}
+    assert(refusedKeys && QApplication::focusWidget()==second && first->text()=="abcXYZ");
+    commands->member("RunMacro",{VbaValue::string("KeyWait")});
+    assert(first->text()=="12" && second->text()=="12" && QApplication::focusWidget()==second);
+    commands->member("RunMacro",{VbaValue::string("KeyQueue")});
+    assert(first->text()=="12" && QApplication::focusWidget()==second);
+    assert(QTest::qWaitFor([&] {return second->text().contains("3");},2000));
+    assert(first->text()=="12");
+    // A pending text action cannot type into a different document.
+    AccessFormPreview outside("outside",unbound,code,db);
+    auto* other=outside.findChild<QLineEdit*>("access-control-first");
+    assert(other);
+    commands->member("RunMacro",{VbaValue::string("KeyQueue")});
+    outside.show(); QApplication::setActiveWindow(&outside); other->setFocus();
+    assert(QApplication::focusWidget()==other);
+    QTest::qWait(550);
+    assert(other->text().isEmpty());
+    assert(outside.close());
+    QApplication::setActiveWindow(&queued); first->setFocus(); QApplication::processEvents();
+    assert(query.exec("DROP TABLE _la_access_artifacts"));
     first->clear(); assert(queued.executeProcedure("Queued",none).status==linaccess::VbaExecutionStatus::Completed);
     assert(queued.close()); QApplication::processEvents(); assert(first->text().isEmpty());
 

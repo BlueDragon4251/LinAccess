@@ -400,31 +400,36 @@ void verifyRecoveredMacroBindings(const QString& mdb,QSqlDatabase original,const
         assert(insert.exec("PRAGMA query_only=ON"));
         QStringList moveNames;
         QString function,runName;
-        int rejected=0;
+        int keyGrids=0;
         for(auto it=sources.cbegin();it!=sources.cend();++it) {
             assert(linaccess::nativeMacroCatalogName(catalog,it.key()).isEmpty());
             QByteArray revision;
-            try {
-                const auto actions=linaccess::loadNativeMacro(catalog,it.key(),&revision);
-                assert(actions.size()==1 && !actions.front().condition);
-                const auto& action=actions.front();
-                if(action.name=="MoveSize") {
-                    const auto dimensions=linaccess::nativeMacroMoveSizeArguments(action.arguments);
-                    for(const auto& twips:dimensions) assert(twips && *twips>0);
-                    moveNames.append(it.key());
-                } else {
-                    assert(action.name=="RunCode" && action.arguments.size()==1 && function.isEmpty());
-                    function=linaccess::nativeMacroFunctionName(QString::fromStdString(action.arguments.front().asText()));
-                    runName=it.key();
-                }
-            } catch(const linaccess::VbaRuntimeError& error) {
-                const auto text=linaccess::decodeVbaSource(it.value());
-                assert(error.number==3251 && text.count("Action =")==5 && text.contains("Action =\"SendKeys\""));
-                ++rejected;
-            }
+            const auto actions=linaccess::loadNativeMacro(catalog,it.key(),&revision);
             assert(revision==it.value());
+            for(const auto& step:actions) assert(!step.condition);
+            if(actions.size()==5) {
+                assert(actions[0].name=="GoToControl" && actions[1].name=="SendKeys");
+                assert(actions[1].arguments.size()==2 && actions[1].arguments[0].asText()=="{1}");
+                assert(actions[1].arguments[1].kind==linaccess::VbaValue::Kind::Boolean && !actions[1].arguments[1].boolean);
+                assert(actions[2].name=="GoToControl" && actions[3].name=="SetValue" && actions[4].name=="StopMacro");
+                assert(actions[3].arguments[0].asText().ends_with("!"+actions[2].arguments[0].asText()));
+                assert(actions[3].arguments[1].asText().ends_with("!"+actions[0].arguments[0].asText()));
+                ++keyGrids;
+                continue;
+            }
+            assert(actions.size()==1);
+            const auto& action=actions.front();
+            if(action.name=="MoveSize") {
+                const auto dimensions=linaccess::nativeMacroMoveSizeArguments(action.arguments);
+                for(const auto& twips:dimensions) assert(twips && *twips>0);
+                moveNames.append(it.key());
+            } else {
+                assert(action.name=="RunCode" && action.arguments.size()==1 && function.isEmpty());
+                function=linaccess::nativeMacroFunctionName(QString::fromStdString(action.arguments.front().asText()));
+                runName=it.key();
+            }
         }
-        assert(moveNames.size()==2 && !function.isEmpty() && rejected==1);
+        assert(moveNames.size()==2 && !function.isEmpty() && keyGrids==1);
         QSqlQuery artifacts(original);
         assert(artifacts.exec("SELECT kind,name,source_bytes FROM _la_access_artifacts WHERE kind IN ('form','vba')"));
         int targetMatches=0,callbacks=0,afterUpdates=0;
@@ -451,7 +456,7 @@ void verifyRecoveredMacroBindings(const QString& mdb,QSqlDatabase original,const
                 if(control.afterUpdate.compare(runName,Qt::CaseInsensitive)==0) ++afterUpdates;
         }
         assert(!artifacts.lastError().isValid() && targetMatches==1 && callbacks==1 && afterUpdates>0);
-        std::cout<<"Recovered Jet4 macro grid: two MoveSize, one RunCode, one unsupported SendKeys grid. "
+        std::cout<<"Recovered Jet4 macro grid: two MoveSize, one RunCode, one five-action SendKeys grid. "
                     "Original OpenForm target OnCurrent resolved, RunCode control bindings="<<afterUpdates
                  <<". This independent grid check executes no actions.\n";
     }

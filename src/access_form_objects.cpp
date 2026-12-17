@@ -1708,6 +1708,7 @@ public:
                         auto& form=checked();
                         nativeProjectMoveSize(form.db_,&form,action.arguments);
                     } else if(action.name=="SetValue") runNativeMacroSetValue(checked(),action.arguments);
+                    else if(action.name=="SendKeys") runNativeMacroKeys(checked(),action.arguments);
                     else if(action.name=="RunCode") runNativeMacroFunction(checked(),action.arguments.front().asText());
                     else {
                         auto forwarded=action.arguments;
