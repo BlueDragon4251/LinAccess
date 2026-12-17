@@ -118,6 +118,19 @@ static void checkSavedCurrencySources() {
     try { (void)linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT x+1 FROM plain_values"),{}); }
     catch(const linaccess::VbaRuntimeError& error) {refused=error.number;}
     assert(refused==3251);
+    // Access reuses a preceding field alias in the same projection. Resolve
+    // it inside the ranked SQL too, before SQLite can treat it as quoted text.
+    const QByteArray rankSql="SELECT TOP 2 id,amount AS gross,[gross]/2 AS half_amount,"
+                             "IIf(id=1,[gross],0) AS subtotal FROM cash ORDER BY id";
+    save("ranked_amounts",rankSql);
+    assert(linaccess::installAccessQueryViews(db)==5);
+    const auto direct=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(QString::fromUtf8(rankSql)),{});
+    const auto saved=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT * FROM ranked_amounts ORDER BY id"),{});
+    assert(saved.rows==direct.rows && saved.rows.size()==2 && saved.columns.size()==4);
+    assert(saved.columnTypes.value(1)=="CURRENCY_TICKS" && saved.columnTypes.value(3)=="CURRENCY_TICKS");
+    assert(saved.rows[0][1].toLongLong()==1 && saved.rows[0][3].toLongLong()==1);
+    assert(std::abs(saved.rows[0][2].toDouble()-0.00005)<1e-14);
+    assert(saved.rows[1][1].isNull() && saved.rows[1][2].isNull() && saved.rows[1][3].toLongLong()==0);
 
 }
 

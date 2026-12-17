@@ -3109,7 +3109,7 @@ int installAccessQueryViews(QSqlDatabase db, bool freshConnection) {
     };
     const auto installRanked=[&](const RankedView& item) {
         if(useTopOneBoundary(db,item.plan)) {
-            if(!query.exec("CREATE TEMP VIEW "+identifier(item.name)+" AS "+item.plan.topOneSql)
+            if(!query.exec("CREATE TEMP VIEW "+identifier(item.name)+" AS "+resolveQueryOrigins(db,item.plan.topOneSql))
                 || !query.exec("DROP VIEW temp."+identifier(item.raw))) return -1;
             internal.removeAll(item.raw);
         } else {
@@ -3143,7 +3143,7 @@ int installAccessQueryViews(QSqlDatabase db, bool freshConnection) {
         if(plan.hiddenRank) {
             const auto raw="__la_top_"+QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(),QCryptographicHash::Sha256).toHex());
             if(tables.contains(raw,Qt::CaseInsensitive) || views.contains(raw,Qt::CaseInsensitive)) return -1;
-            if(query.exec("CREATE TEMP VIEW "+identifier(raw)+" AS "+plan.sql)) {
+            if(query.exec("CREATE TEMP VIEW "+identifier(raw)+" AS "+resolveQueryOrigins(db,plan.sql))) {
                 internal.append(raw);
                 const RankedView item{name,raw,plan.topLimit,plan};
                 const auto result=installRanked(item);
