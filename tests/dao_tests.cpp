@@ -78,10 +78,36 @@ void testDaoIndexes() {
     error([&] { field->assign("Attributes",VbaValue::numeric(0)); },383);
     error([&] { primary->member("Foreign",{}); },3251);
     error([&] { field->member("Type",{}); },3251);
+    auto properties=primary->member("Properties",{}).object;
+    auto unique=properties->member("Item",{VbaValue::string("UNIQUE")}).object;
+    assert(unique==primary->member("Properties",{VbaValue::string("Unique")}).object);
+    assert(unique->member("Name",{}).asText()=="Unique" && unique->scalarValue().truthy());
+    assert(unique->member("Type",{}).numericType==VbaValue::NumericType::Integer && unique->member("Type",{}).asNumber()==1);
+    properties->member("Refresh",{});
+    error([&] { properties->member("Refresh",{VbaValue::integer(1)}); },450);
+    error([&] { properties->member("Item",{VbaValue{}}); },94);
+    error([&] { properties->member("Item",{VbaValue::integer(1)}); },3251);
+    error([&] { properties->member("Count",{}); },3251);
+    error([&] { properties->enumerate(); },3251);
+    error([&] { properties->member("Delete",{VbaValue::string("Unique")}); },383);
+    error([&] { unique->assign("Value",VbaValue::logical(false)); },383);
+    error([&] { primary->assignIndexedMember("Properties",{VbaValue::string("Unique")},VbaValue::logical(false)); },383);
+    error([&] { primary->member("Properties",{VbaValue::string("Foreign")}); },3251);
+    assert(unique->scalarValue().truthy());
+    auto countProperty=table->member("Properties",{VbaValue::string("RecordCount")}).object;
+    assert(countProperty->member("Type",{}).asNumber()==4 && countProperty->scalarValue().asNumber()==0);
+    assert(sql.exec("INSERT INTO main.keyed VALUES(1,2,3)"));
+    assert(countProperty->scalarValue().asNumber()==1);
+    error([&] { countProperty->assign("Value",VbaValue::integer(0)); },383);
+    assert(sql.exec("DELETE FROM main.keyed"));
+    assert(countProperty->scalarValue().asNumber()==0);
     Host host(db); const auto result=linaccess::executeVbaProcedure(R"VBA(Sub InspectIndexes()
 Dim table As DAO.TableDef, indexes As DAO.Indexes, index As DAO.Index, fields As DAO.Fields, field As DAO.Field
 Dim count As Long
+Dim props As DAO.Properties, prop As DAO.Property
 Set table=CurrentDb.TableDefs("keyed")
+Set prop=table.Properties(Index:="Name")
+If prop.Type<>dbText Or CStr(prop)<>"keyed" Then Err.Raise 5
 Set indexes=table.Indexes
 If Not TypeOf indexes Is DAO.Indexes Then Err.Raise 5
 If indexes.Count<>2 Or VarType(indexes.Count)<>vbInteger Then Err.Raise 5
@@ -90,6 +116,13 @@ If Not TypeOf index Is DAO.Index Then Err.Raise 5
 If Not (index Is indexes.Item(Index:=0)) Then Err.Raise 5
 If Not index.Primary Or Not index.Unique Or Not index.Required Or index.IgnoreNulls Then Err.Raise 5
 If VarType(index.Primary)<>vbBoolean Then Err.Raise 5
+Set props=index.Properties
+If Not TypeOf props Is DAO.Properties Then Err.Raise 5
+Set prop=props.Item(Index:="PRIMARY")
+If Not TypeOf prop Is DAO.Property Then Err.Raise 5
+If prop.Type<>dbBoolean Or prop.Name<>"Primary" Or Not prop.Value Then Err.Raise 5
+If Not (prop Is index.Properties("Primary")) Then Err.Raise 5
+props.Refresh
 Set fields=index.Fields
 Set field=index.Fields(Index:="primary_a")
 If field.Name<>"primary_a" Or field.Attributes<>dbDescending Or VarType(field.Attributes)<>vbLong Then Err.Raise 5
@@ -109,6 +142,9 @@ End Sub)VBA","InspectIndexes",host);
     assert(sql.exec("CREATE TEMP TABLE _la_access_indexes(bad)")); assert(sql.exec("CREATE TEMP TABLE keyed(bad)"));
     assert(indexes->member("Count",{}).asNumber()==2 && field->member("Name",{}).asText()=="primary_a");
     auto entries=definition["indexes"].toArray(); auto entry=entries[1].toObject(); entry["flags"]=0; entries[1]=entry; definition["indexes"]=entries; store();
+    error([&] { unique->scalarValue(); },3420);
+    error([&] { unique->member("Name",{}); },3420);
+    error([&] { properties->member("Refresh",{}); },3420);
     error([&] { field->member("Name",{}); },3420); primary=indexes->member("Item",{VbaValue::numeric(0)}).object;
     auto engine=linaccess::makeDaoEngine(db); engine->member("BeginTrans",{}); engine->member("Rollback",{});
     error([&] { primary->member("Name",{}); },3420); indexes=table->member("Indexes",{}).object;
@@ -119,6 +155,7 @@ End Sub)VBA","InspectIndexes",host);
     auto missing=database->member("TableDefs",{VbaValue::string("missing_index_identity")}).object->member("Indexes",{}).object;
     error([&] { missing->member("Count",{}); },3251);
     db.close(); error([&] { indexes->member("Count",{}); },3420);
+    error([&] { countProperty->scalarValue(); },3420);
 }
 
 void testDaoSingleFields() {
@@ -196,6 +233,9 @@ void testDaoRelations() {
     error([&] { relation->assign("Name",VbaValue::string("renamed")); },383);
     error([&] { field->assign("ForeignName",VbaValue::string("other")); },383);
     error([&] { field->member("Type",{}); },3251);
+    auto foreign=relation->member("Properties",{VbaValue::string("foreigntable")}).object;
+    assert(foreign->member("Type",{}).asNumber()==10 && foreign->scalarValue().asText()=="foreign_rows");
+    error([&] { foreign->assignDefaultMember({},VbaValue::string("changed")); },383);
     Host host(db);
     const auto result=linaccess::executeVbaProcedure(R"VBA(Sub InspectRelations()
 Dim relations As DAO.Relations, relation As DAO.Relation, fields As DAO.Fields, field As DAO.Field
@@ -209,6 +249,9 @@ If Not TypeOf relation Is DAO.Relation Then Err.Raise 5
 If Not (relation Is relations.Item(Index:=0)) Then Err.Raise 5
 If relation.Table<>"primary_rows" Or relation.ForeignTable<>"foreign_rows" Then Err.Raise 5
 If VarType(relation.Attributes)<>vbLong Or relation.Attributes<>dbRelationUpdateCascade Then Err.Raise 5
+If relation.Properties("Attributes").Type<>dbLong Then Err.Raise 5
+If relation.Properties("Attributes").Value<>dbRelationUpdateCascade Then Err.Raise 5
+If relation.Properties("Table").Value<>"primary_rows" Then Err.Raise 5
 Set fields=relation.Fields
 Set field=relation.Fields(Index:="primary_b")
 If field.Name<>"primary_b" Or field.ForeignName<>"foreign_b" Then Err.Raise 5
@@ -227,6 +270,7 @@ End Sub)VBA","InspectRelations",host);
     assert(sql.exec("CREATE TEMP TABLE _la_access_relations(bad)"));
     assert(relations->member("Count",{}).asNumber()==1 && field->member("Name",{}).asText()=="primary_a");
     assert(sql.exec("UPDATE main._la_access_relations SET source_file='changed'"));
+    error([&] { foreign->member("Type",{}); },3420);
     error([&] { field->member("Name",{}); },3420);
     relation=relations->member("Item",{VbaValue::numeric(0)}).object;
     auto engine=linaccess::makeDaoEngine(db); engine->member("BeginTrans",{});
@@ -1923,7 +1967,7 @@ End Function
     const auto beforeMetadata=metadataFrame->values.at("calls").asNumber();
     QVector<QString> columnTypes;
     const auto columns=linaccess::accessQueryColumns(db,linaccess::compileAccessQuery(typedSource),&columnTypes);
-    assert(columns.size()==4 && columnTypes.value(0)=="CURRENCY_REAL" && columnTypes.value(1)=="DATETIME");
+    assert(columns.size()==4 && columnTypes.value(0)=="CURRENCY_TICKS" && columnTypes.value(1)=="DATETIME");
     const auto unnamed=linaccess::accessQueryColumns(db,linaccess::compileAccessQuery("SELECT NativeMoney()"));
     assert(unnamed.size()==1 && unnamed.front().contains("NativeMoney",Qt::CaseInsensitive) && !unnamed.front().contains("linaccess_"));
     assert(metadataFrame->values.at("calls").asNumber()==beforeMetadata);
@@ -2611,7 +2655,7 @@ FROM calendar_inputs WHERE marker=1)SQL");
     assert(integer->member("Type",{}).asNumber()==4 && integer->member("Value",{}).numericType==linaccess::VbaValue::NumericType::Long);
     assert(typedRows->member("Fields",{linaccess::VbaValue::string("enabled")}).object->member("Value",{}).kind==linaccess::VbaValue::Kind::Boolean); typedRows->member("Close",{});
     const auto moneyResult=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT NativeMoney()+CCur('0.2') AS amount"),{});
-    assert(moneyResult.types.value("amount")=="CURRENCY_REAL" && linaccess::qtFieldValue(moneyResult.rows[0][0],"CURRENCY_REAL").currencyUnits==3000);
+    assert(moneyResult.types.value("amount")=="CURRENCY_TICKS" && linaccess::qtFieldValue(moneyResult.rows[0][0],"CURRENCY_TICKS").currencyUnits==3000);
     assert(sql.exec("CREATE TABLE udf_money_target(amount CURRENCY_REAL,stamp DATETIME)")); sql.finish();
     database->member("Execute",{linaccess::VbaValue::string("INSERT INTO udf_money_target(amount,stamp) VALUES(NativeMoney()+CCur('0.2'),NativeDate())")});
     assert(rows.exec("SELECT amount,stamp FROM udf_money_target") && rows.next() && std::abs(rows.value(0).toDouble()-0.3)<1e-12 && rows.value(1).toString()=="2024-02-29 12:34:56"); rows.finish();
@@ -2621,14 +2665,15 @@ FROM calendar_inputs WHERE marker=1)SQL");
     sql.prepare("UPDATE _la_access_artifacts SET source_bytes=? WHERE name='NativeMath'"); sql.addBindValue(changedSignature); assert(sql.exec()); sql.finish();
     assert(!guarded.exec()); assert(linaccess::jetSqlFunctionErrorNumber(guarded.lastError().text().toCaseFolded().toStdString())==3251); guarded.finish();
     sql.prepare("UPDATE _la_access_artifacts SET source_bytes=? WHERE name='NativeMath'"); sql.addBindValue(module); assert(sql.exec()); sql.finish();
-    assert(guarded.exec() && guarded.next() && std::abs(guarded.value(0).toDouble()-0.1)<1e-12); guarded.clear();
+    assert(guarded.exec() && guarded.next() && guarded.value(0).toLongLong()==1000); guarded.clear();
     database->member("Execute",{linaccess::VbaValue::string("SELECT NativeMoney() AS amount,NativeDate() AS stamp INTO typed_udf_copy FROM inputs")});
     assert(database->member("RecordsAffected",{}).asNumber()==3);
-    assert(rows.exec("PRAGMA table_info(typed_udf_copy)") && rows.next() && rows.value(2).toString()=="CURRENCY_REAL");
+    assert(rows.exec("PRAGMA table_info(typed_udf_copy)") && rows.next() && rows.value(2).toString()=="CURRENCY_TICKS");
     assert(rows.next() && rows.value(2).toString()=="DATETIME"); rows.finish();
     const auto copied=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT * FROM typed_udf_copy"),{});
-    assert(copied.rows.size()==3 && copied.columnTypes[0]=="CURRENCY_REAL" && copied.columnTypes[1]=="DATETIME");
-    assert(linaccess::qtFieldValue(copied.rows[0][0],"CURRENCY_REAL").currencyUnits==1000);
+    assert(copied.rows.size()==3 && copied.columnTypes[0]=="CURRENCY_TICKS" && copied.columnTypes[1]=="DATETIME");
+    assert(linaccess::qtFieldValue(copied.rows[0][0],"CURRENCY_TICKS").currencyUnits==1000);
+    assert(!sql.exec("UPDATE typed_udf_copy SET amount=1.5")); sql.finish();
     assert(copied.rows[0][1].toString()=="2024-02-29 12:34:56");
     int makeTableError=0;
     try { database->member("Execute",{linaccess::VbaValue::string("SELECT NativeMoney() AS amount,NativeNeedsUI() AS blocked INTO failed_udf_copy FROM inputs")}); }

@@ -34,7 +34,7 @@ QJsonObject projectCapabilityReport(QSqlDatabase db) {
     check(db);VbaEnumAliases aliases;int typeEnvironmentError=0;
     try {aliases=projectVbaEnumAliases(db);}catch(const VbaRuntimeError& failure) {typeEnvironmentError=failure.number;}catch(const std::exception&) {typeEnvironmentError=3251;}
     const auto observed=executionObservations(db);QJsonArray artifacts;
-    const auto classify=[&](QString origin,QString kind,QString name,QString status,QByteArray bytes) {
+    const auto classify=[&](QString origin,QString kind,QString name,QString status,QByteArray bytes,QString format={}) {
         const auto hash=digest(bytes);QJsonObject item{{"origin",origin},{"kind",kind},{"name",name},{"stored_status",status},{"source_sha256",hash},{"capability","unclassified"},{"execution","not_observed"}};
         if(kind=="vba" || kind=="module") {
             const auto text=decodeVbaSource(bytes).toUtf8();const auto codeHash=digest(text);item["decoded_source_sha256"]=codeHash;QJsonArray procedures;
@@ -48,12 +48,23 @@ QJsonObject projectCapabilityReport(QSqlDatabase db) {
             }item["procedures"]=procedures;item["execution"]="see_procedures";
         } else if(kind=="query") {try {(void)compileAccessQuery(decodeVbaSource(bytes));item["capability"]="sql_compiled_runtime_unproven";}catch(const std::exception&) {item["capability"]="sql_compile_failed";}}
         else if(kind=="form" || kind=="report") item["capability"]="document_requires_live_context";
-        else if(kind=="macro") {if(origin=="native") {try {(void)parseNativeMacro(QJsonDocument::fromJson(bytes).object());item["capability"]="macro_syntax_accepted_runtime_unproven";}catch(const std::exception&) {item["capability"]="macro_definition_failed";}}else item["capability"]="macro_requires_project_context";}
+        else if(kind=="macro") {
+            if(origin=="native" || (status=="source_only" && format=="access-saveastext" && !bytes.isEmpty())) {
+                try {
+                    const auto definition=origin=="native" ? QJsonDocument::fromJson(bytes).object() : decodeAccessMacroSource(bytes);
+                    (void)parseNativeMacro(definition);
+                    item["capability"]="macro_syntax_accepted_runtime_unproven";
+                } catch(const VbaRuntimeError& error) {
+                    item["capability"]="macro_definition_failed";
+                    item["macro_error"]=error.number;
+                } catch(const std::exception&) {item["capability"]="macro_definition_failed";}
+            } else item["capability"]="macro_requires_project_context";
+        }
         if(kind!="vba" && kind!="module") {QJsonArray history;for(const auto& value:observed) {const auto row=value.toObject();if(!bytes.isEmpty() && row["kind"]==kind && row["source_sha256"].toString()==hash) history.append(row);}if(!history.isEmpty()) {item["execution"]="matching_source_observed";item["last_source_result"]=history.last().toObject()["status"];item["observations"]=history;item["attribution"]="same_source; object_instance_not_proven";}}
         artifacts.append(item);
     };
-    QSqlQuery query(db);if(!query.exec("SELECT kind,name,status,source_bytes FROM main._la_access_artifacts ORDER BY id")) throw VbaRuntimeError(3251,"Capability report cannot read imported artifact catalog");
-    while(query.next()) classify("imported",query.value(0).toString(),query.value(1).toString(),query.value(2).toString(),query.value(3).toByteArray());query.finish();
+    QSqlQuery query(db);if(!query.exec("SELECT kind,name,status,source_bytes,format FROM main._la_access_artifacts ORDER BY id")) throw VbaRuntimeError(3251,"Capability report cannot read imported artifact catalog");
+    while(query.next()) classify("imported",query.value(0).toString(),query.value(1).toString(),query.value(2).toString(),query.value(3).toByteArray(),query.value(4).toString());query.finish();
     if(!query.exec("SELECT kind,name,definition FROM main._la_objects ORDER BY kind,name")) throw VbaRuntimeError(3251,"Capability report cannot read native object catalog");
     while(query.next()) {const auto kind=query.value(0).toString();const auto name=query.value(1).toString();auto bytes=query.value(2).toByteArray();const auto definition=QJsonDocument::fromJson(bytes).object();
         if(kind=="module") {try {bytes=nativeModuleSource(definition);}catch(const std::exception&) {artifacts.append(QJsonObject{{"origin","native"},{"kind",kind},{"name",name},{"source_sha256",digest(bytes)},{"capability","invalid_definition"},{"execution","not_observed"}});continue;}}

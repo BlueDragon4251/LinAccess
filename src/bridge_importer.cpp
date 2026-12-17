@@ -1,5 +1,6 @@
 #include "bridge_importer.hpp"
 #include "access_query.hpp"
+#include "jet_macro_source.hpp"
 #include "vba_analyzer.hpp"
 #include "vba_source_codec.hpp"
 
@@ -22,10 +23,84 @@
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <optional>
 #include <stdexcept>
 
 #include <utility>
 #include <vector>
+
+namespace {
+struct Record {
+    QString kind, name, status, format, detail;
+    QByteArray bytes;
+    std::optional<qint64> placeholder;
+    bool unchanged = false;
+};
+
+void requireSql(bool success, const QSqlQuery& query) {
+    if (!success) throw std::runtime_error(query.lastError().text().toStdString());
+}
+
+// Work inside the write transaction. SQLite NOCASE alone would miss e.g. Ä/ä.
+void checkMacroSupplement(QSqlDatabase project, const QString& sourceHash, std::vector<Record>& records) {
+    QMap<QPair<QString, QString>, Record*> incoming;
+    for (auto& record : records) {
+        const auto key = qMakePair(record.kind, record.name.toCaseFolded());
+        if (incoming.contains(key)) throw std::runtime_error("Doppelter Name im Makropaket.");
+        incoming.insert(key, &record);
+    }
+
+    QSqlQuery catalog(project);
+    catalog.setForwardOnly(true);
+    requireSql(catalog.exec("SELECT type FROM main.sqlite_schema WHERE name='_la_objects' COLLATE NOCASE"), catalog);
+    if (catalog.next()) {
+        if (catalog.value(0).toString() != "table") throw std::runtime_error("Ungültiger Projektkatalog.");
+        catalog.finish();
+        requireSql(catalog.exec("SELECT name FROM main._la_objects WHERE kind='macro'"), catalog);
+        while (catalog.next()) {
+            if (incoming.contains({QStringLiteral("macro"), catalog.value(0).toString().toCaseFolded()}))
+                throw std::runtime_error("Ein gleichnamiges natives Makro ist bereits vorhanden.");
+        }
+    }
+    requireSql(!catalog.lastError().isValid(), catalog);
+    catalog.finish();
+
+    requireSql(catalog.exec(
+        "SELECT id,kind,name,source_sha256,status,format,length(CAST(source_bytes AS BLOB)) "
+        "FROM main._la_access_artifacts WHERE kind IN ('macro','query_metadata')"), catalog);
+    QSqlQuery identical(project);
+    requireSql(identical.prepare("SELECT 1 FROM main._la_access_artifacts WHERE id=? AND source_bytes=?"), identical);
+    while (catalog.next()) {
+        auto* record = incoming.value({catalog.value(1).toString(), catalog.value(2).toString().toCaseFolded()});
+        if (!record) continue;
+        const bool sameSource = catalog.value(3).toString().compare(sourceHash, Qt::CaseInsensitive) == 0;
+        const auto status = catalog.value(4).toString();
+        const auto format = catalog.value(5).toString();
+        const auto id = catalog.value(0).toLongLong();
+        const bool empty = catalog.value(6).toLongLong() == 0;
+        // A catalog-only entry from another file is not proof of this source.
+        if (!sameSource && (record->kind == "query_metadata" || empty)) continue;
+        if (record->placeholder || record->unchanged)
+            throw std::runtime_error("Mehrdeutige Einträge im Importkatalog.");
+        if (empty && ((status == "metadata_only" && format == "mdbtools_catalog_v1") ||
+                      (status == "failed" && format == record->format))) {
+            record->placeholder = id;
+            continue;
+        }
+        if (sameSource && format == record->format && status == record->status) {
+            identical.bindValue(0, id);
+            identical.bindValue(1, record->bytes);
+            requireSql(identical.exec(), identical);
+            record->unchanged = identical.next();
+            identical.finish();
+            if (record->unchanged) continue;
+        }
+        throw std::runtime_error(("Vorhandene Quelle wird nicht überschrieben: " + record->name).toStdString());
+    }
+    requireSql(!catalog.lastError().isValid(), catalog);
+}
+}
 
 BridgeImporter::BridgeImporter(QString directory, QSqlDatabase project, QWidget* parent)
     : QDialog(parent), directory_(std::move(directory)), project_(std::move(project)) {
@@ -60,7 +135,7 @@ BridgeImporter::BridgeImporter(QString directory, QSqlDatabase project, QWidget*
     importButton->setEnabled(load() && project_.isOpen());
 }
 
-bool BridgeImporter::load() {
+bool BridgeImporter::loadManifest() {
     QFile file(QDir(directory_).filePath("manifest.json"));
     if (!file.open(QIODevice::ReadOnly)) {
         status_->setText("manifest.json fehlt oder ist nicht lesbar.");
@@ -82,6 +157,39 @@ bool BridgeImporter::load() {
         status_->setText("Nicht unterstützte Bridge-Version oder Objektliste fehlt.");
         return false;
     }
+    return true;
+}
+
+bool BridgeImporter::loadJetMacros() {
+    setWindowTitle("Jet 4 — Makroquellen aus MDB prüfen");
+    try {
+        const auto digest = linaccess::jetMacroDetail::digest(directory_);
+        reconstructedMacros_ = linaccess::jetMacroSources(directory_, digest);
+        if (reconstructedMacros_.isEmpty()) {
+            status_->setText("Keine unterstützten benannten Jet-4-Makros in dieser Datei.");
+            return false;
+        }
+        QJsonArray rows;
+        for (auto it = reconstructedMacros_.cbegin(); it != reconstructedMacros_.cend(); ++it) {
+            const auto sha = QCryptographicHash::hash(it.value(), QCryptographicHash::Sha256).toHex();
+            rows.append(QJsonObject{{"kind", "macro"}, {"name", it.key()}, {"status", "source_only"},
+                {"format", "access-saveastext"}, {"sha256", QString::fromLatin1(sha)},
+                {"detail", "Aus der Jet-4-Aktionstabelle rekonstruiert. Ausführbarkeit separat prüfen."}});
+        }
+        manifest_ = QJsonObject{{"scope", "macros_only"}, {"objects", rows},
+            {"source", QJsonObject{{"filename", QFileInfo(directory_).fileName()},
+                                  {"sha256", QString::fromLatin1(digest)}}}};
+        return true;
+    } catch (const std::exception& error) {
+        status_->setText("Makroquellen nicht übernommen. " + QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
+bool BridgeImporter::load() {
+    if (QFileInfo(directory_).isFile()) {
+        if (!loadJetMacros()) return false;
+    } else if (!loadManifest()) return false;
     objects_ = manifest_.value("objects").toArray();
     if (objects_.size() > 10000) {
         status_->setText("Mehr als 10.000 Objekte werden in diesem Prototyp nicht angenommen.");
@@ -134,6 +242,10 @@ void BridgeImporter::previewSelected() {
     if (row < 0 || row >= objects_.size()) return;
     const auto object = objects_.at(row).toObject();
     try {
+        if (!reconstructedMacros_.isEmpty()) {
+            preview_->setPlainText(linaccess::decodeVbaSource(reconstructedMacros_.value(object.value("name").toString())));
+            return;
+        }
         const auto path = artifactPath(object);
         if (path.isEmpty()) {
             preview_->setPlainText("Keine Quelldatei. " + object.value("detail").toString());
@@ -142,7 +254,7 @@ void BridgeImporter::previewSelected() {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot read artifact");
         const auto bytes = file.read(128 * 1024);
-        preview_->setPlainText(QString::fromUtf8(bytes)
+        preview_->setPlainText(linaccess::decodeVbaSource(bytes)
             + (file.atEnd() ? "" : "\n\n[Vorschau nach 128 KB abgeschnitten]"));
     } catch (const std::exception& exc) {
         preview_->setPlainText("Vorschaufehler: " + QString::fromUtf8(exc.what()));
@@ -151,33 +263,31 @@ void BridgeImporter::previewSelected() {
 
 void BridgeImporter::importAll() {
     if (!project_.isOpen()) return;
-    if (QMessageBox::question(this, "Bridge-Import",
-            "Originaldefinitionen und VBA-Quellartefakte werden ins SQLite-Projekt kopiert. "
-            "Sie bleiben zunächst NICHT ausführbar. Fortfahren?",
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     const auto source = manifest_.value("source").toObject();
     const auto sourceHash = source.value("sha256").toString();
     const auto sourceName = source.value("filename").toString();
-    struct Record {
-        QString kind, name, status, format, detail;
-        QByteArray bytes;
-    };
     std::vector<Record> ready;
     qint64 total = 0;
+    bool macroSupplement = false;
+    bool hasQueries = false;
     try {
         for (const auto& value : objects_) {
             const auto item = value.toObject();
             Record record{item.value("kind").toString(), item.value("name").toString(),
                           item.value("status").toString(), item.value("format").toString(),
-                          item.value("detail").toString(), {}};
+                          item.value("detail").toString(), {}, std::nullopt};
             if (record.kind.isEmpty() || record.kind.size() > 64 || record.name.size() > 1024 ||
                 record.status.isEmpty() || record.format.size() > 64)
                 throw std::runtime_error("Invalid artifact metadata");
             const auto path = artifactPath(item); // canonical path + size checks
-            if (!path.isEmpty()) {
+            if (!reconstructedMacros_.isEmpty()) {
+                record.bytes = reconstructedMacros_.value(record.name);
+            } else if (!path.isEmpty()) {
                 QFile file(path);
                 if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot open artifact");
                 record.bytes = file.readAll();
+            }
+            if (!path.isEmpty() || !reconstructedMacros_.isEmpty()) {
                 const auto actualHash = QString::fromLatin1(
                     QCryptographicHash::hash(record.bytes, QCryptographicHash::Sha256).toHex());
                 const auto expectedHash = item.value("sha256").toString().toLower();
@@ -189,45 +299,102 @@ void BridgeImporter::importAll() {
             } else if (record.status == "source_only") {
                 throw std::runtime_error("Source-only artifact has no source file");
             }
+            hasQueries |= record.kind == "query";
             ready.push_back(std::move(record));
+        }
+
+        // Older -MacrosOnly exporters have no scope field. The optional DAO
+        // metadata is a sidecar, never a replacement for existing query SQL.
+        macroSupplement = manifest_.value("scope").toString() == "macros_only" ||
+            (std::any_of(ready.begin(), ready.end(), [](const Record& r) { return r.kind == "macro"; }) &&
+             std::all_of(ready.begin(), ready.end(), [](const Record& r) {
+                 return r.kind == "macro" || r.kind == "query_metadata";
+             }));
+        if (macroSupplement) {
+            bool hasMacros = false;
+            for (const auto& record : ready) {
+                if (record.kind == "query_metadata" && record.format == "access-dao-field-metadata" &&
+                    ((record.status == "metadata_only" && !record.bytes.isEmpty()) ||
+                     (record.status == "failed" && record.bytes.isEmpty()))) continue;
+                if (record.kind != "macro" || record.name.trimmed().isEmpty() || record.name.contains(QChar::Null) ||
+                    record.status != "source_only" || record.format != "access-saveastext" ||
+                    linaccess::decodeVbaSource(record.bytes).trimmed().isEmpty())
+                    throw std::runtime_error("Unerwartetes Objekt oder unvollständige Makroquelle im Makropaket.");
+                hasMacros = true;
+            }
+            if (!hasMacros) throw std::runtime_error("Das Makropaket enthält keine Makroquellen.");
+            QSqlQuery origin(project_);
+            requireSql(origin.prepare("SELECT 1 FROM main._la_access_artifacts "
+                                      "WHERE source_sha256<>? COLLATE NOCASE LIMIT 1"), origin);
+            origin.addBindValue(sourceHash);
+            requireSql(origin.exec(), origin);
+            const bool mismatch = origin.next();
+            requireSql(!origin.lastError().isValid(), origin);
+            origin.finish();
+            if (mismatch && QMessageBox::warning(this, "Abweichende Access-Quelle",
+                    "Das Projekt enthält Objekte mit einem anderen SHA-256-Fingerabdruck. "
+                    "Die Makros können zu einer anderen Datenbankversion gehören. "
+                    "Makropaket trotzdem ergänzen?\nSHA-256: " + sourceHash,
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
         }
     } catch (const std::exception& exc) {
         QMessageBox::critical(this, "Ungültiges Bridge-Paket", QString::fromUtf8(exc.what()));
         return;
     }
 
+    if (QMessageBox::question(this, "Bridge-Import",
+            macroSupplement
+                ? "Makroquellen und mitgelieferte Abfragemetadaten ergänzen? Bestehende Formulare und Abfragen bleiben unverändert."
+                : "Originaldefinitionen und Quellartefakte ohne Ausführung ins SQLite-Projekt kopieren?",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     if (!project_.transaction()) {
         QMessageBox::critical(this, "Transaktion", project_.lastError().text());
         return;
     }
-    QSqlQuery query(project_);
-    const bool prepared = query.prepare(
-        "INSERT INTO _la_access_artifacts "
-        "(source_sha256, source_filename, kind, name, status, format, detail, source_bytes) "
-        "VALUES (?,?,?,?,?,?,?,?)");
-    bool ok = prepared;
-    QString problem = query.lastError().text();
-    for (const auto& record : ready) {
-        if (!ok) break;
-        query.bindValue(0, sourceHash);
-        query.bindValue(1, sourceName);
-        query.bindValue(2, record.kind);
-        query.bindValue(3, record.name);
-        query.bindValue(4, record.status);
-        query.bindValue(5, record.format);
-        query.bindValue(6, record.detail);
-        query.bindValue(7, record.bytes);
-        ok = query.exec();
-        if (!ok) problem = query.lastError().text();
-    }
-    if (ok) ok = project_.commit();
-    if (!ok) {
-        if (problem.isEmpty()) problem = project_.lastError().text();
+    int unchanged = 0;
+    try {
+        if (macroSupplement) checkMacroSupplement(project_, sourceHash, ready);
+        QSqlQuery insert(project_), upgrade(project_);
+        requireSql(insert.prepare(
+            "INSERT INTO main._la_access_artifacts "
+            "(source_sha256, source_filename, kind, name, status, format, detail, source_bytes) "
+            "VALUES (?,?,?,?,?,?,?,?)"), insert);
+        if (macroSupplement) requireSql(upgrade.prepare(
+            "UPDATE main._la_access_artifacts SET source_sha256=?,source_filename=?,kind=?,name=?,"
+            "status=?,format=?,detail=?,source_bytes=? WHERE id=? AND kind IN ('macro','query_metadata') "
+            "AND coalesce(length(source_bytes),0)=0"), upgrade);
+        for (const auto& record : ready) {
+            if (record.unchanged) {
+                ++unchanged;
+                continue;
+            }
+            auto& query = record.placeholder ? upgrade : insert;
+            query.bindValue(0, sourceHash);
+            query.bindValue(1, sourceName);
+            query.bindValue(2, record.kind);
+            query.bindValue(3, record.name);
+            query.bindValue(4, record.status);
+            query.bindValue(5, record.format);
+            query.bindValue(6, record.detail);
+            query.bindValue(7, record.bytes);
+            if (record.placeholder) query.bindValue(8, *record.placeholder);
+            requireSql(query.exec(), query);
+            if (query.numRowsAffected() != 1) throw std::runtime_error("Importkatalog wurde zwischenzeitlich geändert.");
+        }
+        if (!project_.commit()) throw std::runtime_error(project_.lastError().text().toStdString());
+    } catch (const std::exception& exc) {
         project_.rollback();
-        QMessageBox::critical(this, "Bridge-Import abgebrochen", problem);
+        QMessageBox::critical(this, "Bridge-Import abgebrochen", QString::fromUtf8(exc.what()));
         return;
     }
-    const bool queryViewsReady = linaccess::installAccessQueryViews(project_) >= 0;
+    bool queryViewsReady = true;
+    if (hasQueries) {
+        try {
+            queryViewsReady = linaccess::installAccessQueryViews(project_) >= 0;
+        } catch (const std::exception&) {
+            queryViewsReady = false;
+        }
+    }
     int detectedProcedures = 0;
     int vbaFiles = 0;
     QMap<QString, int> dependencies;
@@ -240,9 +407,10 @@ void BridgeImporter::importAll() {
         for (const auto& item : report.compatibilityFlags)
             dependencies[QString::fromStdString(item)]++;
     }
-    QString summary = QString::number(ready.size()) + " geprüfte Quellobjekte gespeichert. "
-        "Beim Import wurde KEIN VBA ausgeführt.";
-    if (!queryViewsReady) summary += "\nAbfrageansichten konnten wegen aktiver Leser noch nicht aktualisiert werden; Projekt erneut öffnen.";
+    QString summary = QString::number(ready.size() - unchanged) + " geprüfte Quellobjekte gespeichert. "
+        "Beim Import wurde kein Code ausgeführt.";
+    if (unchanged) summary += "\nBereits identisch vorhanden: " + QString::number(unchanged);
+    if (!queryViewsReady) summary += "\nAbfrageansichten konnten nicht aktualisiert werden. Projekt erneut öffnen.";
     if (vbaFiles) {
         summary += "\n\nStatische VBA-Analyse: " + QString::number(vbaFiles)
             + " Module, " + QString::number(detectedProcedures) + " Prozeduren erkannt.";

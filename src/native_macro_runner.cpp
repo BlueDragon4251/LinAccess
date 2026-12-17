@@ -29,8 +29,8 @@ void runNativeMacro(QSqlDatabase db,const std::vector<VbaValue>& args,
     static thread_local int depth=0,visited=0;
     if(depth>=16) throw VbaRuntimeError(3251,"Native macro call depth exceeded");
     if(!depth) {visited=0;nativeMacroStopAllPending()=false;}++depth;const auto budget=qScopeGuard([] {if(--depth==0) {visited=0;nativeMacroStopAllPending()=false;}});
-    check();try {QSqlQuery query(db);query.prepare("SELECT definition FROM main._la_objects WHERE kind='macro' AND name=? COLLATE NOCASE LIMIT 2");query.addBindValue(macroName.section('.',0,0));if(query.exec() && query.next()) {revision=query.value(0).toByteArray();if(query.next()) revision.clear();}}catch(...) {}
-    const auto actions=loadNativeMacro(db,QString::fromStdString(macro.asText()));
+    check();
+    const auto actions=loadNativeMacro(db,macroName,&revision);
     bool warningsTouched=false;const auto warnings=qScopeGuard([&] {if(warningsTouched) restoreNativeWarnings();});
     nativeMacroFrames().push_back({db.connectionName(),db.databaseName(),QString::fromStdString(macro.asText()).section('.',0,0)});
     const auto frame=qScopeGuard([] {nativeMacroFrames().removeLast();});

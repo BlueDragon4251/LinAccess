@@ -23,7 +23,8 @@ bool nativeMacroNameValid(const QString& name);
 bool nativeMacroCallNameValid(const QString& name);
 std::optional<QString> nativeMacroRepeatExpression(const QString& value);
 std::array<std::optional<int>,4> nativeMacroMoveSizeArguments(const std::vector<VbaValue>& arguments);
+QJsonObject decodeAccessMacroSource(const QByteArray& bytes);
 QVector<NativeMacroAction> parseNativeMacro(const QJsonObject& definition,const QString& requestedGroup={});
 QString nativeMacroCatalogName(QSqlDatabase database,const QString& requested);
-QVector<NativeMacroAction> loadNativeMacro(QSqlDatabase database,const QString& name);
+QVector<NativeMacroAction> loadNativeMacro(QSqlDatabase database,const QString& name,QByteArray* revision=nullptr);
 }

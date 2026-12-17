@@ -835,6 +835,7 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
     static const std::regex errorHandler(R"(^On\s+Error\s+GoTo\s+([A-Za-z_\x80-\xFF][A-Za-z0-9_\x80-\xFF]*|[0-9]+)$)", std::regex::icase);
     static const std::regex computedBranch(R"(^On\s+(.+)\s+(GoTo|GoSub)\s+(.+)$)",std::regex::icase);
     static const std::regex destinationName(R"(^(?:[A-Za-z_\x80-\xFF][A-Za-z0-9_\x80-\xFF]*|[0-9]+)$)");
+    static const std::regex resumeNext(R"(^(On\s+Error\s+)?Resume\s+Next$)",std::regex::icase);
     static const std::regex resumeZero(R"(^Resume\s+0+$)",std::regex::icase);
     static const std::regex resumeLabel(R"(^Resume\s+([A-Za-z_\x80-\xFF][A-Za-z0-9_\x80-\xFF]*|[0-9]+)$)", std::regex::icase);
     static const std::regex whileStart(R"(^(Do\s+(While|Until)|While)\b\s*(.+)$)", std::regex::icase);
@@ -842,7 +843,6 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
     static const std::regex endIfKeyword(R"(^(?:End\s+If|EndIf)$)",std::regex::icase);
     static const std::regex endWithKeyword(R"(^End\s+With$)",std::regex::icase);
     static const std::regex withKeyword(R"(^With\b\s*(.+)$)",std::regex::icase);
-    static const std::regex exitDoKeyword(R"(^Exit\s+Do$)",std::regex::icase);
     static const std::regex dim(R"(^(?:Dim|Static)\s+(.+)$)", std::regex::icase);
     static const std::regex declaration(R"(^([A-Za-z_\x80-\xFF][A-Za-z0-9_\x80-\xFF]*[$%&!#@]?)(?:\s+As\s+([A-Za-z_\x80-\xFF][A-Za-z0-9_.\x80-\xFF]*)(?:\s*\*\s*([0-9]+|[A-Za-z_\x80-\xFF][A-Za-z0-9_\x80-\xFF]*[$%&!#@]?))?)?$)", std::regex::icase);
     static const std::regex forStart(R"(^For\s+([A-Za-z_\x80-\xFF][A-Za-z0-9_\x80-\xFF]*[$%&!#@]?)\s*=\s*(.+?)\s+To\s+(.+?)(?:\s+Step\s+(.+))?$)", std::regex::icase);
@@ -941,10 +941,8 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
                 source=visibility+(accessor=="get" ? "Function " : "Sub ")+propertyName+(tail.starts_with('(') ? "" : " ")+tail;
             } else {
                 static const std::regex propertyEnd(R"(^End\s+Property$)",std::regex::icase);
-                static const std::regex propertyExit(R"(^Exit\s+Property$)",std::regex::icase);
                 if(std::regex_match(source,end)) return {VbaExecutionStatus::Error,"Property requires End Property",line};
                 if(std::regex_match(source,propertyEnd)) source=accessor=="get" ? "End Function" : "End Sub";
-                else if(std::regex_match(source,propertyExit)) source=accessor=="get" ? "Exit Function" : "Exit Sub";
             }
         }
         if (!within) {
@@ -1047,17 +1045,20 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
             if ((lower(match[1].str()) == "function") != isFunction)
                 return {VbaExecutionStatus::Error, "End Sub/Function passt nicht", line};
             if (!blocks.empty()) return {VbaExecutionStatus::Error, "End If oder Next fehlt", line};
-            // Single-line branches are parsed in a temporary wrapper. An
-            // Exit For there binds to the enclosing real procedure's loop.
+            // Single-line branches are parsed in a temporary wrapper. Bind
+            // their exits only once the real procedure and loops are known.
             std::vector<int> statementScopes;
             if (resolveLabels) {
                 statementScopes.resize(statements.size(),-1);
+                const auto procedureKind=!accessor.empty() ? "property" : isFunction ? "function" : "sub";
                 int forDepth=0;
                 for (const auto& instruction:statements) {
                     if (instruction.type==Statement::Type::For || instruction.type==Statement::Type::ForEach) ++forDepth;
                     else if (instruction.type==Statement::Type::Next) --forDepth;
                     else if (instruction.type==Statement::Type::ExitFor && forDepth==0)
                         return {VbaExecutionStatus::Error,"Exit For without For",instruction.line};
+                    else if (instruction.type==Statement::Type::Exit && instruction.argument!=procedureKind)
+                        return {VbaExecutionStatus::Error,"Exit does not match the enclosing procedure",instruction.line};
                 }
                 // Bind inline Exit Do only after merging its temporary If
                 // wrapper into the real procedure. All loop partners exist now.
@@ -1288,8 +1289,8 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
             }
             if(branch.destinations.empty()) return {VbaExecutionStatus::Error,"Computed branch requires destinations",line};
             statements.push_back(std::move(branch));
-        } else if (lower(source) == "resume next") {
-            statements.push_back({Statement::Type::ResumeNext, {}, {}, line});
+        } else if (std::regex_match(source,match,resumeNext)) {
+            statements.push_back({match[1].matched ? Statement::Type::ErrorResumeNext : Statement::Type::ResumeNext, {}, {}, line});
         } else if (lower(source) == "resume" || std::regex_match(source,resumeZero)) {
             statements.push_back({Statement::Type::Resume, {}, {}, line});
         } else if (std::regex_match(source, match, resumeLabel)) {
@@ -1329,9 +1330,13 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
             forStarts.push_back(static_cast<int>(statements.size()));
             blocks.push_back(Statement::Type::For);
             statements.push_back({Statement::Type::ForEach,match[1].str(),expression,line});
-        } else if (lower(source) == "exit for") {
-            if (forStarts.empty() && resolveLabels) return {VbaExecutionStatus::Error,"Exit For without For",line};
-            statements.push_back({Statement::Type::ExitFor,{},{},line});
+        } else if (normalized=="exit" || normalized.starts_with("exit ") || normalized.starts_with("exit\t")) {
+            const auto target=trim(normalized.substr(4));
+            if(target=="for") statements.push_back({Statement::Type::ExitFor,{},{},line});
+            else if(target=="do") statements.push_back({Statement::Type::ExitDo,{},{},line});
+            else if(target=="sub" || target=="function" || target=="property")
+                statements.push_back({Statement::Type::Exit,target,{},line});
+            else return {VbaExecutionStatus::Error,"Expected For, Do, Sub, Function or Property after Exit",line};
         } else if (std::regex_match(source, match, forStart)) {
             const auto start = trim(match[2].str());
             const auto endValue = trim(match[3].str());
@@ -1367,8 +1372,6 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
             if (!expression.empty() && !validExpression(expression)) return {VbaExecutionStatus::Unsupported,"Loop condition unsupported",line};
             whileStarts.push_back(static_cast<int>(statements.size())); blocks.push_back(Statement::Type::While);
             statements.push_back({Statement::Type::While,mode,expression,line});
-        } else if (std::regex_match(source,exitDoKeyword)) {
-            statements.push_back({Statement::Type::ExitDo,{},{},line});
         } else if (std::regex_match(source,match,loopEnd)) {
             if (blocks.empty() || blocks.back()!=Statement::Type::While)
                 return {VbaExecutionStatus::Error,"Loop/Wend without matching start",line};
@@ -1384,9 +1387,6 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
             statements[start].partner=static_cast<int>(statements.size());
             statements.push_back({Statement::Type::EndWhile,match[2].matched ? lower(match[2].str()) : "while",expression,line});
             statements.back().partner=start;
-        } else if (lower(source) == "on error resume next") {
-            statements.push_back({Statement::Type::ErrorResumeNext, {}, {}, line});
-
         } else if (const auto propertySet=objectAssignment((lower(source).starts_with("set ") || lower(source).starts_with("set\t")) ? trim(source.substr(3)) : std::string{}); propertySet) {
             if(!validExpression(propertySet->first) || !validExpression(propertySet->second)) return {VbaExecutionStatus::Unsupported,"Object property Set syntax unsupported",line};
             Statement statement{Statement::Type::ObjectAssign,propertySet->first,propertySet->second,line};statement.stepExpression="object";statements.push_back(std::move(statement));
@@ -1616,8 +1616,6 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
             const auto expr = trim(match[2].str());
             if (!validExpression(expr)) return {VbaExecutionStatus::Unsupported, "Zuweisung: " + expr, line};
             statements.push_back({Statement::Type::SetVar, match[1].str(), expr, line});
-        } else if (lower(source) == "exit sub" || lower(source) == "exit function") {
-            statements.push_back({Statement::Type::Exit, {}, {}, line});
         } else if (!relativeSource.empty() && std::regex_match(relativeSource,match,memberCall)) {
             const auto expression=match[1].str().substr(9)+"("+match[2].str()+")";
             if (!validExpression(expression)) return {VbaExecutionStatus::Unsupported,"With method arguments unsupported",line};

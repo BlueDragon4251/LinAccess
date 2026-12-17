@@ -2701,6 +2701,26 @@ End Sub)VBA","InlineExit",host);
     assert(inlineExit.status==VbaExecutionStatus::Completed && host.fields["LoopResult"]=="333");
     assert(executeVbaProcedure("Sub InvalidExit()\nMe!LoopResult=0\nIf True Then Exit For\nEnd Sub","InvalidExit",host).status!=VbaExecutionStatus::Completed);
     assert(host.fields["LoopResult"]=="333");
+    {
+        const auto early=executeVbaProcedure(
+            "Function Early() As Long\nDim i As Long\nFor i=1 To 5\nIf i=3 Then Exit\tFor\nNext\n"
+            "If i=3 Then Early=i: Exit   Function\nEarly=-1\nEnd Function","Early",host);
+        assert(early.status==VbaExecutionStatus::Completed && early.typedReturnValue && early.typedReturnValue->asNumber()==3);
+        const auto getter=executeVbaProcedure(
+            "Property Get EarlyValue() As Long\nIf True Then EarlyValue=7: Exit   Property\nEarlyValue=-1\nEnd Property",
+            "property get EarlyValue",host);
+        assert(getter.status==VbaExecutionStatus::Completed && getter.typedReturnValue && getter.typedReturnValue->asNumber()==7);
+        // A wrong Exit target is a declaration-time failure even in a dead branch.
+        const auto rejectExit=[&](const std::string& header,const std::string& target,const std::string& end,const std::string& name) {
+            const auto invalid=executeVbaProcedure(header+"\nMe!LoopResult=0\nIf False Then Exit "+target+"\nEnd "+end,name,host);
+            assert(invalid.status==VbaExecutionStatus::Error && invalid.line==3 && host.fields["LoopResult"]=="333");
+        };
+        for(const auto target:{"Function","Property","Select","While","Do","For"})
+            rejectExit("Sub InvalidExit()",target,"Sub","InvalidExit");
+        rejectExit("Function InvalidExit() As Long","Sub","Function","InvalidExit");
+        rejectExit("Property Get InvalidExit() As Long","Function","Property","property get InvalidExit");
+        rejectExit("Property Let InvalidExit(ByVal value As Long)","Sub","Property","property let InvalidExit");
+    }
     const auto nestedCall = executeVbaProcedure(R"VBA(
 Private Sub btn_Click()
 Call InternerHandler
@@ -3113,6 +3133,14 @@ End Sub
     assert(goSubHandler.status==VbaExecutionStatus::Completed && host.fields["HandledGoSub"]=="7:1:3" && host.fields["GoSubFaultLease"]=="3251");
     const auto numericResume=executeVbaProcedure("Sub NumericResume()\nOn Error GoTo 900\nError 13\nExit Sub\n700 Me!NumericResume=\"yes\"\nExit Sub\n900: Resume 0700\nEnd Sub","NumericResume",host);
     assert(numericResume.status==VbaExecutionStatus::Completed && host.fields["NumericResume"]=="yes");
+    const auto spacedResume=executeVbaProcedure(
+        "Sub SpacedResume()\nOn\tError  Resume   Next\nError 13\nMe!IgnoredError=Err.Number\n"
+        "On Error GoTo Handle\nError 11\nMe!ResumedError=Err.Number\nExit\tSub\n"
+        "Handle:\nMe!TrappedError=Err.Number\nResume\t Next\nEnd Sub","SpacedResume",host);
+    assert(spacedResume.status==VbaExecutionStatus::Completed && host.fields["IgnoredError"]=="13"
+        && host.fields["TrappedError"]=="11" && host.fields["ResumedError"]=="0");
+    const auto strayResume=executeVbaProcedure("Sub StrayResume()\nResume   Next\nEnd Sub","StrayResume",host);
+    assert(strayResume.status==VbaExecutionStatus::Error && strayResume.errorNumber==20 && strayResume.line==2);
     assert(validateVbaProcedure("Sub NumericRange()\n65530: Exit Sub\nEnd Sub","NumericRange").status==VbaExecutionStatus::Unsupported);
     const auto unhandled = executeVbaProcedure(
         "Sub Errors()\nOn Error Resume Next\nErr.Raise(5)\nOn Error GoTo 0\nErr.Raise(6)\nEnd Sub", "Errors", host);
@@ -3317,6 +3345,38 @@ End Function
     assert(evaluate("Len(\"Grüße😀\")").asNumber()==7);
     assert(evaluate("VBA.LenB(\"Grüße😀\")").asNumber()==14 && evaluate("VarType(LenB(\"a\"))=vbLong").truthy());
     assert(evaluate("LenB(Null)").kind==VbaValue::Kind::Null && evaluate("LenB(Empty)").asNumber()==0);
+    {
+        const std::string lengths=R"VBA(Function StorageWidths(ByVal payment As Currency) As String
+Dim octet As Byte, flag As Boolean, small As Integer, wide As Long
+Dim rate As Single, ratio As Double, stamp As Date, boxed As Variant
+Dim amounts(1 To 2) As Currency
+amounts(2)=payment
+boxed=payment
+StorageWidths=Len(octet) & ":" & LenB(flag) & ":" & Len(small) & ":" & LenB(wide)
+StorageWidths=StorageWidths & ":" & Len(rate) & ":" & LenB(ratio) & ":" & LenB(stamp)
+StorageWidths=StorageWidths & ":" & VBA.LenB(PAYMENT) & ":" & VBA.Len(payment)
+StorageWidths=StorageWidths & ":" & LenB(amounts(2)) & ":" & Len(amounts(1)) & ":" & Len(boxed)
+End Function
+Function UnsupportedWidth() As Long
+Dim amount As Currency
+UnsupportedWidth=LenB(amount+1)
+End Function
+Function MissingElement() As Long
+Dim amounts(1 To 2) As Currency
+MissingElement=LenB(amounts(3))
+End Function
+)VBA";
+        for(const auto ticks:{std::int64_t{0},std::numeric_limits<std::int64_t>::max()}) {
+            std::vector<VbaValue> inputs{VbaValue::currency(ticks)};
+            const auto outcome=executeVbaProcedureWithArguments(lengths,"StorageWidths",host,inputs);
+            assert(outcome.status==VbaExecutionStatus::Completed);
+            assert(outcome.typedReturnValue->asText()=="1:2:2:4:4:8:8:8:8:8:8:"+std::to_string(inputs[0].asText().size()));
+        }
+        const auto unproven=executeVbaProcedure(lengths,"UnsupportedWidth",host);
+        assert(unproven.status==VbaExecutionStatus::Error && unproven.errorNumber==3251);
+        const auto invalid=executeVbaProcedure(lengths,"MissingElement",host);
+        assert(invalid.status==VbaExecutionStatus::Error && invalid.errorNumber==9);
+    }
     for(const auto& [source,expected]:std::vector<std::pair<std::string,int>>{{"LenB(1)",3251},{"LenB()",450},{"LenB(1,2)",450}}) {
         int actual=0; try { (void)evaluate(source); } catch(const VbaRuntimeError& error) { actual=error.number; } assert(actual==expected);
     }

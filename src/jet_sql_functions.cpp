@@ -682,6 +682,15 @@ void currencyMultiply(sqlite3_context* context,int,sqlite3_value** args) noexcep
 
 // These callbacks consume private integer ticks only; numeric SQL amounts and
 // physical REAL-backed Currency continue to use their existing checked adapter.
+void currencyTicksDouble(sqlite3_context* context,int,sqlite3_value** args) noexcept {
+    auto& native=api();
+    if(native.type(args[0])==SQLITE_NULL) { native.nullResult(context); return; }
+    if(native.type(args[0])!=SQLITE_INTEGER) {
+        functionError(context,VbaRuntimeError(13,"Currency conversion requires integer ticks"));
+        return;
+    }
+    native.numberResult(context,VbaValue::currency(native.integer(args[0])).asNumber());
+}
 void currencyTicksArithmetic(sqlite3_context* context,sqlite3_value** args,std::string_view operation) noexcept {
     auto& native=api();try{if(native.type(args[0])==SQLITE_NULL || native.type(args[1])==SQLITE_NULL){native.nullResult(context);return;}
         if(native.type(args[0])!=SQLITE_INTEGER || native.type(args[1])!=SQLITE_INTEGER)throw VbaRuntimeError(13,"Exact Currency arithmetic requires integer ticks");
@@ -1208,6 +1217,7 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_double_add",2,&double_add,nullptr,nullptr);
     ensure("linaccess_jet_double_subtract",2,&double_subtract,nullptr,nullptr);
     ensure("linaccess_jet_double_multiply",2,&double_multiply,nullptr,nullptr);
+    ensure("linaccess_jet_currency_ticks_double",1,&currencyTicksDouble,nullptr,nullptr);
     ensure("linaccess_jet_double_divide",2,&double_divide,nullptr,nullptr);
 
     ensure("linaccess_jet_cstr",-1,&stringCStr,nullptr,nullptr);

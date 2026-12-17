@@ -22,6 +22,7 @@
 #include <QVariant>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <sqlite3.h>
 
@@ -154,12 +155,50 @@ private:
     [[noreturn]] static void unavailable() { throw VbaRuntimeError(3251,"VBA SQL has no UI or DAO execution context"); }
     QSqlDatabase db_; Registry& registry_;
 };
-struct Binding { QPointer<Registry> registry; std::shared_ptr<Lifetime> lifetime; QString name; };
+struct Binding {
+    QPointer<Registry> registry;
+    std::shared_ptr<Lifetime> lifetime;
+    QString name;
+    bool currencyResult{};
+};
 inline void failure(sqlite3_context* context,int number) noexcept {
     char text[80]="LinAccess SQL function error ";
     constexpr auto prefix=sizeof("LinAccess SQL function error ")-1;
     const auto converted=std::to_chars(text+prefix,text+sizeof(text),number);
     sqlite3_result_error(context,text,static_cast<int>(converted.ptr-text));
+}
+// SQLite does not distinguish an ordinary integer from a Currency storage
+// unit. Preserve that distinction only across this one function boundary.
+// The subtype is deliberately lost on persistence, even for an 8-byte BLOB.
+inline constexpr unsigned currencySubtype=0xc5;
+inline void currencyBlob(sqlite3_context* context,std::int64_t units) {
+    sqlite3_result_blob(context,&units,sizeof(units),SQLITE_TRANSIENT);
+    sqlite3_result_subtype(context,currencySubtype);
+}
+inline std::int64_t currencyUnits(sqlite3_value* value) {
+    if(sqlite3_value_type(value)!=SQLITE_BLOB || sqlite3_value_subtype(value)!=currencySubtype
+       || sqlite3_value_bytes(value)!=sizeof(std::int64_t))
+        throw VbaRuntimeError(3251,"VBA SQL requires a typed Currency argument");
+    const void* bytes=sqlite3_value_blob(value);
+    if(!bytes) throw VbaRuntimeError(7,"VBA SQL Currency argument unavailable");
+    std::int64_t units;
+    std::memcpy(&units,bytes,sizeof(units));
+    return units;
+}
+inline void currencyArgument(sqlite3_context* context,int count,sqlite3_value** values) noexcept {
+    try {
+        if(count!=2 || sqlite3_value_type(values[0])!=SQLITE_INTEGER)
+            throw VbaRuntimeError(3251,"Missing VBA SQL Currency argument type");
+        const auto type=sqlite3_value_type(values[1]);
+        if(type==SQLITE_NULL) {sqlite3_result_null(context);return;}
+        const auto ticks=sqlite3_value_int64(values[0]);
+        if(ticks==1 && type==SQLITE_INTEGER)
+            currencyBlob(context,sqlite3_value_int64(values[1]));
+        else if(ticks==0 && (type==SQLITE_FLOAT || type==SQLITE_INTEGER))
+            currencyBlob(context,currencyFromRealStorage(sqlite3_value_double(values[1])).currencyUnits);
+        else throw VbaRuntimeError(13,"VBA SQL Currency argument storage mismatch");
+    } catch(const VbaRuntimeError& error) {failure(context,error.number);}
+      catch(...) {failure(context,3251);}
 }
 inline void invoke(sqlite3_context* context,int count,sqlite3_value** values) noexcept {
     try {
@@ -170,6 +209,8 @@ inline void invoke(sqlite3_context* context,int count,sqlite3_value** values) no
         auto db=registry.database(native); refresh(db,native,registry);
         const auto definition=registry.procedures.value(binding->name);
         if(!definition.module || !definition.function || definition.ambiguous) throw VbaRuntimeError(3251,"VBA SQL public function unavailable or ambiguous");
+        if(binding->currencyResult && definition.resultType!="currency")
+            throw VbaRuntimeError(3251,"VBA SQL Currency declaration changed; reprepare required");
         if(definition.resultType.ends_with("()")) throw VbaRuntimeError(3251,"Array-valued VBA functions cannot execute as SQL scalars");
         if(isProjectClassType(definition.resultType)) throw VbaRuntimeError(3251,"Class-valued VBA functions cannot execute as SQL scalars");
         if(count>60) throw VbaRuntimeError(450,"VBA SQL argument limit exceeded");
@@ -177,6 +218,8 @@ inline void invoke(sqlite3_context* context,int count,sqlite3_value** values) no
         for(int index=0;index<count;++index) {
             switch(sqlite3_value_type(values[index])) {
             case SQLITE_NULL: arguments.emplace_back(); break;
+            case SQLITE_BLOB:
+                arguments.push_back(VbaValue::currency(currencyUnits(values[index]))); break;
             case SQLITE_INTEGER: {
                 const auto value=sqlite3_value_int64(values[index]);
                 if(value < -9007199254740992LL || value > 9007199254740992LL) throw VbaRuntimeError(3251,"VBA SQL integer transport exceeds exact Double range");
@@ -203,8 +246,12 @@ inline void invoke(sqlite3_context* context,int count,sqlite3_value** values) no
         const auto& value=*result.typedReturnValue;
         if(value.kind==VbaValue::Kind::Null) sqlite3_result_null(context);
         else if(value.kind==VbaValue::Kind::Boolean) sqlite3_result_int64(context,value.boolean ? -1 : 0);
-        else if(value.kind==VbaValue::Kind::Currency && definition.resultType=="currency")
-            sqlite3_result_double(context,currencyToRealStorage(value));
+        else if(value.kind==VbaValue::Kind::Currency && definition.resultType=="currency") {
+            // Only the compiler's declaration guard may unwrap full-range
+            // Currency. A plain SQLite call still sees money in major units.
+            if(binding->currencyResult) currencyBlob(context,value.currencyUnits);
+            else sqlite3_result_double(context,currencyToRealStorage(value));
+        }
         else if(value.kind==VbaValue::Kind::Date && definition.resultType=="date") {
             const auto text=sqlFieldValue(value,"DATETIME").toString().toUtf8();
             sqlite3_result_text(context,text.constData(),text.size(),SQLITE_TRANSIENT);
@@ -235,7 +282,9 @@ inline void resultGuard(sqlite3_context* context,int count,sqlite3_value** value
         const auto procedure=registry.procedures.value(name);
         if(!procedure.module || !procedure.function || procedure.ambiguous || procedure.resultType!=expected || !registry.registered.contains(name))
             throw VbaRuntimeError(3251,"VBA SQL function result declaration changed; reprepare required");
-        sqlite3_result_value(context,values[2]);
+        if(expected=="currency" && sqlite3_value_type(values[2])!=SQLITE_NULL)
+            sqlite3_result_int64(context,currencyUnits(values[2]));
+        else sqlite3_result_value(context,values[2]);
     } catch(const VbaRuntimeError& error) { failure(context,error.number); }
       catch(...) { sqlite3_result_error(context,"Native VBA SQL result declaration failed",-1); }
 }
@@ -273,8 +322,11 @@ inline void install(QSqlDatabase db,sqlite3* native) {
             },token)!=SQLITE_OK) {
             registry->lifetime->alive=false; throw VbaRuntimeError(3251,"VBA SQL statement generation unavailable");
         }
+        if(sqlite3_create_function_v2(native,"linaccess_vba_arg_currency",2,SQLITE_UTF8|SQLITE_RESULT_SUBTYPE,
+            nullptr,&currencyArgument,nullptr,nullptr,nullptr)!=SQLITE_OK)
+            throw VbaRuntimeError(3251,"VBA SQL Currency argument registration failed");
         auto* guard=new TraceBinding{registry,registry->lifetime};
-        if(sqlite3_create_function_v2(native,"linaccess_vba_result",3,SQLITE_UTF8,guard,&resultGuard,nullptr,nullptr,
+        if(sqlite3_create_function_v2(native,"linaccess_vba_result",3,SQLITE_UTF8|SQLITE_SUBTYPE,guard,&resultGuard,nullptr,nullptr,
             [](void* pointer) { delete static_cast<TraceBinding*>(pointer); })!=SQLITE_OK)
             throw VbaRuntimeError(3251,"VBA SQL result guard registration failed");
         registry->statementEpoch=0; registry->observedEpoch=std::numeric_limits<quint64>::max();
@@ -302,10 +354,18 @@ inline void install(QSqlDatabase db,sqlite3* native) {
     functions.finish();
     for(auto it=registry->procedures.cbegin();it!=registry->procedures.cend();++it) {
         if(!it->function || registry->registered.contains(it.key()) || occupied.contains(it.key())) continue;
-        const auto name=it.key().toUtf8(); auto* binding=new Binding{registry,registry->lifetime,it.key()};
-        if(sqlite3_create_function_v2(native,name.constData(),-1,SQLITE_UTF8,binding,&invoke,nullptr,nullptr,
-            [](void* pointer) { delete static_cast<Binding*>(pointer); })!=SQLITE_OK)
-            throw VbaRuntimeError(3251,"VBA SQL function registration failed");
+        const auto reserved="linaccess_vba_currency_"+it.key();
+        if(occupied.contains(reserved)) throw VbaRuntimeError(3251,"VBA SQL Currency adapter name unavailable");
+        // Register both entry points once. Prepared statements may outlive
+        // a module edit that changes the declared return type in either direction.
+        for(const bool currency:{false,true}) {
+            const auto name=(currency ? reserved : it.key()).toUtf8();
+            auto* binding=new Binding{registry,registry->lifetime,it.key(),currency};
+            const int flags=SQLITE_UTF8|SQLITE_SUBTYPE|(currency ? SQLITE_RESULT_SUBTYPE : 0);
+            if(sqlite3_create_function_v2(native,name.constData(),-1,flags,binding,&invoke,nullptr,nullptr,
+                [](void* pointer) { delete static_cast<Binding*>(pointer); })!=SQLITE_OK)
+                throw VbaRuntimeError(3251,"VBA SQL function registration failed");
+        }
         registry->registered.insert(it.key());
     }
 }

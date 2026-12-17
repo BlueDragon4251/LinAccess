@@ -93,6 +93,7 @@
 #include <QPrintDialog>
 #include <QPrintPreviewWidget>
 #include <QPushButton>
+#include <QSqlDriver>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSqlQueryModel>
@@ -200,6 +201,21 @@ QVariantMap tableModelFailure(linaccess::AccessTableModel* model,int fallback) {
 void messageError(QWidget* parent, const QString& explanation) {
     QMessageBox::critical(parent, "LinAccess — Fehler", explanation);
 }
+void showMacroOutcome(MainWindow* window,const QString& name,const QVariantMap& result) {
+    if(const int error=result.value("error").toInt()) {
+        QMessageBox failure(QMessageBox::Critical,"Makro fehlgeschlagen",{},QMessageBox::Ok,window);
+        failure.setTextFormat(Qt::PlainText);
+        failure.setText(QString("Fehler %1: %2").arg(error).arg(result.value("description").toString()));
+        failure.exec();
+    } else window->statusBar()->showMessage(result.value("stopped").toBool() ? "Makroausführung beendet." : "Makro ausgeführt: "+name);
+}
+void checkImportedMacro(QSqlDatabase db,const QString& name,const QByteArray& shown) {
+    if(!linaccess::nativeMacroNameValid(name) || !linaccess::nativeMacroCatalogName(db,name).isEmpty())
+        throw linaccess::VbaRuntimeError(3251,"Der Name bezeichnet kein eindeutiges importiertes Makro.");
+    QByteArray revision;
+    (void)linaccess::loadNativeMacro(db,name,&revision);
+    if(revision!=shown) throw linaccess::VbaRuntimeError(3420,"Die Makroquelle hat sich geändert. Bitte erneut öffnen.");
+}
 QPushButton* addButton(QBoxLayout* layout, const QString& name) {
     auto* button = new QPushButton(name);
     layout->addWidget(button);
@@ -300,6 +316,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     action("Öffnen", [this] { chooseDatabase(); });
     action("Access untersuchen", [this] { inspectAccess(); });
     action("Bridge-Export öffnen", [this] { inspectBridgeExport(); });
+    action("Makros aus MDB ergänzen", [this] {
+        if(!hasProject()) return;
+        const auto path=QFileDialog::getOpenFileName(this,"Jet-4-Makros prüfen",{},"Microsoft Access (*.mdb *.MDB)");
+        if(path.isEmpty()) return;
+        BridgeImporter dialog(path,db_,this);
+        dialog.exec();
+        refreshExplorer();
+    });
     toolbar->addSeparator();
     action("+ Tabelle", [this] { newTable(); });
     action("+ Abfrage", [this] { editQuery(); });
@@ -408,13 +432,30 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     });
     connect(viewMenu,&QMenu::aboutToShow,this,[deleteObject,selectedOwned] {deleteObject->setEnabled(selectedOwned());});
     auto* runMacro=viewMenu->addAction("Ausgewähltes Makro ausführen");runMacro->setObjectName("native-macro-run");
-    const auto canRunMacro=[this] {const auto* item=explorer_->currentItem();return db_.isOpen() && !QApplication::activeModalWidget() && queryExecutionDepth_==0 && macroExecutionDepth_==0 && !linaccess::nativeProjectMacrosActive(db_) && item && item->data(0,Qt::UserRole).toString()=="macro";};
+    const auto canRunMacro=[this] {
+        const auto* item=explorer_->currentItem();
+        return db_.isOpen() && !QApplication::activeModalWidget() && queryExecutionDepth_==0 && macroExecutionDepth_==0
+            && !linaccess::nativeProjectMacrosActive(db_) && item && item->data(0,Qt::UserRole+2).toString()=="macro"
+            && !item->data(0,Qt::UserRole+4).toBool();
+    };
     const auto updateRunMacro=[runMacro,canRunMacro] {runMacro->setEnabled(canRunMacro());};updateRunMacro();
     connect(viewMenu,&QMenu::aboutToShow,this,updateRunMacro);connect(explorer_,&QTreeWidget::currentItemChanged,this,updateRunMacro);
-    connect(runMacro,&QAction::triggered,this,[this,canRunMacro] {
-        if(!canRunMacro()) return;const auto name=explorer_->currentItem()->text(0);const auto result=runProjectMacro(name);
-        if(const int error=result.value("error").toInt()) messageError(this,QString("Fehler %1: %2").arg(error).arg(result.value("description").toString()));
-        else statusBar()->showMessage(result.value("stopped").toBool() ? "Makroausführung beendet." : "Makro ausgeführt: "+name);
+    connect(runMacro,&QAction::triggered,this,[this,canRunMacro,updateRunMacro] {
+        if(!canRunMacro()) return;
+        // The explorer refreshes while the dispatch guard is still active.
+        const auto restoreAction=qScopeGuard(updateRunMacro);
+        const auto* item=explorer_->currentItem();
+        if(item->data(0,Qt::UserRole).toString()=="access_artifact") {
+            showAccessArtifact(item->data(0,Qt::UserRole+1).toInt());
+            return;
+        }
+        const auto name=item->text(0);
+        // A stale native tree entry must not fall through to an import.
+        try {
+            if(linaccess::nativeMacroCatalogName(db_,name)!=name)
+                throw linaccess::VbaRuntimeError(3420,"Makroauswahl ist veraltet. Bitte aktualisieren.");
+        } catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));return;}
+        showMacroOutcome(this,name,runProjectMacro(name));
     });
     auto* editRelations=viewMenu->addAction("&Beziehungen bearbeiten...");editRelations->setObjectName("native-relations-edit");
     connect(editRelations,&QAction::triggered,this,[this] {
@@ -1641,6 +1682,12 @@ void MainWindow::openDatabase(const QString& path) {
         if(!startup.isEmpty()) {
             if(bypassStartup) {setProperty("la_startup_macro_status","bypassed");statusBar()->showMessage("AutoExec mit Umschalttaste übersprungen.");}
             else {
+                // Prevent a nested RunMacro from silently starting an imported
+                // source during native AutoExec, including calls from VBA.
+                const QPointer<QSqlDriver> driver=db_.driver();
+                const auto previous=driver->property("la_native_autoexec_active");
+                driver->setProperty("la_native_autoexec_active",true);
+                const auto restore=qScopeGuard([&] {if(driver) driver->setProperty("la_native_autoexec_active",previous);});
                 const auto outcome=runProjectMacro(startup);
                 if(const int error=outcome.value("error").toInt()) throw linaccess::VbaRuntimeError(error,outcome.value("description").toString().toStdString());
                 const bool stopped=outcome.value("stopped").toBool();setProperty("la_startup_macro_status",stopped ? "stopped" : "completed");statusBar()->showMessage(stopped ? "AutoExec beendet." : "AutoExec ausgeführt.");
@@ -1734,7 +1781,7 @@ void MainWindow::refreshExplorer() {
         auto* accessGroup = new QTreeWidgetItem(explorer_, {"Weitere Access-Quellobjekte"});
         while (artifacts.next()) {
             const auto kind=artifacts.value(1).toString();
-            const bool selectable=kind=="form" || kind=="report" || kind=="query";
+            const bool selectable=kind=="form" || kind=="report" || kind=="query" || kind=="macro";
             auto* item = new QTreeWidgetItem(selectable ? groups.value(kind) : accessGroup, {
                 artifacts.value(1).toString() + ": " + artifacts.value(2).toString()
                 + " [" + artifacts.value(3).toString() + "]"});
@@ -1816,11 +1863,67 @@ void MainWindow::showAccessArtifact(int id) {
     if (!detail.isEmpty()) outer->addWidget(new QLabel(detail));
     auto* source = new QPlainTextEdit(&dialog);
     source->setReadOnly(true);
-    source->setPlainText((kind == "vba"
-        ? linaccess::decodeVbaSource(bytes.left(512 * 1024))
-        : QString::fromUtf8(bytes.left(512 * 1024)))
-        + (bytes.size() > 512 * 1024 ? "\n\n[Vorschau gekürzt; Originalbytes bleiben gespeichert]" : ""));
+    const int previewLimit=kind=="macro" ? 1024*1024 : 512*1024;
+    source->setPlainText((kind == "vba" || format == "access-saveastext"
+        ? linaccess::decodeVbaSource(bytes.left(previewLimit))
+        : QString::fromUtf8(bytes.left(previewLimit)))
+        + (bytes.size() > previewLimit ? "\n\n[Vorschau gekürzt; Originalbytes bleiben gespeichert]" : ""));
     outer->addWidget(source);
+    if(kind=="macro") {
+        auto* notice=new QLabel(&dialog);
+        notice->setObjectName("imported-macro-status");
+        notice->setTextFormat(Qt::PlainText);
+        notice->setWordWrap(true);
+        outer->addWidget(notice);
+        auto* run=addButton(outer,"Importiertes Makro ausführen…");
+        run->setObjectName("imported-macro-run");
+        run->setAutoDefault(false);
+        run->setEnabled(false);
+        if(status!="source_only" || format!="access-saveastext" || bytes.isEmpty()) {
+            notice->setText("Keine ausführbare Access-Makroquelle verfügbar.");
+        } else try {
+            checkImportedMacro(db_,artifactName,bytes);
+            notice->setText("Prüfen Sie vor dem Start den Quelltext. Bei Makrogruppen startet das erste Teilmakro.");
+            run->setEnabled(true);
+        } catch(const linaccess::VbaRuntimeError& error) {
+            notice->setText(QString("Makro nicht ausführbar (Fehler %1). %2").arg(error.number).arg(QString::fromUtf8(error.what())));
+        }
+        const auto generation=property("la_project_generation");
+        const auto identity=db_.databaseName();
+        bool confirmed=false;
+        connect(run,&QPushButton::clicked,&dialog,[&] {
+            QMessageBox prompt(QMessageBox::Warning,"Importiertes Makro ausführen",{},QMessageBox::Yes|QMessageBox::No,&dialog);
+            prompt.setObjectName("imported-macro-confirm");
+            prompt.setTextFormat(Qt::PlainText);
+            prompt.setText("Das importierte Makro „"+artifactName+"“ kann Daten ändern oder löschen und weiteren Code ausführen. "
+                           "Starten Sie es nur, wenn Sie der Quelle vertrauen. Jetzt ausführen?");
+            prompt.setDefaultButton(QMessageBox::No);
+            if(prompt.exec()!=QMessageBox::Yes) return;
+            confirmed=true;
+            dialog.accept();
+        });
+        if(dialog.exec()!=QDialog::Accepted || !confirmed) return;
+        try {
+            if(!db_.isOpen() || db_.databaseName()!=identity || property("la_project_generation")!=generation)
+                throw linaccess::VbaRuntimeError(3420,"Das Projekt hat sich geändert.");
+            checkImportedMacro(db_,artifactName,bytes);
+            // Bind the runner's own catalog read to exactly what was shown.
+            const QPointer<QSqlDriver> driver=db_.driver();
+            const auto priorName=driver->property("la_reviewed_macro_name");
+            const auto priorSource=driver->property("la_reviewed_macro_source");
+            const auto restore=qScopeGuard([&] {
+                if(!driver) return;
+                driver->setProperty("la_reviewed_macro_name",priorName);
+                driver->setProperty("la_reviewed_macro_source",priorSource);
+            });
+            driver->setProperty("la_reviewed_macro_name",artifactName);
+            driver->setProperty("la_reviewed_macro_source",bytes);
+            showMacroOutcome(this,artifactName,runProjectMacro(artifactName));
+        } catch(const linaccess::VbaRuntimeError& error) {
+            showMacroOutcome(this,artifactName,tableCommandFailure(error.number,QString::fromUtf8(error.what())));
+        }
+        return;
+    }
     if (kind == "query" && status == "source_only" && !bytes.isEmpty()) {
         auto* execute = new QPushButton("Abfrage ausführen", &dialog);
         outer->addWidget(execute);

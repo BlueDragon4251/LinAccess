@@ -9,6 +9,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <cmath>
 #include <optional>
 #include <functional>
 #include <limits>
@@ -79,8 +80,9 @@ int main(int argc,char** argv) {
     assert(exactField->member("Value",{}).kind==VbaValue::Kind::Currency && exactField->scalarValue().currencyUnits==maximum);
     assert(exactField->member("Type",{}).number==5 && exactField->member("Size",{}).number==8);
     assert(exactRows->member("Fields",{VbaValue::string("other")}).object->scalarValue().currencyUnits==minimum);
-    expect([&] {exactRows->member("FindFirst",{VbaValue::string("amount > 0")});},3251);
-    assert(exactField->scalarValue().currencyUnits==maximum);
+    exactRows->member("FindFirst",{VbaValue::string("amount > 0")});
+    assert(!exactRows->member("NoMatch",{}).truthy() && exactField->scalarValue().currencyUnits==maximum);
+    expect([&] {exactRows->member("FindFirst",{VbaValue::string("amount > 0.5")});},3251);
     exactRows->member("FindFirst",{VbaValue::string("amount > CDec('922337203685477.5806') AND other < CCur(0)")});assert(!exactRows->member("NoMatch",{}).truthy() && exactField->scalarValue().currencyUnits==maximum);
     exactRows->assign("Filter",VbaValue::string("amount > CDec('922337203685477.5806') AND other < CCur(0)"));exactRows->assign("Sort",VbaValue::string("amount DESC,other ASC"));auto exactSnapshot=exactRows->member("OpenRecordset",{VbaValue::integer(4)}).object;assert(exactSnapshot->member("RecordCount",{}).asNumber()==1 && exactSnapshot->item("amount").currencyUnits==maximum && exactSnapshot->item("other").currencyUnits==minimum && !exactSnapshot->member("Updatable",{}).truthy());exactSnapshot->member("FindLast",{VbaValue::string("CStr(amount)='922337203685477.5807'")});assert(!exactSnapshot->member("NoMatch",{}).truthy());exactSnapshot->member("Close",{});
     exactRows->member("Close",{});
@@ -96,7 +98,9 @@ int main(int argc,char** argv) {
     linaccess::AccessQueryModel exactModel;exactModel.execute(db,projection,exactValues);
     assert(exactModel.data(exactModel.index(0,0)).toString()=="922337203685477.5807");
     assert(exactModel.clipboardText(exactModel.index(0,1))=="-922337203685477.5808");
-    expect([&] {(void)linaccess::filterAccessQueryPlan(db,exactPlan,"amount > 1");},3251);
+    const auto literalFilter=linaccess::filterAccessQueryPlan(db,exactPlan,"amount > 1");
+    assert(linaccess::executeAccessQueryPlan(db,literalFilter,linaccess::bindAccessQueryParameters(literalFilter,exactValues)).rows.size()==1);
+    expect([&] {(void)linaccess::filterAccessQueryPlan(db,exactPlan,"amount > 1.5");},3251);
     linaccess::AccessQueryModel sameName; sameName.execute(db,"PARAMETERS p Currency; SELECT p AS p",{{"p",exactValues.value("p")}});
     assert(sameName.clipboardText(sameName.index(0,0))=="922337203685477.5807");
     auto derived=linaccess::filterAccessQueryPlan(db,exactPlan,"amount>other AND amount>=CDec('922337203685477.5807') AND CStr(CVar(amount))='922337203685477.5807'");derived=linaccess::sortAccessQueryPlan(db,derived,"other ASC,amount DESC");const auto derivedResult=linaccess::executeAccessQueryPlan(db,derived,linaccess::bindAccessQueryParameters(derived,exactValues));assert(derivedResult.rows.size()==1 && derivedResult.rows[0][0].toLongLong()==maximum && derivedResult.rows[0][1].toLongLong()==minimum);
@@ -120,10 +124,34 @@ int main(int argc,char** argv) {
     assert(sql.exec("CREATE TABLE currency_integral(amount CURRENCY_TICKS,qty INTEGER4,byte_value INTEGER1,small_value INTEGER2,flag BOOL)"));assert(sql.exec("INSERT INTO currency_integral VALUES(10001,2,255,-2,1),(NULL,NULL,NULL,NULL,NULL)"));sql.finish();
     const auto integralMoney=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT amount+qty AS added,qty-amount AS subtracted,amount*qty AS multiplied,byte_value+amount AS byte_added,small_value*amount AS short_product,amount+flag AS logical_added FROM currency_integral"),{});assert(integralMoney.columnTypes==QVector<QString>(6,"CURRENCY_TICKS") && integralMoney.rows.size()==2);const QVector<qint64> integralExpected{30001,9999,20002,2560001,-20002,1};for(int col=0;col<6;++col) assert(integralMoney.rows[0][col].toLongLong()==integralExpected[col] && integralMoney.rows[1][col].isNull());
     const auto integralPredicates=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT amount<qty AS smaller,qty>amount AS larger,amount BETWEEN CLng(1) AND CInt(2) AS inside,amount IN(CLng(1),CCur('1.0001')) AS included FROM currency_integral WHERE qty=2"),{});assert(integralPredicates.rows.size()==1);for(const auto& value:integralPredicates.rows[0]) assert(value.toInt()==-1);
-    expect([&]{(void)linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT amount*2 FROM currency_integral"),{});},3251);
+    const auto literals=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(
+        "SELECT amount*2 AS product,amount+1 AS plusone,(-1)-amount AS diff,amount+(-2147483648) AS low,"
+        "2147483647+amount AS high FROM currency_integral ORDER BY qty DESC"),{});
+    assert(literals.columnTypes==QVector<QString>(5,"CURRENCY_TICKS") && literals.rows.size()==2);
+    const QVector<qint64> expectedTicks{20002,20001,-20001,-21474836469999LL,21474836480001LL};
+    for(int col=0;col<expectedTicks.size();++col)
+        assert(literals.rows[0][col].toLongLong()==expectedTicks[col] && literals.rows[1][col].isNull());
+    const auto literalPredicate=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(
+        "SELECT amount>1 AS above,2>amount AS below,amount BETWEEN -1 AND +2 AS inside,"
+        "amount NOT IN (1,2,-3) AS outside FROM currency_integral WHERE amount<2"),{});
+    assert(literalPredicate.rows.size()==1);
+    for(const auto& value:literalPredicate.rows[0]) assert(value.toInt()==-1);
+    for(const auto* unsupported:{"SELECT amount*2.5 FROM currency_integral","SELECT amount+2147483648 FROM currency_integral",
+                                "SELECT amount-(-2147483649) FROM currency_integral","SELECT amount='1' FROM currency_integral"})
+        expect([&]{(void)linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(unsupported),{});},3251);
     linaccess::makeDaoDatabase(db)->member("Execute",{VbaValue::string("UPDATE currency_integral SET amount=amount*qty WHERE qty=2")});assert(sql.exec("SELECT amount FROM currency_integral WHERE qty=2") && sql.next() && sql.value(0).toLongLong()==20002);sql.finish();
     assert(sql.exec("INSERT INTO currency_integral VALUES(9223372036854775807,2,0,0,0)"));sql.finish();expect([&]{linaccess::makeDaoDatabase(db)->member("Execute",{VbaValue::string("UPDATE currency_integral SET amount=amount*qty WHERE qty=2")});},6);assert(sql.exec("SELECT amount FROM currency_integral WHERE rowid=1") && sql.next() && sql.value(0).toLongLong()==20002);sql.finish();
     assert(sql.exec("CREATE TABLE currency_branches(id INTEGER4,exact CURRENCY_TICKS,legacy CURRENCY_REAL,selector CURRENCY_TICKS)"));assert(sql.exec("INSERT INTO currency_branches VALUES(1,9223372036854775807,1.25,10000),(2,NULL,2.5,20000)"));sql.finish();
+    const auto integralBranches=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(
+        "SELECT Nz(exact,2) AS replaced,IIf(id=1,exact,-3) AS conditional,Choose(id,exact,(+4)) AS chosen,"
+        "Switch(id=1,exact,True,id) AS switched FROM currency_branches ORDER BY id"),{});
+    assert(integralBranches.columnTypes==QVector<QString>(4,"CURRENCY_TICKS") && integralBranches.rows.size()==2);
+    const QVector<qint64> branchTicks{20000,-30000,40000,20000};
+    for(int col=0;col<branchTicks.size();++col)
+        assert(integralBranches.rows[0][col].toLongLong()==maximum && integralBranches.rows[1][col].toLongLong()==branchTicks[col]);
+    const auto rawBranch=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(
+        "SELECT IIf(True,9007199254740993,0) AS whole,VarType(Nz(exact,0)) AS kind FROM currency_branches WHERE id=2"),{});
+    assert(rawBranch.rows.size()==1 && rawBranch.rows[0][0].toLongLong()==9007199254740993LL && rawBranch.rows[0][1].toInt()==6);
     const auto moneyBranches=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT Nz(exact,legacy) AS replaced,IIf(id=1,exact,legacy) AS conditional,Choose(id,exact,legacy) AS chosen,Switch(id=1,exact,True,legacy) AS switched FROM currency_branches ORDER BY id"),{});assert(moneyBranches.columnTypes==QVector<QString>(4,"CURRENCY_TICKS") && moneyBranches.rows.size()==2);for(int col=0;col<4;++col) assert(moneyBranches.rows[0][col].toLongLong()==maximum && moneyBranches.rows[1][col].toLongLong()==25000);
     const auto moneyControls=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT Choose(selector,legacy,CCur('3.75')) AS chosen,IIf(selector,legacy,CCur('3.75')) AS conditional,Switch(selector,legacy,True,CCur('3.75')) AS switched,Round(legacy,selector) AS rounded FROM currency_branches ORDER BY id"),{});assert(moneyControls.columnTypes==QVector<QString>(4,"CURRENCY_REAL") && moneyControls.rows.size()==2 && moneyControls.rows[0][0].toDouble()==1.25 && moneyControls.rows[1][0].toDouble()==3.75 && moneyControls.rows[0][1].toDouble()==1.25 && moneyControls.rows[1][1].toDouble()==2.5 && moneyControls.rows[0][2].toDouble()==1.25 && moneyControls.rows[1][2].toDouble()==2.5 && moneyControls.rows[0][3].toDouble()==1.2 && moneyControls.rows[1][3].toDouble()==2.5);
     const auto moneyBranchText=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT CStr(Nz(exact,legacy)) AS text_value FROM currency_branches ORDER BY id"),{});assert(moneyBranchText.rows[0][0].toString()=="922337203685477.5807" && moneyBranchText.rows[1][0].toString()=="2.5");
@@ -153,6 +181,47 @@ int main(int argc,char** argv) {
     expect([&]{execute("INSERT INTO legacy_currency_target(amount) SELECT amount FROM full_currency_target WHERE id=11");},3251);assert(sql.exec("SELECT COUNT(*) FROM legacy_currency_target") && sql.next() && sql.value(0).toInt()==1);sql.finish();
     expect([&]{execute("INSERT INTO full_currency_target(id,amount) SELECT 99,t.amount FROM full_currency_target AS t INNER JOIN currency_binary_input AS b ON t.id=b.id");},3251);expect([&]{execute("INSERT INTO full_currency_target DEFAULT VALUES RETURNING amount");},3251);
     execute("UPDATE full_currency_target SET amount=NULL WHERE id=11");assert(sql.exec("SELECT amount FROM full_currency_target WHERE id=11") && sql.next() && sql.value(0).isNull());sql.finish();assert(sql.exec("SELECT COUNT(*) FROM full_currency_target") && sql.next() && sql.value(0).toInt()==6);sql.finish();
+    // A wildcard must neither skip adjacent arithmetic nor rescale a
+    // computed Currency when a subsequent INSERT reads the projection.
+    assert(sql.exec("CREATE TABLE tiny_payments(id INTEGER4,amount CURRENCY_TICKS)"));
+    assert(sql.exec("INSERT INTO tiny_payments VALUES(1,1),(2,10000)"));
+    assert(sql.exec("CREATE TABLE paid(id INTEGER4,amount CURRENCY_TICKS,total CURRENCY_TICKS)"));
+    execute("INSERT INTO paid SELECT *,amount+1 AS total FROM tiny_payments");
+    assert(sql.exec("SELECT amount,total FROM paid ORDER BY id") && sql.next());
+    assert(sql.value(0).toLongLong()==1 && sql.value(1).toLongLong()==10001);
+    assert(sql.next() && sql.value(0).toLongLong()==10000 && sql.value(1).toLongLong()==20000);
+    sql.finish();
+    const auto readPayments=[&](const QString& query) {
+        return linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(query),{});
+    };
+    for(const auto* query:{"SELECT p.*,p.amount+CCur(1) AS total FROM tiny_payments AS p ORDER BY id",
+                           "SELECT * FROM (SELECT id,amount,amount+1 AS total FROM tiny_payments) AS p ORDER BY id",
+                           "SELECT * FROM [SELECT id,amount,amount+1 AS total FROM tiny_payments]. AS p ORDER BY id"}) {
+        const auto amounts=readPayments(query);
+        assert(amounts.rows.size()==2 && amounts.rows[0][2].toLongLong()==10001 && amounts.rows[1][2].toLongLong()==20000);
+        assert(amounts.types.value("amount")=="CURRENCY_TICKS" && amounts.types.value("total")=="CURRENCY_TICKS");
+    }
+    assert(sql.exec("CREATE TABLE whole_payments(n INTEGER4)") && sql.exec("INSERT INTO whole_payments VALUES(1)"));
+    const auto matched=readPayments("SELECT p.id FROM tiny_payments AS p INNER JOIN whole_payments AS w ON p.amount=w.n WHERE w.n=1");
+    assert(matched.rows.size()==1 && matched.rows[0][0].toInt()==2);
+    assert(sql.exec("CREATE TABLE factors(id INTEGER4,rate DOUBLE)"));
+    assert(sql.exec("INSERT INTO factors VALUES(1,1.5),(2,2.25)"));
+    const auto mixed=readPayments(
+        "SELECT p.amount AS gross, IIf(w.n=1,gross/(1+(w.n/10)),0) AS net, "
+        "IIf(w.n=1,net*(w.n/10),0) AS tax, p.amount*f.rate AS scaled, "
+        "IIf(p.id=2,f.rate,p.amount) AS choice FROM (tiny_payments AS p "
+        "INNER JOIN factors AS f ON p.id=f.id) INNER JOIN whole_payments AS w ON w.n=1 ORDER BY p.id");
+    assert(mixed.rows.size()==2 && mixed.types.value("gross")=="CURRENCY_TICKS");
+    for(const auto* col:{"net","tax","scaled","choice"}) assert(mixed.types.value(col)=="DOUBLE");
+    assert(std::abs(mixed.rows[1][1].toDouble()-1.0/1.1)<1e-14);
+    assert(std::abs(mixed.rows[1][2].toDouble()-0.1/1.1)<1e-14);
+    assert(std::abs(mixed.rows[0][3].toDouble()-0.00015)<1e-16);
+    assert(mixed.rows[0][4].toDouble()==0.0001 && mixed.rows[1][4].toDouble()==2.25);
+    assert(sql.exec("INSERT INTO tiny_payments VALUES(3,NULL)"));
+    const auto nulls=readPayments("SELECT amount/2 AS half FROM tiny_payments WHERE id=3");
+    assert(nulls.rows.size()==1 && nulls.rows[0][0].isNull() && nulls.types.value("half")=="DOUBLE");
+    assert(sql.exec("CREATE VIEW unproven AS SELECT amount+1 AS x FROM tiny_payments"));
+    expect([&]{(void)readPayments("SELECT x+1 FROM unproven");},3251);
     // Exact parameter-only arithmetic never passes through the REAL money adapter.
     const QString arithmetic="PARAMETERS p Currency,q Money; SELECT ([p]+[q]) AS amount,[p]-[q] AS difference,[p]*[q] AS product";
     const auto arithmeticPlan=linaccess::compileAccessQuery(arithmetic);assert(arithmeticPlan.resultTypes==QVector<QString>({"CURRENCY_TICKS","CURRENCY_TICKS","CURRENCY_TICKS"}));
@@ -173,7 +242,9 @@ int main(int argc,char** argv) {
     expect([&]{(void)exactRun("p*q AS value",{{"p",exactValues.value("p")},{"q",QString("2")}});},6);
     expect([&]{(void)exactRun("-p AS value",{{"p",exactValues.value("q")},{"q",QString("0")}});},6);
     auto changedArithmetic=arithmeticPlan;changedArithmetic.source="PARAMETERS p Currency,q Money; SELECT ([p]-[q]) AS amount,[p]-[q] AS difference,[p]*[q] AS product";expect([&]{(void)linaccess::bindAccessQueryParameters(changedArithmetic,arithmeticValues);},3251);
-    expect([&]{(void)linaccess::filterAccessQueryPlan(db,arithmeticPlan,"amount > 1");},3251);
+    const auto filteredArithmetic=linaccess::filterAccessQueryPlan(db,arithmeticPlan,"amount > 1");
+    assert(linaccess::executeAccessQueryPlan(db,filteredArithmetic,linaccess::bindAccessQueryParameters(filteredArithmetic,{{"p",QString("0.4")},{"q",QString("0.6")}})).rows.isEmpty());
+    expect([&]{(void)linaccess::filterAccessQueryPlan(db,arithmeticPlan,"amount > 1.5");},3251);
     exact->member("Close",{});
     const auto like=linaccess::compileAccessQuery("PARAMETERS p Currency; SELECT amount FROM cash WHERE amount Like p");
     expect([&] { (void)linaccess::bindAccessQueryParameters(like,{{"p",0.5}}); },3251);

@@ -113,6 +113,14 @@ VbaValue stringLongResult(std::size_t value) {
     if(value>static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) throw error("String result exceeds VBA Long",6);
     return VbaValue::longInteger(static_cast<std::int32_t>(value));
 }
+// VBA 6 scalar storage widths are independent of the native C++ ABI.
+std::optional<std::int32_t> declaredScalarWidth(std::string_view type) {
+    if(type=="byte") return 1;
+    if(type=="boolean" || type=="integer") return 2;
+    if(type=="long" || type=="single") return 4;
+    if(type=="currency" || type=="date" || type=="double") return 8;
+    return {};
+}
 VbaValue nativeFileInformation(const VbaValue& input,bool modifiedTime) {
     const auto text=coerceVbaModuleValue(input,"string").asText();
     if(text.find('\0')!=std::string::npos || text.find_first_of("*?")!=std::string::npos) throw error("Invalid native file pathname",52);
@@ -2657,28 +2665,36 @@ private:
                 }
                 return result;
             }
-            if(word=="lenb") {
+            if(word=="lenb" || (word=="len" && one)) {
                 if(!host_) return {};
-                if(args.size()!=1 || omitted[0]) throw error("LenB requires one argument",450);
+                if(!one || omitted[0]) throw error("Length function requires one argument",450);
                 const auto scalar=scalarObjectValue(args[0]);
                 if(scalar.kind==VbaValue::Kind::Null) return {};
                 if(scalar.kind==VbaValue::Kind::Empty) return VbaValue::longInteger(0);
+                // Only a direct variable reference proves its storage layout. A
+                // Variant containing Currency still follows the value path.
+                if(!accessExpression_ && !jetEval_ && !isVbaArray(args[0]) && args[0].kind!=VbaValue::Kind::Object) {
+                    std::optional<std::string> declaration;
+                    if(arrayReferences[0]) declaration=arrayReferences[0]->elementType;
+                    else if(resolver_.variableDeclaredType && !references[0].empty() && locals_.contains(lower(references[0])))
+                        declaration=resolver_.variableDeclaredType(references[0]);
+                    if(declaration) if(const auto width=declaredScalarWidth(*declaration)) return VbaValue::longInteger(*width);
+                }
+                if(word=="len") {
+                    if(scalar.kind==VbaValue::Kind::Date) return VbaValue::longInteger(8);
+                    return stringLongResult(vbaStringCodeUnits(scalar.asText()));
+                }
                 if(scalar.kind!=VbaValue::Kind::Text) throw error("LenB non-string storage layout is not implemented",3251);
                 const auto units=vbaStringCodeUnits(scalar.text);
                 if(units>static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()/2)) throw error("LenB result overflow",6);
                 return VbaValue::longInteger(static_cast<std::int32_t>(units*2));
             }
-            if ((word == "isnull" || word == "isempty" || word == "len" || word == "cstr"
+            if ((word == "isnull" || word == "isempty" || word == "cstr"
                 || word == "isnumeric") && one) {
                 if (!host_) return {};
                 const auto& value = args[0];
                 if (word == "isnull") return VbaValue::logical(value.kind == VbaValue::Kind::Null);
                 if (word == "isempty") return VbaValue::logical(value.kind == VbaValue::Kind::Empty);
-                if (word == "len") {
-                    const auto scalar=scalarObjectValue(value);
-                    if(scalar.kind==VbaValue::Kind::Date) return VbaValue::longInteger(8);
-                    return scalar.kind==VbaValue::Kind::Null ? VbaValue{} : stringLongResult(vbaStringCodeUnits(scalar.asText()));
-                }
                 if (word == "cstr") {
                     if (value.kind==VbaValue::Kind::Error) return literalValue(VbaValue::string("Error "+std::to_string(value.errorNumber)));
                     if (value.kind == VbaValue::Kind::Null) throw error("VBA: Ungültige Verwendung von Null", 94);

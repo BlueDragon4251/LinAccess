@@ -22,6 +22,48 @@ int main(int argc,char** argv) {
     const auto query=[&](const std::string& source) { return database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string(source)}).object; };
     const auto execute=[&](const std::string& source) { auto definition=query(source); definition->member("Execute",{}); return definition->member("RecordsAffected",{}).asNumber(); };
     const auto stored=[&](int id,const QString& column="a") { assert(sql.exec("SELECT "+column+" FROM cash WHERE id="+QString::number(id)) && sql.next()); const auto value=sql.value(0); sql.finish(); return value; };
+    // Both SQLite quote styles in relation position must retain the scale of
+    // stored MONEY. Literals in the same statement stay ordinary text.
+    assert(sql.exec("CREATE TABLE [quoted cash](id INTEGER4,amount CURRENCY_TICKS,note TEXT)"));
+    const auto ticks=[&](int id) {
+        assert(sql.exec("SELECT amount,note,typeof(amount) FROM [quoted cash] WHERE id="+QString::number(id)) && sql.next());
+        assert(sql.value(1).toString()=="quoted cash" && sql.value(2).toString()=="integer");
+        const auto result=sql.value(0).toLongLong();
+        assert(!sql.next());
+        sql.finish();
+        return result;
+    };
+    for(const std::string table:{"[quoted cash]","\"quoted cash\"","'quoted cash'"}) {
+        assert(execute("INSERT INTO "+table+"(id,amount,note) VALUES(1,CCur('0.0001'),\"quoted cash\")")==1);
+        assert(ticks(1)==1);
+        assert(execute("UPDATE "+table+" SET amount=amount+CCur(1) WHERE id=1")==1);
+        assert(ticks(1)==10001);
+        assert(execute("INSERT INTO "+table+" SELECT 2,amount+CCur(1),note FROM "+table+" WHERE id=1")==1);
+        assert(ticks(2)==20001);
+        assert(execute("DELETE * FROM "+table+" WHERE amount=CCur('1.0001')")==1);
+        assert(ticks(2)==20001);
+        assert(execute("DELETE FROM "+table)==1);
+    }
+    assert(sql.exec("INSERT INTO [quoted cash] VALUES(1,1,'quoted cash')"));
+    assert(sql.exec("CREATE VIEW money_expr AS SELECT amount+1 AS unsafe FROM [quoted cash]"));
+    assert(sql.exec("CREATE TEMP VIEW money_outer AS SELECT unsafe FROM money_expr"));
+    assert(sql.exec("CREATE TABLE money_copy(value)"));
+    assert(sql.exec("CREATE TABLE money_aux(k INTEGER)"));
+    assert(sql.exec("INSERT INTO money_aux VALUES(1)"));
+    sql.finish();
+    for(const auto* unsafe:{
+        "UPDATE 'quoted cash' SET amount=(SELECT 2)",
+        "UPDATE main.\"quoted cash\" SET amount=(SELECT 2)",
+        "INSERT INTO money_copy SELECT unsafe FROM 'money_outer'",
+        "INSERT INTO money_copy SELECT amount FROM money_aux, 'quoted cash'",
+        "INSERT INTO money_copy SELECT amount FROM (SELECT * FROM \"quoted cash\") AS c",
+        "DELETE FROM 'quoted cash' WHERE id IN (SELECT k FROM money_aux)"}) {
+        int error=0;
+        try { execute(unsafe); } catch(const linaccess::VbaRuntimeError& failure) { error=failure.number; }
+        assert(error==3251 && ticks(1)==1);
+        assert(sql.exec("SELECT COUNT(*) FROM money_copy") && sql.next() && sql.value(0).toInt()==0);
+        sql.finish();
+    }
     assert(execute("UPDATE cash SET a=a+b WHERE id=1")==1);
     assert(stored(1).toDouble()==0.3);
     execute("UPDATE cash SET a='1.23455' WHERE id=1"); assert(linaccess::currencyFromRealStorage(stored(1).toDouble()).currencyUnits==12346);

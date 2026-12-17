@@ -1,5 +1,8 @@
 # Exact Currency source arithmetic and sums
 
+See [Currency and Jet 4 macro support](CURRENCY_AND_JET_MACROS.md) for updated
+coverage of saved queries, imported macros and the two keyboard sales.
+
 Proven Currency operands with at least one CURRENCY_TICKS source support +, - and
 * through the existing native VBA Currency engine. Results retain signed64 ticks
 and Currency type; NULL propagates. Unary negation uses checked Currency negation,

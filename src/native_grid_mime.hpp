@@ -1,4 +1,5 @@
 #pragma once
+#include "vba_qt_value.hpp"
 #include "vba_runtime.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -16,15 +17,21 @@ inline constexpr qsizetype nativeGridMimeLimit=8*1024*1024;
 inline QJsonObject nativeGridEncode(const QVariant& value,const QString& type={}) {
     if(value.isNull()) return {{"kind","null"}};
     const auto kind=value.metaType().id();
+    if(kind==QMetaType::Double && (!std::isfinite(value.toDouble()) || (value.toDouble()==0 && std::signbit(value.toDouble()))))
+        throw VbaRuntimeError(6,"Nonfinite grid clipboard number");
     if(type=="CURRENCY_TICKS") {
         if(kind!=QMetaType::Int && kind!=QMetaType::LongLong) throw VbaRuntimeError(13,"Exact Currency clipboard requires integer ticks");
         return {{"kind","currency"},{"value",QString::number(value.toLongLong())}};
     }
-    if(kind==QMetaType::Int || kind==QMetaType::LongLong) return {{"kind","integer"},{"value",QString::number(value.toLongLong())}};
-    if(kind==QMetaType::Double) {
-        if(!std::isfinite(value.toDouble()) || (value.toDouble()==0 && std::signbit(value.toDouble()))) throw VbaRuntimeError(6,"Nonfinite grid clipboard number");
-        return {{"kind","real"},{"value",value.toDouble()}};
+    if(type=="CURRENCY_REAL") {
+        // The generic Double-to-text conversion keeps only 15 significant
+        // digits. Recover the checked Currency units before leaving the source.
+        const auto money=qtFieldValue(value,type);
+        if(money.kind!=VbaValue::Kind::Currency) throw VbaRuntimeError(13,"Invalid Currency clipboard value");
+        return {{"kind","currency"},{"value",QString::number(static_cast<qint64>(money.currencyUnits))}};
     }
+    if(kind==QMetaType::Int || kind==QMetaType::LongLong) return {{"kind","integer"},{"value",QString::number(value.toLongLong())}};
+    if(kind==QMetaType::Double) return {{"kind","real"},{"value",value.toDouble()}};
     if(kind==QMetaType::Bool) return {{"kind","boolean"},{"value",value.toBool()}};
     if(kind==QMetaType::QString) {
         const auto text=value.toString();

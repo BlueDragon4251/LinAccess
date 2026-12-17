@@ -1,5 +1,9 @@
 #include "native_macro.hpp"
 #include "native_document_open.hpp"
+#include "vba_source_codec.hpp"
+#include <QMap>
+#include <QSqlRecord>
+#include <QSqlDriver>
 namespace linaccess {
 const QVector<NativeMacroSignature>& nativeMacroSignatures() {
     static const QVector<NativeMacroSignature> signatures{
@@ -116,13 +120,167 @@ QVector<NativeMacroAction> parseNativeMacro(const QJsonObject& definition,const 
     }
     return actions;
 }
-QString nativeMacroCatalogName(QSqlDatabase database,const QString& requested) {
-    // Imported artifact-only databases have no owned-object catalog yet.
-    // Its absence means no native macro; existing unreadable catalogs remain errors.
-    QSqlQuery catalog(database);if(!catalog.exec("SELECT 1 FROM main.sqlite_schema WHERE name='_la_objects' COLLATE NOCASE LIMIT 1"))throw VbaRuntimeError(3146,"Native macro catalog unavailable");
-    if(!catalog.next()){if(catalog.lastError().isValid())throw VbaRuntimeError(3146,"Native macro catalog read failed");return {};}
+namespace {
+// Access exports a sequence of grid rows. Keep this grammar separate from the
+// native document parser, then validate the entire converted document there.
+QString macroFragment(const QString& text) {
+    if(text.size()<2 || text.front()!='"' || text.back()!='"')
+        throw VbaRuntimeError(3251,"SaveAsText macro property requires quoted text");
+    QString result;
+    for(qsizetype i=1;i<text.size()-1;++i) {
+        const auto ch=text.at(i);
+        if(ch=='"') throw VbaRuntimeError(3251,"Unexpected quote in SaveAsText macro");
+        if(ch!='\\') {result+=ch;continue;}
+        if(++i>=text.size()-1) throw VbaRuntimeError(3251,"Incomplete SaveAsText escape");
+        if(text.at(i)=='\\' || text.at(i)=='"') result+=text.at(i);
+        else {
+            const auto code=text.mid(i,3);
+            if(code=="015") result+='\r';
+            else if(code=="012") result+='\n';
+            else if(code=="011") result+='\t';
+            else throw VbaRuntimeError(3251,"Unsupported SaveAsText macro escape");
+            i+=2;
+        }
+    }
+    return result;
+}
+
+QJsonArray macroArguments(const QString& action,const QStringList& arguments) {
+    const NativeMacroSignature* signature=nullptr;
+    for(const auto& candidate:nativeMacroSignatures())
+        if(candidate.name.compare(action,Qt::CaseInsensitive)==0) {signature=&candidate;break;}
+    if(!signature) throw VbaRuntimeError(3251,"Unsupported SaveAsText macro action");
+    if(arguments.size()>signature->types.size()) throw VbaRuntimeError(450,"Too many SaveAsText macro arguments");
+    QJsonArray converted;
+    for(qsizetype i=0;i<arguments.size();++i) {
+        const auto& value=arguments.at(i);
+        const auto& type=signature->types.at(i);
+        if(value.isEmpty() && i>=signature->required) converted.append(QJsonValue::Null);
+        else if(type=="boolean") {
+            if(value=="-1" || value.compare("Yes",Qt::CaseInsensitive)==0) converted.append(true);
+            else if(value=="0" || value.compare("No",Qt::CaseInsensitive)==0) converted.append(false);
+            else throw VbaRuntimeError(13,"Unsupported SaveAsText Boolean");
+        } else if(type=="long") {
+            bool valid=false;
+            const auto number=value.toInt(&valid,10);
+            if(!valid) throw VbaRuntimeError(13,"SaveAsText macro argument requires a Long");
+            converted.append(number);
+        } else if(signature->name=="MessageBox" && i==2 && value=="0") converted.append("None");
+        else {
+            const bool expression=(signature->name=="MessageBox" && i==0) || (signature->name=="SetValue" && i==1);
+            if(value.trimmed().startsWith('=') && !expression)
+                throw VbaRuntimeError(3251,"Dynamic SaveAsText macro arguments unsupported");
+            converted.append(value);
+        }
+    }
+    return converted;
+}
+}
+
+// Classic standalone SaveAsText macros only. XML-backed macros can encode
+// extra control flow absent from their compatibility grid, so refuse them.
+QJsonObject decodeAccessMacroSource(const QByteArray& bytes) {
+    if(bytes.size()>1024*1024) throw VbaRuntimeError(3035,"SaveAsText macro size limit exceeded");
+    const auto text=decodeVbaSource(bytes);
+    if(!text.isValidUtf16() || text.contains(QChar(0)) || text.contains(QChar::ReplacementCharacter))
+        throw VbaRuntimeError(13,"Invalid SaveAsText macro encoding");
+    if(text.count('\n')>32768) throw VbaRuntimeError(3035,"SaveAsText macro line limit exceeded");
+    const auto lines=text.split('\n');
+    QMap<QString,int> header;
+    QJsonArray groups,actions;
+    QString group;
+    int rows=0;
+    const auto finishGroup=[&] {
+        if(actions.isEmpty()) throw VbaRuntimeError(3251,"Empty SaveAsText macro group");
+        groups.append(QJsonObject{{"name",group},{"actions",actions}});
+        actions=QJsonArray{};
+    };
+    for(qsizetype index=0;index<lines.size();++index) {
+        const auto line=lines.at(index).trimmed();
+        if(line.isEmpty()) continue;
+        if(!rows && line!="Begin") {
+            const auto equals=line.indexOf('=');
+            const auto key=line.left(equals).trimmed();
+            bool valid=false;
+            const auto value=line.mid(equals+1).trimmed().toInt(&valid,10);
+            if(!valid || value<0 || header.contains(key) ||
+               !((key=="Version" && value<=196611) || (key=="ColumnsShown" && value<=15) ||
+                 (key=="PublishOption" && value<=2)))
+                throw VbaRuntimeError(3251,"Invalid SaveAsText macro header");
+            header.insert(key,value);
+            continue;
+        }
+        if(line!="Begin" || !header.contains("Version") || !header.contains("ColumnsShown"))
+            throw VbaRuntimeError(3251,"Expected a SaveAsText macro row");
+        if(++rows>1024) throw VbaRuntimeError(3035,"SaveAsText macro row limit exceeded");
+        QMap<QString,QString> fields;
+        QStringList arguments;
+        for(++index;index<lines.size();++index) {
+            const auto property=lines.at(index).trimmed();
+            if(property=="End") break;
+            if(property.isEmpty()) continue;
+            const auto equals=property.indexOf('=');
+            const auto key=property.left(equals).trimmed();
+            if(equals<1 || (key!="Action" && key!="Argument" && key!="MacroName" && key!="Condition" && key!="Comment") ||
+               fields.contains(key)) throw VbaRuntimeError(3251,"Invalid SaveAsText macro row property");
+            QString value=macroFragment(property.mid(equals+1).trimmed());
+            while(index+1<lines.size() && lines.at(index+1).trimmed().startsWith('"'))
+                value+=macroFragment(lines.at(++index).trimmed());
+            if(key=="Argument") {
+                if(arguments.size()>=7) throw VbaRuntimeError(450,"Too many SaveAsText macro arguments");
+                arguments.append(value);
+            } else fields.insert(key,value);
+        }
+        if(index==lines.size()) throw VbaRuntimeError(3251,"Unterminated SaveAsText macro row");
+        if(fields.value("Comment").trimmed().startsWith("_AXL:",Qt::CaseInsensitive))
+            throw VbaRuntimeError(3251,"XML-backed SaveAsText macros unsupported");
+        if(!fields.value("MacroName").isEmpty()) {
+            if(!group.isEmpty()) finishGroup();
+            else if(!actions.isEmpty()) throw VbaRuntimeError(3251,"Mixed named and unnamed SaveAsText macros");
+            group=fields.value("MacroName");
+        }
+        auto action=fields.value("Action");
+        if(action.isEmpty()) {
+            if(!arguments.isEmpty() || !fields.value("Condition").isEmpty())
+                throw VbaRuntimeError(3251,"SaveAsText macro row has no action");
+            continue;
+        }
+        if(action.compare("MsgBox",Qt::CaseInsensitive)==0) action="MessageBox";
+        QJsonObject entry{{"action",action},{"arguments",macroArguments(action,arguments)}};
+        if(fields.contains("Condition")) entry.insert("condition",fields.value("Condition"));
+        actions.append(entry);
+    }
+    if(group.isEmpty()) return {{"version",1},{"actions",actions}};
+    finishGroup();
+    return {{"version",2},{"groups",groups}};
+}
+
+namespace {
+const QString importedSourceFilter="kind='macro' AND status='source_only' AND format='access-saveastext' AND length(CAST(source_bytes AS BLOB))>0";
+QString macroCatalogMatch(QSqlDatabase database,const QString& requested,bool imported) {
+    const auto table=imported ? QString("_la_access_artifacts") : QString("_la_objects");
+    QSqlQuery catalog(database);
+    catalog.prepare("SELECT type FROM main.sqlite_schema WHERE name=? COLLATE NOCASE LIMIT 1");
+    catalog.addBindValue(table);
+    if(!catalog.exec()) throw VbaRuntimeError(3146,"Native macro catalog unavailable");
+    if(!catalog.next()) {
+        if(catalog.lastError().isValid()) throw VbaRuntimeError(3146,"Native macro catalog read failed");
+        return {};
+    }
+    if(catalog.value(0).toString()!="table") throw VbaRuntimeError(3146,"Physical macro catalog required");
     catalog.finish();
-    QSqlQuery names(database);names.setForwardOnly(true);if(!names.exec("SELECT name FROM main._la_objects WHERE kind='macro'")) throw VbaRuntimeError(3146,"Native macro catalog unavailable");
+    if(imported) {
+        // Older metadata-only catalogs have no source format or status.
+        if(!catalog.exec("SELECT * FROM main._la_access_artifacts LIMIT 0"))
+            throw VbaRuntimeError(3146,"Imported macro catalog unavailable");
+        const auto schema=catalog.record();
+        if(!schema.contains("status") || !schema.contains("format")) return {};
+        catalog.finish();
+    }
+    QSqlQuery names(database);
+    names.setForwardOnly(true);
+    if(!names.exec("SELECT name FROM main."+table+" WHERE "+(imported ? importedSourceFilter : QString("kind='macro'"))))
+        throw VbaRuntimeError(3146,"Native macro catalog unavailable");
     QElapsedTimer timer;timer.start();int count=0;QString found;
     while(names.next()) {
         if(++count>1000000) throw VbaRuntimeError(3251,"Native macro catalog limit exceeded");
@@ -132,18 +290,45 @@ QString nativeMacroCatalogName(QSqlDatabase database,const QString& requested) {
     }
     if(names.lastError().isValid()) throw VbaRuntimeError(3146,"Native macro catalog read failed");return found;
 }
-QVector<NativeMacroAction> loadNativeMacro(QSqlDatabase database,const QString& name) {
+}
+QString nativeMacroCatalogName(QSqlDatabase database,const QString& requested) {
+    // Startup and editor ownership always use the native catalog alone.
+    return macroCatalogMatch(database,requested,false);
+}
+
+QVector<NativeMacroAction> loadNativeMacro(QSqlDatabase database,const QString& name,QByteArray* revision) {
+    if(revision) revision->clear();
     if(!nativeMacroCallNameValid(name)) throw VbaRuntimeError(3251,"Invalid native macro call name");
-    const auto parts=name.split('.');const auto canonical=nativeMacroCatalogName(database,parts[0]);if(canonical.isEmpty()) throw VbaRuntimeError(2485,"Native macro not found");
-    QSqlQuery query(database);query.prepare("SELECT definition FROM main._la_objects WHERE kind='macro' AND name=? COLLATE BINARY LIMIT 2");query.addBindValue(canonical);
+    const auto parts=name.split('.');
+    auto canonical=nativeMacroCatalogName(database,parts[0]);
+    const bool imported=canonical.isEmpty();
+    // A native AutoExec may invoke other native macros. Do not silently
+    // extend that startup chain to newly imported source.
+    if(imported && !database.driver()->property("la_native_autoexec_active").toBool())
+        canonical=macroCatalogMatch(database,parts[0],true);
+    if(canonical.isEmpty()) throw VbaRuntimeError(2485,"Native macro not found");
+    const auto field=imported ? QString("source_bytes") : QString("definition");
+    const auto table=imported ? QString("_la_access_artifacts WHERE ")+importedSourceFilter : QString("_la_objects WHERE kind='macro'");
+    QSqlQuery query(database);
+    query.prepare("SELECT length(CAST("+field+" AS BLOB)), CASE WHEN length(CAST("+field+" AS BLOB))<=1048576 THEN "+
+                  field+" END FROM main."+table+" AND name=? COLLATE BINARY LIMIT 2");
+    query.addBindValue(canonical);
     if(!query.exec()) throw VbaRuntimeError(3146,"Native macro catalog unavailable");
     if(!query.next()) throw VbaRuntimeError(2485,"Native macro not found");
-    const auto bytes=query.value(0).toByteArray();
+    if(query.value(0).toLongLong()>1024*1024) throw VbaRuntimeError(3035,"Native macro size limit exceeded");
+    const auto bytes=query.value(1).toByteArray();
     if(query.next()) throw VbaRuntimeError(3251,"Native macro name is ambiguous");
     if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Native macro catalog read failed");
-    if(bytes.size()>1024*1024) throw VbaRuntimeError(3035,"Native macro size limit exceeded");
-    QJsonParseError error;const auto document=QJsonDocument::fromJson(bytes,&error);
+    const auto reviewed=database.driver()->property("la_reviewed_macro_name").toString();
+    if(!reviewed.isEmpty() && reviewed.compare(canonical,Qt::CaseInsensitive)==0 &&
+       (!imported || database.driver()->property("la_reviewed_macro_source").toByteArray()!=bytes))
+        throw VbaRuntimeError(3420,"Reviewed macro source changed");
+    if(revision) *revision=bytes;
+    const auto group=parts.value(1);
+    if(imported) return parseNativeMacro(decodeAccessMacroSource(bytes),group);
+    QJsonParseError error;
+    const auto document=QJsonDocument::fromJson(bytes,&error);
     if(error.error!=QJsonParseError::NoError || !document.isObject()) throw VbaRuntimeError(13,"Invalid native macro document");
-    return parseNativeMacro(document.object(),parts.size()==2 ? parts[1] : QString{});
+    return parseNativeMacro(document.object(),group);
 }
 }

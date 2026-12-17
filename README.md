@@ -14,6 +14,9 @@ Der [feste Arbeitskatalog mit 456 Punkten](docs/FIXED_WORK_CATALOG.md) ordnet
 die Entwicklung in fünf Kategorien und 14 Unterkategorien. IDs und Gesamtzahl
 bleiben fest; bestätigte Teilumfänge sind keine Access-2003-Paritätsquote.
 
+[Geldbeträge und benannte Jet-4-Makros](docs/CURRENCY_AND_JET_MACROS.md)
+beschreibt den MDB-Makroimport, die Vorschau und die Speichergrenzen.
+
 ## Build unter Ubuntu / Debian
 
 Dieses Repository enthält zwei Access-2003-Testdatenbanken samt originalen

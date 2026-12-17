@@ -1,5 +1,8 @@
 # Native form Requery and displayed records
 
+See [Currency and Jet 4 macro support](CURRENCY_AND_JET_MACROS.md) for updated
+coverage of saved queries, imported macros and the two keyboard sales.
+
 Read-only query forms that become nonempty select their first actual record after
 Requery. A blank new-record cursor is retained only for an eligible writable
 direct-table form. This prevents a populated read-only child from exposing Null

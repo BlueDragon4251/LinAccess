@@ -6,8 +6,68 @@
 #endif
 #include <cassert>
 #include <functional>
+#include <limits>
+
+namespace {
+void testCurrencyTickSeek() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-tick-seek");
+    db.setDatabaseName(":memory:");
+    assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE TickSeek(Amount CURRENCY_TICKS CHECK (typeof(\"Amount\") IN ('integer','null')) NOT NULL)"));
+    assert(query.exec("CREATE INDEX TickSeek_ByAmount ON TickSeek(Amount)"));
+    assert(query.exec("CREATE TABLE _la_table_schema(table_name TEXT PRIMARY KEY,definition TEXT NOT NULL)"));
+    assert(query.exec(R"(INSERT INTO _la_table_schema VALUES('TickSeek',
+        '[{"name":"Amount","source_type":"CURRENCY","source_origin":"MDBTOOLS_MYSQL","sqlite_type":"CURRENCY_TICKS"}]'))"));
+    assert(query.exec("CREATE TABLE _la_access_indexes(table_name TEXT PRIMARY KEY,definition TEXT NOT NULL)"));
+    assert(query.exec(R"(INSERT INTO _la_access_indexes VALUES('TickSeek',
+        '{"version":1,"source_table":"TickSeek","columns":["Amount"],"indexes":[
+          {"name":"ByAmount","kind":0,"flags":128,"fields":[{"name":"Amount","descending":false}]}]}'))"));
+    assert(query.exec("INSERT INTO TickSeek VALUES(9223372036854775807),(-9007199254740992),(12500),"
+                      "(9007199254740993),(-9223372036854775808),(9007199254740992),(-9007199254740993)"));
+    auto database=makeDaoDatabase(db);
+    const auto open=[&] {
+        return database->member("OpenRecordset",{VbaValue::string("TickSeek"),VbaValue::integer(1)}).object;
+    };
+    auto rows=open();
+    rows->assign("Index",VbaValue::string("ByAmount"));
+    const auto seek=[&](const char* comparison,VbaValue key,std::int64_t expected) {
+        rows->member("Seek",{VbaValue::string(comparison),key});
+        assert(!rows->member("NoMatch",{}).truthy());
+        const auto amount=rows->item("Amount");
+        assert(amount.kind==VbaValue::Kind::Currency && amount.currencyUnits==expected);
+    };
+    constexpr auto smallest=std::numeric_limits<std::int64_t>::min();
+    constexpr auto largest=std::numeric_limits<std::int64_t>::max();
+    constexpr std::int64_t large=9007199254740992LL;
+    seek("=",VbaValue::currency(smallest),smallest);
+    seek("=",VbaValue::currency(largest),largest);
+    seek("=",VbaValue::currency(large+1),large+1);
+    seek(">",VbaValue::currency(large),large+1);
+    seek("<",VbaValue::currency(-large),-large-1);
+    seek(">=",VbaValue::currency(-large),-large);
+    seek("<=",VbaValue::currency(large),large);
+    rows->member("Seek",{VbaValue::string("="),VbaValue::currency(largest-1)});
+    assert(rows->member("NoMatch",{}).truthy());
+    seek("=",VbaValue::numeric(1.25),12500);
+    rows->member("Close",{});
+
+    // A type declaration alone cannot guarantee integer storage under SQLite affinity.
+    assert(query.exec("DROP TABLE TickSeek"));
+    assert(query.exec("CREATE TABLE TickSeek(Amount CURRENCY_TICKS NOT NULL)"));
+    assert(query.exec("CREATE INDEX TickSeek_ByAmount ON TickSeek(Amount)"));
+    rows=open();
+    int caught=0;
+    try { rows->assign("Index",VbaValue::string("ByAmount")); }
+    catch(const VbaRuntimeError& error) { caught=error.number; }
+    assert(caught==3251);
+    rows->member("Close",{});
+}
+}
 
 void testDaoCursors() {
+    testCurrencyTickSeek();
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-cursors"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db);

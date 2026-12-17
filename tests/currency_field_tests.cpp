@@ -330,6 +330,25 @@ End Sub
     linaccess::AccessTableView view; view.setModel(&grid); linaccess::AccessTableDelegate delegate; QStyleOptionViewItem option;
     view.setItemDelegate(&delegate); view.setSortingEnabled(true); view.show(); QApplication::setActiveWindow(&view); view.setFocus(); QApplication::processEvents();
     view.setCurrentIndex(grid.index(0,1)); assert(view.copySelection() && QApplication::clipboard()->text()=="549755813887.9999");
+    {
+        // The last lossless REAL-backed Currency tick rounds to 549755813888
+        // through a generic Double-to-text paste. Keep it exact across redo.
+        const auto cells=linaccess::nativeGridDecodeBlock(QApplication::clipboard()->mimeData()->data(linaccess::nativeGridMime));
+        assert(cells.size()==1 && cells.front().size()==1);
+        const auto amount=cells.front().front();
+        assert(amount.metaType()==QMetaType::fromType<linaccess::NativeGridCurrency>());
+        assert(amount.value<linaccess::NativeGridCurrency>().units==5497558138879999LL);
+        assert(sql.exec("CREATE TABLE legacy_money_paste(id INTEGER PRIMARY KEY AUTOINCREMENT,amount CURRENCY_TICKS,label TEXT)"));
+        linaccess::AccessTableModel target(nullptr,db);
+        target.setTable("legacy_money_paste");
+        target.setEditStrategy(QSqlTableModel::OnManualSubmit);
+        assert(target.select() && target.setTypedDataBlock(0,1,{{amount,amount}}));
+        assert(target.undoBlock() && target.rowCount()==0 && target.redoBlock() && target.submitTransactionally());
+        assert(sql.exec("SELECT typeof(amount),amount,label FROM legacy_money_paste") && sql.next());
+        assert(sql.value(0).toString()=="integer" && sql.value(1).toLongLong()==5497558138879999LL);
+        assert(sql.value(2).toString()=="549755813887.9999");
+        sql.finish();
+    }
     assert(grid.clipboardText(grid.index(0,4))=="2024-02-29 12:34:56" && grid.clipboardText(grid.index(0,6))=="False");
 
     view.edit(grid.index(0,1)); QApplication::processEvents(); auto* live=qobject_cast<QLineEdit*>(QApplication::focusWidget()); assert(live && view.isAncestorOf(live)); live->setText("1.23455");

@@ -148,7 +148,9 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
             metadata.append(QJsonObject{{"name",name},{"sqlite_type",type},{"source_type","DECIMAL"},
                                         {"source_origin","DAO_SELECT_INTO"},{"source_precision",shape.first},{"source_scale",shape.second}});
             expectedShapes.insert(key,shape);
-        } else if(allowed.contains(type) || (decimal && (type=="CURRENCY_TICKS" || type=="SINGLE_REAL"))) definition+=" "+type;
+        } else if(type=="CURRENCY_TICKS") {
+            definition+=" CURRENCY_TICKS CHECK ("+quote(name)+" IS NULL OR typeof("+quote(name)+")='integer')";
+        } else if(allowed.contains(type) || (decimal && type=="SINGLE_REAL")) definition+=" "+type;
         definitions.append(definition);
     }
     if(definitions.isEmpty()) throw VbaRuntimeError(3251,"Make-table columns unavailable");
@@ -209,7 +211,7 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
             QString action;
             if(makeTable) {
                 const auto select=accessMakeTableSource(db,plan);
-                if(!select.decimalShapes.isEmpty() || select.types.contains("CURRENCY_REAL")
+                if(!select.decimalShapes.isEmpty() || select.types.contains("CURRENCY_REAL") || select.types.contains("CURRENCY_TICKS")
                     || select.types.contains("DATETIME") || select.types.contains("DATE"))
                     action=createTypedMakeTable(db,plan.makeTable,select);
             }
@@ -1219,10 +1221,56 @@ private:
     void seek(const std::vector<VbaValue>& arguments) {
         if(!table_ || recordsetType_!=1) throw VbaRuntimeError(3251,"DAO: Seek requires a table-type Recordset");const auto pendingMode=mode_;if(arguments.size()<2 || arguments.size()>11) throw VbaRuntimeError(450,"DAO: Seek requires comparison and complete keys");if(indexName_.isEmpty()) throw VbaRuntimeError(3251,"DAO: Set Index before Seek");
         const auto index=checkedRecordsetIndex(db_,source_,indexName_);if(!data_->selectedIndex || index!=*data_->selectedIndex) throw VbaRuntimeError(3251,"DAO: Index changed; Requery is required");if(arguments.size()>static_cast<std::size_t>(index.fields.size()+1)) throw VbaRuntimeError(3251,"DAO: Too many Seek keys for selected index");const auto revision=data_->revision;const auto comparison=text(scalarVbaValue(arguments[0]).asText());if(comparison!="=" && comparison!="<" && comparison!="<=" && comparison!=">" && comparison!=">=") throw VbaRuntimeError(3251,"DAO: Seek comparison unsupported");if(comparison!="=" && index.descending.contains(true)) throw VbaRuntimeError(3251,"DAO: Descending range Seek requires Access reference validation");
-        QVector<QVariant> keys;QVector<int> positions;bool suffix=false;for(int field=0;field<index.fields.size();++field) {const auto value=field+1<arguments.size() ? scalarVbaValue(arguments[field+1]) : VbaValue::missing();if(value.kind==VbaValue::Kind::Missing) {if(field==0) throw VbaRuntimeError(3251,"DAO: Seek requires the first index key");suffix=true;keys.append(QVariant{});positions.append(column(index.fields[field]));continue;}if(suffix || value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(3251,"DAO: Only omitted trailing Seek keys are supported, not explicit Null or holes");const bool date=index.types[field].contains("DATE",Qt::CaseInsensitive);if(date ? value.kind!=VbaValue::Kind::Date : (value.kind!=VbaValue::Kind::Number && value.kind!=VbaValue::Kind::Boolean && !(index.types[field]=="CURRENCY_REAL" && value.kind==VbaValue::Kind::Currency))) throw VbaRuntimeError(13,"DAO: Seek requires a matching numeric, Currency or Date key");keys.append(sqlFieldValue(value,index.types[field]));positions.append(column(index.fields[field]));}
-        checkTransaction();if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset closed during Seek evaluation");if(mode_!=pendingMode || revision!=data_->revision) throw VbaRuntimeError(3219,"DAO: Recordset changed during Seek evaluation");const bool backwards=comparison=="<" || comparison=="<=";QElapsedTimer clock;clock.start();
-        for(qsizetype row=backwards ? data_->rows.size()-1 : 0;row>=0 && row<data_->rows.size();row+=backwards ? -1 : 1) {if(clock.hasExpired(5000)) throw VbaRuntimeError(3035,"DAO: Seek execution budget exceeded");int order=0;for(int field=0;field<positions.size();++field) {const auto& value=data_->rows[row][positions[field]];if(value.isNull()) throw VbaRuntimeError(3251,"DAO: Nullable Seek index is not supported");if(keys[field].isNull()) {order=1;break;}if(index.types[field].contains("DATE",Qt::CaseInsensitive)) order=QString::compare(value.toString(),keys[field].toString(),Qt::CaseSensitive);else {const auto number=value.toDouble(),key=keys[field].toDouble();order=number<key ? -1 : number>key ? 1 : 0;}if(order) break;}
-            const bool matches=comparison=="=" ? order==0 : comparison=="<" ? order<0 : comparison=="<=" ? order<=0 : comparison==">" ? order>0 : order>=0;if(matches) {navigate(row);noMatch_=false;return;}}
+        QVector<QVariant> keys;
+        QVector<int> positions;
+        bool suffix=false;
+        for(int field=0;field<index.fields.size();++field) {
+            const auto value=field+1<arguments.size() ? scalarVbaValue(arguments[field+1]) : VbaValue::missing();
+            if(value.kind==VbaValue::Kind::Missing) {
+                if(field==0) throw VbaRuntimeError(3251,"DAO: Seek requires the first index key");
+                suffix=true;
+                keys.append(QVariant{});
+            } else {
+                if(suffix || value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(3251,"DAO: Only omitted trailing Seek keys are supported, not explicit Null or holes");
+                const auto& type=index.types[field];
+                const bool date=type.contains("DATE",Qt::CaseInsensitive);
+                const bool currency=type=="CURRENCY_REAL" || type=="CURRENCY_TICKS";
+                if(date ? value.kind!=VbaValue::Kind::Date : (value.kind!=VbaValue::Kind::Number && value.kind!=VbaValue::Kind::Boolean && !(currency && value.kind==VbaValue::Kind::Currency)))
+                    throw VbaRuntimeError(13,"DAO: Seek requires a matching numeric, Currency or Date key");
+                keys.append(sqlFieldValue(value,type));
+            }
+            positions.append(column(index.fields[field]));
+        }
+        checkTransaction();
+        if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset closed during Seek evaluation");
+        if(mode_!=pendingMode || revision!=data_->revision) throw VbaRuntimeError(3219,"DAO: Recordset changed during Seek evaluation");
+        const bool backwards=comparison=="<" || comparison=="<=";
+        QElapsedTimer clock;
+        clock.start();
+        for(qsizetype row=backwards ? data_->rows.size()-1 : 0;row>=0 && row<data_->rows.size();row+=backwards ? -1 : 1) {
+            if(clock.hasExpired(5000)) throw VbaRuntimeError(3035,"DAO: Seek execution budget exceeded");
+            int order=0;
+            for(int field=0;field<positions.size();++field) {
+                const auto& value=data_->rows[row][positions[field]];
+                if(value.isNull()) throw VbaRuntimeError(3251,"DAO: Nullable Seek index is not supported");
+                if(keys[field].isNull()) {order=1;break;}
+                if(index.types[field]=="CURRENCY_TICKS") {
+                    // Adjacent ticks can have the same Double value. Subtraction can overflow, too.
+                    const auto kind=value.metaType().id();
+                    if(kind!=QMetaType::Int && kind!=QMetaType::LongLong) throw VbaRuntimeError(13,"DAO: Currency Seek requires integer ticks");
+                    const auto number=value.toLongLong(),key=keys[field].toLongLong();
+                    order=number<key ? -1 : number>key ? 1 : 0;
+                } else if(index.types[field].contains("DATE",Qt::CaseInsensitive)) {
+                    order=QString::compare(value.toString(),keys[field].toString(),Qt::CaseSensitive);
+                } else {
+                    const auto number=value.toDouble(),key=keys[field].toDouble();
+                    order=number<key ? -1 : number>key ? 1 : 0;
+                }
+                if(order) break;
+            }
+            const bool matches=comparison=="=" ? order==0 : comparison=="<" ? order<0 : comparison=="<=" ? order<=0 : comparison==">" ? order>0 : order>=0;
+            if(matches) {navigate(row);noMatch_=false;return;}
+        }
         navigate(data_->rows.size());noMatch_=true;
     }
     void find(const std::string& kind,const QString& criteria) {
@@ -2234,9 +2282,135 @@ QVector<NativeIndexData> readNativeIndexCatalog(QSqlDatabase db,const QString& t
 }
 NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source,const QString& requested) {
     QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(source,Qt::CaseInsensitive)==0) {table=name;break;}if(table.isEmpty()) throw VbaRuntimeError(3251,"DAO: Index requires a physical main table");std::optional<AccessSourceIndex> selected;for(const auto& index:readNativeIndexCatalog(db,table)) if(index.source.name.compare(requested,Qt::CaseInsensitive)==0) selected=index.source;if(!selected) throw VbaRuntimeError(3265,"DAO: Index not found");const auto schema=readTableSchemaColumns(db,table);QSet<QString> required;QMap<QString,QString> declarations;QSqlQuery columns(db);if(!columns.exec("PRAGMA main.table_info("+quote(table)+")")) queryFailure(columns);while(columns.next()) {const auto name=columns.value(1).toString();if(columns.value(3).toBool()) required.insert(name.toCaseFolded());declarations.insert(name.toCaseFolded(),columns.value(2).toString().trimmed().toUpper());}
-    NativeRecordsetIndex result{selected->name,selected->columns,{},selected->descending};for(const auto& name:selected->columns) {std::optional<TableSchemaColumn> field;for(const auto& column:schema) if(column.name==name) field=column;if(!field || !field->nativeAttributes || !required.contains(name.toCaseFolded()) || (field->sourceType!=1 && field->sourceType!=2 && field->sourceType!=3 && field->sourceType!=4 && field->sourceType!=5 && field->sourceType!=6 && field->sourceType!=7 && !(field->sourceType==8 && field->canonicalDate.value_or(false) && declarations.value(name.toCaseFolded())=="DATETIME")) || (field->sourceType==5 && !exactNativeCurrencyColumn(db,table,*field)) || (field->sourceType==6 && declarations.value(name.toCaseFolded())!="SINGLE_REAL")) throw VbaRuntimeError(3251,"DAO: Index navigation requires non-null native numeric or canonical Date keys");result.types.append(field->type);}return result;
+    NativeRecordsetIndex result{selected->name,selected->columns,{},selected->descending};
+    QString tableSql;
+    for(const auto& name:selected->columns) {
+        const auto key=name.toCaseFolded();
+        std::optional<TableSchemaColumn> field;
+        for(const auto& column:schema) if(column.name==name) field=column;
+        if(!field || !required.contains(key)) throw VbaRuntimeError(3251,"DAO: Index navigation requires non-null keys");
+        if(field->sourceType==5 && field->type=="CURRENCY_TICKS" && declarations.value(key)=="CURRENCY_TICKS") {
+            // Imported Currency fields lack DAO native attributes. Verify the actual integer constraint.
+            if(tableSql.isEmpty()) {
+                QSqlQuery ddl(db);
+                ddl.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");
+                ddl.addBindValue(table);
+                if(!ddl.exec()) queryFailure(ddl);
+                if(ddl.next()) tableSql=ddl.value(0).toString();
+            }
+            const auto quoted=quote(name);
+            if(!hasExactNativeCheck(tableSql,"typeof("+quoted+") IN ('integer','null')")
+                && !hasExactNativeCheck(tableSql,quoted+" IS NULL OR typeof("+quoted+")='integer'"))
+                throw VbaRuntimeError(3251,"DAO: Currency index requires checked integer tick storage");
+        } else if(!field->nativeAttributes
+            || (!(field->sourceType>=1 && field->sourceType<=7)
+                && !(field->sourceType==8 && field->canonicalDate.value_or(false) && declarations.value(key)=="DATETIME"))
+            || (field->sourceType==5 && !exactNativeCurrencyColumn(db,table,*field))
+            || (field->sourceType==6 && declarations.value(key)!="SINGLE_REAL")) {
+            throw VbaRuntimeError(3251,"DAO: Index navigation requires non-null native numeric or canonical Date keys");
+        }
+        result.types.append(field->type);
+    }
+    return result;
 }
 using NativeIndexReader=std::function<QVector<NativeIndexData>()>;
+// A named Property is a live view of its owner. Reuse the owner's generation,
+// rollback and provenance checks on every access, including metadata reads.
+// A partial list of proven names cannot provide Access ordinals or Count.
+class CatalogProperties final : public VbaObject,public std::enable_shared_from_this<CatalogProperties> {
+    class Property final : public VbaObject {
+    public:
+        Property(std::shared_ptr<CatalogProperties> parent,QString name,int type)
+            :parent_(std::move(parent)),name_(name.toStdString()),type_(type) {}
+        std::string_view className() const override { return "Property"; }
+        bool isNativeType(std::string_view type) const override { return type=="dao.property"; }
+        bool hasScalarDefault() const override { return true; }
+        VbaValue scalarValue() override { return parent_->owner_->member(name_,{}); }
+        VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
+            if(!args.empty()) throw VbaRuntimeError(450,"DAO: Property takes no arguments");
+            const auto key=lower(name);
+            if(key=="value") return scalarValue();
+            (void)parent_->owner_->member("Name",{});
+            if(key=="name") return VbaValue::string(name_);
+            if(key=="type") return integerCount(type_);
+            throw VbaRuntimeError(3251,"DAO: Catalog property metadata unavailable");
+        }
+        void assign(std::string_view name,const VbaValue& value) override {
+            (void)parent_->owner_->member("Name",{});
+            if(lower(name)!="value") throw VbaRuntimeError(383,"DAO: Property metadata is read-only");
+            parent_->owner_->assign(name_,value);
+        }
+        void assignDefaultMember(const std::vector<VbaValue>& args,const VbaValue& value) override {
+            if(!args.empty()) throw VbaRuntimeError(450,"DAO: Property takes no indices");
+            assign("Value",value);
+        }
+    private:
+        std::shared_ptr<CatalogProperties> parent_;
+        std::string name_;
+        int type_;
+    };
+public:
+    using Names=QMap<QString,int>;
+    CatalogProperties(std::shared_ptr<VbaObject> owner,const Names& names)
+        :owner_(std::move(owner)),names_(names) {}
+    std::string_view className() const override { return "Properties"; }
+    bool isNativeType(std::string_view type) const override { return type=="dao.properties"; }
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        if(lower(name)=="item") return VbaArgumentSignature{{"Index"},1};
+        if(lower(name)=="delete") return VbaArgumentSignature{{"Name"},1};
+        return {};
+    }
+    VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
+        (void)owner_->member("Name",{});
+        const auto key=lower(name);
+        if(key=="refresh") {
+            if(!args.empty()) throw VbaRuntimeError(450,"DAO: Properties.Refresh takes no arguments");
+            return {};
+        }
+        if(key!="item" && key!="delete") throw VbaRuntimeError(3251,"DAO: Only named catalog properties are supported");
+        if(args.size()!=1 || args[0].kind==VbaValue::Kind::Missing) throw VbaRuntimeError(450,"DAO: One property name is required");
+        const auto requested=scalarVbaValue(args[0]);
+        if(requested.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null property name");
+        if(requested.kind!=VbaValue::Kind::Text) throw VbaRuntimeError(3251,"DAO: Catalog property ordinals are not proven");
+        const auto property=text(requested.text);
+        for(auto it=names_.cbegin();it!=names_.cend();++it) {
+            if(it.key().compare(property,Qt::CaseInsensitive)!=0) continue;
+            (void)owner_->member(it.key().toStdString(),{});
+            if(key=="delete") throw VbaRuntimeError(383,"DAO: Built-in catalog properties cannot be deleted");
+            auto item=items_.value(it.key()).lock();
+            if(!item) {
+                item=std::make_shared<Property>(shared_from_this(),it.key(),it.value());
+                items_.insert(it.key(),item);
+            }
+            return VbaValue::reference(item);
+        }
+        throw VbaRuntimeError(3251,"DAO: Catalog property is not proven");
+    }
+    std::vector<VbaValue> enumerate() override {
+        (void)owner_->member("Name",{});
+        throw VbaRuntimeError(3251,"DAO: Catalog property enumeration is incomplete");
+    }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="item") throw VbaRuntimeError(438,"DAO: Unsupported indexed property assignment");
+        member("Item",args).object->assign("Value",value);
+    }
+    static VbaValue get(std::shared_ptr<VbaObject> owner,std::weak_ptr<VbaObject>& cache,
+                        const Names& names,const std::vector<VbaValue>& args) {
+        if(args.size()>1) throw VbaRuntimeError(450,"DAO: Properties takes at most one name");
+        auto collection=cache.lock();
+        if(!collection) {
+            collection=std::make_shared<CatalogProperties>(std::move(owner),names);
+            cache=collection;
+        }
+        if(args.empty() || args[0].kind==VbaValue::Kind::Missing) return VbaValue::reference(collection);
+        return collection->member("Item",args);
+    }
+private:
+    std::shared_ptr<VbaObject> owner_;
+    Names names_;
+    QMap<QString,std::weak_ptr<VbaObject>> items_;
+};
+
 class NativeIndex final : public VbaObject,public std::enable_shared_from_this<NativeIndex> {
 public:
     NativeIndex(NativeIndexReader reader,NativeIndexData data) : reader_(std::move(reader)),data_(std::move(data)) {}
@@ -2248,10 +2422,15 @@ public:
         throw VbaRuntimeError(3420,"DAO: Index definition changed");
     }
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        if(lower(name)=="properties") return VbaArgumentSignature{{"Index"},0};
         if(lower(name)=="fields") return VbaArgumentSignature{{"Index"},0}; return {};
     }
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         check(); const auto key=lower(name);
+        if(key=="properties") {
+            static const CatalogProperties::Names names{{"Name",10},{"Primary",1},{"Unique",1},{"Required",1},{"IgnoreNulls",1}};
+            return CatalogProperties::get(shared_from_this(),properties_,names,args);
+        }
         if(key=="fields") {
             if(args.size()>1) throw VbaRuntimeError(450,"DAO: Index.Fields takes at most one index");
             auto fields=fields_.lock();
@@ -2274,9 +2453,14 @@ public:
         if(key=="ignorenulls") return VbaValue::logical(data_.source.flags&2);
         throw VbaRuntimeError(3251,"DAO: Index property unsupported");
     }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="properties" || args.size()!=1) throw VbaRuntimeError(438,"DAO: Unsupported indexed catalog assignment");
+        member("Properties",args).object->assign("Value",value);
+    }
     void assign(std::string_view,const VbaValue&) override { check(); throw VbaRuntimeError(383,"DAO: Imported index metadata is read-only"); }
 private:
     NativeIndexReader reader_; NativeIndexData data_; std::weak_ptr<VbaObject> fields_;
+    std::weak_ptr<VbaObject> properties_;
 };
 std::shared_ptr<VbaObject> createExistingTableIndex(QSqlDatabase db,const QString& table,const QString& name);
 void mutateExistingTableIndex(QSqlDatabase db,const QString& table,const VbaValue& value,bool erase);
@@ -2324,6 +2508,7 @@ public:
     std::string_view className() const override { return "TableDef"; }
     bool isNativeType(std::string_view type) const override { return type.starts_with("dao.") && type.substr(4)==lower(className()); }
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        if(lower(name)=="properties") return VbaArgumentSignature{{"Index"},0};
         const auto key=lower(name);
         if(key=="createfield") return VbaArgumentSignature{{"Name","Type","Size"},0};
         if(key=="createindex") return VbaArgumentSignature{{"Name"},0};
@@ -2340,6 +2525,10 @@ public:
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         if (!valid()) throw VbaRuntimeError(3420,"DAO: TableDef is unavailable");
         const auto key=lower(name);
+        if(key=="properties") {
+            static const CatalogProperties::Names names{{"Name",10},{"Attributes",4},{"Connect",10},{"SourceTableName",10},{"Updatable",1},{"RecordCount",4}};
+            return CatalogProperties::get(shared_from_this(),properties_,names,args);
+        }
         if (key=="name") {
             if (!args.empty()) throw VbaRuntimeError(450,"DAO: Name takes no arguments");
             return VbaValue::string(name_.toStdString());
@@ -2409,6 +2598,10 @@ public:
         }
         throw VbaRuntimeError(438,"DAO: TableDef member unsupported");
     }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="properties" || args.size()!=1) throw VbaRuntimeError(438,"DAO: Unsupported indexed catalog assignment");
+        member("Properties",args).object->assign("Value",value);
+    }
     void assign(std::string_view name,const VbaValue& value) override {
         if(!valid()) throw VbaRuntimeError(3420,"DAO: TableDef is unavailable");
         if(lower(name)=="updatable") throw VbaRuntimeError(383,"DAO: TableDef.Updatable is read-only");
@@ -2437,6 +2630,7 @@ private:
     quint64 indexesVersion_{},indexesRollback_{};
     bool invalidated_{};
     quint64 generation_{};
+    std::weak_ptr<VbaObject> properties_;
 };
 // Detached DAO schema objects; mutations become physical only at TableDefs.Append.
 QString schemaJetName(QString name) {return '['+name.replace("]","]]")+']';}
@@ -3160,10 +3354,15 @@ public:
     }
     void publishGeneration(quint64 value) {generation_=value;}
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        if(lower(name)=="properties") return VbaArgumentSignature{{"Index"},0};
         if(lower(name)=="fields") return VbaArgumentSignature{{"Index"},0}; return {};
     }
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         check(); const auto key=lower(name);
+        if(key=="properties") {
+            static const CatalogProperties::Names names{{"Name",10},{"Attributes",4},{"Table",10},{"ForeignTable",10}};
+            return CatalogProperties::get(shared_from_this(),properties_,names,args);
+        }
         if(key=="fields") {
             if(args.size()>1) throw VbaRuntimeError(450,"DAO: Relation.Fields takes one index");
             auto fields=fields_.lock();
@@ -3184,10 +3383,15 @@ public:
         if(key=="attributes") return VbaValue::longInteger(static_cast<std::int32_t>(data_.attributes));
         throw VbaRuntimeError(3251,"DAO: Relation property unsupported");
     }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="properties" || args.size()!=1) throw VbaRuntimeError(438,"DAO: Unsupported indexed catalog assignment");
+        member("Properties",args).object->assign("Value",value);
+    }
     void assign(std::string_view,const VbaValue&) override { check(); throw VbaRuntimeError(383,"DAO: Imported relation metadata is read-only"); }
 private:
     std::shared_ptr<NativeRelationCatalog> catalog_; NativeRelationData data_; quint64 version_{},rollback_{},generation_{};
     std::weak_ptr<VbaObject> fields_;
+    std::weak_ptr<VbaObject> properties_;
 };
 struct DetachedRelationState {
     QSqlDatabase db;std::shared_ptr<WorkspaceState> workspace;QString name,parent,child;quint32 attributes{};std::shared_ptr<NativeRelation> attached;

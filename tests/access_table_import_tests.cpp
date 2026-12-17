@@ -1,4 +1,5 @@
 #include "access_table_import.hpp"
+#include "access_query.hpp"
 #include "access_table_model.hpp"
 #include "access_catalog.hpp"
 #include "access_index_metadata.hpp"
@@ -641,6 +642,41 @@ void verifyJetCurrencyReference(const QString& path,const QString& expectedForma
     }
     assert(records->member("EOF",{}).truthy());
     records->member("Close",{});
+
+    // Row 4 starts at 0.0001. Adding one currency unit must add 10,000 ticks,
+    // even when a query reaches the field through a differently named source.
+    const auto checkTotal=[&](const QString& sql) {
+        const auto result=executeAccessQueryPlan(db,compileAccessQuery(sql),{});
+        assert(result.rows.size()==1 && result.columnTypes==QVector<QString>{"CURRENCY_TICKS"});
+        assert(result.rows[0][0].toLongLong()==10001);
+        const auto cursor=database->member("OpenRecordset",{VbaValue::string(sql.toStdString())}).object;
+        const auto total=cursor->item("total");
+        assert(total.kind==VbaValue::Kind::Currency && total.currencyUnits==10001);
+        cursor->member("Close",{});
+    };
+    const auto storedAmount=[&] {
+        assert(query.exec("SELECT amount,typeof(amount) FROM currency_probe WHERE id=4") && query.next());
+        assert(query.value(1).toString()=="integer");
+        const auto ticks=query.value(0).toLongLong();
+        query.finish();
+        return ticks;
+    };
+    for(const auto* source:{"currency_probe","[currency_probe]","\"currency_probe\"","'currency_probe'"}) {
+        checkTotal(QString("SELECT amount+CCur(1) AS total FROM %1 WHERE id=4").arg(source));
+        assert(db.transaction());
+        const auto update=QString("UPDATE %1 SET amount=amount+CCur(1) WHERE id=4").arg(source);
+        database->member("Execute",{VbaValue::string(update.toStdString()),VbaValue::numeric(128)});
+        assert(storedAmount()==10001);
+        assert(db.rollback() && storedAmount()==1);
+    }
+    assert(query.exec("CREATE VIEW cash_view AS SELECT id,amount FROM currency_probe"));
+    query.finish();
+    database->member("CreateQueryDef",{VbaValue::string("cash_query"),VbaValue::string("SELECT id,amount FROM currency_probe")});
+    assert(installAccessQueryViews(db)>0);
+    for(const auto* source:{"cash_view","cash_query","(SELECT id,amount FROM currency_probe) AS c"})
+        checkTotal(QString("SELECT amount+CCur(1) AS total FROM %1 WHERE id=4").arg(source));
+    checkTotal("SELECT p.amount+CCur(1) AS total FROM currency_probe AS p "
+               "INNER JOIN partial_currency AS q ON p.id=q.id WHERE p.id=4");
 
     const auto defaults=database->member("OpenRecordset",{VbaValue::string("partial_currency")}).object;
     const auto defaultField=defaults->member("Fields",{VbaValue::string("amount")}).object;

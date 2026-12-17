@@ -338,12 +338,22 @@ private:
 };
 class AccessComboBox final : public QComboBox {
 public:
-    using QComboBox::QComboBox;
+    explicit AccessComboBox(QWidget* parent) : QComboBox(parent) {
+        connect(this,&QComboBox::currentIndexChanged,this,[this] { popupRow_=-1; });
+    }
     std::function<bool()> preparePopup;
     void showPopup() override {
         if (!isVisible() || !isEnabled() || property("la_access_input_readonly").toBool()) return;
         if (preparePopup && !preparePopup()) return;
+        // Qt also emits activated for the current popup row. Compare rows,
+        // since different bound keys can have identical display labels.
+        popupRow_=currentIndex()>=0 && currentText()==itemText(currentIndex()) ? currentIndex() : -1;
         QComboBox::showPopup();
+    }
+    bool reselectedPopupRow(int row) {
+        const bool same=row>=0 && row==popupRow_;
+        popupRow_=-1;
+        return same;
     }
 protected:
     void wheelEvent(QWheelEvent* event) override {
@@ -354,6 +364,8 @@ protected:
         if (property("la_access_input_readonly").toBool() && (event->key()==Qt::Key_Up || event->key()==Qt::Key_Down || event->key()==Qt::Key_PageUp || event->key()==Qt::Key_PageDown)) { event->accept(); return; }
         QComboBox::keyPressEvent(event);
     }
+private:
+    int popupRow_=-1;
 };
 template<class Button> class AccessMouseButton : public Button {
 public:
@@ -468,6 +480,31 @@ QString eventName(QString name) {
 bool failed(const linaccess::VbaExecutionResult& result) {
     return result.status == linaccess::VbaExecutionStatus::Error || result.status == linaccess::VbaExecutionStatus::Unsupported;
 }
+// Keep the Jet source in the plan so field types and dependencies survive
+// requery. This also handles names containing spaces or a closing bracket.
+linaccess::AccessQueryPlan controlSourcePlan(QSqlDatabase db,const QString& source) {
+    if(linaccess::installAccessQueryViews(db)<0)
+        throw linaccess::VbaRuntimeError(3251,"Control source query views are busy");
+    if(db.tables().contains(source,Qt::CaseInsensitive) || db.tables(QSql::Views).contains(source,Qt::CaseInsensitive)) {
+        auto name=source;
+        name.replace(']',"]]");
+        return linaccess::compileAccessQuery("SELECT * FROM ["+name+"]");
+    }
+    const auto sql=source.startsWith("SELECT",Qt::CaseInsensitive) || source.startsWith("PARAMETERS",Qt::CaseInsensitive)
+        ? source : linaccess::accessQuerySource(db,source);
+    return linaccess::compileAccessQuery(sql);
+}
+
+linaccess::VbaValue selectedRowValue(QWidget* widget,const QVariant& value) {
+    const auto type=widget->property("la_sql_type").toString();
+    if(type.isEmpty()) return linaccess::qtFieldValue(value,widget->property("la_row_bound_type").toString());
+    // An integer key from a different RowSource is a whole amount, not the
+    // storage representation of a bound Currency field.
+    if(type=="CURRENCY_TICKS" && !value.isNull())
+        return linaccess::qtFieldValue(value.toString(),type);
+    return linaccess::qtFieldValue(value,type);
+}
+
 QString textOf(QWidget* editor) {
     if(auto* list=dynamic_cast<AccessListBox*>(editor)) return list->valueText();
     if (qobject_cast<QGroupBox*>(editor)) return editor->property("la_option_value").toString();
@@ -1244,7 +1281,14 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     filter_=whereCondition.trimmed().isEmpty() ? layout_.filter : whereCondition;
     filterOn_=whereCondition.trimmed().isEmpty() ? layout_.filterOnLoad && !filter_.trimmed().isEmpty() : true;
     orderBy_=layout_.orderBy; orderByOn_=layout_.orderByOnLoad && !orderBy_.trimmed().isEmpty();
-    initialCurrentDeferred_=!embedded && windowMode!=1 && !layout_.events.value("onactivate").trimmed().isEmpty();
+    // A named Current macro can target its own window (MoveSize). For a
+    // normal project window, wait for the same activation boundary used
+    // by OnActivate. The caller must not remain the active document here.
+    const auto currentBinding=layout_.events.value("oncurrent").trimmed();
+    const bool currentMacro=windowMode==0 && qobject_cast<QMainWindow*>(parentWidget())
+        && !currentBinding.isEmpty() && !eventProcedure(currentBinding) && !currentBinding.startsWith('=');
+    initialCurrentDeferred_=!embedded && windowMode!=1
+        && (currentMacro || !layout_.events.value("onactivate").trimmed().isEmpty());
     if (db_.isOpen()) connectPreviewSqlObjects(db_);
     static qlonglong openingSequence = 0;
     setProperty("la_form_open_order",++openingSequence);
@@ -1406,6 +1450,9 @@ void AccessFormPreview::setTimerInterval(int interval) {
 void AccessFormPreview::initialCurrent() {
     if (initialCurrentDispatched_ || closed_ || openCancelled_) return;
     initialCurrentDispatched_=true;
+    const QPointer<AccessFormPreview> self=this;
+    setProperty("la_initial_current",true);
+    const auto restore=qScopeGuard([self]{if(self) self->setProperty("la_initial_current",QVariant{});});
     (void)formEvent("OnCurrent","Form_Current");
 }
 
@@ -1919,7 +1966,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if(!commitControl(name) || closed_ || openCancelled_) return;
                 (void)runControlBinding(name,"Click",binding);
             });
-        } else if (auto* combo = qobject_cast<QComboBox*>(widget)) {
+        } else if (auto* combo = dynamic_cast<AccessComboBox*>(widget)) {
             if (auto* editor=combo->lineEdit()) {
                 connect(editor,&QLineEdit::textEdited,this,[this,name] {
                     if (!loading_) { bufferedTextControls_.insert(name); pendingControls_.insert(name); }
@@ -1932,14 +1979,21 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 markDirty(name,true); refreshCalculatedControls();
                 if (!widget->property("la_insert_rejected").toBool() && !binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
             });
-            connect(combo,QOverload<int>::of(&QComboBox::activated),this,[this,name](int) {
-                if (loading_) return;
-                if (auto* widget=controls_.value(name.toCaseFolded()).data(); widget && widget->property("la_access_input_readonly").toBool()) return;
-                if (auto* widget=controls_.value(name.toCaseFolded()).data(); widget && widget->property("la_insert_rejected").toBool()) { widget->setProperty("la_insert_rejected",false); return; }
-                if (auto* widget=controls_.value(name.toCaseFolded()).data()) widget->setProperty("la_null",false);
-                markDirty(name,true);
-                if (auto* widget=controls_.value(name.toCaseFolded()).data(); widget && widget->property("la_insert_rejected").toBool()) { widget->setProperty("la_insert_rejected",false); return; }
-                refreshCalculatedControls(); pendingControls_.insert(name); (void)commitControl(name);
+            connect(combo,QOverload<int>::of(&QComboBox::activated),this,[this,name,combo,binding=control.onClick](int row) {
+                if (loading_ || closed_ || openCancelled_ || layout_.kind!=linaccess::AccessDocumentKind::Form
+                    || combo->property("la_access_input_readonly").toBool()) return;
+                ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
+                const bool repeated=combo->reselectedPopupRow(row);
+                if (combo->property("la_insert_rejected").toBool()) { combo->setProperty("la_insert_rejected",false); return; }
+                if (!repeated || pendingControls_.contains(name)) {
+                    combo->setProperty("la_null",false);
+                    markDirty(name,true);
+                    if (closed_ || openCancelled_) return;
+                    if (combo->property("la_insert_rejected").toBool()) { combo->setProperty("la_insert_rejected",false); return; }
+                    refreshCalculatedControls(); pendingControls_.insert(name);
+                    if (!commitControl(name)) return;
+                }
+                if (!closed_ && !openCancelled_) (void)runControlBinding(name,"Click",binding);
             });
         } else if (auto* box = qobject_cast<QCheckBox*>(widget);box && control.optionGroupIndex<0) {
             connect(box,&QCheckBox::toggled,this,[this,name,widget] {
@@ -2183,20 +2237,16 @@ void AccessFormPreview::loadRecords() {
         try {
             directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && db_.tables().contains(source,Qt::CaseInsensitive);
             if (!directTable_) {
-                if(linaccess::installAccessQueryViews(db_)<0)
-                    throw linaccess::VbaRuntimeError(3251,"Record source query views are busy");
-                linaccess::AccessQueryPlan plan;
-                if (db_.tables().contains(source,Qt::CaseInsensitive) || db_.tables(QSql::Views).contains(source,Qt::CaseInsensitive))
-                    plan.sql = "SELECT * FROM " + sqlIdentifier(source);
-                else {
-                    const auto sql = source.startsWith("SELECT",Qt::CaseInsensitive)
-                        || source.startsWith("PARAMETERS",Qt::CaseInsensitive)
-                        ? source : linaccess::accessQuerySource(db_,source);
-                    plan = linaccess::compileAccessQuery(sql);
-                }
+                auto plan=controlSourcePlan(db_,source);
                 if (filterOn_) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
                 if(orderByOn_) plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_);
                 auto result = linaccess::executeAccessQueryPlan(db_,plan,linaccess::bindAccessQueryParameters(plan,{}));
+                for(int column=0;column<result.columns.size();++column) {
+                    const auto type=result.columnTypes.value(column);
+                    if((type=="CURRENCY_TICKS" || type=="DECIMAL_EXACT")
+                       && result.types.value(result.columns[column].toCaseFolded())!=type)
+                        throw linaccess::VbaRuntimeError(3251,"Ambiguous exact field in control source");
+                }
                 dataColumns_ = result.columns; dataTypes_=result.types;
                 dataTruncated_ = result.rows.size() > 10000;
                 recordRows_ = result.rows.mid(0,10000);
@@ -2397,7 +2447,7 @@ void AccessFormPreview::loadRecord() {
         }
         widget->setProperty("la_sql_type",type);
         widget->setProperty("la_sql_field",index>=0 ? dataColumns_[index] : QString{});
-        setText(widget,qobject_cast<QLineEdit*>(widget) ? linaccess::qtFieldText(value,type) : value.toString(),value.isNull()); widget->setProperty("la_null",value.isNull());
+        setText(widget,linaccess::qtFieldText(value,type),value.isNull()); widget->setProperty("la_null",value.isNull());
         if(control.type=="TextBox" && (!control.format.isEmpty() || widget->property("la_format_owned_value").toBool())) displayFormattedControl(widget,control.name,linaccess::qtFieldValue(value,type),linaccess::qtFieldText(value,type));
         widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
     }
@@ -2851,9 +2901,9 @@ linaccess::VbaValue AccessFormPreview::getFieldValue(std::string_view name) cons
         return linaccess::VbaValue::errorValue(widget->property("la_error_number").toInt());
     if (widget->property("la_null").toBool()) return {};
     if(auto* list=dynamic_cast<AccessListBox*>(widget); list && list->currentIndex().isValid())
-        return linaccess::qtFieldValue(list->boundData(list->currentIndex().row()),widget->property("la_sql_type").toString());
+        return selectedRowValue(widget,list->boundData(list->currentIndex().row()));
     if (auto* combo=qobject_cast<QComboBox*>(widget);combo && combo->property("la_rows_loaded").toBool() && combo->currentIndex()>=0 && combo->currentText()==combo->itemText(combo->currentIndex()))
-        return linaccess::qtFieldValue(combo->currentData(),widget->property("la_sql_type").toString());
+        return selectedRowValue(widget,combo->currentData());
     auto type = widget->property("la_sql_type").toString();
     if (type.isEmpty()) {
         const auto kind = static_cast<linaccess::VbaValue::Kind>(widget->property("la_vba_kind").toInt());
@@ -2978,7 +3028,7 @@ linaccess::VbaValue AccessFormPreview::controlColumnValue(const QString& name,co
     if (row<0 || row>=(list ? list->rowCount() : combo->count())) throw linaccess::VbaRuntimeError(5,"Column row index out of range");
     const auto values=list ? list->rowValues(row) : combo->itemData(row,Qt::UserRole+1).toList();
     if (column>=values.size()) throw linaccess::VbaRuntimeError(5,"Column not present in row source");
-    return linaccess::qtFieldValue(values[column]);
+    return linaccess::qtFieldValue(values[column],widget->property("la_row_types").toStringList().value(column));
 }
 void AccessFormPreview::setRecordFieldValue(const QString& name,const linaccess::VbaValue& value) {
     const auto writable=[&] {
@@ -3044,17 +3094,17 @@ void AccessFormPreview::setFieldValue(std::string_view name,const linaccess::Vba
     const auto type = widget->property("la_sql_type").toString();
     const auto converted = boundFieldSqlValue(assigned,widget->property("la_sql_field").toString(),type);
     const auto priorFormatted=formattedControlValues_.value(QString::fromUtf8(name.data(),name.size()).toCaseFolded());
-    const auto rawAfter=qobject_cast<QLineEdit*>(widget) ? linaccess::qtFieldText(converted,type) : converted.toString();
+    const auto rawAfter=linaccess::qtFieldText(converted,type);
     const auto differs=priorFormatted ? boundFieldSqlValue(*priorFormatted,widget->property("la_sql_field").toString(),type)!=converted : textOf(widget)!=rawAfter;
     formattedControlValues_.remove(QString::fromUtf8(name.data(),name.size()).toCaseFolded());
     clearDefaultError(widget);
     const bool wasNull = widget->property("la_null").toBool();
     {
         QScopedValueRollback<bool> loading(loading_,true);
-        setText(widget,qobject_cast<QLineEdit*>(widget) ? linaccess::qtFieldText(converted,type) : converted.toString(),converted.isNull()); widget->setProperty("la_null",converted.isNull());
+        setText(widget,rawAfter,converted.isNull()); widget->setProperty("la_null",converted.isNull());
         widget->setProperty("la_vba_kind",static_cast<int>(assigned.kind));
         if(assigned.kind==linaccess::VbaValue::Kind::Date) widget->setProperty("la_vba_date_serial",assigned.number);
-        if(qobject_cast<QLineEdit*>(widget)) displayFormattedControl(widget,QString::fromUtf8(name.data(),name.size()),type.isEmpty() ? assigned : linaccess::qtFieldValue(converted,type),qobject_cast<QLineEdit*>(widget) ? linaccess::qtFieldText(converted,type) : converted.toString());
+        if(qobject_cast<QLineEdit*>(widget)) displayFormattedControl(widget,QString::fromUtf8(name.data(),name.size()),type.isEmpty() ? assigned : linaccess::qtFieldValue(converted,type),rawAfter);
     }
     if(initializingDefault) { refreshTextAlignments(); return; }
     const auto assignedName=QString::fromUtf8(name.data(),name.size());
@@ -3122,11 +3172,7 @@ void AccessFormPreview::requeryControl(std::string_view name) {
             throw linaccess::VbaRuntimeError(3251,"Row source type unsupported");
         if (values) result=linaccess::parseAccessValueList(source,control.columnCount);
         else if (!source.isEmpty()) {
-            linaccess::AccessQueryPlan plan;
-            if (db_.tables().contains(source,Qt::CaseInsensitive)) plan.sql = "SELECT * FROM " + sqlIdentifier(source);
-            else plan = linaccess::compileAccessQuery(
-                source.startsWith("SELECT",Qt::CaseInsensitive) || source.startsWith("PARAMETERS",Qt::CaseInsensitive)
-                    ? source : linaccess::accessQuerySource(db_,source));
+            const auto plan=controlSourcePlan(db_,source);
             if (fields) {
                 result.columns=QStringList{"Field"};
                 for (const auto& name:linaccess::accessQueryColumns(db_,plan)) result.rows.append(QVariantList{name});
@@ -3157,21 +3203,29 @@ void AccessFormPreview::requeryControl(std::string_view name) {
             old=combo->currentText();
         }
         const QSignalBlocker blocked(widget);
-        auto* model=new QStandardItemModel(widget);
+        const auto boundType=control.boundColumn==0 ? QString{} : result.columnTypes.value(control.boundColumn-1);
+        auto model=std::make_unique<QStandardItemModel>(widget);
         model->setColumnCount(control.columnCount);
         model->setHorizontalHeaderLabels(headings.mid(0,control.columnCount));
         for (int index=0;index<result.rows.size();++index) {
             const auto& row=result.rows[index];
-            const auto bound=control.boundColumn==0 ? QVariant(index) : row.value(control.boundColumn-1);
+            auto bound=control.boundColumn==0 ? QVariant(index) : row.value(control.boundColumn-1);
+            // Both list widgets compare their bound role with editable text.
+            // Keep canonical Currency text there, and the original typed cells
+            // in the complete row for Column(). Never compare scaled integers.
+            if(!bound.isNull() && (boundType=="CURRENCY_TICKS" || boundType=="CURRENCY_REAL"))
+                bound=linaccess::qtFieldText(bound,boundType);
             for (int column=0;column<control.columnCount;++column) {
-                auto* item=new QStandardItem(row.value(column).toString());
+                auto* item=new QStandardItem(linaccess::qtFieldText(row.value(column),result.columnTypes.value(column)));
                 item->setData(bound,Qt::UserRole); item->setData(row,Qt::UserRole+1);
                 model->setItem(index,column,item);
             }
         }
         // QComboBox deletes its previous owned model inside setModel.
         // Do not dereference or schedule that freed model afterwards.
-        if(list) list->setModel(model); else combo->setModel(model);
+        if(list) list->setModel(model.release()); else combo->setModel(model.release());
+        widget->setProperty("la_row_types",QStringList(result.columnTypes));
+        widget->setProperty("la_row_bound_type",boundType);
         auto* view=list ? static_cast<QTreeView*>(list) : qobject_cast<QTreeView*>(combo->view());
         if (!view) {
             view=new QTreeView(combo); view->setRootIsDecorated(false); view->setHeaderHidden(true);

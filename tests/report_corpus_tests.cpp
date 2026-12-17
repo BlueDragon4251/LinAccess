@@ -9,6 +9,8 @@
 #include "dao_database.hpp"
 #include "sqlite_execution.hpp"
 #include "jet_sql_functions.hpp"
+#include "jet_macro_source.hpp"
+#include "native_macro.hpp"
 #include "vba_source_codec.hpp"
 #include "vba_analyzer.hpp"
 #include "vba_qt_value.hpp"
@@ -40,6 +42,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <array>
 #include <cassert>
 #include <iostream>
 #include <limits>
@@ -373,6 +376,87 @@ int verifyOriginalTags(AccessFormPreview& preview,const QString& code,QSqlDataba
     assert(!reference.lastError().isValid() && count>0);
     return count;
 }
+
+// Keep the original Bridge-only workflow independent of the separately
+// recovered MDB sources. Only inspect the macro grid and event bindings.
+// Neither the form event nor any recovered action is dispatched here.
+void verifyRecoveredMacroBindings(const QString& mdb,QSqlDatabase original,const QString& targetForm) {
+    const auto sources=linaccess::jetMacroSources(mdb);
+    assert(sources.size()==4 && !targetForm.isEmpty());
+    const QString connection="report-corpus-macro-sources";
+    assert(!QSqlDatabase::contains(connection));
+    {
+        auto catalog=QSqlDatabase::addDatabase("QSQLITE",connection);
+        catalog.setDatabaseName(":memory:");
+        assert(catalog.open());
+        QSqlQuery insert(catalog);
+        assert(insert.exec("CREATE TABLE _la_access_artifacts(kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB)"));
+        assert(insert.prepare("INSERT INTO _la_access_artifacts VALUES('macro',?,'source_only','access-saveastext',?)"));
+        for(auto it=sources.cbegin();it!=sources.cend();++it) {
+            insert.bindValue(0,it.key());
+            insert.bindValue(1,it.value());
+            assert(insert.exec());
+        }
+        assert(insert.exec("PRAGMA query_only=ON"));
+        QStringList moveNames;
+        QString function,runName;
+        int rejected=0;
+        for(auto it=sources.cbegin();it!=sources.cend();++it) {
+            assert(linaccess::nativeMacroCatalogName(catalog,it.key()).isEmpty());
+            QByteArray revision;
+            try {
+                const auto actions=linaccess::loadNativeMacro(catalog,it.key(),&revision);
+                assert(actions.size()==1 && !actions.front().condition);
+                const auto& action=actions.front();
+                if(action.name=="MoveSize") {
+                    const auto dimensions=linaccess::nativeMacroMoveSizeArguments(action.arguments);
+                    for(const auto& twips:dimensions) assert(twips && *twips>0);
+                    moveNames.append(it.key());
+                } else {
+                    assert(action.name=="RunCode" && action.arguments.size()==1 && function.isEmpty());
+                    function=linaccess::nativeMacroFunctionName(QString::fromStdString(action.arguments.front().asText()));
+                    runName=it.key();
+                }
+            } catch(const linaccess::VbaRuntimeError& error) {
+                const auto text=linaccess::decodeVbaSource(it.value());
+                assert(error.number==3251 && text.count("Action =")==5 && text.contains("Action =\"SendKeys\""));
+                ++rejected;
+            }
+            assert(revision==it.value());
+        }
+        assert(moveNames.size()==2 && !function.isEmpty() && rejected==1);
+        QSqlQuery artifacts(original);
+        assert(artifacts.exec("SELECT kind,name,source_bytes FROM _la_access_artifacts WHERE kind IN ('form','vba')"));
+        int targetMatches=0,callbacks=0,afterUpdates=0;
+        while(artifacts.next()) {
+            const auto source=linaccess::decodeVbaSource(artifacts.value(2).toByteArray());
+            if(artifacts.value(0).toString()=="vba") {
+                const auto analysis=linaccess::analyzeVba(source.toStdString());
+                for(const auto& procedure:analysis.procedures)
+                    if(QString::fromStdString(procedure.kind).compare("Function",Qt::CaseInsensitive)==0 &&
+                       QString::fromStdString(procedure.name).compare(function,Qt::CaseInsensitive)==0) ++callbacks;
+                continue;
+            }
+            const bool target=artifacts.value(1).toString().compare(targetForm,Qt::CaseInsensitive)==0;
+            if(!target && !source.contains(runName,Qt::CaseInsensitive)) continue;
+            const auto layout=linaccess::parseAccessFormLayout(source);
+            if(target) {
+                const auto binding=layout.events.value("oncurrent");
+                assert(moveNames.contains(binding,Qt::CaseInsensitive));
+                const auto actions=linaccess::loadNativeMacro(catalog,binding);
+                assert(actions.size()==1 && actions.front().name=="MoveSize");
+                ++targetMatches;
+            }
+            for(const auto& control:layout.controls)
+                if(control.afterUpdate.compare(runName,Qt::CaseInsensitive)==0) ++afterUpdates;
+        }
+        assert(!artifacts.lastError().isValid() && targetMatches==1 && callbacks==1 && afterUpdates>0);
+        std::cout<<"Recovered Jet4 macro grid: two MoveSize, one RunCode, one unsupported SendKeys grid. "
+                    "Original OpenForm target OnCurrent resolved, RunCode control bindings="<<afterUpdates
+                 <<". This independent grid check executes no actions.\n";
+    }
+    QSqlDatabase::removeDatabase(connection);
+}
 }
 void testOriginalCalendar(const QDir&,const QJsonArray&,QSqlDatabase);
 
@@ -401,7 +485,7 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
     QSqlQuery query(db);
     assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));
     assert(linaccess::importAccessDatabase(db,mdb)==29);
-    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,status TEXT,format TEXT)"));
     for (const auto& value : objects) {
         const auto object=value.toObject();
         if (object["kind"]!="query" && object["kind"]!="form" && object["kind"]!="report" && object["kind"]!="vba") continue;
@@ -517,6 +601,12 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
     std::vector<std::unique_ptr<AccessFormPreview>> referencedForms;
     QMap<QString,AccessFormPreview*> openForms;
     QMap<QString,linaccess::AccessFormLayout> referencedLayouts;
+    std::vector<std::pair<QString,std::shared_ptr<linaccess::VbaObject>>> mutableControls;
+    QStringList directQueries,dependentQueries;
+    // The three indirect consumers in this corpus each have a single FROM
+    // source, followed by either GROUP BY or the statement terminator.
+    const QRegularExpression singleSource(R"(\bFROM\s+(?:\[([^\]]+)\]|([\p{L}\p{N}_]+))\s*(?:;|GROUP\s+BY\b))",QRegularExpression::CaseInsensitiveOption);
+    QMap<QString,QString> singleSourceQueries;
     for (const auto& value : objects) {
         const auto object=value.toObject(); if (object["kind"]!="query") continue;
         QFile file(directory.filePath(object["file"].toString())); assert(file.open(QIODevice::ReadOnly));
@@ -552,30 +642,62 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             const auto actual=lookup.data(lookup.index(0,0));
             assert(actual.isNull()==expected.isNull());
             if (!expected.isNull()) assert(actual.toString()==expected.toString());
-            // Query-bound/computed controls correctly reject assignment. Only
-            // unbound original controls receive synthetic test inputs.
+            // Defer the synthetic lookup checks until after all original
+            // queries run with the values supplied by the open forms.
             const auto& originalLayout=referencedLayouts.value(key);
-            for (const auto& item : originalLayout.controls) if (item.name.compare(field,Qt::CaseInsensitive)==0 && item.controlSource.isEmpty()) {
-                control->assign("Value",linaccess::VbaValue::numeric(2004));
-                lookup.execute(db,"SELECT "+match.captured());
-                assert(lookup.data(lookup.index(0,0)).toInt()==2004);
-                ++mutableReferences;
-            }
+            for (const auto& item : originalLayout.controls) if (item.name.compare(field,Qt::CaseInsensitive)==0 && item.controlSource.isEmpty())
+                mutableControls.emplace_back(match.captured(),control);
             ++referenceCount; referenced=true;
         }
         if (referenced) {
             const auto plan=linaccess::compileAccessQuery(source);
             assert(plan.sql.contains("linaccess_jet_object_value"));
+            directQueries.append(object["name"].toString());
             ++referencingQueries;
+        } else {
+            const auto from=singleSource.match(source);
+            if (from.hasMatch()) singleSourceQueries.insert(object["name"].toString(),from.captured(1).isEmpty() ? from.captured(2) : from.captured(1));
         }
     }
     assert(referenceCount==9 && referencingQueries==5);
+    for (auto it=singleSourceQueries.cbegin();it!=singleSourceQueries.cend();++it)
+        if (directQueries.contains(it.value(),Qt::CaseInsensitive)) dependentQueries.append(it.key());
+    assert(dependentQueries.size()==3);
+    {
+        // Compare DAO snapshots with the installed views, including empty
+        // results. This checks native execution, not Access result parity.
+        auto database=linaccess::makeDaoDatabase(db);
+        for (const auto& name:directQueries+dependentQueries) {
+            const auto plan=linaccess::compileAccessQuery(linaccess::accessQuerySource(db,name));
+            assert(plan.daoQueryType==0 && plan.parameters.isEmpty());
+            auto definition=database->member("QueryDefs",{linaccess::VbaValue::string(name.toUtf8().toStdString())}).object;
+            auto rows=definition->member("OpenRecordset",{linaccess::VbaValue::numeric(4)}).object;
+            linaccess::SqliteExecutionBudget budget(db);
+            QSqlQuery view(db);
+            assert(view.exec("SELECT * FROM temp."+db.driver()->escapeIdentifier(name,QSqlDriver::TableName)));
+            assert(view.record().count()>0 && rows->member("Fields",{}).object->member("Count",{}).asNumber()==view.record().count());
+            int count=0;
+            while (view.next()) ++count;
+            assert(!view.lastError().isValid() && rows->member("RecordCount",{}).asNumber()==count);
+            rows->member("Close",{});
+        }
+        std::cout<<"Original saved queries executed with open forms: direct="<<directQueries.size()<<", dependent="<<dependentQueries.size()<<'\n';
+    }
+    for (const auto& [reference,control]:mutableControls) {
+        control->assign("Value",linaccess::VbaValue::numeric(2004));
+        linaccess::AccessQueryModel lookup;
+        lookup.execute(db,"SELECT "+reference);
+        assert(lookup.data(lookup.index(0,0)).toInt()==2004);
+        ++mutableReferences;
+    }
+    mutableControls.clear();
     // Keep the report inventory independent of these synthetic filter inputs.
     for (auto& form : referencedForms) assert(form->close());
     referencedForms.clear();
     assert(db.rollback());
     std::cout<<"Original SQL object references: "<<referenceCount<<", query definitions: "<<referencingQueries<<", mutable input checks: "<<mutableReferences<<'\n';
     int completedInitializers=0;
+    QString saleTarget;
     for (const auto& value : objects) {
         const auto module=value.toObject();
         if (module["kind"]!="vba" || module["sha256"].toString().toLatin1().toLower()!="6e8e0a0e41e1a1768cff4a0b79a07205c7b0f799eb8b465af5397843ce048ed8") continue;
@@ -713,6 +835,12 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             // Original With/GoToControl/SendKeys paths: real native focus and
             // queued events, with actual calculated source values kept private.
             const auto originalLines=linaccess::decodeVbaSource(code).split('\n');
+            // Read the target directly from the hash-checked procedure whose
+            // OpenForm at line 1023 fails in the Bridge-only baseline below.
+            const auto assignment=QRegularExpression(R"rx(^\s*(\w+)\s*=\s*"([^"]+)"\s*$)rx").match(originalLines.at(1021-1));
+            const auto opening=QRegularExpression(R"(^\s*DoCmd\.OpenForm\s+(\w+)\s*,)",QRegularExpression::CaseInsensitiveOption).match(originalLines.at(1023-1));
+            assert(assignment.hasMatch() && opening.hasMatch() && assignment.captured(1).compare(opening.captured(1),Qt::CaseInsensitive)==0);
+            saleTarget=assignment.captured(2);
             const auto originalAnalysis=linaccess::analyzeVba(linaccess::decodeVbaSource(code).toStdString());
             {
                 const auto statement=QRegularExpression(R"sql(\.\s*Execute\s+"((?:[^"]|"")*)"\s*$)sql",QRegularExpression::CaseInsensitiveOption).match(originalLines[2142]);
@@ -747,8 +875,21 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                 assert(guard.exec("ROLLBACK TO original_make_table_probe") && guard.exec("RELEASE original_make_table_probe"));
                 std::cout<<"Original make-table statement: 14 columns, empty-workflow snapshot; "<<expected.size()<<" rows independently compared\n";
             }
-            int keyboardHandlers=0,plainTextChecks=0,sourceWorkflowFailures=0;
-            for (const int line:{229,244,1943}) {
+            // The original Bridge and MDB have different source hashes. Keep
+            // the unchanged Bridge-only path, then exercise a controlled
+            // combination with only the target's single MoveSize grid.
+            QSqlQuery targetSource(db);
+            assert(targetSource.prepare("SELECT source_bytes FROM _la_access_artifacts WHERE kind='form' AND name=? COLLATE NOCASE"));
+            targetSource.addBindValue(saleTarget);
+            assert(targetSource.exec() && targetSource.next());
+            const auto saleLayout=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(targetSource.value(0).toByteArray()));
+            assert(!targetSource.next());
+            const auto currentMacro=saleLayout.events.value("oncurrent");
+            const auto grid=linaccess::jetMacroSources(mdb).value(currentMacro);
+            assert(!grid.isEmpty());
+            int keyboardHandlers=0,plainTextChecks=0,sourceWorkflowFailures=0,verifiedSales=0;
+            struct Scenario {int line;bool supplement;};
+            for (const auto [line,supplement]:std::array<Scenario,5>{{{229,false},{244,false},{229,true},{244,true},{1943,false}}}) {
                 QString procedure;
                 for (const auto& candidate:originalAnalysis.procedures) if (candidate.line<=line) procedure=QString::fromStdString(candidate.name);
                 assert(!procedure.isEmpty());
@@ -756,6 +897,18 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                 const auto target=QRegularExpression(R"rx(DoCmd\.GoToControl\s+"([^"]+)")rx",QRegularExpression::CaseInsensitiveOption).match(originalLines[line-2]);
                 assert(input.hasMatch() && target.hasMatch());
                 QSqlQuery keyboardScope(db);const auto keyboardSavepoint="original_keyboard_"+QString::number(line);assert(keyboardScope.exec("SAVEPOINT "+keyboardSavepoint));
+                if(supplement) {
+                    assert(keyboardScope.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format) "
+                                                 "VALUES('macro',?,?,'source_only','access-saveastext')"));
+                    keyboardScope.addBindValue(currentMacro);
+                    keyboardScope.addBindValue(grid);
+                    assert(keyboardScope.exec());
+                    const auto actions=linaccess::loadNativeMacro(db,currentMacro);
+                    assert(actions.size()==1 && actions.front().name=="MoveSize" && !actions.front().condition);
+                    // Isolate both signs at four fractional places. No source
+                    // form, VBA statement or saved query is rewritten.
+                    assert(keyboardScope.exec("UPDATE tblArtikel SET VKP=1.2345"));
+                }
                 auto keyValue=makePreviewFormObject(initialized)->item(input.captured(1).toStdString());
                 if (keyValue.kind==linaccess::VbaValue::Kind::Null) {
                     QString expression;
@@ -842,7 +995,16 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                         if (!updated || updated->status!=linaccess::VbaExecutionStatus::Completed)
                             std::cerr<<"Original keyboard AfterUpdate: status="<<(updated ? static_cast<int>(updated->status) : -1)<<", error="<<(updated ? updated->errorNumber : 0)<<", line="<<(updated ? updated->line : 0)<<", source-error="<<initialized.property("la_document_source_error").toInt()<<'\n';
                         assert(updated);
-                        if (updated->status!=linaccess::VbaExecutionStatus::Completed) {
+                        if(supplement) {
+                            assert(updated->status==linaccess::VbaExecutionStatus::Completed);
+                            QSqlQuery sale(db);
+                            assert(sale.exec("SELECT Preis,Summe,Menge FROM tblBon") && sale.next());
+                            const qint64 expected=line==229 ? -12345 : 12345;
+                            assert(sale.value(0).userType()==QMetaType::LongLong && sale.value(0).toLongLong()==expected);
+                            assert(sale.value(1).userType()==QMetaType::LongLong && sale.value(1).toLongLong()==expected);
+                            assert(sale.value(2).toDouble()==1.0 && !sale.next());
+                            ++verifiedSales;
+                        } else if (updated->status!=linaccess::VbaExecutionStatus::Completed) {
                             // The target opens with an available record source;
                             // initialization requests a macro whose source is absent.
                             // An artifact-only database has no owned macro catalog.
@@ -853,6 +1015,10 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                 }
                 if (auto* popup=QApplication::activePopupWidget()) popup->close();
                 assert(keyboardScope.exec("ROLLBACK TO "+keyboardSavepoint) && keyboardScope.exec("RELEASE "+keyboardSavepoint));
+                assert(keyboardScope.exec("SELECT COUNT(*) FROM tblBon") && keyboardScope.next() && keyboardScope.value(0).toInt()==0);
+                keyboardScope.finish();
+                assert(keyboardScope.exec("SELECT COUNT(*) FROM _la_access_artifacts WHERE kind='macro'") && keyboardScope.next() && keyboardScope.value(0).toInt()==0);
+                keyboardScope.finish();
                 // Each unchanged handler starts from the original database state;
                 // successful prefixes of a failed later event must not make the
                 // next independent keyboard probe enter a checkout branch.
@@ -861,7 +1027,8 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                 (void)makePreviewFormObject(initialized)->member("Recalc",{});
                 ++keyboardHandlers;
             }
-            assert(keyboardHandlers==3 && plainTextChecks==3 && sourceWorkflowFailures==2);
+            assert(keyboardHandlers==5 && plainTextChecks==5 && sourceWorkflowFailures==2 && verifiedSales==2);
+            std::cout<<"Two original keyboard sales verified with the recovered MoveSize macro and prepared signed amounts, then rolled back.\n";
             std::cout<<"Original With/GoToControl/SendKeys handlers: "<<keyboardHandlers<<", independent plain-text checks: "<<plainTextChecks<<", subsequent unresolved SQL workflow errors: "<<sourceWorkflowFailures<<'\n';
             // Execute the unchanged four-position wizard handler, rather than
             // deriving execution success from syntax recognition.
@@ -1122,4 +1289,5 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
     testOriginalTimer(directory,objects,db);
     testOriginalOpenReport(directory,objects,db);
     testOriginalCalendar(directory,objects,db);
+    verifyRecoveredMacroBindings(mdb,db,saleTarget);
 }

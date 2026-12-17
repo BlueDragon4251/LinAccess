@@ -183,7 +183,7 @@ public:
             if(args.size()!=1) throw linaccess::VbaRuntimeError(450,"List property requires one row index");
             const auto row=listRowIndex(args[0],list->rowCount());
             if(key=="selected") return linaccess::VbaValue::logical(list->rowSelected(row));
-            return linaccess::qtFieldValue(list->boundData(row));
+            return linaccess::qtFieldValue(list->boundData(row),widget->property("la_row_bound_type").toString());
         }
         if (key=="defaultvalue") {
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected DefaultValue arguments");
@@ -219,10 +219,15 @@ public:
             for(auto& definition:preview.layout_.controls) if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 const auto type=definition.rowSourceType.toCaseFolded();
                 if(type!="value list" && type!="wertliste") throw linaccess::VbaRuntimeError(3251,"List mutation requires Value List row source");
-                if(definition.columnHeads || definition.boundColumn==0)
-                    throw linaccess::VbaRuntimeError(3251,"Header or ordinal-bound list mutation requires reference validation");
+                if(definition.boundColumn==0)
+                    throw linaccess::VbaRuntimeError(3251,"Ordinal-bound list mutation requires reference validation");
                 auto rows=linaccess::parseAccessValueList(definition.rowSource.trimmed(),definition.columnCount).rows;
-                qlonglong index=rows.size();
+                // Value List stores headings in the source itself. The model
+                // and Column/ItemData index selectable data rows from zero.
+                // On an empty headed source the first AddItem supplies headings.
+                const qsizetype headingRows=definition.columnHeads && !rows.isEmpty() ? 1 : 0;
+                const auto dataRows=rows.size()-headingRows;
+                qlonglong index=dataRows;
                 if(!adding || args.size()==2) {
                     const auto value=linaccess::scalarVbaValue(args[adding ? 1 : 0]);
                     if(value.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null list index");
@@ -230,7 +235,7 @@ public:
                         throw linaccess::VbaRuntimeError(3251,"RemoveItem text-value matching requires reference validation");
                     index=linaccess::sqlFieldValue(value,"INTEGER").toLongLong();
                 }
-                if(index<0 || index>rows.size() || (!adding && index==rows.size()))
+                if(index<0 || index>dataRows || (!adding && index==dataRows))
                     throw linaccess::VbaRuntimeError(5,"List mutation index out of range");
                 if(adding) {
                     const auto value=linaccess::scalarVbaValue(args[0]);
@@ -239,11 +244,11 @@ public:
                     const auto added=linaccess::parseAccessValueList(item,definition.columnCount).rows;
                     if(added.size()!=1) throw linaccess::VbaRuntimeError(5,"AddItem requires one row");
                     if(rows.size()>=10000) throw linaccess::VbaRuntimeError(3035,"Control row limit exceeded");
-                    rows.insert(index,added.front());
+                    rows.insert(headingRows+index,added.front());
                 } else {
                     if(combo && combo->currentIndex()==index)
                         throw linaccess::VbaRuntimeError(3251,"Removing selected item requires reference validation");
-                    rows.removeAt(index);
+                    rows.removeAt(headingRows+index);
                 }
                 QStringList cells;
                 for(const auto& row:rows) for(const auto& value:row) {
@@ -278,7 +283,7 @@ public:
             if(index<-2147483648LL || index>2147483647LL) throw linaccess::VbaRuntimeError(6,"ItemData index Long overflow");
             if(!combo->property("la_rows_loaded").toBool()) preview.requeryControl(bytes(name_));
             if(index<0 || index>=combo->count()) throw linaccess::VbaRuntimeError(5,"ItemData row index out of range");
-            return linaccess::qtFieldValue(combo->itemData(static_cast<int>(index),Qt::UserRole));
+            return linaccess::qtFieldValue(combo->itemData(static_cast<int>(index),Qt::UserRole),widget->property("la_row_bound_type").toString());
         }
         if ((qobject_cast<QComboBox*>(widget) || dynamic_cast<AccessListBox*>(widget)) && key=="listcount") {
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected ListCount arguments");
@@ -734,7 +739,7 @@ public:
         if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null Selected setting");
         const auto selected=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
         if(!list->multiSelectMode()) {
-            if(selected) preview.setFieldValue(bytes(name_),linaccess::qtFieldValue(list->boundData(row)));
+            if(selected) preview.setFieldValue(bytes(name_),linaccess::qtFieldValue(list->boundData(row),widget->property("la_row_bound_type").toString()));
             else if(list->rowSelected(row)) preview.setFieldValue(bytes(name_),{});
         }
         list->setRowSelected(row,selected); widget->setProperty("la_null",list->multiSelectMode()!=0 || list->selectedRows().isEmpty());
@@ -2309,8 +2314,12 @@ void nativeProjectMoveSize(QSqlDatabase database,QWidget* owner,const std::vecto
     auto* project=qobject_cast<QMainWindow*>(caller ? caller->parentWidget() : owner);
     const QPointer<AccessFormPreview> active=activePreviewDocument();
     const auto documents=nativeLoadedProjectDocuments(database,owner);
+    // Qt's native focus and expose notifications may arrive after the
+    // synchronous OnCurrent triggered by DoCmd.OpenForm. Only this opening
+    // document itself can move before the window manager catches up.
+    const bool opening=caller && caller==active && caller->property("la_initial_current").toBool();
     if(!project || !active || !documents.contains(active) || (caller && caller!=active)
-        || active->parentWidget()!=project || QApplication::activeWindow()!=active
+        || active->parentWidget()!=project || (!opening && QApplication::activeWindow()!=active)
         || active->documentKind()!=linaccess::AccessDocumentKind::Form
         || !active->isVisible() || !active->isWindow() || active->isModal()
         || active->isMaximized() || active->isMinimized() || active->isFullScreen()
@@ -2326,7 +2335,7 @@ void nativeProjectMoveSize(QSqlDatabase database,QWidget* owner,const std::vecto
     QMargins decorations;
     if(popup) {
         auto* window=active->windowHandle();
-        if(!window || !window->isExposed() || (positioning && QGuiApplication::screens().size()!=1))
+        if(!window || (!opening && !window->isExposed()) || (positioning && QGuiApplication::screens().size()!=1))
             throw VbaRuntimeError(2046,"MoveSize popup placement requires a visible window with an unambiguous desktop");
         decorations=window->frameMargins();
         if(decorations.left()<0 || decorations.top()<0 || decorations.right()<0 || decorations.bottom()<0

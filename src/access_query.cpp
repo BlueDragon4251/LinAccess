@@ -35,6 +35,34 @@ struct sqlite3_stmt;
 namespace linaccess {
 namespace {
 struct Token { enum Kind { Word, Identifier, String, Other } kind; QString value; bool dateLiteral{}; };
+static bool relationNameToken(const Token& token) {
+    return token.kind==Token::Word || token.kind==Token::Identifier
+        || (token.kind==Token::String && !token.dateLiteral);
+}
+// SQLite accepts quoted strings as relation names in these positions. Classify
+// them before both Jet binding and native SQL emission. Keep literals in
+// projections, VALUES, expressions and function argument lists untouched.
+static void normalizeRelationNames(QVector<Token>& tokens) {
+    QSet<int> lists;
+    int depth=0;
+    for(qsizetype i=0;i+1<tokens.size();++i) {
+        const auto& token=tokens[i];
+        if(token.kind==Token::Other && token.value=="(") { ++depth; continue; }
+        if(token.kind==Token::Other && token.value==")") { lists.remove(depth--); continue; }
+        const auto key=token.kind==Token::Word ? token.value.toCaseFolded() : QString{};
+        static const QSet<QString> ends{"on","where","group","having","order","limit","set","values","union","intersect","except"};
+        if(ends.contains(key) || (token.kind==Token::Other && token.value==";")) lists.remove(depth);
+        if(key=="from") lists.insert(depth);
+        if(key!="from" && key!="join" && key!="update" && key!="into"
+            && !(lists.contains(depth) && token.kind==Token::Other && token.value==",")) continue;
+        auto at=i+1;
+        while(at<tokens.size() && tokens[at].kind==Token::Other && tokens[at].value=="(") ++at;
+        if(at>=tokens.size()) continue;
+        if(tokens[at].kind==Token::String && relationNameToken(tokens[at])) tokens[at].kind=Token::Identifier;
+        if(at+2<tokens.size() && tokens[at+1].kind==Token::Other && tokens[at+1].value=="."
+            && tokens[at+2].kind==Token::String && relationNameToken(tokens[at+2])) tokens[at+2].kind=Token::Identifier;
+    }
+}
 QString renderJetTokens(const QVector<Token>& tokens);
 QString nativeScalarSqlName(const QString& source) {
     const auto name=source.toCaseFolded();
@@ -61,7 +89,7 @@ QString canonicalDate(const QString& input, bool literalDate = false) {
 }
 QString literal(QString value) { return '\'' + value.replace('\'', "''") + '\''; }
 QString identifier(QString value) { return '"' + value.replace('"', "\"\"") + '"'; }
-QVector<Token> tokenize(const QString& sql,bool nativeIdentifiers=false) {
+QVector<Token> tokenize(const QString& sql,bool nativeIdentifiers=false,bool expandDerived=false) {
     QVector<Token> result;
     for (qsizetype i = 0; i < sql.size();) {
         const auto ch = sql[i];
@@ -115,6 +143,13 @@ QVector<Token> tokenize(const QString& sql,bool nativeIdentifiers=false) {
                         static thread_local int nesting=0;
                         require(nesting<16,"Jet SQL: bracketed subquery nesting limit");
                         struct Guard { int& depth; explicit Guard(int& value):depth(value) { ++depth; } ~Guard() { --depth; } } guard(nesting);
+                        if(expandDerived) {
+                            result.append({Token::Other,"("});
+                            result+=tokenize(sql.mid(i+1,end-i-1),false,true);
+                            result.append({Token::Other,")"});
+                            i=dot+1;
+                            continue;
+                        }
                         const auto inner=compileAccessQuery(sql.mid(i+1,end-i-1));
                         require(inner.parameters.empty() && inner.topLimit==0,"Jet SQL: bracketed subquery parameter/TOP materialization unsupported");
                         require(inner.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive),"Jet SQL: bracketed subquery requires SELECT");
@@ -154,6 +189,7 @@ QVector<Token> tokenize(const QString& sql,bool nativeIdentifiers=false) {
             result.append({Token::Other,op});
         }
     }
+    if(!nativeIdentifiers) normalizeRelationNames(result);
     return result;
 }
 // Wrap concatenation operands before SQL emission. Arithmetic stays inside each
@@ -470,6 +506,26 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
         else if(!aliasDepth && word(at,"AS") && at+1<tokens.size() && name(tokens[at+1])) ++aliasCounts[tokens[at+1].value.toCaseFolded()];
     }
     struct Expression { QString type; QVector<Token> code; };
+    // Infer a Long only where an exact Currency operand needs it. In ordinary
+    // SQLite expressions an untyped integer can legitimately exceed Long.
+    const auto longLiteral=[](const Expression& value) {
+        if(!value.type.isEmpty()) return false;
+        const auto& code=value.code;
+        qsizetype first=0,last=code.size();
+        const auto unwrap=[&] {
+            while(last-first>=3 && symbol(code[first],"(") && symbol(code[last-1],")")) {++first;--last;}
+        };
+        unwrap();
+        const bool negative=first<last && symbol(code[first],"-");
+        if(negative || (first<last && symbol(code[first],"+"))) {++first;unwrap();}
+        if(last-first!=1 || code[first].kind!=Token::Other) return false;
+        const auto& digits=code[first].value;
+        if(digits.isEmpty() || !std::all_of(digits.cbegin(),digits.cend(),[](QChar c) { return c>='0' && c<='9'; })) return false;
+        bool valid=false;
+        const auto magnitude=digits.toLongLong(&valid);
+        const auto number=negative ? -magnitude : magnitude;
+        return valid && number>=std::numeric_limits<qint32>::min() && number<=std::numeric_limits<qint32>::max();
+    };
     const auto commonValueType=[](QString left,QString right) -> QString {
         if(left=="BOOL") left="BOOLEAN";if(right=="BOOL") right="BOOLEAN";
         if(left==right) return left;
@@ -480,6 +536,15 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
         QVector<Token> code{{Token::Word,function},{Token::Other,"("}}; code+=first;
         if(!second.empty()) { code.append({Token::Other,","}); code+=second; }
         code.append({Token::Other,")"}); return code;
+    };
+    const auto asDouble=[&](Expression& value) {
+        // Convert units before promotion. CDbl(Null) would raise error 94,
+        // whereas an arithmetic operand or an IIf branch may be Null.
+        if(value.type=="CURRENCY_TICKS")
+            value.code=call("linaccess_jet_currency_ticks_double",value.code);
+        else if(value.type!="DOUBLE")
+            value.code=call("linaccess_jet_field_store",{{Token::String,"DOUBLE"}},value.code);
+        value.type="DOUBLE";
     };
     std::function<Expression(QVector<Token>,int)> parse=[&](QVector<Token> expression,int recursion)->Expression {
         const auto decimalSyntax=[&](const QVector<Token>& code) {
@@ -569,8 +634,10 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
                     bool decimal=false,native=false;
                     static const QSet<QString> special{"DECIMAL_EXACT","DATETIME","BOOL","BOOLEAN","SINGLE_REAL","CURRENCY_REAL","CURRENCY_TICKS"};
                     for(const auto& argument:arguments) {decimal=decimal || argument.type=="DECIMAL_EXACT";native=native || special.contains(argument.type);}
-                    if(std::any_of(arguments.cbegin(),arguments.cend(),[](const auto& value) {return value.type=="CURRENCY_TICKS";}))
+                    if(std::any_of(arguments.cbegin(),arguments.cend(),[](const auto& value) {return value.type=="CURRENCY_TICKS";})) {
+                        for(auto& argument:arguments) if(longLiteral(argument)) argument.type="INTEGER4";
                         for(const auto& value:arguments) if(!QSet<QString>{"CURRENCY_TICKS","CURRENCY_REAL","DECIMAL_EXACT","INTEGER1","INTEGER2","INTEGER4","BOOL","BOOLEAN"}.contains(value.type) && !nullLiteral(value)) throw VbaRuntimeError(3251,"Exact Currency predicates require proven numeric conversion");
+                    }
                     static const QSet<QString> numeric{"DATETIME","DECIMAL_EXACT","INTEGER1","INTEGER2","INTEGER4","SINGLE_REAL","DOUBLE","BOOL","BOOLEAN","CURRENCY_REAL","CURRENCY_TICKS"};
                     bool proven=true;for(const auto& argument:arguments) proven=proven && (numeric.contains(argument.type) || nullLiteral(argument));
                     // Initial compilation has no source schema. Defer native binding
@@ -627,9 +694,20 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
                 return {QSet<QString>{"+","-","*","/"}.contains(op) ? QString("DECIMAL_EXACT") : QString("BOOLEAN"),call("linaccess_jet_decimal_"+operations.value(op),{{Token::String,descriptor}},code)};
             }
             if(left.type=="CURRENCY_TICKS" || right.type=="CURRENCY_TICKS") {
+                if(longLiteral(left)) left.type="INTEGER4";
+                if(longLiteral(right)) right.type="INTEGER4";
                 static const QMap<QString,QString> comparisons{{"=","equal"},{"<>","not_equal"},{"!=","not_equal"},{"<","less"},{"<=","less_equal"},{">","greater"},{">=","greater_equal"}};
                 const auto money=[](const Expression& value) {static const QSet<QString> types{"CURRENCY_TICKS","CURRENCY_REAL","INTEGER1","INTEGER2","INTEGER4","BOOL","BOOLEAN"};return types.contains(value.type);};
                 static const QMap<QString,QString> arithmetic{{"+","add"},{"-","subtract"},{"*","multiply"}};
+                const auto floating=[](const Expression& value) {return value.type=="DOUBLE" || value.type=="SINGLE_REAL";};
+                if((op=="/" || (arithmetic.contains(op) && (floating(left) || floating(right))))
+                   && (money(left) || floating(left) || nullLiteral(left))
+                   && (money(right) || floating(right) || nullLiteral(right))) {
+                    asDouble(left);
+                    asDouble(right);
+                    const auto function=op=="/" ? QStringLiteral("divide") : arithmetic.value(op);
+                    return {"DOUBLE",call("linaccess_jet_double_"+function,left.code,right.code)};
+                }
                 if((!comparisons.contains(op) && !arithmetic.contains(op)) || (!money(left) && !nullLiteral(left)) || (!money(right) && !nullLiteral(right))) throw VbaRuntimeError(3251,"Exact Currency operators require proven Currency/integral operands or explicit conversion");
                 auto code=left.code;code.append({Token::Other,","});code+=right.code;
                 return {arithmetic.contains(op) ? QString("CURRENCY_TICKS") : QString("BOOLEAN"),call("linaccess_jet_currency_bound_"+(arithmetic.contains(op) ? arithmetic.value(op) : comparisons.value(op)),{{Token::String,left.type+","+right.type}},code)};
@@ -812,6 +890,34 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
             }
             const auto arity=scalarArities.value(scalarFunction);
             if(level || arguments.size()<arity.first || arguments.size()>arity.second) {if(scalarFunction=="linaccess_jet_cdec") throw VbaRuntimeError(450,"CDec requires one argument");return unknown();}
+            if(scalarFunction=="linaccess_jet_nz" || scalarFunction=="linaccess_jet_iif" ||
+               scalarFunction=="linaccess_jet_choose" || scalarFunction=="linaccess_jet_switch") {
+                // A condition or index is not a value branch. Check the entire
+                // set before converting any branch so raw int64 IIf stays raw.
+                const int startValue=scalarFunction=="linaccess_jet_nz" ? 0 : 1;
+                const int step=scalarFunction=="linaccess_jet_switch" ? 2 : 1;
+                static const QSet<QString> integral{"INTEGER1","INTEGER2","INTEGER4","BOOL","BOOLEAN"};
+                QString currency;
+                bool compatible=true,floating=false,whole=false;
+                for(qsizetype at=startValue;at<arguments.size();at+=step) {
+                    const auto& branch=arguments[at];
+                    if(branch.type=="CURRENCY_TICKS") currency=branch.type;
+                    else if(branch.type=="CURRENCY_REAL") {if(currency.isEmpty()) currency=branch.type;}
+                    else if(branch.type=="DOUBLE" || branch.type=="SINGLE_REAL") floating=true;
+                    else if(integral.contains(branch.type) || longLiteral(branch)) whole=true;
+                    else if(!nullLiteral(branch)) {compatible=false;break;}
+                }
+                if(compatible && floating && (whole || !currency.isEmpty())) {
+                    for(qsizetype at=startValue;at<arguments.size();at+=step)
+                        if(!nullLiteral(arguments[at])) asDouble(arguments[at]);
+                } else if(compatible && !currency.isEmpty()) for(qsizetype at=startValue;at<arguments.size();at+=step) {
+                    auto& branch=arguments[at];
+                    if(!integral.contains(branch.type) && !longLiteral(branch)) continue;
+                    const auto kind=branch.type.isEmpty() ? QString("INTEGER4") : branch.type;
+                    branch.code=call("linaccess_jet_currency_field_store",{{Token::String,currency},{Token::Other,","},{Token::String,kind}},branch.code);
+                    branch.type=currency;
+                }
+            }
             static const QSet<QString> typed{"DECIMAL_EXACT","CURRENCY_TICKS","CURRENCY_REAL","DATETIME","SINGLE_REAL","INTEGER1","INTEGER2","INTEGER4","BOOL","BOOLEAN","DOUBLE"};
             QVector<Token> code;QStringList types;bool proven=false;
             for(auto& argument:arguments) {
@@ -907,19 +1013,26 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
                         code.append(argument.takeFirst());
                     }
                     const auto parsed=parse(argument,recursion+1);
-                    if((parsed.type=="DECIMAL_EXACT" || parsed.type=="CURRENCY_TICKS") && function!="count" && !(function.endsWith("_typed") && scalarArities.contains(function.left(function.size()-6)))) throw VbaRuntimeError(3251,"Decimal SQL aggregate/function requires an exact native adapter");
-                    code+=parsed.code; code.append(expression[index]); first=index+1;
+                    if(functions.contains(function) && (parsed.type=="CURRENCY_TICKS" || parsed.type=="CURRENCY_REAL")) {
+                        const auto ticks=parsed.type=="CURRENCY_TICKS" ? QStringLiteral("1") : QStringLiteral("0");
+                        code+=call("linaccess_vba_arg_currency",{{Token::Other,ticks}},parsed.code);
+                    } else {
+                        if((parsed.type=="DECIMAL_EXACT" || parsed.type=="CURRENCY_TICKS") && function!="count" && !(function.endsWith("_typed") && scalarArities.contains(function.left(function.size()-6)))) throw VbaRuntimeError(3251,"Decimal SQL aggregate/function requires an exact native adapter");
+                        code+=parsed.code;
+                    }
+                    code.append(expression[index]); first=index+1;
                 } else if(symbol(expression[index],"(")) ++level;
                 else if(symbol(expression[index],")")) --level;
             }
             expression=std::move(code);
         }
         if(functions.contains(function)) {
-            static const QMap<QString,QString> nativeTypes{{"currency","CURRENCY_REAL"},{"date","DATETIME"},
+            static const QMap<QString,QString> nativeTypes{{"currency","CURRENCY_TICKS"},{"date","DATETIME"},
                 {"string","TEXT"},{"boolean","BOOLEAN"},{"byte","INTEGER1"},{"integer","INTEGER2"},{"long","INTEGER4"},
                 {"double","DOUBLE"}};
             const auto declared=functions.value(function),type=nativeTypes.value(declared);
             if(!type.isEmpty()) {
+                if(declared=="currency") expression[0].value="linaccess_vba_currency_"+function;
                 QVector<Token> guarded{{Token::Word,"linaccess_vba_result"},{Token::Other,"("},{Token::String,function},
                     {Token::Other,","},{Token::String,declared},{Token::Other,","}};
                 guarded+=expression; guarded.append({Token::Other,")"}); return {type,guarded};
@@ -1019,9 +1132,20 @@ void adaptTypedNumericPredicates(QVector<Token>& tokens,qsizetype start,const QV
     QVector<QPair<qsizetype,qsizetype>> clauses;int depth=0;
     for(qsizetype at=start+1;at<tokens.size();++at) {
         if(symbol(tokens[at],"(")) {++depth;continue;}if(symbol(tokens[at],")")) {--depth;continue;}
-        if(depth || (!word(at,"WHERE") && !word(at,"HAVING"))) continue;
+        const bool join=word(at,"ON") && fields.values().contains("CURRENCY_TICKS");
+        if(!join && (depth || (!word(at,"WHERE") && !word(at,"HAVING")))) continue;
         const auto first=at+1;qsizetype last=first;int inner=0;
-        for(;last<tokens.size();++last) {if(symbol(tokens[last],"(")) ++inner;else if(symbol(tokens[last],")")) --inner;else if(inner==0 && (word(last,"GROUP") || word(last,"HAVING") || word(last,"ORDER") || word(last,"LIMIT") || word(last,"UNION") || word(last,"INTERSECT") || word(last,"EXCEPT") || symbol(tokens[last],";"))) break;}
+        for(;last<tokens.size();++last) {
+            if(symbol(tokens[last],"(")) ++inner;
+            else if(symbol(tokens[last],")")) { if(join && !inner) break; --inner; }
+            else if(!inner) {
+                if(word(last,"GROUP") || word(last,"HAVING") || word(last,"ORDER") || word(last,"LIMIT")
+                   || word(last,"UNION") || word(last,"INTERSECT") || word(last,"EXCEPT") || symbol(tokens[last],";")) break;
+                if(join && (word(last,"WHERE") || symbol(tokens[last],",") || word(last,"JOIN")
+                   || word(last,"INNER") || word(last,"CROSS") || word(last,"FULL")
+                   || ((word(last,"LEFT") || word(last,"RIGHT")) && (word(last+1,"JOIN") || word(last+1,"OUTER"))))) break;
+            }
+        }
         if(last>first) clauses.append({first,last});at=last-1;
     }
     for(auto clause=clauses.crbegin();clause!=clauses.crend();++clause) {
@@ -1339,7 +1463,11 @@ QString resolveQueryOrigins(QSqlDatabase db,const QString& sql,QSet<QString>* am
         }
         if (expanded.size()>4096 || output.size()+expanded.size()>16384) return sql;
         bool pure=true;
-        static const QSet<QString> functions{"linaccess_jet_cdec","linaccess_jet_cdec_typed","linaccess_jet_decimal_add","linaccess_jet_decimal_subtract","linaccess_jet_decimal_multiply","linaccess_jet_decimal_divide","linaccess_jet_decimal_equal","linaccess_jet_decimal_not_equal","linaccess_jet_decimal_less","linaccess_jet_decimal_less_equal","linaccess_jet_decimal_greater","linaccess_jet_decimal_greater_equal","linaccess_jet_decimal_negate","linaccess_jet_decimal_sum","linaccess_jet_decimal_in","linaccess_jet_decimal_between","linaccess_jet_bound_in","linaccess_jet_bound_between","linaccess_jet_iif","linaccess_jet_format","linaccess_jet_format_string","linaccess_jet_formatnumber","linaccess_jet_formatcurrency","linaccess_jet_formatpercent","linaccess_jet_formatdatetime","linaccess_jet_concat","abs","round","linaccess_jet_round","linaccess_jet_power","linaccess_jet_double_add","linaccess_jet_double_subtract","linaccess_jet_double_multiply","linaccess_jet_double_divide","ccur","linaccess_jet_ccur","cbool","linaccess_jet_cbool","cbyte","linaccess_jet_cbyte","cint","linaccess_jet_cint","clng","linaccess_jet_clng","csng","linaccess_jet_csng","cdbl","linaccess_jet_cdbl","cstr","linaccess_jet_cstr","linaccess_jet_cstr_typed","linaccess_jet_lcase_typed","linaccess_jet_ucase_typed","linaccess_jet_lcase_string","linaccess_jet_lcase_string_typed","linaccess_jet_ucase_string","linaccess_jet_ucase_string_typed","linaccess_jet_strreverse_typed","linaccess_jet_instrrev_typed","linaccess_jet_instr","linaccess_jet_instr_typed","linaccess_jet_strcomp","linaccess_jet_strcomp_typed","linaccess_jet_trim","linaccess_jet_trim_typed","linaccess_jet_trim_string","linaccess_jet_trim_string_typed","linaccess_jet_ltrim","linaccess_jet_ltrim_typed","linaccess_jet_ltrim_string","linaccess_jet_ltrim_string_typed","linaccess_jet_rtrim","linaccess_jet_rtrim_typed","linaccess_jet_rtrim_string","linaccess_jet_rtrim_string_typed","linaccess_jet_str","linaccess_jet_str_typed","linaccess_jet_left","linaccess_jet_left_typed","linaccess_jet_left_string","linaccess_jet_left_string_typed","linaccess_jet_right","linaccess_jet_right_typed","linaccess_jet_right_string","linaccess_jet_right_string_typed","linaccess_jet_mid","linaccess_jet_mid_typed","linaccess_jet_mid_string","linaccess_jet_mid_string_typed","linaccess_jet_replace","linaccess_jet_replace_typed","linaccess_jet_currency_add","linaccess_jet_currency_subtract","linaccess_jet_currency_multiply","sqr","linaccess_jet_sqr","exp","linaccess_jet_exp","log","linaccess_jet_log","sin","linaccess_jet_sin","cos","linaccess_jet_cos","tan","linaccess_jet_tan","atn","linaccess_jet_atn","lcase","linaccess_jet_lcase","ucase","linaccess_jet_ucase","linaccess_jet_date_add_1","linaccess_jet_date_add_2","linaccess_jet_date_add_3","linaccess_jet_date_subtract_1","linaccess_jet_date_subtract_2","linaccess_jet_date_subtract_3","datevalue","linaccess_jet_datevalue","timevalue","linaccess_jet_timevalue","dateadd","linaccess_jet_dateadd","linaccess_jet_date_sum","dateserial","linaccess_jet_dateserial","timeserial","linaccess_jet_timeserial","cdate","cvdate","linaccess_jet_cdate","linaccess_jet_cvdate","linaccess_jet_cvar","linaccess_jet_cvar_typed","datepart","linaccess_jet_datepart","choose","linaccess_jet_choose","switch","linaccess_jet_switch","val","linaccess_jet_val","linaccess_jet_val_typed","hex","linaccess_jet_hex","oct","linaccess_jet_oct","space","linaccess_jet_space","string","linaccess_jet_string","asc","linaccess_jet_asc","ascw","linaccess_jet_ascw","chr","linaccess_jet_chr","chrw","linaccess_jet_chrw","instrrev","linaccess_jet_instrrev","strreverse","linaccess_jet_strreverse","datediff","linaccess_jet_datediff","year","linaccess_jet_year","month","linaccess_jet_month","day","linaccess_jet_day","hour","linaccess_jet_hour","minute","linaccess_jet_minute","second","linaccess_jet_second","monthname","weekdayname","weekday","linaccess_jet_monthname","linaccess_jet_weekdayname","linaccess_jet_weekday","len","linaccess_jet_len","lenb","linaccess_jet_lenb","rgb","linaccess_jet_rgb","qbcolor","linaccess_jet_qbcolor","partition","linaccess_jet_partition","fv","linaccess_jet_fv","pmt","linaccess_jet_pmt","ipmt","linaccess_jet_ipmt","ppmt","linaccess_jet_ppmt","pv","linaccess_jet_pv","nper","linaccess_jet_nper","rate","linaccess_jet_rate","sln","linaccess_jet_sln","syd","linaccess_jet_syd","ddb","linaccess_jet_ddb","length","lower","upper","coalesce","linaccess_jet_datevalue_typed","linaccess_jet_timevalue_typed","linaccess_jet_dateadd_typed","linaccess_jet_dateserial_typed","linaccess_jet_timeserial_typed","linaccess_jet_cdate_typed","linaccess_jet_cvdate_typed","linaccess_jet_datepart_typed","linaccess_jet_datediff_typed","linaccess_jet_year_typed","linaccess_jet_month_typed","linaccess_jet_day_typed","linaccess_jet_hour_typed","linaccess_jet_minute_typed","linaccess_jet_second_typed","linaccess_jet_weekday_typed","linaccess_jet_monthname_typed","linaccess_jet_weekdayname_typed","linaccess_jet_date_equal","linaccess_jet_date_not_equal","linaccess_jet_date_less","linaccess_jet_date_less_equal","linaccess_jet_date_greater","linaccess_jet_date_greater_equal","linaccess_jet_sqr_typed","linaccess_jet_exp_typed","linaccess_jet_log_typed","linaccess_jet_sin_typed","linaccess_jet_cos_typed","linaccess_jet_tan_typed","linaccess_jet_atn_typed","linaccess_jet_cbool_typed","linaccess_jet_cbyte_typed","linaccess_jet_cint_typed","linaccess_jet_clng_typed","linaccess_jet_csng_typed","linaccess_jet_cdbl_typed","linaccess_jet_format_typed","linaccess_jet_format_string_typed","linaccess_jet_formatnumber_typed","linaccess_jet_formatcurrency_typed","linaccess_jet_formatpercent_typed","linaccess_jet_formatdatetime_typed","linaccess_jet_hex_typed","linaccess_jet_oct_typed","linaccess_jet_space_typed","linaccess_jet_string_typed","linaccess_jet_asc_typed","linaccess_jet_ascw_typed","linaccess_jet_chr_typed","linaccess_jet_chrw_typed","linaccess_jet_hex_string","linaccess_jet_hex_string_typed","linaccess_jet_oct_string","linaccess_jet_oct_string_typed","linaccess_jet_space_string","linaccess_jet_space_string_typed","linaccess_jet_string_string","linaccess_jet_string_string_typed","linaccess_jet_chr_string","linaccess_jet_chr_string_typed","linaccess_jet_chrw_string","linaccess_jet_chrw_string_typed","linaccess_jet_len_typed","linaccess_jet_lenb_typed","linaccess_jet_fv_typed","linaccess_jet_pv_typed","linaccess_jet_pmt_typed","linaccess_jet_nper_typed","linaccess_jet_rate_typed","linaccess_jet_sln_typed","linaccess_jet_syd_typed","linaccess_jet_ddb_typed","linaccess_jet_ipmt_typed","linaccess_jet_ppmt_typed","linaccess_jet_rgb_typed","linaccess_jet_qbcolor_typed","linaccess_jet_partition_typed","linaccess_jet_abs","linaccess_jet_abs_typed","linaccess_jet_int","linaccess_jet_int_typed","linaccess_jet_fix","linaccess_jet_fix_typed","linaccess_jet_sgn","linaccess_jet_sgn_typed","linaccess_jet_round","linaccess_jet_round_typed","linaccess_jet_ccur","linaccess_jet_ccur_typed","linaccess_jet_isnumeric","linaccess_jet_isnumeric_typed","linaccess_jet_vartype","linaccess_jet_vartype_typed","linaccess_jet_typename","linaccess_jet_typename_typed","linaccess_jet_bool_and","linaccess_jet_bool_or","linaccess_jet_bool_xor","linaccess_jet_bool_eqv","linaccess_jet_bool_imp","linaccess_jet_bool_not","linaccess_jet_bool_equal","linaccess_jet_bool_not_equal","linaccess_jet_bool_less","linaccess_jet_bool_less_equal","linaccess_jet_bool_greater","linaccess_jet_bool_greater_equal","linaccess_jet_boolean_result","linaccess_jet_isnull","linaccess_jet_isnull_typed","linaccess_jet_isempty","linaccess_jet_isempty_typed","linaccess_jet_iserror","linaccess_jet_iserror_typed","linaccess_jet_nz","linaccess_jet_nz_typed","linaccess_jet_iif_typed","linaccess_jet_choose_typed","linaccess_jet_switch_typed"};
+        static const QSet<QString> functions{
+            "linaccess_jet_currency_bound_add","linaccess_jet_currency_bound_subtract",
+            "linaccess_jet_currency_bound_multiply","linaccess_jet_currency_bound_negate",
+            "linaccess_jet_currency_sum_ticks","linaccess_jet_currency_field_store","linaccess_jet_field_store",
+            "linaccess_jet_cdec","linaccess_jet_cdec_typed","linaccess_jet_decimal_add","linaccess_jet_decimal_subtract","linaccess_jet_decimal_multiply","linaccess_jet_decimal_divide","linaccess_jet_decimal_equal","linaccess_jet_decimal_not_equal","linaccess_jet_decimal_less","linaccess_jet_decimal_less_equal","linaccess_jet_decimal_greater","linaccess_jet_decimal_greater_equal","linaccess_jet_decimal_negate","linaccess_jet_decimal_sum","linaccess_jet_decimal_in","linaccess_jet_decimal_between","linaccess_jet_bound_in","linaccess_jet_bound_between","linaccess_jet_iif","linaccess_jet_format","linaccess_jet_format_string","linaccess_jet_formatnumber","linaccess_jet_formatcurrency","linaccess_jet_formatpercent","linaccess_jet_formatdatetime","linaccess_jet_concat","abs","round","linaccess_jet_round","linaccess_jet_power","linaccess_jet_double_add","linaccess_jet_double_subtract","linaccess_jet_double_multiply","linaccess_jet_currency_ticks_double","linaccess_jet_double_divide","ccur","linaccess_jet_ccur","cbool","linaccess_jet_cbool","cbyte","linaccess_jet_cbyte","cint","linaccess_jet_cint","clng","linaccess_jet_clng","csng","linaccess_jet_csng","cdbl","linaccess_jet_cdbl","cstr","linaccess_jet_cstr","linaccess_jet_cstr_typed","linaccess_jet_lcase_typed","linaccess_jet_ucase_typed","linaccess_jet_lcase_string","linaccess_jet_lcase_string_typed","linaccess_jet_ucase_string","linaccess_jet_ucase_string_typed","linaccess_jet_strreverse_typed","linaccess_jet_instrrev_typed","linaccess_jet_instr","linaccess_jet_instr_typed","linaccess_jet_strcomp","linaccess_jet_strcomp_typed","linaccess_jet_trim","linaccess_jet_trim_typed","linaccess_jet_trim_string","linaccess_jet_trim_string_typed","linaccess_jet_ltrim","linaccess_jet_ltrim_typed","linaccess_jet_ltrim_string","linaccess_jet_ltrim_string_typed","linaccess_jet_rtrim","linaccess_jet_rtrim_typed","linaccess_jet_rtrim_string","linaccess_jet_rtrim_string_typed","linaccess_jet_str","linaccess_jet_str_typed","linaccess_jet_left","linaccess_jet_left_typed","linaccess_jet_left_string","linaccess_jet_left_string_typed","linaccess_jet_right","linaccess_jet_right_typed","linaccess_jet_right_string","linaccess_jet_right_string_typed","linaccess_jet_mid","linaccess_jet_mid_typed","linaccess_jet_mid_string","linaccess_jet_mid_string_typed","linaccess_jet_replace","linaccess_jet_replace_typed","linaccess_jet_currency_add","linaccess_jet_currency_subtract","linaccess_jet_currency_multiply","sqr","linaccess_jet_sqr","exp","linaccess_jet_exp","log","linaccess_jet_log","sin","linaccess_jet_sin","cos","linaccess_jet_cos","tan","linaccess_jet_tan","atn","linaccess_jet_atn","lcase","linaccess_jet_lcase","ucase","linaccess_jet_ucase","linaccess_jet_date_add_1","linaccess_jet_date_add_2","linaccess_jet_date_add_3","linaccess_jet_date_subtract_1","linaccess_jet_date_subtract_2","linaccess_jet_date_subtract_3","datevalue","linaccess_jet_datevalue","timevalue","linaccess_jet_timevalue","dateadd","linaccess_jet_dateadd","linaccess_jet_date_sum","dateserial","linaccess_jet_dateserial","timeserial","linaccess_jet_timeserial","cdate","cvdate","linaccess_jet_cdate","linaccess_jet_cvdate","linaccess_jet_cvar","linaccess_jet_cvar_typed","datepart","linaccess_jet_datepart","choose","linaccess_jet_choose","switch","linaccess_jet_switch","val","linaccess_jet_val","linaccess_jet_val_typed","hex","linaccess_jet_hex","oct","linaccess_jet_oct","space","linaccess_jet_space","string","linaccess_jet_string","asc","linaccess_jet_asc","ascw","linaccess_jet_ascw","chr","linaccess_jet_chr","chrw","linaccess_jet_chrw","instrrev","linaccess_jet_instrrev","strreverse","linaccess_jet_strreverse","datediff","linaccess_jet_datediff","year","linaccess_jet_year","month","linaccess_jet_month","day","linaccess_jet_day","hour","linaccess_jet_hour","minute","linaccess_jet_minute","second","linaccess_jet_second","monthname","weekdayname","weekday","linaccess_jet_monthname","linaccess_jet_weekdayname","linaccess_jet_weekday","len","linaccess_jet_len","lenb","linaccess_jet_lenb","rgb","linaccess_jet_rgb","qbcolor","linaccess_jet_qbcolor","partition","linaccess_jet_partition","fv","linaccess_jet_fv","pmt","linaccess_jet_pmt","ipmt","linaccess_jet_ipmt","ppmt","linaccess_jet_ppmt","pv","linaccess_jet_pv","nper","linaccess_jet_nper","rate","linaccess_jet_rate","sln","linaccess_jet_sln","syd","linaccess_jet_syd","ddb","linaccess_jet_ddb","length","lower","upper","coalesce","linaccess_jet_datevalue_typed","linaccess_jet_timevalue_typed","linaccess_jet_dateadd_typed","linaccess_jet_dateserial_typed","linaccess_jet_timeserial_typed","linaccess_jet_cdate_typed","linaccess_jet_cvdate_typed","linaccess_jet_datepart_typed","linaccess_jet_datediff_typed","linaccess_jet_year_typed","linaccess_jet_month_typed","linaccess_jet_day_typed","linaccess_jet_hour_typed","linaccess_jet_minute_typed","linaccess_jet_second_typed","linaccess_jet_weekday_typed","linaccess_jet_monthname_typed","linaccess_jet_weekdayname_typed","linaccess_jet_date_equal","linaccess_jet_date_not_equal","linaccess_jet_date_less","linaccess_jet_date_less_equal","linaccess_jet_date_greater","linaccess_jet_date_greater_equal","linaccess_jet_sqr_typed","linaccess_jet_exp_typed","linaccess_jet_log_typed","linaccess_jet_sin_typed","linaccess_jet_cos_typed","linaccess_jet_tan_typed","linaccess_jet_atn_typed","linaccess_jet_cbool_typed","linaccess_jet_cbyte_typed","linaccess_jet_cint_typed","linaccess_jet_clng_typed","linaccess_jet_csng_typed","linaccess_jet_cdbl_typed","linaccess_jet_format_typed","linaccess_jet_format_string_typed","linaccess_jet_formatnumber_typed","linaccess_jet_formatcurrency_typed","linaccess_jet_formatpercent_typed","linaccess_jet_formatdatetime_typed","linaccess_jet_hex_typed","linaccess_jet_oct_typed","linaccess_jet_space_typed","linaccess_jet_string_typed","linaccess_jet_asc_typed","linaccess_jet_ascw_typed","linaccess_jet_chr_typed","linaccess_jet_chrw_typed","linaccess_jet_hex_string","linaccess_jet_hex_string_typed","linaccess_jet_oct_string","linaccess_jet_oct_string_typed","linaccess_jet_space_string","linaccess_jet_space_string_typed","linaccess_jet_string_string","linaccess_jet_string_string_typed","linaccess_jet_chr_string","linaccess_jet_chr_string_typed","linaccess_jet_chrw_string","linaccess_jet_chrw_string_typed","linaccess_jet_len_typed","linaccess_jet_lenb_typed","linaccess_jet_fv_typed","linaccess_jet_pv_typed","linaccess_jet_pmt_typed","linaccess_jet_nper_typed","linaccess_jet_rate_typed","linaccess_jet_sln_typed","linaccess_jet_syd_typed","linaccess_jet_ddb_typed","linaccess_jet_ipmt_typed","linaccess_jet_ppmt_typed","linaccess_jet_rgb_typed","linaccess_jet_qbcolor_typed","linaccess_jet_partition_typed","linaccess_jet_abs","linaccess_jet_abs_typed","linaccess_jet_int","linaccess_jet_int_typed","linaccess_jet_fix","linaccess_jet_fix_typed","linaccess_jet_sgn","linaccess_jet_sgn_typed","linaccess_jet_round","linaccess_jet_round_typed","linaccess_jet_ccur","linaccess_jet_ccur_typed","linaccess_jet_isnumeric","linaccess_jet_isnumeric_typed","linaccess_jet_vartype","linaccess_jet_vartype_typed","linaccess_jet_typename","linaccess_jet_typename_typed","linaccess_jet_bool_and","linaccess_jet_bool_or","linaccess_jet_bool_xor","linaccess_jet_bool_eqv","linaccess_jet_bool_imp","linaccess_jet_bool_not","linaccess_jet_bool_equal","linaccess_jet_bool_not_equal","linaccess_jet_bool_less","linaccess_jet_bool_less_equal","linaccess_jet_bool_greater","linaccess_jet_bool_greater_equal","linaccess_jet_boolean_result","linaccess_jet_isnull","linaccess_jet_isnull_typed","linaccess_jet_isempty","linaccess_jet_isempty_typed","linaccess_jet_iserror","linaccess_jet_iserror_typed","linaccess_jet_nz","linaccess_jet_nz_typed","linaccess_jet_iif_typed","linaccess_jet_choose_typed","linaccess_jet_switch_typed"};
         for (qsizetype j=0;j+1<expanded.size();++j)
             if (name(expanded[j]) && symbol(expanded[j+1],"(") && !functions.contains(expanded[j].value.toCaseFolded())) pure=false;
         if (explicitAlias && pure) aliases.insert(projection.last().value.toCaseFolded(),expanded);
@@ -1357,7 +1485,7 @@ RightJoinCandidate simpleRightJoin(const QVector<Token>& tokens,qsizetype start)
     const auto name=[](const Token& token) { return token.kind==Token::Word || token.kind==Token::Identifier; };
     const auto word=[&](qsizetype i,const char* value) { return i<tokens.size() && tokens[i].kind==Token::Word && tokens[i].value.compare(value,Qt::CaseInsensitive)==0; };
     if (!word(start,"SELECT")) return {};
-    const QSet<QString> scalar{"linaccess_jet_cdec","linaccess_jet_cdec_typed","linaccess_jet_decimal_add","linaccess_jet_decimal_subtract","linaccess_jet_decimal_multiply","linaccess_jet_decimal_divide","linaccess_jet_decimal_equal","linaccess_jet_decimal_not_equal","linaccess_jet_decimal_less","linaccess_jet_decimal_less_equal","linaccess_jet_decimal_greater","linaccess_jet_decimal_greater_equal","linaccess_jet_decimal_negate","linaccess_jet_decimal_sum","linaccess_jet_decimal_in","linaccess_jet_decimal_between","linaccess_jet_bound_in","linaccess_jet_bound_between","iif","format","format$","formatnumber","formatcurrency","formatpercent","formatdatetime","abs","round","linaccess_jet_round","linaccess_jet_power","linaccess_jet_double_add","linaccess_jet_double_subtract","linaccess_jet_double_multiply","linaccess_jet_double_divide","ccur","linaccess_jet_ccur","cbool","linaccess_jet_cbool","cbyte","linaccess_jet_cbyte","cint","linaccess_jet_cint","clng","linaccess_jet_clng","csng","linaccess_jet_csng","cdbl","linaccess_jet_cdbl","cstr","linaccess_jet_cstr","linaccess_jet_cstr_typed","linaccess_jet_lcase_typed","linaccess_jet_ucase_typed","linaccess_jet_lcase_string","linaccess_jet_lcase_string_typed","linaccess_jet_ucase_string","linaccess_jet_ucase_string_typed","linaccess_jet_strreverse_typed","linaccess_jet_instrrev_typed","linaccess_jet_instr","linaccess_jet_instr_typed","linaccess_jet_strcomp","linaccess_jet_strcomp_typed","linaccess_jet_trim","linaccess_jet_trim_typed","linaccess_jet_trim_string","linaccess_jet_trim_string_typed","linaccess_jet_ltrim","linaccess_jet_ltrim_typed","linaccess_jet_ltrim_string","linaccess_jet_ltrim_string_typed","linaccess_jet_rtrim","linaccess_jet_rtrim_typed","linaccess_jet_rtrim_string","linaccess_jet_rtrim_string_typed","linaccess_jet_str","linaccess_jet_str_typed","linaccess_jet_left","linaccess_jet_left_typed","linaccess_jet_left_string","linaccess_jet_left_string_typed","linaccess_jet_right","linaccess_jet_right_typed","linaccess_jet_right_string","linaccess_jet_right_string_typed","linaccess_jet_mid","linaccess_jet_mid_typed","linaccess_jet_mid_string","linaccess_jet_mid_string_typed","linaccess_jet_replace","linaccess_jet_replace_typed","linaccess_jet_currency_add","linaccess_jet_currency_subtract","linaccess_jet_currency_multiply","coalesce","ifnull","nullif","sqr","linaccess_jet_sqr","exp","linaccess_jet_exp","log","linaccess_jet_log","sin","linaccess_jet_sin","cos","linaccess_jet_cos","tan","linaccess_jet_tan","atn","linaccess_jet_atn","lcase","linaccess_jet_lcase","ucase","linaccess_jet_ucase","linaccess_jet_date_add_1","linaccess_jet_date_add_2","linaccess_jet_date_add_3","linaccess_jet_date_subtract_1","linaccess_jet_date_subtract_2","linaccess_jet_date_subtract_3","datevalue","linaccess_jet_datevalue","timevalue","linaccess_jet_timevalue","dateadd","linaccess_jet_dateadd","linaccess_jet_date_sum","dateserial","linaccess_jet_dateserial","timeserial","linaccess_jet_timeserial","cdate","cvdate","linaccess_jet_cdate","linaccess_jet_cvdate","linaccess_jet_cvar","linaccess_jet_cvar_typed","linaccess_jet_cvdate_typed","datepart","linaccess_jet_datepart","choose","linaccess_jet_choose","switch","linaccess_jet_switch","val","linaccess_jet_val","linaccess_jet_val_typed","hex","linaccess_jet_hex","oct","linaccess_jet_oct","space","linaccess_jet_space","string","linaccess_jet_string","asc","linaccess_jet_asc","ascw","linaccess_jet_ascw","chr","linaccess_jet_chr","chrw","linaccess_jet_chrw","instrrev","linaccess_jet_instrrev","strreverse","linaccess_jet_strreverse","datediff","linaccess_jet_datediff","year","linaccess_jet_year","month","linaccess_jet_month","day","linaccess_jet_day","hour","linaccess_jet_hour","minute","linaccess_jet_minute","second","linaccess_jet_second","monthname","weekdayname","weekday","linaccess_jet_monthname","linaccess_jet_weekdayname","linaccess_jet_weekday","len","linaccess_jet_len","lenb","linaccess_jet_lenb","rgb","linaccess_jet_rgb","qbcolor","linaccess_jet_qbcolor","partition","linaccess_jet_partition","fv","linaccess_jet_fv","pmt","linaccess_jet_pmt","ipmt","linaccess_jet_ipmt","ppmt","linaccess_jet_ppmt","pv","linaccess_jet_pv","nper","linaccess_jet_nper","rate","linaccess_jet_rate","sln","linaccess_jet_sln","syd","linaccess_jet_syd","ddb","linaccess_jet_ddb","length","lower","upper","substr","trim","ltrim","rtrim","replace","linaccess_jet_iif","linaccess_jet_format","linaccess_jet_format_string","linaccess_jet_formatnumber","linaccess_jet_formatcurrency","linaccess_jet_formatpercent","linaccess_jet_formatdatetime","linaccess_jet_concat","linaccess_jet_boolean_result","linaccess_jet_iif_typed","linaccess_jet_choose_typed","linaccess_jet_switch_typed"};
+    const QSet<QString> scalar{"linaccess_jet_cdec","linaccess_jet_cdec_typed","linaccess_jet_decimal_add","linaccess_jet_decimal_subtract","linaccess_jet_decimal_multiply","linaccess_jet_decimal_divide","linaccess_jet_decimal_equal","linaccess_jet_decimal_not_equal","linaccess_jet_decimal_less","linaccess_jet_decimal_less_equal","linaccess_jet_decimal_greater","linaccess_jet_decimal_greater_equal","linaccess_jet_decimal_negate","linaccess_jet_decimal_sum","linaccess_jet_decimal_in","linaccess_jet_decimal_between","linaccess_jet_bound_in","linaccess_jet_bound_between","iif","format","format$","formatnumber","formatcurrency","formatpercent","formatdatetime","abs","round","linaccess_jet_round","linaccess_jet_power","linaccess_jet_double_add","linaccess_jet_double_subtract","linaccess_jet_double_multiply","linaccess_jet_currency_ticks_double","linaccess_jet_double_divide","ccur","linaccess_jet_ccur","cbool","linaccess_jet_cbool","cbyte","linaccess_jet_cbyte","cint","linaccess_jet_cint","clng","linaccess_jet_clng","csng","linaccess_jet_csng","cdbl","linaccess_jet_cdbl","cstr","linaccess_jet_cstr","linaccess_jet_cstr_typed","linaccess_jet_lcase_typed","linaccess_jet_ucase_typed","linaccess_jet_lcase_string","linaccess_jet_lcase_string_typed","linaccess_jet_ucase_string","linaccess_jet_ucase_string_typed","linaccess_jet_strreverse_typed","linaccess_jet_instrrev_typed","linaccess_jet_instr","linaccess_jet_instr_typed","linaccess_jet_strcomp","linaccess_jet_strcomp_typed","linaccess_jet_trim","linaccess_jet_trim_typed","linaccess_jet_trim_string","linaccess_jet_trim_string_typed","linaccess_jet_ltrim","linaccess_jet_ltrim_typed","linaccess_jet_ltrim_string","linaccess_jet_ltrim_string_typed","linaccess_jet_rtrim","linaccess_jet_rtrim_typed","linaccess_jet_rtrim_string","linaccess_jet_rtrim_string_typed","linaccess_jet_str","linaccess_jet_str_typed","linaccess_jet_left","linaccess_jet_left_typed","linaccess_jet_left_string","linaccess_jet_left_string_typed","linaccess_jet_right","linaccess_jet_right_typed","linaccess_jet_right_string","linaccess_jet_right_string_typed","linaccess_jet_mid","linaccess_jet_mid_typed","linaccess_jet_mid_string","linaccess_jet_mid_string_typed","linaccess_jet_replace","linaccess_jet_replace_typed","linaccess_jet_currency_add","linaccess_jet_currency_subtract","linaccess_jet_currency_multiply","coalesce","ifnull","nullif","sqr","linaccess_jet_sqr","exp","linaccess_jet_exp","log","linaccess_jet_log","sin","linaccess_jet_sin","cos","linaccess_jet_cos","tan","linaccess_jet_tan","atn","linaccess_jet_atn","lcase","linaccess_jet_lcase","ucase","linaccess_jet_ucase","linaccess_jet_date_add_1","linaccess_jet_date_add_2","linaccess_jet_date_add_3","linaccess_jet_date_subtract_1","linaccess_jet_date_subtract_2","linaccess_jet_date_subtract_3","datevalue","linaccess_jet_datevalue","timevalue","linaccess_jet_timevalue","dateadd","linaccess_jet_dateadd","linaccess_jet_date_sum","dateserial","linaccess_jet_dateserial","timeserial","linaccess_jet_timeserial","cdate","cvdate","linaccess_jet_cdate","linaccess_jet_cvdate","linaccess_jet_cvar","linaccess_jet_cvar_typed","linaccess_jet_cvdate_typed","datepart","linaccess_jet_datepart","choose","linaccess_jet_choose","switch","linaccess_jet_switch","val","linaccess_jet_val","linaccess_jet_val_typed","hex","linaccess_jet_hex","oct","linaccess_jet_oct","space","linaccess_jet_space","string","linaccess_jet_string","asc","linaccess_jet_asc","ascw","linaccess_jet_ascw","chr","linaccess_jet_chr","chrw","linaccess_jet_chrw","instrrev","linaccess_jet_instrrev","strreverse","linaccess_jet_strreverse","datediff","linaccess_jet_datediff","year","linaccess_jet_year","month","linaccess_jet_month","day","linaccess_jet_day","hour","linaccess_jet_hour","minute","linaccess_jet_minute","second","linaccess_jet_second","monthname","weekdayname","weekday","linaccess_jet_monthname","linaccess_jet_weekdayname","linaccess_jet_weekday","len","linaccess_jet_len","lenb","linaccess_jet_lenb","rgb","linaccess_jet_rgb","qbcolor","linaccess_jet_qbcolor","partition","linaccess_jet_partition","fv","linaccess_jet_fv","pmt","linaccess_jet_pmt","ipmt","linaccess_jet_ipmt","ppmt","linaccess_jet_ppmt","pv","linaccess_jet_pv","nper","linaccess_jet_nper","rate","linaccess_jet_rate","sln","linaccess_jet_sln","syd","linaccess_jet_syd","ddb","linaccess_jet_ddb","length","lower","upper","substr","trim","ltrim","rtrim","replace","linaccess_jet_iif","linaccess_jet_format","linaccess_jet_format_string","linaccess_jet_formatnumber","linaccess_jet_formatcurrency","linaccess_jet_formatpercent","linaccess_jet_formatdatetime","linaccess_jet_concat","linaccess_jet_boolean_result","linaccess_jet_iif_typed","linaccess_jet_choose_typed","linaccess_jet_switch_typed"};
     const QSet<QString> syntax{"where","on","and","or","not","in","is","by"};
     qsizetype from=-1,right=-1,join=-1,on=-1,end=-1; int selects=0,joins=0,depth=0;
     for (qsizetype i=start;i<tokens.size();++i) {
@@ -1410,7 +1538,7 @@ bool stableTopSource(QSqlDatabase db,const QString& source,QSet<QString> visitin
     if (type=="table") return !sql.trimmed().startsWith("CREATE VIRTUAL",Qt::CaseInsensitive);
     if (type!="view") return false;
     const auto tokens=tokenize(sql);
-    const QSet<QString> pure{"linaccess_jet_cdec","linaccess_jet_cdec_typed","linaccess_jet_decimal_add","linaccess_jet_decimal_subtract","linaccess_jet_decimal_multiply","linaccess_jet_decimal_divide","linaccess_jet_decimal_equal","linaccess_jet_decimal_not_equal","linaccess_jet_decimal_less","linaccess_jet_decimal_less_equal","linaccess_jet_decimal_greater","linaccess_jet_decimal_greater_equal","linaccess_jet_decimal_negate","linaccess_jet_decimal_sum","linaccess_jet_decimal_in","linaccess_jet_decimal_between","linaccess_jet_bound_in","linaccess_jet_bound_between","abs","coalesce","ifnull","nullif","iif","sum","linaccess_jet_currency_sum","total","count","min","max","avg","round","linaccess_jet_round","linaccess_jet_power","linaccess_jet_double_add","linaccess_jet_double_subtract","linaccess_jet_double_multiply","linaccess_jet_double_divide","ccur","linaccess_jet_ccur","cbool","linaccess_jet_cbool","cbyte","linaccess_jet_cbyte","cint","linaccess_jet_cint","clng","linaccess_jet_clng","csng","linaccess_jet_csng","cdbl","linaccess_jet_cdbl","cstr","linaccess_jet_cstr","linaccess_jet_cstr_typed","linaccess_jet_lcase_typed","linaccess_jet_ucase_typed","linaccess_jet_lcase_string","linaccess_jet_lcase_string_typed","linaccess_jet_ucase_string","linaccess_jet_ucase_string_typed","linaccess_jet_strreverse_typed","linaccess_jet_instrrev_typed","linaccess_jet_instr","linaccess_jet_instr_typed","linaccess_jet_strcomp","linaccess_jet_strcomp_typed","linaccess_jet_trim","linaccess_jet_trim_typed","linaccess_jet_trim_string","linaccess_jet_trim_string_typed","linaccess_jet_ltrim","linaccess_jet_ltrim_typed","linaccess_jet_ltrim_string","linaccess_jet_ltrim_string_typed","linaccess_jet_rtrim","linaccess_jet_rtrim_typed","linaccess_jet_rtrim_string","linaccess_jet_rtrim_string_typed","linaccess_jet_str","linaccess_jet_str_typed","linaccess_jet_left","linaccess_jet_left_typed","linaccess_jet_left_string","linaccess_jet_left_string_typed","linaccess_jet_right","linaccess_jet_right_typed","linaccess_jet_right_string","linaccess_jet_right_string_typed","linaccess_jet_mid","linaccess_jet_mid_typed","linaccess_jet_mid_string","linaccess_jet_mid_string_typed","linaccess_jet_replace","linaccess_jet_replace_typed","linaccess_jet_currency_add","linaccess_jet_currency_subtract","linaccess_jet_currency_multiply","sqr","linaccess_jet_sqr","exp","linaccess_jet_exp","log","linaccess_jet_log","sin","linaccess_jet_sin","cos","linaccess_jet_cos","tan","linaccess_jet_tan","atn","linaccess_jet_atn","lcase","linaccess_jet_lcase","ucase","linaccess_jet_ucase","linaccess_jet_date_add_1","linaccess_jet_date_add_2","linaccess_jet_date_add_3","linaccess_jet_date_subtract_1","linaccess_jet_date_subtract_2","linaccess_jet_date_subtract_3","datevalue","linaccess_jet_datevalue","timevalue","linaccess_jet_timevalue","dateadd","linaccess_jet_dateadd","linaccess_jet_date_sum","dateserial","linaccess_jet_dateserial","timeserial","linaccess_jet_timeserial","cdate","cvdate","linaccess_jet_cdate","linaccess_jet_cvdate","linaccess_jet_cvar","linaccess_jet_cvar_typed","linaccess_jet_cvdate_typed","datepart","linaccess_jet_datepart","choose","linaccess_jet_choose","switch","linaccess_jet_switch","val","linaccess_jet_val","linaccess_jet_val_typed","hex","linaccess_jet_hex","oct","linaccess_jet_oct","space","linaccess_jet_space","string","linaccess_jet_string","asc","linaccess_jet_asc","ascw","linaccess_jet_ascw","chr","linaccess_jet_chr","chrw","linaccess_jet_chrw","instrrev","linaccess_jet_instrrev","strreverse","linaccess_jet_strreverse","datediff","linaccess_jet_datediff","year","linaccess_jet_year","month","linaccess_jet_month","day","linaccess_jet_day","hour","linaccess_jet_hour","minute","linaccess_jet_minute","second","linaccess_jet_second","monthname","weekdayname","weekday","linaccess_jet_monthname","linaccess_jet_weekdayname","linaccess_jet_weekday","len","linaccess_jet_len","lenb","linaccess_jet_lenb","rgb","linaccess_jet_rgb","qbcolor","linaccess_jet_qbcolor","partition","linaccess_jet_partition","fv","linaccess_jet_fv","pmt","linaccess_jet_pmt","ipmt","linaccess_jet_ipmt","ppmt","linaccess_jet_ppmt","pv","linaccess_jet_pv","nper","linaccess_jet_nper","rate","linaccess_jet_rate","sln","linaccess_jet_sln","syd","linaccess_jet_syd","ddb","linaccess_jet_ddb","length","lower","upper","substr","substring","trim","ltrim","rtrim","replace","cast","typeof","rank",
+    const QSet<QString> pure{"linaccess_jet_cdec","linaccess_jet_cdec_typed","linaccess_jet_decimal_add","linaccess_jet_decimal_subtract","linaccess_jet_decimal_multiply","linaccess_jet_decimal_divide","linaccess_jet_decimal_equal","linaccess_jet_decimal_not_equal","linaccess_jet_decimal_less","linaccess_jet_decimal_less_equal","linaccess_jet_decimal_greater","linaccess_jet_decimal_greater_equal","linaccess_jet_decimal_negate","linaccess_jet_decimal_sum","linaccess_jet_decimal_in","linaccess_jet_decimal_between","linaccess_jet_bound_in","linaccess_jet_bound_between","abs","coalesce","ifnull","nullif","iif","sum","linaccess_jet_currency_sum","total","count","min","max","avg","round","linaccess_jet_round","linaccess_jet_power","linaccess_jet_double_add","linaccess_jet_double_subtract","linaccess_jet_double_multiply","linaccess_jet_currency_ticks_double","linaccess_jet_double_divide","ccur","linaccess_jet_ccur","cbool","linaccess_jet_cbool","cbyte","linaccess_jet_cbyte","cint","linaccess_jet_cint","clng","linaccess_jet_clng","csng","linaccess_jet_csng","cdbl","linaccess_jet_cdbl","cstr","linaccess_jet_cstr","linaccess_jet_cstr_typed","linaccess_jet_lcase_typed","linaccess_jet_ucase_typed","linaccess_jet_lcase_string","linaccess_jet_lcase_string_typed","linaccess_jet_ucase_string","linaccess_jet_ucase_string_typed","linaccess_jet_strreverse_typed","linaccess_jet_instrrev_typed","linaccess_jet_instr","linaccess_jet_instr_typed","linaccess_jet_strcomp","linaccess_jet_strcomp_typed","linaccess_jet_trim","linaccess_jet_trim_typed","linaccess_jet_trim_string","linaccess_jet_trim_string_typed","linaccess_jet_ltrim","linaccess_jet_ltrim_typed","linaccess_jet_ltrim_string","linaccess_jet_ltrim_string_typed","linaccess_jet_rtrim","linaccess_jet_rtrim_typed","linaccess_jet_rtrim_string","linaccess_jet_rtrim_string_typed","linaccess_jet_str","linaccess_jet_str_typed","linaccess_jet_left","linaccess_jet_left_typed","linaccess_jet_left_string","linaccess_jet_left_string_typed","linaccess_jet_right","linaccess_jet_right_typed","linaccess_jet_right_string","linaccess_jet_right_string_typed","linaccess_jet_mid","linaccess_jet_mid_typed","linaccess_jet_mid_string","linaccess_jet_mid_string_typed","linaccess_jet_replace","linaccess_jet_replace_typed","linaccess_jet_currency_add","linaccess_jet_currency_subtract","linaccess_jet_currency_multiply","sqr","linaccess_jet_sqr","exp","linaccess_jet_exp","log","linaccess_jet_log","sin","linaccess_jet_sin","cos","linaccess_jet_cos","tan","linaccess_jet_tan","atn","linaccess_jet_atn","lcase","linaccess_jet_lcase","ucase","linaccess_jet_ucase","linaccess_jet_date_add_1","linaccess_jet_date_add_2","linaccess_jet_date_add_3","linaccess_jet_date_subtract_1","linaccess_jet_date_subtract_2","linaccess_jet_date_subtract_3","datevalue","linaccess_jet_datevalue","timevalue","linaccess_jet_timevalue","dateadd","linaccess_jet_dateadd","linaccess_jet_date_sum","dateserial","linaccess_jet_dateserial","timeserial","linaccess_jet_timeserial","cdate","cvdate","linaccess_jet_cdate","linaccess_jet_cvdate","linaccess_jet_cvar","linaccess_jet_cvar_typed","linaccess_jet_cvdate_typed","datepart","linaccess_jet_datepart","choose","linaccess_jet_choose","switch","linaccess_jet_switch","val","linaccess_jet_val","linaccess_jet_val_typed","hex","linaccess_jet_hex","oct","linaccess_jet_oct","space","linaccess_jet_space","string","linaccess_jet_string","asc","linaccess_jet_asc","ascw","linaccess_jet_ascw","chr","linaccess_jet_chr","chrw","linaccess_jet_chrw","instrrev","linaccess_jet_instrrev","strreverse","linaccess_jet_strreverse","datediff","linaccess_jet_datediff","year","linaccess_jet_year","month","linaccess_jet_month","day","linaccess_jet_day","hour","linaccess_jet_hour","minute","linaccess_jet_minute","second","linaccess_jet_second","monthname","weekdayname","weekday","linaccess_jet_monthname","linaccess_jet_weekdayname","linaccess_jet_weekday","len","linaccess_jet_len","lenb","linaccess_jet_lenb","rgb","linaccess_jet_rgb","qbcolor","linaccess_jet_qbcolor","partition","linaccess_jet_partition","fv","linaccess_jet_fv","pmt","linaccess_jet_pmt","ipmt","linaccess_jet_ipmt","ppmt","linaccess_jet_ppmt","pv","linaccess_jet_pv","nper","linaccess_jet_nper","rate","linaccess_jet_rate","sln","linaccess_jet_sln","syd","linaccess_jet_syd","ddb","linaccess_jet_ddb","length","lower","upper","substr","substring","trim","ltrim","rtrim","replace","cast","typeof","rank",
         "linaccess_jet_iif","linaccess_jet_min_typed","linaccess_jet_max_typed","linaccess_jet_first_typed","linaccess_jet_last_typed","linaccess_jet_first","linaccess_jet_last","linaccess_jet_format","linaccess_jet_format_string","linaccess_jet_formatnumber","linaccess_jet_formatcurrency","linaccess_jet_formatpercent","linaccess_jet_formatdatetime","linaccess_jet_concat","linaccess_jet_like_pattern"};
     const QSet<QString> syntax{"from","join","as","in","not","exists","over","by","and","or","on","where","having","is","when","then","else","case"};
     QSet<QString> dependencies; int selects=0; bool inFrom=false;
@@ -1514,7 +1642,7 @@ QString updateSourceText(const QVector<Token>& tokens,qsizetype begin,qsizetype 
     }
     return parts.join(' ');
 }
-AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start) {
+AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start,const QSqlDatabase* checkedDb=nullptr) {
     const auto word=[&](qsizetype index,const char* value) { return index<tokens.size() && tokens[index].kind==Token::Word && tokens[index].value.compare(value,Qt::CaseInsensitive)==0; };
     const auto name=[&](qsizetype index) { return index<tokens.size() && (tokens[index].kind==Token::Word || tokens[index].kind==Token::Identifier); };
     const auto check=[](bool valid) { if (!valid) throw VbaRuntimeError(3251,"Joined UPDATE shape unsupported"); };
@@ -1551,12 +1679,51 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
     }
     struct Assignment { QString column; QString expression; };
     QVector<Assignment> assignments; QString targetAlias; QSet<QString> assigned;
+    // When either relation stores Currency ticks, prove every operand against
+    // both the physical column and the Access declaration. Views, generated
+    // columns and expressions could hide Currency even under an integer alias.
+    QMap<QString,QMap<QString,QString>> directTypes;
+    const auto directType=[&](qsizetype at) {
+        check(name(at) && symbol(tokens[at+1],".") && name(at+2));
+        const auto type=directTypes.value(tokens[at].value.toCaseFolded()).value(tokens[at+2].value.toCaseFolded());
+        check(!type.isEmpty());
+        return type;
+    };
+    if(checkedDb) {
+        check(start==0 && word(0,"UPDATE") && side==JoinSide::Inner && where==end);
+        for(const auto& relation:{left,right}) {
+            QSqlQuery query(*checkedDb);
+            query.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
+                          "AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+            query.addBindValue(relation.table);query.addBindValue(relation.table);
+            check(query.exec() && query.next());
+            const auto table=query.value(0).toString();query.finish();
+            const auto types=sqliteColumnTypes(*checkedDb,table);
+            check(query.exec("PRAGMA main.table_xinfo("+identifier(table)+")"));
+            auto& fields=directTypes[relation.alias.toCaseFolded()];
+            QSet<QString> seen;
+            while(query.next()) {
+                const auto field=query.value(1).toString().toCaseFolded();
+                check(!seen.contains(field));seen.insert(field);
+                if(query.value(6).toInt()!=0) continue;
+                const auto storage=query.value(2).toString().trimmed().toUpper(),type=types.value(field);
+                static const QSet<QString> integers{"INT","INTEGER","INTEGER1","INTEGER2","INTEGER4"};
+                if(integers.contains(storage) && integers.contains(type)) fields.insert(field,type);
+                if((storage=="TEXT" || storage=="DATETIME" || storage=="DATE") && (type=="DATETIME" || type=="DATE"))
+                    fields.insert(field,"DATETIME");
+            }
+            check(!query.lastError().isValid());
+        }
+        check(set-position==8 && symbol(tokens[position+4],"="));
+        check(directType(position+1)==directType(position+5));
+    }
     auto first=set+1; depth=0;
     for (auto i=first;i<=where;++i) {
         if (i<where && symbol(tokens[i],"(")) ++depth;
         else if (i<where && symbol(tokens[i],")")) --depth;
         if (i!=where && (depth || !symbol(tokens[i],","))) continue;
         check(i-first>=5 && name(first) && symbol(tokens[first+1],".") && name(first+2) && symbol(tokens[first+3],"="));
+        if(checkedDb) check(i-first==7 && directType(first)==directType(first+4));
         if (targetAlias.isEmpty()) targetAlias=tokens[first].value;
         check(targetAlias.compare(tokens[first].value,Qt::CaseInsensitive)==0);
         const auto column=tokens[first+2].value; check(!assigned.contains(column.toCaseFolded())); assigned.insert(column.toCaseFolded());
@@ -1567,7 +1734,8 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
     check(target);
     if((side==JoinSide::Left && target!=&left) || (side==JoinSide::Right && target!=&right))
         throw VbaRuntimeError(3251,"Joined UPDATE nullable-side target is not implemented");
-    const auto key=QString::fromLatin1(QCryptographicHash::hash(updateSourceText(tokens,0,end).toUtf8(),QCryptographicHash::Sha256).toHex());
+    const auto action=updateSourceText(tokens,0,end);
+    const auto key=QString::fromLatin1(QCryptographicHash::hash(action.toUtf8(),QCryptographicHash::Sha256).toHex());
     const auto cte="__la_update_"+key,identity="__la_identity_"+key,row="__la_row_"+key;
     auto accessName=[](QString value) { return '['+value.replace(']',"]]")+']'; };
     QStringList projection; projection.append(accessName(targetAlias)+'.'+accessName(identity)+" AS "+accessName(row));
@@ -1583,6 +1751,7 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
     for (qsizetype i=0;i<assignments.size();++i)
         changes.append(identifier(assignments[i].column)+"=(SELECT linaccess_jet_update_value("+identifier("__la_value_"+QString::number(i))+") FROM "+identifier(cte)+" WHERE "+identifier(row)+'='+id+')');
     plan.sql=prefix+plan.updateSource+") UPDATE "+identifier(target->table)+" AS "+identifier(targetAlias)+" SET "+changes.join(',')+" WHERE "+id+" IN (SELECT "+identifier(row)+" FROM "+identifier(cte)+')';
+    plan.source=action;plan.compiledSql=plan.sql;
     return plan;
 }
 }
@@ -1713,10 +1882,10 @@ static int pureCurrencyParameterProjections(const QString& source,const QVector<
     }
     return 0;
 }
-static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions={},bool strictActionDates=false);
+static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions={},bool strictActionDates=false,const QVector<Token>* boundSource=nullptr);
 AccessQueryPlan compileAccessQuery(const QString& source) { return compileCurrencyQuery(source,{}); }
-static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions,bool strictActionDates) {
-    auto tokens = tokenize(source);
+static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions,bool strictActionDates,const QVector<Token>* boundSource) {
+    auto tokens = boundSource ? *boundSource : tokenize(source);
     require(!tokens.empty(), "Jet SQL: empty query");
     AccessQueryPlan plan;
     QMap<QString,int> parameters;
@@ -2044,6 +2213,9 @@ AccessQueryPlan compileAccessFindCriteria(const QString& criteria,const QMap<QSt
     return compileCurrencyQuery("SELECT IIf(("+criteria+"),1,0) FROM [__la_find_scope]",fieldTypes);
 }
 
+static bool sqlUsesExactCurrencyStorage(QSqlDatabase db,const QString& sql,QSet<QString>* dependencies=nullptr);
+static QMap<QString,QString> installedViewTypes(QSqlDatabase db,const QString& name);
+static bool verifiedQueryView(QSqlDatabase db,const QString& name);
 static AccessQueryPlan resolveCurrencyQuery(QSqlDatabase db,const AccessQueryPlan& input) {
     if(input.currencyParameterDerived) {
         if(input.source.isEmpty() || input.currencyParameterRootHash.size()!=32 || input.sql!=input.compiledSql || !std::any_of(input.parameters.cbegin(),input.parameters.cend(),[](const auto& p) {return p.currencyTicks;})) throw VbaRuntimeError(3251,"Exact Currency wrapper was modified; recompile it");
@@ -2055,7 +2227,7 @@ static AccessQueryPlan resolveCurrencyQuery(QSqlDatabase db,const AccessQueryPla
     auto source=input.currencyContextResolved ? compileAccessQuery(input.source) : input;
     if(!functions.isEmpty()) { source=compileCurrencyQuery(source.source,{},functions); source.currencyContextResolved=true; }
     if(!source.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) return source;
-    const auto tokens=tokenize(source.source);
+    const auto tokens=tokenize(source.source,false,true);
     const auto word=[&](qsizetype i,const char* value) { return i<tokens.size() && tokens[i].kind==Token::Word && tokens[i].value.compare(value,Qt::CaseInsensitive)==0; };
     const auto name=[&](qsizetype i) { return i<tokens.size() && (tokens[i].kind==Token::Word || tokens[i].kind==Token::Identifier); };
     qsizetype body=0;
@@ -2079,35 +2251,189 @@ static AccessQueryPlan resolveCurrencyQuery(QSqlDatabase db,const AccessQueryPla
         if(!fields.contains(shape.argument)) throw VbaRuntimeError(3251,"Typed crosstab aggregate input type is unsupported or unavailable");
         auto resolved=compileCurrencyQuery(source.source,fields,functions);resolved.currencyContextResolved=true;return resolved;
     }
-    if(!word(body,"SELECT")) return source;
+    if(!word(body,"SELECT") || source.daoQueryType==128) return source;
+    // Bind each relation independently. An unqualified field can be inferred
+    // only if a single input owns it, including inputs of non-numeric type.
+    QMap<QString,QString> fields;
+    QSet<QString> seen;
+    struct Relation { QString qualifier,table; QStringList columns; };
+    QVector<Relation> relations;
+    QVector<Token> bound=tokens;
+    bool exact=false,compound=false,unsupported=false;
+    const auto declare=[&](const QString& name,const QString& type) {
+        const auto key=name.toCaseFolded();
+        if(seen.contains(key)) { fields.remove(key); return; }
+        seen.insert(key);
+        if(!type.isEmpty()) fields.insert(key,type);
+    };
+    static const QSet<QString> reserved{"where","group","having","order","limit","offset","left","right","full","inner","outer","natural","cross","join","on","using","union","except","intersect","indexed","not"};
+    static const QSet<QString> declaredTypes{"INTEGER1","INTEGER2","INTEGER4","BOOL","BOOLEAN","SINGLE_REAL","DOUBLE","DATE","DATETIME","CURRENCY_REAL","CURRENCY_TICKS"};
+    static thread_local int resolving=0;
+    if(resolving>=16) throw VbaRuntimeError(3251,"Too many nested query sources");
+    ++resolving;
+    const auto release=qScopeGuard([&]{ --resolving; });
     qsizetype from=-1; int depth=0;
     for(qsizetype i=body+1;i<tokens.size();++i) {
-        if(word(i,"SELECT") || word(i,"HAVING") || word(i,"UNION") || word(i,"INTERSECT") || word(i,"EXCEPT")) return source;
-        if(symbol(tokens[i],"(")) ++depth;
-        else if(symbol(tokens[i],")")) --depth;
-        else if(depth==0 && word(i,"FROM")) { if(from>=0) return source; from=i; }
-        if(from>=0 && word(i,"SUM") && i+1<tokens.size() && symbol(tokens[i+1],"(")) return source;
+        if(symbol(tokens[i],"(")) {++depth;continue;}
+        if(symbol(tokens[i],")")) {--depth;continue;}
+        if(word(i,"SELECT")) unsupported=true;
+        if(depth) continue;
+        if(word(i,"FROM")) { from=i;break; }
     }
-    if(from<0 || !name(from+1)) return source;
-    const auto boundary=[&](qsizetype i) { return i>=tokens.size() || word(i,"WHERE") || word(i,"GROUP") || word(i,"ORDER") || word(i,"LIMIT") || symbol(tokens[i],";"); };
-    qsizetype next=from+2; QString alias;
-    if(word(next,"AS")) { ++next; if(!name(next)) return source; alias=tokens[next++].value; }
-    else if(!boundary(next) && name(next)) alias=tokens[next++].value;
-    if(!boundary(next)) return source;
-    QString table;
-    for(const auto& candidate:db.tables()) if(candidate.compare(tokens[from+1].value,Qt::CaseInsensitive)==0) { table=candidate; break; }
-    if(table.isEmpty()) return source;
-    QMap<QString,QString> fields;
-    const auto types=sqliteColumnTypes(db,table);
-    auto declared=numericSourceFields(db,table,types);
-    for(auto it=types.cbegin();it!=types.cend();++it) if(QSet<QString>{"INTEGER1","INTEGER2","INTEGER4","SINGLE_REAL","BOOL","BOOLEAN","DOUBLE"}.contains(it.value()) && !declared.contains(it.key())) declared.insert(it.key(),it.value());
-    for(auto it=types.cbegin();it!=types.cend();++it) if(it.value()=="CURRENCY_REAL" || it.value()=="CURRENCY_TICKS" || it.value()=="DATE" || it.value()=="DATETIME") declared.insert(it.key(),it.value());
-    for(auto it=declared.cbegin();it!=declared.cend();++it) {
-        fields.insert(it.key(),it.value()); fields.insert(table.toCaseFolded()+'.'+it.key(),it.value());
-        if(!alias.isEmpty()) fields.insert(alias.toCaseFolded()+'.'+it.key(),it.value());
+    const auto unbound=[&]() {
+        if(exact || sqlUsesExactCurrencyStorage(db,source.sql))
+            throw VbaRuntimeError(3251,"Currency query source has no proven field binding");
+        return source;
+    };
+    if(from<0) return unsupported ? unbound() : source;
+    struct Derived { qsizetype begin,end; QString sql; };
+    QVector<Derived> derived;
+    bool first=true, inSources=true;
+    // Jet nests JOIN trees in parentheses. Track the group level separately
+    // from parentheses inside predicates and function argument lists.
+    int groupLevel=0;
+    depth=0;
+    for(qsizetype i=from;i<tokens.size();++i) {
+        if(word(i,"SELECT")) unsupported=true;
+        if(symbol(tokens[i],"(")) {++depth; continue;}
+        if(symbol(tokens[i],")")) {
+            if(depth==groupLevel && groupLevel>0) --groupLevel;
+            --depth;
+            continue;
+        }
+        if(depth!=groupLevel) continue;
+        if(word(i,"HAVING")) compound=true;
+        if(inSources && (word(i,"NATURAL") || word(i,"USING"))) unsupported=true;
+        if(word(i,"WHERE") || word(i,"GROUP") || word(i,"HAVING") || word(i,"ORDER") || word(i,"LIMIT"))
+            inSources=false;
+        if(!inSources || (i!=from && !word(i,"JOIN") && !symbol(tokens[i],","))) continue;
+        qsizetype at=i+1;
+        while(at<tokens.size() && symbol(tokens[at],"(") && !word(at+1,"SELECT")) {
+            ++depth; ++groupLevel; ++at;
+        }
+        if(at>=tokens.size()) return unbound();
+        QString table,alias;
+        QStringList columns;
+        QMap<QString,QString> types;
+        if(symbol(tokens[at],"(") && word(at+1,"SELECT")) {
+            int inner=1;qsizetype end=at+1;
+            for(;end<tokens.size();++end) {
+                if(symbol(tokens[end],"(")) ++inner;
+                if(symbol(tokens[end],")") && --inner==0) break;
+            }
+            if(end>=tokens.size()) return unbound();
+            const auto innerSql=renderJetTokens(tokens.mid(at+1,end-at-1));
+            auto innerPlan=resolveCurrencyQuery(db,compileAccessQuery(innerSql));
+            if(!innerPlan.parameters.isEmpty() || innerPlan.hiddenRank || innerPlan.daoQueryType!=0)
+                return unbound();
+            QVector<QString> columnTypes;
+            // This local plan was just bound above. Inspect its actual SQL
+            // once, without recursively rebinding the entire inner tree.
+            innerPlan.source.clear();
+            columns=accessQueryColumns(db,innerPlan,&columnTypes);
+            for(int col=0;col<columns.size();++col) {
+                const auto key=columns[col].toCaseFolded();
+                if(types.contains(key)) return unbound();
+                types.insert(key,columnTypes.value(col));
+            }
+            derived.append({at,end+1,innerPlan.sql});
+            at=end+1;compound=true;
+        } else {
+            if(!name(at)) return unbound();
+            const auto requested=tokens[at++].value;
+            if(at<tokens.size() && symbol(tokens[at],".")) return unbound();
+            QSqlQuery relation(db);
+            relation.prepare("SELECT name,type FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE "
+                             "UNION ALL SELECT name,type FROM main.sqlite_schema WHERE name=? COLLATE NOCASE LIMIT 1");
+            relation.addBindValue(requested);relation.addBindValue(requested);
+            if(!relation.exec()) throw VbaRuntimeError(3146,"Query source catalog unavailable");
+            if(!relation.next()) { unsupported=true;continue; }
+            table=relation.value(0).toString();
+            const bool view=relation.value(1).toString()=="view";
+            relation.finish();
+            if(view && missingSqlDependency(db,"SELECT * FROM "+identifier(table))) return source;
+            types=sqliteColumnTypes(db,table);
+            const auto metadata=view ? installedViewTypes(db,table) : numericSourceFields(db,table,types);
+            // SQLite supplies no declaration for a computed view field.
+            // Raw SQL views have no verified Jet projection to recover its unit.
+            if(view && metadata.isEmpty() && types.values().contains(QString{})
+               && sqlUsesExactCurrencyStorage(db,"SELECT * FROM "+identifier(table))
+               && !verifiedQueryView(db,table))
+                throw VbaRuntimeError(3251,"Unproven Currency expression in SQL view");
+            for(auto it=types.begin();it!=types.end();++it) {
+                const auto physical=it.value();
+                it.value()=metadata.value(it.key(),declaredTypes.contains(physical) ? physical : QString{});
+            }
+            compound|=view;
+        }
+        if(word(at,"AS")) ++at;
+        if(at<tokens.size() && tokens[at].kind==Token::String && relationNameToken(tokens[at])) {
+            bound[at].kind=Token::Identifier;
+            alias=tokens[at++].value;
+        } else if(name(at) && (tokens[at].kind==Token::Identifier || !reserved.contains(tokens[at].value.toCaseFolded())))
+            alias=tokens[at++].value;
+        const auto qualifier=alias.isEmpty() ? table : alias;
+        relations.append({qualifier,table,columns});
+        for(auto it=types.cbegin();it!=types.cend();++it) {
+            exact|=it.value()=="CURRENCY_TICKS";
+            declare(it.key(),it.value());
+            if(!qualifier.isEmpty()) declare(qualifier+'.'+it.key(),it.value());
+        }
+        compound|=!first;first=false;
+        i=at-1;
     }
+    if(unsupported) return unbound();
+    // Preserve the established non-Currency binding of complex sources.
+    if(!exact && compound) return source;
     if(fields.isEmpty()) return source;
-    auto resolved=compileCurrencyQuery(source.source,fields,functions); resolved.currencyContextResolved=true; return resolved;
+    for(auto it=derived.crbegin();it!=derived.crend();++it)
+        replaceTokens(bound,it->begin,it->end,{{Token::Other,"("+it->sql+")"}});
+    // A star used to skip type checking for every neighbouring expression.
+    // Expand only top-level projection stars, in declaration order. Count(*)
+    // and multiplication are ordinary expressions and must stay untouched.
+    if(exact) {
+        auto firstColumn=body+1;
+        if(word(firstColumn,"DISTINCT") || word(firstColumn,"DISTINCTROW") || word(firstColumn,"ALL")) ++firstColumn;
+        if(word(firstColumn,"TOP")) firstColumn+=2;
+        QVector<Token> projection;
+        int level=0;
+        for(auto i=firstColumn,begin=firstColumn;i<=from;++i) {
+            if(symbol(tokens[i],"(")) ++level;
+            if(symbol(tokens[i],")")) --level;
+            if(level || (i!=from && !symbol(tokens[i],","))) continue;
+            const bool qualified=i==begin+3 && name(begin) && symbol(tokens[begin+1],".");
+            if((qualified || i==begin+1) && symbol(tokens[i-1],"*")) {
+                bool found=false;
+                for(auto& relation:relations) {
+                    if(qualified && relation.qualifier.compare(tokens[begin].value,Qt::CaseInsensitive)!=0) continue;
+                    if(relation.columns.isEmpty() && !relation.table.isEmpty()) {
+                        QSqlQuery schema(db);
+                        if(!schema.exec("PRAGMA table_xinfo("+identifier(relation.table)+")")) return unbound();
+                        while(schema.next()) if(schema.value(6).toInt()!=1) relation.columns.append(schema.value(1).toString());
+                        if(schema.lastError().isValid()) return unbound();
+                    }
+                    if(relation.columns.isEmpty() || (relation.qualifier.isEmpty() && relations.size()>1)) return unbound();
+                    for(const auto& column:relation.columns) {
+                        if(found) projection.append({Token::Other,","});
+                        if(!relation.qualifier.isEmpty()) {
+                            projection.append({Token::Identifier,relation.qualifier});
+                            projection.append({Token::Other,"."});
+                        }
+                        projection.append({Token::Identifier,column});
+                        found=true;
+                        if(projection.size()>65536) return unbound();
+                    }
+                }
+                if(!found) return unbound();
+            } else projection+=tokens.mid(begin,i-begin);
+            if(i!=from) projection.append(tokens[i]);
+            begin=i+1;
+        }
+        replaceTokens(bound,firstColumn,from,projection);
+    }
+    auto resolved=compileCurrencyQuery(source.source,fields,functions,false,&bound);
+    resolved.currencyContextResolved=true;
+    return resolved;
 }
 static bool checkedSqlStorageType(const QString& type) {
     static const QSet<QString> types{"DECIMAL_EXACT","CURRENCY_TICKS","CURRENCY_REAL","SINGLE_REAL","INTEGER1","INTEGER2","INTEGER4","BOOL","BOOLEAN","DATE","DATETIME"};
@@ -2143,6 +2469,15 @@ static QString currencyActionExpression(QSqlDatabase db,const AccessQueryPlan& p
     return compiled.mid(prefix.size(),compiled.size()-prefix.size()-suffix.size());
 }
 
+static void requireMainActionTable(QSqlDatabase db,const QString& table) {
+    QSqlQuery proof(db);
+    proof.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type='table' "
+                  "AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+    proof.addBindValue(table);
+    proof.addBindValue(table);
+    if(!proof.exec() || !proof.next()) throw VbaRuntimeError(3251,"Typed action requires an unshadowed physical main table");
+}
+
 static QString checkedInsertSql(QSqlDatabase db,const AccessQueryPlan& plan,bool* acceptedInsert=nullptr) {
     if(acceptedInsert) *acceptedInsert=false;
     if(plan.source.isEmpty() || plan.sql!=plan.compiledSql) return plan.sql;
@@ -2151,7 +2486,7 @@ static QString checkedInsertSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
     const auto name=[&](qsizetype i) { return i<tokens.size() && (tokens[i].kind==Token::Word || tokens[i].kind==Token::Identifier); };
     qsizetype pos=0;
     if(word(0,"PARAMETERS")) { while(pos<tokens.size() && !symbol(tokens[pos],";")) ++pos; ++pos; }
-    if(!word(pos,"INSERT") || !word(pos+1,"INTO") || !name(pos+2)) return plan.sql;
+    if(!word(pos,"INSERT") || !word(pos+1,"INTO") || pos+2>=tokens.size() || !relationNameToken(tokens[pos+2])) return plan.sql;
     const auto requested=tokens[pos+2].value; pos+=3;
     QString table;
     for(const auto& candidate:db.tables(QSql::Tables)) if(candidate.compare(requested,Qt::CaseInsensitive)==0) { table=candidate; break; }
@@ -2171,6 +2506,7 @@ static QString checkedInsertSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
         for(int i=0;i<record.count();++i) columns.append(record.fieldName(i));
     }
     const auto types=sqliteColumnTypes(db,table);const auto decimalShapes=decimalActionShapes(db,table,types);const bool defaultOnly=word(pos,"DEFAULT") && word(pos+1,"VALUES");QStringList defaultTargets,defaultValues;
+    if(types.values().contains("CURRENCY_TICKS")) requireMainActionTable(db,table);
     for(const auto& column:columns) if(types.value(column.toCaseFolded())=="DECIMAL_EXACT" && !decimalShapes.contains(column.toCaseFolded())) throw VbaRuntimeError(3251,"Decimal action target precision/scale is not proven");
     if(types.values().contains("SINGLE_REAL")) {
         QSqlQuery defaults(db);if(!defaults.exec("PRAGMA table_info("+identifier(table)+")")) throw VbaRuntimeError(3146,"Single defaults unavailable");
@@ -2200,7 +2536,8 @@ static QString checkedInsertSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
         }
         if(depth!=0) return plan.sql;
         if(from>=0) {
-            if(!name(from+1) || !db.tables(QSql::Tables).contains(tokens[from+1].value,Qt::CaseInsensitive)) return plan.sql;
+            if(from+1>=tokens.size() || !relationNameToken(tokens[from+1]) || !db.tables(QSql::Tables).contains(tokens[from+1].value,Qt::CaseInsensitive)) return plan.sql;
+            requireMainActionTable(db,tokens[from+1].value);
             const auto boundary=[&](qsizetype i) { return i>=tokens.size() || word(i,"WHERE") || word(i,"GROUP") || word(i,"ORDER") || symbol(tokens[i],";"); };
             qsizetype next=from+2;
             if(word(next,"AS")) { ++next; if(!name(next)) return plan.sql; ++next; }
@@ -2208,14 +2545,18 @@ static QString checkedInsertSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
             if(!boundary(next)) return plan.sql;
         }
         auto select=resolveCurrencyQuery(db,compileAccessQuery(currencyParameterHeader(plan)+renderJetTokens(tokens.mid(pos))));
-        if(accessQueryColumns(db,select).size()!=columns.size()) return plan.sql;
+        QVector<QString> sourceTypes;
+        if(accessQueryColumns(db,select,&sourceTypes).size()!=columns.size()) return plan.sql;
         auto source=resolveQueryOrigins(db,select.sql).trimmed(); if(source.endsWith(';')) source.chop(1);
         QString cte="__la_typed_append";
         while(std::any_of(tokens.cbegin(),tokens.cend(),[&](const Token& token) { return token.value.compare(cte,Qt::CaseInsensitive)==0; })) cte+='_';
         QStringList targets,labels,values;
         for(qsizetype i=0;i<columns.size();++i) {
             targets.append(identifier(columns[i])); const auto label=identifier("c"+QString::number(i)); labels.append(label);
-            values.append(checkedSqlStorageValue(types.value(columns[i].toCaseFolded()),label,select.resultTypes.value(i),decimalShapes.value(columns[i].toCaseFolded())));
+            // A wildcard expands at prepare time. Keep its exact physical
+            // storage, but do not treat arbitrary SQL declarations as VBA types.
+            const auto input=sourceTypes.value(i)=="CURRENCY_TICKS" ? sourceTypes[i] : select.resultTypes.value(i);
+            values.append(checkedSqlStorageValue(types.value(columns[i].toCaseFolded()),label,input,decimalShapes.value(columns[i].toCaseFolded())));
         }
         installJetSqlFunctions(db);
         targets+=defaultTargets;values+=defaultValues;if(acceptedInsert) *acceptedInsert=true;
@@ -2256,12 +2597,11 @@ static QMap<QString,QString> nativeActionFieldTypes(QSqlDatabase db,const QStrin
         if(!alias.isEmpty()) fields.insert(alias.toCaseFolded()+'.'+it.key(),it.value());
     }
     if(fields.isEmpty()) return fields;
-    QSqlQuery proof(db);proof.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type='table' AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
-    proof.addBindValue(table);proof.addBindValue(table);
-    if(!proof.exec() || !proof.next()) throw VbaRuntimeError(3251,"Typed action requires an unshadowed physical main table");
+    requireMainActionTable(db,table);
     return fields;
 }
-static QString checkedDeleteSql(QSqlDatabase db,const AccessQueryPlan& plan) {
+static QString checkedDeleteSql(QSqlDatabase db,const AccessQueryPlan& plan,bool& acceptedDelete) {
+    acceptedDelete=false;
     if(plan.source.isEmpty() || plan.sql!=plan.compiledSql) return plan.sql;
     const auto tokens=tokenize(plan.source);
     const auto word=[&](qsizetype i,const char* value) {return i<tokens.size() && tokens[i].kind==Token::Word && tokens[i].value.compare(value,Qt::CaseInsensitive)==0;};
@@ -2269,19 +2609,26 @@ static QString checkedDeleteSql(QSqlDatabase db,const AccessQueryPlan& plan) {
     qsizetype pos=0;if(word(pos,"PARAMETERS")) {while(pos<tokens.size() && !symbol(tokens[pos],";")) ++pos;++pos;}
     if(!word(pos,"DELETE")) return plan.sql;
     ++pos;if(pos<tokens.size() && symbol(tokens[pos],"*")) ++pos;
-    if(!word(pos,"FROM") || !name(pos+1)) return plan.sql;
+    if(!word(pos,"FROM") || pos+1>=tokens.size() || !relationNameToken(tokens[pos+1])) return plan.sql;
     const auto requested=tokens[pos+1].value;pos+=2;QString table,alias;
     for(const auto& candidate:db.tables(QSql::Tables)) if(candidate.compare(requested,Qt::CaseInsensitive)==0) {table=candidate;break;}
     if(table.isEmpty()) return plan.sql;
     if(word(pos,"AS")) {++pos;if(!name(pos)) return plan.sql;alias=tokens[pos++].value;}
     else if(!word(pos,"WHERE") && name(pos)) alias=tokens[pos++].value;
+    if(pos==tokens.size() || (pos+1==tokens.size() && symbol(tokens[pos],";"))) {
+        // A whole-table DELETE has no expressions which could consume ticks.
+        acceptedDelete=true;
+        return plan.sql;
+    }
     if(!word(pos,"WHERE")) return plan.sql;
     const auto start=++pos;auto end=tokens.size();if(end>start && symbol(tokens[end-1],";")) --end;
     if(start>=end) return plan.sql;
+    for(auto at=start;at<end;++at) if(word(at,"SELECT")) return plan.sql;
     const auto fields=nativeActionFieldTypes(db,table,alias,sqliteColumnTypes(db,table));if(fields.isEmpty()) return plan.sql;
     QString predicateKind;const auto predicate=currencyActionExpression(db,plan,tokens.mid(start,end-start),fields,&predicateKind);
     if(predicateKind=="DECIMAL_EXACT") throw VbaRuntimeError(3251,"Decimal action criteria require explicit Boolean conversion");
     installJetSqlFunctions(db);
+    acceptedDelete=true;
     return "DELETE FROM "+identifier(table)+(alias.isEmpty()?QString{}:" AS "+identifier(alias))+" WHERE "+predicate;
 }
 
@@ -2295,7 +2642,7 @@ static QString checkedUpdateSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
     const auto name=[&](qsizetype i) { return i<tokens.size() && (tokens[i].kind==Token::Word || tokens[i].kind==Token::Identifier); };
     qsizetype pos=0;
     if(word(0,"PARAMETERS")) { while(pos<tokens.size() && !symbol(tokens[pos],";")) ++pos; ++pos; }
-    if(!word(pos,"UPDATE") || !name(pos+1)) return plan.sql;
+    if(!word(pos,"UPDATE") || pos+1>=tokens.size() || !relationNameToken(tokens[pos+1])) return plan.sql;
     const auto requested=tokens[++pos].value; ++pos;
     QString alias;
     if(word(pos,"AS")) { ++pos; if(!name(pos)) return plan.sql; alias=tokens[pos++].value; }
@@ -2348,18 +2695,72 @@ static QString checkedUpdateSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
     installJetSqlFunctions(db);if(acceptedUpdate) *acceptedUpdate=true;
     return result;
 }
-static bool actionUsesExactCurrencyStorage(QSqlDatabase db,const AccessQueryPlan& plan) {
-    if(plan.daoQueryType!=48 && plan.daoQueryType!=64) return false;
-    const auto tokens=tokenize(plan.source);QMap<QString,QString> tables;for(const auto& name:db.tables()) tables.insert(name.toCaseFolded(),name);QSet<QString> visited;
-    for(qsizetype at=0;at+1<tokens.size();++at) {
-        if(tokens[at].kind!=Token::Word || !QSet<QString>{"update","into","from","join"}.contains(tokens[at].value.toCaseFolded())) continue;
-        auto nameAt=at+1;if(nameAt+2<tokens.size() && symbol(tokens[nameAt+1],".") && tokens[nameAt].value.compare("main",Qt::CaseInsensitive)==0) nameAt+=2;
-        if(tokens[nameAt].kind!=Token::Word && tokens[nameAt].kind!=Token::Identifier) continue;
-        const auto table=tables.value(tokens[nameAt].value.toCaseFolded());if(table.isEmpty() || visited.contains(table)) continue;
-        if(visited.size()>=128) throw VbaRuntimeError(3251,"Typed action table bound exceeded");visited.insert(table);
-        if(sqliteColumnTypes(db,table).values().contains("CURRENCY_TICKS")) return true;
+// Follow the SQL that SQLite would actually execute, including installed view
+// definitions. An expression in a view can hide all physical column metadata.
+// Never prepare or run the view body to determine its dependencies.
+static bool sqlUsesExactCurrencyStorage(QSqlDatabase db,const QString& sql,QSet<QString>* dependencies) {
+    bool exact=false;
+    QSet<QString> visited;
+    QVector<QString> pending{sql};
+    while(!pending.isEmpty()) {
+        const auto tokens=tokenize(pending.takeLast(),true);
+        const auto word=[&](qsizetype i,const char* value) {
+            return i<tokens.size() && tokens[i].kind==Token::Word && tokens[i].value.compare(value,Qt::CaseInsensitive)==0;
+        };
+        QSet<int> fromScopes;
+        int depth=0;
+        for(qsizetype at=0;at+1<tokens.size();++at) {
+            if(symbol(tokens[at],"(")) ++depth;
+            else if(symbol(tokens[at],")")) fromScopes.remove(depth--);
+            static const QSet<QString> boundaries{"where","group","having","order","limit","union","intersect","except","returning"};
+            if(tokens[at].kind==Token::Word && boundaries.contains(tokens[at].value.toCaseFolded())) fromScopes.remove(depth);
+            const bool update=word(at,"UPDATE");
+            const bool from=word(at,"FROM");
+            if(from) fromScopes.insert(depth);
+            if(!update && !from && !word(at,"INTO") && !word(at,"JOIN") && !(symbol(tokens[at],",") && fromScopes.contains(depth))) continue;
+            auto next=at+1;
+            if(update && word(next,"OR")) next+=2; // SQLite conflict clause
+            while(next<tokens.size() && symbol(tokens[next],"(")) {
+                if(!word(next+1,"SELECT")) fromScopes.insert(depth+static_cast<int>(next-at));
+                ++next;
+            }
+            if(next>=tokens.size() || word(next,"SELECT")) continue;
+            if(!relationNameToken(tokens[next])) throw VbaRuntimeError(3251,"SQL relation cannot be checked for Currency storage");
+            if(next+2<tokens.size() && symbol(tokens[next+1],".")) {
+                const auto schema=tokens[next].value.toCaseFolded();
+                if((schema!="main" && schema!="temp") || !relationNameToken(tokens[next+2]))
+                    throw VbaRuntimeError(3251,"Unknown Currency source schema");
+                next+=2;
+            }
+            const auto relation=tokens[next].value;
+            if(visited.contains(relation)) continue;
+            if(visited.size()>=128) throw VbaRuntimeError(3251,"Currency dependency limit exceeded");
+            visited.insert(relation);
+            if(dependencies) dependencies->insert(relation.toCaseFolded());
+            // Check both schemas, even for an unqualified reference. A main
+            // view always resolves its own tables in main despite temp shadows.
+            QSqlQuery sources(db);
+            sources.prepare("SELECT 'main',type,sql FROM main.sqlite_schema WHERE name=? COLLATE NOCASE "
+                            "UNION ALL SELECT 'temp',type,sql FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE");
+            sources.addBindValue(relation);
+            sources.addBindValue(relation);
+            if(!sources.exec()) throw VbaRuntimeError(3146,"Currency source catalog unavailable");
+            while(sources.next()) {
+                if(sources.value(1).toString()=="view") pending.append(sources.value(2).toString());
+                if(sources.value(1).toString()!="table") continue;
+                QSqlQuery columns(db);
+                if(!columns.exec("PRAGMA "+sources.value(0).toString()+".table_xinfo("+identifier(relation)+")"))
+                    throw VbaRuntimeError(3146,"Currency column metadata unavailable");
+                while(columns.next()) if(columns.value(2).toString().trimmed().compare("CURRENCY_TICKS",Qt::CaseInsensitive)==0) {
+                    if(!dependencies) return true;
+                    exact=true;
+                }
+                if(columns.lastError().isValid()) throw VbaRuntimeError(3146,"Currency column metadata unreadable");
+            }
+            if(sources.lastError().isValid()) throw VbaRuntimeError(3146,"Currency source catalog unreadable");
+        }
     }
-    return false;
+    return exact;
 }
 
 QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
@@ -2377,14 +2778,21 @@ QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
         if(insert!=plan.sql || acceptedInsert) return insert;
         bool acceptedUpdate=false;const auto update=checkedUpdateSql(db,plan,&acceptedUpdate);
         if(update!=plan.sql || acceptedUpdate) return update;
-        const auto erased=checkedDeleteSql(db,plan);
-        if(plan.deferredDecimalAction && erased==plan.sql) throw VbaRuntimeError(3251,"Decimal action has no proven physical conversion path");
-        if(erased==plan.sql && actionUsesExactCurrencyStorage(db,plan)) throw VbaRuntimeError(3251,"Exact Currency action requires a checked physical conversion path");
+        bool acceptedDelete=false;const auto erased=checkedDeleteSql(db,plan,acceptedDelete);
+        if(acceptedDelete) return erased;
+        if(plan.deferredDecimalAction) throw VbaRuntimeError(3251,"Decimal action has no proven physical conversion path");
+        if((plan.daoQueryType==32 || plan.daoQueryType==48 || plan.daoQueryType==64 || plan.daoQueryType<0)
+            && sqlUsesExactCurrencyStorage(db,plan.sql)) throw VbaRuntimeError(3251,"Exact Currency action requires a checked physical conversion path");
         return erased;
     }
-    if(actionUsesExactCurrencyStorage(db,plan)) throw VbaRuntimeError(3251,"Joined exact Currency actions are not implemented");
     if (!db.tables(QSql::Tables).contains(plan.updateTarget,Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Joined UPDATE requires a writable table target");
     if (installAccessQueryViews(db)<0) throw VbaRuntimeError(3251,"Joined UPDATE query dependencies unavailable");
+    if(sqlUsesExactCurrencyStorage(db,plan.updateSource)) {
+        const auto verified=compileJoinedUpdate(tokenize(plan.source),0,&db);
+        if(verified.sql!=plan.sql || verified.updateSource!=plan.updateSource || verified.updateTarget!=plan.updateTarget
+            || verified.updateIdentity!=plan.updateIdentity || verified.updateSourceOffset!=plan.updateSourceOffset)
+            throw VbaRuntimeError(3251,"Invalid joined UPDATE plan");
+    }
     const auto record=db.record(plan.updateTarget); QString identity;
     for (const auto* candidate:{"rowid","_rowid_","oid"}) {
         bool shadowed=false; for (int i=0;i<record.count();++i) shadowed|=record.fieldName(i).compare(candidate,Qt::CaseInsensitive)==0;
@@ -2457,8 +2865,90 @@ AccessQueryPlan sortAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& sourc
     auto sorted=filterAccessQueryPlan(db,source,"True"); sorted.sql+=clause;if(sorted.currencyParameterDerived) sorted.compiledSql=sorted.sql;
     return sorted;
 }
+namespace {
+std::optional<AccessQueryPlan> exactUnionPlan(QSqlDatabase db,const AccessQueryPlan& input);
+
+// schema_version alone can be reused after a rollback. Include the DDL of
+// actual inputs and temporary views, plus field metadata changed without DDL.
+QVariantMap queryViewSchema(QSqlDatabase db) {
+    // Separate stamps let an already compiled query survive unrelated DDL
+    // such as dropping a SELECT INTO destination or rolling it back.
+    QVariantMap stamps;
+    const auto add=[&](const QString& name,std::initializer_list<QByteArray> values) {
+        const auto key=name.toCaseFolded();
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        hash.addData(stamps.value(key).toByteArray());
+        for(const auto& bytes:values) {
+            hash.addData(QByteArray::number(bytes.size())+':');
+            hash.addData(bytes);
+        }
+        stamps.insert(key,hash.result());
+    };
+    QSqlQuery query(db);
+    bool catalog=false;
+    for (const auto& schema:QStringList{"main","temp"}) {
+        if (!query.exec("SELECT type,name,sql FROM "+schema+".sqlite_schema WHERE type IN ('table','view') ORDER BY type,name"))
+            throw VbaRuntimeError(3146,"Query source schema unavailable");
+        while (query.next()) {
+            if (schema=="main" && query.value(0).toString()=="table"
+                && query.value(1).toString().compare("_la_table_schema",Qt::CaseInsensitive)==0) catalog=true;
+            add(query.value(1).toString(),{schema.toUtf8(),query.value(0).toByteArray(),
+                query.value(1).toByteArray(),query.value(2).toByteArray()});
+        }
+        if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Query source schema read failed");
+        query.finish();
+    }
+    if(catalog) {
+        if(!query.exec("SELECT table_name,definition FROM main._la_table_schema ORDER BY table_name"))
+            throw VbaRuntimeError(3146,"Query source declarations unavailable");
+        while(query.next()) add(query.value(0).toString(),{"declaration",query.value(0).toByteArray(),query.value(1).toByteArray()});
+        if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Query source declarations read failed");
+        query.finish();
+    }
+    const auto functions=nativeVbaSqlFunctionResultTypes(db);
+    for(auto it=functions.cbegin();it!=functions.cend();++it) add({},{"function",it.key().toUtf8(),it.value().toUtf8()});
+    return stamps;
+}
+}
+
+// A foreign computed view remains foreign while another query is being
+// installed. Only trust names already compiled in this pass, or those
+// belonging to an unchanged installation on this connection.
+static bool verifiedQueryView(QSqlDatabase db,const QString& name) {
+    const auto* driver=db.driver();
+    const auto installing=driver->property("la_query_installing_types");
+    if(installing.isValid()) return installing.toMap().contains(name.toCaseFolded());
+    const auto revision=driver->property("la_query_revision").toMap();
+    if(!revision.value("types").toMap().contains(name.toCaseFolded())
+       || driver->property("la_query_database").toString()!=db.databaseName()) return false;
+    const auto baseline=revision.value("schema").toMap();
+    const auto current=queryViewSchema(db);
+    if(baseline==current) return true;
+    // Verify the exact view SQL, all of its transitive inputs including
+    // temporary shadows, the declaration catalog and VBA return kinds.
+    QSet<QString> dependencies{QString{},QStringLiteral("_la_table_schema")};
+    (void)sqlUsesExactCurrencyStorage(db,"SELECT * FROM "+identifier(name),&dependencies);
+    for(const auto& dependency:dependencies)
+        if(baseline.value(dependency)!=current.value(dependency)) return false;
+    return true;
+}
+
+static QMap<QString,QString> installedViewTypes(QSqlDatabase db,const QString& name) {
+    const auto* driver=db.driver();
+    const auto installing=driver->property("la_query_installing_types");
+    const auto revision=driver->property("la_query_revision").toMap();
+    const auto fields=installing.isValid() ? installing.toMap() : revision.value("types").toMap();
+    const auto types=fields.value(name.toCaseFolded()).value<QMap<QString,QString>>();
+    if(types.isEmpty() || installing.isValid()) return types;
+    if(!verifiedQueryView(db,name))
+        throw VbaRuntimeError(3251,"Saved query type proof changed; refresh the query views");
+    return types;
+}
+
 int installAccessQueryViews(QSqlDatabase db, bool freshConnection) {
     auto* driver = db.driver();
+    if(driver->property("la_query_installing_types").isValid())
+        throw VbaRuntimeError(3251,"Recursive query view installation");
     if (freshConnection) {
         driver->setProperty("la_query_views",QStringList{});
         driver->setProperty("la_query_internal_views",QStringList{});
@@ -2497,57 +2987,142 @@ int installAccessQueryViews(QSqlDatabase db, bool freshConnection) {
     query.finish();
     // Ambiguous names receive no executable view; named lookup reports the conflict.
     for(const auto& conflict:conflicts) definitions.remove(conflict);
-    // Typed crosstab view expressions also depend on current physical declarations.
-    if(query.exec("PRAGMA main.schema_version") && query.next()) revision.addData("schema:"+query.value(0).toByteArray());
-    query.finish();
-    // A new temporary table can shadow a previously validated main source.
-    // Include tables only: our own temporary view recreation must not churn the key.
-    if(query.exec("SELECT name,sql FROM temp.sqlite_master WHERE type='table' ORDER BY name")) {
-        while(query.next()) {
-            const auto name=query.value(0).toByteArray(),sql=query.value(1).toByteArray();
-            revision.addData("temp-table:"+QByteArray::number(name.size())+':'+name+QByteArray::number(sql.size())+':'+sql);
-        }
-    } else throw VbaRuntimeError(3146,"Temporary query source catalog unavailable");
-    query.finish();
     const auto key = db.databaseName() + ':' + QString::fromLatin1(revision.result().toHex());
     auto owned = driver->property("la_query_views").toStringList();
     auto internal = driver->property("la_query_internal_views").toStringList();
-    const auto existingViews = db.tables(QSql::Views);
-    bool present = true;
-    for (const auto& name : owned+internal) present &= existingViews.contains(name,Qt::CaseInsensitive);
-    if (present && !driver->property("la_query_rank_pending").toBool() && driver->property("la_query_revision").toString() == key) return owned.size();
+    const auto previous=driver->property("la_query_revision").toMap();
+    if (!driver->property("la_query_rank_pending").toBool() && previous.value("key").toString()==key
+        && previous.value("schema").toMap()==queryViewSchema(db)) return owned.size();
     installJetSqlFunctions(db);
     if (!query.exec("SAVEPOINT la_query_views")) return -1;
-    const auto abort = [&] {
-        query.exec("ROLLBACK TO la_query_views"); query.exec("RELEASE la_query_views"); return -1;
-    };
+    bool committed=false;
+    const auto cleanup=qScopeGuard([&] {
+        driver->setProperty("la_query_installing_types",QVariant{});
+        if(!committed) {
+            query.finish();
+            query.exec("ROLLBACK TO la_query_views");
+            query.exec("RELEASE la_query_views");
+        }
+    });
+    QVariantMap installed;
+    driver->setProperty("la_query_installing_types",installed);
     if (driver->property("la_query_database").toString() == db.databaseName())
         for (const auto& name : owned+internal)
-            if (!query.exec("DROP VIEW IF EXISTS temp." + identifier(name))) return abort();
+            if (!query.exec("DROP VIEW IF EXISTS temp." + identifier(name))) return -1;
     owned.clear(); internal.clear();
     struct RankedView { QString name; QString raw; int limit; AccessQueryPlan plan; };
     QVector<RankedView> pending;
     QMap<QString,QString> ordinarySql;
     const auto tables = db.tables(QSql::Tables);
     const auto views = db.tables(QSql::Views);
+    // Collect simple dependencies first. A SELECT over a later-named saved
+    // expression must see that expression's installed storage type.
+    QMap<QString,AccessQueryPlan> plans;
+    QMap<QString,QStringList> consumers;
+    QMap<QString,int> incoming;
     for (auto it = definitions.cbegin(); it != definitions.cend(); ++it) {
         const auto& name = it.value().first;
         if (tables.contains(name,Qt::CaseInsensitive) || views.contains(name,Qt::CaseInsensitive)) continue;
         try {
             auto plan = compileAccessQuery(it.value().second);
-            if(plan.daoQueryType==16) plan=resolveCurrencyQuery(db,plan);
-            if (useLeftJoin(db,plan)) plan.sql=plan.rightJoinSql;
             if (!plan.parameters.empty() || !plan.sql.startsWith("SELECT ",Qt::CaseInsensitive)) continue;
-            if (plan.hiddenRank) {
-                const auto raw="__la_top_"+QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(),QCryptographicHash::Sha256).toHex());
-                if (tables.contains(raw,Qt::CaseInsensitive) || views.contains(raw,Qt::CaseInsensitive)) return abort();
-                if (query.exec("CREATE TEMP VIEW "+identifier(raw)+" AS "+plan.sql)) {
-                    internal.append(raw); pending.append({name,raw,plan.topLimit,plan});
-                }
-            } else if (query.exec("CREATE TEMP VIEW " + identifier(name) + " AS " + plan.sql)) {
-                owned << name; ordinarySql.insert(name,plan.sql);
+            const auto code=tokenize(plan.sql,true);
+            QSet<QString> dependencies;
+            for(qsizetype i=0;i+1<code.size();++i) {
+                if(code[i].kind!=Token::Word || (code[i].value.compare("FROM",Qt::CaseInsensitive)!=0
+                    && code[i].value.compare("JOIN",Qt::CaseInsensitive)!=0)) continue;
+                auto next=i+1;
+                while(next<code.size() && symbol(code[next],"(")) ++next;
+                if(next>=code.size() || !relationNameToken(code[next])) continue;
+                const auto source=code[next].value.toCaseFolded();
+                if(definitions.contains(source)) dependencies.insert(source);
             }
+            plans.insert(it.key(),std::move(plan));
+            incoming.insert(it.key(),dependencies.size());
+            for(const auto& source:dependencies) consumers[source].append(it.key());
         } catch (const VbaRuntimeError&) { /* Source remains stored and explicitly unsupported. */ }
+    }
+    QStringList order;
+    for(auto it=incoming.cbegin();it!=incoming.cend();++it) if(it.value()==0) order.append(it.key());
+    for(qsizetype index=0;index<order.size();++index)
+        for(const auto& consumer:consumers.value(order[index])) if(--incoming[consumer]==0) order.append(consumer);
+    // Keep unavailable and cyclic references explicit, without recursively
+    // expanding them or claiming any verified output types.
+    for(auto it=incoming.cbegin();it!=incoming.cend();++it) if(it.value()>0) order.append(it.key());
+
+    const auto publishTypes=[&](const QString& name,const AccessQueryPlan& plan) {
+        if(!plan.resultTypes.contains("CURRENCY_TICKS") && !plan.resultTypes.contains("CURRENCY_REAL")
+           && !plan.resultTypes.contains("DECIMAL_EXACT")) {
+            installed.insert(name.toCaseFolded(),QVariant{});
+            driver->setProperty("la_query_installing_types",installed);
+            return;
+        }
+        // Inspect the exact wrapper we installed, including ranked views.
+        // Recompiling the original Jet text here can bind different origins.
+        QSqlQuery metadata(db);
+        if(missingSourceDependency(db,name) || !metadata.exec("SELECT * FROM temp."+identifier(name)+" LIMIT 0")) return;
+        const auto record=metadata.record();
+        if(record.count()!=plan.resultTypes.size()) return;
+        QMap<QString,QString> types;
+        for(int i=0;i<record.count();++i) {
+            const auto field=record.fieldName(i).toCaseFolded();
+            if(field.isEmpty() || types.contains(field)) return;
+            types.insert(field,plan.resultTypes[i]);
+        }
+        installed.insert(name.toCaseFolded(),QVariant::fromValue(types));
+        driver->setProperty("la_query_installing_types",installed);
+    };
+    const auto installRanked=[&](const RankedView& item) {
+        if(useTopOneBoundary(db,item.plan)) {
+            if(!query.exec("CREATE TEMP VIEW "+identifier(item.name)+" AS "+item.plan.topOneSql)
+                || !query.exec("DROP VIEW temp."+identifier(item.raw))) return -1;
+            internal.removeAll(item.raw);
+        } else {
+            QSqlQuery metadata(db);
+            if(missingSourceDependency(db,item.raw) || !metadata.exec("SELECT * FROM "+identifier(item.raw)+" LIMIT 0")) return 0;
+            const auto record=metadata.record(); metadata.finish();
+            if(record.count()<2) return 0;
+            QStringList columns;
+            for(int column=0;column<record.count()-1;++column) columns.append(identifier(record.fieldName(column)));
+            const auto sql="CREATE TEMP VIEW "+identifier(item.name)+" AS SELECT "+columns.join(',')+
+                " FROM "+identifier(item.raw)+" WHERE "+identifier(record.fieldName(record.count()-1))+"<="+QString::number(item.limit);
+            if(!query.exec(sql)) return -1;
+        }
+        owned.append(item.name);
+        publishTypes(item.name,item.plan);
+        return 1;
+    };
+    for(const auto& node:order) {
+        const auto name=definitions.value(node).first;
+        auto plan=plans.take(node);
+        try {
+            plan=resolveCurrencyQuery(db,plan);
+            if(plan.daoQueryType==128) {
+                if(const auto compound=exactUnionPlan(db,plan)) plan=*compound;
+            }
+            if(useLeftJoin(db,plan)) plan.sql=plan.rightJoinSql;
+        } catch(const VbaRuntimeError& error) {
+            if(error.number==3146 || error.number==3035) throw;
+            continue; // An unsupported source never falls back to untyped SQL.
+        }
+        if(plan.hiddenRank) {
+            const auto raw="__la_top_"+QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(),QCryptographicHash::Sha256).toHex());
+            if(tables.contains(raw,Qt::CaseInsensitive) || views.contains(raw,Qt::CaseInsensitive)) return -1;
+            if(query.exec("CREATE TEMP VIEW "+identifier(raw)+" AS "+plan.sql)) {
+                internal.append(raw);
+                const RankedView item{name,raw,plan.topLimit,plan};
+                const auto result=installRanked(item);
+                if(result<0) return -1;
+                if(!result) pending.append(item);
+            }
+        } else {
+            const auto sql=resolveQueryOrigins(db,plan.sql);
+            if(query.exec("CREATE TEMP VIEW "+identifier(name)+" AS "+sql)) {
+                owned.append(name);
+                ordinarySql.insert(name,sql);
+                if(!incoming.value(node)) publishTypes(name,plan);
+            }
+        }
     }
     // Ordinary views can forward-reference a ranked query. Resolve ranked
     // dependency chains after all raw/ordinary definitions exist. LIMIT 0 reads
@@ -2565,36 +3140,26 @@ int installAccessQueryViews(QSqlDatabase db, bool freshConnection) {
         }
         return true;
     };
-    if (!repairOrdinary()) return abort();
+    if (!repairOrdinary()) return -1;
     bool progressed=true;
     while (progressed && !pending.empty()) {
         progressed=false;
-        if (!repairOrdinary()) return abort();
+        if (!repairOrdinary()) return -1;
         for (qsizetype i=0;i<pending.size();) {
-            const auto item=pending[i];
-            if (useTopOneBoundary(db,item.plan)) {
-                if (!query.exec("CREATE TEMP VIEW "+identifier(item.name)+" AS "+item.plan.topOneSql) ||
-                    !query.exec("DROP VIEW temp."+identifier(item.raw))) return abort();
-                internal.removeAll(item.raw); owned.append(item.name); pending.removeAt(i); progressed=true; continue;
-            }
-            QSqlQuery metadata(db);
-            if (missingSourceDependency(db,item.raw) || !metadata.exec("SELECT * FROM "+identifier(item.raw)+" LIMIT 0")) { ++i; continue; }
-            const auto record=metadata.record(); metadata.finish();
-            if (record.count()<2) { ++i; continue; }
-            QStringList columns;
-            for (int column=0;column<record.count()-1;++column) columns.append(identifier(record.fieldName(column)));
-            const auto sql="CREATE TEMP VIEW "+identifier(item.name)+" AS SELECT "+columns.join(',')+
-                " FROM "+identifier(item.raw)+" WHERE "+identifier(record.fieldName(record.count()-1))+"<="+QString::number(item.limit);
-            if (!query.exec(sql)) return abort();
-            owned.append(item.name); pending.removeAt(i); progressed=true;
+            const auto result=installRanked(pending[i]);
+            if(result<0) return -1;
+            if(!result) {++i;continue;}
+            pending.removeAt(i); progressed=true;
         }
     }
-    if (!query.exec("RELEASE la_query_views")) return abort();
+    const QVariantMap state{{"key",key},{"schema",queryViewSchema(db)},{"types",installed}};
+    if (!query.exec("RELEASE la_query_views")) return -1;
+    committed=true;
     driver->setProperty("la_query_database",db.databaseName());
     driver->setProperty("la_query_views",owned);
     driver->setProperty("la_query_internal_views",internal);
     driver->setProperty("la_query_rank_pending",!pending.empty());
-    driver->setProperty("la_query_revision",key);
+    driver->setProperty("la_query_revision",state);
     return owned.size();
 }
 QString accessQuerySource(QSqlDatabase db, const QString& name,QString* canonical,bool* isOwned,bool allowEmpty) {
@@ -2774,7 +3339,7 @@ PreparedAccessQuery prepareAccessQuery(QSqlDatabase db,const AccessQueryPlan& un
                 const auto name=QString::fromUtf8(table);
                 if(!tables.contains(name)) tables.insert(name,sqliteColumnTypes(db,name));
                 const auto type=tables.value(name).value(QString::fromUtf8(column).toCaseFolded()).toUpper();
-                if(type=="DATE" || type=="DATETIME" || type=="SINGLE_REAL") types[index]=type;
+                if(type=="DATE" || type=="DATETIME" || type=="SINGLE_REAL" || type=="CURRENCY_TICKS") types[index]=type;
                 if(type=="INTEGER4") {
                     if(!counter32.contains(name)) counter32.insert(name,jetLongAccessColumns(db,name));
                     if(counter32.value(name).contains(QString::fromUtf8(column).toCaseFolded())) types[index]=type;
@@ -3007,7 +3572,8 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
     const bool compound=std::any_of(tokens.cbegin()+body+1,tokens.cend(),[](const Token& token) {
         return token.kind==Token::Word && QSet<QString>{"select","union","intersect","except"}.contains(token.value.toCaseFolded());
     });
-    const bool typed=result.types.contains("CURRENCY_REAL") || result.types.contains("DATETIME") || result.types.contains("DATE");
+    const bool typed=result.types.contains("CURRENCY_REAL") || result.types.contains("CURRENCY_TICKS")
+        || result.types.contains("DATETIME") || result.types.contains("DATE");
     if((typed || decimalOutput) && (select.hiddenRank || select.topLimit || select.daoQueryType!=0 || !select.rightJoinSql.isEmpty()))
         throw VbaRuntimeError(3251,"Complex typed make-table source unsupported");
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QMap>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSqlDatabase>
@@ -18,12 +19,15 @@ private:
     QString directory_;
     QSqlDatabase project_;
     QJsonObject manifest_;
+    QMap<QString, QByteArray> reconstructedMacros_;
     QJsonArray objects_;
     QTableWidget* catalog_{};
     QTextBrowser* preview_{};
     QLabel* status_{};
 
     bool load();
+    bool loadManifest();
+    bool loadJetMacros();
     QString artifactPath(const QJsonObject& object) const;
     void previewSelected();
     void importAll();

@@ -77,7 +77,7 @@ keine Tests oder Teilpunkte allein zur Erhöhung einer Fortschrittszahl anlegen.
 - [x] **F070** — Native SQL concatenation with arithmetic/Boolean boundaries, NULL and dynamic LIKE regression; original query execution 49/100.
 - [x] **F072** — Saved ranked TOP dependency views, NULL/tie-safe bounded TOP 1 plans and qualified column labels; 77/100 original queries execute after subsequent query-origin work.
 - [x] **F073** — Nested SQL budget enforcement and guarded simple RIGHT JOIN adaptation with independent NULL/duplicate results.
-- [ ] **F075** — Execute and classify all 100 Kassa queries against the imported database copy.
+- [ ] **F075** — Execute and classify all 100 Kassa queries against the imported database copy. [78 standalone and eight additional form-dependent definitions](CURRENCY_AND_JET_MACROS.md).
 - [x] **F076** — Bounded read-only saved-query form sources and translated navigator results with explicit typed parameter prompts.
 - [x] **F077** — Live SQL Forms/Formulare and Reports/Berichte control values, project isolation and saved views; nine original references / five queries verified.
 - [x] **F078** — Typed Value parameter declarations in all six original parameterized queries.
@@ -299,7 +299,7 @@ keine Tests oder Teilpunkte allein zur Erhöhung einer Fortschrittszahl anlegen.
 - [ ] **F045** — Complete With/Select Case/Do/While/Exit grammar, type/error and conditional semantics.
 - [x] **F049** — Bounded Error Variants, CVErr/IsError, ByRef/function return and calculated-control error handling. Native Error-value conversion is documented in CVERR_CONVERSION.md.
 - [ ] **F051** — On Error/Err/Resume, nested handlers and source-mapped diagnostics/debugger. Automatic native Err.Clear boundaries are documented in VBA_ERROR_CLEAR_BOUNDARIES.md and project Err identity in VBA_ERROR_ENVIRONMENT.md, with native Error/Error$ and body error history in VBA_ERROR_TEXT.md; the complete requirement remains open.
-- [ ] **F088** — Macros/action representation and native execution with error diagnostics.
+- [ ] **F088** — Macros/action representation and native execution with error diagnostics. [Bounded Jet 4 recovery and checked SaveAsText execution](CURRENCY_AND_JET_MACROS.md).
 - [ ] **F105** — Access oracle for the remaining initial calculated error, full Currency coercions/locales, exact Jet MONEY storage and Decimal semantics.
 - [x] **F119** — Bounded native TableDefs Count/Item/For Each, TableDef.Name and real OpenRecordset; original standard-module function checks all 29 tables and an absent name with typed Boolean results and independent record counts.
 - [x] **F120** — Single-line If/colon Exit For binds to the enclosing loop; nested numeric loop and unchanged original For Each regressions; basic function result defaults.
@@ -401,7 +401,7 @@ keine Tests oder Teilpunkte allein zur Erhöhung einer Fortschrittszahl anlegen.
 
 - [ ] **F054** — Exact Currency query snapshots/Find: [scope](EXACT_CURRENCY_QUERY_SNAPSHOTS.md). OpenRecordset, Fields/default members, EOF/BOF, navigation and bookmarks. Bounded native Filter/Sort/derived snapshots: [scope](DAO_DERIVED_SNAPSHOTS.md); pending navigation: [scope](DAO_PENDING_NAVIGATION.md); dynaset ordering: [scope](DAO_DYNASET_ORDER.md); deleted positions: [scope](DAO_DELETED_POSITION.md).
 - [ ] **F080** — Optional automatic primary key in New Table: [scope](TABLE_AUTOMATIC_KEY_CHOICE.md). Navigator, datasheet/form/design views, properties, toolbox, undo/redo and SQL designer. Bounded native visual query/form/report source authoring with grouping, aliases and joins is documented in VISUAL_QUERY_DESIGNER.md. Bounded native datasheet print/PDF is documented in DATASHEET_PRINT_RUNTIME.md form designer Undo/Redo in FORM_DESIGNER_HISTORY.md, and free/unbound native control authoring in FREE_FORM_CONTROLS.md; the complete requirement remains open.
-- [ ] **F129** — Full initialized original sale workflow: subsequent first/second keyboard AfterUpdate reaches missing macro source2485/1023 after corrected child Requery and optional macro-catalog lookup; tagged-click path also reaches2485; independent document lifetimes, positive original sale snapshot and real report/printing remain open.
+- [ ] **F129** — Full initialized original sale workflow. [Two signed keyboard sales with a recovered MoveSize grid](CURRENCY_AND_JET_MACROS.md) execute on a prepared copy. The Bridge-only case reproduces error 2485 at line 1023. Tagged clicks, a complete sale, receipt output and comparison with Access remain open.
 - [ ] **F168** — Complete clipboard interoperability, multi-record selection/deletion, complete writable query sources, full deletion focus/event ordering and Access 2003 oracle. Bounded staged multi-record table deletion is in TABLE_MULTI_DELETE_RUNTIME.md and pending action Undo/Redo in TABLE_DELETE_HISTORY.md; the complete requirement remains open.
 - [x] **F172** — Native single-record Copy/PasteAppend and selected-record Ctrl+C, typed clipboard, real SQL/bookmark/active-target tests and original manual-key conflict via direct invocation and native click on synthetic rows.
 - [x] **F237** — Native Ctrl+Plus/Ctrl+Shift+Equals new-row navigation and documented RunCommand 28/65-68, KeyPreview/validation/policy/no-INSERT/SendKeys Qt/SQL tests; full keyboard/layout/navigation/MDI/query semantics remain open.

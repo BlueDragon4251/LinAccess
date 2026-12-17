@@ -1,4 +1,5 @@
 #include "access_catalog.hpp"
+#include "jet_macro_source.hpp"
 #include "access_index_metadata.hpp"
 #include "access_floating_metadata.hpp"
 #include <bit>
@@ -51,6 +52,20 @@ int main(int argc, char** argv) {
     assert(original.open(QIODevice::ReadOnly));
     const auto before = QCryptographicHash::hash(original.readAll(), QCryptographicHash::Sha256);
     original.close();
+    // Independently decoded directory and action grids. Include the exact
+    // catalog name in each digest to catch swapped or stale folder mappings.
+    const auto macros=linaccess::jetMacroSources(source,before.toHex());
+    assert(macros.size()==4);
+    QSet<QByteArray> expectedMacros{
+        "8cfcd07c994535077e626e7ab0a85fc229053ca5b5e59adbdf1fba1208426ea2",
+        "4ac4f6224d299bc86065c21a3cb90f442bf98b167e9c8839182cc205beb7f869",
+        "bc519b1643c16b74647752ae3f559c430fbbffeabfd5d3e51d8187e27a303122",
+        "89f22f0f653488320be92d3cc7b3fa414e1539bb41a5677be15e88c33975a7b3"};
+    for(auto it=macros.cbegin();it!=macros.cend();++it) {
+        const auto key=it.key().toUtf8()+QByteArray(1,0)+it.value();
+        assert(expectedMacros.remove(QCryptographicHash::hash(key,QCryptographicHash::Sha256).toHex()));
+    }
+    assert(expectedMacros.isEmpty());
     QTemporaryDir temp;
     assert(temp.isValid());
     auto db = QSqlDatabase::addDatabase("QSQLITE", "complex-mdb-table-test");

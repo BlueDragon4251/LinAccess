@@ -1,5 +1,8 @@
 # Bounded native macros
 
+See [Currency and Jet 4 macro support](CURRENCY_AND_JET_MACROS.md) for updated
+coverage of saved queries, imported macros and the two keyboard sales.
+
 Native projects can create and reopen macros through **+ Makro** and the Makros
 explorer group. The real action editor adds/removes/reorders actions and saves
 its definition in the project's `_la_objects` catalog. It has no prefilled

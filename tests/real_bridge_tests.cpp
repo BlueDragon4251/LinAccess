@@ -13,6 +13,8 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QTableWidget>
+#include <QTextBrowser>
 
 #ifdef NDEBUG
 #undef NDEBUG
@@ -139,6 +141,31 @@ int main(int argc, char** argv) {
         const auto registerForm = linaccess::parseAccessFormText(
             linaccess::decodeVbaSource(query.value(0).toByteArray()));
         assert(!registerForm.recordSource.isEmpty() || !registerForm.controlSources.isEmpty());
+        query.finish();
+        const auto mdb=qEnvironmentVariable("LINACCESS_MACRO_MDB");
+        if(!mdb.isEmpty()) {
+            // The real Bridge export lacks macro bodies. Preview the separate
+            // MDB supplement, import twice and check that all original entries
+            // survive and that no duplicate or executable startup is created.
+            for(int pass=0;pass<2;++pass) {
+                BridgeImporter supplement(mdb,db);
+                auto* grid=supplement.findChild<QTableWidget*>();
+                auto* source=supplement.findChild<QTextBrowser*>();
+                assert(grid && grid->rowCount()==4 && source && source->toPlainText().contains("Action ="));
+                QPushButton* accept=nullptr;
+                for(auto* button:supplement.findChildren<QPushButton*>())
+                    if(button->text().contains("Alle Artefakte")) accept=button;
+                assert(accept && accept->isEnabled());
+                QTimer::singleShot(0,accept,&QPushButton::click);
+                QTimer::singleShot(12000,&supplement,&QDialog::reject);
+                assert(supplement.exec()==QDialog::Accepted);
+                assert(query.exec("SELECT COUNT(*),SUM(kind='macro' AND status='source_only' AND "
+                                  "format='access-saveastext' AND length(source_bytes)>0), COUNT(DISTINCT source_sha256) "
+                                  "FROM _la_access_artifacts") && query.next());
+                assert(query.value(0).toInt()==expectedTotal+4 && query.value(1).toInt()==4 && query.value(2).toInt()==2);
+                query.finish();
+            }
+        }
     }
     std::cout << "Real Access Bridge verified: " << total << " source-only artifacts, "
               << vba << " VBA files, " << procedureCount << " procedures; "

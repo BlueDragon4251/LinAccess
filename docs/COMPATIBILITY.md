@@ -2,6 +2,12 @@
 
 Stand: LinAccess Native 0.7.0. **Nur ein Entwicklungsstand, keine 1:1-Migration.**
 
+Der [Stand zu Geldbeträgen und Jet-4-Makros](CURRENCY_AND_JET_MACROS.md)
+ergänzt die älteren Prüfprotokolle. Der reine Bridge-Export reproduziert den
+fehlenden Makroaufruf. Mit der geprüften Makroquelle aus der MDB durchlaufen
+zwei Tastaturereignisse die Buchung auf der vorbereiteten Testkopie.
+
+
 `Eval`/`Application.Eval` haben einen begrenzten nativen Ausführungspfad mit
 öffentlichen VBA-Funktionen, Forms-Verweisen und Access-Nulltests. Ein unverändertes
 Originalmodul mit 15 Eval-Aufrufen läuft auf vorbereiteten synthetischen Controls.

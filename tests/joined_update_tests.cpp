@@ -118,5 +118,35 @@ int main(int argc,char** argv) {
     error=0; try { execute("UPDATE color_target AS d INNER JOIN legacy_color_view AS s ON d.id=s.id SET d.packed=s.shade"); }
     catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==5);
     assert(sql.exec("SELECT MIN(packed),MAX(packed) FROM color_target") && sql.next() && sql.value(0).toInt()==99 && sql.value(1).toInt()==99); sql.finish();
-    std::cout<<"Joined UPDATE: native arithmetic, parameters, typed NULL/binary values, frozen self-join, preserved outer targets, NULL/ambiguity/constraint rollback and writable-target boundaries passed\n";
+    // Imported Long and DateTime fields can be copied/joined without ever
+    // reading an unrelated Currency column on either table.
+    assert(sql.exec("CREATE TABLE day_target(stamp TEXT,seq INTEGER,amount CURRENCY_TICKS)"));
+    assert(sql.exec("CREATE TABLE day_source(stamp TEXT,seq INTEGER,amount CURRENCY_TICKS,derived INTEGER GENERATED ALWAYS AS (amount+0))"));
+    assert(sql.exec("CREATE TABLE _la_table_schema(table_name TEXT PRIMARY KEY,definition TEXT)"));
+    assert(sql.exec(R"sql(INSERT INTO _la_table_schema SELECT name,
+        '[{"name":"stamp","source_type":"DATETIME"},{"name":"seq","source_type":"INT"},{"name":"amount","source_type":"CURRENCY"}]'
+        FROM sqlite_schema WHERE name IN ('day_target','day_source'))sql"));
+    assert(sql.exec("INSERT INTO day_target VALUES('2026-01-01 00:00:00',11,9007199254740993),('2026-01-02 00:00:00',12,-1)"));
+    assert(sql.exec("INSERT INTO day_source(stamp,seq,amount) VALUES('2026-01-01 00:00:00',22,-9007199254740993)"));
+    execute("UPDATE day_target INNER JOIN day_source ON day_target.stamp=day_source.stamp SET day_target.seq=[day_source].[seq];");
+    assert(database->member("RecordsAffected",{}).asNumber()==1);
+    assert(sql.exec("CREATE VIEW hidden_money AS SELECT stamp,amount+0 AS seq FROM day_source"));
+    for(const auto* text:{
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.seq",
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.amount",
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.amount=s.amount SET d.seq=s.seq",
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq WHERE s.amount<0",
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.stamp",
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.derived",
+        "UPDATE day_target AS d INNER JOIN hidden_money AS s ON d.stamp=s.stamp SET d.seq=s.seq",
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq,d.amount=s.amount"}) {
+        error=0;try { execute(text); } catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
+    }
+    assert(sql.exec("CREATE TEMP TABLE day_source(stamp DATETIME,seq INTEGER4)"));
+    error=0;try { execute("UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq"); }
+    catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
+    assert(sql.exec("SELECT seq,amount FROM day_target ORDER BY stamp") && sql.next());
+    assert(sql.value(0).toInt()==22 && sql.value(1).toLongLong()==9007199254740993LL);
+    assert(sql.next() && sql.value(0).toInt()==12 && sql.value(1).toLongLong()==-1);sql.finish();
+    std::cout<<"Joined UPDATE: native arithmetic, parameters, typed NULL/binary values, frozen self-join, preserved outer targets, Currency isolation, NULL/ambiguity/constraint rollback and writable-target boundaries passed\n";
 }

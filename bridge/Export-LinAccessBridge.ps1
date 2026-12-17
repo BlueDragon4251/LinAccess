@@ -85,8 +85,9 @@ function Export-SaveAsText([string]$kind, [int]$accessType, [string]$name) {
     try {
         # Access object type constants: acQuery=1, acForm=2, acReport=3, acMacro=4, acModule=5.
         $script:access.SaveAsText($accessType, $name, $target.absolute)
-        if (-not (Test-Path -LiteralPath $target.absolute -PathType Leaf)) {
-            throw 'SaveAsText returned without producing a file.'
+        if (-not (Test-Path -LiteralPath $target.absolute -PathType Leaf) -or
+            (Get-Item -LiteralPath $target.absolute).Length -eq 0) {
+            throw 'SaveAsText returned without producing a nonempty file.'
         }
         Add-Entry $kind $name 'source_only' 'access-saveastext' $target.relative ''
     } catch {
@@ -201,6 +202,9 @@ try {
     New-Item -ItemType Directory -Path $scratch | Out-Null
     $workingCopy = Join-Path $scratch ('access-copy' + $suffix)
     Copy-Item -LiteralPath $source -Destination $workingCopy -ErrorAction Stop
+    if ((Get-FileHash -LiteralPath $workingCopy -Algorithm SHA256).Hash -ne $originalHash) {
+        throw 'The working copy does not match the source fingerprint. No database was opened.'
+    }
 
     try {
         $access = New-Object -ComObject $AccessProgId -ErrorAction Stop
@@ -332,6 +336,7 @@ $manifest = [ordered]@{
     }
     objects = @($script:entries.ToArray())
 }
+if ($MacrosOnly) { $manifest['scope'] = 'macros_only' }
 $json = ConvertTo-Json -InputObject $manifest -Depth 8
 [IO.File]::WriteAllText((Join-Path $destination 'manifest.json'),
     $json, (New-Object System.Text.UTF8Encoding($false)))

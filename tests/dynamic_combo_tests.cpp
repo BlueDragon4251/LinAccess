@@ -313,6 +313,51 @@ void testColumnHeads() {
         root->member("Undo",{}); assert(form.close());
         assert(sql.exec("SELECT choice FROM records WHERE id=1") && sql.next() && sql.value(0).toInt()==10); sql.finish();
     }
+    for(const auto* kind:{"ListBox","ComboBox"}) {
+        const auto source=QByteArray("Begin Form\nBegin Section\nBegin ")+kind+
+            "\nName =\"pick\"\nRowSourceType =\"Value List\"\nColumnCount =2\nColumnHeads =NotDefault\nWidth =4000\nHeight =1800\nEnd\nEnd\nEnd";
+        const QByteArray code=R"VBA(Sub Populate()
+Me.pick.AddItem "ID;""Display; label"""
+Me.pick.AddItem "20;second"
+Me.pick.AddItem Index:=0, Item:="10;first"
+Me.pick.AddItem "30;third"
+Me.pick.RemoveItem Index:=1
+End Sub
+)VBA";
+        AccessFormPreview form(QString::fromUtf8(kind),source,code,db);
+        auto pick=makePreviewFormObject(form)->objectMember("pick",{}).object;
+        std::vector<VbaValue> none;
+        assert(form.executeProcedure("Populate",none).status==linaccess::VbaExecutionStatus::Completed);
+        auto* combo=form.findChild<QComboBox*>("access-control-pick");
+        auto* view=combo ? qobject_cast<QTreeView*>(combo->view()) : form.findChild<QTreeView*>("access-control-pick");
+        assert(view && view->model()->rowCount()==2 && pick->member("ListCount",{}).asNumber()==3);
+        assert(view->model()->headerData(1,Qt::Horizontal).toString()=="Display; label");
+        assert(pick->member("ItemData",{VbaValue::numeric(0)}).asText()=="10");
+        assert(pick->member("Column",{VbaValue::numeric(1),VbaValue::numeric(1)}).asText()=="third");
+        const auto rejectRemove=[&](int index,int expected) {
+            const auto before=pick->member("RowSource",{}).asText();
+            QPointer<QAbstractItemModel> previous=view->model();
+            int actual=0;
+            try { pick->member("RemoveItem",{VbaValue::numeric(index)}); }
+            catch(const linaccess::VbaRuntimeError& error) { actual=error.number; }
+            assert(actual==expected && previous==view->model() && before==pick->member("RowSource",{}).asText());
+        };
+        rejectRemove(2,5);
+        if(combo) {
+            pick->assign("Value",VbaValue::string("30"));
+            rejectRemove(1,3251);
+        }
+        pick->member("RemoveItem",{VbaValue::numeric(0)});
+        if(combo) {
+            assert(pick->member("ListIndex",{}).asNumber()==0 && pick->member("Value",{}).asText()=="30");
+            pick->assign("Value",VbaValue{});
+        }
+        pick->member("RemoveItem",{VbaValue::numeric(0)});
+        assert(view->model()->rowCount()==0 && pick->member("ListCount",{}).asNumber()==1);
+        assert(view->model()->headerData(1,Qt::Horizontal).toString()=="Display; label");
+        rejectRemove(0,5);
+        assert(!form.hasUnsavedChanges() && form.close());
+    }
     auto reportSource=layout; reportSource.replace("Begin Form","Begin Report"); AccessFormPreview report("headed report",reportSource,{},db);
     auto reportPick=makePreviewFormObject(report)->objectMember("pick",{}).object;
     assert(reportPick->member("ColumnHeads",{}).truthy() && reportPick->member("ListCount",{}).asNumber()==3);

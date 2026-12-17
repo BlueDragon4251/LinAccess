@@ -23,8 +23,107 @@
 #include <iostream>
 #include <vector>
 #include <utility>
+
+static void checkSavedCurrencySources() {
+    auto db=QSqlDatabase::addDatabase("QSQLITE","saved-currency-sources");
+    db.setDatabaseName(":memory:"); assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));
+    assert(query.exec("CREATE TABLE _la_table_schema(table_name TEXT PRIMARY KEY,definition TEXT)"));
+    assert(query.exec("CREATE TABLE cash(id INTEGER4,amount CURRENCY_TICKS)"));
+    assert(query.exec("INSERT INTO cash VALUES(1,1),(2,NULL)"));
+    const auto save=[&](const QString& name,const QByteArray& sql) {
+        assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('query',?,?)"));
+        query.addBindValue(name); query.addBindValue(sql);
+        assert(query.exec()); query.finish();
+    };
+    // Both dependencies sort after the query using them.
+    save("a_final","SELECT total+CCur(1) AS due FROM b_ranked");
+    save("b_ranked","SELECT TOP 2 total FROM z_base ORDER BY id");
+    save("z_base","SELECT id,amount+CCur(1) AS total FROM [cash]");
+    const auto check=[&] {
+        const auto result=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT due FROM a_final"),{});
+        assert(result.rows.size()==2 && result.columnTypes.value(0)=="CURRENCY_TICKS");
+        const auto stars=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(
+            "SELECT *,total+1 AS adjusted FROM (SELECT * FROM z_base) AS detail ORDER BY id"),{});
+        assert(stars.rows.size()==2 && stars.columnTypes.value(1)=="CURRENCY_TICKS" && stars.columnTypes.value(2)=="CURRENCY_TICKS");
+        assert(stars.rows[0][1].toLongLong()==10001 && stars.rows[0][2].toLongLong()==20001);
+        assert(stars.rows[1][1].isNull() && stars.rows[1][2].isNull());
+        const auto first=result.rows[0][0],second=result.rows[1][0];
+        assert((first.isNull() && second.toLongLong()==20001) || (second.isNull() && first.toLongLong()==20001));
+    };
+    assert(linaccess::installAccessQueryViews(db)==3);
+    check();
+    const auto revision=[&] {
+        assert(query.exec("PRAGMA temp.schema_version") && query.next());
+        const auto result=query.value(0).toInt(); query.finish(); return result;
+    };
+    const auto version=revision();
+    assert(linaccess::installAccessQueryViews(db)==3 && revision()==version);
+    assert(query.exec("CREATE TABLE unrelated_output(n INTEGER)"));
+    check();
+    assert(query.exec("DROP TABLE unrelated_output"));
+    assert(query.exec("CREATE TEMP TABLE cash(id INTEGER4,amount DOUBLE)"));
+    int shadow=0;
+    try { (void)linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT due FROM a_final"),{}); }
+    catch(const linaccess::VbaRuntimeError& error) {shadow=error.number;}
+    assert(shadow==3251);
+    assert(query.exec("DROP TABLE temp.cash"));
+    check();
+    assert(query.exec("DROP VIEW temp.z_base"));
+    assert(query.exec("CREATE TEMP VIEW z_base AS SELECT id,77 AS total FROM cash"));
+    query.finish();
+    int refused=0;
+    try { (void)linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT due FROM a_final"),{}); }
+    catch(const linaccess::VbaRuntimeError& error) {refused=error.number;}
+    assert(refused==3251);
+    assert(linaccess::installAccessQueryViews(db)==3);
+    check();
+
+    // A failure after CREATE must unwind the installation savepoint, preserving
+    // the previous views and the caller's transaction.
+    assert(db.transaction());
+    save("new_view","SELECT 1 AS one");
+    const auto handle=db.driver()->handle();
+    auto* connection=*static_cast<sqlite3* const*>(handle.constData());
+    bool created=false;
+    assert(sqlite3_set_authorizer(connection,[](void* context,int op,const char* object,const char*,const char*,const char*) {
+        auto& pending=*static_cast<bool*>(context);
+        if(op==SQLITE_CREATE_TEMP_VIEW) pending=true;
+        if(pending && op==SQLITE_READ && QByteArray(object)=="_la_table_schema") return SQLITE_DENY;
+        return SQLITE_OK;
+    },&created)==SQLITE_OK);
+    int failure=0;
+    try { (void)linaccess::installAccessQueryViews(db); }
+    catch(const linaccess::VbaRuntimeError& error) { failure=error.number; }
+    assert(sqlite3_set_authorizer(connection,nullptr,nullptr)==SQLITE_OK);
+    assert(created && failure==3146 && !sqlite3_get_autocommit(connection));
+    assert(!query.exec("RELEASE la_query_views"));
+    assert(query.exec("SELECT COUNT(*) FROM temp.sqlite_schema WHERE name='new_view'") && query.next() && query.value(0).toInt()==0);
+    query.finish(); check();
+    assert(db.rollback());
+    check();
+
+    // Installing a saved consumer must not bless a foreign view that
+    // calculated on unscaled integer storage. Also check a replaced view
+    // whose original output did not itself require an exact type.
+    assert(query.exec("CREATE VIEW raw_values AS SELECT amount+1 AS x FROM cash"));
+    save("raw_consumer","SELECT x+1 AS y FROM raw_values");
+    save("plain_values","SELECT id+1 AS x FROM cash");
+    assert(linaccess::installAccessQueryViews(db)==4);
+    assert(!query.exec("SELECT * FROM raw_consumer"));
+    assert(query.exec("DROP VIEW temp.plain_values"));
+    assert(query.exec("CREATE TEMP VIEW plain_values AS SELECT amount+1 AS x FROM cash"));
+    refused=0;
+    try { (void)linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT x+1 FROM plain_values"),{}); }
+    catch(const linaccess::VbaRuntimeError& error) {refused=error.number;}
+    assert(refused==3251);
+
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc,argv);
+    checkSavedCurrencySources();
     auto db = QSqlDatabase::addDatabase("QSQLITE");
     db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db);

@@ -1,5 +1,6 @@
 #include "native_project_gui_extensions.hpp"
 #include "native_macro_storage.hpp"
+#include "execution_capabilities.hpp"
 #include "native_access_cursor.hpp"
 #include "native_access_warnings.hpp"
 #include <QStatusBar>
@@ -2347,6 +2348,10 @@ End Sub)VBA";
     artifact(db,"vba","MacroConditions",R"VBA(Public Function ConditionOnce() As Boolean
 CurrentDb.Execute "INSERT INTO native_macro_effects VALUES(4)"
 ConditionOnce=True
+End Function
+Public Function Prüfen() As Boolean
+CurrentDb.Execute "INSERT INTO saved_macro_audit VALUES(8)"
+Prüfen=True
 End Function)VBA");
     AccessFormPreview form("native_macro_context","Begin Form\nBegin Section\nEnd\nEnd",code,db,&window);form.show();QApplication::processEvents();std::vector<VbaValue> args;
     assert(form.executeProcedure("RepeatMacro",args).status==linaccess::VbaExecutionStatus::Completed);
@@ -2358,6 +2363,131 @@ End Function)VBA");
     assert(descriptor->member("Name",{}).asText()=="Native Macro" && !descriptor->member("IsLoaded",{}).truthy());
     assert(application->member("SysCmd",{VbaValue::integer(10),VbaValue::integer(4),VbaValue::string("Native Macro")}).number==0);
     auto commands=makePreviewApplicationObject(form)->member("DoCmd",{}).object;
+    {
+        // Classic Access SaveAsText grid grammar (including continuation lines,
+        // group labels and typed positional arguments). Keep this test independent
+        // of any business database or proprietary macro names.
+        const QByteArray header="Version =131074\r\nPublishOption =1\r\nColumnsShown =3\r\n";
+        const QByteArray first=R"GRID(Begin
+    Comment ="standalone macro"
+End
+Begin
+    MacroName ="Default"
+    Action ="OpenForm"
+    Argument ="Grid Form"
+    Argument ="0"
+    Argument =""
+    Argument =""
+    Argument ="-1"
+    Argument ="0"
+End
+Begin
+    Action ="MoveSize"
+    Argument ="240"
+    Argument ="360"
+    Argument ="1800"
+    Argument ="960"
+End
+Begin
+    Action ="MsgBox"
+    Argument ="\"Info\"\015\012"
+        "Text"
+    Argument ="-1"
+    Argument ="0"
+End
+Begin
+    Action ="RunCode"
+    Argument ="Prüfen () "
+End
+)GRID";
+        const QByteArray second=R"GRID(Begin
+    MacroName ="Ausführen"
+    Condition ="True"
+    Action ="RunSQL"
+    Argument ="INSERT INTO saved_macro_audit "
+        "VALUES(7)"
+    Argument ="-1"
+End
+Begin
+    Condition ="..."
+    Action ="RunCode"
+    Argument ="Prüfen () "
+End
+Begin
+    Condition ="..."
+    Action ="StopMacro"
+End
+)GRID";
+        const auto source=QString::fromUtf8(header+first+second);
+        QByteArray utf16("\xff\xfe",2);
+        for(const auto ch:source) {utf16.append(char(ch.unicode()&255));utf16.append(char(ch.unicode()>>8));}
+        const auto archive=[&](const QString& name,const QByteArray& bytes) {
+            const auto id=artifact(db,"macro",name,bytes);
+            QSqlQuery update(db);
+            update.prepare("UPDATE main._la_access_artifacts SET format='access-saveastext' WHERE id=?");
+            update.addBindValue(id);assert(update.exec());
+        };
+        archive("SavedGrid",utf16);
+        assert(linaccess::nativeMacroCatalogName(db,"SavedGrid").isEmpty());
+        QByteArray revision;
+        const auto decoded=linaccess::loadNativeMacro(db,"savedgrid",&revision);
+        assert(revision==utf16 && decoded.size()==4 && decoded[0].name=="OpenForm");
+        assert(decoded[0].arguments[2].kind==VbaValue::Kind::Missing && decoded[0].arguments[4].number==-1);
+        assert(decoded[1].name=="MoveSize" && decoded[1].arguments[3].number==960);
+        assert(decoded[2].name=="MessageBox" && decoded[2].arguments[0].asText()=="\"Info\"\r\nText");
+        assert(decoded[2].arguments[1].boolean && decoded[2].arguments[2].asText()=="None");
+        assert(decoded[3].name=="RunCode" && decoded[3].arguments[0].asText()=="Prüfen () ");
+        const auto refuse=[&](const QString& name,int wanted) {
+            int error=0;
+            try {commands->member("RunMacro",{VbaValue::string(name.toStdString())});}
+            catch(const linaccess::VbaRuntimeError& failure) {error=failure.number;}
+            assert(error==wanted);
+        };
+        assert(sql.exec("CREATE TABLE saved_macro_audit(n INTEGER)"));
+        archive("BlockedGrid",header+second+"Begin\n    Action =\"SendKeys\"\n    Argument =\"X\"\nEnd\n");
+        refuse("BlockedGrid",3251);
+        refuse("SavedGrid.Unknown",2485);
+        db.driver()->setProperty("la_native_autoexec_active",true);
+        refuse("SavedGrid.Ausführen",2485);
+        db.driver()->setProperty("la_native_autoexec_active",QVariant{});
+        db.driver()->setProperty("la_reviewed_macro_name",QString("SavedGrid"));
+        db.driver()->setProperty("la_reviewed_macro_source",QByteArray("different"));
+        refuse("SavedGrid.Ausführen",3420);
+        db.driver()->setProperty("la_reviewed_macro_name",QVariant{});
+        db.driver()->setProperty("la_reviewed_macro_source",QVariant{});
+        assert(sql.exec("SELECT COUNT(*) FROM saved_macro_audit") && sql.next() && sql.value(0).toInt()==0);sql.finish();
+        commands->member("RunMacro",{VbaValue::string("savedgrid.ausführen")});
+        assert(sql.exec("SELECT COUNT(*),SUM(n) FROM saved_macro_audit") && sql.next() &&
+               sql.value(0).toInt()==2 && sql.value(1).toInt()==15);sql.finish();
+        bool observed=false,blocked=false;
+        for(const auto& item:linaccess::projectCapabilityReport(db)["artifacts"].toArray()) {
+            const auto entry=item.toObject();
+            if(entry["name"]=="SavedGrid")
+                observed=entry["capability"]=="macro_syntax_accepted_runtime_unproven" &&
+                         entry["execution"]=="matching_source_observed" && entry["last_source_result"]=="stopped" &&
+                         entry["source_sha256"].toString()==QString::fromLatin1(QCryptographicHash::hash(utf16,QCryptographicHash::Sha256).toHex());
+            if(entry["name"]=="BlockedGrid")
+                blocked=entry["capability"]=="macro_definition_failed" && entry["macro_error"]==3251;
+        }
+        assert(observed && blocked);
+        archive("SAVEDGRID",header+second);
+        refuse("SavedGrid.Ausführen",3251);
+        assert(sql.exec("DELETE FROM main._la_access_artifacts WHERE kind='macro' AND name IN('SavedGrid','SAVEDGRID','BlockedGrid')"));
+        assert(sql.exec("DROP TABLE saved_macro_audit"));
+        for(const auto& bad:QList<QByteArray>{
+            header+second+"Begin\nComment =\"_AXL:<xml/>\"\nEnd\n",
+            header+"Begin\nAction =\"StopMacro\"\nAction =\"Maximize\"\nEnd\n",
+            header+"Begin\nAction =\"RunSQL\"\nArgument =\"=GetSQL()\"\nEnd\n",
+            header+"Begin\nAction =\"StopMacro\"\n",
+            header+"Begin\nAction =\"StopMacro\" extra\nEnd\n",
+            header+"Begin\nCondition =\"...\"\nAction =\"StopMacro\"\nEnd\n",
+            header+"Begin\nAction =\"StopMacro\"\nUnknown =\"0\"\nEnd\n"}) {
+            int error=0;
+            try {(void)linaccess::parseNativeMacro(linaccess::decodeAccessMacroSource(bad));}
+            catch(const linaccess::VbaRuntimeError& failure) {error=failure.number;}
+            assert(error==3251);
+        }
+    }
     const auto store=[&](const QString& name,const QJsonArray& actions) {QSqlQuery insert(db);insert.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('macro',?,?)");insert.addBindValue(name);insert.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"actions",actions}}).toJson(QJsonDocument::Compact));assert(insert.exec());};
     const QJsonObject write{{"action","RunSQL"},{"arguments",QJsonArray{"INSERT INTO native_macro_effects VALUES(2)"}}};
     store("stopped",{write,QJsonObject{{"action","StopMacro"},{"arguments",QJsonArray{}}},write});commands->member("RunMacro",{VbaValue::string("stopped"),VbaValue::integer(3)});
@@ -3018,7 +3148,95 @@ End Function)VBA"}});
     openProject(window,original);assert(db.databaseName()==original && window.property("la_startup_macro_status").toString()=="none");
 }
 
+void testImportedMacroReview(MainWindow& window,QSqlDatabase db) {
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE reviewed_effects(n INTEGER)"));
+    const QByteArray source="Version =131074\nColumnsShown =0\nBegin\nAction =\"RunSQL\"\nArgument =\"INSERT INTO reviewed_effects VALUES(17)\"\nEnd\n";
+    const auto save=[&](const QString& name,const QByteArray& bytes) {
+        const auto id=artifact(db,"macro",name,bytes);
+        sql.prepare("UPDATE _la_access_artifacts SET format='access-saveastext' WHERE id=?");
+        sql.addBindValue(id);assert(sql.exec());sql.finish();
+    };
+    save("ReviewedMacro",source);
+    save("ReviewUnsupported",source+"Begin\nAction =\"UnsupportedOperation\"\nEnd\n");
+    const auto count=[&] {
+        assert(sql.exec("SELECT COALESCE(SUM(n),0) FROM reviewed_effects") && sql.next());
+        const int result=sql.value(0).toInt();sql.finish();return result;
+    };
+    action(window,"Aktualisieren")->trigger();
+    auto* explorer=window.findChild<QTreeWidget*>("database-explorer");
+    auto* run=window.findChild<QAction*>("native-macro-run");assert(explorer && run);
+    const auto select=[&](const QString& name) {
+        for(QTreeWidgetItemIterator it(explorer);*it;++it) {
+            if((*it)->data(0,Qt::UserRole).toString()=="access_artifact" && (*it)->data(0,Qt::UserRole+3).toString()==name) {
+                assert((*it)->parent()->text(0)=="Makros");explorer->setCurrentItem(*it);assert(run->isEnabled());return;
+            }
+        }
+        assert(false);
+    };
+    select("ReviewUnsupported");
+    QTimer::singleShot(0,&window,[] {
+        auto* preview=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        assert(preview && !preview->findChild<QPushButton*>("imported-macro-run")->isEnabled());
+        assert(preview->findChild<QLabel*>("imported-macro-status")->text().contains("3251"));
+        preview->reject();
+    });
+    run->trigger();assert(count()==0);
+    const auto review=[&](bool approve,bool replace) {
+        select("ReviewedMacro");
+        bool confirmed=false,failed=false;
+        QTimer errors;errors.setInterval(1);
+        QObject::connect(&errors,&QTimer::timeout,&window,[&] {
+            auto* message=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if(!message || message->objectName()=="imported-macro-confirm") return;
+            assert(replace && message->text().contains("3420"));
+            failed=true;message->accept();
+        });
+        errors.start();
+        QTimer::singleShot(0,&window,[&] {
+            auto* preview=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            assert(preview && preview->objectName()=="access-artifact-details");
+            auto* code=preview->findChild<QPlainTextEdit*>();
+            assert(code && code->isReadOnly() && code->toPlainText()==QString::fromUtf8(source));
+            auto* start=preview->findChild<QPushButton*>("imported-macro-run");
+            assert(start && start->isEnabled());
+            QTimer::singleShot(0,preview,[&] {
+                auto* question=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                assert(question && question->objectName()=="imported-macro-confirm" && question->text().contains("ReviewedMacro"));
+                assert(question->defaultButton()==question->button(QMessageBox::No));
+                if(replace) {
+                    sql.prepare("UPDATE _la_access_artifacts SET source_bytes=? WHERE kind='macro' AND name='ReviewedMacro'");
+                    sql.addBindValue(QByteArray(source).replace("(17)","(42)"));assert(sql.exec());sql.finish();
+                }
+                confirmed=true;
+                question->button(approve ? QMessageBox::Yes : QMessageBox::No)->click();
+            });
+            start->click();
+            if(!approve) {assert(preview->isVisible());preview->reject();}
+        });
+        run->trigger();
+        assert(confirmed && failed==replace);
+        assert(!db.driver()->property("la_reviewed_macro_name").isValid() && !db.driver()->property("la_reviewed_macro_source").isValid());
+    };
+    review(false,false);assert(count()==0);
+    review(true,false);assert(count()==17 && window.statusBar()->currentMessage()=="Makro ausgeführt: ReviewedMacro");
+    review(true,true);assert(count()==17);
+    // The runner verifies the approved bytes again, after UI validation.
+    db.driver()->setProperty("la_reviewed_macro_name","ReviewedMacro");
+    db.driver()->setProperty("la_reviewed_macro_source",source);
+    int refused=0;
+    try {(void)linaccess::loadNativeMacro(db,"reviewedmacro");}
+    catch(const linaccess::VbaRuntimeError& error) {refused=error.number;}
+    assert(refused==3420);
+    db.driver()->setProperty("la_reviewed_macro_name",QVariant{});
+    db.driver()->setProperty("la_reviewed_macro_source",QVariant{});
+    assert(sql.exec("DELETE FROM _la_access_artifacts WHERE kind='macro' AND name IN ('ReviewedMacro','ReviewUnsupported')"));
+    assert(sql.exec("DROP TABLE reviewed_effects"));
+    action(window,"Aktualisieren")->trigger();
+}
+
 void testStandaloneMacroExecution(MainWindow& window,QSqlDatabase db) {
+    testImportedMacroReview(window,db);
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE standalone_macro_effects(id INTEGER PRIMARY KEY,n INTEGER)"));
     const auto store=[&](const QString& kind,const QString& name,const QJsonObject& definition) {QSqlQuery save(db);save.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES(?,?,?)");save.addBindValue(kind);save.addBindValue(name);save.addBindValue(QJsonDocument(definition).toJson(QJsonDocument::Compact));assert(save.exec());};
     const auto macroAction=[](QString name,QJsonArray arguments=QJsonArray{}) {return QJsonObject{{"action",name},{"arguments",arguments}};};

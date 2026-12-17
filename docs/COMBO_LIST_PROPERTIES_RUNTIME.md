@@ -52,11 +52,13 @@ RemoveItem(Index) supports numeric row indices. Both support native named argume
 Changing choices preserves the existing bound value and does not mark a record
 dirty. Source text is restored if rebuilding fails.
 
-This first bounded scope requires Form view, Value List/Wertliste, no header row,
-and a value-bound column. Active combo popups, selected ListBox rows, removal of
+This scope requires Form view, Value List/Wertliste and a value-bound column.
+With ColumnHeads enabled, the first row supplies the headers. The first AddItem
+on an empty source initializes them. Subsequent indices count data rows from
+zero and leave the header intact. Active combo popups, selected ListBox rows, removal of
 the selected combo row and mutation during that control's update are refused3251.
 RemoveItem text-key matching, empty AddItem strings, single Null-only one-column
-serialization, ordinal-bound/header cases, full event/reentrancy/error precedence
+serialization, ordinal-bound cases, full event/reentrancy/error precedence
 and exact Access2003 behavior remain open. Wrong indices5, Null94, arity450 and
 existing row limit3035 use native errors. F162 is not closed.
 

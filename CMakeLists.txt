@@ -355,6 +355,8 @@ if(BUILD_TESTING)
             add_test(NAME mdb_utf8_process_locale COMMAND linaccess_mdb_locale_tests "${LINACCESS_COMPLEX_MDB_FILE}")
             set_tests_properties(mdb_utf8_process_locale PROPERTIES ENVIRONMENT "LC_ALL=C;LANG=C")
             if(LINACCESS_COMPLEX_BRIDGE_DIR AND EXISTS "${LINACCESS_COMPLEX_BRIDGE_DIR}/manifest.json")
+                set_property(TEST complex_access_bridge APPEND PROPERTY ENVIRONMENT
+                    "LINACCESS_MACRO_MDB=${LINACCESS_COMPLEX_MDB_FILE}")
                 add_executable(linaccess_query_corpus_tests tests/query_corpus_tests.cpp
 
                      )

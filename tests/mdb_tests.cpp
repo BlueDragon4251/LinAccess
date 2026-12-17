@@ -1,4 +1,6 @@
 #include "access_catalog.hpp"
+#include "jet_macro_source.hpp"
+#include "vba_source_codec.hpp"
 #include "access_index_metadata.hpp"
 #include "access_table_import.hpp"
 #include "csv.hpp"
@@ -31,6 +33,44 @@ int scalar(QSqlDatabase db, const QString& sql) {
     assert(query.exec(sql));
     assert(query.next());
     return query.value(0).toInt();
+}
+
+void verifyJetMacroGrid() {
+    using namespace linaccess::jetMacroDetail;
+    const auto rejects=[](const auto& operation) {
+        bool refused=false;
+        try { operation(); }
+        catch(const std::runtime_error&) { refused=true; }
+        assert(refused);
+    };
+    const auto entry=QByteArray::fromHex("0406410001000000");
+    const auto index=QByteArray(4,0)+entry;
+    assert(directory(index).value("A")=="1");
+    rejects([&]{directory(index+entry);}); // duplicate name and folder
+    rejects([&]{directory(index+QByteArray::fromHex("0406420001000000"));});
+    rejects([&]{directory(index+QByteArray::fromHex("0406610002000000"));});
+    rejects([&]{directory(index.chopped(1));});
+    rejects([&]{directory(QByteArray::fromHex("00000000040600d801000000"));}); // unpaired surrogate
+    rejects([&]{binary("0g");});
+
+    // A standalone GoToControl action with one two-byte character.
+    const auto blob=QByteArray::fromHex(
+        "00000000ffffffffffffffff00000200ffffffffffffffffffffffffffffffff0400330033000000"
+        "0d000100ffffffffffffffff0000ffffffffffffffffffffffffffffffffffff0400410000000000");
+    const auto bytes=source(blob);
+    assert(bytes.startsWith(QByteArray::fromHex("fffe")));
+    assert(stringAt(bytes.constData()+2,20)=="Version =0");
+    assert(linaccess::decodeVbaSource(bytes)==
+           "Version =0\r\nColumnsShown =0\r\nBegin\r\n    Action =\"GoToControl\"\r\n    Argument =\"A\"\r\nEnd\r\n");
+    for(int length=0;length<blob.size();++length)
+        rejects([&]{source(blob.left(length));});
+    // Unknown format/opcode, row ordering, condition, argument offsets,
+    // extra arguments, payload length, missing NUL and nonzero row trailer.
+    for(const int position:{32,40,42,44,52,54,72,76,78}) {
+        auto changed=blob;
+        changed[position]=static_cast<char>(changed.at(position)^1);
+        rejects([&]{source(changed);});
+    }
 }
 
 void verifyNumericDisplay(const QString& path) {
@@ -127,6 +167,12 @@ int main(int argc, char** argv) {
     const auto before = digest(path);
     linaccess::AccessCatalog source(path);
     assert(source.formatVersion() == "JET4");
+    verifyJetMacroGrid();
+    assert(linaccess::jetMacroSources(path,before.toHex()).isEmpty());
+    bool wrongSource=false;
+    try { (void)linaccess::jetMacroSources(path,QByteArray(64,'0')); }
+    catch(const std::runtime_error&) { wrongSource=true; }
+    assert(wrongSource);
 
     const auto objects = source.objects();
     int tables = 0, forms = 0, reports = 0, queries = 0, relationships = 0;

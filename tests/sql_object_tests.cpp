@@ -2,11 +2,56 @@
 #include "jet_sql_functions.hpp"
 #include "vba_runtime.hpp"
 #include <QCoreApplication>
+#include <QSqlError>
 #include <QSqlQuery>
+#include <limits>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
 #include <cassert>
+
+namespace {
+void checkVbaCurrencyTransport(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery query(db);
+    query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('vba','MoneyFunctions',?)");
+    query.addBindValue(QByteArray(R"VBA(Public Function TickEcho(ByVal value As Currency) As Currency
+TickEcho=value
+End Function
+Public Function TickKind(ByVal value As Variant) As Integer
+TickKind=VarType(value)
+End Function
+Public Function TickSmall() As Currency
+TickSmall=CCur("0.0001")
+End Function
+)VBA"));
+    assert(query.exec()); query.finish();
+    assert(query.exec("CREATE TABLE vba_amounts(amount CURRENCY_TICKS,legacy CURRENCY_REAL)"));
+    assert(query.exec("INSERT INTO vba_amounts VALUES(9223372036854775807,0.125),(-9223372036854775808,0.5),(NULL,NULL)"));
+    query.finish();
+    const auto typed=executeAccessQueryPlan(db,compileAccessQuery(
+        "SELECT TickEcho(amount) AS echoed,TickKind(amount) AS exact_type,TickKind(legacy) AS real_type,"
+        "TickKind(TickEcho(amount)) AS nested_type FROM vba_amounts WHERE amount IS NOT NULL ORDER BY rowid"),{});
+    assert(typed.columnTypes==QVector<QString>({"CURRENCY_TICKS","INTEGER2","INTEGER2","INTEGER2"}));
+    assert(typed.rows.size()==2 && typed.rows[0][0].toLongLong()==std::numeric_limits<qint64>::max()
+           && typed.rows[1][0].toLongLong()==std::numeric_limits<qint64>::min());
+    for(const auto& row:typed.rows)
+        assert(row[1].toInt()==6 && row[2].toInt()==6 && row[3].toInt()==6);
+    const auto nulls=executeAccessQueryPlan(db,compileAccessQuery(
+        "SELECT TickKind(amount) AS exact_type,TickKind(legacy) AS real_type FROM vba_amounts WHERE amount IS NULL"),{});
+    assert(nulls.rows.size()==1 && nulls.rows[0][0].toInt()==1 && nulls.rows[0][1].toInt()==1);
+    // Public, uncompiled SQLite callers get bounded major units, never raw ticks.
+    assert(query.exec("SELECT TickSmall()+1") && query.next() && query.value(0).toDouble()==1.0001);
+    query.finish();
+    // Persisting even a correctly tagged payload strips its temporary subtype.
+    assert(query.exec("CREATE TABLE vba_bytes AS SELECT linaccess_vba_arg_currency(1,1) AS payload"));
+    assert(query.exec("SELECT typeof(payload),length(payload) FROM vba_bytes") && query.next()
+        && query.value(0).toString()=="blob" && query.value(1).toInt()==8);
+    query.finish();
+    assert(!query.exec("SELECT TickKind(payload) FROM vba_bytes"));
+    assert(jetSqlFunctionErrorNumber(query.lastError().text().toCaseFolded().toStdString())==3251);
+}
+}
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
     auto db=QSqlDatabase::addDatabase("QSQLITE"); db.setDatabaseName(":memory:"); assert(db.open());
@@ -58,7 +103,9 @@ int main(int argc,char** argv) {
     try { model.execute(db,"PARAMETERS item Value; SELECT [item]",{{"item",QStringList{"unsupported"}}}); }
     catch(const linaccess::VbaRuntimeError& error) { invalid=error.number==13; }
     assert(invalid);
-    query.clear(); db.close(); assert(db.open());
+    query.clear();
+    checkVbaCurrencyTransport(db);
+    db.close(); assert(db.open());
     year=linaccess::VbaValue::numeric(2006);
     model.execute(db,"SELECT Forms!filter!year"); assert(model.data(model.index(0,0)).toInt()==2006);
     auto separate=QSqlDatabase::addDatabase("QSQLITE","separate-objects"); separate.setDatabaseName(":memory:"); assert(separate.open());

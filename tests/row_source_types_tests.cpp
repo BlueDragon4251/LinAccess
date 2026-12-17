@@ -1,6 +1,7 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_value_list.hpp"
+#include "dao_database.hpp"
 #include <QApplication>
 #include <QComboBox>
 #include <QPointer>
@@ -11,6 +12,154 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+
+namespace {
+void testComboActivation(QSqlDatabase db,QByteArray layout) {
+    using namespace linaccess;
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE combo_events(event TEXT,selected INTEGER)"));
+    layout.replace("Name =\"pick\"",R"FORM(Name ="pick"
+EventProcPrefix ="Choice"
+BeforeUpdate ="[Event Procedure]"
+AfterUpdate ="[Event Procedure]"
+OnClick ="[Event Procedure]")FORM");
+    // Both rows have the same visible text. The bound key decides which
+    // value the VBA procedure sees after selecting the second row.
+    layout.replace("1;first;2;second","1;same;2;same");
+    const QByteArray code=R"VBA(Sub Choice_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO combo_events VALUES('before'," & Me!pick & ")"
+If Me.Tag="block" Then Cancel=1
+End Sub
+Sub Choice_AfterUpdate()
+CurrentDb.Execute "INSERT INTO combo_events VALUES('after'," & Me!pick & ")"
+End Sub
+Sub Choice_Click()
+CurrentDb.Execute "INSERT INTO combo_events VALUES('click'," & Me!pick & ")"
+End Sub
+)VBA";
+    AccessFormPreview preview("combo activation",layout,code,db);
+    preview.show(); preview.activateWindow(); QApplication::processEvents();
+    auto form=makePreviewFormObject(preview);
+    auto* combo=preview.findChild<QComboBox*>("access-control-pick"); assert(combo);
+    const auto selectRow=[&](int row) {
+        combo->setFocus();
+        QTest::keyClick(combo,Qt::Key_Down,Qt::AltModifier); QApplication::processEvents();
+        auto* view=qobject_cast<QTreeView*>(combo->view()); assert(view && view->isVisible());
+        QTest::qWait(QApplication::doubleClickInterval()+20);
+        const auto point=view->visualRect(combo->model()->index(row,1)).center();
+        QTest::mouseMove(view->viewport(),point);
+        QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,point);
+        QApplication::processEvents();
+        assert(!view->isVisible() && combo->currentIndex()==row);
+    };
+    const auto events=[&] {
+        QStringList observed;
+        assert(query.exec("SELECT event,selected FROM combo_events ORDER BY rowid"));
+        while(query.next()) observed.append(query.value(0).toString()+query.value(1).toString());
+        query.finish();
+        assert(query.exec("DELETE FROM combo_events"));
+        return observed;
+    };
+    selectRow(0);
+    assert(events()==QStringList{"click1"} && !preview.hasUnsavedChanges());
+    selectRow(1);
+    assert(events()==QStringList({"before2","after2","click2"}) && preview.hasUnsavedChanges());
+    form->member("Undo",{});
+    assert(form->item("pick").asNumber()==1 && events().isEmpty());
+    form->assign("Tag",VbaValue::string("block"));
+    selectRow(1);
+    assert(events()==QStringList{"before2"});
+    form->member("Undo",{});
+    assert(!preview.hasUnsavedChanges() && preview.close());
+}
+
+void testCurrencyRowSources(QSqlDatabase db) {
+    using namespace linaccess;
+    constexpr qint64 high=9223372036854775806LL;
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE [cash rates](amount CURRENCY_TICKS,label TEXT)"));
+    assert(query.exec("INSERT INTO [cash rates] VALUES(9223372036854775806,'high'),(1,'low'),(NULL,'none')"));
+    assert(query.exec("CREATE TABLE payments(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS)"));
+    assert(query.exec("INSERT INTO payments VALUES(1,9223372036854775806)"));
+    assert(query.exec("CREATE VIEW cash_view AS SELECT amount,label FROM [cash rates] ORDER BY rowid"));
+    query.finish();
+    makeDaoDatabase(db)->member("CreateQueryDef",{VbaValue::string("cash_query"),
+        VbaValue::string("SELECT amount FROM [cash rates] WHERE label='high'")});
+    const auto exact=[](const VbaValue& value,qint64 expected) {
+        assert(value.kind==VbaValue::Kind::Currency && value.currencyUnits==expected);
+    };
+
+    for(bool combo:{true,false}) {
+        QByteArray layout=R"FORM(Begin Form
+RecordSource ="cash_query"
+Begin Section
+Begin TextBox
+Name ="balance"
+ControlSource ="amount"
+End
+Begin ComboBox
+Name ="pick"
+RowSource ="cash rates"
+ColumnCount =2
+ColumnWidths ="2000;1000"
+Top =400
+Width =3200
+Height =600
+End
+End
+End
+)FORM";
+        if(!combo) layout.replace("Begin ComboBox","Begin ListBox");
+        AccessFormPreview preview("exact choices",layout,{},db);
+        assert(preview.hasDataSource());
+        auto form=makePreviewFormObject(preview);
+        auto pick=form->member("Controls",{VbaValue::string("pick")}).object;
+        exact(form->item("balance"),high);
+        form->member("Requery",{});
+        exact(form->item("balance"),high);
+        assert(pick->member("ListCount",{}).asNumber()==3);
+        auto* model=combo ? preview.findChild<QComboBox*>("access-control-pick")->model()
+                          : preview.findChild<QTreeView*>("access-control-pick")->model();
+        assert(model->index(0,0).data().toString()=="922337203685477.5806");
+        const auto first=VbaValue::numeric(0),second=VbaValue::numeric(1);
+        exact(pick->member("Column",{first,first}),high);
+        exact(pick->member("ItemData",{first}),high);
+        assert(pick->member("ItemData",{VbaValue::numeric(2)}).kind==VbaValue::Kind::Null);
+        pick->assign("Value",VbaValue::currency(high));
+        exact(pick->member("Value",{}),high);
+        pick->member("Requery",{});
+        exact(pick->member("Column",{first}),high);
+        exact(pick->member("Value",{}),high);
+        pick->assign("RowSource",VbaValue::string("cash_view"));
+        exact(pick->member("Column",{first}),high);
+        pick->assign("RowSource",VbaValue::string("SELECT label,amount FROM [cash rates] ORDER BY label"));
+        exact(pick->member("Column",{second,first}),high);
+        pick->assign("BoundColumn",VbaValue::numeric(2));
+        if(combo) pick->assign("Value",VbaValue::currency(1));
+        else pick->assignIndexedMember("Selected",{second},VbaValue::logical(true));
+        exact(pick->member("Value",{}),1);
+        exact(pick->member("ItemData",{second}),1);
+        assert(!preview.hasUnsavedChanges() && preview.close());
+
+        layout.replace("RecordSource =\"cash_query\"","RecordSource =\"payments\"");
+        layout.replace("Name =\"pick\"","Name =\"pick\"\nControlSource =\"amount\"");
+        assert(query.exec("UPDATE payments SET amount=9223372036854775806"));
+        query.finish();
+        AccessFormPreview bound("bound exact choices",layout,{},db);
+        auto boundForm=makePreviewFormObject(bound);
+        auto boundPick=boundForm->member("Controls",{VbaValue::string("pick")}).object;
+        exact(boundPick->member("Value",{}),high);
+        boundPick->member("Requery",{});
+        exact(boundPick->member("Column",{first}),high);
+        boundPick->assign("Value",VbaValue::currency(1));
+        exact(boundForm->item("balance"),1);
+        boundForm->assign("Dirty",VbaValue::logical(false));
+        assert(query.exec("SELECT amount FROM payments") && query.next() && query.value(0).toLongLong()==1);
+        query.finish();
+        assert(bound.close());
+    }
+}
+}
 
 void testRowSourceTypes() {
     using namespace linaccess;
@@ -40,6 +189,7 @@ End
 End
 End
 )FORM";
+    testComboActivation(db,layout);
     AccessFormPreview form("value list",layout,{},db); form.show(); form.activateWindow(); QApplication::processEvents();
     auto root=makePreviewFormObject(form); auto control=root->member("Controls",{VbaValue::string("pick")}).object;
     auto* combo=form.findChild<QComboBox*>("access-control-pick"); assert(combo); combo->setFocus();
@@ -146,4 +296,5 @@ End Sub
     catch (const VbaRuntimeError& failure) { number=failure.number; } assert(number==438);
     countedControl->assign("RowSource",VbaValue::string(""));
     assert(countedControl->member("ListCount",{}).asNumber()==0 && counted.close());
+    testCurrencyRowSources(db);
 }

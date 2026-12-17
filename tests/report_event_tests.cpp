@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QFontInfo>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QCryptographicHash>
@@ -502,6 +503,8 @@ End Sub
         assert(query.exec("UPDATE native_report_stats SET date_serial=CASE id "
                           "WHEN 1 THEN -1.5 WHEN 2 THEN -1.75 WHEN 4 THEN -1.0 WHEN 5 THEN -1.25 END"));
         query.finish();
+        // Use the same embedded face on each runner. With some default fonts
+        // Poppler extracts the visible date separators as spaces.
         QStringList typedLines{"Begin Report","Width =9000",
             "RecordSource =\"SELECT * FROM native_report_stats WHERE value IS NOT NULL ORDER BY id\"",
             "Begin Section","Height =300","End","Begin FormFooter","Height =1800"};
@@ -513,10 +516,13 @@ End Sub
         const double expectedValues[]{10,40,10,40,-1.0,-1.75};
         for(int index=0;index<typedNames.size();++index) {
             typedLines<<"Begin TextBox"<<"Name =\""+typedNames[index]+"\""<<"ControlSource =\"="+typedExpressions[index]+"\""
+                <<"FontName =\"DejaVu Sans\""<<"FontSize =8"
                 <<"Top ="+QString::number(index*300)<<"Width =4000"<<"Height =270"<<"End";
         }
         typedLines<<"End"<<"End";
         AccessFormPreview typedStats("typed report extrema",typedLines.join('\n').toUtf8(),{},db);
+        const auto* historical=typedStats.findChild<QLineEdit*>("access-control-minhistorical");
+        assert(historical && QFontInfo(historical->font()).family()=="DejaVu Sans");
         for(int index=0;index<typedNames.size();++index) {
             const auto control=makePreviewControlsObject(typedStats)->member("Item",{linaccess::VbaValue::string(typedNames[index].toStdString())});
             const auto value=control.object->member("Value",{});
@@ -661,6 +667,33 @@ End)RUNNING";
         auto groupRunningSource=runningSource;groupRunningSource.replace("RunningSum =2","RunningSum =1");
         AccessFormPreview groupRunning("unsupported group running sum",groupRunningSource,{},db);
         assert(!groupRunning.exportReportPdf(runningPdf) && groupRunning.close());
+        assert(query.exec("DROP TABLE native_running_values"));query.finish();
+        // The first subtraction loses one tick if either operand uses Double.
+        assert(query.exec("CREATE TABLE native_running_values(id INTEGER PRIMARY KEY, amount CURRENCY_TICKS, adjustment CURRENCY_TICKS)"));
+        assert(query.exec("INSERT INTO native_running_values VALUES(1,9007199254840993,9007199254740992),(2,NULL,0),(3,400004,0)"));
+        auto calculatedSource=runningSource;
+        calculatedSource.replace("SELECT id,amount FROM","SELECT id,amount,adjustment FROM");
+        calculatedSource.replace("ControlSource =\"amount\"","ControlSource =\"=(CCur(Nz([amount],0))-[adjustment])*2\"");
+        AccessFormPreview calculatedRunning("calculated running currency",calculatedSource,{},db);
+        assert(calculatedRunning.exportReportPdf(runningPdf));
+        if(!reader.isEmpty()) {
+            QProcess process;process.start(reader,{"-layout",runningPdf,"-"});
+            assert(process.waitForFinished(10000) && process.exitCode()==0);
+            const auto extracted=QString::fromUtf8(process.readAllStandardOutput()).normalized(QString::NormalizationForm_KC);
+            for(const auto& pattern:{QString("20\\.0002\\s+1\\s+1020\\.0002"),QString("20\\.0002\\s+2\\s+1020\\.0002"),QString("100\\.0010\\s+3\\s+1100\\.0010")})
+                assert(QRegularExpression(pattern).match(extracted).hasMatch());
+        }
+        assert(runningProtected.open(QIODevice::ReadOnly));const auto calculatedBytes=runningProtected.readAll();runningProtected.close();
+        auto nestedRunningSource=runningSource;
+        nestedRunningSource.replace("ControlSource =\"amount\"","ControlSource =\"=Sum([amount])\"");
+        AccessFormPreview nestedRunning("unsupported nested running sum",nestedRunningSource,{},db);
+        assert(!nestedRunning.exportReportPdf(runningPdf) && nestedRunning.close());
+        // The second row still fits Currency after multiplication. Adding the
+        // first prefix would overflow its signed ticks and must abort export.
+        assert(query.exec("UPDATE native_running_values SET amount=4611686018427387903 WHERE id=2"));
+        (void)makePreviewFormObject(calculatedRunning)->member("Requery",{});
+        assert(!calculatedRunning.exportReportPdf(runningPdf) && calculatedRunning.close());
+        assert(runningProtected.open(QIODevice::ReadOnly) && runningProtected.readAll()==calculatedBytes);runningProtected.close();
         assert(query.exec("DROP TABLE native_running_values"));query.finish();
         for(const auto& type:{QByteArray("BreakLevel"),QByteArray("breaklevel"),QByteArray("GroupLevel"),QByteArray("BreakHeader"),QByteArray("BreakFooter")}) {
             auto groupedSource=pagedSource;groupedSource.replace("Begin Report\n","Begin Report\nBegin "+type+"\nControlSource =\"id\"\nEnd\n");
@@ -840,6 +873,9 @@ End Sub
         catch(const linaccess::VbaRuntimeError& error) { closedSection=error.number==2450; }
         assert(closedSection);
         auto shortSource=pagedSource; shortSource.replace("Height =9000","Height =900");
+        // Freeze the metrics of these synthetic controls, including the
+        // underlined split case, without changing application font defaults.
+        shortSource.replace("Begin TextBox\n","Begin TextBox\nFontName =\"DejaVu Sans\"\nFontSize =8\n");
         AccessFormPreview fixedGrowth("fixed growth baseline",shortSource,{},db);
         const auto originalName=fixedGrowth.findChild<QLineEdit*>("access-control-Name")->geometry();
         const auto originalInfo=fixedGrowth.findChild<QLineEdit*>("access-control-Info")->geometry();
@@ -850,6 +886,7 @@ End Sub
         AccessFormPreview flowed("flowed report",shortSource,{},db);
         auto* flowedPages=flowed.findChild<QPrintPreviewWidget*>("access-report-pages");
         auto* flowedName=flowed.findChild<QLineEdit*>("access-control-Name");
+        assert(flowedName && QFontInfo(flowedName->font()).family()=="DejaVu Sans");
         if(flowedPages->pageCount()!=2) std::cerr<<"CanGrow preview: pages="<<flowedPages->pageCount()<<", width="<<flowedName->width()<<", height="<<flowedName->height()<<", preferred="<<flowedName->sizeHint().height()<<", raw-breaks="<<flowedName->text().count('\n')<<", display-breaks="<<flowedName->displayText().count('\n')<<'\n';
         assert(flowedPages->pageCount()==2);
         assert(makePreviewControlsObject(flowed)->member("Item",{linaccess::VbaValue::string("Name")}).object->member("CanGrow",{}).truthy());

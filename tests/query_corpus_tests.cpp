@@ -122,6 +122,7 @@ int main(int argc,char** argv) {
         "bf9698243a44a3efc802a079b1525807da18f94b1d2108467858e4aa3c14b325"};
     linaccess::AccessCatalog originalCatalog(QString::fromLocal8Bit(argv[2]));
     int valueDeclarations=0,executedDerivedQueries=0,sourceColumnMismatches=0,positiveConditionalQueries=0;
+    bool qualifiedQueryExecuted=false;
     for (const auto& object : definitions) {
         QString status,errorReason;
         bool executed = false; int errorNumber=0;
@@ -158,7 +159,19 @@ int main(int argc,char** argv) {
                     assert((left.hasMatch() || right.hasMatch()) && plan.parameters.size()==1);
                     const auto filter=left.hasMatch() ? left : right;
                     auto field=filter.captured(1).isEmpty() ? filter.captured(2) : filter.captured(1); field.replace("\"\"","\"");
-                    linaccess::AccessQueryPlan unfiltered; unfiltered.sql=plan.sql.left(where);
+                    // These five hash-checked Jet sources each have a single trailing
+                    // parameter filter. Recompile their original SELECT so that the
+                    // comparison cannot bypass the compiler's storage-type checks.
+                    const auto headerEnd=source.indexOf(';');
+                    const QRegularExpression whereKeyword(R"(\bWHERE\b)",QRegularExpression::CaseInsensitiveOption);
+                    auto filters=whereKeyword.globalMatch(source);
+                    assert(headerEnd>=0 && filters.hasNext());
+                    const auto filterStart=filters.next().capturedStart();
+                    assert(filterStart>headerEnd && !filters.hasNext());
+                    const auto select=source.mid(headerEnd+1,filterStart-headerEnd-1).trimmed();
+                    assert(select.startsWith("SELECT",Qt::CaseInsensitive));
+                    const auto unfiltered=linaccess::compileAccessQuery(select);
+                    assert(unfiltered.parameters.isEmpty() && unfiltered.daoQueryType==0);
                     const auto records=linaccess::executeAccessQueryPlan(db,unfiltered,{});
                     int column=-1;
                     for (int i=0;i<records.columns.size();++i) if (records.columns[i].compare(field,Qt::CaseInsensitive)==0) { assert(column<0); column=i; }
@@ -169,7 +182,7 @@ int main(int argc,char** argv) {
                     expectedCount=0;
                     for (const auto& row : records.rows) if (row[column]==input) ++expectedCount;
                     assert(expectedCount>0);
-                    definition->member("Parameters",{linaccess::VbaValue::string(plan.parameters.front().name.toStdString())}).object->assign("Value",linaccess::qtFieldValue(input));
+                    definition->member("Parameters",{linaccess::VbaValue::string(plan.parameters.front().name.toStdString())}).object->assign("Value",linaccess::qtFieldValue(input,records.columnTypes.value(column)));
                 }
                 auto rows=definition->member("OpenRecordset",{linaccess::VbaValue::numeric(4)}).object;
                 const auto actualCount=rows->member("RecordCount",{}).asNumber();
@@ -217,13 +230,15 @@ int main(int argc,char** argv) {
             else if(explanation=="Joined UPDATE nullable-side target is not implemented") errorReason="joined_update_nullable_target";
             else if(explanation=="Joined UPDATE requires a writable table target") errorReason="joined_update_target";
             else if(explanation=="Joined UPDATE row identity unavailable") errorReason="joined_update_identity";
+            else if(explanation=="Joined exact Currency actions are not implemented") errorReason="joined_update_exact_currency";
             if (object["sha256"].toString()=="5dcb8fb9cfb7e5eb47d6e82989adc3ce77b8574f0481d309764a9829894dc1a9") {
                 const std::string detail=error.what();
                 const auto category=detail=="Joined UPDATE shape unsupported" ? "compiler_shape"
                     : detail=="Joined UPDATE requires a writable table target" ? "target_kind"
                     : detail=="Joined UPDATE has conflicting source values for one target" ? "source_conflict"
                     : detail=="Jet SQL function argument invalid" ? "runtime_function"
-                    : detail=="Joined UPDATE row identity unavailable" ? "row_identity" : "other";
+                    : detail=="Joined UPDATE row identity unavailable" ? "row_identity"
+                    : detail=="Joined exact Currency actions are not implemented" ? "exact_currency" : "other";
                 std::cout<<"Original joined UPDATE boundary: error="<<error.number<<", stage="<<category<<'\n';
             }
             status = error.number == 3085 ? "unsupported_function_or_compilation"
@@ -259,19 +274,23 @@ int main(int argc,char** argv) {
             status = "sqlite_execution_failed";
         }
         assert(db.rollback());
-        if(object["sha256"].toString()=="32b25d06328e208b7d2e94ec33a17422fca977ef7b5988e6b040123562c890ec") assert(executed && errorNumber==0);
+        if(object["sha256"].toString()=="32b25d06328e208b7d2e94ec33a17422fca977ef7b5988e6b040123562c890ec")
+            qualifiedQueryExecuted=executed && errorNumber==0;
         if (executed && derivedQueryHashes.contains(object["sha256"].toString())) ++executedDerivedQueries;
         ++counts[status];
         report.append(QJsonObject{{"artifact_sha256",object["sha256"]},{"status",status},{"executed",executed},{"error_number",errorNumber},{"error_reason",errorReason}});
     }
+    QFile output(QString::fromLocal8Bit(argv[3])); assert(output.open(QIODevice::WriteOnly));
+    const auto inventory=QJsonDocument(report).toJson();
+    assert(output.write(inventory)==inventory.size() && output.flush());
+    output.close();
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it) std::cout << it.key().toStdString() << ": " << it.value() << '\n';
+    std::cout.flush();
     assert(report.size() == 100);
+    assert(qualifiedQueryExecuted);
     testPreparedOriginalJoinedUpdate(root,definitions,QString::fromLocal8Bit(argv[2]));
     assert(valueDeclarations==6 && positiveConditionalQueries==3);
     assert(executedDerivedQueries==5 && sourceColumnMismatches==3);
-    QFile output(QString::fromLocal8Bit(argv[3])); assert(output.open(QIODevice::WriteOnly));
-    assert(output.write(QJsonDocument(report).toJson()) > 0);
-    for (auto it = counts.cbegin(); it != counts.cend(); ++it) std::cout << it.key().toStdString() << ": " << it.value() << '\n';
-    std::cout.flush();
     assert(counts["executed_no_access_reference_oracle"]>=72
         && counts["executed_with_test_parameters_no_access_reference_oracle"]>=5);
     std::cout << "100 original query artifacts classified on isolated copy; no complete Jet compatibility claim\n";

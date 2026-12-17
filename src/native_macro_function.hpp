@@ -8,7 +8,7 @@ namespace linaccess {
 inline QString nativeMacroFunctionName(const QString& expression) {
     const auto source=expression.trimmed();
     if(source.size()>65536 || !source.isValidUtf16() || source.contains(QChar(0))) throw VbaRuntimeError(5,"Invalid RunCode expression text");
-    static const QRegularExpression prefix("^([A-Za-z_][A-Za-z0-9_]*)\\s*\\(");
+    static const QRegularExpression prefix("^([\\p{L}_][\\p{L}\\p{N}_]*)\\s*\\(");
     const auto match=prefix.match(source);
     if(!match.hasMatch()) throw VbaRuntimeError(3251,"RunCode requires one unqualified Function call with parentheses");
     int depth=0;bool quoted=false,bracket=false,dated=false,closed=false;
