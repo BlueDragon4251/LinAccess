@@ -52,6 +52,15 @@ second to a temporary PDF, checks the filtered text when Poppler is installed,
 and verifies the close event, document count and VBA continuation. It sends
 no paper print job. Original report layouts still require independent checks.
 
+For imported group layouts, missing group properties are listed in the
+preview notice. Normal output reports error 3251 before opening the print
+dialog when those properties cannot be established. In the Kassa receipt,
+three levels lack settings including SortOrder, GroupOn, GroupInterval and
+KeepTogether. The real invoice-button test verifies a matching Currency
+total via both the saved TOP view and the direct query. It checks the refusal
+to print and rolls the posted changes back in a test savepoint. A failed
+report does not undo earlier VBA statements in an ordinary project.
+
 ## In-document pages for the fixed-band subset
 
 A successful native report now builds its paginated QPrintPreviewWidget after

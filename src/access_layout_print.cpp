@@ -38,6 +38,23 @@
 #include <utility>
 
 namespace {
+QString missingReportGroupSettings(const linaccess::AccessFormLayout& layout) {
+    QStringList names;
+    for(const auto& group:layout.reportGroups) {
+        if(group.controlSource.value_or(QString{}).trimmed().isEmpty()) continue;
+        if(!group.sortOrder) names.append("SortOrder");
+        if(!group.groupOn) names.append("GroupOn");
+        if(!group.groupInterval) names.append("GroupInterval");
+        if(!group.keepTogether) names.append("KeepTogether");
+        if(!group.groupHeader) names.append("GroupHeader");
+        if(!group.groupFooter) names.append("GroupFooter");
+    }
+    for(const auto& band:layout.reportGroupSections) if(!band.levelProven) names.append("BreakLevel");
+    names.removeDuplicates();
+    if(names.isEmpty()) return {};
+    return QString("Der Bericht kann nicht gedruckt werden. Im Layout fehlen Angaben zur Gruppierung (%1).").arg(names.join(", "));
+}
+
 // A running expression reads only the sorted source row. Looking up controls
 // here could reuse another row's displayed value or a partially built prefix.
 class RunningSumRow final : public linaccess::VbaHost {
@@ -170,9 +187,10 @@ void synchronizeReportView(QWidget* document,NativeReportPageView* pages) {
     if (!tabs || !notice || !view) return;
     const bool valid=pages->property("la_report_pages_valid").toBool() && view->pageCount()>0;
     const auto pageError=pages->property("la_page_setup_error").toString();
-    notice->setText(pageError.isEmpty()
-        ? QString("Nur Layoutansicht: Die vollständige Berichtsausgabe ist für dieses Layout noch nicht unterstützt.")
-        : pageError+" Öffnen Sie Seite einrichten, um gültige Einstellungen zu wählen.");
+    const auto groupingError=pages->property("la_grouping_error").toString();
+    if(!pageError.isEmpty()) notice->setText(pageError+" Öffnen Sie Seite einrichten, um gültige Einstellungen zu wählen.");
+    else if(!groupingError.isEmpty()) notice->setText(groupingError);
+    else notice->setText("Nur Layoutansicht: Die vollständige Berichtsausgabe ist für dieses Layout noch nicht unterstützt.");
     tabs->setTabEnabled(0,valid); notice->setVisible(!valid);
     if (!valid) { tabs->setProperty("la_report_fallback",true); tabs->setCurrentIndex(1); }
     else if (tabs->property("la_report_fallback").toBool()) {
@@ -199,6 +217,7 @@ void AccessFormPreview::buildReportPageView(QVBoxLayout* layout,QWidget* layoutV
             }
         },[this] { refreshReportPageView(); },tabs);
     reportPageView_=pages;
+    pages->setProperty("la_grouping_error",missingReportGroupSettings(layout_));
     try {
         if(const auto saved=linaccess::report_page_store::load(db_,formName_);saved && !pages->setPageLayout(*saved))
             pages->setProperty("la_page_setup_error","Die gespeicherte Seiteneinrichtung kann nicht übernommen werden.");
@@ -308,6 +327,10 @@ void AccessFormPreview::buildPrintToolbar(QVBoxLayout* layout) {
 }
 void AccessFormPreview::showDocumentPrintDialog(bool asCommand) {
     const bool report=layout_.kind==linaccess::AccessDocumentKind::Report;
+    if(report && asCommand) {
+        const auto missing=missingReportGroupSettings(layout_);
+        if(!missing.isEmpty()) throw linaccess::VbaRuntimeError(3251,missing.toStdString());
+    }
     QPrinter printer(QPrinter::HighResolution);
     if(report && !applyReportPageLayout(reportPageView_.data(),printer)) {
         if(asCommand) throw linaccess::VbaRuntimeError(3251,"Report page layout cannot be applied");

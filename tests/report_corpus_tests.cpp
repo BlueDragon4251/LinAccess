@@ -155,6 +155,43 @@ void verifyOriginalCashPayment(QSqlDatabase db,AccessFormPreview& form,const Cas
     assert(!check.next() && !check.lastError().isValid());
 }
 
+void verifyOriginalReceiptBoundary(QSqlDatabase db,AccessFormPreview& form,const CashSnapshot& before) {
+    // A second sale exercises the original invoice path. The source performs
+    // writes before printing. Keep the entire sequence in the caller's savepoint.
+    auto model=makePreviewFormObject(form);
+    model->assignItem("cmboBuTyp",linaccess::VbaValue::numeric(2));
+    std::vector<linaccess::VbaValue> none;
+    const auto changed=form.executeProcedure("cmboBuTyp_AfterUpdate",none);
+    assert(changed.status==linaccess::VbaExecutionStatus::Completed);
+    auto* button=form.findChild<QPushButton*>("access-control-TB");
+    assert(button && button->isVisible() && button->isEnabled());
+    int dialogs=0;
+    QTimer reject;
+    reject.setInterval(5);
+    QObject::connect(&reject,&QTimer::timeout,[&] {
+        if(auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());modal && modal!=&form) {
+            ++dialogs;
+            modal->reject();
+        }
+    });
+    reject.start();
+    button->click();
+    reject.stop();
+    const auto event=form.eventResult("control:TB:Click");
+    assert(event && event->status==linaccess::VbaExecutionStatus::Error && event->errorNumber==3251 && event->line==2152);
+    assert(event->explanation.find("GroupInterval")!=std::string::npos && dialogs==0);
+    const auto after=cashSnapshot(db);
+    assert(after.details==before.details+1 && after.headers==before.headers+1);
+    const auto source=linaccess::accessQuerySource(db,"qryltzteRe");
+    const auto direct=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(source),{});
+    const auto saved=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT * FROM [qryltzteRe]"),{});
+    assert(saved.rows.size()==1 && saved.rows==direct.rows);
+    const auto column=saved.columns.indexOf("ArtSumme");
+    assert(column>=0 && saved.columnTypes.value(column)=="CURRENCY_TICKS" && saved.rows[0][column].toLongLong()==12345);
+    linaccess::drainNativeKeys();
+    std::cout<<"Original invoice: matching ranked receipt totals, incomplete grouping refused before output.\n";
+}
+
 class OriginalKeyDelivery final : public QObject {
 public:
     explicit OriginalKeyDelivery(QWidget& scope):scope_(scope) { QApplication::instance()->installEventFilter(this); }
@@ -942,8 +979,8 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             assert(!grid.isEmpty());
             const auto beforePayment=cashSnapshot(db);
             int keyboardHandlers=0,plainTextChecks=0,sourceWorkflowFailures=0,verifiedSales=0,cashPayments=0;
-            struct Scenario {int line;bool supplement;};
-            for (const auto [line,supplement]:std::array<Scenario,5>{{{229,false},{244,false},{229,true},{244,true},{1943,false}}}) {
+            struct Scenario {int line;bool supplement;bool invoice=false;};
+            for (const auto [line,supplement,invoice]:std::array<Scenario,6>{{{229,false},{244,false},{229,true},{244,true},{1943,false},{244,true,true}}}) {
                 QString procedure;
                 for (const auto& candidate:originalAnalysis.procedures) if (candidate.line<=line) procedure=QString::fromStdString(candidate.name);
                 assert(!procedure.isEmpty());
@@ -1057,7 +1094,8 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                             assert(sale.value(0).userType()==QMetaType::LongLong && sale.value(0).toLongLong()==expected);
                             assert(sale.value(1).userType()==QMetaType::LongLong && sale.value(1).toLongLong()==expected);
                             assert(sale.value(2).toDouble()==1.0 && !sale.next());
-                            if(line==244) {
+                            if(invoice) verifyOriginalReceiptBoundary(db,initialized,beforePayment);
+                            else if(line==244) {
                                 verifyOriginalCashPayment(db,initialized,beforePayment);
                                 ++cashPayments;
                             }
@@ -1086,10 +1124,10 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                 (void)makePreviewFormObject(initialized)->member("Recalc",{});
                 ++keyboardHandlers;
             }
-            assert(keyboardHandlers==5 && plainTextChecks==5 && sourceWorkflowFailures==2 && verifiedSales==2);
+            assert(keyboardHandlers==6 && plainTextChecks==6 && sourceWorkflowFailures==2 && verifiedSales==3);
             assert(cashPayments==1);
             std::cout<<"Original cash payment: button click, six journal entries, one invoice line, one header, cleared basket and rollback verified.\n";
-            std::cout<<"Two original keyboard sales verified with the recovered MoveSize macro and prepared signed amounts, then rolled back.\n";
+            std::cout<<"Three original keyboard sale scenarios verified with the recovered MoveSize macro and both signs, then rolled back.\n";
             std::cout<<"Original With/GoToControl/SendKeys handlers: "<<keyboardHandlers<<", independent plain-text checks: "<<plainTextChecks<<", subsequent unresolved SQL workflow errors: "<<sourceWorkflowFailures<<'\n';
             // Execute the unchanged four-position wizard handler, rather than
             // deriving execution success from syntax recognition.
