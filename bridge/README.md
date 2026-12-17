@@ -76,3 +76,34 @@ execution of imported Access macro text is not yet claimed.
 Both scripts passed the official PowerShell 7.4.6 syntax parser on Linux.
 Windows PowerShell 5.1 / Access 2003 COM execution remains to be observed from
 the actual returned result; syntax validation is not that execution proof.
+
+## Referenzprüfung mit Access 2003
+
+`Test-LinAccessReference.ps1` prüft drei offene Verhaltensfragen in einer
+neu erzeugten temporären MDB. Es verarbeitet keine Quelldatei und benötigt
+keinen Zugriff auf ein VBA-Projekt. Voraussetzung ist eine Windows-Installation
+mit Microsoft Access 2003 und der COM-Registrierung `Access.Application.11`.
+Die Prüfung bricht bei einer anderen Hauptversion ab.
+
+```powershell
+powershell.exe -NoProfile -File .\bridge\Test-LinAccessReference.ps1
+```
+
+Der Test erzeugt eine Tabelle mit einer technischen Zeile, eine Abfrage mit
+elf Ergebnisfeldern und ein Formular mit einem leeren Textfeld sowie einem
+Kombinationsfeld. Die Ausgabe ist JSON. `currency_plus_one` muss 1,0001 ergeben.
+Die Spaltenindizes beginnen bei null. Bei fünf konfigurierten Spalten muss
+`column_4_of_5` den Wert 50 liefern, bei elf Spalten `column_5_of_11` den
+Wert 60. Schlägt eine dieser Kontrollen fehl, wird die Ausgabe verworfen.
+
+`column_5_of_5` dokumentiert die Abfrage der sechsten Spalte bei nur fünf
+konfigurierten Spalten. `ccur_empty_control` erfasst den Ausdruck `CCur` für
+ein leeres Textfeld über Access Eval. Die Messung unterscheidet einen
+zurückgegebenen Wert, Null und einen COM-Fehler. Ein HRESULT ist keine
+VBA-Fehlernummer. Das Ergebnis dient dem Vergleich der Komponenten. Die
+ursprüngliche Anmeldung und der Kassenablauf werden dabei nicht ausgeführt.
+
+Auf Linux wurden Syntax, Plattformprüfung und Ergebnisumwandlung geprüft.
+Der Lauf mit Access 2003 steht noch aus. Das Skript löscht zum Schluss die
+erzeugte MDB und ihre Sperrdatei. Geöffnete Office-Sicherheitsdialoge und
+lokale Richtlinien können die Ausführung verhindern.
