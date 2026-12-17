@@ -15,13 +15,28 @@ whole statement, including earlier candidate updates. RecordsAffected counts
 actual target rows. These paths have native SQL assertions on independent
 expected values, including preserved LEFT/RIGHT rows and rollback.
 
-Nullable-side targets, FULL joins, multiple joins/targets, saved-query targets
-and unavailable row identities remain explicitly unsupported. No missing
-target row is silently inserted. This conservative boundary is not general
-Jet updateability or an Access result comparison.
+A target on the optional side of a LEFT or RIGHT JOIN needs an explicit
+non-null check. The entire WHERE condition must be a qualified field of
+that target followed by `IS NOT NULL`. Parentheses may wrap the field or
+predicate. A check on the preserved side cannot prove that the target exists.
+Disjunctions, calls, unqualified fields and `IS NULL` remain unsupported in
+this position. Tests exercise both directions and rollback on conflicting
+matches. No missing row is inserted.
 
-The original full-data corpus still executes 77/100 without an Access oracle.
-Its INNER action has conflicting candidate values; the other action uses the
-nullable LEFT side of a RIGHT JOIN and a saved-query target, so remains 3251.
-The separate unchanged INNER action on synthetic unique input/actual schemas
-is still one prepared positive probe, not a full-data execution increase.
+For tables storing Currency ticks the extra check also requires two physical
+tables, one qualified equality, one qualified direct field copy, and a direct
+integer or date field for the presence test. No expressions or Currency
+operands are admitted to that path. The earlier checked INNER JOIN path still
+requires no WHERE clause.
+
+FULL joins, multiple joins or targets, saved-query targets and unavailable
+row identities remain unsupported. A missing target gives error 3078. A
+non-writable existing view gives error 3251.
+
+Of the 100 original query definitions, 78 run independently with any required
+test parameters and eight more run with forms open. The original RIGHT JOIN
+has a valid target predicate, but neither a physical target nor a saved query
+of that name exists in the source files. The original INNER JOIN encounters
+conflicting values on the full data. Its separate test uses the unchanged
+statement with a unique technical match and the actual table definitions.
+It does not count towards the 86 executions or establish Access 2003 parity.

@@ -1677,6 +1677,26 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
         else if (symbol(tokens[where],")")) --depth;
         if (!depth && word(where,"WHERE")) break;
     }
+    // Only the entire predicate "target.field IS NOT NULL" proves that
+    // an outer join cannot select a missing target. Accept parentheses around
+    // the field and the predicate, without discarding other Boolean operators.
+    const auto notNullField=[&]() -> qsizetype {
+        auto i=where+1;
+        const auto skip=[&](const char* punctuation) {
+            const auto begin=i;
+            while(i<end && symbol(tokens[i],punctuation)) ++i;
+            return i-begin;
+        };
+        const auto opens=skip("(");
+        const auto field=i;
+        if(i+3>end || !name(i) || !symbol(tokens[i+1],".") || !name(i+2)) return -1;
+        i+=3;
+        const auto closes=skip(")");
+        if(closes>opens || !word(i,"IS") || !word(i+1,"NOT") || !word(i+2,"NULL")) return -1;
+        i+=3;
+        const auto remaining=skip(")");
+        return i==end && closes+remaining==opens ? field : -1;
+    }();
     struct Assignment { QString column; QString expression; };
     QVector<Assignment> assignments; QString targetAlias; QSet<QString> assigned;
     // When either relation stores Currency ticks, prove every operand against
@@ -1690,7 +1710,8 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
         return type;
     };
     if(checkedDb) {
-        check(start==0 && word(0,"UPDATE") && side==JoinSide::Inner && where==end);
+        check(start==0 && word(0,"UPDATE") && ((side==JoinSide::Inner && where==end) ||
+            (side!=JoinSide::Inner && notNullField>=0)));
         for(const auto& relation:{left,right}) {
             QSqlQuery query(*checkedDb);
             query.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
@@ -1732,8 +1753,13 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
     check(!assignments.isEmpty());
     const auto* target=targetAlias.compare(left.alias,Qt::CaseInsensitive)==0 ? &left : targetAlias.compare(right.alias,Qt::CaseInsensitive)==0 ? &right : nullptr;
     check(target);
-    if((side==JoinSide::Left && target!=&left) || (side==JoinSide::Right && target!=&right))
-        throw VbaRuntimeError(3251,"Joined UPDATE nullable-side target is not implemented");
+    const bool optionalTarget=(side==JoinSide::Left && target!=&left) || (side==JoinSide::Right && target!=&right);
+    if(optionalTarget && (notNullField<0 || tokens[notNullField].value.compare(targetAlias,Qt::CaseInsensitive)!=0))
+        throw VbaRuntimeError(3251,"Joined UPDATE requires a non-null target predicate");
+    if(checkedDb && side!=JoinSide::Inner) {
+        check(optionalTarget);
+        (void)directType(notNullField);
+    }
     const auto action=updateSourceText(tokens,0,end);
     const auto key=QString::fromLatin1(QCryptographicHash::hash(action.toUtf8(),QCryptographicHash::Sha256).toHex());
     const auto cte="__la_update_"+key,identity="__la_identity_"+key,row="__la_row_"+key;
@@ -2785,7 +2811,16 @@ QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
             && sqlUsesExactCurrencyStorage(db,plan.sql)) throw VbaRuntimeError(3251,"Exact Currency action requires a checked physical conversion path");
         return erased;
     }
-    if (!db.tables(QSql::Tables).contains(plan.updateTarget,Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Joined UPDATE requires a writable table target");
+    if(!db.tables(QSql::Tables).contains(plan.updateTarget,Qt::CaseInsensitive)) {
+        if(missingSourceDependency(db,plan.updateTarget) && !db.tables(QSql::Views).contains(plan.updateTarget,Qt::CaseInsensitive)) {
+            try { (void)accessQuerySource(db,plan.updateTarget); }
+            catch(const VbaRuntimeError& error) {
+                if(error.number!=3265) throw;
+                throw VbaRuntimeError(3078,"Joined UPDATE target is missing");
+            }
+        }
+        throw VbaRuntimeError(3251,"Joined UPDATE requires a writable table target");
+    }
     if (installAccessQueryViews(db)<0) throw VbaRuntimeError(3251,"Joined UPDATE query dependencies unavailable");
     if(sqlUsesExactCurrencyStorage(db,plan.updateSource)) {
         const auto verified=compileJoinedUpdate(tokenize(plan.source),0,&db);

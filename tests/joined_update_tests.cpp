@@ -79,6 +79,33 @@ int main(int argc,char** argv) {
     execute("UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET r.value=9 WHERE l.id Is Null");
     assert(database->member("RecordsAffected",{}).asNumber()==1);
     assert(sql.exec("SELECT value FROM outer_right WHERE id=3") && sql.next() && sql.value(0).toInt()==9); sql.finish();
+    // A qualified IS NOT NULL test on the nullable side excludes unmatched
+    // rows. Never synthesize a writable row or pick a conflicting source.
+    execute("UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=r.id WHERE ((([l].[value]) Is Not Null));");
+    assert(database->member("RecordsAffected",{}).asNumber()==1);
+    assert(sql.exec("SELECT id,value FROM outer_left ORDER BY id") && sql.next() && sql.value(1).toInt()==1);
+    assert(sql.next() && sql.value(0).toInt()==2 && sql.value(1).toInt()==7 && !sql.next()); sql.finish();
+    execute("UPDATE outer_left AS l LEFT JOIN outer_right AS r ON l.id=r.id SET r.value=66 WHERE r.id IS NOT NULL");
+    assert(database->member("RecordsAffected",{}).asNumber()==1);
+    assert(sql.exec("SELECT id,value FROM outer_right ORDER BY id") && sql.next() && sql.value(1).toInt()==66);
+    assert(sql.next() && sql.value(0).toInt()==3 && sql.value(1).toInt()==9 && !sql.next()); sql.finish();
+    for(const auto* unsafe:{
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE r.id IS NOT NULL",
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE l.id IS NULL",
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE l.id IS NOT NULL OR r.id=3",
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE (l.id IS NOT NULL) OR (r.id IS NOT NULL)",
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE Nz(l.id,1) IS NOT NULL"}) {
+        error=0;try { execute(unsafe); } catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
+    }
+    error=0;try { execute("UPDATE absent_target AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=r.id WHERE l.id IS NOT NULL"); }
+    catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3078);
+    assert(!db.tables().contains("absent_target"));
+    assert(sql.exec("CREATE TABLE outer_duplicates(id INTEGER,value INTEGER)"));
+    assert(sql.exec("INSERT INTO outer_duplicates VALUES(1,21),(2,51),(2,52),(3,66)"));
+    error=0;try { execute("UPDATE outer_left AS l RIGHT JOIN outer_duplicates AS s ON l.id=s.id SET l.value=s.value WHERE l.id IS NOT NULL"); }
+    catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
+    assert(sql.exec("SELECT value FROM outer_left ORDER BY id") && sql.next() && sql.value(0).toInt()==1);
+    assert(sql.next() && sql.value(0).toInt()==7 && !sql.next()); sql.finish();
     assert(sql.exec("CREATE TABLE outer_required(id INTEGER PRIMARY KEY,value INTEGER NOT NULL)"));
     assert(sql.exec("INSERT INTO outer_required VALUES(1,11),(2,22)"));
     error=0; try { execute("UPDATE outer_required AS d LEFT JOIN outer_right AS s ON d.id=s.id SET d.value=s.value"); }
@@ -141,6 +168,14 @@ int main(int argc,char** argv) {
         "UPDATE day_target AS d INNER JOIN hidden_money AS s ON d.stamp=s.stamp SET d.seq=s.seq",
         "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq,d.amount=s.amount"}) {
         error=0;try { execute(text); } catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
+    }
+    execute("UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq WHERE ((d.seq) Is Not Null)");
+    assert(database->member("RecordsAffected",{}).asNumber()==1);
+    for(const auto* unsafe:{
+        "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq WHERE d.amount IS NOT NULL",
+        "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.amount WHERE d.seq IS NOT NULL",
+        "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.seq WHERE d.seq IS NOT NULL"}) {
+        error=0;try { execute(unsafe); } catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
     }
     assert(sql.exec("CREATE TEMP TABLE day_source(stamp DATETIME,seq INTEGER4)"));
     error=0;try { execute("UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq"); }

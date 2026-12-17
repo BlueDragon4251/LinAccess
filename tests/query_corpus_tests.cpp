@@ -199,9 +199,11 @@ int main(int argc,char** argv) {
                         while (read.next()) { QVariantList row; for (int i=0;i<read.record().count();++i) row.append(read.value(i)); rows.append(std::move(row)); }
                         assert(!read.lastError().isValid()); return rows;
                     };
-                    const auto before=snapshot();
+                    const bool present=db.tables(QSql::Tables).contains(plan.updateTarget,Qt::CaseInsensitive);
+                    const auto before=present ? snapshot() : QVector<QVariantList>{};
                     auto definition=database->member("QueryDefs",{linaccess::VbaValue::string(object["name"].toString().toStdString())}).object;
                     definition->member("Execute",{linaccess::VbaValue::numeric(128)});
+                    assert(present);
                     const auto affected=definition->member("RecordsAffected",{}).asNumber(); const auto after=snapshot();
                     assert(after.size()==before.size() && affected>=0);
                     if (!affected) assert(after==before);
@@ -227,7 +229,14 @@ int main(int argc,char** argv) {
             const std::string explanation=error.what();
             if(explanation=="Joined UPDATE has conflicting source values for one target") errorReason="joined_update_source_conflict";
             else if(explanation=="Joined UPDATE shape unsupported") errorReason="joined_update_shape";
-            else if(explanation=="Joined UPDATE nullable-side target is not implemented") errorReason="joined_update_nullable_target";
+            else if(explanation=="Joined UPDATE requires a non-null target predicate") errorReason="joined_update_nullable_target";
+            else if(explanation=="Joined UPDATE target is missing") {
+                assert(error.number==3078);
+                const auto plan=linaccess::compileAccessQuery(linaccess::accessQuerySource(db,object["name"].toString()));
+                assert(!plan.updateTarget.isEmpty() && !db.tables().contains(plan.updateTarget,Qt::CaseInsensitive));
+                for(const auto& item:definitions) assert(item["name"].toString().compare(plan.updateTarget,Qt::CaseInsensitive)!=0);
+                errorReason="joined_update_missing_target";
+            }
             else if(explanation=="Joined UPDATE requires a writable table target") errorReason="joined_update_target";
             else if(explanation=="Joined UPDATE row identity unavailable") errorReason="joined_update_identity";
             else if(explanation=="Joined exact Currency actions are not implemented") errorReason="joined_update_exact_currency";
@@ -274,6 +283,10 @@ int main(int argc,char** argv) {
             status = "sqlite_execution_failed";
         }
         assert(db.rollback());
+        if(object["sha256"].toString()=="9ea3e11719bfe77f2a7fab9155e7379e9192d17f8b70b35b860edeee4b279b65") {
+            assert(!executed && errorNumber==3078 && errorReason=="joined_update_missing_target");
+            std::cout<<"Original RIGHT JOIN UPDATE: target absent from both tables and saved queries, error 3078\n";
+        }
         if(object["sha256"].toString()=="32b25d06328e208b7d2e94ec33a17422fca977ef7b5988e6b040123562c890ec")
             qualifiedQueryExecuted=executed && errorNumber==0;
         if (executed && derivedQueryHashes.contains(object["sha256"].toString())) ++executedDerivedQueries;

@@ -29,7 +29,9 @@ Die unveränderte Bridge allein reproduziert weiterhin für zwei Eingabeereignis
 
 Der Test setzt auf der Arbeitskopie einen technischen Artikelpreis von 1,2345. Beide Tastaturabläufe verarbeiten je eine Einheit. Die Prüfung erwartet für Preis und Summe einmal exakt −12345 und einmal +12345 in der Datenbank. Nach jedem Durchlauf werden Preisänderungen, Buchung und Makroergänzung zurückgerollt. Ein kompletter Kassenabschluss mit Zahlung und Belegdruck ist damit noch offen.
 
-Im separaten Abfragetest laufen 73 Abfragen direkt und fünf mit gebundenen Testparametern. Mit geöffneten Formularen kommen fünf direkte und drei davon abhängige Abfragen hinzu. Sie werden über DAO und die installierten SQLite-Ansichten auf Zeilen- und Spaltenzahl verglichen. Damit sind 86 der 100 Originaldefinitionen in mindestens einem geprüften Kontext ausführbar. Bei neun fehlen Quellen, bei drei fehlen referenzierte Spalten und zwei verknüpfte Änderungen bleiben blockiert. Mehrdeutige Werte für dieselbe Zielzeile werden abgewiesen.
+Im separaten Abfragetest laufen 73 Abfragen direkt und fünf mit gebundenen Testparametern. Mit geöffneten Formularen kommen fünf direkte und drei davon abhängige Abfragen hinzu. Sie werden über DAO und die installierten SQLite-Ansichten auf Zeilen- und Spaltenzahl verglichen. Damit sind 86 der 100 Originaldefinitionen in mindestens einem geprüften Kontext ausführbar. Bei zehn fehlen Tabellen oder Abfragen, bei drei fehlen referenzierte Spalten. Eine verknüpfte Änderung würde derselben Zielzeile verschiedene Werte zuweisen. LinAccess weist diese Änderung zurück.
+
+Eine der zehn fehlenden Quellen ist das Ziel eines `RIGHT JOIN`. Die ursprüngliche Bedingung `WHERE (((Ziel.Feld) Is Not Null))` schließt nicht zugeordnete Zielzeilen aus. LinAccess unterstützt diese Form mit einer vorhandenen physischen Tabelle und meldet die fehlende Tabelle mit Fehler 3078. Der [Vertrag für verknüpfte Änderungen](JOINED_UPDATE_RUNTIME.md) beschreibt die Grenzen.
 
 ## Einordnung
 

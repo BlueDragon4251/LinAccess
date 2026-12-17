@@ -89,7 +89,7 @@ keine Tests oder Teilpunkte allein zur Erhöhung einer Fortschrittszahl anlegen.
 - [ ] **F175** — General Jet joined-query updateability, outer-join targets and Access oracle.
 - [ ] **F178** — Native table/query/report GoToRecord targets and datasheet navigation.
 - [x] **F185** — Focused native editor SelStart/SelLength/SelText with replacement, Change/SQL effects, Null/no-selection, validation and UTF-16 regression.
-- [ ] **F190** — Nullable-side/FULL joined updates and writable saved-query targets.
+- [ ] **F190** — Nullable-side/FULL joined updates and writable saved-query targets. [Scoped non-null predicate support](JOINED_UPDATE_RUNTIME.md).
 - [x] **F192** — Bounded UTF-16 Len/Left/Right/Mid and dollar substring variants, shared SQL Len, embedded NUL, malformed-text validation, Null/Long error semantics and scalar getter/procedure/alias regressions; split surrogate strings stay unsupported.
 - [x] **F214** — Bounded native DoCmd.SelectObject for real table/query/form/report explorer targets and open native forms/reports, metadata grouping/identity, hidden restoration, omitted names, scalar preflight, validation/modal/error and unsaved SQL preservation; other open-window/object kinds remain unsupported.
 - [x] **F226** — Declared SQL BIT/BOOLEAN/LOGICAL/LOGICAL1/YESNO parameter aliases, strict finite Boolean binding, NULL preservation and real DAO UPDATE/error atomicity tests; full Parameter metadata, assignment timing and Variant/locale identity open.
