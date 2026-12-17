@@ -3,7 +3,7 @@
 ## Eine bestehende Datenbank ergänzen
 
 1. Eine Projektkopie öffnen. Für Formulare, Berichte und VBA wird weiterhin ein passender Bridge-Export benötigt.
-2. In der Projektleiste **Makros aus MDB ergänzen** wählen und die ursprüngliche Jet-4-Datei auswählen. Alternativ lässt sich ein mit `-MacrosOnly` erstellter Export über **Bridge-Export öffnen** laden.
+2. Unter **Datei** oder in der Projektleiste **Makros aus MDB ergänzen** wählen und die ursprüngliche Jet-4-Datei auswählen. Alternativ lässt sich ein mit `-MacrosOnly` erstellter Export über **Bridge-Export öffnen** laden.
 3. Namen, Quelle und Aktionen in der Vorschau prüfen. Bei unterschiedlichen SHA-256-Fingerabdrücken können die Datenbank und die Formularquellen aus verschiedenen Bearbeitungsständen stammen. Die Ergänzung ist in diesem Fall gesondert zu bestätigen.
 4. Nur vertrauenswürdige Quellen übernehmen. Der Import führt keinen Code aus. Anschließend können Formulare und VBA ein unterstütztes benanntes Makro über Ereignisse und `DoCmd.RunMacro` aufrufen. Beim direkten Start aus der Makrovorschau fragt LinAccess nach Bestätigung. Der native AutoExec-Start lädt keine importierten Makros.
 

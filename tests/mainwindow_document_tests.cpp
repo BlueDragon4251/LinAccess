@@ -3826,6 +3826,23 @@ int main(int argc,char** argv) {
     seed.setDatabaseName(second); assert(seed.open()); seed.close();
     MainWindow window; window.show(); QApplication::setActiveWindow(&window); QApplication::processEvents();
     {
+        auto* files=window.findChild<QMenu*>("project-file-menu");
+        auto* insert=window.findChild<QMenu*>("project-insert-menu");
+        auto* toolbar=window.findChild<QToolBar*>();
+        assert(files && insert && toolbar);
+        for(const auto* label:{"Neu","Öffnen","Access untersuchen","Bridge-Export öffnen","Makros aus MDB ergänzen"}) {
+            auto* command=action(window,label);
+            assert(files->actions().contains(command) && toolbar->actions().contains(command));
+        }
+        QList<QAction*> expected;
+        for(const auto* label:{"+ Tabelle","+ Abfrage","+ Formular","+ Bericht","+ Makro","+ Modul","+ Klasse"}) {
+            auto* command=action(window,label);
+            assert(toolbar->actions().contains(command));
+            expected.append(command);
+        }
+        assert(insert->actions()==expected);
+    }
+    {
         const auto originalFont=app.font();
         auto* options=window.findChild<QAction*>("application-options"); assert(options);
         QTimer::singleShot(0,&window,[&] {

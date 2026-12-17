@@ -239,7 +239,13 @@ void exerciseVisualQueryDesigner(MainWindow& window,QSqlDatabase database) {
         QTimer::singleShot(0,editor,[&]{auto* prompt=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(prompt);prompt->setTextValue("6");QTimer::singleShot(0,editor,[]{auto* second=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(second);second->setTextValue("2");second->accept();});prompt->accept();});
         editor->findChild<QPushButton*>("native-query-run")->click();auto* result=editor->findChild<QTableView*>();assert(result && result->model()->rowCount()==2);
         QSqlQuery reference(database);assert(reference.exec("SELECT id,label,score FROM builder_input WHERE score>=6 OR score<=2 ORDER BY id DESC"));for(int row=0;row<2;++row){assert(reference.next());for(int column=0;column<3;++column)assert(reference.value(column).toString()==result->model()->index(row,column).data().toString());}assert(!reference.next());reference.finish();
-        text->setPlainText("SELECT id FROM builder_input WHERE id=1");editor->findChild<QLineEdit*>("native-query-name")->setText("visual_manual");editor->findChild<QPushButton*>("native-query-save")->click();
+        auto* feedback=editor->findChild<QLabel*>("native-query-feedback");
+        assert(feedback && feedback->text()=="2 Datensätze" && result->accessibleName()=="Abfrageergebnis");
+        assert(text->accessibleName()=="SQL-Abfrage");
+        text->setPlainText("SELECT id FROM builder_input WHERE id=1");
+        editor->findChild<QPushButton*>("native-query-run")->click();
+        assert(feedback->text()=="1 Datensatz" && result->model()->rowCount()==1);
+        editor->findChild<QLineEdit*>("native-query-name")->setText("visual_manual");editor->findChild<QPushButton*>("native-query-save")->click();
     });createQuery(window)->trigger();
     assert(sql.exec("SELECT definition FROM _la_objects WHERE kind='query' AND name='visual_manual'") && sql.next() && !QJsonDocument::fromJson(sql.value(0).toByteArray()).object().contains("visual_query"));sql.finish();
     const auto totalField=[](const QString& name,const QString& alias,bool visible,const QString& criterion){return QJsonObject{{"name",name},{"alias",alias},{"visible",visible},{"sort",0},{"criteria",criterion}};};

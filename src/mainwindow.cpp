@@ -282,6 +282,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* splitter = new QSplitter(this);
     explorer_ = new QTreeWidget(splitter);
     explorer_->setObjectName("database-explorer");
+    explorer_->setAccessibleName("Datenbankobjekte");
     explorer_->installEventFilter(this);
     explorer_->setHeaderHidden(true);
     explorer_->setMinimumWidth(220);
@@ -308,15 +309,21 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             this, &MainWindow::openExplorerItem);
 
     auto* toolbar = addToolBar("Projekt");
-    auto action = [this, toolbar](const QString& label, auto callback) {
+    auto action = [this, toolbar](QMenu* menu, const QString& label, auto callback) {
         auto* item = toolbar->addAction(label);
+        menu->addAction(item);
         connect(item, &QAction::triggered, this, callback);
+        return item;
     };
-    action("Neu", [this] { newDatabase(); });
-    action("Öffnen", [this] { chooseDatabase(); });
-    action("Access untersuchen", [this] { inspectAccess(); });
-    action("Bridge-Export öffnen", [this] { inspectBridgeExport(); });
-    action("Makros aus MDB ergänzen", [this] {
+    auto* fileMenu=menuBar()->addMenu("&Datei");
+    fileMenu->setObjectName("project-file-menu");
+    auto* createProject=action(fileMenu,"Neu", [this] { newDatabase(); });
+    auto* openProject=action(fileMenu,"Öffnen", [this] { chooseDatabase(); });
+    createProject->setObjectName("project-new"); createProject->setShortcut(QKeySequence::New);
+    openProject->setObjectName("project-open"); openProject->setShortcut(QKeySequence::Open);
+    action(fileMenu,"Access untersuchen", [this] { inspectAccess(); });
+    action(fileMenu,"Bridge-Export öffnen", [this] { inspectBridgeExport(); });
+    action(fileMenu,"Makros aus MDB ergänzen", [this] {
         if(!hasProject()) return;
         const auto path=QFileDialog::getOpenFileName(this,"Jet-4-Makros prüfen",{},"Microsoft Access (*.mdb *.MDB)");
         if(path.isEmpty()) return;
@@ -324,21 +331,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         dialog.exec();
         refreshExplorer();
     });
-    toolbar->addSeparator();
-    action("+ Tabelle", [this] { newTable(); });
-    action("+ Abfrage", [this] { editQuery(); });
-    action("+ Formular", [this] { editForm(); });
-    action("+ Bericht", [this] { editReport(); });
-    action("+ Makro", [this] { editMacro(); });
-    action("+ Modul", [this] { editModule(); });
-    action("+ Klasse", [this] { editClass(); });
-    action("Aktualisieren", [this] { refreshExplorer(); });
-    auto* fileMenu=menuBar()->addMenu("&Datei");
-    const auto projectActions=toolbar->actions();
-    projectActions[0]->setObjectName("project-new"); projectActions[0]->setShortcut(QKeySequence::New);
-    projectActions[1]->setObjectName("project-open"); projectActions[1]->setShortcut(QKeySequence::Open);
-    for(int index=0;index<2;++index) projectActions[index]->setShortcutContext(Qt::WindowShortcut);
-    for (int i=0;i<4;++i) fileMenu->addAction(projectActions[i]);
     fileMenu->addSeparator();
     auto* printData=fileMenu->addAction("Datenblatt &drucken...\tStrg+P"); printData->setObjectName("datasheet-print");
     auto* pdfData=fileMenu->addAction("Datenblatt als PDF..."); pdfData->setObjectName("datasheet-pdf");
@@ -387,11 +379,18 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         findTable->setEnabled(textColumn && !QApplication::activeModalWidget());
         findNext->setEnabled(view && view->hasFindText() && !QApplication::activeModalWidget());
     });
-    auto* objectMenu=menuBar()->addMenu("&Einfügen");
     auto* viewMenu=menuBar()->addMenu("&Ansicht");
+    auto* objectMenu=menuBar()->addMenu("&Einfügen");
+    objectMenu->setObjectName("project-insert-menu");
+    toolbar->addSeparator();
+    action(objectMenu,"+ Tabelle", [this] { newTable(); });
+    action(objectMenu,"+ Abfrage", [this] { editQuery(); });
+    action(objectMenu,"+ Formular", [this] { editForm(); });
+    action(objectMenu,"+ Bericht", [this] { editReport(); });
+    action(objectMenu,"+ Makro", [this] { editMacro(); });
+    action(objectMenu,"+ Modul", [this] { editModule(); });
+    action(objectMenu,"+ Klasse", [this] { editClass(); });
     auto* debugOutput=new QDockWidget("Debug-Ausgabe",this);debugOutput->setObjectName("native-debug-output-dock");debugOutput->setWidget(createNativeDebugOutputView(debugOutput,"native-debug-output"));addDockWidget(Qt::BottomDockWidgetArea,debugOutput);debugOutput->hide();auto* debugOutputAction=debugOutput->toggleViewAction();debugOutputAction->setObjectName("native-debug-output-toggle");viewMenu->addAction(debugOutputAction);
-    menuBar()->removeAction(viewMenu->menuAction()); menuBar()->insertMenu(objectMenu->menuAction(),viewMenu);
-    for (int i=5;i<12;++i) objectMenu->addAction(projectActions[i]);
     auto* renameTable=viewMenu->addAction("Tabelle &umbenennen...");renameTable->setObjectName("native-table-rename");
     connect(renameTable,&QAction::triggered,this,[this] {
         const auto* item=explorer_->currentItem();if(!item || item->data(0,Qt::UserRole).toString()!="table" || QApplication::activeModalWidget() || !db_.isOpen()) return;const auto oldName=item->text(0);
@@ -497,7 +496,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         const auto* item=explorer_->currentItem(); editStoredReport->setEnabled(db_.isOpen() && item && item->data(0,Qt::UserRole).toString()=="report" && !QApplication::activeModalWidget());
     });
     viewMenu->addSeparator();
-    viewMenu->addAction(projectActions.last());
+    action(viewMenu,"Aktualisieren", [this] { refreshExplorer(); });
     viewMenu->addSeparator();
     auto* classicStyle=viewMenu->addAction("&Klassische Oberfläche");
     classicStyle->setObjectName("classic-interface"); classicStyle->setCheckable(true);
@@ -2627,9 +2626,11 @@ void MainWindow::editQuery(const QString& existingName) {
     auto* outer = new QVBoxLayout(&dialog);
     auto* name = new QLineEdit(existingName, &dialog);
     name->setObjectName("native-query-name"); name->setPlaceholderText("Name der Abfrage");
+    name->setAccessibleName(name->placeholderText());
     outer->addWidget(name);
     auto* sql = new QPlainTextEdit(&dialog);
     sql->setObjectName("native-query-sql"); sql->setPlaceholderText("SQL-Abfrage");
+    sql->setAccessibleName(sql->placeholderText());
     sql->setMaximumHeight(190);
     if (!existingName.isEmpty()) sql->setPlainText(objectDefinition("query", existingName).value("sql").toString());
     outer->addWidget(sql);
@@ -2649,9 +2650,10 @@ void MainWindow::editQuery(const QString& existingName) {
     });
     auto* model = new linaccess::AccessQueryModel(&dialog);
     auto* view = new QTableView(&dialog);
+    view->setAccessibleName("Abfrageergebnis");
     view->setModel(model);
     outer->addWidget(view);
-    auto* feedback=new QLabel(&dialog); outer->addWidget(feedback);
+    auto* feedback=new QLabel(&dialog); feedback->setObjectName("native-query-feedback"); outer->addWidget(feedback);
     connect(run, &QPushButton::clicked, &dialog, [this, sql, model, view, feedback, checkProject, &dialog] {
         try {
             checkProject();const auto plan=linaccess::compileAccessQuery(sql->toPlainText());
@@ -2665,12 +2667,13 @@ void MainWindow::editQuery(const QString& existingName) {
             view->setVisible(false);
             if(isSelect(plan.sql)) {
                 model->execute(db_,sql->toPlainText(),parameters); view->setVisible(true);
-                feedback->setText(QString("%1 Datensätze").arg(model->rowCount()));
+                feedback->setText(model->rowCount()==1 ? QStringLiteral("1 Datensatz") : QString("%1 Datensätze").arg(model->rowCount()));
             } else {
                 const auto definition=linaccess::makeDaoDatabase(db_)->member("CreateQueryDef",{linaccess::VbaValue::string(""),linaccess::VbaValue::string(sql->toPlainText().toUtf8().toStdString())}).object;
                 for(auto it=parameters.cbegin();it!=parameters.cend();++it) definition->member("Parameters",{linaccess::VbaValue::string(it.key().toUtf8().toStdString())}).object->assign("Value",linaccess::qtFieldValue(it.value()));
                 definition->member("Execute",{});
-                feedback->setText(QString("%1 Datensätze geändert").arg(definition->member("RecordsAffected",{}).asNumber()));
+                const auto count=definition->member("RecordsAffected",{}).asNumber();
+                feedback->setText(count==1 ? QStringLiteral("1 Datensatz geändert") : QString("%1 Datensätze geändert").arg(count));
                 refreshExplorer();
             }
         } catch(const std::exception& error) { feedback->clear(); messageError(&dialog,QString::fromUtf8(error.what())); }
