@@ -6,6 +6,9 @@ Der [Stand zu Geldbeträgen und Jet-4-Makros](CURRENCY_AND_JET_MACROS.md)
 ergänzt die älteren Prüfprotokolle. Der reine Bridge-Export reproduziert den
 fehlenden Makroaufruf. Mit der geprüften Makroquelle aus der MDB durchlaufen
 zwei Tastaturereignisse die Buchung auf der vorbereiteten Testkopie.
+Der positive Verkauf durchläuft zusätzlich die BAR-Schaltfläche bis zur
+Rechnung und zum leeren Bon. [OpenReport](OPEN_REPORT_RUNTIME.md) unterstützt
+die normale Ausgabe über einen Druckdialog für geeignete Berichte.
 
 
 `Eval`/`Application.Eval` haben einen begrenzten nativen Ausführungspfad mit

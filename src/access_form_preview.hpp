@@ -147,7 +147,7 @@ private:
     bool undoControlEdit(const QString& name);
     void updateDirtyFromRecord();
     void openOtherForm(const QString& name,const QString& where={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1);
-    void openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1);
+    void openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,bool printReport=false);
     void closeOtherDocument(int type,const std::optional<QString>& name,int save);
     std::optional<linaccess::VbaValue> getModuleMember(std::string_view name,bool publicOnly,std::vector<linaccess::VbaValue> arguments={});
     std::optional<linaccess::VbaValue> invokeModuleProperty(std::string_view name,linaccess::VbaPropertyAccess access,std::vector<linaccess::VbaValue> arguments,bool publicOnly);
@@ -202,7 +202,7 @@ private:
     QToolBar* printToolbar_{};
     bool printingDocument_{};
     void printCurrentDocument();
-    void showDocumentPrintDialog();
+    void showDocumentPrintDialog(bool asCommand=false);
     void buildPrintToolbar(QVBoxLayout* layout);
     bool renderLayout(QPrinter& printer);
     bool renderReport(QPrinter& printer);

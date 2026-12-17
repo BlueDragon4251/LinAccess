@@ -12,7 +12,7 @@ std::shared_ptr<linaccess::VbaObject> nativeProjectScreen(QSqlDatabase,QObject*)
 
 QVector<QPointer<AccessFormPreview>> nativeLoadedProjectDocuments(QSqlDatabase,QObject*);
 
-void openNativeProjectDocument(QSqlDatabase,QWidget*,linaccess::AccessDocumentKind,const QString&,const QString&,std::optional<QString>,int windowMode,int dataMode);
+void openNativeProjectDocument(QSqlDatabase,QWidget*,linaccess::AccessDocumentKind,const QString&,const QString&,std::optional<QString>,int windowMode,int dataMode,bool printReport=false);
 
 linaccess::VbaValue nativeProjectRepaintObject(QSqlDatabase,QWidget*,const std::vector<linaccess::VbaValue>&,AccessFormPreview* caller=nullptr);
 

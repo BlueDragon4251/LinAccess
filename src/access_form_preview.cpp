@@ -585,7 +585,7 @@ class PreviewVbaHost final : public linaccess::VbaHost {
 public:
     std::shared_ptr<linaccess::VbaObject> errorObject() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA document environment is closed");return linaccess::projectVbaErrorObject(preview_.db_);}
     std::shared_ptr<linaccess::VbaRandomState> randomState() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA document environment is closed");return linaccess::projectVbaRandomState(preview_.db_);}
-    static void openProjectDocument(QSqlDatabase,QWidget*,linaccess::AccessDocumentKind,const QString&,const QString&,std::optional<QString>,int,int,QPointer<AccessFormPreview> caller={});
+    static void openProjectDocument(QSqlDatabase,QWidget*,linaccess::AccessDocumentKind,const QString&,const QString&,std::optional<QString>,int,int,QPointer<AccessFormPreview> caller={},bool printReport=false);
     explicit PreviewVbaHost(AccessFormPreview& preview) : preview_(preview),observationDatabase_(preview.db_.databaseName()) {}
     linaccess::VbaEnumAliases projectEnumAliases() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA type environment is closed");return linaccess::projectVbaEnumAliases(preview_.db_);}
     std::string projectClassName(std::string_view name) override {requireInstance();return linaccess::nativeProjectClassName(preview_.db_,name);}
@@ -3411,16 +3411,19 @@ void AccessFormPreview::openOtherForm(const QString& name,const QString& where,s
     openOtherDocument(linaccess::AccessDocumentKind::Form,name,where,std::move(openArgs),windowMode,dataMode);
 }
 
-void AccessFormPreview::openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode) {
-    PreviewVbaHost::openProjectDocument(db_,parentWidget(),kind,name,where,std::move(openArgs),windowMode,dataMode,this);
+void AccessFormPreview::openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport) {
+    PreviewVbaHost::openProjectDocument(db_,parentWidget(),kind,name,where,std::move(openArgs),windowMode,dataMode,this,printReport);
 }
 
-void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectWindow,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,QPointer<AccessFormPreview> caller) {
+void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectWindow,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,QPointer<AccessFormPreview> caller,bool printReport) {
     enterNativeUiExecution();const auto unwind=qScopeGuard([] {leaveNativeUiExecution();});
     if(!database.isOpen()) throw linaccess::VbaRuntimeError(3420,"Document project is closed");
     if(windowMode<0 || windowMode>3) throw linaccess::VbaRuntimeError(3251,"Native window mode is not implemented");
     if(dataMode<-1 || dataMode>2) throw linaccess::VbaRuntimeError(3251,"Native data mode is not implemented");
     const bool report=kind==linaccess::AccessDocumentKind::Report;
+    if(printReport && (!report || windowMode!=0)) throw linaccess::VbaRuntimeError(3251,"Unsupported report print context");
+    if(printReport && QApplication::activeModalWidget() && QApplication::activeModalWidget()!=caller.data())
+        throw linaccess::VbaRuntimeError(2046,"Report output blocked by a modal window");
     if(report && dataMode!=-1) throw linaccess::VbaRuntimeError(3251,"DataMode requires a form");
     if ((caller && caller->closing_) || closingProjects().contains(projectKey(database))) throw linaccess::VbaRuntimeError(2501,"Project is closing");
     QPointer<AccessFormPreview> existing;
@@ -3434,6 +3437,7 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
         existing=document;
     }
     if (existing) {
+        if(printReport) throw linaccess::VbaRuntimeError(3251,"Close the existing report preview before normal output");
         if(existing->closing_) throw linaccess::VbaRuntimeError(2501,"Document is closing");
         if(dataMode!=-1) throw linaccess::VbaRuntimeError(3251,"Changing data mode of an open document is not implemented");
         if(windowMode==3) throw linaccess::VbaRuntimeError(3251,"acDialog reuse of an open document is not implemented");
@@ -3490,6 +3494,14 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
             throw linaccess::VbaRuntimeError(3251,"WhereCondition requires a bound document");
     };
     validate();
+    if(printReport) {
+        // Keep the new report private to this invocation. Its print dialog
+        // requires a choice even when the caller supplied acNormal.
+        const auto close=qScopeGuard([&] { if(!nested->closed_) nested->close(); });
+        QScopedValueRollback<bool> printing(nested->printingDocument_,true);
+        nested->showDocumentPrintDialog(true);
+        return;
+    }
     // Layout Modal blocks input; acDialog additionally waits below. Keep native
     // ownership/deferred disposal instead of transferring lifetime to exec().
     if(windowMode==2) { nested->showMinimized(); nested->activateDocument(); }
@@ -3503,8 +3515,8 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
     if(windowMode==3) waitForNativeDialog(document);
 }
 
-void openNativeProjectDocument(QSqlDatabase database,QWidget* owner,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode) {
-    PreviewVbaHost::openProjectDocument(std::move(database),owner,kind,name,where,std::move(openArgs),windowMode,dataMode);
+void openNativeProjectDocument(QSqlDatabase database,QWidget* owner,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport) {
+    PreviewVbaHost::openProjectDocument(std::move(database),owner,kind,name,where,std::move(openArgs),windowMode,dataMode,{},printReport);
 }
 
 void AccessFormPreview::rememberControlEdit(QObject* watched) {

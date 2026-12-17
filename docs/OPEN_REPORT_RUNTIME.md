@@ -1,4 +1,4 @@
-# Native OpenReport preview
+# Native OpenReport preview and output
 
 DoCmd.OpenReport and Application.DoCmd.OpenReport now open imported reports in
 acViewPreview/acPreview (2), using their original report layouts, Report_ code
@@ -35,15 +35,22 @@ authentication/full-startup or Windows report-result equivalence is claimed.
 The report corpus setup now includes report artifacts in its project catalog,
 matching the real import path instead of relying only on direct constructors.
 
-## Remaining scope
+## Normal output
 
-Default/acViewNormal is direct printing in Access. It is rejected with 3251,
-never silently changed into preview. Design/other views, named filters, non-normal
-window modes and nonempty OpenArgs are also explicitly unsupported. This adapter
-retains the existing bounded report renderer; complete sections/grouping/
-pagination, print jobs, Access event/error/window ordering and original output
-comparison remain open. Four original direct-print calls are not counted solved.
+With an omitted View argument, `acNormal` or `acViewNormal` (0), LinAccess
+loads a temporary report, checks its source and startup events, then opens a
+Qt print dialog. A user must choose the printer or PDF output and confirm.
+The caller resumes after output. Cancel returns error 2501. A rejected page
+setup, unsupported rendering or failed output returns error 3251. The
+temporary report closes as the call unwinds. A pre-existing preview stays
+open and blocks normal output of that report with error 3251.
 
+Normal output requires the normal window mode. Design view, named filters,
+unattended printing and printer-driver equivalence remain outside this
+implementation. The native regression cancels one operation and prints the
+second to a temporary PDF, checks the filtered text when Poppler is installed,
+and verifies the close event, document count and VBA continuation. It sends
+no paper print job. Original report layouts still require independent checks.
 
 ## In-document pages for the fixed-band subset
 
@@ -54,7 +61,7 @@ the separate preview/PDF/print actions. Requery rebuilds the page view. The reta
 native controls live in the current-layout inspector tab and remain the runtime
 binding source. Unsupported report rules produce an explicit incomplete-output
 notice and layout fallback. This does not add grouping, CanGrow, full print-event
-scheduling, Access page setup, writable Page/Pages or direct-print view support.
+scheduling, Access page setup or writable Page/Pages.
 See PRINT_PREVIEW_ADAPTER.md for the bounded renderer and evidence.
 
 

@@ -1127,6 +1127,59 @@ End Sub
     assert(eventCount("close")==1);
     int closed=0; try { reportRoot->member("Name",{}); } catch(const linaccess::VbaRuntimeError& error) { closed=error.number; } assert(closed==2450);
     QApplication::processEvents();
+    // Normal output always requires a dialog. Select PDF explicitly, never
+    // use a host printer in the test. A cancelled operation must leave no report.
+    auto printable=layout;
+    printable.replace("Begin Report\n","Begin Report\nWidth =4200\n");
+    printable.replace("Begin Section\n","Begin Section\nHeight =900\n");
+    printable.replace("Name =\"value\"","Name =\"value\"\nWidth =3300\nHeight =450");
+    artifact("report","PrintOnly",printable);
+    artifact("vba","Report_PrintOnly",code);
+    AccessFormPreview outputCaller("print caller","Begin Form\nEnd\n",
+        "Sub ExportReport()\nDoCmd.OpenReport \"PrintOnly\",acNormal,,\"[id]=2\"\nMe.Tag=\"returned\"\nEnd Sub\n",db,&project);
+    outputCaller.show();
+    QApplication::setActiveWindow(&outputCaller);
+    QApplication::processEvents();
+    const auto outputCommands=makePreviewApplicationObject(outputCaller)->member("DoCmd",{}).object;
+    QTemporaryDir directory; assert(directory.isValid());
+    const auto path=directory.filePath("report.pdf");
+    int prompts=0;
+    QTimer::singleShot(0,&outputCaller,[&] {
+        auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());
+        assert(dialog && dialog->objectName()=="access-report-print-dialog");
+        ++prompts;
+        dialog->reject();
+    });
+    int cancelled=0;
+    try {outputCommands->member("OpenReport",{VbaValue::string("PrintOnly")});}
+    catch(const linaccess::VbaRuntimeError& error) {cancelled=error.number;}
+    assert(cancelled==2501 && prompts==1 && makePreviewReportsObject(outputCaller)->member("Count",{}).asNumber()==0);
+    const auto outputCloseCount=eventCount("close");
+    QTimer::singleShot(0,&outputCaller,[&] {
+        auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());
+        assert(dialog && dialog->objectName()=="access-report-print-dialog");
+        ++prompts;
+        dialog->printer()->setOutputFormat(QPrinter::PdfFormat);
+        dialog->printer()->setOutputFileName(path);
+        dialog->QDialog::done(QDialog::Accepted);
+    });
+    const auto exported=outputCaller.executeProcedure("ExportReport",none);
+    if(exported.status!=linaccess::VbaExecutionStatus::Completed)
+        std::cerr<<"OpenReport output error "<<exported.errorNumber<<" "<<exported.explanation<<'\n';
+    assert(exported.status==linaccess::VbaExecutionStatus::Completed && prompts==2);
+    assert(eventCount("close")==outputCloseCount+1);
+    assert(makePreviewFormObject(outputCaller)->member("Tag",{}).asText()=="returned");
+    assert(makePreviewReportsObject(outputCaller)->member("Count",{}).asNumber()==0);
+    QFile file(path);assert(file.open(QIODevice::ReadOnly) && file.read(5)=="%PDF-");file.close();
+    const auto textReader=QStandardPaths::findExecutable("pdftotext");
+    if(!textReader.isEmpty()) {
+        QProcess reader;reader.start(textReader,{"-layout",path,"-"});
+        assert(reader.waitForFinished(10000) && reader.exitCode()==0);
+        const auto text=reader.readAllStandardOutput();
+        assert(text.contains("second") && !text.contains("first"));
+    }
+    assert(outputCaller.close());
+    std::cout<<"OpenReport acNormal: cancellation, filtered PDF, close event and caller continuation verified.\n";
 }
 
 void testOriginalOpenReport(const QDir& directory,const QJsonArray& objects,QSqlDatabase db) {

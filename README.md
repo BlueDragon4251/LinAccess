@@ -15,7 +15,9 @@ die Entwicklung in fünf Kategorien und 14 Unterkategorien. IDs und Gesamtzahl
 bleiben fest; bestätigte Teilumfänge sind keine Access-2003-Paritätsquote.
 
 [Geldbeträge und benannte Jet-4-Makros](docs/CURRENCY_AND_JET_MACROS.md)
-beschreibt den MDB-Makroimport, die Vorschau und die Speichergrenzen.
+beschreibt die Speichergrenzen, den MDB-Makroimport sowie den geprüften
+Barverkauf. Für `OpenReport` mit normaler Ansicht gibt es einen
+[Druckdialog mit PDF-Ausgabe](docs/OPEN_REPORT_RUNTIME.md).
 
 ## Build unter Ubuntu / Debian
 

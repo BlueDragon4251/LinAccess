@@ -107,6 +107,54 @@ private:
     }
     const linaccess::AccessQueryResult& source_;
 };
+struct CashSnapshot {
+    qint64 journal{},details{},headers{};
+    bool operator==(const CashSnapshot&) const = default;
+};
+CashSnapshot cashSnapshot(QSqlDatabase db) {
+    QSqlQuery check(db);
+    assert(check.exec("SELECT (SELECT COUNT(*) FROM tblJournal),"
+                      "(SELECT COUNT(*) FROM tblRechnungenDetails),(SELECT COUNT(*) FROM tblRechnungskopf)") && check.next());
+    return {check.value(0).toLongLong(),check.value(1).toLongLong(),check.value(2).toLongLong()};
+}
+
+void verifyOriginalCashPayment(QSqlDatabase db,AccessFormPreview& form,const CashSnapshot& before) {
+    // The form defines change as amount minus tender. Keep that sign,
+    // including the fourth decimal place, when checking the original code.
+    const auto model=makePreviewFormObject(form);
+    model->assignItem("gegeben",linaccess::VbaValue::currency(20000));
+    const auto change=model->item("Rueckgeld");
+    assert(change.kind==linaccess::VbaValue::Kind::Currency && change.currencyUnits==-7655);
+    const auto number=model->item("nextReNr").asNumber();
+    auto* button=form.findChild<QPushButton*>("access-control-BAR");
+    assert(button && button->isVisible() && button->isEnabled());
+    button->click();
+    const auto event=form.eventResult("control:BAR:Click");
+    assert(event && event->status==linaccess::VbaExecutionStatus::Completed);
+    const auto after=cashSnapshot(db);
+    assert(after.journal==before.journal+6 && after.details==before.details+1 && after.headers==before.headers+1);
+    QSqlQuery check(db);
+    assert(check.exec("SELECT COUNT(*) FROM tblBon") && check.next() && !check.value(0).toLongLong());
+    const auto ticks=[&](int column,qint64 expected) {
+        const auto value=check.value(column);
+        assert(!value.isNull() && value.userType()==QMetaType::LongLong && value.toLongLong()==expected);
+    };
+    assert(check.exec("SELECT Preis,Summe,Menge,ReNr FROM tblRechnungenDetails ORDER BY rowid DESC LIMIT 1") && check.next());
+    ticks(0,12345); ticks(1,12345);
+    assert(check.value(2).toInt()==1 && check.value(3).toDouble()==number);
+    assert(check.exec("SELECT Summe,gegeben,[zurück],ReNr FROM tblRechnungskopf ORDER BY rowid DESC LIMIT 1") && check.next());
+    ticks(0,12345);
+    // Tender and change are declared Double in this source table.
+    assert(check.value(1).toDouble()==2.0 && std::abs(check.value(2).toDouble()+0.7655)<1e-12 && check.value(3).toDouble()==number);
+    assert(check.exec("SELECT Preis,Summe,ReNr FROM (SELECT rowid,Preis,Summe,ReNr FROM tblJournal ORDER BY rowid DESC LIMIT 6) ORDER BY rowid"));
+    for(const qint64 amount:{12345,12345,20000,-7655}) {
+        assert(check.next() && check.value(2).toDouble()==number);
+        ticks(1,amount);
+    }
+    for(int i=0;i<2;++i) assert(check.next() && check.value(0).isNull() && check.value(1).isNull());
+    assert(!check.next() && !check.lastError().isValid());
+}
+
 class OriginalKeyDelivery final : public QObject {
 public:
     explicit OriginalKeyDelivery(QWidget& scope):scope_(scope) { QApplication::instance()->installEventFilter(this); }
@@ -892,7 +940,8 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             const auto currentMacro=saleLayout.events.value("oncurrent");
             const auto grid=linaccess::jetMacroSources(mdb).value(currentMacro);
             assert(!grid.isEmpty());
-            int keyboardHandlers=0,plainTextChecks=0,sourceWorkflowFailures=0,verifiedSales=0;
+            const auto beforePayment=cashSnapshot(db);
+            int keyboardHandlers=0,plainTextChecks=0,sourceWorkflowFailures=0,verifiedSales=0,cashPayments=0;
             struct Scenario {int line;bool supplement;};
             for (const auto [line,supplement]:std::array<Scenario,5>{{{229,false},{244,false},{229,true},{244,true},{1943,false}}}) {
                 QString procedure;
@@ -1008,6 +1057,10 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                             assert(sale.value(0).userType()==QMetaType::LongLong && sale.value(0).toLongLong()==expected);
                             assert(sale.value(1).userType()==QMetaType::LongLong && sale.value(1).toLongLong()==expected);
                             assert(sale.value(2).toDouble()==1.0 && !sale.next());
+                            if(line==244) {
+                                verifyOriginalCashPayment(db,initialized,beforePayment);
+                                ++cashPayments;
+                            }
                             ++verifiedSales;
                         } else if (updated->status!=linaccess::VbaExecutionStatus::Completed) {
                             // The target opens with an available record source;
@@ -1024,6 +1077,7 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                 keyboardScope.finish();
                 assert(keyboardScope.exec("SELECT COUNT(*) FROM _la_access_artifacts WHERE kind='macro'") && keyboardScope.next() && keyboardScope.value(0).toInt()==0);
                 keyboardScope.finish();
+                assert(cashSnapshot(db)==beforePayment);
                 // Each unchanged handler starts from the original database state;
                 // successful prefixes of a failed later event must not make the
                 // next independent keyboard probe enter a checkout branch.
@@ -1033,6 +1087,8 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                 ++keyboardHandlers;
             }
             assert(keyboardHandlers==5 && plainTextChecks==5 && sourceWorkflowFailures==2 && verifiedSales==2);
+            assert(cashPayments==1);
+            std::cout<<"Original cash payment: button click, six journal entries, one invoice line, one header, cleared basket and rollback verified.\n";
             std::cout<<"Two original keyboard sales verified with the recovered MoveSize macro and prepared signed amounts, then rolled back.\n";
             std::cout<<"Original With/GoToControl/SendKeys handlers: "<<keyboardHandlers<<", independent plain-text checks: "<<plainTextChecks<<", subsequent unresolved SQL workflow errors: "<<sourceWorkflowFailures<<'\n';
             // Execute the unchanged four-position wizard handler, rather than

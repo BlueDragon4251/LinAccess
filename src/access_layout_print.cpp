@@ -306,10 +306,11 @@ void AccessFormPreview::buildPrintToolbar(QVBoxLayout* layout) {
     connect(close,&QAction::triggered,this,&AccessFormPreview::reject);
 
 }
-void AccessFormPreview::showDocumentPrintDialog() {
+void AccessFormPreview::showDocumentPrintDialog(bool asCommand) {
     const bool report=layout_.kind==linaccess::AccessDocumentKind::Report;
     QPrinter printer(QPrinter::HighResolution);
     if(report && !applyReportPageLayout(reportPageView_.data(),printer)) {
+        if(asCommand) throw linaccess::VbaRuntimeError(3251,"Report page layout cannot be applied");
         QMessageBox::warning(this,"Bericht drucken","Die Seiteneinrichtung kann für diese Ausgabe nicht verwendet werden."); return;
     }
     QPrintDialog dialog(&printer,this);
@@ -319,12 +320,17 @@ void AccessFormPreview::showDocumentPrintDialog() {
     dialog.setOption(QAbstractPrintDialog::PrintCurrentPage,false);
     if(report) if(const auto* pages=findChild<QPrintPreviewWidget*>("access-report-pages")) dialog.setMinMax(1,qMax(1,pages->pageCount()));
     dialog.setOption(QAbstractPrintDialog::PrintSelection,false);
-    if(dialog.exec()!=QDialog::Accepted || closed_ || openCancelled_) return;
+    if(dialog.exec()!=QDialog::Accepted || closed_ || openCancelled_) {
+        if(asCommand) throw linaccess::VbaRuntimeError(2501,"Report output cancelled");
+        return;
+    }
     const bool printed=printer.outputFormat()==QPrinter::PdfFormat
         ? writePdf(printer.outputFileName(),report,&printer)
         : (printer.outputFileName().isEmpty() && (report ? renderReport(printer) : renderLayout(printer)));
-    if(!printed || printer.printerState()==QPrinter::Error)
+    if(!printed || printer.printerState()==QPrinter::Error) {
+        if(asCommand) throw linaccess::VbaRuntimeError(3251,"Report output failed or layout unsupported");
         QMessageBox::warning(this,"Drucken","Dieses Dokument konnte nicht vollständig ausgegeben werden.");
+    }
 }
 bool AccessFormPreview::renderLayout(QPrinter& printer) {
     for(const auto& widget:controls_) if(widget && widget->property("la_format_error").toInt()) return false;

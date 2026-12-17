@@ -1827,7 +1827,7 @@ public:
         }
         if (key=="openreport") {
             std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}
-            const auto request=linaccess::nativeReportOpenArguments(values);preview.openOtherDocument(linaccess::AccessDocumentKind::Report,request.name,request.where,request.openArgs,request.windowMode);return {};
+            const auto request=linaccess::nativeReportOpenArguments(values);preview.openOtherDocument(linaccess::AccessDocumentKind::Report,request.name,request.where,request.openArgs,request.windowMode,-1,request.print);return {};
         }
         if (key=="openform") {
             std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}

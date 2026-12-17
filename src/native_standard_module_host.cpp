@@ -238,7 +238,7 @@ public:
         if(key=="openform" || key=="openreport") {
             if(QApplication::activeModalWidget()) throw VbaRuntimeError(2046,"Document opening is blocked by a modal editor");
             if(key=="openform") {const auto request=nativeFormOpenArguments(values);openNativeProjectDocument(db_,owner_,AccessDocumentKind::Form,QString::fromStdString(request.name),QString::fromStdString(request.where),request.openArgs ? std::optional<QString>(QString::fromStdString(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode);}
-            else {const auto request=nativeReportOpenArguments(values);openNativeProjectDocument(db_,owner_,AccessDocumentKind::Report,request.name,request.where,request.openArgs,request.windowMode,-1);}
+            else {const auto request=nativeReportOpenArguments(values);openNativeProjectDocument(db_,owner_,AccessDocumentKind::Report,request.name,request.where,request.openArgs,request.windowMode,-1,request.print);}
             host.check();return VbaValue::empty();
         }
         if(key=="runcommand" || key=="requery") {
