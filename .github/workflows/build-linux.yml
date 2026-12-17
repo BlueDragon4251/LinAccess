@@ -26,8 +26,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Qt 6 and build tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless
+          sudo apt-get -o Acquire::Retries=4 update
+          sudo apt-get -o Acquire::Retries=4 install -y fonts-dejavu-core fonts-dejavu-extra poppler-utils \
+            build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless
       - name: Record MDBTools CLI and library metadata
         run: ./scripts/mdbtools-diagnostics.sh
       - name: Restore private regression fixtures
@@ -73,9 +74,9 @@ jobs:
     steps:
       - name: Bootstrap Debian build environment
         run: |
-          apt-get update
-          # Stored-form typography tests require a real bold-italic font face.
-          DEBIAN_FRONTEND=noninteractive apt-get install -y git ca-certificates fonts-dejavu-extra \
+          apt-get -o Acquire::Retries=4 update
+          # Exercise real font metrics, bold italic controls and PDF text extraction.
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=4 install -y git ca-certificates fonts-dejavu-core fonts-dejavu-extra poppler-utils \
             build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless
       - uses: actions/checkout@v4
       - name: Record MDBTools CLI and library metadata
