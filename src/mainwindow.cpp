@@ -118,6 +118,7 @@
 #include <QToolBar>
 #include <QMenuBar>
 #include <QMenu>
+#include <QTreeWidgetItemIterator>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -311,6 +312,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     });
     connect(explorer_, &QTreeWidget::itemDoubleClicked,
             this, &MainWindow::openExplorerItem);
+    explorer_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(explorer_,&QTreeWidget::customContextMenuRequested,this,&MainWindow::showExplorerContextMenu);
 
     auto* toolbar = addToolBar("Projekt");
     auto action = [this, toolbar](QMenu* menu, const QString& label, auto callback) {
@@ -383,7 +386,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         findTable->setEnabled(textColumn && !QApplication::activeModalWidget());
         findNext->setEnabled(view && view->hasFindText() && !QApplication::activeModalWidget());
     });
-    auto* viewMenu=menuBar()->addMenu("&Ansicht");
+    auto* viewMenu=menuBar()->addMenu("&Ansicht");viewMenu->setObjectName("native-view-menu");
     auto* objectMenu=menuBar()->addMenu("&Einfügen");
     objectMenu->setObjectName("project-insert-menu");
     toolbar->addSeparator();
@@ -418,6 +421,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(openQueryResult,&QAction::triggered,this,[this,canOpenQueryResult] {
         if(!canOpenQueryResult()) return;
         const auto name=explorer_->currentItem()->text(0);
+        // An explicit switch to read-only first validates and commits any
+        // active draft through the same normal tab-close path.
+        if(auto* existing=findOpenQuery(name);existing && existing->property("la_query_data_mode").toInt()!=2) {
+            const auto closed=closeQueryDocument(1,name,0);
+            if(closed.value("error").toInt()) {statusBar()->showMessage(closed.value("description").toString());return;}
+        }
         // Reuse the actual DoCmd.OpenQuery read-only document path. It
         // rejects action/make-table queries before execution and prompts
         // for declared parameters before creating a result tab.
@@ -427,6 +436,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             else messageError(this,result.value("description").toString());
         }
     });
+    auto* openQueryDefault=viewMenu->addAction("Abfrage öffnen");openQueryDefault->setObjectName("native-query-open-default");
+    auto* editQueryDesign=viewMenu->addAction("Abfrageentwurf bearbeiten...");editQueryDesign->setObjectName("native-query-edit");
+    const auto updateQueryActions=[canOpenQueryResult,openQueryDefault,editQueryDesign] {
+        openQueryDefault->setEnabled(canOpenQueryResult());editQueryDesign->setEnabled(canOpenQueryResult());
+    };
+    updateQueryActions();connect(explorer_,&QTreeWidget::currentItemChanged,this,updateQueryActions);connect(viewMenu,&QMenu::aboutToShow,this,updateQueryActions);
+    connect(openQueryDefault,&QAction::triggered,this,[this,canOpenQueryResult] {if(canOpenQueryResult()) openNavigatorQuery(explorer_->currentItem()->text(0));});
+    connect(editQueryDesign,&QAction::triggered,this,[this,canOpenQueryResult] {if(canOpenQueryResult()) editQuery(explorer_->currentItem()->text(0));});
     auto* renameQuery=viewMenu->addAction("Abfrage umbenennen...");renameQuery->setObjectName("native-query-rename");
     connect(renameQuery,&QAction::triggered,this,[this] {
         const auto* item=explorer_->currentItem();if(!item || item->data(0,Qt::UserRole).toString()!="query" || QApplication::activeModalWidget() || !db_.isOpen()) return;const auto oldName=item->text(0);
@@ -882,29 +899,15 @@ QVariantMap MainWindow::loadQueryDocument(const QString& name,int view,int mode,
         return self && self->db_.isOpen() && self->db_.databaseName()==identity && self->property("la_project_generation").toULongLong()==generation;
     };
     try {
-        QString source,canonical; bool native=false,imported=false;
-        QSqlQuery query(database);
-        if(!query.prepare("SELECT name,definition FROM main._la_objects WHERE kind='query' AND name=? COLLATE NOCASE")) return tableCommandFailure(3146,"Abfragekatalog konnte nicht vorbereitet werden.");
-        query.addBindValue(name);
-        if(!query.exec()) return tableCommandFailure(3146,"Abfragekatalog konnte nicht gelesen werden.");
-        while(query.next()) {
-            if(native) return tableCommandFailure(5,"Mehrdeutiger Abfragename.");
-            native=true; canonical=query.value(0).toString();
-            source=QJsonDocument::fromJson(query.value(1).toString().toUtf8()).object().value("sql").toString();
-        }
-        if(query.lastError().isValid()) return tableCommandFailure(3146,"Abfragekatalog konnte nicht vollständig gelesen werden.");
-        if(!query.prepare("SELECT name,source_bytes FROM main._la_access_artifacts WHERE kind='query' AND name=? COLLATE NOCASE ORDER BY id DESC LIMIT 1")) return tableCommandFailure(3146,"Importkatalog konnte nicht vorbereitet werden.");
-        query.addBindValue(name);
-        if(!query.exec()) return tableCommandFailure(3146,"Importkatalog konnte nicht gelesen werden.");
-        if(query.next()) {
-            imported=true;
-            if(!native) { canonical=query.value(0).toString(); source=linaccess::decodeVbaSource(query.value(1).toByteArray()); }
-        }
-        if(query.lastError().isValid()) return tableCommandFailure(3146,"Importkatalog konnte nicht vollständig gelesen werden.");
-        query.finish();
-        if(native && imported) return tableCommandFailure(5,"Mehrdeutiger nativer/importierter Abfragename.");
-        if(!native && !imported) return tableCommandFailure(7874,"Gespeicherte Abfrage nicht gefunden.");
-        if(source.trimmed().isEmpty()) return tableCommandFailure(3251,"Gespeicherte Abfragedefinition ist nicht ausführbar.");
+        QString canonical;bool owned=false;QString source;
+        try {source=linaccess::accessQuerySource(database,name,&canonical,&owned);}
+        catch(const linaccess::VbaRuntimeError& error) {if(error.number==3265) return tableCommandFailure(7874,"Gespeicherte Abfrage nicht gefunden.");throw;}
+        const auto revisionMatches=[&] {
+            if(!alive()) return false;
+            QString currentName;bool currentOwned=false;
+            try {return linaccess::accessQuerySource(database,canonical,&currentName,&currentOwned)==source && currentName==canonical && currentOwned==owned;}
+            catch(const std::exception&) {return false;}
+        };
         const auto plan=linaccess::compileAccessQuery(source);
         if(!plan.makeTable.isEmpty() || !isSelect(plan.sql)) return tableCommandFailure(3251,"Nur schreibgeschützte SELECT-Abfragen werden als Dokument geöffnet.");
         if(mode==1) {
@@ -922,11 +925,13 @@ QVariantMap MainWindow::loadQueryDocument(const QString& name,int view,int mode,
         }
         if(!refreshing && (!finishActiveDataEditors() || !AccessFormPreview::activateProjectDocument(database,this,nullptr))) return tableCommandFailure(2501,"Dokumentwechsel wurde abgebrochen.");
         if(!alive()) return tableCommandFailure(2501,"Projekt wurde während des Dokumentwechsels geschlossen.");
+        if(!revisionMatches()) return tableCommandFailure(3420,"Gespeicherte Abfrage wurde während des Öffnens geändert.");
         QMap<QString,QVariant> parameters;
         for(const auto& parameter:plan.parameters) {
             bool accepted=false;
             const auto value=QInputDialog::getText(self,"Abfrageparameter",parameter.name+" ("+parameter.type+")",QLineEdit::Normal,{},&accepted);
             if(!alive() || !accepted) return tableCommandFailure(2501,"Abfrageparameter wurden abgebrochen.");
+            if(!revisionMatches()) return tableCommandFailure(3420,"Gespeicherte Abfrage wurde während der Parametereingabe geändert.");
             parameters.insert(parameter.name.toCaseFolded(),value);
         }
         auto page=std::make_unique<QWidget>();
@@ -1699,6 +1704,17 @@ QVariantMap MainWindow::outputDatasheetInternal(int mode,const QString& requeste
 
 bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
     if(!tabs_) return QMainWindow::eventFilter(watched,event);
+    if(watched==explorer_ && event->type()==QEvent::KeyPress && !QApplication::activeModalWidget()) {
+        const auto* key=static_cast<QKeyEvent*>(event);const auto modifiers=key->modifiers() & ~Qt::KeypadModifier;
+        auto* item=explorer_->currentItem();
+        if(item && modifiers==Qt::NoModifier) {
+            const auto kind=item->data(0,Qt::UserRole).toString();
+            if(!kind.isEmpty() && (key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter)) {openExplorerItem(item,0);return true;}
+            if(key->key()==Qt::Key_F2 && (kind=="table" || kind=="query" || kind=="form" || kind=="report")) {
+                triggerExplorerAction(kind=="table" ? "native-table-rename" : kind=="query" ? "native-query-rename" : "native-document-rename");return true;
+            }
+        }
+    }
     if(watched==tabs_->tabBar() && (event->type()==QEvent::MouseButtonPress || event->type()==QEvent::MouseButtonRelease)) {
         const int index=tabs_->tabBar()->tabAt(static_cast<QMouseEvent*>(event)->position().toPoint());
         if(index>=0) {
@@ -2040,12 +2056,106 @@ void MainWindow::refreshExplorer() {
 
 }
 
+void MainWindow::triggerExplorerAction(const QString& actionName) {
+    // Use the same enable-state updates as the View menu rather than
+    // introducing a parallel set of object mutation commands.
+    if(auto* view=findChild<QMenu*>("native-view-menu")) QMetaObject::invokeMethod(view,"aboutToShow",Qt::DirectConnection);
+    if(auto* action=findChild<QAction*>(actionName);action && action->isEnabled()) action->trigger();
+}
+
+void MainWindow::openNavigatorQuery(const QString& name) {
+    if(!hasProject() || QApplication::activeModalWidget()) return;
+    try {
+        QString canonical;bool owned=false;
+        const auto source=linaccess::accessQuerySource(db_,name,&canonical,&owned,true);
+        if(!owned) throw linaccess::VbaRuntimeError(3251,"Importierte Abfragen über die Quellenansicht öffnen.");
+        if(auto* existing=findOpenQuery(canonical)) {
+            if(!activateDataPage(existing)) statusBar()->showMessage("Abfrageaktivierung wurde abgebrochen.");
+            return;
+        }
+        // Opening an action query in the Navigator never executes it.
+        bool select=false,parameterized=false;
+        try {const auto plan=linaccess::compileAccessQuery(source);select=plan.makeTable.isEmpty() && isSelect(plan.sql);parameterized=!plan.parameters.isEmpty();}
+        catch(const linaccess::VbaRuntimeError&) {}
+        if(!select) {statusBar()->showMessage("Aktionsabfrage oder nicht ausführbare Definition: Entwurf geöffnet.");editQuery(canonical);return;}
+        int mode=2;
+        if(!parameterized) {
+            try {QVector<linaccess::AccessQueryColumn> projection;(void)linaccess::editableAccessQueryTable(db_,source,nullptr,nullptr,&projection);mode=1;}
+            catch(const linaccess::VbaRuntimeError& error) {
+                if(error.number!=3251) throw;
+            }
+        }
+        const auto result=openQueryDocument(canonical,0,mode);
+        if(const int error=result.value("error").toInt()) {
+            if(error==2501) statusBar()->showMessage(result.value("description").toString());
+            else messageError(this,result.value("description").toString());
+        }
+    }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
+}
+
+void MainWindow::showExplorerContextMenu(const QPoint& position) {
+    if(!hasProject() || QApplication::activeModalWidget()) return;
+    auto* item=explorer_->itemAt(position);if(!item) return;
+    const auto kind=item->data(0,Qt::UserRole).toString(),name=item->text(0);
+    if(kind.isEmpty()) return;
+    const auto artifactId=item->data(0,Qt::UserRole+1).toInt();
+    const bool importedQuery=kind=="access_artifact" && item->data(0,Qt::UserRole+2).toString()=="query";
+    const auto artifactName=item->data(0,Qt::UserRole+3).toString();
+    const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
+    explorer_->setCurrentItem(item);
+    QMenu menu(this);menu.setObjectName("native-explorer-context");
+    auto* open=menu.addAction(kind=="access_artifact" ? "Quellobjekt untersuchen" : "Öffnen");open->setObjectName("navigator-open");
+    QAction* design=nullptr;QAction* readOnly=nullptr;
+    if(kind=="query" || kind=="form" || kind=="report") {
+        design=menu.addAction("Entwurfsansicht");design->setObjectName("navigator-design");
+    }
+    if(kind=="query" || importedQuery) {
+        readOnly=menu.addAction(importedQuery ? "Aktuelle Abfragequelle als Datenblatt öffnen (schreibgeschützt)" : "Schreibgeschütztes Datenblatt");readOnly->setObjectName("navigator-readonly");
+    }
+    QMap<QAction*,QString> operations;
+    const auto append=[&](const QString& label,const QString& id) {auto* entry=menu.addAction(label);entry->setObjectName("navigator-"+id);operations.insert(entry,id);};
+    if(kind=="table") {append("Felder bearbeiten...","native-table-fields-edit");append("Indizes bearbeiten...","native-table-indexes");}
+    if(kind=="table" || kind=="query" || kind=="form" || kind=="report") {
+        menu.addSeparator();append("Kopieren...","native-document-copy");
+        append("Umbenennen...",kind=="table" ? "native-table-rename" : kind=="query" ? "native-query-rename" : "native-document-rename");
+        append("Löschen...",kind=="form" || kind=="report" ? "native-document-delete" : "native-object-delete");
+    }
+    auto* chosen=menu.exec(explorer_->viewport()->mapToGlobal(position));if(!chosen) return;
+    if(!db_.isOpen() || db_.databaseName()!=identity || property("la_project_generation")!=generation || QApplication::activeModalWidget()) return;
+    QTreeWidgetItem* current=nullptr;
+    for(QTreeWidgetItemIterator it(explorer_);*it;++it) if((*it)->data(0,Qt::UserRole).toString()==kind && (*it)->text(0)==name &&
+        (kind!="access_artifact" || (*it)->data(0,Qt::UserRole+1).toInt()==artifactId)) {if(current) return;current=*it;}
+    if(!current) return;
+    explorer_->setCurrentItem(current);
+    if(chosen==open) openExplorerItem(current,0);
+    else if(chosen==design) triggerExplorerAction(kind=="query" ? "native-query-edit" : kind=="form" ? "native-form-edit" : "native-report-edit");
+    else if(chosen==readOnly) {
+        if(!importedQuery) triggerExplorerAction("native-query-open-readonly");
+        else try {
+            // Imported entries can retain historical revisions. Opening a
+            // data document uses the current source, not a silently newer
+            // revision than the one the operator clicked.
+            QString canonical;bool owned=false;(void)linaccess::accessQuerySource(db_,artifactName,&canonical,&owned);
+            QSqlQuery latest(db_);latest.prepare("SELECT id FROM main._la_access_artifacts WHERE kind='query' AND name=? COLLATE NOCASE ORDER BY id DESC LIMIT 1");latest.addBindValue(canonical);
+            if(owned || !latest.exec() || !latest.next() || latest.value(0).toInt()!=artifactId)
+                throw linaccess::VbaRuntimeError(3420,"Diese Abfragequelle ist nicht die aktuelle Revision. Bitte die aktuelle Quelle auswählen.");
+            latest.finish();
+            const auto result=openQueryDocument(canonical,0,2);
+            if(const int error=result.value("error").toInt()) {
+                if(error==2501) statusBar()->showMessage(result.value("description").toString());
+                else messageError(this,result.value("description").toString());
+            }
+        }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
+    }
+    else if(operations.contains(chosen)) triggerExplorerAction(operations.value(chosen));
+}
+
 void MainWindow::openExplorerItem(QTreeWidgetItem* item, int) {
     if (!item || !hasProject()) return;
     const auto kind = item->data(0, Qt::UserRole).toString();
     const auto name = item->text(0);
     if (kind == "table") showTable(name);
-    else if (kind == "query") editQuery(name);
+    else if (kind == "query") openNavigatorQuery(name);
     else if (kind == "form") runForm(name);
     else if (kind == "report") runReport(name);
     else if (kind == "macro") editMacro(name);
@@ -2512,6 +2622,7 @@ int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,con
     QString sourceSchema,sourceFilter;QVector<QPair<int,Qt::SortOrder>> sourceSort;QVector<linaccess::AccessQueryColumn> sourceProjection;
     if(!queryName.isEmpty()) {
         try {
+            if(linaccess::accessQuerySource(database,queryName)!=querySource) return 3420;
             if(linaccess::editableAccessQueryTable(database,querySource,&sourceFilter,&sourceSort,&sourceProjection)!=name) return 3251;
             sourceSchema=editableSourceSchema(database,name);
         } catch(const linaccess::VbaRuntimeError&) { return 3251; }
@@ -2873,25 +2984,40 @@ void MainWindow::editMacro(const QString& existingName) {
 }
 
 void MainWindow::editQuery(const QString& existingName) {
-    if (!hasProject() || property("la_module_project_closing").toBool()) return;
-    const auto old=existingName.isEmpty() ? QJsonObject{} : objectDefinition("query",existingName);
+    if (!hasProject() || QApplication::activeModalWidget() || property("la_module_project_closing").toBool()) return;
     const QPointer<MainWindow> owner=this;const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
     const auto checkProject=[owner,identity,generation]{if(!owner || !owner->db_.isOpen() || owner->db_.databaseName()!=identity || owner->property("la_project_generation")!=generation)throw linaccess::VbaRuntimeError(3420,"Die Abfrage gehört nicht mehr zum aktuellen Projekt.");};
+    QString storedName;QJsonObject old;auto expectedSql=std::make_shared<std::optional<QString>>();
+    if(!existingName.isEmpty()) try {
+        bool owned=false;(void)linaccess::accessQuerySource(db_,existingName,&storedName,&owned,true);
+        if(!owned) throw linaccess::VbaRuntimeError(3251,"Importierte Abfragen können hier nicht bearbeitet werden.");
+        if(findOpenQuery(storedName)) {
+            const auto closed=closeQueryDocument(1,storedName,0);
+            if(const int error=closed.value("error").toInt()) {
+                statusBar()->showMessage(closed.value("description").toString());return;
+            }
+        }
+        checkProject();
+        const auto revision=linaccess::findNativeDocument(db_,"query",storedName);if(!revision) throw linaccess::VbaRuntimeError(3420,"Gespeicherte Abfrage ist nicht mehr verfügbar.");
+        old=QJsonDocument::fromJson(revision->definition.toUtf8()).object();
+        if(!old.value("sql").isString()) throw linaccess::VbaRuntimeError(3251,"Gespeicherte Abfrage ist ungültig.");
+        *expectedSql=old.value("sql").toString();
+    }catch(const std::exception& error) {if(owner) messageError(this,QString::fromUtf8(error.what()));return;}
     auto visual=std::make_shared<QJsonObject>(old.value("visual_query").toObject());
     NativeDesignerDialog dialog(this); dialog.setObjectName("native-query-designer");
     dialog.setWindowTitle("SQL-Abfrage");
-    tagProjectObject(&dialog,this,db_,"query",existingName);
+    tagProjectObject(&dialog,this,db_,"query",storedName);
     dialog.resize(920, 700);
     auto* outer = new QVBoxLayout(&dialog);
-    auto* name = new QLineEdit(existingName, &dialog);
-    name->setObjectName("native-query-name"); name->setPlaceholderText("Name der Abfrage");
+    auto* name = new QLineEdit(storedName, &dialog);
+    name->setObjectName("native-query-name"); name->setPlaceholderText("Name der Abfrage");name->setMaxLength(64);name->setReadOnly(!storedName.isEmpty());
     name->setAccessibleName(name->placeholderText());
     outer->addWidget(name);
     auto* sql = new QPlainTextEdit(&dialog);
     sql->setObjectName("native-query-sql"); sql->setPlaceholderText("SQL-Abfrage");
     sql->setAccessibleName(sql->placeholderText());
     sql->setMaximumHeight(190);
-    if (!existingName.isEmpty()) sql->setPlainText(objectDefinition("query", existingName).value("sql").toString());
+    if(expectedSql->has_value()) sql->setPlainText(**expectedSql);
     outer->addWidget(sql);
     auto* buttons = new QHBoxLayout();
     auto* design=addButton(buttons,"Entwurf…");design->setObjectName("native-query-design");
@@ -2915,20 +3041,24 @@ void MainWindow::editQuery(const QString& existingName) {
     auto* feedback=new QLabel(&dialog); feedback->setObjectName("native-query-feedback"); outer->addWidget(feedback);
     connect(run, &QPushButton::clicked, &dialog, [this, sql, model, view, feedback, checkProject, &dialog] {
         try {
-            checkProject();const auto plan=linaccess::compileAccessQuery(sql->toPlainText());
+            checkProject();const auto statement=sql->toPlainText();const auto plan=linaccess::compileAccessQuery(statement);
             QMap<QString,QVariant> parameters;
             for(const auto& parameter:plan.parameters) {
                 bool accepted=false;
                 const auto value=QInputDialog::getText(&dialog,"Abfrageparameter",parameter.name+" ("+parameter.type+")",QLineEdit::Normal,{},&accepted);
                 if(!accepted) return;
+                checkProject();
+                if(!dialog.isVisible() || sql->toPlainText()!=statement) throw linaccess::VbaRuntimeError(3420,"Abfrageentwurf wurde während der Parametereingabe geändert.");
                 parameters.insert(parameter.name.toCaseFolded(),value);
             }
+            checkProject();
+            if(!dialog.isVisible() || sql->toPlainText()!=statement) throw linaccess::VbaRuntimeError(3420,"Abfrageentwurf wurde vor der Ausführung geändert.");
             view->setVisible(false);
-            if(isSelect(plan.sql)) {
-                model->execute(db_,sql->toPlainText(),parameters); view->setVisible(true);
+            if(plan.makeTable.isEmpty() && isSelect(plan.sql)) {
+                model->execute(db_,statement,parameters); view->setVisible(true);
                 feedback->setText(model->rowCount()==1 ? QStringLiteral("1 Datensatz") : QString("%1 Datensätze").arg(model->rowCount()));
             } else {
-                const auto definition=linaccess::makeDaoDatabase(db_)->member("CreateQueryDef",{linaccess::VbaValue::string(""),linaccess::VbaValue::string(sql->toPlainText().toUtf8().toStdString())}).object;
+                const auto definition=linaccess::makeDaoDatabase(db_)->member("CreateQueryDef",{linaccess::VbaValue::string(""),linaccess::VbaValue::string(statement.toUtf8().toStdString())}).object;
                 for(auto it=parameters.cbegin();it!=parameters.cend();++it) definition->member("Parameters",{linaccess::VbaValue::string(it.key().toUtf8().toStdString())}).object->assign("Value",linaccess::qtFieldValue(it.value()));
                 definition->member("Execute",{});
                 const auto count=definition->member("RecordsAffected",{}).asNumber();
@@ -2937,18 +3067,38 @@ void MainWindow::editQuery(const QString& existingName) {
             }
         } catch(const std::exception& error) { feedback->clear(); messageError(&dialog,QString::fromUtf8(error.what())); }
     });
-    connect(save, &QPushButton::clicked, &dialog, [this, name, sql, visual, checkProject, hash, &dialog,old,existingName] {
+    connect(save, &QPushButton::clicked, &dialog, [this, name, sql, visual, checkProject, hash, &dialog,old,storedName,expectedSql] {
         try {
-            checkProject();(void)linaccess::compileAccessQuery(sql->toPlainText());
-        } catch(const std::exception& error) { messageError(&dialog,QString::fromUtf8(error.what())); return; }
-        auto content=old; auto savedName=dialog.property("la_editor_saved_name").toString();
-        if(savedName.isEmpty()) savedName=existingName;
-        if(!savedName.isEmpty()) { const auto latest=objectDefinition("query",savedName); if(!latest.isEmpty()) content=latest; }
-        content.insert("sql",sql->toPlainText());
-        if(visual->value("sql_sha256").toString()==hash(sql->toPlainText()))content.insert("visual_query",*visual);else content.remove("visual_query");
-        if(saveObject("query",name->text(),content)) {
-            tagProjectObject(&dialog,this,db_,"query",name->text()); completeDesignerSave(dialog,name->text());
-        }
+            checkProject();const auto statement=sql->toPlainText();(void)linaccess::compileAccessQuery(statement);
+            const auto candidate=name->text().trimmed();
+            if(candidate.isEmpty() || candidate.size()>64 || !candidate.isValidUtf16() || candidate.contains(QChar::Null) || candidate.contains(QChar(10)) || candidate.contains(QChar(13)))
+                throw linaccess::VbaRuntimeError(5,"Ungültiger Abfragename.");
+            auto savedName=dialog.property("la_editor_saved_name").toString();if(savedName.isEmpty()) savedName=storedName;
+            QJsonObject content=old;const auto revision=linaccess::findNativeDocument(db_,"query",candidate);
+            if(expectedSql->has_value()) {
+                if(candidate!=savedName || !revision || revision->name!=savedName) throw linaccess::VbaRuntimeError(3420,"Die gespeicherte Abfrage wurde umbenannt oder entfernt.");
+                content=QJsonDocument::fromJson(revision->definition.toUtf8()).object();
+                if(!content.value("sql").isString() || content.value("sql").toString()!=**expectedSql) throw linaccess::VbaRuntimeError(3420,"Gespeicherter SQL-Entwurf wurde geändert. Bitte neu öffnen.");
+            } else {
+                if(revision) throw linaccess::VbaRuntimeError(3012,"Der Abfragename existiert bereits.");
+                for(const auto& table:tableNames()) if(table.compare(candidate,Qt::CaseInsensitive)==0)
+                    throw linaccess::VbaRuntimeError(3010,"Der Name gehört bereits zu einer Tabelle.");
+            }
+            content.insert("sql",statement);
+            if(visual->value("sql_sha256").toString()==hash(statement))content.insert("visual_query",*visual);else content.remove("visual_query");
+            const auto bytes=QString::fromUtf8(QJsonDocument(content).toJson(QJsonDocument::Compact));
+            QSqlQuery write(db_);
+            if(revision) {
+                if(!write.prepare("UPDATE main._la_objects SET definition=? WHERE kind='query' AND name=? AND CAST(definition AS TEXT)=?")) throw linaccess::VbaRuntimeError(3146,"Abfrage konnte nicht vorbereitet werden.");
+                write.addBindValue(bytes);write.addBindValue(candidate);write.addBindValue(revision->definition);
+            } else {
+                if(!write.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES('query',?,?)")) throw linaccess::VbaRuntimeError(3146,"Abfrage konnte nicht vorbereitet werden.");
+                write.addBindValue(candidate);write.addBindValue(bytes);
+            }
+            if(!write.exec() || write.numRowsAffected()!=1) throw linaccess::VbaRuntimeError(3420,"Abfrage wurde zwischenzeitlich geändert oder konnte nicht gespeichert werden.");
+            *expectedSql=statement;name->setText(candidate);name->setReadOnly(true);refreshExplorer();
+            tagProjectObject(&dialog,this,db_,"query",candidate);completeDesignerSave(dialog,candidate);
+        }catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     trackDesignerChanges(dialog);
     dialog.exec();

@@ -107,4 +107,7 @@ private:
     void runReport(const QString& name);
     void editReport(const QString& name = {});
     void openExplorerItem(QTreeWidgetItem* item, int column);
+    void openNavigatorQuery(const QString& name);
+    void showExplorerContextMenu(const QPoint& position);
+    void triggerExplorerAction(const QString& actionName);
 };

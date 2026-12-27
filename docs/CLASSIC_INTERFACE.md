@@ -120,9 +120,18 @@ With a saved native query selected, **Ansicht → Abfrage als
 schreibgeschütztes Datenblatt öffnen** opens its data in a separate
 document using the existing read-only query-object path. It requests
 declared parameters, does not create a result tab on cancelled input,
-and rejects action/make-table queries before execution. Double-clicking
-the query still opens the design editor. Read-only result viewing is
-not general updatable-query compatibility.
+and rejects action/make-table queries before execution. Double-click
+or Enter now opens a saved SELECT as a data document: editable only
+when the existing physical-table/projection proof succeeds and no
+parameters are required; otherwise read-only. Action or unsupported
+queries open the editor without execution. The navigator context menu
+and View menu expose design and explicit read-only data views, with
+normal pending-record validation before switching. Imported query
+artifacts retain their archive details; the current revision can also
+be opened read-only from its context menu. An edited query keeps its
+stored name; duplicate names and stale SQL drafts are rejected.
+Parameter prompts recheck the project and source revision before
+execution. This is not general updatable-query compatibility.
 
 The extended existing mainwindow_documents test creates a brand-new
 project through File → New and the real native designers, creates two

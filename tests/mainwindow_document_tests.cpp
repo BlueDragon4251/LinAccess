@@ -3252,14 +3252,97 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
     auto* resultAction=window.findChild<QAction*>("native-query-open-readonly");assert(resultAction && resultAction->isEnabled());
     auto* tabs=window.findChild<QTabWidget*>();assert(tabs);const auto previousTabs=tabs->count();
     QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input);input->reject();});
-    resultAction->trigger();assert(tabs->count()==previousTabs);
+    open("query","Author amounts");assert(tabs->count()==previousTabs);
+    // A changed saved SQL definition while the parameter dialog is open
+    // must not be evaluated through the previously compiled SELECT.
+    QSqlQuery revision(db);assert(revision.exec("SELECT definition FROM main._la_objects WHERE kind='query' AND name='Author amounts'") && revision.next());
+    const auto originalQueryDefinition=revision.value(0).toByteArray();revision.finish();
+    bool stalePrompt=false;QTimer dismissPrompt;dismissPrompt.setInterval(1);QObject::connect(&dismissPrompt,&QTimer::timeout,&window,[&] {
+        if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {assert(box->text().contains("Parametereingabe"));stalePrompt=true;box->accept();}
+    });
+    QTimer::singleShot(0,&window,[&] {
+        auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input);
+        auto changed=QJsonDocument::fromJson(originalQueryDefinition).object();changed.insert("sql","SELECT 99");
+        assert(revision.prepare("UPDATE main._la_objects SET definition=? WHERE kind='query' AND name='Author amounts'"));revision.addBindValue(QJsonDocument(changed).toJson(QJsonDocument::Compact));assert(revision.exec());revision.finish();
+        input->setTextValue("0.3");input->accept();
+    });
+    dismissPrompt.start();open("query","Author amounts");dismissPrompt.stop();assert(stalePrompt && tabs->count()==previousTabs);
+    assert(revision.prepare("UPDATE main._la_objects SET definition=? WHERE kind='query' AND name='Author amounts'"));revision.addBindValue(originalQueryDefinition);assert(revision.exec());revision.finish();
     QTimer::singleShot(0,&window,[&] {
         auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input);input->setTextValue("0.3");input->accept();
     });
-    resultAction->trigger();assert(tabs->count()==previousTabs+1 && tabs->currentWidget());
+    open("query","Author amounts");assert(tabs->count()==previousTabs+1 && tabs->currentWidget());
+    resultAction->trigger();assert(tabs->count()==previousTabs+1); // explicit read-only action reuses same tab
     auto* out=tabs->currentWidget()->findChild<QTableView*>("native-query-view");assert(out && out->model()->rowCount()==2);
     assert(out->model()->index(0,0).data().toInt()==1 && out->model()->index(1,0).data().toInt()==3);
     assert(out->model()->index(0,2).data().toString()=="North" && out->model()->index(1,2).data().toString()=="South");
+    // A new designer may not overwrite a saved query simply by typing
+    // the same name. An action query opens its design, never runs on
+    // activation in the navigator.
+    QTimer::singleShot(0,&window,[&] {
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-query-designer");
+        auto* name=editor->findChild<QLineEdit*>("native-query-name");auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");
+        auto* saveQuery=editor->findChild<QPushButton*>("native-query-save");
+        name->setText("Author amounts");source->setPlainText("SELECT 999");
+        QTimer::singleShot(0,editor,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box && box->text().contains("existiert"));box->accept();});
+        saveQuery->click();assert(editor->isVisible());
+        assert(revision.exec("SELECT definition FROM main._la_objects WHERE kind='query' AND name='Author amounts'") && revision.next() && revision.value(0).toByteArray()==originalQueryDefinition);revision.finish();
+        name->setText("Author action");source->setPlainText("UPDATE author_detail SET note='unsafe' WHERE id=1");saveQuery->click();
+    }); action(window,"+ Abfrage")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-query-designer");
+        assert(editor->findChild<QPlainTextEdit*>("native-query-sql")->toPlainText().startsWith("UPDATE"));editor->reject();
+    });open("query","Author action");
+    assert(check.exec("SELECT note FROM author_detail WHERE id=1") && check.next() && check.value(0).toString()=="alpha");check.finish();
+    assert(window.deleteDatabaseObject(1,"Author action").value("error").toInt()==0);
+    // The simple keyed projection is opened as a real editable datasheet.
+    QTimer::singleShot(0,&window,[&] {
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText("Author edit");
+        editor->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("SELECT id,parent_id,amount,note FROM author_detail ORDER BY id");
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    auto* entry=find("query","Author edit");explorer->setFocus();QTest::keyClick(explorer,Qt::Key_Return);QApplication::processEvents();
+    auto* editPage=tabs->currentWidget();assert(editPage && editPage->property("la_editable_query").toBool());
+    auto* view=editPage->findChild<QTableView*>();auto* editable=qobject_cast<linaccess::AccessTableModel*>(view->model());assert(editable && !editable->isReadOnly());
+    assert(editable->setData(editable->index(0,editable->fieldIndex("note")),"changed in datasheet"));
+    // The actual context menu opens Design after the validated data page
+    // closes. Saving a stale SQL draft is refused, while a later fresh save
+    // can keep unrelated stored metadata (covered by existing designer test).
+    explorer->setCurrentItem(entry);explorer->scrollToItem(entry);const auto position=explorer->visualItemRect(entry).center();
+    bool inDesign=false;
+    QTimer::singleShot(0,&window,[&] {
+        auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());assert(menu && menu->objectName()=="native-explorer-context");
+        auto* design=menu->findChild<QAction*>("navigator-design");assert(design);
+        QTimer::singleShot(0,&window,[&] {
+            auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-query-designer");
+            assert(editor->findChild<QLineEdit*>("native-query-name")->isReadOnly());
+            assert(check.exec("SELECT note FROM author_detail WHERE id=1") && check.next() && check.value(0).toString()=="changed in datasheet");check.finish();
+            auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");auto* saveQuery=editor->findChild<QPushButton*>("native-query-save");
+            assert(revision.exec("SELECT definition FROM main._la_objects WHERE kind='query' AND name='Author edit'") && revision.next());const auto prior=revision.value(0).toByteArray();revision.finish();
+            auto changed=QJsonDocument::fromJson(prior).object();changed.insert("sql","SELECT id FROM author_detail");
+            assert(revision.prepare("UPDATE main._la_objects SET definition=? WHERE kind='query' AND name='Author edit'"));revision.addBindValue(QJsonDocument(changed).toJson(QJsonDocument::Compact));assert(revision.exec());revision.finish();
+            source->setPlainText("SELECT * FROM author_detail ORDER BY id");
+            QTimer::singleShot(0,editor,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box && box->text().contains("SQL-Entwurf wurde geändert"));box->accept();});
+            saveQuery->click();assert(editor->isVisible());
+            assert(revision.prepare("UPDATE main._la_objects SET definition=? WHERE kind='query' AND name='Author edit'"));revision.addBindValue(prior);assert(revision.exec());revision.finish();
+            inDesign=true;saveQuery->click();
+        });
+        menu->setActiveAction(design);QTest::keyClick(menu,Qt::Key_Return);
+    });
+    assert(QMetaObject::invokeMethod(explorer,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,position)) && inDesign);
+    open("query","Author edit");editPage=tabs->currentWidget();assert(editPage && editPage->property("la_editable_query").toBool());
+    view=editPage->findChild<QTableView*>();editable=qobject_cast<linaccess::AccessTableModel*>(view->model());assert(editable && editable->setData(editable->index(0,editable->fieldIndex("note")),"alpha"));
+    find("query","Author edit");
+    // As with opening the actual View menu, refresh action availability after
+    // the modal designer has closed (selection may not have changed).
+    auto* viewMenu=window.findChild<QMenu*>("native-view-menu");assert(viewMenu);
+    assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection));assert(resultAction->isEnabled());resultAction->trigger();
+    if(!tabs->currentWidget() || tabs->currentWidget()->property("la_query_data_mode").toInt()!=2) qWarning()<<"read-only switch:"<<window.statusBar()->currentMessage();
+    assert(tabs->currentWidget() && tabs->currentWidget()->property("la_query_data_mode").toInt()==2);
+    assert(check.exec("SELECT note FROM author_detail WHERE id=1") && check.next() && check.value(0).toString()=="alpha");check.finish();
+    assert(window.closeQueryDocument(1,"Author edit",0).value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(1,"Author edit").value("error").toInt()==0);
     open("report","Author report");auto report=locate("Author report");
     const auto total=makePreviewControlsObject(*report)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{});
     assert(total.asText()=="TOTAL:0.9009:4");
@@ -4330,6 +4413,15 @@ int main(int argc,char** argv) {
         if((*it)->data(0,Qt::UserRole).toString()=="access_artifact" && (*it)->data(0,Qt::UserRole+1).toInt()==queryId) catalogQueryItem=*it;
     assert(catalogQueryItem && QMetaObject::invokeMethod(catalogExplorer,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,catalogQueryItem),Q_ARG(int,0)));
     assert(!catalogQuery->member("IsLoaded",{}).boolean);
+    catalogExplorer->setCurrentItem(catalogQueryItem);catalogExplorer->scrollToItem(catalogQueryItem);
+    QTimer::singleShot(0,&window,[&] {
+        auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());assert(menu && menu->objectName()=="native-explorer-context");
+        auto* readonly=menu->findChild<QAction*>("navigator-readonly");assert(readonly);menu->setActiveAction(readonly);QTest::keyClick(menu,Qt::Key_Return);
+    });
+    assert(QMetaObject::invokeMethod(catalogExplorer,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,catalogExplorer->visualItemRect(catalogQueryItem).center())));
+    if(!catalogQuery->member("IsLoaded",{}).boolean) std::cerr<<"Imported query navigator did not open: "<<window.statusBar()->currentMessage().toStdString()<<'\n';
+    assert(catalogQuery->member("IsLoaded",{}).boolean);
+    assert(window.closeQueryDocument(1,"source_query",0).value("error").toInt()==0 && !catalogQuery->member("IsLoaded",{}).boolean);
     auto catalogEntry=allForms->member("Item",{linaccess::VbaValue::string("ENTRY")}).object;
     auto catalogReport=allReports->member("Item",{linaccess::VbaValue::string("report")}).object;
     assert(catalogEntry->member("Name",{}).asText()=="entry" && catalogEntry->member("IsLoaded",{}).boolean && !catalogReport->member("IsLoaded",{}).boolean);
