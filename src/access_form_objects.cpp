@@ -1243,6 +1243,10 @@ public:
             if(!preview.directTable_ || !preview.layout_.allowAdditions || preview.dataTruncated_) throw linaccess::VbaRuntimeError(3251,"CurrentRecord has no supported current row");
             return linaccess::VbaValue::longInteger(static_cast<std::int32_t>(preview.recordRows_.size()+1));
         }
+        if (key=="recordsettype") {
+            if(report_) throw linaccess::VbaRuntimeError(438,"RecordsetType requires a form");
+            return linaccess::coerceVbaModuleValue(linaccess::VbaValue::numeric(preview.layout_.recordsetType),"byte");
+        }
         if (key == "recordsource") return linaccess::VbaValue::string(bytes(preview.layout_.recordSource));
         if (key=="recordsetclone") return preview.recordsetSnapshot()->member("Clone",{});
         if (key=="recordset") {
@@ -1321,7 +1325,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="recalc" || key=="repaint" || key=="undo" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="recalc" || key=="repaint" || key=="undo" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -1407,6 +1411,14 @@ public:
             preview.selectRecord(static_cast<int>(target));
             if (preview.currentRecordIndex_!=target) throw linaccess::VbaRuntimeError(2501,"Bookmark navigation cancelled");
             return;
+        }
+        if(key=="recordsettype") {
+            if(report_) throw linaccess::VbaRuntimeError(438,"RecordsetType requires a form");
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null RecordsetType");
+            const auto mode=linaccess::sqlFieldValue(scalar,"INTEGER").toLongLong();
+            if(mode<0 || mode>2) throw linaccess::VbaRuntimeError(5,"Invalid RecordsetType");
+            preview.setRecordsetTypeState(static_cast<int>(mode));return;
         }
         if (key=="allowedits") {
             if (preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"AllowEdits requires a form");

@@ -111,6 +111,7 @@ struct AccessFormLayout {
     bool keyPreview{};
     int timerInterval{};
     int cycle{};
+    int recordsetType{};
     bool allowEdits{true};
     bool allowDeletions{true};
     bool dataEntry{};

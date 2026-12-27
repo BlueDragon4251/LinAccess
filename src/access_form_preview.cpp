@@ -650,7 +650,7 @@ public:
         const auto key = QString::fromUtf8(name.data(),name.size()).toCaseFolded();
         if (key == "dirty") return preview_.dirty_ ? "-1" : "0";
         if (key == "newrecord") return makePreviewFormObject(preview_)->member("NewRecord",{}).asField();
-        if (key == "dataentry" || key == "modal" || key == "popup" || key == "openargs" || key == "currentrecord" || key=="orderby" || key=="orderbyon") return makePreviewFormObject(preview_)->member(name,{}).asField();
+        if (key == "recordsettype" || key == "dataentry" || key == "modal" || key == "popup" || key == "openargs" || key == "currentrecord" || key=="orderby" || key=="orderbyon") return makePreviewFormObject(preview_)->member(name,{}).asField();
         return preview_.getField(name);
     }
     linaccess::VbaValue controlValue(std::string_view name) override { requireInstance(); return preview_.getFieldValue(name); }
@@ -800,7 +800,7 @@ public:
         if (key == "caption") return makePreviewFormObject(preview_)->member("Caption",{});
         if (key == "tag") return makePreviewFormObject(preview_)->member("Tag",{});
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") return makePreviewFormObject(preview_)->member("DateGrouping",{});
-        if (key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="orderby" || key=="orderbyon" || key=="currentrecord" || key=="visible" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") return makePreviewFormObject(preview_)->member(key.toStdString(),{});
+        if (key=="recordsettype" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="orderby" || key=="orderbyon" || key=="currentrecord" || key=="visible" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") return makePreviewFormObject(preview_)->member(key.toStdString(),{});
         if (key == "recordsource") return linaccess::VbaValue::string(preview_.layout_.recordSource.toUtf8().toStdString());
         if (key == "dirty") return linaccess::VbaValue::logical(preview_.dirty_);
         if (key == "newrecord") return makePreviewFormObject(preview_)->member("NewRecord",{});
@@ -815,7 +815,7 @@ public:
             throw linaccess::VbaRuntimeError(438,"Report member unsupported");
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") {makePreviewFormObject(preview_)->assign("DateGrouping",value);return;}
         if (key=="recordsource") {makePreviewFormObject(preview_)->assign("RecordSource",value);return;}
-        if (key == "dataentry" || key == "modal" || key == "popup" || key == "orderby" || key == "orderbyon" || key == "visible" || key == "caption" || key=="tag" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") { makePreviewFormObject(preview_)->assign(key.toUtf8().toStdString(),value); return; }
+        if (key == "recordsettype" || key == "dataentry" || key == "modal" || key == "popup" || key == "orderby" || key == "orderbyon" || key == "visible" || key == "caption" || key=="tag" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") { makePreviewFormObject(preview_)->assign(key.toUtf8().toStdString(),value); return; }
         if (key == "selheight" || key == "name" || key == "recordsource" || key == "newrecord" || key == "currentrecord" || key=="openargs")
             throw linaccess::VbaRuntimeError(438,"Form property is read-only");
         if (key == "dirty") { setField(name,value.asField()); return; }
@@ -1190,7 +1190,7 @@ private:
     std::vector<bool> moduleScopes_;
     static bool recordProperty(std::string_view name) {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
-        return key=="recordsource" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
+        return key=="recordsource" || key=="recordsettype" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
     }
     bool instanceScope() const { return moduleScopes_.empty() || moduleScopes_.back(); }
     void requireInstance() const { if (!instanceScope()) throw linaccess::VbaRuntimeError(438,"Me is unavailable in a standard module"); }
@@ -1348,6 +1348,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         if(dataMode==1) layout_.dataEntry=false;
         layout_.allowEdits=dataMode==1; layout_.allowAdditions=dataMode==1; layout_.allowDeletions=dataMode==1;
     }
+    if(layout_.dataEntry && layout_.recordsetType==2) throw linaccess::VbaRuntimeError(3251,"Snapshot does not support DataEntry");
     if(layout_.dataEntry && layout_.allowAdditions && !layout_.recordSource.trimmed().isEmpty()
         && (layout_.kind!=linaccess::AccessDocumentKind::Form || !linaccess::nativeFormWritableTable(db_,layout_.recordSource.trimmed())))
         throw linaccess::VbaRuntimeError(3251,"Native DataEntry requires a direct table source");
@@ -2360,7 +2361,7 @@ void AccessFormPreview::loadRecords() {
     if (auto* model=qobject_cast<QStandardItemModel*>(recordSelector_->model());model && model->item(0)) model->item(0)->setEnabled(layout_.kind==linaccess::AccessDocumentKind::Form && layout_.allowAdditions && !source.isEmpty());
     if (!source.isEmpty() && db_.isOpen()) {
         try {
-            directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormWritableTable(db_,source);
+            directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormWritableTable(db_,source) && layout_.recordsetType!=2;
             if(recordParameters_ && directTable_) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
             if (!directTable_) {
                 auto plan=controlSourcePlan(db_,source);const auto loadedSource=plan.source;
@@ -2542,11 +2543,38 @@ void AccessFormPreview::setRecordSourceState(const QString& requested) {
     if(opened_ && initialCurrentDispatched_)(void)formEvent("OnCurrent","Form_Current");
 }
 
+void AccessFormPreview::setRecordsetTypeState(int mode) {
+    using linaccess::VbaRuntimeError;
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw VbaRuntimeError(438,"RecordsetType requires a form");
+    if(mode!=0 && mode!=2) throw VbaRuntimeError(3251,"Only Dynaset and Snapshot transitions are supported");
+    if(mode==layout_.recordsetType) return;
+    if(changingRecordSource_ || changingOrder_ || changingFilter_ || changingDataEntry_ || recordCommandRunning_ || saving_ || loading_ || navigating_ || closing_ || insertionEventRunning_ || !validatingControl_.isEmpty())
+        throw VbaRuntimeError(3251,"Reentrant RecordsetType transition unsupported");
+    if(layout_.dataEntry || !subforms_.isEmpty() || layout_.recordSource.trimmed().isEmpty() || !dataSourceAvailable_)
+        throw VbaRuntimeError(3251,"RecordsetType transition requires a loaded flat bound form outside DataEntry");
+    QScopedValueRollback<bool> changing(changingRecordSource_,true);
+    if(!saveRecord()) throw VbaRuntimeError(2501,"RecordsetType change cancelled by record validation");
+    if(closed_ || openCancelled_) throw VbaRuntimeError(2450,"Form closed during RecordsetType validation");
+    const auto previous=layout_.recordsetType;const auto previousIndex=currentRecordIndex_;
+    const auto previousId=previousIndex>0 && previousIndex<=rowIds_.size()?rowIds_[previousIndex-1]:QVariant{};
+    layout_.recordsetType=mode;currentRecordIndex_=-1;loadRecords();
+    if(!dataSourceAvailable_) {
+        const auto failure=dataSourceErrorNumber_?dataSourceErrorNumber_:3146;
+        layout_.recordsetType=previous;currentRecordIndex_=-1;loadRecords();
+        if(!dataSourceAvailable_) throw VbaRuntimeError(3420,"Previous form recordset could not be reloaded");
+        const auto restoreIndex=!previousId.isNull()?rowIds_.indexOf(previousId)+1:qMin(previousIndex,recordSelector_->count()-1);
+        if(restoreIndex>0){const QSignalBlocker block(recordSelector_);recordSelector_->setCurrentIndex(restoreIndex);currentRecordIndex_=restoreIndex;loadRecord();}
+        throw VbaRuntimeError(failure,"RecordsetType change failed");
+    }
+    if(opened_ && initialCurrentDispatched_) (void)formEvent("OnCurrent","Form_Current");
+}
+
 void AccessFormPreview::setDataEntryState(bool enabled) {
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"DataEntry requires a form");
     if(recordCommandRunning_ || changingRecordSource_ || changingDataEntry_ || changingFilter_ || changingOrder_)
         throw linaccess::VbaRuntimeError(3251,"Reentrant DataEntry transition unsupported");
     const bool bound=!layout_.recordSource.trimmed().isEmpty();
+    if(enabled && layout_.recordsetType==2) throw linaccess::VbaRuntimeError(3251,"Snapshot does not support DataEntry");
     if(enabled && layout_.allowAdditions && bound && !directTable_) throw linaccess::VbaRuntimeError(3251,"Native DataEntry requires a direct table source");
     if(layout_.dataEntry==enabled && (enabled || (!filterOn_ && !orderByOn_))) return;
     QScopedValueRollback<bool> changing(changingDataEntry_,true);

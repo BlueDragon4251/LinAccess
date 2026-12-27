@@ -204,7 +204,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
             if(procedures.contains((eventPrefix+"_"+event).toCaseFolded())) lines<<"            On"+QString::fromLatin1(event)+" = \"[Event Procedure]\"";
         lines<<"        End";
     };
-    if(writableTable) {
+    if(writableTable && options.recordsetType!=2) {
         button("btnNeu","Neu",240,"DoCmd.GoToRecord , , acNewRec");
         button("btnSpeichern","Speichern",1940,"DoCmd.RunCommand acCmdSaveRecord");
     }

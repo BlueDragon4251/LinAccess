@@ -12,6 +12,7 @@
 #include <QMap>
 #include <QRegularExpression>
 #include <QComboBox>
+#include <QStandardItemModel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QAbstractButton>
@@ -129,6 +130,57 @@ End Sub
         assert(guarded.close());
         assert(query.exec("SELECT label FROM guarded") && query.next() && query.value(0).toString()=="kept");query.finish();
         assert(query.exec("DROP TABLE guarded"));query.finish();
+    }
+    // RecordsetType Snapshot overrides all three native Allow* settings.
+    {
+        assert(query.exec("CREATE TABLE snapshot_probe(id INTEGER PRIMARY KEY,label TEXT)"));
+        assert(query.exec("INSERT INTO snapshot_probe VALUES(1,'first'),(2,'second')"));query.finish();
+        QJsonObject definition{{"table","snapshot_probe"},{"fields",QJsonArray{"id","label"}},
+            {"form_options",NativeFormOptions{true,true,true,false,false,0,2}.definition()},
+            {"vba",R"VBA(Sub Form_BeforeUpdate(Cancel As Integer)
+If Me!label="blocked" Then Cancel=True
+End Sub
+Sub EnableDynaset()
+RecordsetType=0
+End Sub
+Sub EnableSnapshot()
+Me.RecordsetType=2
+End Sub
+Sub NewRow()
+DoCmd.GoToRecord , , acNewRec
+End Sub
+Sub DeleteRow()
+DoCmd.RunCommand acCmdDeleteRecord
+End Sub
+)VBA"}};
+        const auto packet=nativeStoredForm("Snapshot probe",definition,db);
+        assert(parseAccessFormLayout(QString::fromUtf8(packet.layout)).recordsetType==2);
+        AccessFormPreview preview(packet.name,packet.layout,packet.code,db);preview.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);
+        auto label=makePreviewControlsObject(preview)->member("Item",{VbaValue::string("label")}).object;
+        auto* editor=preview.findChild<QLineEdit*>("access-control-label");
+        auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+        auto* model=qobject_cast<QStandardItemModel*>(selector->model());assert(model && editor);
+        assert(preview.hasDataSource() && root->member("RecordsetType",{}).asNumber()==2 && editor->isReadOnly() && !model->item(0)->isEnabled());
+        root->assign("AllowAdditions",VbaValue::logical(false));root->assign("AllowAdditions",VbaValue::logical(true));
+        assert(!model->item(0)->isEnabled() && root->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==2);
+        int error=0;try {label->assign("Value",VbaValue::string("bad"));}catch(const VbaRuntimeError& e){error=e.number;}assert(error==2448);
+        std::vector<VbaValue> args;
+        assert(preview.executeProcedure("NewRow",args).errorNumber==2046);
+        assert(preview.executeProcedure("DeleteRow",args).errorNumber==2046);
+        assert(preview.executeProcedure("EnableDynaset",args).status==VbaExecutionStatus::Completed);
+        assert(root->member("RecordsetType",{}).asNumber()==0 && !editor->isReadOnly() && model->item(0)->isEnabled());
+        label->assign("Value",VbaValue::string("blocked"));
+        assert(preview.executeProcedure("EnableSnapshot",args).errorNumber==2501 && editor->text()=="blocked" && !editor->isReadOnly());
+        label->assign("Value",VbaValue::string("saved"));
+        assert(preview.executeProcedure("EnableSnapshot",args).status==VbaExecutionStatus::Completed);
+        assert(root->member("RecordsetType",{}).asNumber()==2 && editor->isReadOnly() && editor->text()=="saved");
+        assert(query.exec("SELECT label FROM snapshot_probe WHERE id=1") && query.next() && query.value(0).toString()=="saved");query.finish();
+        assert(preview.close());
+        AccessFormPreview reopened(packet.name,packet.layout,packet.code,db);
+        assert(reopened.hasDataSource() && makePreviewFormObject(reopened)->member("RecordsetType",{}).asNumber()==2);
+        assert(reopened.close());
+        assert(query.exec("DROP TABLE snapshot_probe"));query.finish();
     }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"

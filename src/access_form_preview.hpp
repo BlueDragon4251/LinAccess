@@ -100,6 +100,7 @@ private:
     void loadRecords();
     void setFilterState(const QString& filter,bool enabled);
     void setDataEntryState(bool enabled);
+    void setRecordsetTypeState(int mode);
     void setAdditionPolicy(bool enabled);
     void setOrderState(const QString& orderBy,bool enabled);
     void setRecordSourceState(const QString& source);

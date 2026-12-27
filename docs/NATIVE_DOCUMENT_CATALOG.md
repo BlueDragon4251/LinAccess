@@ -149,6 +149,25 @@ mutation; it no longer silently skips the unknown callback. Keyboard mapping
 remains bounded to the supported virtual-key and ASCII paths; page cycle,
 keyboard macro/function callbacks, and full native Access parity remain open.
 
+### Native form RecordsetType
+
+Native form options save the Snapshot choice (version 3, previous versions
+remain readable); imported SaveAsText form layouts recognize the MDB property.
+Snapshot (2) is a read-only bound record source even when AllowEdits,
+AllowAdditions or AllowDeletions are true. The native designer rejects
+Snapshot together with DataEntry. Qualified and unqualified VBA can switch
+between Dynaset (0) and Snapshot (2) in loaded flat bound forms outside
+DataEntry. The existing pending record is validated first; a rejected
+validation retains the old mode and pending draft. The native transition
+recreates the recordset, starting at its first available record. The selected
+mode is not persisted by VBA. ACE snapshots and read-only query sources do
+not become editable merely by selecting Dynaset. Imported mode 1 retains
+the existing bounded table/query behavior; inconsistent-update semantics,
+snapshot/dynaset query updateability and Windows event/position parity
+remain unimplemented. This is based on the [Access 2003 RecordsetType
+reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173230(v=office.11)),
+not a Windows execution oracle.
+
 ### Declared parameters in manually opened documents
 
 Native read-only form and report design can prepare declared-parameter

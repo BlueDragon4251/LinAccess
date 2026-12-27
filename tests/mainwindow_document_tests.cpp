@@ -3731,6 +3731,33 @@ End Sub)VBA");
         }
         assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     }
+    // Author the actual Snapshot choice, rather than only manipulating
+    // AllowEdits. Keep the saved setting through native history and reopen.
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native author snapshot");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_mode_probe");
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            auto* snapshot=dialog->findChild<QCheckBox*>("native-form-option-snapshot");assert(snapshot);snapshot->setChecked(true);
+            auto* entry=dialog->findChild<QCheckBox*>("native-form-option-data-entry");assert(entry);entry->setChecked(true);
+            auto* ok=dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok);ok->click();
+            assert(dialog->isVisible() && !dialog->findChild<QLabel*>("native-form-options-status")->text().isEmpty());
+            entry->setChecked(false);ok->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+        auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(undo->isEnabled());undo->click();assert(redo->isEnabled());redo->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    for(int reopen=0;reopen<2;++reopen) {
+        open("form","Native author snapshot");auto preview=locate("Native author snapshot");auto root=makePreviewFormObject(*preview);
+        auto* field=preview->findChild<QLineEdit*>("access-control-v");auto* selector=preview->findChild<QComboBox*>("access-record-selector");
+        assert(preview->hasDataSource() && field && selector && field->isReadOnly() && selector->count()==3);
+        assert(root->member("AllowEdits",{}).truthy() && root->member("AllowAdditions",{}).truthy() && root->member("AllowDeletions",{}).truthy() && root->member("RecordsetType",{}).asNumber()==2);
+        selector->setCurrentIndex(0);assert(selector->currentIndex()==1);
+        assert(preview->close());dispose();
+    }
+    assert(window.deleteDatabaseObject(2,"Native author snapshot").value("error").toInt()==0);
     assert(check.exec("SELECT v FROM author_mode_probe ORDER BY rowid") && check.next() && check.value(0).toString()=="existing" && check.next() && check.value(0).toString()=="new session row" && !check.next());check.finish();
     assert(check.exec("DROP TABLE author_mode_probe"));check.finish();
     // Bound field properties are now actual designer controls, not only

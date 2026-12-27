@@ -7,24 +7,29 @@ namespace linaccess {
 struct NativeFormOptions {
     bool edits{}, additions{}, deletions{}, dataEntry{}, keyPreview{};
     int cycle{};
+    int recordsetType{};
     QJsonObject definition() const {
-        return {{"version",2},{"allow_edits",edits},{"allow_additions",additions},
+        QJsonObject result{{"version",recordsetType==0?2:3},{"allow_edits",edits},{"allow_additions",additions},
                 {"allow_deletions",deletions},{"data_entry",dataEntry},{"key_preview",keyPreview},{"cycle",cycle}};
+        if(recordsetType!=0) result.insert("recordset_type",recordsetType);
+        return result;
     }
 };
 inline NativeFormOptions nativeFormOptions(const QJsonValue& value,bool writableTable) {
     if(value.isUndefined()) return {writableTable,writableTable,writableTable,false};
     const auto body=value.toObject();
-    const bool old=body.value("version")==QJsonValue(1), current=body.value("version")==QJsonValue(2);
-    if(!value.isObject() || (!old && !current) || body.size()!=(old?5:7)
+    const bool old=body.value("version")==QJsonValue(1), current=body.value("version")==QJsonValue(2), snapshot=body.value("version")==QJsonValue(3);
+    if(!value.isObject() || (!old && !current && !snapshot) || body.size()!=(old?5:snapshot?8:7)
         || !body.value("allow_edits").isBool() || !body.value("allow_additions").isBool()
         || !body.value("allow_deletions").isBool() || !body.value("data_entry").isBool()
-        || (current && (!body.value("key_preview").isBool() || (body.value("cycle")!=QJsonValue(0) && body.value("cycle")!=QJsonValue(1)))))
+        || ((current || snapshot) && (!body.value("key_preview").isBool() || (body.value("cycle")!=QJsonValue(0) && body.value("cycle")!=QJsonValue(1))))
+        || (snapshot && body.value("recordset_type")!=QJsonValue(2)))
         throw VbaRuntimeError(5,"Ungültige gespeicherte Formular-Eingabeeinstellungen.");
     return {body.value("allow_edits").toBool(),body.value("allow_additions").toBool(),
-            body.value("allow_deletions").toBool(),body.value("data_entry").toBool(),body.value("key_preview").toBool(),body.value("cycle").toInt()};
+            body.value("allow_deletions").toBool(),body.value("data_entry").toBool(),body.value("key_preview").toBool(),body.value("cycle").toInt(),snapshot?2:0};
 }
 inline void validateNativeFormOptions(const NativeFormOptions& options,bool writableTable,const NativeSourceView& view) {
+    if(options.recordsetType==2 && options.dataEntry) throw VbaRuntimeError(3251,"Snapshot-Formulare unterstützen keine reine Dateneingabe.");
     if(!writableTable && (options.edits || options.additions || options.deletions || options.dataEntry))
         throw VbaRuntimeError(3251,"Dateneingabe und Bearbeitung benötigen eine direkte Tabelle.");
     if(options.dataEntry && options.additions && (view.filterOn || view.orderOn))
@@ -36,6 +41,7 @@ inline QStringList nativeFormOptionProperties(const NativeFormOptions& options) 
             "    AllowDeletions ="+QString::number(options.deletions?-1:0),
             "    DataEntry ="+QString::number(options.dataEntry?-1:0),
             "    KeyPreview ="+QString::number(options.keyPreview?-1:0),
-            "    Cycle ="+QString::number(options.cycle)};
+            "    Cycle ="+QString::number(options.cycle),
+            "    RecordsetType ="+QString::number(options.recordsetType)};
 }
 }

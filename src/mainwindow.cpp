@@ -290,7 +290,7 @@ std::optional<QJsonObject> editSourceView(QWidget* owner,const QJsonObject& prio
 }
 std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& prior,bool writable,const std::function<void(const linaccess::NativeFormOptions&)>& validate) {
     const auto initial=linaccess::nativeFormOptions(prior.isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(prior),writable);
-    QDialog dialog(owner);dialog.setObjectName("native-form-options-dialog");dialog.setWindowTitle("Formular: Dateneingabe und Bearbeitung");dialog.resize(540,370);
+    QDialog dialog(owner);dialog.setObjectName("native-form-options-dialog");dialog.setWindowTitle("Formular: Dateneingabe und Bearbeitung");dialog.resize(540,405);
     auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Diese Einstellungen gelten beim Öffnen des Formulars. Sie sind keine Datenbank-Zugriffsrechte: VBA kann Felder bearbeiten und OpenForm kann den Eingabemodus überschreiben. Abfrageformulare unterstützen hier nur Lesen.",&dialog);help->setWordWrap(true);layout->addWidget(help);
     const auto checkbox=[&](const QString& name,const QString& label,bool checked) {
         auto* box=new QCheckBox(label,&dialog);box->setObjectName(name);box->setChecked(checked);layout->addWidget(box);return box;
@@ -299,15 +299,16 @@ std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& pri
     auto* additions=checkbox("native-form-option-additions","Neue Datensätze hinzufügen",initial.additions);
     auto* deletions=checkbox("native-form-option-deletions","Bestehende Datensätze löschen (auch Bearbeiten erforderlich)",initial.deletions);
     auto* entry=checkbox("native-form-option-data-entry","Nur Dateneingabe: vorhandene Datensätze beim Öffnen ausblenden",initial.dataEntry);
+    auto* snapshot=checkbox("native-form-option-snapshot","Snapshot: gebundene Daten immer schreibgeschützt",initial.recordsetType==2);
     auto* preview=checkbox("native-form-option-key-preview","Tastaturereignisse zuerst an das Formular senden",initial.keyPreview);
     auto* cycle=new QComboBox(&dialog);cycle->setObjectName("native-form-option-cycle");cycle->addItems({"Tab-Wechsel: Alle Datensätze","Tab-Wechsel: Aktueller Datensatz"});cycle->setCurrentIndex(initial.cycle);layout->addWidget(cycle);
     auto* status=new QLabel(&dialog);status->setObjectName("native-form-options-status");status->setWordWrap(true);layout->addWidget(status);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel|QDialogButtonBox::RestoreDefaults,&dialog);buttons->setObjectName("native-form-options-buttons");layout->addWidget(buttons);
     std::optional<QJsonObject> result;
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    QObject::connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[&] {edits->setChecked(writable);additions->setChecked(writable);deletions->setChecked(writable);entry->setChecked(false);preview->setChecked(false);cycle->setCurrentIndex(0);status->clear();});
+    QObject::connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[&] {edits->setChecked(writable);additions->setChecked(writable);deletions->setChecked(writable);entry->setChecked(false);preview->setChecked(false);snapshot->setChecked(false);cycle->setCurrentIndex(0);status->clear();});
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {
-        const linaccess::NativeFormOptions candidate{edits->isChecked(),additions->isChecked(),deletions->isChecked(),entry->isChecked(),preview->isChecked(),cycle->currentIndex()};validate(candidate);
+        const linaccess::NativeFormOptions candidate{edits->isChecked(),additions->isChecked(),deletions->isChecked(),entry->isChecked(),preview->isChecked(),cycle->currentIndex(),snapshot->isChecked()?2:0};validate(candidate);
         const auto defaults=linaccess::nativeFormOptions(QJsonValue(QJsonValue::Undefined),writable);
         result=candidate.definition()==defaults.definition()?QJsonObject{}:candidate.definition();dialog.accept();
     }catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));}});
