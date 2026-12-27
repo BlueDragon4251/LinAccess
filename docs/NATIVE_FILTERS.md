@@ -50,3 +50,25 @@ Native ApplyFilter/ShowAllRecords and actual datasheet filter dialogs now share
 the checked document controller. See [DATASHEET_FILTER_RUNTIME.md](DATASHEET_FILTER_RUNTIME.md).
 Existing mainwindow_documents8.62s and access_2003_layouts11.77s pass; saved named
 filters, complete events/locale/persistence and the Access oracle remain open.
+
+## Native design-time start filter and sort
+
+The native form and report designer's **Startfilter und Sortierung** dialog
+stores the filter expression and sort fields with independent on-load flags.
+The dialog validates the chosen source schema using existing prepare-only
+query adapters; invalid criteria do not close the editor or mutate stored
+objects. Active settings cannot be empty, and an unbound or parameterized
+source is refused for this bounded feature. Native stored layouts emit Filter,
+FilterOnLoad, OrderBy and OrderByOnLoad. Saved criteria are applied on each new
+open; changing them at runtime does not overwrite the saved design. Inactive
+criteria are preserved for later activation. Form design Undo/Redo includes
+these settings.
+
+The actual authored-project GUI test verifies invalid sort refusal, a bound
+form filtered and sorted to its first matching row, runtime changes and fresh
+reopen restoring saved flags, and a real filtered/sorted report counting two
+matching rows. Original data is unchanged after scratch objects are removed.
+Local mainwindow_documents (27.82 s), access_2003_layouts (22.98 s), and an
+independent persisted-project check passed. Full Access 2003 property/event
+parity, advanced parameterized filtering and arbitrary saved criteria remain
+open.

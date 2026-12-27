@@ -4,6 +4,7 @@
 #include "native_form_events.hpp"
 #include "native_form_controls.hpp"
 #include "access_query.hpp"
+#include "native_source_view.hpp"
 #include "vba_runtime.hpp"
 #include <QByteArray>
 #include <QJsonArray>
@@ -52,6 +53,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto fields=definition.value("fields").toArray();
     if(fields.size()>255) throw VbaRuntimeError(3251,"Native stored form accepts at most 255 bound fields");
     const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table);
+    const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView);
     const bool writableTable=database.tables(QSql::Tables).contains(table,Qt::CaseInsensitive);
     QStringList names; QSet<QString> used;
     for(const auto& field:fields) {
@@ -101,6 +103,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     formWidth=qMax(formWidth,extra.width);buttonTop=qMax(buttonTop,extra.bottom);
     QStringList lines{"Begin Form","    Caption = "+quoted(definition.value("caption").toString(name)),
         "    RecordSource = "+quoted(table),"    Width = "+QString::number(formWidth)};
+    lines+=nativeSourceViewProperties(sourceView,quoted);
     if(definition.contains("timer_interval")) lines<<"    TimerInterval = "+QString::number(timerInterval);
     if(!table.isEmpty() && !writableTable) lines<<"    AllowAdditions =0"<<"    AllowEdits =0"<<"    AllowDeletions =0";
     for(const auto* event:{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnError","OnTimer"}) {

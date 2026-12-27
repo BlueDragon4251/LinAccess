@@ -3544,6 +3544,37 @@ End
     open("form","Dependency form");auto dependencyForm=locate("Dependency form");assert(dependencyForm->hasDataSource());auto* boundNote=dependencyForm->findChild<QLineEdit*>("access-control-note");assert(boundNote && boundNote->text()=="alpha" && makePreviewFormObject(*dependencyForm)->member("Tag",{}).asText()=="Dependency SELECT");assert(dependencyForm->close());dispose();
     open("report","Dependency report");auto dependencyReport=locate("Dependency report");assert(dependencyReport->hasDataSource() && makePreviewControlsObject(*dependencyReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==4);assert(dependencyReport->close());dispose();
     assert(window.deleteDatabaseObject(2,"Dependency form").value("error").toInt()==0 && window.deleteDatabaseObject(3,"Dependency report").value("error").toInt()==0 && window.deleteDatabaseObject(4,"Dependency macro").value("error").toInt()==0 && window.deleteDatabaseObject(1,"Dependency literal").value("error").toInt()==0 && window.deleteDatabaseObject(1,"Dependency qualified").value("error").toInt()==0 && window.deleteDatabaseObject(1,"Dependency repaired").value("error").toInt()==0);
+    // Native designer startup view: validate the saved criteria through the
+    // actual modal editor, then prove they are applied on each new document.
+    const auto setStartView=[&](QDialog* designer,const QString& kind,const QString& predicate,const QString& ordering) {
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-source-view-dialog");
+            auto* filter=dialog->findChild<QLineEdit*>("native-source-filter");auto* order=dialog->findChild<QLineEdit*>("native-source-order");auto* ok=dialog->findChild<QDialogButtonBox*>("native-source-view-buttons")->button(QDialogButtonBox::Ok);
+            dialog->findChild<QCheckBox*>("native-source-filter-on")->setChecked(true);dialog->findChild<QCheckBox*>("native-source-order-on")->setChecked(true);
+            filter->setText(predicate);order->setText("not_a_source_field DESC");ok->click();assert(dialog->isVisible() && !dialog->findChild<QLabel*>("native-source-view-status")->text().isEmpty());
+            order->setText(ordering);ok->click();
+        });
+        designer->findChild<QPushButton*>("native-"+kind+"-source-view")->click();
+    };
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Saved start view");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_detail");
+        auto* fields=designer->findChild<QListWidget*>("native-form-fields");for(int i=0;i<fields->count();++i) if(fields->item(i)->data(Qt::UserRole).toString()=="id") fields->item(i)->setCheckState(Qt::Checked);
+        setStartView(designer,"form","id>=2","id DESC");designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    open("form","Saved start view");auto startForm=locate("Saved start view");auto startObject=makePreviewFormObject(*startForm);
+    assert(startForm->hasDataSource() && startObject->member("FilterOn",{}).boolean && startObject->member("OrderByOn",{}).boolean);
+    assert(startForm->findChild<QLineEdit*>("access-control-id")->text()=="4");
+    startObject->assign("FilterOn",VbaValue::logical(false));startObject->assign("OrderByOn",VbaValue::logical(false));assert(!startObject->member("FilterOn",{}).boolean && !startObject->member("OrderByOn",{}).boolean);assert(startForm->close());dispose();
+    open("form","Saved start view");startForm=locate("Saved start view");assert(startForm->findChild<QLineEdit*>("access-control-id")->text()=="4" && makePreviewFormObject(*startForm)->member("FilterOn",{}).boolean);assert(startForm->close());dispose();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-report-designer");
+        designer->findChild<QLineEdit*>("native-report-name")->setText("Saved start report");designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT id,note FROM author_detail");designer->findChild<QLineEdit*>("native-report-footer-expression")->setText("=Count(*)");
+        setStartView(designer,"report","id>=3","id DESC");designer->findChild<QPushButton*>("native-report-save")->click();
+    });action(window,"+ Bericht")->trigger();
+    open("report","Saved start report");auto startReport=locate("Saved start report");assert(startReport->hasDataSource());
+    assert(startReport->findChild<QLineEdit*>("access-control-id")->text()=="4" && makePreviewControlsObject(*startReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==2);assert(startReport->close());dispose();
+    assert(window.deleteDatabaseObject(2,"Saved start view").value("error").toInt()==0 && window.deleteDatabaseObject(3,"Saved start report").value("error").toInt()==0);
     // Rename a configured startup form and preserve that exact setting in the
     // same mutation. A running form cannot be renamed or deleted.
     linaccess::saveNativeStartupForm(db,{},"Entry copy");

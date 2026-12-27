@@ -24,6 +24,7 @@
 #include "native_macro_storage.hpp"
 #include "native_object_dependencies.hpp"
 #include "native_dependency_repair.hpp"
+#include "native_source_view.hpp"
 #include "native_module_definition.hpp"
 #include "native_standard_module_host.hpp"
 #include "native_form_event_editor.hpp"
@@ -267,6 +268,23 @@ void completeDesignerSave(QDialog& dialog,const QString& name) {
     dialog.setProperty("la_designer_new",false); dialog.setWindowModified(false);
     if(auto* status=dialog.findChild<QLabel*>("native-designer-save-status")) status->setText("Gespeichert: "+name);
     if(!dialog.property("la_editor_keep_open").toBool()) dialog.accept();
+}
+std::optional<QJsonObject> editSourceView(QWidget* owner,const QJsonObject& prior,const std::function<void(const linaccess::NativeSourceView&)>& validate) {
+    const auto initial=linaccess::nativeSourceView(prior.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(prior));
+    QDialog dialog(owner);dialog.setObjectName("native-source-view-dialog");dialog.setWindowTitle("Startfilter und Sortierung");dialog.resize(640,250);
+    auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Gespeicherte Filterbedingung und Sortierfelder (ohne WHERE bzw. ORDER BY). Die Checkboxen bestimmen, ob sie beim Öffnen aktiv sind.",&dialog);help->setWordWrap(true);layout->addWidget(help);
+    auto* filter=new QLineEdit(initial.filter,&dialog);filter->setObjectName("native-source-filter");filter->setPlaceholderText("z. B. id >= 2");filter->setMaxLength(32768);layout->addWidget(filter);
+    auto* filterOn=new QCheckBox("Filter beim Öffnen aktivieren",&dialog);filterOn->setObjectName("native-source-filter-on");filterOn->setChecked(initial.filterOn);layout->addWidget(filterOn);
+    auto* order=new QLineEdit(initial.order,&dialog);order->setObjectName("native-source-order");order->setPlaceholderText("z. B. id DESC");order->setMaxLength(32768);layout->addWidget(order);
+    auto* orderOn=new QCheckBox("Sortierung beim Öffnen aktivieren",&dialog);orderOn->setObjectName("native-source-order-on");orderOn->setChecked(initial.orderOn);layout->addWidget(orderOn);
+    auto* status=new QLabel(&dialog);status->setObjectName("native-source-view-status");status->setWordWrap(true);layout->addWidget(status);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);buttons->setObjectName("native-source-view-buttons");layout->addWidget(buttons);std::optional<QJsonObject> result;
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {
+        const auto candidate=linaccess::nativeSourceView(linaccess::NativeSourceView{filter->text(),order->text(),filterOn->isChecked(),orderOn->isChecked()}.definition());validate(candidate);
+        result=candidate.empty()?QJsonObject{}:candidate.definition();dialog.accept();
+    }catch(const std::exception& error) {status->setText(QString::fromUtf8(error.what()));}});
+    dialog.exec();return result;
 }
 QString asText(const QVariant& value) {
     return value.isNull() ? QString{} : value.toString();
@@ -3210,6 +3228,8 @@ void MainWindow::editForm(const QString& existingName) {
         const auto decoded=QJsonDocument::fromJson(current->definition.toUtf8());if(!decoded.isObject()) throw linaccess::VbaRuntimeError(3251,"Ungültiger Formularentwurf.");old=decoded.object();
     }catch(const std::exception& error) {if(owner) messageError(this,QString::fromUtf8(error.what()));return;}
     auto visual=std::make_shared<QJsonObject>(old.value("visual_query").toObject());
+    auto startView=std::make_shared<QJsonObject>(old.value("start_view").toObject());
+    try {(void)linaccess::nativeSourceView(old.value("start_view"));}catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));return;}
     const auto hash=[](const QString& value){return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(),QCryptographicHash::Sha256).toHex());};
     QJsonObject formEvents;QMap<QString,QMap<QString,QString>> priorFieldEvents;int formTimerInterval=0;
     QPointer<linaccess::NativeDesignerHistory> history;
@@ -3238,6 +3258,7 @@ void MainWindow::editForm(const QString& existingName) {
     source->addItem(QString{});source->addItems(sourceNames);
     outer->addWidget(new QLabel("Datenquelle: Tabelle, Abfrage oder SELECT; leer für ein ungebundenes Formular"));
     outer->addWidget(source);auto* sourceDesign=new QPushButton("Datenquelle entwerfen…",&dialog);sourceDesign->setObjectName("native-form-source-design");outer->addWidget(sourceDesign);
+    auto* sourceViewButton=new QPushButton("Startfilter und Sortierung…",&dialog);sourceViewButton->setObjectName("native-form-source-view");outer->addWidget(sourceViewButton);
     auto* sourceStatus=new QLabel(&dialog); sourceStatus->setObjectName("native-form-source-status");
     sourceStatus->setWordWrap(true); outer->addWidget(sourceStatus);
     auto* fields = new QListWidget(&dialog); fields->setObjectName("native-form-fields");
@@ -3405,7 +3426,7 @@ void MainWindow::editForm(const QString& existingName) {
             lines << "Noch nicht implementierte Abhängigkeit: " + QString::fromStdString(issue);
         findings->setPlainText(lines.join('\n'));
     });
-    connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,visual,hash,checkProject,revision] {
+    connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,visual,hash,checkProject,revision,startView] {
         try{checkProject();}catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));return;}
         QJsonArray chosen; QJsonObject captions,positions,eventBindings;
         for(int index=0;index<fields->count();++index) if(fields->item(index)->checkState()==Qt::Checked) {
@@ -3422,6 +3443,7 @@ void MainWindow::editForm(const QString& existingName) {
         for(const auto& value:chosen) {const auto key=value.toString().toCaseFolded();if(previousFormats.contains(key)) formats.insert(key,previousFormats.value(key));else if(inherited.value(key).format) formats.insert(key,*inherited.value(key).format);}
         content.insert("field_formats",formats);
         content.insert("table",source->currentText()); content.insert("fields",chosen);
+        if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);
         if(visual->value("sql_sha256").toString()==hash(source->currentText()))content.insert("visual_query",*visual);else content.remove("visual_query");
         content.insert("caption",caption->text()); content.insert("field_captions",captions); content.insert("vba",vba->toPlainText());
         content.insert("field_layout",positions);
@@ -3440,7 +3462,7 @@ void MainWindow::editForm(const QString& existingName) {
     });
     trackDesignerChanges(dialog);
     auto* historyButtons=new QHBoxLayout;outer->insertLayout(2,historyButtons);
-    const auto capture=[name,caption,source,fields,vba,importedBytes,&formEvents,&formTimerInterval,&extraControls,visual,checkProject] {
+    const auto capture=[name,caption,source,fields,vba,importedBytes,&formEvents,&formTimerInterval,&extraControls,visual,checkProject,startView] {
         checkProject();
         QJsonArray items;
         for(int row=0;row<fields->count();++row) {
@@ -3451,10 +3473,10 @@ void MainWindow::editForm(const QString& existingName) {
         }
         return QJsonObject{{"name",name->text()},{"caption",caption->text()},{"source",source->currentText()},
             {"fields",items},{"vba",vba->toPlainText()},{"original_vba",QString::fromLatin1(importedBytes->toBase64())},
-            {"events",formEvents},{"timer_interval",formTimerInterval},{"controls",extraControls},{"visual_query",*visual}};
+            {"events",formEvents},{"timer_interval",formTimerInterval},{"controls",extraControls},{"visual_query",*visual},{"start_view",*startView}};
     };
-    const auto restore=[name,caption,source,fields,vba,importedBytes,findings,updateGeometry,populate,&formEvents,&formTimerInterval,&extraControls,visual,checkProject](const QJsonObject& state) {
-        checkProject();*visual=state.value("visual_query").toObject();
+    const auto restore=[name,caption,source,fields,vba,importedBytes,findings,updateGeometry,populate,&formEvents,&formTimerInterval,&extraControls,visual,checkProject,startView](const QJsonObject& state) {
+        checkProject();*visual=state.value("visual_query").toObject();*startView=state.value("start_view").toObject();
         const QSignalBlocker blockName(name),blockCaption(caption),blockSource(source),blockFields(fields),blockModel(fields->model()),blockCode(vba);
         const auto current=fields->currentItem() ? fields->currentItem()->data(Qt::UserRole).toString() : QString{};
         if(!name->isReadOnly()) name->setText(state.value("name").toString());caption->setText(state.value("caption").toString());
@@ -3472,6 +3494,10 @@ void MainWindow::editForm(const QString& existingName) {
         formEvents=state.value("events").toObject();formTimerInterval=state.value("timer_interval").toInt();extraControls=state.value("controls").toArray();findings->clear();
     };
     history=new linaccess::NativeDesignerHistory(dialog,*historyButtons,capture,restore);
+    connect(sourceViewButton,&QPushButton::clicked,&dialog,[this,&dialog,source,startView,checkProject,history] {
+        try {checkProject();const auto captured=source->currentText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(source->currentText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings);});checkProject();if(result && *result!=*startView) {*startView=*result;dialog.setWindowModified(true);if(history) history->record();}}
+        catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
+    });
     const auto record=[history] {if(history) history->record();};
     connect(name,&QLineEdit::textChanged,history,record);connect(caption,&QLineEdit::textChanged,history,record);
     connect(source,&QComboBox::currentTextChanged,history,record);connect(vba,&QPlainTextEdit::textChanged,history,record);
@@ -3545,6 +3571,13 @@ void MainWindow::editReport(const QString& existingName) {
     const auto previousDateGrouping=old.value("date_grouping");
     if(!previousDateGrouping.isUndefined() && (!previousDateGrouping.isDouble() || (previousDateGrouping.toDouble()!=0 && previousDateGrouping.toDouble()!=1))) {messageError(this,"Ungültige Datumsgruppierung.");return;}
     dateGrouping->setCurrentIndex(dateGrouping->findData(previousDateGrouping.toInt(-1)));dateGrouping->setToolTip("Wochen: nur ausdrücklich gewählte US-Einstellung, Intervall 1; Jahresgrenzen bleiben ungeprüft.");outer->addWidget(dateGrouping);
+    auto startView=std::make_shared<QJsonObject>(old.value("start_view").toObject());
+    try {(void)linaccess::nativeSourceView(old.value("start_view"));}catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));return;}
+    auto* sourceViewButton=new QPushButton("Startfilter und Sortierung…",&dialog);sourceViewButton->setObjectName("native-report-source-view");outer->addWidget(sourceViewButton);
+    connect(sourceViewButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,startView,checkProject] {
+        try {checkProject();const auto captured=sql->toPlainText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(sql->toPlainText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings);});checkProject();if(result && *result!=*startView) {*startView=*result;dialog.setWindowModified(true);}}
+        catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
+    });
     auto groups=std::make_shared<QJsonArray>(old.value("groups").toArray());
     auto* groupButton=new QPushButton("Gruppieren und sortieren…",&dialog);groupButton->setObjectName("native-report-group-design");outer->addWidget(groupButton);
     connect(groupButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,groups,checkProject,dateGrouping] {
@@ -3595,7 +3628,7 @@ void MainWindow::editReport(const QString& existingName) {
     auto* row=new QHBoxLayout; auto* preview=addButton(row,"Vorschau"); preview->setObjectName("native-report-preview");
     auto* pdf=addButton(row,"PDF exportieren"); auto* save=addButton(row,"Speichern"); save->setObjectName("native-report-save"); outer->addLayout(row);
     installDesignerSaveShortcut(dialog,save);
-    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping] {
+    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView] {
         checkProject();auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool changedSource=content.value("sql").toString()!=sql->toPlainText();
         if(changedSource || !content.contains("field_captions") || !content.contains("field_formats")) {
@@ -3609,6 +3642,7 @@ void MainWindow::editReport(const QString& existingName) {
             content.insert("field_formats",formats);
         }
         content.insert("title",title->text()); content.insert("sql",sql->toPlainText());
+        if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);
         if(visual->value("sql_sha256").toString()==hash(sql->toPlainText()))content.insert("visual_query",*visual);else content.remove("visual_query");
         content.insert("vba",vba->toPlainText()); content.insert("can_grow",canGrow->isChecked());
         content.insert("running_sum_field",runningField->text().trimmed());content.insert("running_sum_mode",runningMode->currentData().toInt());

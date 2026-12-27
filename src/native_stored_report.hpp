@@ -1,5 +1,6 @@
 #pragma once
 #include "access_query.hpp"
+#include "native_source_view.hpp"
 #include "native_report_groups.hpp"
 #include "vba_analyzer.hpp"
 #include "vba_conditional.hpp"
@@ -27,6 +28,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     if (installAccessQueryViews(database)<0) throw VbaRuntimeError(3251,"Native report query views are busy");
     QVector<QString> columnTypes;
     const auto columns=accessQueryColumns(database,plan,&columnTypes); // prepare only, never step rows.
+    const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,source,sourceView);
     if (columns.isEmpty() || columns.size()>32) throw VbaRuntimeError(3251,"Native report automatic layout supports 1-32 columns");
     const auto captions=definition.value("field_captions").toObject();
     if(definition.contains("field_formats") && !definition.value("field_formats").isObject()) throw VbaRuntimeError(5,"Invalid native field Format catalog");
@@ -92,6 +94,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     for (const auto& procedure:analysis.procedures) procedures.insert(QString::fromStdString(procedure.name).toCaseFolded());
     const int width=qMax(900,9000/int(columns.size())),reportWidth=width*columns.size();
     QStringList lines{"Begin Report","Caption ="+quoted(definition.value("title").toString(name)),"Width ="+QString::number(reportWidth)};
+    lines+=nativeSourceViewProperties(sourceView,quoted);
     lines<<"PageHeader ="+QString::number(pageHeader)<<"PageFooter ="+QString::number(pageFooter);
     if(dateGrouping) lines<<"DateGrouping ="+QString::number(*dateGrouping);
     for (const auto& event:{QString("Open"),QString("Load"),QString("NoData"),QString("Close")})
