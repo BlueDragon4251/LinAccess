@@ -4,6 +4,7 @@
 #include "native_capability_report.hpp"
 #include "native_designer_history.hpp"
 #include "native_form_controls.hpp"
+#include "native_form_layout_designer.hpp"
 #include "native_query_builder.hpp"
 #include "native_report_group_designer.hpp"
 #include <QCryptographicHash>
@@ -3446,6 +3447,32 @@ void MainWindow::editForm(const QString& existingName) {
             if(linaccess::editNativeFormControls(&dialog,extraControls,selected,schema) && extraControls!=before) {dialog.setWindowModified(true);if(history) history->record();}
         }catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));}
     });
+    auto* visualLayout=new QPushButton("Visueller Entwurf…",&dialog);visualLayout->setObjectName("native-form-visual-layout");propertyButtons->addWidget(visualLayout);
+    connect(visualLayout,&QPushButton::clicked,&dialog,[&] {
+        try {
+            checkProject();QStringList selected;QList<linaccess::NativeLayoutElement> elements;
+            const auto rectangle=[](const QJsonObject& value,const QRect& fallback){return QRect(value.value("left").toInt(fallback.x()),value.value("top").toInt(fallback.y()),value.value("width").toInt(fallback.width()),value.value("height").toInt(fallback.height()));};
+            for(int row=0;row<fields->count();++row)if(fields->item(row)->checkState()==Qt::Checked) {
+                auto* field=fields->item(row);const auto key=field->data(Qt::UserRole).toString();const int ordinal=selected.size();selected.append(key);
+                elements.append({key,field->text(),"TextBox",{},rectangle(field->data(Qt::UserRole+1).toJsonObject(),QRect(2160,240+ordinal*420,3300,300)),QSize(1,1),row,-1});
+            }
+            const auto schema=source->currentText().isEmpty()?QStringList{}:linaccess::nativeFormSourceColumns(db_,source->currentText());
+            (void)linaccess::nativeFormControls(extraControls,selected,schema,{});
+            for(int row=0;row<extraControls.size();++row) {
+                const auto item=extraControls[row].toObject();const auto type=item.value("type").toString();QSize minimum(1,1);
+                if(type=="Subform")minimum=QSize(900,900);if(type=="OptionGroup")minimum=QSize(600,240+360*static_cast<int>(item.value("options").toArray().size()));
+                elements.append({item.value("name").toString(),item.value("caption").toString(),type,item.value("container").toString().trimmed(),rectangle(item,QRect(240,240+(selected.size()+row)*420,2200,300)),minimum,-1,row});
+            }
+            if(elements.isEmpty()){messageError(&dialog,"Wähle zuerst Formularfelder oder füge Steuerelemente hinzu.");return;}
+            const auto original=elements;
+            const auto geometryObject=[](QJsonObject object,const QRect& rect){object.insert("left",rect.x());object.insert("top",rect.y());object.insert("width",rect.width());object.insert("height",rect.height());return object;};
+            const auto candidateControls=[&](const QList<linaccess::NativeLayoutElement>& draft){auto candidate=extraControls;for(int i=0;i<draft.size();++i){const auto& item=draft[i];if(item.controlRow>=0 && item.rect!=original[i].rect)candidate[item.controlRow]=geometryObject(candidate[item.controlRow].toObject(),item.rect);}return candidate;};
+            if(!linaccess::editNativeFormLayout(&dialog,elements,[&](const auto& draft){(void)linaccess::nativeFormControls(candidateControls(draft),selected,schema,{});}))return;
+            checkProject();bool changed=false;
+            {const QSignalBlocker fieldSignals(fields),modelSignals(fields->model());for(int i=0;i<elements.size();++i)if(elements[i].fieldRow>=0 && elements[i].rect!=original[i].rect){auto* field=fields->item(elements[i].fieldRow);field->setData(Qt::UserRole+1,geometryObject(field->data(Qt::UserRole+1).toJsonObject(),elements[i].rect));changed=true;}}
+            const auto next=candidateControls(elements);if(next!=extraControls){extraControls=next;changed=true;}if(changed){updateGeometry();dialog.setWindowModified(true);if(history)history->record();}
+        }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
+    });
     auto* eventEditor=new QPushButton("Ereignisse zuordnen...",&dialog);eventEditor->setObjectName("native-form-event-bindings");propertyButtons->addWidget(eventEditor);
     auto* fieldEditor=new QPushButton("Feldeigenschaften…",&dialog);fieldEditor->setObjectName("native-form-field-properties");propertyButtons->addWidget(fieldEditor);outer->addLayout(propertyButtons);
     connect(eventEditor,&QPushButton::clicked,&dialog,[&] {
@@ -3751,10 +3778,11 @@ void MainWindow::editReport(const QString& existingName) {
     dateGrouping->setCurrentIndex(dateGrouping->findData(previousDateGrouping.toInt(-1)));dateGrouping->setToolTip("Wochen: nur ausdrücklich gewählte US-Einstellung, Intervall 1; Jahresgrenzen bleiben ungeprüft.");outer->addWidget(dateGrouping);
     auto startView=std::make_shared<QJsonObject>(old.value("start_view").toObject());
     try {(void)linaccess::nativeSourceView(old.value("start_view"));}catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));return;}
-    auto displayDraft=std::make_shared<QJsonObject>();
+    auto displayDraft=std::make_shared<QJsonObject>();auto layoutDraft=std::make_shared<QJsonObject>();
     auto* sourceViewButton=new QPushButton("Startfilter und Sortierung…",&dialog);sourceViewButton->setObjectName("native-report-source-view");
     auto* fieldEditor=new QPushButton("Feldeigenschaften…",&dialog);fieldEditor->setObjectName("native-report-field-properties");
-    auto* displayButtons=new QHBoxLayout;displayButtons->addWidget(sourceViewButton);displayButtons->addWidget(fieldEditor);outer->addLayout(displayButtons);
+    auto* reportLayout=new QPushButton("Visueller Detailentwurf…",&dialog);reportLayout->setObjectName("native-report-visual-layout");
+    auto* displayButtons=new QHBoxLayout;displayButtons->addWidget(sourceViewButton);displayButtons->addWidget(fieldEditor);displayButtons->addWidget(reportLayout);outer->addLayout(displayButtons);
     connect(sourceViewButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,startView,checkProject] {
         try {checkProject();const auto captured=sql->toPlainText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(sql->toPlainText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings);});checkProject();if(result && *result!=*startView) {*startView=*result;dialog.setWindowModified(true);}}
         catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
@@ -3821,7 +3849,7 @@ void MainWindow::editReport(const QString& existingName) {
     auto* row=new QHBoxLayout; auto* preview=addButton(row,"Vorschau"); preview->setObjectName("native-report-preview");
     auto* pdf=addButton(row,"PDF exportieren");pdf->setObjectName("native-report-export-pdf"); auto* save=addButton(row,"Speichern"); save->setObjectName("native-report-save"); outer->addLayout(row);
     installDesignerSaveShortcut(dialog,save);
-    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,runningGrow,runningNull,pageBreak,headerBreak,footerExpression,footerFormat,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft] {
+    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,runningGrow,runningNull,pageBreak,headerBreak,footerExpression,footerFormat,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft,layoutDraft] {
         checkProject();auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool changedSource=content.value("sql").toString()!=sql->toPlainText();
         if(changedSource || !content.contains("field_captions") || !content.contains("field_formats")) {
@@ -3837,6 +3865,8 @@ void MainWindow::editReport(const QString& existingName) {
         if(displayDraft->value("source").toString()==sql->toPlainText() && displayDraft->contains("captions")) {
             content.insert("field_captions",displayDraft->value("captions").toObject());content.insert("field_formats",displayDraft->value("formats").toObject());
         }
+        if(changedSource)content.remove("field_layout");
+        if(layoutDraft->value("source").toString()==sql->toPlainText() && layoutDraft->contains("layout"))content.insert("field_layout",layoutDraft->value("layout").toObject());
         content.insert("title",title->text()); content.insert("sql",sql->toPlainText());
         if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);
         if(visual->value("sql_sha256").toString()==hash(sql->toPlainText()))content.insert("visual_query",*visual);else content.remove("visual_query");
@@ -3850,6 +3880,17 @@ void MainWindow::editReport(const QString& existingName) {
         content.insert("footer_force_new_page",footerBreak->currentIndex());
         content.insert("language","vba_subset_experimental"); return content;
     };
+    connect(reportLayout,&QPushButton::clicked,&dialog,[this,&dialog,sql,definition,layoutDraft,checkProject] {
+        try {
+            checkProject();const auto captured=sql->toPlainText();const auto shape=documentFieldShape(db_,captured);const auto prior=definition();
+            const auto originalLayout=prior.value("field_layout");const auto geometry=linaccess::nativeReportDetailGeometry(shape.columns,originalLayout);const auto captions=prior.value("field_captions").toObject();
+            QList<linaccess::NativeLayoutElement> elements;for(int i=0;i<shape.columns.size();++i){const auto field=shape.columns[i];elements.append({field,captions.value(field.toCaseFolded()).toString(field),"TextBox",{},geometry.fields[i],QSize(1,1),i,-1});}
+            const auto candidate=[&](const QList<linaccess::NativeLayoutElement>& draft){auto positions=originalLayout.toObject();for(int i=0;i<draft.size();++i)if(draft[i].rect!=geometry.fields[i]){const auto r=draft[i].rect;positions.insert(draft[i].name.toCaseFolded(),QJsonObject{{"left",r.x()},{"top",r.y()},{"width",r.width()},{"height",r.height()}});}return positions;};
+            if(!linaccess::editNativeFormLayout(&dialog,elements,[&](const auto& draft){(void)linaccess::nativeReportDetailGeometry(shape.columns,candidate(draft));}))return;
+            checkProject();const auto now=documentFieldShape(db_,captured);if(sql->toPlainText()!=captured || now.source!=shape.source || now.columns!=shape.columns || now.types!=shape.types)throw linaccess::VbaRuntimeError(3420,"Berichtsdatenquelle wurde geändert.");
+            const auto positions=candidate(elements);if(positions!=originalLayout.toObject()){*layoutDraft=QJsonObject{{"source",captured},{"layout",positions}};dialog.setWindowModified(true);}
+        }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
+    });
     connect(fieldEditor,&QPushButton::clicked,&dialog,[this,&dialog,sql,definition,displayDraft,checkProject] {
         try {
             checkProject();const auto captured=sql->toPlainText();const auto shape=documentFieldShape(db_,captured);const auto prior=definition();

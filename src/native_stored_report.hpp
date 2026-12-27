@@ -8,11 +8,28 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
+#include <QRect>
 #include <algorithm>
+#include <cmath>
 #include <QSqlQuery>
 
 namespace linaccess {
 struct NativeStoredReport { QString name; QByteArray layout,code; QString recordSource; bool parameterized{}; };
+struct NativeReportDetailGeometry {QList<QRect> fields;int width{},height{360};};
+inline NativeReportDetailGeometry nativeReportDetailGeometry(const QStringList& columns,const QJsonValue& value) {
+    if(columns.isEmpty() || columns.size()>32)throw VbaRuntimeError(3251,"Native report supports 1-32 columns");
+    if(!value.isUndefined() && !value.isObject())throw VbaRuntimeError(5,"Invalid native report field layout");const auto positions=value.toObject();QSet<QString> keys;
+    for(const auto& column:columns)keys.insert(column.toCaseFolded());for(auto it=positions.begin();it!=positions.end();++it)if(!keys.contains(it.key()) || !it.value().isObject())throw VbaRuntimeError(3251,"Report field layout does not match the source");
+    const int width=qMax(900,9000/int(columns.size()));NativeReportDetailGeometry result;result.width=width*columns.size();
+    for(int i=0;i<columns.size();++i) {
+        const auto placement=positions.value(columns[i].toCaseFolded()).toObject();const QStringList allowed{"left","top","width","height"};for(auto it=placement.begin();it!=placement.end();++it)if(!allowed.contains(it.key()))throw VbaRuntimeError(3251,"Unsupported report geometry property");
+        const auto number=[&](const QString& key,int fallback,int minimum){const auto v=placement.value(key);if(v.isUndefined())return fallback;const auto n=v.toDouble(-1);if(!v.isDouble() || !std::isfinite(n) || std::floor(n)!=n || n<minimum || n>30000)throw VbaRuntimeError(5,"Invalid report field geometry");return static_cast<int>(n);};
+        const QRect rect(number("left",i*width+30,0),number("top",30,0),number("width",width-60,1),number("height",270,1));
+        if(rect.x()+rect.width()+30>30000 || rect.y()+rect.height()+60>30000)throw VbaRuntimeError(5,"Report field extends beyond supported layout bounds");result.fields.append(rect);result.width=qMax(result.width,rect.x()+rect.width()+30);result.height=qMax(result.height,rect.y()+rect.height()+60);
+    }
+    return result;
+}
+
 inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& definition,QSqlDatabase database) {
     const auto quoted=[](QString value) {
         if (value.contains('\r') || value.contains('\n') || value.contains(QChar(0)))
@@ -109,7 +126,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     const auto bytes=code.toUtf8(); const auto analysis=analyzeVba(preprocessVbaConditional(std::string_view(bytes.constData(),bytes.size())));
     QSet<QString> procedures;
     for (const auto& procedure:analysis.procedures) procedures.insert(QString::fromStdString(procedure.name).toCaseFolded());
-    const int width=qMax(900,9000/int(columns.size())),reportWidth=width*columns.size();
+    const auto detailGeometry=nativeReportDetailGeometry(columns,definition.value("field_layout"));const int reportWidth=detailGeometry.width;
     QStringList lines{"Begin Report","Caption ="+quoted(definition.value("title").toString(name)),"Width ="+QString::number(reportWidth)};
     lines+=nativeSourceViewProperties(sourceView,quoted);
     lines<<"PageHeader ="+QString::number(pageHeader)<<"PageFooter ="+QString::number(pageFooter);
@@ -126,7 +143,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         <<"Height =450"<<"FontWeight =700"<<"End"<<"End"<<"Begin PageHeader"<<"Height =450";
     for (int i=0;i<columns.size();++i)
         lines<<"Begin Label"<<"Name ="+quoted(unique("label_"+columns[i]))<<"Caption ="+quoted(captions.value(columns[i].toCaseFolded()).toString(columns[i]))
-            <<"Left ="+QString::number(i*width+30)<<"Width ="+QString::number(width-60)<<"Height =300"<<"End";
+            <<"Left ="+QString::number(detailGeometry.fields[i].x())<<"Width ="+QString::number(detailGeometry.fields[i].width())<<"Height =300"<<"End";
     lines<<"End";
     for(int level=0;level<groups.size();++level) if(groups[level].header) {
         const auto& group=groups[level];lines<<"Begin BreakHeader"<<"Name ="+quoted(unique("native_group_header_section_"+QString::number(level)))<<"BreakLevel ="+QString::number(level)<<"Height =450"<<"KeepTogether =-1"<<"RepeatSection ="+QString::number(group.repeatHeader ? -1 : 0)
@@ -135,7 +152,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         if(const auto format=formats.value(group.field.toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native report group Format");lines<<"Format ="+quoted(format.toString());}
         lines<<"End"<<"End";
     }
-    lines<<"Begin Section"<<"Height =360";
+    lines<<"Begin Section"<<"Height ="+QString::number(detailGeometry.height);
     if(!forceValue.isUndefined()) lines<<"ForceNewPage ="+QString::number(force);
     for (int i=0;i<columns.size();++i) {
         const bool running=!runningField.isEmpty() && columns[i].compare(runningField,Qt::CaseInsensitive)==0;
@@ -143,7 +160,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         if(const auto format=formats.value(columns[i].toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native report field Format");lines<<"Format ="+quoted(format.toString());}
         if(running) {lines<<"RunningSum ="+QString::number(runningMode);if(runningGrow)lines<<"CanGrow =-1";}
         else if(definition.value("can_grow").toBool()) lines<<"CanGrow =-1";
-        lines<<"Left ="+QString::number(i*width+30)<<"Top =30"<<"Width ="+QString::number(width-60)<<"Height =270"<<"End";
+        lines<<"Left ="+QString::number(detailGeometry.fields[i].x())<<"Top ="+QString::number(detailGeometry.fields[i].y())<<"Width ="+QString::number(detailGeometry.fields[i].width())<<"Height ="+QString::number(detailGeometry.fields[i].height())<<"End";
     }
     lines<<"End";
     for(int level=groups.size()-1;level>=0;--level) if(!groups[level].footer.isEmpty()) {

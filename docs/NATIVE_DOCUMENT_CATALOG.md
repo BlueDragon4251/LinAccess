@@ -450,3 +450,21 @@ respectively render tabs, palette-based buttons and a hidden tab strip for
 wizard-like forms. Hidden-strip mode blocks user Ctrl+Tab switching while
 programmatic Value still selects a page silently. Button appearance is native
 Qt, not an Access pixel match; MultiRow and fixed tab dimensions remain open.
+
+The native form designer now has a visual layout dialog for bound fields and
+additional controls. The canvas uses actual twip coordinates; dragging moves
+an element, and its bottom-right handle changes width and height. Moving a tab
+container translates its pages and all contained controls as one group. Select
+a page in the layout dialog to arrange only that page's controls inside its
+bounds. The existing precise field/control property editors still handle page
+geometry and other properties. Invalid proposed geometry is rejected by the
+same native control validation before accepting; Cancel keeps the old draft,
+and the accepted layout is a single undo/redo step in the form designer.
+
+Native report detail fields can be arranged in the same visual layout dialog.
+The report stores the exact validated detail field geometry against its current
+SQL source, aligns the column headings with the detail fields and expands the
+detail section and report width as necessary. Changing SQL invalidates stale
+geometry rather than guessing field mappings. The native PDF uses this layout;
+header/footer/group section geometry and complete Access report designer
+semantics remain outside this bounded detail-field editor.
