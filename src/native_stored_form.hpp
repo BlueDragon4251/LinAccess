@@ -17,6 +17,8 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlError>
+#include <QSqlDriver>
+#include <sqlite3.h>
 #include <QSqlRecord>
 #include <QSqlIndex>
 #include <array>
@@ -176,14 +178,31 @@ inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,cons
     if(!directChild && (editExisting || addNew || deleteExisting || database.tables(QSql::Tables).contains(child,Qt::CaseInsensitive)))throw VbaRuntimeError(3251,"Linked editing requires a distinct writable physical child table");
     const auto pk=database.primaryIndex(master);if(pk.count()!=1 || pk.fieldName(0).compare(masterField,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3251,"Linked master requires a single primary-key field");
     static const QSet<QString> integer{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","SMALLINT","TINYINT"};
+    static const QRegularExpression textShape("^(TEXT|(?:VAR)?CHAR(?:\\s*\\(\\s*[0-9]+\\s*\\))?)$");
     const auto verify=[&](const QString& table,const QString& field){
         QSqlQuery check(database);check.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE");check.addBindValue(table);if(!check.exec() || check.next())throw VbaRuntimeError(3251,"Linked table must not be shadowed");check.finish();
         check.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");check.addBindValue(table);if(!check.exec() || !check.next())throw VbaRuntimeError(3251,"Linked table unavailable");check.finish();
-        if(!integer.contains(sqliteColumnTypes(database,table).value(field.toCaseFolded()).toUpper()))throw VbaRuntimeError(3251,"Linked fields must be ordinary integers");
-    };verify(master,masterField);
-    NativeLinkedSubform result{master,masterField,child,childField,editExisting,addNew,deleteExisting,false,{},{}};
-    if(directChild)verify(child,childField);
-    else {
+        const auto type=sqliteColumnTypes(database,table).value(field.toCaseFolded()).trimmed().toUpper();
+        if(integer.contains(type))return QString("integer");
+        if(textShape.match(type).hasMatch())return QString("text");
+        throw VbaRuntimeError(3251,"Linked fields must be ordinary integers or proven text");
+    };
+    const auto masterType=verify(master,masterField);const bool textKey=masterType=="text";
+    NativeLinkedSubform result{master,masterField,child,childField,editExisting,addNew,deleteExisting,false,textKey,{},{}};
+    if(directChild) {
+        if(verify(child,childField)!=masterType)throw VbaRuntimeError(3251,"Master/child link types must match");
+        if(textKey) {
+            // Do not guess Jet locale equivalence or collapse distinct native
+            // text master keys via a different child collation.
+            const auto handle=database.driver()->handle();
+            if(!handle.isValid() || QByteArray(handle.typeName())!="sqlite3*")throw VbaRuntimeError(3251,"Text link collation proof unavailable");
+            auto* connection=*static_cast<sqlite3* const*>(handle.constData());if(!connection)throw VbaRuntimeError(3251,"Text link connection unavailable");
+            const auto prove=[&](const QString& table,const QString& field,bool primary){const char* collation=nullptr;int notNull=0,pk=0;
+                if(sqlite3_table_column_metadata(connection,"main",table.toUtf8().constData(),field.toUtf8().constData(),nullptr,&collation,&notNull,&pk,nullptr)!=SQLITE_OK || !collation || QByteArray(collation)!="BINARY" || (primary && (!notNull || !pk)))throw VbaRuntimeError(3251,"Text links require a non-Null primary key and BINARY collation");};
+            prove(master,masterField,true);prove(child,childField,false);
+        }
+    } else {
+        if(textKey)throw VbaRuntimeError(3251,"Text query link collation is not proven");
         // Read-only named selection: prove an actual exposed integer link
         // column; never invent a missing query or bind an implicit parameter.
         const auto source=accessQuerySource(database,child);const auto plan=compileAccessQuery(source);
@@ -198,11 +217,22 @@ inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,cons
         const auto fields=database.record(child);QSet<QString> used;for(int i=0;i<fields.count();++i)used.insert(fields.fieldName(i).toCaseFolded());
         QString parameter="LinkedMasterValue";int suffix=0;while(used.contains(parameter.toCaseFolded()))parameter="LinkedMasterValue"+QString::number(++suffix);
         auto table=child;table.replace(']',"]]");
-        result.parameterName=parameter.toCaseFolded();result.querySource="PARAMETERS "+parameter+" Long; SELECT * FROM ["+table+"] WHERE ["+childField+"]="+parameter;
+        result.parameterName=parameter.toCaseFolded();result.querySource="PARAMETERS "+parameter+(textKey?" Text; SELECT * FROM [":" Long; SELECT * FROM [")+table+"] WHERE ["+childField+"]="+parameter;
         const auto proof=nativeFormQueryWriteProof(database,result.querySource);
         if(!proof.parameterized || !proof.completeUnaliased || proof.table.compare(child,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3251,"Linked child write proof unavailable");
     }
     return result;
+}
+inline std::optional<QVariant> checkedLinkedMasterValue(const QVariant& cell,const NativeLinkedSubform& link) {
+    if(cell.isNull() || !cell.isValid())return {};
+    if(link.textKey) {
+        if(cell.metaType().id()!=QMetaType::QString)return {};
+        const auto value=cell.toString();if(value.size()>255 || !value.isValidUtf16() || value.contains(QChar::Null))return {};
+        return QVariant(value);
+    }
+    bool valid=false;const auto value=cell.toLongLong(&valid);const auto kind=cell.metaType().id();
+    if(!valid || (kind!=QMetaType::Int && kind!=QMetaType::LongLong) || value<std::numeric_limits<qint32>::min() || value>std::numeric_limits<qint32>::max())return {};
+    return QVariant(static_cast<qint32>(value));
 }
 // Author only existing native subform sources. Inspect their saved
 // definitions without instantiating any form, running VBA or opening rows.

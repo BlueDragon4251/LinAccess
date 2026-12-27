@@ -366,3 +366,11 @@ master and ingredient link metadata but its local table list lacks
 `2_tbl_Nährwerte` and its saved objects lack `333_qry_NährwerteProRezProPerson`.
 Those absent sources are not fabricated; their original linked workflows
 remain unverified.
+
+Direct physical links also support ordinary Text master/child fields when
+the master is a single non-Null primary key and native column metadata
+proves BINARY collation on both fields. The bounded raw text key preserves
+case, quoted characters and empty text distinct from Null. Existing-row
+updates and inserted membership use the checked Text parameter path;
+read-only selection quotes the raw value as one literal. Text-link query
+projections and general Jet locale/collation parity remain unsupported.

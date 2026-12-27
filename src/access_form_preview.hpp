@@ -227,7 +227,7 @@ private:
     QSqlDatabase db_;
     std::optional<linaccess::NativeDocumentParameters> recordParameters_;
     std::optional<linaccess::NativeLinkedSubform> linkedSubform_;
-    std::optional<qint32> linkedValue_;
+    std::optional<QVariant> linkedValue_;
     bool reportManualParameters_{};
     QString loadedReportSourceSql_;
     quint64 windowSequence_{};

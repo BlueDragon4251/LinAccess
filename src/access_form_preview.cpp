@@ -2493,7 +2493,12 @@ void AccessFormPreview::loadRecords() {
                     if(verified.querySource!=link.querySource)throw linaccess::VbaRuntimeError(3420,"Linked query definition changed; reopen the parent");
                     // Mandatory predicate is not the editable Filter property.
                     // An unknown/new master may never expose unfiltered rows.
-                    const auto condition=linkedValue_?"["+link.childField+"]="+QString::number(*linkedValue_):QString("False");
+                    QString condition="False";
+                    if(linkedValue_) {
+                        auto literal=linkedValue_->toString();
+                        if(link.textKey) {literal.replace("'","''");literal="'"+literal+"'";}
+                        condition="["+link.childField+"]="+literal;
+                    }
                     plan=linaccess::filterAccessQueryPlan(db_,plan,condition);
                 }
                 if (filterOn_) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
@@ -2874,16 +2879,15 @@ void AccessFormPreview::loadRecord() {
     initializeControlDefaults(false);
     applyControlStates();
     for(auto child:subforms_)if(child && child->linkedSubform_) {
-        const auto& link=*child->linkedSubform_;std::optional<qint32> master;
+        const auto& link=*child->linkedSubform_;std::optional<QVariant> master;
         const int row=currentRecordIndex_-1,field=columnIndex(link.masterField,dataColumns_);
         if(dataSourceAvailable_ && layout_.recordSource.trimmed()==link.masterTable && row>=0 && row<recordRows_.size() && field>=0) {
-            const auto cell=recordRows_[row].value(field);const auto kind=cell.metaType().id();bool valid=false;const auto value=cell.toLongLong(&valid);
-            if(!cell.isNull() && (kind==QMetaType::Int || kind==QMetaType::LongLong) && valid && value>=std::numeric_limits<qint32>::min() && value<=std::numeric_limits<qint32>::max())master=static_cast<qint32>(value);
+            master=linaccess::checkedLinkedMasterValue(recordRows_[row].value(field),link);
         }
         if(child->linkedValue_!=master) {
             if(child->dirty_) {child->status_->setText("Hauptdatensatz geändert: Entwurf erhalten; zum ursprünglichen Datensatz zurückkehren oder Änderung rückgängig machen.");continue;}
             child->linkedValue_=master;
-            if(link.editExisting)child->recordParameters_->values[link.parameterName]=master?QVariant(*master):QVariant{};
+            if(link.editExisting)child->recordParameters_->values[link.parameterName]=master?*master:QVariant{};
             child->loadRecords();
             // Exactly one accepted relink decision owns Current dispatch;
             // loadRecords itself is also used for saves and startup.
@@ -3001,9 +3005,9 @@ void AccessFormPreview::checkPhysicalRecordSource() const {
         if(!parent || !parent->dataSourceAvailable_ || parent->layout_.recordSource.trimmed()!=link.masterTable || !linkedValue_)throw linaccess::VbaRuntimeError(3420,"Linked master is unavailable");
         const int row=parent->currentRecordIndex_-1,field=columnIndex(link.masterField,parent->dataColumns_);
         if(row<0 || row>=parent->recordRows_.size() || field<0)throw linaccess::VbaRuntimeError(3420,"Linked master is not persisted");
-        const auto cell=parent->recordRows_[row].value(field);bool valid=false;const auto value=cell.toLongLong(&valid);
-        if(cell.isNull() || !valid || (cell.metaType().id()!=QMetaType::Int && cell.metaType().id()!=QMetaType::LongLong) || value!=*linkedValue_)throw linaccess::VbaRuntimeError(3420,"Linked master changed");
-        if(!query.prepare("SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+sqlIdentifier(link.masterField)+"=?"))throw linaccess::VbaRuntimeError(3146,"Linked master proof unavailable");
+        const auto value=linaccess::checkedLinkedMasterValue(parent->recordRows_[row].value(field),link);
+        if(value!=linkedValue_)throw linaccess::VbaRuntimeError(3420,"Linked master changed");
+        if(!query.prepare("SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+sqlIdentifier(link.masterField)+" COLLATE BINARY IS ?"))throw linaccess::VbaRuntimeError(3146,"Linked master proof unavailable");
         query.addBindValue(*linkedValue_);if(!query.exec() || !query.next())throw linaccess::VbaRuntimeError(3420,"Linked master no longer exists");query.finish();
     }
     if(layout_.nativeQueryUpdateOnly){
