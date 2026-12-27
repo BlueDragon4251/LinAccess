@@ -85,3 +85,14 @@ bounds remain active. General calculated CanGrow fields are still refused
 because they may depend on page state. Native report design has a separate
 optional `running_sum_can_grow` setting, disabled by default; existing
 reports retain their fixed running textbox layout even if other fields grow.
+
+## Explicit zero policy for missing amounts
+
+The optional `running_sum_null_as_zero` native setting generates `=Nz([field],0)`
+for proven ordinary numeric fields, and `=CCur(Nz([field],0))` for Currency, so
+zero and the original exact amount use the same Currency subtype. Existing
+reports retain their previous behavior: unconverted Null is refused instead
+of silently guessing its contribution. The simple generated expressions also
+permit an empty report when the physical numeric source field is unambiguous.
+Other calculated running expressions still need actual row evaluation. This
+is explicit native authoring support, not an Access 2003 Null-behavior oracle.

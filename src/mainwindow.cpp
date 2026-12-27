@@ -3783,6 +3783,11 @@ void MainWindow::editReport(const QString& existingName) {
     auto* runningGrow=new QCheckBox("Laufende Summe bei Bedarf vertikal erweitern",&dialog);runningGrow->setObjectName("native-report-running-cangrow");runningGrow->setChecked(oldRunningGrow.toBool());
     runningGrow->setEnabled(!runningField->text().trimmed().isEmpty());
     connect(runningField,&QLineEdit::textChanged,&dialog,[runningGrow](const QString& text){runningGrow->setEnabled(!text.trimmed().isEmpty());});outer->addWidget(runningGrow);
+    const auto oldRunningNull=old.value("running_sum_null_as_zero");
+    if(!oldRunningNull.isUndefined() && !oldRunningNull.isBool()) {messageError(this,"Die gespeicherte Null-Behandlung der laufenden Summe ist ungültig.");return;}
+    auto* runningNull=new QCheckBox("Fehlende Werte (NULL) ausdrücklich als 0 summieren",&dialog);runningNull->setObjectName("native-report-running-null-as-zero");runningNull->setChecked(oldRunningNull.toBool());
+    runningNull->setEnabled(!runningField->text().trimmed().isEmpty());
+    connect(runningField,&QLineEdit::textChanged,&dialog,[runningNull](const QString& text){runningNull->setEnabled(!text.trimmed().isEmpty());});outer->addWidget(runningNull);
     auto* pageHeaderMode=new QComboBox(&dialog);pageHeaderMode->setObjectName("native-report-page-header-mode");
     auto* pageFooterMode=new QComboBox(&dialog);pageFooterMode->setObjectName("native-report-page-footer-mode");
     const QStringList pageModes{"Auf allen Seiten","Nicht mit Berichtskopf","Nicht mit Berichtsfuß","Nicht mit Berichtskopf oder Berichtsfuß"};
@@ -3814,7 +3819,7 @@ void MainWindow::editReport(const QString& existingName) {
     auto* row=new QHBoxLayout; auto* preview=addButton(row,"Vorschau"); preview->setObjectName("native-report-preview");
     auto* pdf=addButton(row,"PDF exportieren");pdf->setObjectName("native-report-export-pdf"); auto* save=addButton(row,"Speichern"); save->setObjectName("native-report-save"); outer->addLayout(row);
     installDesignerSaveShortcut(dialog,save);
-    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,runningGrow,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft] {
+    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,runningGrow,runningNull,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft] {
         checkProject();auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool changedSource=content.value("sql").toString()!=sql->toPlainText();
         if(changedSource || !content.contains("field_captions") || !content.contains("field_formats")) {
@@ -3834,7 +3839,7 @@ void MainWindow::editReport(const QString& existingName) {
         if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);
         if(visual->value("sql_sha256").toString()==hash(sql->toPlainText()))content.insert("visual_query",*visual);else content.remove("visual_query");
         content.insert("vba",vba->toPlainText()); content.insert("can_grow",canGrow->isChecked());
-        content.insert("running_sum_field",runningField->text().trimmed());content.insert("running_sum_mode",runningMode->currentData().toInt());content.insert("running_sum_can_grow",runningGrow->isEnabled() && runningGrow->isChecked());
+        content.insert("running_sum_field",runningField->text().trimmed());content.insert("running_sum_mode",runningMode->currentData().toInt());content.insert("running_sum_can_grow",runningGrow->isEnabled() && runningGrow->isChecked());content.insert("running_sum_null_as_zero",runningNull->isEnabled() && runningNull->isChecked());
         content.insert("groups",*groups);const int dateMode=dateGrouping->currentData().toInt();if(dateMode<0) content.remove("date_grouping");else content.insert("date_grouping",dateMode);
         content.insert("page_header",pageHeaderMode->currentIndex());content.insert("page_footer",pageFooterMode->currentIndex());
         content.insert("detail_force_new_page",pageBreak->currentIndex());

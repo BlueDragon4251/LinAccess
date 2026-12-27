@@ -2,6 +2,7 @@
 #include "access_format.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_report_aggregate.hpp"
+#include "native_report_running.hpp"
 #include "native_report_grouping.hpp"
 #include "vba_qt_value.hpp"
 #include <QAction>
@@ -54,36 +55,6 @@ QString missingReportGroupSettings(const linaccess::AccessFormLayout& layout) {
     if(names.isEmpty()) return {};
     return QString("Der Bericht kann nicht gedruckt werden. Im Layout fehlen Angaben zur Gruppierung (%1).").arg(names.join(", "));
 }
-
-// A running expression reads only the sorted source row. Looking up controls
-// here could reuse another row's displayed value or a partially built prefix.
-class RunningSumRow final : public linaccess::VbaHost {
-public:
-    RunningSumRow(const QStringList& columns,const QMap<QString,QString>& types,const QVariantList& row)
-        : columns_(columns),types_(types),row_(row) {}
-    linaccess::VbaValue expressionValue(std::string_view name,bool reference) override {
-        if(reference) unsupported();
-        const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
-        int column=-1;
-        for(int i=0;i<columns_.size();++i) if(columns_[i].toCaseFolded()==key) {
-            if(column>=0) unsupported();
-            column=i;
-        }
-        if(column<0 || column>=row_.size()) unsupported();
-        return linaccess::qtFieldValue(row_[column],types_.value(key));
-    }
-    std::optional<std::string> field(std::string_view) override { unsupported(); }
-    void setField(std::string_view,std::optional<std::string>) override { unsupported(); }
-    void message(std::string_view) override { unsupported(); }
-    void saveRecord() override { unsupported(); }
-private:
-    [[noreturn]] static void unsupported() {
-        throw linaccess::VbaRuntimeError(3251,"RunningSum requires unambiguous scalar source fields");
-    }
-    const QStringList& columns_;
-    const QMap<QString,QString>& types_;
-    const QVariantList& row_;
-};
 
 class NativeReportPageView final : public QWidget {
 public:
@@ -491,11 +462,22 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if(!counter && field.startsWith('=')) {
                 // Keep page state, nested aggregates and impure functions out of
                 // the prefix pass. The Access parser handles syntax and types.
-                static const QRegularExpression allowed(
-                    R"(\A(?:\[[^\[\]]+\]|(?:CCur|Nz)(?=\s*\()|[\s0-9+*,()-])+\z)",
-                    QRegularExpression::CaseInsensitiveOption);
                 const auto source=field.mid(1);
-                if(recordRows_.isEmpty() || source.size()>512 || !source.contains('[') || !allowed.match(source).hasMatch()) return false;
+                if(!linaccess::checkedRunningExpression(source))return false;
+                if(recordRows_.isEmpty()) {
+                    // A simple explicit Nz of a proven numeric field needs no
+                    // row to prove its source. Other calculated expressions
+                    // still require actual numeric evaluation on a row.
+                    static const QRegularExpression zero(R"(^Nz\(\[([^\[\]]+)\],0\)$)",QRegularExpression::CaseInsensitiveOption);
+                    static const QRegularExpression moneyZero(R"(^CCur\(Nz\(\[([^\[\]]+)\],0\)\)$)",QRegularExpression::CaseInsensitiveOption);
+                    const auto currency=moneyZero.match(source);const auto plain=zero.match(source);const auto matched=currency.hasMatch()?currency:plain;
+                    if(!matched.hasMatch())return false;
+                    int column=-1;for(int i=0;i<dataColumns_.size();++i)if(dataColumns_[i].compare(matched.captured(1),Qt::CaseInsensitive)==0){if(column>=0)return false;column=i;}
+                    if(column<0)return false;
+                    const auto type=dataTypes_.value(dataColumns_[column].toCaseFolded(),dataColumnTypes_.value(column)).trimmed().toUpper();
+                    const bool money=type=="CURRENCY_TICKS" || type=="CURRENCY_REAL";
+                    if(currency.hasMatch()!=money || !(money || QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","REAL","DOUBLE","SINGLE_REAL"}.contains(type)))return false;
+                }
                 expression=source.toStdString();
             } else if(!counter) {
                 if(field.startsWith('[') && field.endsWith(']')) field=field.mid(1,field.size()-2);
@@ -512,8 +494,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                 if(counter) value=linaccess::VbaValue::integer(1);
                 else if(column>=0) value=linaccess::qtFieldValue(row[column],dataTypes_.value(dataColumns_[column].toCaseFolded()));
                 else {
-                    RunningSumRow host(dataColumns_,dataTypes_,row);
-                    value=linaccess::evaluateAccessExpression(expression,host);
+                    value=linaccess::evaluateRunningExpression(QString::fromStdString(expression),dataColumns_,dataTypes_,row);
                 }
                 if(value.kind!=linaccess::VbaValue::Kind::Number && value.kind!=linaccess::VbaValue::Kind::Currency && value.kind!=linaccess::VbaValue::Kind::Decimal) return false;
                 sum.add(value);values.append(std::make_shared<linaccess::VbaValue>(sum.result()));

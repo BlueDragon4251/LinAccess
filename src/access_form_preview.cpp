@@ -18,6 +18,7 @@
 #include "native_report_metadata.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_report_aggregate.hpp"
+#include "native_report_running.hpp"
 #include "native_domain_lookup.hpp"
 #include <QTextBlock>
 #include <QTextLayout>
@@ -2803,6 +2804,7 @@ void AccessFormPreview::loadRecord() {
         const int row=currentRecordIndex_-1;
         if(row<0 || row>=it.value().size()) continue;
         auto* widget=controls_.value(it.key()).data();const auto& value=*it.value()[row];
+        if(widget) {widget->setProperty("la_calculation_error",0);widget->setProperty("la_error_number",0);widget->setProperty("la_null",false);widget->setProperty("la_vba_kind",static_cast<int>(value.kind));}
         displayFormattedControl(widget,it.key(),value,QString::fromStdString(value.asText()));
     }
     dirty_ = false; insertionStarted_=false; pendingControls_.clear(); editOriginals_.clear();
@@ -3421,11 +3423,20 @@ linaccess::VbaValue AccessFormPreview::calculatedControlValue(const QString& nam
             throw linaccess::VbaRuntimeError(2455,"Circular calculated control reference");
         QScopedValueRollback<QSet<QString>> guard(calculatingControls_);
         calculatingControls_.insert(key);
-        QString expression;
+        QString expression;bool running=false;
         for (const auto& control : layout_.controls)
-            if (control.name.compare(name,Qt::CaseInsensitive)==0) expression=control.controlSource.trimmed().mid(1);
-        PreviewVbaHost host(*const_cast<AccessFormPreview*>(this));
-        const auto value=linaccess::evaluateAccessExpression(expression.toUtf8().toStdString(),host);
+            if (control.name.compare(name,Qt::CaseInsensitive)==0) {expression=control.controlSource.trimmed().mid(1);running=layout_.kind==linaccess::AccessDocumentKind::Report && control.runningSum;}
+        linaccess::VbaValue value;
+        if(running) {
+            // A calculated running control may share its name with the
+            // physical field, so preview evaluation must not resolve itself.
+            if(!linaccess::checkedRunningExpression(expression))throw linaccess::VbaRuntimeError(3251,"Unsupported running sum expression");
+            const int row=currentRecordIndex_-1;
+            if(row>=0 && row<recordRows_.size())value=linaccess::evaluateRunningExpression(expression,dataColumns_,dataTypes_,recordRows_[row]);
+        } else {
+            PreviewVbaHost host(*const_cast<AccessFormPreview*>(this));
+            value=linaccess::evaluateAccessExpression(expression.toUtf8().toStdString(),host);
+        }
         if (value.kind==linaccess::VbaValue::Kind::Error) {
             formattedControlValues_.remove(key);widget->setProperty("la_format_error",0);
             setText(widget,"#Fehler ("+QString::number(value.errorNumber)+")");

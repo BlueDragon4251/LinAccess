@@ -1096,6 +1096,38 @@ End)GROWING";
         // The first subtraction loses one tick if either operand uses Double.
         assert(query.exec("CREATE TABLE native_running_values(id INTEGER PRIMARY KEY, amount CURRENCY_TICKS, adjustment CURRENCY_TICKS)"));
         assert(query.exec("INSERT INTO native_running_values VALUES(1,9007199254840993,9007199254740992),(2,NULL,0),(3,400004,0)"));
+        // A newly authored report can explicitly turn Null into typed zero;
+        // raw unconverted Null continues to fail as tested above. Include a
+        // leading Null, an interior Null and exact ticks beyond Double.
+        assert(query.exec("INSERT INTO native_running_values VALUES(0,NULL,0)"));query.finish();
+        QJsonObject zeroDefinition{{"sql","SELECT id,amount FROM native_running_values ORDER BY id"},{"running_sum_field","amount"},{"running_sum_null_as_zero",true},{"running_sum_can_grow",true},{"field_formats",QJsonObject{{"amount","0.0000"}}}};
+        auto zeroPacket=linaccess::nativeStoredReport("Native nullable running sum",zeroDefinition,db);
+        const auto zeroLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(zeroPacket.layout));bool foundZero=false;for(const auto& control:zeroLayout.controls)if(control.name=="amount"){assert(control.controlSource=="=CCur(Nz([amount],0))" && control.runningSum==2 && control.canGrow);foundZero=true;}assert(foundZero);
+        const auto zeroPdf=output.filePath("native-nullable-running.pdf");
+        {
+            AccessFormPreview zeroReport(zeroPacket.name,zeroPacket.layout,zeroPacket.code,db,nullptr,false,{}, {},0,-1,zeroPacket.recordSource);
+            assert(zeroReport.hasDataSource());
+            if(!zeroReport.exportReportPdf(zeroPdf)) {
+                auto* field=zeroReport.findChild<QLineEdit*>("access-control-amount");
+                std::cerr<<"nullable running diagnostic: pages="<<zeroReport.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()<<" calc="<<field->property("la_calculation_error").toInt()<<" format="<<field->property("la_format_error").toInt()<<" text="<<field->text().toStdString()<<" geometry="<<field->geometry().width()<<"x"<<field->geometry().height()<<" type="<<field->property("la_sql_type").toString().toStdString()<<"\n";
+                assert(false);
+            }
+            if(!reader.isEmpty()) {
+                QProcess process;process.start(reader,{"-layout",zeroPdf,"-"});assert(process.waitForFinished(10000) && process.exitCode()==0);
+                const auto extracted=QString::fromUtf8(process.readAllStandardOutput());
+                assert(extracted.contains("0.0000") && extracted.count("900719925484.0993")==2 && extracted.contains("900719925524.0997"));
+            }
+            assert(zeroReport.close());
+        }
+        {
+            auto emptyDefinition=zeroDefinition;emptyDefinition["sql"]="SELECT id,amount FROM native_running_values WHERE id<0 ORDER BY id";
+            const auto packet=linaccess::nativeStoredReport("Native empty nullable running sum",emptyDefinition,db);
+            AccessFormPreview empty(packet.name,packet.layout,packet.code,db,nullptr,false,{}, {},0,-1,packet.recordSource);
+            assert(empty.hasDataSource() && empty.exportReportPdf(output.filePath("native-empty-nullable-running.pdf")) && empty.close());
+            auto bad=packet.layout;bad.replace("Nz([amount],0)","Nz([missing],0)");AccessFormPreview missing("Unknown empty running field",bad,{},db,nullptr,false,{}, {},0,-1,packet.recordSource);
+            assert(!missing.exportReportPdf(zeroPdf) && missing.close());
+        }
+        assert(query.exec("DELETE FROM native_running_values WHERE id=0"));query.finish();
         auto calculatedSource=runningSource;
         calculatedSource.replace("SELECT id,amount FROM","SELECT id,amount,adjustment FROM");
         calculatedSource.replace("ControlSource =\"amount\"","ControlSource =\"=(CCur(Nz([amount],0))-[adjustment])*2\"");
