@@ -394,3 +394,11 @@ Text projection collation, unsupported events and unresolved source metadata
 are not inferred. In the archived original Kassa database, for example,
 `tblAnmeldeJournal` and `qry_tblAbmeldeJournal` lack the `AnmeldeID` used by
 its exported link; this compatibility support does not recreate that field.
+
+Parent saves that accept a dirty linked child before a later parent or child
+failure report the already accepted child write inline. The blocked navigation
+keeps the active master and only the failing draft pending; a retry does not
+repeat a child UPDATE that already succeeded. This is the native ordinary-save
+behavior, not a claim about Access 2003 implicit transaction/event ordering or
+a new cross-form transaction. An explicit outer transaction still controls
+whether accepted writes ultimately commit.

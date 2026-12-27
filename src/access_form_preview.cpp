@@ -1509,7 +1509,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     outer->addWidget(scroll, 1);
 
     status_ = new QLabel(this);
-    status_->setWordWrap(true);
+    status_->setObjectName("access-record-status");status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);
     const auto applyFilter=[this] {
         try { setFilterState(filterEditor_->text(),filterToggle_->isChecked()); }
         catch(const linaccess::VbaRuntimeError& error) {
@@ -3081,11 +3081,26 @@ QVariant AccessFormPreview::boundFieldSqlValue(const linaccess::VbaValue& value,
 bool AccessFormPreview::saveRecord() {
     if (saving_ || recordCommandRunning_ || insertionEventRunning_) return false;
     QScopedValueRollback<bool> saving(saving_,true);
-    // Parent navigation/Requery/close already passes this save boundary;
-    // never discard a linked child draft to load a different master key.
-    for(auto child:subforms_)if(child && child->linkedSubform_ && child->linkedSubform_->editExisting) {
-        if(child->recordCommandRunning_ || (child->dirty_ && !child->saveRecord()))return false;
+    // Child saves have their own checked SQL boundary; do not claim a
+    // later failed save rolled them back or silently replay them on retry.
+    const QString partialPrefix="Teilweise gespeichert: ";const auto previousStatus=status_?status_->text():QString{};QStringList savedChildren;
+    const auto blocked=[&](const QString& where,const QString& detail) {
+        if(!status_)return false;
+        if(!savedChildren.isEmpty())status_->setText(partialPrefix+savedChildren.join(", ")+". "+where+" Nicht gespeicherte Änderungen bleiben erhalten."+(detail.isEmpty()?QString{}:" "+detail));
+        else if(!where.isEmpty() && where.startsWith("Unterformular"))status_->setText(where+(detail.isEmpty()?QString{}:" "+detail));
+        return false;
+    };
+    for(auto it=subforms_.cbegin();it!=subforms_.cend();++it)if(auto child=it.value();child && child->linkedSubform_ && child->linkedSubform_->editExisting) {
+        const auto before=child->recordWriteSequence_;const bool accepted=!child->recordCommandRunning_ && (!child->dirty_ || child->saveRecord());
+        if(child && child->recordWriteSequence_!=before)savedChildren.append(child->formName_);
+        if(!accepted)return blocked("Unterformular nicht gespeichert: "+(child?child->formName_:it.key())+".",child && child->status_?child->status_->text():QString{});
     }
+    const bool accepted=saveOwnRecord();
+    if(!accepted)return blocked("Hauptdatensatz nicht gespeichert.",status_ && status_->text()!=previousStatus?status_->text():QString{});
+    if(status_ && status_->text()==previousStatus && previousStatus.startsWith(partialPrefix))status_->setText("Speichern abgeschlossen.");
+    return true;
+}
+bool AccessFormPreview::saveOwnRecord() {
     if (currentRecordIndex_==0 && !layout_.allowAdditions) return !dirty_;
     if (!commitControls()) return false;
     if (!dirty_) return true;
@@ -3219,6 +3234,7 @@ bool AccessFormPreview::saveRecord() {
         querySaveActive=false;
     }
     try {counterScope.complete(true);} catch(const std::exception& error) {status_->setText(QString::fromUtf8(error.what()));return false;}
+    ++recordWriteSequence_;
     QVariantMap oldRecord;
     for (int column=0;column<dataColumns_.size();++column)
         oldRecord.insert(dataColumns_[column].toCaseFolded(),row>=0 && row<recordRows_.size() ? recordRows_[row][column] : QVariant{});

@@ -109,6 +109,7 @@ private:
     static bool supportsControlDefault(const linaccess::AccessVisualControl& control);
     void initializeControlDefaults(bool unbound);
     bool saveRecord();
+    bool saveOwnRecord();
     void checkPhysicalRecordSource() const;
     void checkQueryVisibleRow(const QVariant& id) const;
     QString physicalRowIdentity() const;
@@ -284,6 +285,7 @@ private:
     bool closed_{};
     bool closing_{};
     bool dirty_{};
+    quint64 recordWriteSequence_{};
     bool insertionStarted_{};
     bool insertionEventRunning_{};
     bool loading_{};
