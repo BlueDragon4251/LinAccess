@@ -98,6 +98,11 @@ void AccessFormPreview::deleteCurrentRecord() {
     using linaccess::VbaRuntimeError; using linaccess::VbaValue;
     if (recordCommandRunning_ || layout_.kind!=linaccess::AccessDocumentKind::Form || !layout_.allowDeletions || !layout_.allowEdits || !directTable_ || !dataSourceAvailable_ || currentRecordIndex_<1 || currentRecordIndex_>rowIds_.size())
         throw VbaRuntimeError(2046,"Record deletion unavailable");
+    for(const auto* property:{"ondelete","beforedelconfirm","afterdelconfirm"}) {
+        const auto binding=layout_.events.value(property).trimmed();
+        if(!binding.isEmpty() && binding.compare("[Event Procedure]",Qt::CaseInsensitive)!=0)
+            throw VbaRuntimeError(3251,"Delete macro/function binding unsupported");
+    }
     if (!saveRecord()) throw VbaRuntimeError(2501,"Record deletion save cancelled");
     QScopedValueRollback<bool> running(recordCommandRunning_,true);
     const auto oldId=rowIds_[currentRecordIndex_-1]; const int oldIndex=currentRecordIndex_;

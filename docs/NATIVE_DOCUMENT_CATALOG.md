@@ -129,3 +129,14 @@ VBA assignments and explicit OpenForm DataMode retain their existing semantics
 [Access 2003 DataEntry](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224193(v=office.11))).
 Imported form definitions are unchanged. Full Access property-sheet parity and
 an independent Access 2003 comparison remain open.
+
+Native form options version 2 additionally saves KeyPreview and Cycle (all
+records/current record), while retaining version 1 input compatibility. The
+form and bound-field event editor accepts explicit or automatic VBA keyboard
+procedures; form deletion callbacks OnDelete, BeforeDelConfirm, and
+AfterDelConfirm use the existing typed procedure runtime. The editor refuses
+macro/function assignments to these procedure-only events. An imported form
+with an unsupported deletion binding now refuses deletion before any record
+mutation; it no longer silently skips the unknown callback. Keyboard mapping
+remains bounded to the supported virtual-key and ASCII paths; page cycle,
+keyboard macro/function callbacks, and full native Access parity remain open.

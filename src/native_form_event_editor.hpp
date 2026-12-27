@@ -9,6 +9,7 @@
 #include <QMessageBox>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QVBoxLayout>
 #include <functional>
 #include <memory>
@@ -25,6 +26,7 @@ inline bool editNativeFormEvents(QWidget* parent,QJsonObject& formEvents,QMap<QS
         auto filling=std::make_shared<bool>(false);
         const auto enabled=[mode,target] {target->setEnabled(mode->currentIndex()==1 || mode->currentIndex()==2);};
         const auto refresh=[event,mode,target,read,filling,enabled] {
+            if(auto* model=qobject_cast<QStandardItemModel*>(mode->model())) for(const auto index:{1,2}) model->item(index)->setEnabled(!nativeProcedureOnlyEvent(event->currentText()));
             *filling=true;const QSignalBlocker blockMode(mode),blockTarget(target);const auto saved=read().value(event->currentText());const auto binding=saved.toString();
             const int type=saved.isUndefined() ? 0 : binding.isEmpty() ? 4 : binding=="[Event Procedure]" ? 3 : binding.startsWith('=') ? 2 : 1;
             mode->setCurrentIndex(type);target->setEditText(type==1 || type==2 ? binding : QString{});enabled();*filling=false;

@@ -3,10 +3,13 @@
 #include <QMap>
 namespace linaccess {
 inline const QStringList& nativeFormMacroEvents() {
-    static const QStringList events{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnTimer"};return events;
+    static const QStringList events{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"};return events;
 }
 inline const QStringList& nativeFieldMacroEvents() {
-    static const QStringList events{"OnClick","OnDblClick","OnChange","BeforeUpdate","AfterUpdate","OnMouseDown","OnMouseUp","OnMouseMove"};return events;
+    static const QStringList events{"OnClick","OnDblClick","OnChange","BeforeUpdate","AfterUpdate","OnMouseDown","OnMouseUp","OnMouseMove","OnKeyDown","OnKeyPress","OnKeyUp"};return events;
+}
+inline bool nativeProcedureOnlyEvent(const QString& name) {
+    return QStringList{"OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"}.contains(name,Qt::CaseInsensitive);
 }
 inline QMap<QString,QString> nativeEventOverrides(const QJsonValue& value,const QStringList& allowed) {
     if(value.isUndefined()) return {};
@@ -21,6 +24,8 @@ inline QMap<QString,QString> nativeEventOverrides(const QJsonValue& value,const 
         if(binding.size()>4096 || !binding.isValidUtf16() || binding.contains(QChar(0))) throw VbaRuntimeError(5,"Invalid native event binding text");
         if(binding.compare("[Event Procedure]",Qt::CaseInsensitive)==0) binding="[Event Procedure]";
         else if(!binding.isEmpty() && !binding.startsWith('=') && !nativeMacroCallNameValid(binding)) throw VbaRuntimeError(3251,"Unsupported native event macro name");
+        if(nativeProcedureOnlyEvent(name) && !binding.isEmpty() && binding!="[Event Procedure]")
+            throw VbaRuntimeError(3251,"Dieses Ereignis unterstützt derzeit nur VBA-Ereignisprozeduren.");
         if(binding.startsWith('=') && binding.mid(1).trimmed().isEmpty()) throw VbaRuntimeError(5,"Native event expression cannot be empty");
         result.insert(name,binding);
     }

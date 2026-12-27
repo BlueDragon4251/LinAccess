@@ -275,9 +275,96 @@ End Sub
     disposeStoredFormEvents();
     assert(!form);
 }
+
+void exerciseAuthoredKeysAndDeletion(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE native_key_delete_probe(v TEXT)") && sql.exec("INSERT INTO native_key_delete_probe VALUES('first'),('second')"));sql.finish();
+    assert(sql.exec("CREATE TABLE native_key_delete_trace(event TEXT)"));sql.finish();
+    const QString code=R"VBA(Private Sub Form_KeyDown(KeyCode As Integer, Shift As Integer)
+CurrentDb.Execute "INSERT INTO native_key_delete_trace VALUES('FD')"
+End Sub
+Private Sub Form_KeyPress(KeyAscii As Integer)
+CurrentDb.Execute "INSERT INTO native_key_delete_trace VALUES('FP')"
+If KeyAscii=97 Then KeyAscii=65
+End Sub
+Private Sub Form_KeyUp(KeyCode As Integer, Shift As Integer)
+CurrentDb.Execute "INSERT INTO native_key_delete_trace VALUES('FU')"
+End Sub
+Private Sub v_KeyDown(KeyCode As Integer, Shift As Integer)
+CurrentDb.Execute "INSERT INTO native_key_delete_trace VALUES('CD')"
+End Sub
+Private Sub v_KeyPress(KeyAscii As Integer)
+CurrentDb.Execute "INSERT INTO native_key_delete_trace VALUES('CP')"
+If KeyAscii=65 Then KeyAscii=66
+End Sub
+Private Sub v_KeyUp(KeyCode As Integer, Shift As Integer)
+CurrentDb.Execute "INSERT INTO native_key_delete_trace VALUES('CU')"
+End Sub
+Private Sub Form_Delete(Cancel As Integer)
+If Me.Tag="deny-delete" Then Cancel=True
+End Sub
+Private Sub Form_BeforeDelConfirm(Cancel As Integer, Response As Integer)
+If Me.Tag="deny-confirm" Then Cancel=True
+Response=0
+End Sub
+Private Sub Form_AfterDelConfirm(Status As Integer)
+Me.Tag=CStr(Status)
+End Sub
+)VBA";
+    QAction* create=nullptr;for(auto* action:window.findChild<QToolBar*>()->actions()) if(action->text()=="+ Formular") create=action;assert(create);
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native key delete probe");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("native_key_delete_probe");
+        designer->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText(code);
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            dialog->findChild<QCheckBox*>("native-form-option-key-preview")->setChecked(true);
+            dialog->findChild<QComboBox*>("native-form-option-cycle")->setCurrentIndex(1);
+            dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });create->trigger();
+    const auto stored=loadNativeStoredForm(db,"Native key delete probe");assert(stored);
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored->layout));
+    assert(parsed.keyPreview && parsed.cycle==1 && parsed.events.value("ondelete")=="[Event Procedure]" && parsed.events.value("beforedelconfirm")=="[Event Procedure]" && parsed.events.value("afterdelconfirm")=="[Event Procedure]");
+    // Reject macro bindings before any record command is allowed.
+    int error=0;try {(void)nativeStoredForm("Wrong Binding",{{"table","native_key_delete_probe"},{"events",QJsonObject{{"OnDelete","SomeMacro"}}}},db);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    {
+        auto badLayout=stored->layout;badLayout.replace("OnDelete = \"[Event Procedure]\"","OnDelete = \"SomeMacro\"");
+        AccessFormPreview bad("Bad Imported Delete",badLayout,stored->code,db);bad.show();QApplication::processEvents();
+        error=0;try {makePreviewApplicationObject(bad)->member("DoCmd",{}).object->member("RunCommand",{VbaValue::integer(223)});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);assert(bad.close());
+    }
+    for(int reopen=0;reopen<2;++reopen) {
+        QPointer<AccessFormPreview> form=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db);assert(form && form->hasDataSource());
+        auto root=makePreviewFormObject(*form);auto* field=form->findChild<QLineEdit*>("access-control-v");auto* selector=form->findChild<QComboBox*>("access-record-selector");
+        assert(field && selector && root->member("KeyPreview",{}).truthy() && root->member("Cycle",{}).asNumber()==1);
+        assert(sql.exec("DELETE FROM native_key_delete_trace"));
+        QApplication::setActiveWindow(form);field->setFocus();QApplication::processEvents();field->selectAll();QTest::keyClicks(field,"a");assert(field->text()=="B");
+        assert(sql.exec("SELECT event FROM native_key_delete_trace ORDER BY rowid"));QStringList trace;while(sql.next())trace.append(sql.value(0).toString());sql.finish();assert(trace==QStringList({"FD","CD","FP","CP","FU","CU"}));
+        root->member("Undo",{});
+        auto* save=form->findChild<QPushButton*>("access-control-btnSpeichern");assert(save);save->setFocus();QApplication::processEvents();QTest::keyClick(save,Qt::Key_Tab);assert(field->hasFocus() && selector->currentIndex()==1);
+        if(!reopen) {
+            const auto count=[&] {assert(sql.exec("SELECT COUNT(*) FROM native_key_delete_probe") && sql.next());const auto n=sql.value(0).toInt();sql.finish();return n;};
+            auto commands=makePreviewApplicationObject(*form)->member("DoCmd",{}).object;
+            const auto remove=[&] {int result=0;try {commands->member("RunCommand",{VbaValue::integer(223)});}catch(const VbaRuntimeError& err){result=err.number;}return result;};
+            root->assign("Tag",VbaValue::string("deny-delete"));assert(remove()==2501 && count()==2);
+            root->assign("Tag",VbaValue::string("deny-confirm"));assert(remove()==2501 && count()==2 && root->member("Tag",{}).asText()=="1");
+            root->assign("Tag",VbaValue::string("allow"));assert(remove()==0 && count()==1 && root->member("Tag",{}).asText()=="0");
+        }
+        assert(form->close());disposeStoredFormEvents();
+    }
+    assert(sql.exec("SELECT v FROM native_key_delete_probe") && sql.next() && sql.value(0).toString()=="second" && !sql.next());sql.finish();
+    assert(window.deleteDatabaseObject(2,"Native key delete probe").value("error").toInt()==0);
+    assert(sql.exec("DROP TABLE native_key_delete_probe") && sql.exec("DROP TABLE native_key_delete_trace"));sql.finish();
+}
+
 }
 void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     exerciseFormResize(db);
+    exerciseAuthoredKeysAndDeletion(window,db);
     testNativeBoundPrefixes(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
