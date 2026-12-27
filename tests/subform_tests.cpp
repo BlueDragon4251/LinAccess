@@ -3,6 +3,7 @@
 #include "access_query.hpp"
 #include <QSqlQuery>
 #include <QLineEdit>
+#include <QComboBox>
 #include <iostream>
 #ifdef NDEBUG
 #undef NDEBUG
@@ -428,6 +429,39 @@ End Sub
     const auto rejected=unsupported.executeProcedure("Refresh",arguments);
     assert(rejected.status==linaccess::VbaExecutionStatus::Error && rejected.errorNumber==3251);
     assert(unsupported.close());
+    // Imported saved SELECT child can be browsed with a proven integral
+    // projection; existing unsupported direct/interactive imports remain.
+    assert(query.exec("CREATE TABLE link_master(id INTEGER PRIMARY KEY, label TEXT)"));assert(query.exec("INSERT INTO link_master VALUES(1,'A'),(2,'B')"));assert(query.exec("CREATE TABLE link_detail(id INTEGER PRIMARY KEY,owner_id INTEGER,note TEXT)"));assert(query.exec("INSERT INTO link_detail VALUES(1,1,'A1'),(2,2,'B1'),(3,NULL,'unlinked')"));query.finish();
+    artifact("query","linked_import_query",QByteArray("SELECT d.id,d.owner_id AS link_id,d.note,m.label FROM link_detail AS d INNER JOIN link_master AS m ON d.owner_id=m.id ORDER BY d.id"));
+    artifact("form","linked_import_child",QByteArray(R"FORM(Begin Form
+RecordSource ="linked_import_query"
+Begin Section
+Height =1800
+Begin TextBox
+Name ="note"
+ControlSource ="note"
+Width =1800
+Height =300
+End
+End
+End)FORM"));
+    const QByteArray linkedImport=R"FORM(Begin Form
+RecordSource ="link_master"
+Begin Section
+Height =5000
+Begin Subform
+Name ="query child"
+SourceObject ="Form.linked_import_child"
+LinkMasterFields ="id"
+LinkChildFields ="link_id"
+Width =4000
+Height =4000
+End
+End
+End)FORM";
+    {
+        AccessFormPreview imported("linked imported query",linkedImport,{},db);auto* child=dynamic_cast<AccessFormPreview*>(imported.findChild<QWidget*>("access-control-query child"));assert(child && child->hasDataSource());auto* childNote=child->findChild<QLineEdit*>("access-control-note");auto* parentSelector=imported.findChild<QComboBox*>("access-record-selector");assert(childNote && parentSelector && childNote->isReadOnly() && childNote->text()=="A1");parentSelector->setCurrentIndex(2);assert(childNote->text()=="B1" && child->findChild<QComboBox*>("access-record-selector")->count()==2);assert(imported.close());
+    }
 
     auto cycle=parentSource; cycle.replace("Form.child","Form.cycle"); artifact("form","cycle",cycle);
     AccessFormPreview recursive("cycle",cycle,parentCode,db);

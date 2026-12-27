@@ -2039,9 +2039,16 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if(childLayout.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(2455,"Subform source is not a form");
                 std::optional<linaccess::NativeLinkedSubform> link;
                 if(linked) {
-                    if(!nativeChild || (childActions && (!childCurrent || control.nativeLinkedAddNew || control.nativeLinkedDeleteExisting)) || childLayout.nativeQueryUpdateOnly || childLayout.dataEntry || childLayout.filterOnLoad || childLayout.orderByOnLoad ||
-                        (!childLayout.events.isEmpty() && (!childCurrent || childLayout.events.size()!=1 || !childLayout.events.contains("oncurrent"))) || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat native form with bounded events");
+                    if((childActions && (!childCurrent || control.nativeLinkedAddNew || control.nativeLinkedDeleteExisting)) || childLayout.nativeQueryUpdateOnly || childLayout.dataEntry || childLayout.filterOnLoad || childLayout.orderByOnLoad ||
+                        (!childLayout.events.isEmpty() && (!childCurrent || childLayout.events.size()!=1 || !childLayout.events.contains("oncurrent"))) || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat form with bounded events");
+                    if(!nativeChild) {
+                        if(control.nativeLinkedEditExisting || control.nativeLinkedAddNew || control.nativeLinkedDeleteExisting || !childLayout.events.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child is read-only in this scope");
+                        for(const auto& item:childLayout.controls)if(!item.onClick.isEmpty() || !item.onDblClick.isEmpty() || !item.onChange.isEmpty() || !item.onKeyDown.isEmpty() || !item.onKeyPress.isEmpty() || !item.onKeyUp.isEmpty() || !item.onMouseDown.isEmpty() || !item.onMouseUp.isEmpty() || !item.onMouseMove.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child has active input events");
+                        const auto source=linaccess::decodeVbaSource(code).toUtf8();const auto analysis=linaccess::analyzeVba(std::string_view(source.constData(),static_cast<size_t>(source.size())));
+                        for(const auto& procedure:analysis.procedures){const auto name=QString::fromStdString(procedure.name).toCaseFolded();if(!name.endsWith("_afterupdate") && !name.endsWith("_beforeupdate"))throw linaccess::VbaRuntimeError(3251,"Imported linked child procedure is outside browsing scope");}
+                    }
                     link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting,control.nativeLinkedAddNew,control.nativeLinkedDeleteExisting);
+                    if(!nativeChild && link->querySource.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked direct-table form is outside this scope");
                     link->currentEvent=childCurrent;
                 }
                 auto* child=new AccessFormPreview(name,definition,code,db_,canvas,true,{}, {},0,linked?2:-1,{}, {},{},link);
@@ -2477,12 +2484,13 @@ void AccessFormPreview::loadRecords() {
             }
             if(recordParameters_ && directTable_ && !layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
             if (!directTable_ && !layout_.nativeQueryUpdateOnly) {
-                auto plan=controlSourcePlan(db_,source);const auto loadedSource=plan.source;
+                auto plan=linkedSubform_ && !linkedSubform_->querySource.isEmpty()?linaccess::compileAccessQuery(linkedSubform_->querySource):controlSourcePlan(db_,source);const auto loadedSource=plan.source;
                 if(recordParameters_ && plan.source!=recordParameters_->source) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
                 if(linkedSubform_) {
                     const auto& link=*linkedSubform_;
                     if(source!=link.childTable || filterOn_ || orderByOn_)throw linaccess::VbaRuntimeError(3251,"Linked source or overlay changed");
-                    (void)linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField);
+                    const auto verified=linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField);
+                    if(verified.querySource!=link.querySource)throw linaccess::VbaRuntimeError(3420,"Linked query definition changed; reopen the parent");
                     // Mandatory predicate is not the editable Filter property.
                     // An unknown/new master may never expose unfiltered rows.
                     const auto condition=linkedValue_?"["+link.childField+"]="+QString::number(*linkedValue_):QString("False");

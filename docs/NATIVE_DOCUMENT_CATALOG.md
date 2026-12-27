@@ -354,3 +354,15 @@ path. Reentrant parent/child navigation or record edits during this
 linked event are refused, without disabling ordinary VBA state/database
 work in the handler. This is a checked native scope, not full imported
 Access linked-event ordering.
+
+Read-only linked browsing also accepts an actual named, parameter-free
+SELECT whose output contains one unambiguous proven integer link field,
+including a direct aliased projection from a join. It rechecks the exact
+saved query before rebinding and refuses a changed definition until the
+parent is reopened. A bounded imported query child without lifecycle or
+active input handlers may also browse; imported writable linking is not
+yet supported. The supplied Keksrezepte MDB/Bridge contains the recipe
+master and ingredient link metadata but its local table list lacks
+`2_tbl_Nährwerte` and its saved objects lack `333_qry_NährwerteProRezProPerson`.
+Those absent sources are not fabricated; their original linked workflows
+remain unverified.

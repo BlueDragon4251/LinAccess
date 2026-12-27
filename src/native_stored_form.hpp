@@ -170,16 +170,29 @@ inline bool nativeFormUnfilteredQuery(QSqlDatabase db,const QString& source) {
 // single ordinary integer master primary key. Field names are simple native
 // identifiers and raw values are later restricted to signed Long.
 inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,const QString& master,const QString& masterField,const QString& child,const QString& childField,bool editExisting=false,bool addNew=false,bool deleteExisting=false) {
-    if(!nativeLinkedSubformField(masterField) || !nativeLinkedSubformField(childField) || master.compare(child,Qt::CaseInsensitive)==0 || !nativeFormWritableTable(database,master) || !nativeFormWritableTable(database,child))
-        throw VbaRuntimeError(3251,"Linked subform requires distinct direct physical tables");
+    if(!nativeLinkedSubformField(masterField) || !nativeLinkedSubformField(childField) || master.compare(child,Qt::CaseInsensitive)==0 || !nativeFormWritableTable(database,master))
+        throw VbaRuntimeError(3251,"Linked subform requires a direct physical master table");
+    const bool directChild=nativeFormWritableTable(database,child);
+    if(!directChild && (editExisting || addNew || deleteExisting || database.tables(QSql::Tables).contains(child,Qt::CaseInsensitive)))throw VbaRuntimeError(3251,"Linked editing requires a distinct writable physical child table");
     const auto pk=database.primaryIndex(master);if(pk.count()!=1 || pk.fieldName(0).compare(masterField,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3251,"Linked master requires a single primary-key field");
     static const QSet<QString> integer{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","SMALLINT","TINYINT"};
     const auto verify=[&](const QString& table,const QString& field){
         QSqlQuery check(database);check.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE");check.addBindValue(table);if(!check.exec() || check.next())throw VbaRuntimeError(3251,"Linked table must not be shadowed");check.finish();
         check.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");check.addBindValue(table);if(!check.exec() || !check.next())throw VbaRuntimeError(3251,"Linked table unavailable");check.finish();
         if(!integer.contains(sqliteColumnTypes(database,table).value(field.toCaseFolded()).toUpper()))throw VbaRuntimeError(3251,"Linked fields must be ordinary integers");
-    };verify(master,masterField);verify(child,childField);
+    };verify(master,masterField);
     NativeLinkedSubform result{master,masterField,child,childField,editExisting,addNew,deleteExisting,false,{},{}};
+    if(directChild)verify(child,childField);
+    else {
+        // Read-only named selection: prove an actual exposed integer link
+        // column; never invent a missing query or bind an implicit parameter.
+        const auto source=accessQuerySource(database,child);const auto plan=compileAccessQuery(source);
+        if(!plan.parameters.isEmpty() || !plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))throw VbaRuntimeError(3251,"Linked query child requires a parameter-free selection");
+        QVector<QString> types;const auto columns=accessQueryColumns(database,plan,&types);int column=-1;
+        for(int i=0;i<columns.size();++i)if(columns[i].compare(childField,Qt::CaseInsensitive)==0){if(column>=0)throw VbaRuntimeError(3251,"Ambiguous linked query field");column=i;}
+        if(column<0 || !integer.contains(types.value(column).trimmed().toUpper()))throw VbaRuntimeError(3251,"Linked query field must be a proven integer");
+        result.querySource=source;
+    }
     if((addNew || deleteExisting) && !editExisting)throw VbaRuntimeError(3251,"Linked insertion/deletion requires editable child");
     if(editExisting) {
         const auto fields=database.record(child);QSet<QString> used;for(int i=0;i<fields.count();++i)used.insert(fields.fieldName(i).toCaseFolded());
