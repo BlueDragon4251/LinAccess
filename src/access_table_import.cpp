@@ -318,7 +318,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                        const QString& tableName, const AccessTableSchema& schema,
                        const std::vector<std::vector<CsvField>>& rows, ImportPhase phase,
                        AccessBinaryEncoding binaryEncoding=AccessBinaryEncoding::Unsupported,
-                       AccessFloatingSource floatingSource=AccessFloatingSource::Csv,const QString& sourceReadPath={}) {
+                       AccessFloatingSource floatingSource=AccessFloatingSource::Csv,const QString& sourceReadPath={},const AccessAttachmentCatalog* verifiedAttachments=nullptr) {
     auto columns = schema.columns;
     const bool insertOnly=phase==ImportPhase::InsertRows;
     if (!db.isOpen() || columns.isEmpty() || rows.empty())
@@ -342,13 +342,42 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
     std::optional<AccessCurrencyValues> exactCurrency;
     QByteArray currencyDigest;
     const auto& floatingReadPath=sourceReadPath.isEmpty() ? sourceFile : sourceReadPath;
+    QSet<QString> verifiedAttachmentNames;
+    if(verifiedAttachments) {
+        const auto metadata=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
+        if(phase!=ImportPhase::Complete || !verifiedAttachments->unsupportedColumns.isEmpty() ||
+           verifiedAttachments->sourceTable!=tableName || accessSourceDigest(floatingReadPath)!=verifiedAttachments->sourceSha256.toLatin1() ||
+           metadata.value("source_sha256").toString()!=verifiedAttachments->sourceSha256 ||
+           metadata.value("source_table").toString()!=tableName || metadata.value("source_format").toString()!="ACE2010" ||
+           !metadata.value("attachment_columns").isArray() || !metadata.value("unsupported_complex_columns").isArray() ||
+           !metadata.value("unsupported_complex_columns").toArray().isEmpty())
+            throw fail("ACE-Anhangstabellen benötigen einen vollständigen verifizierten Snapshot");
+        QJsonArray names;
+        for(const auto& group:verifiedAttachments->columns) {
+            names.append(group.name);verifiedAttachmentNames.insert(group.name);
+            const auto position=actualNames.indexOf(group.name);
+            if(position<0 || static_cast<std::size_t>(group.parents.size())!=rows.size()-1)
+                throw fail("ACE-Anhangsfelder widersprechen den Datenzeilen");
+            for(const auto& parent:group.parents) if(rows[parent.row].size()!=rows.front().size() ||
+                rows[parent.row][position].value!=QString::number(parent.key).toStdString())
+                throw fail("ACE-Anhangsschlüssel widerspricht der Quelldatenzeile");
+        }
+        if(names.isEmpty() || names!=metadata.value("attachment_columns").toArray())
+            throw fail("ACE-Anhangsfelder widersprechen den Originalmetadaten");
+        for(const auto& column:columns) {
+            if(column.autoNumber) throw fail("ACE-Anhangstabellen mit skalarem AutoWert benötigen weitere Unterstützung");
+            if(verifiedAttachmentNames.contains(column.name)!=(column.sourceType=="ACE_ATTACHMENT_KEY") ||
+               (verifiedAttachmentNames.contains(column.name) && (column.sqliteType!="INTEGER" || !column.required || column.hasDefault)))
+                throw fail("ACE-Anhangsfeld hat unzulässige native Metadaten");
+        }
+    }
     QByteArray aceDisplayDigest;
     if(sourceDisplay && !sourceDisplay->isEmpty()) {
         const auto metadata=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
         if(metadata.value("field_properties_format").toString()=="ACE2010") {
             const auto table=metadata.value("source_table").toString();
             aceDisplayDigest=metadata.value("source_sha256").toString().toLatin1();
-            const auto original=AccessCatalog::tool("linaccess-mdb-metadata",{floatingReadPath,table});
+            const auto original=AccessCatalog::tool("linaccess-mdb-metadata",verifiedAttachments ? QStringList{"--complex-schema",floatingReadPath,table} : QStringList{floatingReadPath,table});
             const auto catalog=QJsonDocument::fromJson(original).object();
             const auto declaredTypes=checkedAccessDecimalColumnTypes(schema.sourceIndexMetadata,actualNames);
             const auto originalTypes=checkedAccessDecimalColumnTypes(original,actualNames);
@@ -494,7 +523,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
             || (column.sqliteType != "TEXT" && column.sqliteType != "INTEGER"
                 && column.sqliteType != "REAL" && column.sqliteType != "BLOB" && column.sqliteType!="DECIMAL_EXACT"
                 && !(column.sqliteType=="CURRENCY_TICKS" && column.sourceType=="CURRENCY" && !currencyDigest.isEmpty()))
-            || column.sourceType.startsWith("ACE_",Qt::CaseInsensitive)
+            || (column.sourceType.startsWith("ACE_",Qt::CaseInsensitive) && !verifiedAttachmentNames.contains(column.name))
             || (column.autoNumber && column.sqliteType!="INTEGER")
             || column.sourceSize<0 || column.sourceSize>255
             || (column.sourceSize>0 && (column.sourceType!="VARCHAR" || column.sourceOrigin!="MDBTOOLS_MYSQL")))
@@ -683,11 +712,13 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
             log.addBindValue(sourceFile);
             log.addBindValue("table");
             log.addBindValue(tableName);
-            log.addBindValue("partial_typed_nulls");
-            log.addBindValue("MDBTools schema+CSV; SQLite types and NULLs retained; "
+            log.addBindValue(verifiedAttachments ? "read_only_ace_attachments" : "partial_typed_nulls");
+            if(verifiedAttachments) log.addBindValue("Verified ACE2010 parent rows and physical attachment keys copied with source-backed scalar types and linked read-only attachment evidence; no original-format writing or complex-field editing");
+            else log.addBindValue("MDBTools schema+CSV; SQLite types and NULLs retained; "
                              "PK, exported indices, literal defaults and proven text capacities retained; explicit hex preserves raw binary bytes; FK retained by full-database import only; OLE rendering and general Access semantics NOT retained");
             if (!log.exec()) throw fail(log.lastError().text());
         }
+        if(verifiedAttachments && accessSourceDigest(floatingReadPath)!=verifiedAttachments->sourceSha256.toLatin1()) throw fail("ACE-Quelle wurde während des Imports verändert");
         if(!counterDigest.isEmpty() && accessSourceDigest(floatingReadPath)!=counterDigest) throw fail("AutoWert-Quelle wurde während des Imports verändert");
         if(exactSingles && accessSourceDigest(floatingReadPath)!=exactSingles->sourceDigest) throw fail("Single-Quelle wurde während des Imports verändert");
         if(exactDoubles && accessSourceDigest(floatingReadPath)!=exactDoubles->sourceDigest) throw fail("Double-Quelle wurde während des Imports verändert");
@@ -712,6 +743,147 @@ void importAccessTable(QSqlDatabase db, const QString& sourceFile,
                        const std::vector<std::vector<CsvField>>& rows,AccessBinaryEncoding binaryEncoding,AccessFloatingSource floatingSource) {
     importAccessTable(db, sourceFile, tableName, AccessTableSchema{columns, {}, {}}, rows,binaryEncoding,floatingSource);
 }
+namespace {
+QString aceReadOnlyTrigger(const QString& table,const QString& event) {
+    return "_la_ace_ro_"+QString::fromLatin1(QCryptographicHash::hash(table.toUtf8(),QCryptographicHash::Sha256).toHex())+"_"+event.toLower();
+}
+QString aceReadOnlyTriggerBody(const QString& table,const QString& event) {
+    return "CREATE TRIGGER "+sqlQuote(aceReadOnlyTrigger(table,event))+" BEFORE "+event+" ON "+sqlQuote(table)+
+        " BEGIN SELECT RAISE(ABORT,'LinAccess ACE snapshot read-only'); END";
+}
+QString aceArchiveGuardName(qint64 archive,const QString& event) {
+    return "_la_ace_archive_ro_"+QString::number(archive)+"_"+event.toLower();
+}
+QString aceArchiveGuardBody(qint64 archive,const QString& event,const QString& hash,QString table) {
+    // Match INSERT replacements by either row identity or the archive's
+    // unique source identity, not only an automatically assigned row ID.
+    table.replace("'","''");const auto id=QString::number(archive);
+    const auto condition=event=="INSERT" ? ("NEW.id="+id+" OR (NEW.source_sha256='"+hash+"' AND NEW.kind='ace_attachments' AND NEW.name='"+table+"' AND NEW.format='linaccess-ace-attachments-v1')") : ("OLD.id="+id);
+    return "CREATE TRIGGER "+sqlQuote(aceArchiveGuardName(archive,event))+" BEFORE "+event+" ON _la_access_artifacts WHEN "+condition+
+        " BEGIN SELECT RAISE(ABORT,'LinAccess ACE snapshot read-only'); END";
+}
+bool aceSnapshotCatalogExists(QSqlDatabase db) {
+    QSqlQuery q(db);if(!q.exec("SELECT 1 FROM main.sqlite_schema WHERE name='_la_ace_attachment_tables' COLLATE NOCASE AND type='table'")) throw fail(q.lastError().text());
+    return q.next();
+}
+}
+
+std::optional<qint64> aceAttachmentTableArchive(QSqlDatabase db,const QString& table) {
+    QSqlQuery q(db);
+    const auto hasGuard=[&] {
+        QSqlQuery guard(db);guard.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=? COLLATE NOCASE AND name GLOB '_la_ace_ro_*'");guard.addBindValue(table);
+        if(!guard.exec()) throw fail(guard.lastError().text());return guard.next();
+    };
+    if(!aceSnapshotCatalogExists(db)) {if(hasGuard()) throw fail("ACE-Tabellenarchiv-Katalog fehlt");return {};}
+    if(!q.prepare("SELECT table_name,archive_id,source_sha256 FROM main._la_ace_attachment_tables WHERE table_name=? COLLATE NOCASE")) throw fail(q.lastError().text());
+    q.addBindValue(table);if(!q.exec()) throw fail(q.lastError().text());if(!q.next()) {if(hasGuard()) throw fail("ACE-Tabellenarchiv-Zuordnung fehlt");return {};}
+    const auto canonical=q.value(0).toString();const auto id=q.value(1).toLongLong();const auto hash=q.value(2).toString();
+    static const QRegularExpression hashShape("^[0-9a-f]{64}$");
+    if(id<=0 || !hashShape.match(hash).hasMatch() || q.next() || q.lastError().isValid()) throw fail("ACE-Tabellenarchiv ist mehrdeutig oder ungültig");
+    q.finish();
+    if(!q.prepare("SELECT 1 FROM main._la_access_artifacts WHERE id=? AND source_sha256=? AND name=? AND kind='ace_attachments' AND status='read_only_archive' AND format='linaccess-ace-attachments-v1'")) throw fail(q.lastError().text());
+    q.addBindValue(id);q.addBindValue(hash);q.addBindValue(canonical);
+    if(!q.exec() || !q.next()) throw fail("ACE-Tabellenarchiv ist nicht verfügbar");q.finish();
+    for(const auto& event:{QString("INSERT"),QString("UPDATE"),QString("DELETE")}) {
+        if(!q.prepare("SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name=? AND tbl_name=?")) throw fail(q.lastError().text());
+        q.addBindValue(aceReadOnlyTrigger(canonical,event));q.addBindValue(canonical);
+        if(!q.exec() || !q.next() || q.value(0).toString()!=aceReadOnlyTriggerBody(canonical,event))
+            throw fail("ACE-Tabellenschutz fehlt oder wurde verändert");
+        q.finish();
+        if(!q.prepare("SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name=? AND tbl_name='_la_access_artifacts'")) throw fail(q.lastError().text());
+        q.addBindValue(aceArchiveGuardName(id,event));
+        if(!q.exec() || !q.next() || q.value(0).toString()!=aceArchiveGuardBody(id,event,hash,canonical))
+            throw fail("ACE-Anhangsarchivschutz fehlt oder wurde verändert");
+        q.finish();
+    }
+    return id;
+}
+
+QByteArray aceAttachmentProtectedSchema(QSqlDatabase db) {
+    if(!aceSnapshotCatalogExists(db)) return {};
+    QSqlQuery q(db);
+    if(!q.exec("SELECT table_name,archive_id,source_sha256 FROM main._la_ace_attachment_tables ORDER BY table_name")) throw fail(q.lastError().text());
+    QJsonArray result;QStringList tables;
+    while(q.next()) {tables.append(q.value(0).toString());result.append(QJsonArray{q.value(0).toString(),q.value(1).toString(),q.value(2).toString()});}
+    if(q.lastError().isValid()) throw fail(q.lastError().text());q.finish();
+    for(const auto& table:tables) {
+        if(!aceAttachmentTableArchive(db,table)) throw fail("ACE-Tabellenarchiv fehlt");
+        q.prepare("SELECT type,name,sql FROM main.sqlite_schema WHERE tbl_name=? ORDER BY type,name");q.addBindValue(table);if(!q.exec()) throw fail(q.lastError().text());
+        bool actualTable=false;while(q.next()) {actualTable|=q.value(0).toString()=="table";result.append(QJsonArray{q.value(0).toString(),q.value(1).toString(),q.value(2).toString()});}
+        if(!actualTable || q.lastError().isValid()) throw fail("ACE-Tabellendefinition fehlt");q.finish();
+        for(const auto& catalog:{QString("_la_table_schema"),QString("_la_access_indexes")}) {
+            if(!q.prepare("SELECT definition FROM main."+sqlQuote(catalog)+" WHERE table_name=? COLLATE NOCASE")) throw fail(q.lastError().text());
+            q.addBindValue(table);if(!q.exec() || !q.next()) throw fail("ACE-Tabellenschema-Metadaten fehlen");
+            result.append(QJsonArray{catalog,table,q.value(0).toString()});
+            if(q.next() || q.lastError().isValid()) throw fail("ACE-Tabellenschema-Metadaten sind mehrdeutig");q.finish();
+        }
+    }
+    return QJsonDocument(result).toJson(QJsonDocument::Compact);
+}
+
+int aceAttachmentSourceRow(const AccessAttachmentCatalog& evidence,const QMap<QString,QVariant>& keys) {
+    int row=0;
+    for(const auto& group:evidence.columns) {
+        const auto key=keys.constFind(group.name);if(key==keys.cend() || key->isNull()) throw fail("Anhangsschlüssel fehlt");
+        const int type=key->metaType().id();
+        if(type!=QMetaType::Int && type!=QMetaType::LongLong && type!=QMetaType::UInt && type!=QMetaType::ULongLong)
+            throw fail("Anhangsschlüssel ist kein gespeicherter Ganzzahlwert");
+        bool valid=false;const auto value=key->toLongLong(&valid);
+        if(!valid || value<=0 || value>std::numeric_limits<int>::max()) throw fail("Ungültiger Anhangsschlüssel");
+        int found=0;for(const auto& parent:group.parents) if(parent.key==value) {if(found) throw fail("Mehrdeutige Anhangszuordnung");found=parent.row;}
+        if(!found || (row && row!=found)) throw fail("Anhangszuordnungen widersprechen dem Datensatz");row=found;
+    }
+    if(!row) throw fail("Keine nachgewiesene Anhangszuordnung");return row;
+}
+
+qint64 importAceAttachmentTable(QSqlDatabase db,const QString& sourceFile,const QString& table,const QString& expectedHash) {
+    if(!db.isOpen() || db.tables(QSql::AllTables).contains(table,Qt::CaseInsensitive)) throw fail("Zieltabelle existiert bereits oder Projekt ist nicht geöffnet");
+    QTemporaryDir snapshot;
+    if(!snapshot.isValid()) throw fail("Temporäre ACE-Kopie kann nicht angelegt werden");
+    const auto hash=accessSourceDigest(sourceFile);
+    const auto copy=snapshot.filePath("source.accdb");
+    if(hash!=expectedHash.toLatin1() || !QFile::copy(sourceFile,copy) || accessSourceDigest(copy)!=hash) throw fail("ACE-Quelle wurde seit der Vorschau verändert");
+    auto preview=readAceAttachmentPreview(copy,table);
+    if(preview.evidence.sourceSha256.toLatin1()!=hash || !preview.evidence.unsupportedColumns.isEmpty())
+        throw fail("ACE-Tabellen mit weiteren Komplexfeldtypen können nicht vollständig übernommen werden");
+    auto lines=AccessCatalog(copy).tableSchema(table,true).split('\n');
+    QSet<QString> remaining;
+    for(const auto& group:preview.evidence.columns) remaining.insert(group.name);
+    static const QRegularExpression field(R"(^\s*`((?:``|[^`])+)`\s+(Unknown_0012)\b)",QRegularExpression::CaseInsensitiveOption);
+    for(auto& line:lines) {
+        const auto match=field.match(line);if(!match.hasMatch()) continue;
+        const auto name=match.captured(1).replace("``","`");
+        if(!remaining.remove(name)) throw fail("ACE-Komplexfeld nicht verifiziert");
+        line.replace(match.capturedStart(2),match.capturedLength(2),"INTEGER");
+    }
+    if(!remaining.isEmpty()) throw fail("ACE-Komplexschema ist unvollständig");
+    auto schema=parseMdbSchema(lines.join('\n'));
+    if(schema.columns.size()!=preview.columns.size()) throw fail("ACE-Tabellenschema widerspricht der Vorschau");
+    for(int col=0;col<schema.columns.size();++col) {
+        auto& column=schema.columns[col];
+        if(column.name!=preview.columns[col].name) throw fail("ACE-Tabellenspalten widersprechen der Vorschau");
+        if(preview.columns[col].sourceType=="ACE_ATTACHMENT_KEY") {
+            if(column.sourceType!="UNKNOWN_0012" || column.sqliteType!="INTEGER" || column.autoNumber || column.hasDefault)
+                throw fail("ACE-Komplexschlüssel hat unerwartete Typmetadaten");
+            column.sourceType="ACE_ATTACHMENT_KEY";column.required=true;
+        }
+    }
+    QSqlQuery q(db);const auto require=[&](bool ok){if(!ok) throw fail(q.lastError().text());};
+    require(q.exec("SAVEPOINT linaccess_ace_table"));
+    try {
+        importAccessTablePhase(db,sourceFile,table,schema,preview.rows,ImportPhase::Complete,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits,copy,&preview.evidence);
+        const auto id=storeAceAttachmentArchive(db,sourceFile,table,expectedHash);
+        require(q.exec("CREATE TABLE IF NOT EXISTS main._la_ace_attachment_tables(table_name TEXT PRIMARY KEY COLLATE NOCASE,archive_id INTEGER NOT NULL UNIQUE,source_sha256 TEXT NOT NULL)"));
+        require(q.prepare("INSERT INTO main._la_ace_attachment_tables VALUES(?,?,?)"));q.addBindValue(table);q.addBindValue(id);q.addBindValue(expectedHash);require(q.exec());q.finish();
+        for(const auto& event:{QString("INSERT"),QString("UPDATE"),QString("DELETE")}) {
+            require(q.exec(aceReadOnlyTriggerBody(table,event)));require(q.exec(aceArchiveGuardBody(id,event,expectedHash,table)));
+        }
+        if(aceAttachmentTableArchive(db,table)!=id || accessSourceDigest(sourceFile)!=hash)
+            throw fail("ACE-Tabellenarchiv oder Originalquelle konnte nicht abschließend verifiziert werden");
+        require(q.exec("RELEASE linaccess_ace_table"));return id;
+    } catch(...) {q.finish();q.exec("ROLLBACK TO linaccess_ace_table");q.exec("RELEASE linaccess_ace_table");throw;}
+}
+
 int importAccessDatabase(QSqlDatabase db, const QString& sourceFile) {
     // Read every schema and row from one immutable working copy. In particular,
     // restoring/replacing a source while importing must never mix two versions.

@@ -1,6 +1,11 @@
 #include "access_inspector.hpp"
 #include "ace_attachment_viewer.hpp"
 #include "access_table_import.hpp"
+#include "access_table_model.hpp"
+#include "dao_database.hpp"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 
 #include <QApplication>
 #include <QListWidget>
@@ -131,7 +136,7 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
     const auto evidence=linaccess::AccessCatalog(path).attachments(table);assert(evidence.columns.size()==1 && evidence.columns.front().attachments.size()==(independentDirectory.isEmpty()?3:4));
     const auto copy=QDir(outputDirectory).filePath("inspected.accdb");assert(QFile::copy(path,copy));
     auto project=QSqlDatabase::addDatabase("QSQLITE",outputDirectory);project.setDatabaseName(":memory:");assert(project.open());
-    QSqlQuery sql(project);assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha256 TEXT NOT NULL,source_filename TEXT NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,format TEXT NOT NULL,detail TEXT NOT NULL,source_bytes BLOB,UNIQUE(source_sha256,kind,name,format))"));sql.finish();
+    QSqlQuery sql(project);assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha256 TEXT NOT NULL,source_filename TEXT NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,format TEXT NOT NULL,detail TEXT NOT NULL,source_bytes BLOB,UNIQUE(source_sha256,kind,name,format))"));assert(sql.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));sql.finish();
     AccessInspector inspector(copy,project);inspector.show();QApplication::processEvents();
     auto* launch=inspector.findChild<QPushButton*>("ace-attachment-inspect");assert(launch);
     for(auto* list:inspector.findChildren<QListWidget*>()) {const auto matches=list->findItems(table,Qt::MatchExactly);if(!matches.isEmpty()) list->setCurrentItem(matches.front());}
@@ -153,7 +158,7 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
     preview->click();
     auto* parents=inspector.findChild<QTableWidget*>();
     assert(parents && parents->rowCount()==static_cast<int>(parent.rows.size()-1) && parents->columnCount()==parent.columns.size());
-    assert(!import->isEnabled() && !rowLaunch->isEnabled());
+    assert(import->isEnabled()==evidence.unsupportedColumns.isEmpty() && !rowLaunch->isEnabled());
     bool sawEmpty=false,sawNonempty=false;
     for(int row=0;row<parents->rowCount();++row) {
         const auto key=evidence.columns.front().parents[row].key;
@@ -180,6 +185,63 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
     try {linaccess::importAccessTable(project,copy,"complex_preview_not_importable",parent.columns,parent.rows,linaccess::AccessBinaryEncoding::MdbToolsHex);}
     catch(const std::exception& e) {importRefused=QString::fromUtf8(e.what()).contains("Spaltenname/-typ");}
     assert(importRefused && !project.tables().contains("complex_preview_not_importable"));
+    const auto schema=QJsonDocument::fromJson(linaccess::AccessCatalog::tool("linaccess-mdb-metadata",{"--complex-schema",copy,table})).object();
+    assert(schema.value("attachment_columns").toArray().size()==1 && schema.value("unsupported_complex_columns").toArray().size()==evidence.unsupportedColumns.size());
+    assert(schema.value("counter_columns").toArray().isEmpty());
+    const auto hash=QString::fromLatin1(sourceHash.toHex());
+    bool rejected=false;try {(void)linaccess::importAceAttachmentTable(project,copy,table,QString(64,'0'));}catch(const std::exception&) {rejected=true;}
+    assert(rejected && !project.tables().contains(table));
+    qint64 importedArchive=0;
+    if(!evidence.unsupportedColumns.isEmpty()) {
+        rejected=false;try {(void)linaccess::importAceAttachmentTable(project,copy,table,hash);}catch(const std::exception&) {rejected=true;}
+        assert(rejected && !project.tables().contains(table) && !project.tables().contains("_la_ace_attachment_tables"));
+    } else {
+        // Force a late archive conflict after the native table has been copied.
+        // The entire parent table, index metadata, import log and manifest
+        // must roll back, while the pre-existing conflicting evidence survives.
+        assert(sql.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,detail,source_bytes) VALUES(?,'synthetic.accdb','ace_attachments',?,'read_only_archive','linaccess-ace-attachments-v1','wrong',X'00')"));
+        sql.addBindValue(hash);sql.addBindValue(table);assert(sql.exec());sql.finish();
+        rejected=false;try {(void)linaccess::importAceAttachmentTable(project,copy,table,hash);}catch(const std::exception& error) {rejected=QString::fromUtf8(error.what()).contains("abweichendes");if(!rejected) std::cerr<<"ACE technical import conflict failed earlier: "<<error.what()<<"\n";}
+        assert(rejected && !project.tables().contains(table) && !project.tables().contains("_la_ace_attachment_tables") && !project.tables().contains("_la_access_indexes"));
+        assert(sql.exec("SELECT COUNT(*) FROM _la_import_log") && sql.next() && sql.value(0).toInt()==0);sql.finish();
+        assert(sql.exec("SELECT COUNT(*) FROM _la_access_artifacts WHERE detail='wrong'") && sql.next() && sql.value(0).toInt()==1);sql.finish();
+        assert(sql.exec("DELETE FROM _la_access_artifacts WHERE detail='wrong'"));sql.finish();
+        // Actual native GUI import (generated independent fixture), including
+        // typed physical parent values and the exact attached source archive.
+        bool accepted=false,finished=false;
+        QTimer::singleShot(0,&inspector,[&] {
+            auto* confirmation=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            assert(confirmation && confirmation->windowTitle()=="Schreibgeschützte ACE-Tabellenkopie");
+            accepted=true;confirmation->button(QMessageBox::Yes)->click();
+            QTimer::singleShot(0,&inspector,[&] {
+                auto* outcome=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                if(outcome && outcome->windowTitle()!="Importiert") std::cerr<<"ACE technical fixture import: "<<outcome->text().toStdString()<<"\n";
+                assert(outcome && outcome->windowTitle()=="Importiert");finished=true;outcome->accept();
+            });
+        });
+        import->click();assert(accepted && finished && !import->isEnabled());
+        const auto archive=linaccess::aceAttachmentTableArchive(project,table);assert(archive && *archive>0);importedArchive=*archive;
+        const auto stored=linaccess::loadAceAttachmentArchive(project,importedArchive);assert(stored.sourceEvidence==evidence.sourceEvidence);
+        const auto expectedParents=readFile(QDir(independentDirectory).filePath("parents.tsv")).split('\n');QMap<int,int> expectedKeys;
+        for(const auto& line:expectedParents) if(!line.isEmpty()) {const auto cells=line.split('\t');assert(cells.size()==2);expectedKeys.insert(cells[0].toInt(),cells[1].toInt());}
+        assert(sql.exec("SELECT id,files,typeof(id),typeof(files) FROM attachment_probe ORDER BY id DESC"));int checkedRows=0;
+        while(sql.next()) {const auto id=sql.value(0).toInt(),key=sql.value(1).toInt();assert(expectedKeys.value(id)==key && sql.value(2).toString()=="integer" && sql.value(3).toString()=="integer");
+            const auto row=linaccess::aceAttachmentSourceRow(stored,{{"files",key}});assert(stored.columns.front().parents[row-1].key==key);++checkedRows;}
+        assert(checkedRows==3);sql.finish();
+        for(const auto& command:{QString("INSERT INTO attachment_probe VALUES(99,99)"),QString("UPDATE attachment_probe SET files=99 WHERE id=1"),QString("DELETE FROM attachment_probe WHERE id=1")}) {assert(!sql.exec(command));sql.finish();}
+        linaccess::AccessTableModel model(nullptr,project);model.setTable(table);assert(model.select() && model.isReadOnly() && !model.setReadOnly(false));
+        assert(!(model.flags(model.index(0,0))&Qt::ItemIsEditable) && !model.removeRows(0,1));
+        auto database=linaccess::makeDaoDatabase(project);const auto cursor=database->member("OpenRecordset",{linaccess::VbaValue::string(table.toStdString())}).object;
+        assert(!cursor->member("Updatable",{}).truthy());cursor->member("Close",{});
+        const auto definition=database->member("TableDefs",{linaccess::VbaValue::string(table.toStdString())}).object;
+        assert(!definition->member("Updatable",{}).truthy());
+        for(const auto* command:{"UPDATE attachment_probe SET files=99 WHERE id=1","DROP TABLE attachment_probe","ALTER TABLE attachment_probe ADD COLUMN bad INTEGER"}) {
+            bool refused=false;try {database->member("Execute",{linaccess::VbaValue::string(command)});}catch(const std::exception&) {refused=true;}assert(refused);
+        }
+        assert(linaccess::aceAttachmentTableArchive(project,table)==importedArchive);
+        assert(sql.exec("SELECT COUNT(*) FROM attachment_probe") && sql.next() && sql.value(0).toInt()==3);sql.finish();
+        rejected=false;try {(void)linaccess::importAceAttachmentTable(project,copy,table,hash);}catch(const std::exception&) {rejected=true;}assert(rejected);
+    }
     const auto destination=QDir(outputDirectory).filePath("ace-chosen.bin");bool checked=false;qint64 archiveId=0;
     QTimer::singleShot(0,&inspector,[&] {
         auto* viewer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(viewer && viewer->objectName()=="ace-attachment-viewer");
@@ -210,6 +272,7 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
     });
     rowLaunch->click();assert(staleWarning && !rowLaunch->isEnabled() && parents->rowCount()==0);
     inspector.close();assert(QFile::remove(copy)); // Only the disposable test copy is deleted.
+    if(importedArchive) assert(importedArchive==archiveId && linaccess::aceAttachmentTableArchive(project,table)==archiveId);
     const auto archived=linaccess::loadAceAttachmentArchive(project,archiveId);assert(archived.sourceEvidence==evidence.sourceEvidence && archived.columns.front().attachments.front().data.payload==evidence.columns.front().attachments.front().data.payload);
     const auto offlinePath=QDir(outputDirectory).filePath("ace-offline.bin");
     QTimer::singleShot(0,[&] {auto* viewer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(viewer && viewer->objectName()=="ace-attachment-viewer");
@@ -217,8 +280,14 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
         QTimer::singleShot(0,viewer,[&] {auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);picker->selectFile(offlinePath);static_cast<QDialog*>(picker)->accept();});
         save->click();viewer->accept();});
     linaccess::showAceAttachmentViewer(nullptr,archived);assert(readFile(offlinePath)==readFile(destination));
-    assert(sql.exec("UPDATE _la_access_artifacts SET detail='invalid digest' WHERE kind='ace_attachments'"));
-    bool refused=false;try {(void)linaccess::loadAceAttachmentArchive(project,archiveId);}catch(const std::exception&) {refused=true;}assert(refused);
+    const auto corrupter="UPDATE _la_access_artifacts SET detail='invalid digest' WHERE kind='ace_attachments'";
+    if(importedArchive) {
+        assert(!sql.exec(corrupter));sql.finish();
+        assert(linaccess::loadAceAttachmentArchive(project,archiveId).sourceEvidence==evidence.sourceEvidence);
+    } else {
+        assert(sql.exec(corrupter));
+        bool refused=false;try {(void)linaccess::loadAceAttachmentArchive(project,archiveId);}catch(const std::exception&) {refused=true;}assert(refused);
+    }
     project.close();std::cout<<"ACE Inspector and offline project archive verified exact payload, overwrite and checksum guards\n";
 }
 

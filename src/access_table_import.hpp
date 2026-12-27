@@ -62,6 +62,14 @@ struct AceAttachmentPreview {
 };
 AceAttachmentPreview readAceAttachmentPreview(const QString& sourceFile,const QString& table);
 
+// Explicitly read-only, queryable project copy of an attachment-only-complex
+// ACE2010 table and its verified attachment archive. Never writes the source.
+qint64 importAceAttachmentTable(QSqlDatabase project,const QString& sourceFile,const QString& table,const QString& expectedHash);
+std::optional<qint64> aceAttachmentTableArchive(QSqlDatabase project,const QString& table);
+int aceAttachmentSourceRow(const AccessAttachmentCatalog& evidence,const QMap<QString,QVariant>& keys);
+// Capture protected schema identities to guard ordinary DAO DDL.
+QByteArray aceAttachmentProtectedSchema(QSqlDatabase db);
+
 // Atomic full-database copy, including enforced relationships between copied tables.
 // Existing tables are not overwritten; any failure rolls back the complete copy.
 int importAccessDatabase(QSqlDatabase db, const QString& sourceFile);

@@ -209,7 +209,7 @@ QByteArray AccessCatalog::currencyValues(const QString& name) const {
     return values;
 }
 
-QString AccessCatalog::tableSchema(const QString& name) const {
+QString AccessCatalog::tableSchema(const QString& name,bool complexSchema) const {
     auto schema = QString::fromUtf8(tool("mdb-schema", {"--default-values", "-T", name, file_, "sqlite"}));
     // MDBTools 1.0.0's SQLite backend omits all keys and indexes. Its MySQL
     // backend exposes them. Read only structural ALTER lines; never execute them.
@@ -255,7 +255,7 @@ QString AccessCatalog::tableSchema(const QString& name) const {
         }
         if(!floatingColumns.isEmpty()) throw std::runtime_error("Access floating source metadata is unavailable");
     }
-    const auto indexes=tool("linaccess-mdb-metadata",{file_,name});
+    const auto indexes=tool("linaccess-mdb-metadata",complexSchema ? QStringList{"--complex-schema",file_,name} : QStringList{file_,name});
     if(indexes.isEmpty() || indexes.size()>1024*1024 || !QJsonDocument::fromJson(indexes).isObject())
         throw std::runtime_error("Originale Indexmetadaten konnten nicht gelesen werden");
     schema+="\n-- LINACCESS_INDEX_METADATA "+QString::fromLatin1(indexes.toHex())+"\n";

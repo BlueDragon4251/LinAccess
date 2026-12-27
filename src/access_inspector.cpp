@@ -163,7 +163,7 @@ void AccessInspector::loadTables() {
 
 void AccessInspector::clearTablePreview() {
     acePreview_.reset();csvRows_.clear();selectedTable_.clear();preview_->setRowCount(0);preview_->setColumnCount(0);
-    importButton_->setEnabled(false);updatePackageSelection();
+    importButton_->setText("Typisierte Kopie ins Projekt importieren");importButton_->setEnabled(false);updatePackageSelection();
 }
 
 void AccessInspector::previewTable() {
@@ -217,9 +217,11 @@ void AccessInspector::previewTable() {
             if(columns[col].sourceType=="ACE_ATTACHMENT_KEY") item->setToolTip("Zeigt die nachgewiesene Anzahl im ursprünglichen Anhangsfeld; zum Öffnen Datensatz auswählen.");
             preview_->setItem(static_cast<int>(row),col,item);
         }
-        importButton_->setEnabled(projectDb_.isOpen() && !acePreview_);
+        if(acePreview_) importButton_->setText("Schreibgeschützte ACE-Tabellenkopie importieren");
+        importButton_->setEnabled(projectDb_.isOpen() && (!acePreview_ || acePreview_->unsupportedColumns.isEmpty()));
         status_->append("Vorschau: "+selectedTable_.toHtmlEscaped()+" — "+QString::number(csvRows_.size()-1)+" Datenzeilen im CSV-Export; bis zu 200 sichtbar.");
-        if(acePreview_) status_->append("ACE2010: Anhangszahlen stammen aus dem verifizierten Original. Andere Komplexfelder sind nicht ausgewertet; die Tabellenkopie ist hier noch deaktiviert.");
+        if(acePreview_) status_->append("ACE2010: Anhangszahlen stammen aus dem verifizierten Original. "+
+            (acePreview_->unsupportedColumns.isEmpty() ? QString("Schreibgeschützte Tabellenkopie mit Anhangsarchiv möglich.") : QString("Andere Komplexfelder sind nicht ausgewertet; die vollständige Tabellenkopie ist deaktiviert.")));
     } catch (const std::exception& exc) {
         clearTablePreview();
         QMessageBox::critical(this, "Access-Export fehlgeschlagen", QString::fromUtf8(exc.what()));
@@ -299,8 +301,21 @@ void AccessInspector::showAceRowAttachments() {
 }
 
 void AccessInspector::importTable() {
-    if (!projectDb_.isOpen() || csvRows_.empty() || selectedTable_.isEmpty() || acePreview_ ||
+    if (!projectDb_.isOpen() || csvRows_.empty() || selectedTable_.isEmpty() ||
         !tables_->currentItem() || tables_->currentItem()->text()!=selectedTable_) return;
+    if(acePreview_) {
+        if(!acePreview_->unsupportedColumns.isEmpty()) return;
+        if(QMessageBox::question(this,"Schreibgeschützte ACE-Tabellenkopie",
+            "Datensätze und Anhangsarchiv werden gemeinsam übernommen. Die Kopie ist schreibgeschützt; das Original bleibt unverändert. Fortfahren?",
+            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        try {
+            (void)linaccess::importAceAttachmentTable(projectDb_,sourceFile_,selectedTable_,acePreview_->sourceSha256);
+            importButton_->setEnabled(false);
+            status_->append("Schreibgeschützte ACE-Tabellenkopie und Anhangsarchiv gespeichert.");
+            QMessageBox::information(this,"Importiert","ACE-Tabellenkopie und Anhänge übernommen. Original unverändert.");
+        } catch(const std::exception& error) {QMessageBox::warning(this,"ACE-Import zurückgerollt",QString::fromUtf8(error.what()));}
+        return;
+    }
     if (QMessageBox::warning(this, "Verlustbehafteter Import",
             "Die Tabelle wird als neue SQLite-Tabelle mit INTEGER/REAL/TEXT/BLOB und echten NULL-Werten importiert. "
             "Beziehungen, vollständige Access-Standardausdrücke, Formulare und VBA "

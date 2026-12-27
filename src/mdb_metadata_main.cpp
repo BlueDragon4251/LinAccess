@@ -71,10 +71,11 @@ int main(int argc,char** argv) {
     const bool decimals=argc==4 && app.arguments()[1]=="--decimal-values";
     const bool currency=argc==4 && app.arguments()[1]=="--currency-values";
     const bool attachments=argc==4 && app.arguments()[1]=="--attachment-data";
+    const bool complexSchema=argc==4 && app.arguments()[1]=="--complex-schema";
     const bool readValues=singles || doubles || decimals || currency || attachments;
-    if(argc!=3 && !readValues) return 2;
+    if(argc!=3 && !readValues && !complexSchema) return 2;
     try {
-        const auto args=app.arguments(); const int filePosition=readValues ? 2 : 1,tablePosition=readValues ? 3 : 2;
+        const auto args=app.arguments(); const int filePosition=(readValues || complexSchema) ? 2 : 1,tablePosition=(readValues || complexSchema) ? 3 : 2;
         const auto file=QFile::encodeName(args[filePosition]); auto requested=args[tablePosition].toUtf8();
         if(args[filePosition].contains(QChar(0)) || args[tablePosition].contains(QChar(0))) throw 1;
         const auto before=digest(args[filePosition]);
@@ -84,6 +85,22 @@ int main(int argc,char** argv) {
             auto result=linaccess::readAceAttachmentData(mdb.get(),args[tablePosition]);
             if(digest(args[filePosition])!=before) throw 1;
             result.insert("source_sha256",QString::fromLatin1(before));output(result,16*1024*1024);return 0;
+        }
+        QJsonArray attachmentColumns,unsupportedComplexColumns;QSet<QString> verifiedComplex;
+        if(complexSchema) {
+            // Explicit metadata lane. Prove the physical mappings before
+            // distinguishing complex generators from scalar Long generators.
+            const auto proof=linaccess::readAceAttachmentData(mdb.get(),args[tablePosition]);
+            for(const auto& item:proof.value("columns").toArray()) {
+                const auto name=item.toObject().value("column").toString();
+                if(name.isEmpty() || verifiedComplex.contains(name)) throw 1;
+                verifiedComplex.insert(name);attachmentColumns.append(name);
+            }
+            unsupportedComplexColumns=proof.value("unsupported_columns").toArray();
+            for(const auto& item:unsupportedComplexColumns) {
+                const auto name=item.toString();if(name.isEmpty() || verifiedComplex.contains(name)) throw 1;verifiedComplex.insert(name);
+            }
+            if(verifiedComplex.isEmpty()) throw 1;
         }
         std::unique_ptr<MdbTableDef,decltype(&mdb_free_tabledef)> table(mdb_read_table_by_name(mdb.get(),requested.data(),MDB_TABLE),&mdb_free_tabledef);
         if(!table || !mdb_read_columns(table.get()) || !table->columns || table->num_cols!=table->columns->len
@@ -105,6 +122,7 @@ int main(int argc,char** argv) {
             const auto name=checkedName(column->name,sizeof(column->name));
             if(columnNames.contains(name.toCaseFolded())) throw 1;
             columnNames.insert(name.toCaseFolded()); columns.append(name);
+            if(complexSchema && ((column->col_type==MDB_COMPLEX)!=verifiedComplex.contains(name))) throw 1;
             if(column->col_type==MDB_FLOAT) { singleColumns.append(name); singleFields.append(column); }
             if(column->col_type==MDB_DOUBLE) { doubleColumns.append(name); doubleFields.append(column); }
             if(column->col_type==MDB_MONEY) {
@@ -168,6 +186,7 @@ int main(int argc,char** argv) {
         for(unsigned i=0;i<table->columns->len;++i) {
             const auto* column=static_cast<MdbColumn*>(g_ptr_array_index(table->columns,i));
             if(column->is_uuid_auto) throw 1; // GUID generation is not a Long sequence.
+            if(complexSchema && column->col_type==MDB_COMPLEX && verifiedComplex.contains(checkedName(column->name,sizeof(column->name)))) continue;
             if(!column->is_long_auto) continue;
             if(hasLongCounter || column->col_type!=MDB_LONGINT
                 || (mdb->f->jet_version!=MDB_VER_JET3 && mdb->f->jet_version!=MDB_VER_JET4 && mdb->f->jet_version!=MDB_VER_ACCDB_2010)
@@ -199,6 +218,7 @@ int main(int argc,char** argv) {
         }
         QJsonObject root{{"version",1},{"source_table",args[tablePosition]},{"library",QString::fromUtf8(mdb_get_version())},{"columns",columns},{"indexes",indexes},{"single_columns",singleColumns},{"double_columns",doubleColumns},{"decimal_columns",decimalColumns},{"counter_columns",counterColumns},{"source_sha256",QString::fromLatin1(before)}};
         root.insert("currency_columns",currencyColumns);
+        if(complexSchema) {root.insert("attachment_columns",attachmentColumns);root.insert("unsupported_complex_columns",unsupportedComplexColumns);}
         if(!currencyFormat.isEmpty()) root.insert("source_format",currencyFormat);
         if(jet4Display || (aceDisplay && !decimalColumns.isEmpty())) {
             root.insert("field_properties",fieldProperties);

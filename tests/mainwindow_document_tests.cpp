@@ -4636,7 +4636,7 @@ End Sub
             const auto copy=archiveTest.filePath("source.accdb"),destination=archiveTest.filePath("offline.bin");assert(QFile::copy(source,copy));
             const auto evidence=linaccess::AccessCatalog(copy).attachments(table);assert(!evidence.columns.isEmpty() && !evidence.columns.front().attachments.isEmpty());
             auto project=QSqlDatabase::database("linaccess-main");assert(project.isOpen());
-            const auto archive=linaccess::storeAceAttachmentArchive(project,copy,table,evidence.sourceSha256);assert(archive>0 && QFile::remove(copy));
+            const auto archive=ace.isEmpty()?linaccess::storeAceAttachmentArchive(project,copy,table,evidence.sourceSha256):linaccess::importAceAttachmentTable(project,copy,table,evidence.sourceSha256);assert(archive>0 && QFile::remove(copy));
             action(window,"Aktualisieren")->trigger();auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);QTreeWidgetItem* item=nullptr;
             for(QTreeWidgetItemIterator it(explorer);*it;++it) if((*it)->data(0,Qt::UserRole).toString()=="access_artifact" && (*it)->data(0,Qt::UserRole+1).toLongLong()==archive) {item=*it;break;}
             assert(item && item->text(0).startsWith("ACE-Anhangsarchiv:"));bool opened=false;
@@ -4647,6 +4647,29 @@ End Sub
             assert(QMetaObject::invokeMethod(explorer,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,item),Q_ARG(int,0)) && opened);
             QFile output(destination);assert(output.open(QIODevice::ReadOnly) && output.readAll()==evidence.columns.front().attachments.front().data.payload);
             phase("ACE attachment archive reopened in the actual Explorer after source removal");
+            if(!ace.isEmpty()) {
+                QTreeWidgetItem* parentTable=nullptr;
+                for(QTreeWidgetItemIterator it(explorer);*it;++it) if((*it)->data(0,Qt::UserRole).toString()=="table" && (*it)->text(0)==table) {parentTable=*it;break;}
+                assert(parentTable && QMetaObject::invokeMethod(explorer,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,parentTable),Q_ARG(int,0)));
+                auto* tabs=window.findChild<QTabWidget*>();assert(tabs);auto* page=tabs->currentWidget();assert(page);
+                auto* grid=dynamic_cast<linaccess::AccessTableView*>(page->findChild<QTableView*>());auto* attachments=page->findChild<QPushButton*>("ace-project-row-attachments");
+                assert(grid && attachments && grid->model()->rowCount()==3);
+                auto* model=qobject_cast<linaccess::AccessTableModel*>(grid->model());assert(model && model->isReadOnly());
+                grid->sortByColumn(0,Qt::DescendingOrder);
+                int selected=-1;for(int row=0;row<model->rowCount();++row) if(model->record(row).value("id").toInt()==2) selected=row;
+                assert(selected>=0);grid->setCurrentIndex(model->index(selected,0));
+                const int attachmentField=model->fieldIndex("files");assert(attachmentField>=0);
+                assert(model->data(model->index(selected,attachmentField),Qt::DisplayRole).toString()=="2 Anhang/Anhänge");
+                const auto key=model->record(selected).value("files").toInt();
+                bool checked=false;QTimer::singleShot(0,&window,[&] {
+                    auto* viewer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(viewer && viewer->objectName()=="ace-attachment-viewer");
+                    auto* entries=viewer->findChild<QTableWidget*>("ace-attachment-grid");assert(entries && entries->rowCount()==2);
+                    for(int i=0;i<entries->rowCount();++i) assert(entries->item(i,2)->text().toInt()==key);
+                    checked=true;viewer->accept();
+                });
+                attachments->click();assert(checked);
+                phase("ACE parent table offline row viewer uses actual complex key after sorting");
+            }
         }
     }
 

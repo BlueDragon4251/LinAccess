@@ -34,7 +34,7 @@ public:
     bool isSearchableColumn(int column) const;
     QString fieldSqlType(int column) const;
     bool setReadOnly(bool value);
-    bool isReadOnly() const { return readOnly_; }
+    bool isReadOnly() const { return readOnly_ || snapshotReadOnly_; }
     bool setQueryColumnAliases(const QMap<int,QString>& aliases);
     bool setSourceSort(const QVector<QPair<int,Qt::SortOrder>>& ordering);
     void setSort(int column,Qt::SortOrder order) override;
@@ -81,6 +81,7 @@ private:
     QSet<int> anchoredRows(const QVector<QPersistentModelIndex>& anchors) const;
     QMap<QString,QString> types_,captions_,descriptions_,formats_;
     QMap<QString,QPair<int,int>> decimalTypes_;
+    QMap<QString,QMap<qint64,int>> attachmentCounts_;
     QMap<int,QString> queryAliases_;
     QSet<QString> generated_,nativeOwnedFields_;
     int metadataError_{};
@@ -105,6 +106,6 @@ private:
     quint64 historyGeneration_{};
     bool replayingHistory_{};
     bool blockMutation_{};
-    bool changing_{},saving_{},readOnly_{},binaryWriting_{};
+    bool changing_{},saving_{},readOnly_{},snapshotReadOnly_{},binaryWriting_{};
 };
 }

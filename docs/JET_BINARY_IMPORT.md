@@ -232,12 +232,62 @@ an empty viewer; typing, sorting or changing tables cannot retarget the
 selection. Before opening, the source evidence is read again and must match
 the exact displayed snapshot. A changed file clears the preview instead of
 selecting another record. The separate all-table attachment viewer still
-offers the complete archive. No partial table import is performed: the normal
-typed copy is disabled, and the general importer rejects preview-only complex
-type markers. Unsupported types, editable project attachment fields and
+offers the complete archive. The general importer rejects preview-only complex type markers. The explicit
+read-only project copy described below is separate; unsupported complex types
+still cannot be silently copied. Editable project attachment fields and
 original-format writing remain open.
 
 Local native app build, existing table import contracts and actual Qt
 Inspector test with the public ACE2010 mixed-complex sample passed. The
 existing generated attachment-only corpus also exercises this path in CI,
 including row counts, empty rows and source-change refusal.
+
+
+## Queryable read-only ACE2010 table copies with attached archives
+
+For a supported ACE2010 table containing attachments and no other complex
+field types, the Inspector offers a separate read-only project-table import.
+There is an explicit physical complex-schema metadata lane; the general
+typed-table and full-database import still reject unhandled complex types.
+An immutable hash-verified source snapshot supplies the original column and
+index metadata, typed scalar data and independently verified positive
+attachment keys. Every attachment key must agree with the source-row
+association. Current scope excludes scalar AutoNumbers in attachment-bearing
+tables (unlike the separate ordinary ACE scalar AutoNumber implementation),
+unproven defaults/indexes, mixed complex field types and other ACE versions.
+This is a single-table copy, not a relationship-preserving full database import.
+
+The typed parent table, source metadata, associated original FileData archive
+and archive identity commit in one savepoint. A conflict or source change
+aborts the copy without leaving a partial table. Existing tables are not
+overwritten. The physical integer column is an internal snapshot foreign key,
+not an ordinary editable Access Long field or a DAO Attachment/Recordset2
+implementation. The native datasheet displays attachment counts, explicitly
+labels attachment columns, refuses editing, scalar clipboard use and sorting
+by complex key. It opens the selected record's attachment viewer by the stored
+complex key, even after sorting other columns, without needing the original
+database. Ordinary scalar data remains readable/queryable.
+
+SQLite write guards refuse inserts/updates/deletes on the copied parent table
+and mutation/replacement of its associated archive. DAO/DataSheet opening
+marks the parent read-only; ordinary DAO schema actions compare protected
+definitions and original metadata in a savepoint, and native schema
+reconstruction or field/index mutation is refused for the snapshot.
+These protect normal application operations, not a security guarantee
+against an external editor with arbitrary SQLite file access. No automatic
+source synchronization, editable attachment fields, additional complex types,
+or full original-format writing are claimed.
+
+The native app and local tests with the real public mixed-complex ACE2010
+sample exercise physical schema classification, explicit mixed-field import
+refusal, stale-source refusal, and existing archive/Explorer behavior. The
+existing table import contracts, actual Inspector and MainWindow tests passed
+locally (37.23 seconds total); the scalar-counter public reference also passed.
+The original fixture hashes and independent source Git blobs remain unchanged. The
+positive attachment-only source is independently generated in CI with real
+ACE parent rows, four payloads and an empty row; tests cover conflicting
+archive rollback, typed actual parent row/key mapping, write and schema
+refusal, project reopening after removal of the source and actual per-record
+Qt viewer with sorted parent rows. This positive path awaits its first CI
+result. No public binary sample or original fixture data is added to the
+repository. F016/F017 remain open.

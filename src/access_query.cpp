@@ -3831,6 +3831,8 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
     metadata.addBindValue(requested); if(!metadata.exec()) throw VbaRuntimeError(3146,"Editable target metadata unavailable");
     if(!metadata.next()) throw VbaRuntimeError(3251,"Editable query requires a physical main table");
     const auto table=metadata.value(0).toString(); metadata.finish();
+    try {if(aceAttachmentTableArchive(db,table)) throw VbaRuntimeError(3251,"ACE attachment snapshot is read-only");}
+    catch(const VbaRuntimeError&) {throw;}catch(const std::exception&) {throw VbaRuntimeError(3251,"ACE snapshot protection could not be verified");}
     if(db.primaryIndex(table).count()==0) throw VbaRuntimeError(3251,"Editable query requires a real primary key");
     if(!metadata.exec("PRAGMA main.table_xinfo("+identifier(table)+")")) throw VbaRuntimeError(3146,"Editable target columns unavailable");
     int columns=0,primaryColumns=0;

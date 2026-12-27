@@ -66,7 +66,7 @@ public:
     QVector<AccessRelation> relationships() const;
     QString querySql(const QString& name) const;
     QStringList missingQuerySources(const QString& sql) const;
-    QString tableSchema(const QString& name) const;
+    QString tableSchema(const QString& name,bool complexSchema=false) const;
     QByteArray singleValues(const QString& name) const;
     QByteArray doubleValues(const QString& name) const;
     QByteArray currencyValues(const QString& name) const;

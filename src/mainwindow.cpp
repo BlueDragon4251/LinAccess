@@ -2250,6 +2250,10 @@ void MainWindow::newTable() {
 
 int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,const QString& queryName,const QString& querySource) {
     if(!db_.isOpen() || QApplication::activeModalWidget()) return 2046;
+    std::optional<qint64> aceArchive;
+    try {aceArchive=linaccess::aceAttachmentTableArchive(db_,name);}
+    catch(const std::exception& error) {if(interactive) messageError(this,QString::fromUtf8(error.what()));return 3251;}
+    if(aceArchive) readOnly=true;
     if(auto* existing=queryName.isEmpty() ? findOpenTable(name) : findOpenQuery(queryName)) {
         if(!interactive) for(auto* candidate:existing->findChildren<QTableView*>()) if(auto* view=dynamic_cast<linaccess::AccessTableView*>(candidate)) {
             const auto* model=qobject_cast<linaccess::AccessTableModel*>(view->model());
@@ -2371,6 +2375,20 @@ int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,con
     if(!alive()) return 2501;
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     outer->addWidget(table);
+    if(aceArchive && queryName.isEmpty()) {
+        auto* attachments=addButton(actions,"Anhänge zum Datensatz …");attachments->setObjectName("ace-project-row-attachments");
+        connect(attachments,&QPushButton::clicked,page,[this,table,model,database,name,id=*aceArchive] {
+            if(!table->currentIndex().isValid()) return;
+            try {
+                if(linaccess::aceAttachmentTableArchive(database,name)!=id) throw std::runtime_error("ACE-Tabellenarchiv hat sich geändert");
+                const auto evidence=linaccess::loadAceAttachmentArchive(database,id);
+                const auto record=model->record(table->currentIndex().row());QMap<QString,QVariant> keys;
+                for(const auto& group:evidence.columns) keys.insert(group.name,record.value(group.name));
+                const auto row=linaccess::aceAttachmentSourceRow(evidence,keys);
+                linaccess::showAceAttachmentViewer(this,evidence,{},row);
+            } catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
+        });
+    }
     connect(add, &QPushButton::clicked, page, [table] { (void)table->insertRecord(); });
     connect(remove, &QPushButton::clicked, page, [table] { (void)table->deleteCurrentRecord(); });
     connect(discard, &QPushButton::clicked, page, [model] { model->revertAll(); });

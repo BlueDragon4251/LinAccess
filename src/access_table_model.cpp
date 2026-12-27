@@ -4,6 +4,7 @@
 #include "native_field_validation.hpp"
 #include "dao_database.hpp"
 #include "access_table_model.hpp"
+#include "access_table_import.hpp"
 #include "access_autonumber.hpp"
 #include "vba_qt_value.hpp"
 #include "native_find_value.hpp"
@@ -64,8 +65,17 @@ bool AccessTableModel::rejectEdit(int number,const QString& message) {
 bool AccessTableModel::reject(int number) { return rejectEdit(number,editMessage(number)); }
 bool AccessTableModel::refreshTypes() {
     types_.clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();formats_.clear();
-    generated_.clear();nativeOwnedFields_.clear();metadataError_=0;
+    generated_.clear();nativeOwnedFields_.clear();attachmentCounts_.clear();metadataError_=0;snapshotReadOnly_=false;
     try {
+        if(const auto archive=aceAttachmentTableArchive(database(),tableName())) {
+            snapshotReadOnly_=true;
+            const auto evidence=loadAceAttachmentArchive(database(),*archive);
+            for(const auto& group:evidence.columns) {
+                auto& counts=attachmentCounts_[group.name.toCaseFolded()];
+                for(const auto& parent:group.parents) counts.insert(parent.key,0);
+                for(const auto& entry:group.attachments) ++counts[entry.parentKey];
+            }
+        }
         types_=sqliteColumnTypes(database(),tableName());
         if(types_.values().contains("DECIMAL_EXACT")) decimalTypes_=nativeTableDecimalTypes(database(),tableName());
         generated_=generatedAccessColumns(database(),tableName());
@@ -79,6 +89,7 @@ bool AccessTableModel::refreshTypes() {
         return true;
     }
     catch(const VbaRuntimeError& error) { metadataError_=error.number; return reject(error.number); }
+    catch(const std::exception&) {metadataError_=3251;snapshotReadOnly_=true;return reject(3251);}
 }
 QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& input) const {
     const auto type=columnType(column);
@@ -146,7 +157,7 @@ bool AccessTableModel::undoPendingRecord(int row) {
 }
 bool AccessTableModel::insertRows(int row,int count,const QModelIndex& parent) {
     if(saving_ || changing_) return reject(2501);
-    if(readOnly_) return reject(2448);
+    if(isReadOnly()) return reject(2448);
     const QScopedValueRollback<bool> changing(changing_,true);
     QMap<QString,QVariant> dateDefaults;if(count>0 && editStrategy()==OnManualSubmit) {try {dateDefaults=pendingScalarDefaults(database(),tableName(),types_);}catch(const VbaRuntimeError& error) {return reject(error.number);}}
     const auto dirtyAnchors=rowAnchors(dirtyRows_),deleteAnchors=rowAnchors(deletedRows_);
@@ -158,7 +169,7 @@ bool AccessTableModel::insertRows(int row,int count,const QModelIndex& parent) {
 }
 bool AccessTableModel::removeRows(int row,int count,const QModelIndex& parent) {
     if(saving_ || changing_) return reject(2501);
-    if(readOnly_) return reject(2448);
+    if(isReadOnly()) return reject(2448);
     const QScopedValueRollback<bool> changing(changing_,true);
     const auto dirtyAnchors=rowAnchors(dirtyRows_),deleteAnchors=rowAnchors(deletedRows_);
     QVector<QPersistentModelIndex> removed;
@@ -173,7 +184,7 @@ bool AccessTableModel::removeRows(int row,int count,const QModelIndex& parent) {
 }
 bool AccessTableModel::stageRecordDeletions(const QVector<int>& rows) {
     if(saving_ || changing_) return reject(2501);
-    if(readOnly_) return reject(2448);
+    if(isReadOnly()) return reject(2448);
     if(editStrategy()!=OnManualSubmit || primaryKey().isEmpty() || rows.isEmpty() || rows.size()>1000000) return reject(3251);
     if(!canPasteOverUpdates()) return reject(3251);
     auto ordered=rows;std::sort(ordered.begin(),ordered.end(),std::greater<int>());
@@ -210,6 +221,7 @@ bool AccessTableModel::stageRecordDeletions(const QVector<int>& rows) {
 }
 bool AccessTableModel::setReadOnly(bool value) {
     if(saving_ || changing_) return reject(2501);
+    if(snapshotReadOnly_ && !value) return reject(2448);
     if(readOnly_==value) return true;
     if(isDirty()) return reject(2501);
     readOnly_=value;
@@ -235,7 +247,7 @@ bool AccessTableModel::canSubmitCurrentRecordAlone(int row,bool allowInsert) con
 }
 bool AccessTableModel::submitExistingRecord(int row) {
     if(saving_ || changing_) return reject(2501);
-    if(readOnly_) return reject(2448);
+    if(isReadOnly()) return reject(2448);
     if(metadataError_) return reject(metadataError_);
     if(editStrategy()!=OnManualSubmit || row<0 || row>=rowCount() || deletedRows_.contains(row)
         || !indexInQuery(index(row,0)).isValid() || primaryKey().isEmpty()) return reject(3251);
@@ -283,7 +295,7 @@ bool AccessTableModel::submitExistingRecord(int row) {
 bool AccessTableModel::submitTransactionally() {
     submittedKeys_.clear();
     if(saving_ || changing_) return reject(2501);
-    if(readOnly_) return reject(2448);
+    if(isReadOnly()) return reject(2448);
     if(editStrategy()!=OnManualSubmit) return reject(3251);
     // A clean save can retry a failed metadata refresh after a committed write.
     if(!isDirty()) return select();
@@ -339,7 +351,7 @@ bool AccessTableModel::replaceAllLiteralText(int column,const QString& search,co
 bool AccessTableModel::replaceAllLiteralTextColumns(const QVector<int>& columns,const QString& search,const QString& replacement,int mode,Qt::CaseSensitivity sensitivity,int* count) {
     if(count) *count=0;
     if(saving_ || changing_ || isDirty()) return reject(2501);
-    if(readOnly_) return reject(2448);
+    if(isReadOnly()) return reject(2448);
     if(editStrategy()!=OnManualSubmit || columns.isEmpty() || columns.size()>columnCount()) return reject(3251);
     if(metadataError_) return reject(metadataError_);
     if(search.isEmpty() || mode<0 || mode>2) return reject(5);
@@ -439,10 +451,13 @@ void AccessTableModel::sort(int column,Qt::SortOrder order) {
     if(protectedEditor || isDirty()) {
         reject(2501); emit sortRestored(sortColumn_,sortOrder_); return;
     }
+    if(column>=0 && column<columnCount() && attachmentCounts_.contains(record().fieldName(column).toCaseFolded())) {
+        reject(3251);emit sortRestored(sortColumn_,sortOrder_);return;
+    }
     sortColumn_=column; sortOrder_=order; QSqlTableModel::sort(column,order);
 }
 bool AccessTableModel::isSearchableColumn(int column) const {
-    return column>=0 && column<columnCount() && !metadataError_ && nativeFindFieldKind(columnType(column))!=NativeFindFieldKind::Unsupported;
+    return column>=0 && column<columnCount() && !metadataError_ && !attachmentCounts_.contains(record().fieldName(column).toCaseFolded()) && nativeFindFieldKind(columnType(column))!=NativeFindFieldKind::Unsupported;
 }
 QString AccessTableModel::fieldSqlType(int column) const {
     if(column<0 || column>=columnCount()) throw VbaRuntimeError(5,"Invalid FindRecord column");
@@ -460,10 +475,23 @@ bool AccessTableModel::setQueryColumnAliases(const QMap<int,QString>& aliases) {
     queryAliases_=aliases;if(columnCount()) emit headerDataChanged(Qt::Horizontal,0,columnCount()-1);return true;
 }
 QVariant AccessTableModel::headerData(int section,Qt::Orientation orientation,int role) const {
+    if(orientation==Qt::Horizontal && section>=0 && section<columnCount() && attachmentCounts_.contains(record().fieldName(section).toCaseFolded())) {
+        if(role==Qt::DisplayRole) return record().fieldName(section)+" (Anhänge)";
+        if(role==Qt::ToolTipRole) return QString("Schreibgeschütztes Anhangsfeld; Dateien über Anhänge zum Datensatz öffnen.");
+    }
     if(orientation==Qt::Horizontal && role==Qt::DisplayRole && queryAliases_.contains(section)) return queryAliases_.value(section);
     if(orientation==Qt::Horizontal && section>=0 && section<columnCount()) {const auto field=record().fieldName(section),key=field.toCaseFolded();if(role==Qt::DisplayRole && !captions_.value(key).isEmpty()) return captions_.value(key);if(role==Qt::ToolTipRole && (captions_.contains(key) || descriptions_.contains(key))) return field+(descriptions_.value(key).isEmpty() ? QString{} : "\n"+descriptions_.value(key));if(role==Qt::StatusTipRole && descriptions_.contains(key)) return descriptions_.value(key);}return QSqlTableModel::headerData(section,orientation,role);
 }
 QVariant AccessTableModel::data(const QModelIndex& index,int role) const {
+    if(index.isValid() && (role==Qt::DisplayRole || role==Qt::ToolTipRole)) {
+        const auto key=record().fieldName(index.column()).toCaseFolded();
+        if(const auto group=attachmentCounts_.constFind(key);group!=attachmentCounts_.cend()) {
+            const auto value=QSqlTableModel::data(index,Qt::EditRole);bool valid=false;const auto physicalKey=value.toLongLong(&valid);
+            if(!valid || !group->contains(physicalKey)) return QString("Anhangszuordnung fehlt");
+            if(role==Qt::ToolTipRole) return QString("Originaler Komplexschlüssel: %1").arg(physicalKey);
+            const auto count=group->value(physicalKey);return count==0 ? QString("Keine Anhänge") : QString("%1 Anhang/Anhänge").arg(count);
+        }
+    }
     if(index.isValid() && role==Qt::StatusTipRole) {const auto key=record().fieldName(index.column()).toCaseFolded();if(descriptions_.contains(key)) return descriptions_.value(key);}
     if(index.isValid() && columnType(index.column()).contains("BOOL",Qt::CaseInsensitive)) {
         if(role==Qt::CheckStateRole) {
@@ -497,6 +525,7 @@ QVariant AccessTableModel::data(const QModelIndex& index,int role) const {
 QString AccessTableModel::formattedText(const QModelIndex& index) const {
     if(!index.isValid() || index.model()!=this || index.row()<0 || index.row()>=rowCount() || index.column()<0 || index.column()>=columnCount()) throw VbaRuntimeError(5,"Formatted cell index is invalid");
     if(metadataError_) throw VbaRuntimeError(metadataError_,"Formatted column metadata is unavailable");
+    if(attachmentCounts_.contains(record().fieldName(index.column()).toCaseFolded())) return data(index,Qt::DisplayRole).toString();
     const auto mask=formats_.value(record().fieldName(index.column()).toCaseFolded());
     const auto raw=QSqlTableModel::data(index,Qt::EditRole);
     if(mask.isEmpty() || raw.isNull() || columnType(index.column()).contains("BOOL",Qt::CaseInsensitive)) return clipboardText(index);
@@ -506,6 +535,7 @@ QString AccessTableModel::formattedText(const QModelIndex& index) const {
 QString AccessTableModel::clipboardText(const QModelIndex& index) const {
     if(!index.isValid() || index.model()!=this) throw VbaRuntimeError(5,"Clipboard cell index is invalid");
     if(metadataError_) throw VbaRuntimeError(metadataError_,"Clipboard column metadata is unavailable");
+    if(attachmentCounts_.contains(record().fieldName(index.column()).toCaseFolded())) throw VbaRuntimeError(3251,"Attachment cells are not scalar clipboard values");
     const auto raw=QSqlTableModel::data(index,Qt::EditRole);
     if(raw.isNull()) return {};
     const auto type=columnType(index.column());
@@ -517,7 +547,7 @@ QString AccessTableModel::clipboardText(const QModelIndex& index) const {
 }
 Qt::ItemFlags AccessTableModel::flags(const QModelIndex& index) const {
     auto result=QSqlTableModel::flags(index); if(!index.isValid()) return result;
-    if(readOnly_) return result & ~(Qt::ItemIsEditable|Qt::ItemIsUserCheckable);
+    if(isReadOnly()) return result & ~(Qt::ItemIsEditable|Qt::ItemIsUserCheckable);
     const auto type=columnType(index.column());
     if((type=="DECIMAL_EXACT" && !decimalTypes_.contains(record().fieldName(index.column()).toCaseFolded())) || metadataError_ || generated_.contains(record().fieldName(index.column()).toCaseFolded()) || (type.contains("BLOB",Qt::CaseInsensitive) && !binaryWriting_)) return result & ~Qt::ItemIsEditable;
     if(type.contains("BOOL",Qt::CaseInsensitive)) result |= Qt::ItemIsUserCheckable;
@@ -529,7 +559,7 @@ Qt::ItemFlags AccessTableModel::flags(const QModelIndex& index) const {
 }
 bool AccessTableModel::setData(const QModelIndex& index,const QVariant& value,int role) {
     if(saving_ || changing_) return reject(2501);
-    if(readOnly_) return reject(2448);
+    if(isReadOnly()) return reject(2448);
     if(!index.isValid() || index.model()!=this) return false;
     const bool checkbox=role==Qt::CheckStateRole && columnType(index.column()).contains("BOOL",Qt::CaseInsensitive);
     if(role!=Qt::EditRole && !checkbox) return QSqlTableModel::setData(index,value,role);
@@ -551,7 +581,7 @@ bool AccessTableModel::setData(const QModelIndex& index,const QVariant& value,in
 }
 bool AccessTableModel::repeatPreviousValue(const QModelIndex& target) {
     if(saving_ || changing_) return reject(2501);
-    if(readOnly_) return reject(2448);
+    if(isReadOnly()) return reject(2448);
     if(editStrategy()!=OnManualSubmit) return reject(3251);
     if(!target.isValid() || target.model()!=this || target.row()==0) return reject(5);
     const auto source=index(target.row()-1,target.column());
@@ -571,7 +601,7 @@ bool AccessTableModel::isGeneratedColumn(int column) const {
     return !metadataError_ && column>=0 && column<columnCount() && generated_.contains(record().fieldName(column).toCaseFolded());
 }
 bool AccessTableModel::isPasteColumn(int column,bool binary) const {
-    return !readOnly_ && !metadataError_ && column>=0 && column<columnCount()
+    return !isReadOnly() && !metadataError_ && column>=0 && column<columnCount()
         && !generated_.contains(record().fieldName(column).toCaseFolded())
         && (columnType(column)!="DECIMAL_EXACT" || decimalTypes_.contains(record().fieldName(column).toCaseFolded()))
         && (binary || !columnType(column).contains("BLOB",Qt::CaseInsensitive));
@@ -701,7 +731,7 @@ void AccessTableModel::checkRecordAppend(const QVector<QVector<QVariant>>& rows,
 }
 bool AccessTableModel::applyDataBlock(int firstRow,int firstColumn,const QVector<QVector<QVariant>>& values,bool typed,const QMap<QString,QVariant>* restoredDefaults,bool skipGenerated,const QSet<int>* suppliedColumns,const QVector<int>* mappedColumns) {
     if(saving_ || changing_) return reject(2501);
-    if(readOnly_) return reject(2448);
+    if(isReadOnly()) return reject(2448);
     const QScopedValueRollback<bool> changing(changing_,true);
     const QScopedValueRollback<bool> blockMutation(blockMutation_,true);
     if(editStrategy()!=QSqlTableModel::OnManualSubmit) return reject(3251);
@@ -896,12 +926,12 @@ QVector<AccessTableModel::BlockHistory> AccessTableModel::prepareBlockHistory(co
     return next;
 }
 bool AccessTableModel::canUndoBlock() const {
-    if(readOnly_ || saving_ || changing_ || undoHistory_.isEmpty()) return false;
+    if(isReadOnly() || saving_ || changing_ || undoHistory_.isEmpty()) return false;
     const auto& history=undoHistory_.back();
     return rowCount()==qMax<qint64>(history.originalRows,static_cast<qint64>(history.firstRow)+history.values.size())-history.removedInserts;
 }
 bool AccessTableModel::canRedoBlock() const {
-    if(readOnly_ || saving_ || changing_ || redoHistory_.isEmpty()) return false;
+    if(isReadOnly() || saving_ || changing_ || redoHistory_.isEmpty()) return false;
     const auto& history=redoHistory_.back();
     return isDirty()==!history.before.isEmpty() && rowCount()==history.originalRows;
 }
@@ -936,7 +966,7 @@ bool AccessTableModel::redoBlock() {
 bool AccessTableModel::changeDecimalRow(int row,const QSqlRecord* values) {
     // Qt captures original records through our textual EditRole. Bind raw query
     // values so that stored Decimal keys or Currency ticks never become strings in WHERE.
-    if(readOnly_) return reject(2448);if(metadataError_) return reject(metadataError_);
+    if(isReadOnly()) return reject(2448);if(metadataError_) return reject(metadataError_);
     const auto original=primaryValues(row);if(original.isEmpty()) return reject(3251);
     const auto* driver=database().driver();const auto table=driver->escapeIdentifier(tableName(),QSqlDriver::TableName);
     QStringList predicates,assignments;QVector<QVariant> changed,originalValues;

@@ -38,6 +38,18 @@ namespace {
 QString text(std::string_view value) { return QString::fromUtf8(value.data(), value.size()); }
 QString quote(QString name) { return '"' + name.replace('"', "\"\"") + '"'; }
 std::string lower(std::string_view value) { return text(value).toCaseFolded().toStdString(); }
+bool aceSnapshotReadOnly(QSqlDatabase db,const QString& table) {
+    try {return aceAttachmentTableArchive(db,table).has_value();}
+    catch(const std::exception&) {throw VbaRuntimeError(3251,"ACE attachment snapshot protection could not be verified");}
+}
+void refuseAceSnapshotMutation(QSqlDatabase db,const QString& table) {
+    if(aceSnapshotReadOnly(db,table)) throw VbaRuntimeError(3027,"ACE attachment snapshot is read-only");
+}
+QByteArray protectedAceSchema(QSqlDatabase db) {
+    try {return aceAttachmentProtectedSchema(db);}
+    catch(const std::exception&) {throw VbaRuntimeError(3251,"ACE attachment snapshot protection could not be verified");}
+}
+
 VbaValue longCount(qlonglong value) {
     if(value<std::numeric_limits<std::int32_t>::min() || value>std::numeric_limits<std::int32_t>::max()) throw VbaRuntimeError(6,"DAO count exceeds Long range");
     return VbaValue::longInteger(static_cast<std::int32_t>(value));
@@ -201,8 +213,10 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
     AccessCounterSqlScope counterScope(db);
     QSqlQuery guard(db);
     const bool schemaScope=makeTable || schemaAction;
+    const auto aceBefore=protectedAceSchema(db);
+    const bool guardScope=schemaScope || !aceBefore.isEmpty();
     const auto schemaSavepoint="la_schema_"+QUuid::createUuid().toString(QUuid::Id128);
-    if(schemaScope && !guard.exec("SAVEPOINT "+schemaSavepoint)) queryFailure(guard);
+    if(guardScope && !guard.exec("SAVEPOINT "+schemaSavepoint)) queryFailure(guard);
     try {
         qlonglong affected{};
         {
@@ -226,6 +240,8 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
                 affected=query.value(0).toLongLong(); query.finish();
             }
         }
+        if(!aceBefore.isEmpty() && protectedAceSchema(db)!=aceBefore)
+            throw VbaRuntimeError(3027,"ACE attachment snapshot schema is read-only");
         if(schemaScope) {
             removeDroppedTableMetadata(db,before);
             const auto after=nativeTableNames(db);
@@ -243,11 +259,11 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
             }
             observeNativeTableCatalog(db,before);
         }
-        if(schemaScope && !guard.exec("RELEASE "+schemaSavepoint)) queryFailure(guard);
+        if(guardScope && !guard.exec("RELEASE "+schemaSavepoint)) queryFailure(guard);
         counterScope.complete(true);
         return affected;
     } catch (...) {
-        if(schemaScope) { guard.exec("ROLLBACK TO "+schemaSavepoint); guard.exec("RELEASE "+schemaSavepoint); }
+        if(guardScope) { guard.exec("ROLLBACK TO "+schemaSavepoint); guard.exec("RELEASE "+schemaSavepoint); }
         counterScope.complete(false);
         throw;
     }
@@ -672,7 +688,7 @@ public:
             } catch(const VbaRuntimeError& failure) {if(failure.number!=3251) throw;}
         }
         if(table_ && nativeTableNames(db_).contains(source_,Qt::CaseInsensitive)) tableGeneration_=data_->workspace->tableGenerations.value(source_.toCaseFolded());
-        readOnly_ |= !table_ || !connectionUpdatable(db_);
+        readOnly_ |= !table_ || !connectionUpdatable(db_) || aceSnapshotReadOnly(db_,source_);
         reload();
         data_->cursors.insert(this);
     }
@@ -2533,7 +2549,7 @@ public:
             if (!args.empty()) throw VbaRuntimeError(450,"DAO: Name takes no arguments");
             return VbaValue::string(name_.toStdString());
         }
-        if(key=="updatable") {if(!args.empty()) throw VbaRuntimeError(450,"DAO: Updatable takes no arguments");return VbaValue::logical(connectionUpdatable(db_));}
+        if(key=="updatable") {if(!args.empty()) throw VbaRuntimeError(450,"DAO: Updatable takes no arguments");return VbaValue::logical(connectionUpdatable(db_) && !aceSnapshotReadOnly(db_,name_));}
         if(key=="attributes" || key=="connect" || key=="sourcetablename") {
             if(!args.empty()) throw VbaRuntimeError(450,"DAO: Local TableDef property takes no arguments");for(const auto& column:readTableSchemaColumns(db_,name_)) if(!column.nativeAttributes || !column.required) throw VbaRuntimeError(3251,"DAO: Local TableDef declaration not proven");return key=="attributes" ? VbaValue::longInteger(0) : VbaValue::string("");
         }
@@ -3013,6 +3029,7 @@ private:
 void appendNativeCounter(QSqlDatabase db,const QString& table,const QString& column);
 
 void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValue& value,bool erase) {
+    refuseAceSnapshotMutation(db,table);
     checkReservedCounterSchemaAction(db);
     const auto workspace=workspaceState(db);
     std::shared_ptr<DetachedField> builder;
@@ -3103,6 +3120,7 @@ std::shared_ptr<VbaObject> createExistingTableIndex(QSqlDatabase db,const QStrin
 }
 bool mutateNativeSchemaIndex(QSqlDatabase db,const QString& table,const VbaValue& value,bool erase);
 void mutateExistingTableIndex(QSqlDatabase db,const QString& table,const VbaValue& raw,bool erase) {
+    refuseAceSnapshotMutation(db,table);
     const auto value=erase ? scalarVbaValue(raw) : raw;
     if(mutateNativeSchemaIndex(db,table,value,erase)) return;
     checkReservedCounterSchemaAction(db);
@@ -3491,6 +3509,7 @@ void checkNativeForeignKeys(QSqlDatabase db) {
     if(query.next()) throw VbaRuntimeError(3251,"DAO: Existing rows violate a foreign-key constraint");if(query.lastError().isValid()) queryFailure(query);
 }
 void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVector<NativeRelationData>& before,const QVector<NativeRelationData>& after,const QMap<QString,NativeFieldChange>& changes={},const std::optional<QVector<AccessSourceIndex>>& replacementIndexes={},const QString& counterDestination={},const QStringList& reorderedColumns={},const QString& appendedCounter={}) {
+    refuseAceSnapshotMutation(db,table);
     SqliteExecutionBudget budget(db,100000000,30000);
     checkNativeForeignKeys(db);
     const auto columns=readTableSchemaColumns(db,table);const auto indexes=readNativeIndexCatalog(db,table);
@@ -3641,6 +3660,7 @@ bool mutateNativeSchemaIndex(QSqlDatabase db,const QString& table,const VbaValue
 }
 
 quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QString& renamed) {
+    refuseAceSnapshotMutation(db,table);
     const auto workspace=workspaceState(db);workspace->check();
     if(renamed.isEmpty() || renamed.trimmed()!=renamed || renamed.size()>64 || renamed.contains(QChar(0)) || !renamed.isValidUtf16() || renamed.startsWith("_la_",Qt::CaseInsensitive) || renamed.startsWith("sqlite_",Qt::CaseInsensitive)) throw VbaRuntimeError(5,"DAO: Invalid table name");
     if(renamed==table) return workspace->tableGenerations.value(table.toCaseFolded());if(renamed.compare(table,Qt::CaseInsensitive)==0) throw VbaRuntimeError(3251,"DAO: Case-only table renaming requires separate reconstruction");
