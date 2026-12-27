@@ -3,6 +3,7 @@
 #include "access_autonumber.hpp"
 #include "access_format.hpp"
 #include "access_query.hpp"
+#include "native_sql_class_like.hpp"
 #include <QLocale>
 #include <QObject>
 #include <charconv>
@@ -130,6 +131,14 @@ void likePattern(sqlite3_context* context,int,sqlite3_value** args) noexcept {
         returnText(context,accessLikePattern(scalarText(args[0])));
     } catch (const VbaRuntimeError& error) { functionError(context,error); }
       catch (...) { native.error(context,"Jet LIKE pattern failed",-1); }
+}
+void likeClass(sqlite3_context* context,int,sqlite3_value** args) noexcept {
+    auto& native=api();try {
+        if(native.type(args[0])==SQLITE_NULL || native.type(args[1])==SQLITE_NULL) {native.nullResult(context);return;}
+        if(native.type(args[0])==SQLITE_BLOB || native.type(args[1])!=SQLITE_TEXT) throw VbaRuntimeError(13,"Jet SQL extended LIKE requires a text mask and scalar input");
+        const auto text=[&](sqlite3_value* v) {const auto* bytes=native.text(v);if(!bytes) throw VbaRuntimeError(7,"SQL value unavailable");return QString::fromUtf8(reinterpret_cast<const char*>(bytes),native.bytes(v));};
+        native.integerResult(context,nativeSqlClassLike(text(args[0]),text(args[1])) ? -1 : 0);
+    } catch(const VbaRuntimeError& error) {functionError(context,error);}catch(...) {native.error(context,"Jet extended LIKE failed",-1);}
 }
 void objectResult(sqlite3_context* context,const VbaValue& result) {
     auto& native=api();
@@ -1441,6 +1450,7 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_text_capacity",2,&textCapacity,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_lenb",-1,&stringLenB,nullptr,nullptr);
     ensure("linaccess_jet_like_pattern",1,&likePattern,nullptr,nullptr);
+    ensure("linaccess_jet_like_class",2,&likeClass,nullptr,nullptr);
     ensure("linaccess_jet_object_value",3,&objectValue,nullptr,nullptr);
     ensure("linaccess_jet_object_property",4,&objectProperty,nullptr,nullptr);
     vba_sql::install(db,connection);

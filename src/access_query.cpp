@@ -2,6 +2,7 @@
 #include <QThread>
 #include "artifact_execution_observer.hpp"
 #include "access_query.hpp"
+#include "native_sql_class_like.hpp"
 #include "access_autonumber.hpp"
 #include "access_table_import.hpp"
 #include <functional>
@@ -408,6 +409,25 @@ void adaptDynamicLike(QVector<Token>& tokens,qsizetype start,const QMap<QString,
         const auto& first=tokens[i+1];
         const bool simple=last==i+2 && (first.kind==Token::String ||
             ((first.kind==Token::Identifier || first.kind==Token::Word) && parameters.contains(first.value.toCaseFolded())));
+        if(simple && first.kind==Token::String && (first.value.contains('[') || first.value.contains(']') || first.value.contains('#'))) {
+            // Validate literal masks even when the query would return no rows.
+            (void)nativeSqlClassLike(QString{},first.value);
+            auto leftEnd=i;const bool negated=i>start && tokens[i-1].kind==Token::Word && tokens[i-1].value.compare("NOT",Qt::CaseInsensitive)==0;
+            if(negated) --leftEnd;
+            qsizetype left=leftEnd;int depth=0;
+            for(auto at=leftEnd-1;at>=start;--at) {
+                if(symbol(tokens[at],")")) ++depth;
+                else if(symbol(tokens[at],"(")) {if(!depth) break;--depth;}
+                else if(!depth && expressionBoundary(tokens,at)) break;
+                left=at;
+            }
+            require(!depth && left<leftEnd,"Jet SQL: extended LIKE left operand missing");
+            QVector<Token> replacement{{Token::Other,"("}};
+            if(negated) replacement.append({Token::Word,"NOT"});
+            replacement.append({Token::Word,"linaccess_jet_like_class"});replacement.append({Token::Other,"("});
+            replacement+=tokens.mid(left,leftEnd-left);replacement.append({Token::Other,","});replacement.append(first);replacement.append({Token::Other,")"});replacement.append({Token::Other,")"});
+            replaceTokens(tokens,left,last,replacement);i=left;continue;
+        }
         if (simple) continue;
         QVector<Token> replacement{{Token::Word,"linaccess_jet_like_pattern"},{Token::Other,"("}};
         replacement+=tokens.mid(i+1,last-i-1);
@@ -804,6 +824,19 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
         }
         if(expression.size()<3 || expression.front().kind!=Token::Word || !symbol(expression[1],"(") || !symbol(expression.back(),")")) return unknown();
         const auto function=expression.front().value.toCaseFolded();
+        if(function=="linaccess_jet_like_class") {
+            if(decimalSyntax(expression)) throw VbaRuntimeError(3251,"Exact numeric LIKE requires an explicit supported text conversion");
+            int depth=0;qsizetype separator=-1;
+            for(qsizetype at=2;at<expression.size()-1;++at) {
+                if(symbol(expression[at],"(")) ++depth;
+                else if(symbol(expression[at],")") && --depth<0) return unknown();
+                else if(!depth && symbol(expression[at],",")) {if(separator>=0) return unknown();separator=at;}
+            }
+            if(depth || separator<=2 || separator>=expression.size()-2) return unknown();
+            const auto left=parse(expression.mid(2,separator-2),recursion+1),right=parse(expression.mid(separator+1,expression.size()-separator-2),recursion+1);
+            if(QSet<QString>{"DECIMAL_EXACT","CURRENCY_TICKS"}.contains(left.type) || QSet<QString>{"DECIMAL_EXACT","CURRENCY_TICKS"}.contains(right.type)) throw VbaRuntimeError(3251,"Exact numeric LIKE requires an explicit supported text conversion");
+            auto code=left.code;code.append({Token::Other,","});code+=right.code;return {"BOOLEAN",call("linaccess_jet_like_class",code)};
+        }
         if(function=="linaccess_jet_boolean_result") {
             int depth=0;for(qsizetype at=1;at<expression.size();++at) {
                 if(symbol(expression[at],"(")) ++depth;
