@@ -333,7 +333,7 @@ void returnBoundSqlValue(sqlite3_context* context,const VbaValue& result,bool cu
     else if(result.kind==VbaValue::Kind::Number && (result.numericType==VbaValue::NumericType::Integer || result.numericType==VbaValue::NumericType::Long || result.numericType==VbaValue::NumericType::Byte)) native.integerResult(context,static_cast<qlonglong>(result.number));
     else throw VbaRuntimeError(13,"Scalar SQL result type mismatch");
 }
-void boundScalarSqlFunction(sqlite3_context* context,int count,sqlite3_value** args,std::string_view builtin,int minimum,int maximum,bool typed,bool dateComparison=false,bool booleanOperator=false,bool decimalOperator=false,bool currencyOperator=false) noexcept {
+void boundScalarSqlFunction(sqlite3_context* context,int count,sqlite3_value** args,std::string_view builtin,int minimum,int maximum,bool typed,bool dateComparison=false,bool booleanOperator=false,bool decimalOperator=false,bool currencyOperator=false,bool forceCurrencyTicks=false) noexcept {
     auto& native=api();
     try {
         const int offset=typed ? 1 : 0,arguments=count-offset;
@@ -385,7 +385,7 @@ void boundScalarSqlFunction(sqlite3_context* context,int count,sqlite3_value** a
                 for(int at=first;at<declared.size();at+=step) currencyTicks|=declared[at]=="CURRENCY_TICKS";
             } else currencyTicks=declared.value(0)=="CURRENCY_TICKS";
         }
-        returnBoundSqlValue(context,result,currencyTicks);
+        returnBoundSqlValue(context,result,currencyTicks || forceCurrencyTicks);
     } catch(const VbaRuntimeError& failure) { functionError(context,failure); }
       catch(...) { native.error(context,"SQL bound scalar evaluation failed",-1); }
 }
@@ -418,6 +418,7 @@ void normalized_sgn_typed(sqlite3_context* context,int count,sqlite3_value** arg
 void normalized_sgn(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Sgn",1,1,false);}
 void normalized_round_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Round",1,2,true);}
 void normalized_ccur_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"CCur",1,1,true);}
+void normalized_ccur_exact_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"CCur",1,1,true,false,false,false,false,true);}
 void inspect_isnumeric(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"IsNumeric",1,1,false);}
 void inspect_isnumeric_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"IsNumeric",1,1,true);}
 void inspect_vartype(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"VarType",1,1,false);}
@@ -653,7 +654,7 @@ void monthName(sqlite3_context* c,int n,sqlite3_value** a) noexcept {scalarBuilt
 void weekdayName(sqlite3_context* c,int n,sqlite3_value** a) noexcept {scalarBuiltinFunction(c,n,a,"WeekdayName",1,3);}
 void calendarWeekday(sqlite3_context* c,int n,sqlite3_value** a) noexcept { calendarFunction(c,n,a,"weekday"); }
 
-void currencyNumber(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
+void currencyNumberImpl(sqlite3_context* context,int count,sqlite3_value** args,bool exactTicks) noexcept {
     auto& native=api();
     try {
         if(count!=1) throw VbaRuntimeError(450,"CCur requires one argument");
@@ -670,10 +671,13 @@ void currencyNumber(sqlite3_context* context,int count,sqlite3_value** args) noe
             if(!bytes) throw VbaRuntimeError(7,"SQL Currency string unavailable");
             value=VbaValue::string(std::string(reinterpret_cast<const char*>(bytes),native.bytes(args[0])));
         } else if(type!=5) throw VbaRuntimeError(13,"CCur requires a scalar argument");
-        native.numberResult(context,currencyToRealStorage(value));
+        if(exactTicks)native.integerResult(context,convertCurrency(value).currencyUnits);
+        else native.numberResult(context,currencyToRealStorage(value));
     } catch(const VbaRuntimeError& failure) { functionError(context,failure); }
       catch(...) { native.error(context,"SQL currency conversion failed",-1); }
 }
+void currencyNumber(sqlite3_context* context,int count,sqlite3_value** args) noexcept {currencyNumberImpl(context,count,args,false);}
+void currencyNumberExact(sqlite3_context* context,int count,sqlite3_value** args) noexcept {currencyNumberImpl(context,count,args,true);}
 
 void currencyStore(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
     if(count==1 && api().type(args[0])==SQLITE_NULL) { api().nullResult(context); return; }
@@ -1235,6 +1239,7 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_sgn",-1,&normalized_sgn,nullptr,nullptr);
     ensure("linaccess_jet_round_typed",-1,&normalized_round_typed,nullptr,nullptr);
     ensure("linaccess_jet_ccur_typed",-1,&normalized_ccur_typed,nullptr,nullptr);
+    ensure("linaccess_jet_ccur_exact_typed",-1,&normalized_ccur_exact_typed,nullptr,nullptr);
 
     ensure("linaccess_jet_asc",-1,&stringAsc,nullptr,nullptr);
     ensure("linaccess_jet_asc_typed",-1,&stringAscTyped,nullptr,nullptr);
@@ -1426,6 +1431,7 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_weekdayname",-1,&weekdayName,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_weekdayname_typed",-1,&weekdayNameTyped,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_ccur",-1,&currencyNumber,nullptr,nullptr);
+    ensure("linaccess_jet_ccur_exact",-1,&currencyNumberExact,nullptr,nullptr);
     ensure("linaccess_jet_currency_store",1,&currencyStore,nullptr,nullptr);
     ensure("linaccess_jet_field_store",2,&fieldStore,nullptr,nullptr);
     ensure("linaccess_jet_bound_in",-1,&typedNumericPredicate<false,false>,nullptr,nullptr);

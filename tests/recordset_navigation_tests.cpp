@@ -385,13 +385,17 @@ End Sub
         typedAmount->assign("Value",VbaValue::currency(9007199254740996LL));typedRoot->assign("Dirty",VbaValue::logical(false));
         assert(query.exec("SELECT amount FROM alias_form_probe WHERE id=2") && query.next() && query.value(0).toLongLong()==9007199254740996LL);query.finish();
         assert(filtered.close());
-        // Generic scalar CCur outside its existing exact REAL range must
-        // refuse, not select or update the wrong Currency row.
-        auto unsupportedFilter=typedDefinition;
-        unsupportedFilter.insert("start_view",NativeSourceView{"amount > CCur('900719925474.0992')",{},true,false}.definition());
-        const auto unsupportedPacket=nativeStoredForm("Unsupported scalar Currency filter",unsupportedFilter,db);
-        AccessFormPreview unsupported(unsupportedPacket.name,unsupportedPacket.layout,unsupportedPacket.code,db);
-        assert(!unsupported.hasDataSource() && unsupported.dataSourceErrorNumber()==3251);assert(unsupported.close());
+        // A proven tick comparison now transports explicit CCur exactly,
+        // without changing the general scalar REAL-output contract.
+        auto currencyFilter=typedDefinition;
+        currencyFilter.insert("start_view",NativeSourceView{"amount > CCur('900719925474.0992')",{},true,false}.definition());
+        const auto currencyPacket=nativeStoredForm("Exact Currency filter",currencyFilter,db);
+        AccessFormPreview currencyForm(currencyPacket.name,currencyPacket.layout,currencyPacket.code,db);
+        assert(currencyForm.hasDataSource() && currencyForm.findChild<QComboBox*>("access-record-selector")->count()==2);
+        auto currencyValue=makePreviewControlsObject(currencyForm)->member("Item",{VbaValue::string("amount")}).object;
+        assert(currencyValue->member("Value",{}).currencyUnits==9007199254740996LL);currencyValue->assign("Value",VbaValue::currency(9007199254740997LL));
+        makePreviewFormObject(currencyForm)->assign("Dirty",VbaValue::logical(false));
+        assert(query.exec("SELECT amount FROM alias_form_probe WHERE id=2") && query.next() && query.value(0).toLongLong()==9007199254740997LL);query.finish();assert(currencyForm.close());
         auto incomplete=definition;incomplete.insert("table","SELECT amount AS Cost FROM alias_form_probe");incomplete.insert("fields",QJsonArray{"Cost"});
         fail([&]{(void)nativeStoredForm("Missing primary key",incomplete,db);},3251);
         assert(query.exec("DROP TABLE alias_form_probe"));query.finish();

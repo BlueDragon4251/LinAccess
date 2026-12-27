@@ -7,7 +7,14 @@ a changed SQL plan or substituted original expression refuses3251. Read-only DAO
 filter, sort, chain snapshots and use typed Find without converting ticks to REAL.
 
 Known CURRENCY_TICKS inputs preserve Currency through CVar/CCur and supported
-scalar calls, including exact CStr and VarType. Comparisons use proven Currency
+scalar calls, including exact CStr and VarType.
+When a comparison or addition/subtraction/multiplication includes a proven
+CURRENCY_TICKS operand, an explicit CCur operand is likewise converted to
+signed ticks directly rather than transported through legacy REAL. This
+supports full signed-64-bit Currency endpoints and the native half-even
+conversion of text or typed Decimal literals. The generic standalone scalar
+CCur REAL-result contract and Double division are unchanged; values outside
+the exact REAL range still refuse in unproven scalar projections. Comparisons use proven Currency
 operands or explicit Decimal conversion; unknown numeric mixing refuses3251.
 NULL keeps existing SQL propagation. Native declared tick sources order by their
 actual signed64 values. Proven Currency arithmetic, checked negation and SUM are now documented in

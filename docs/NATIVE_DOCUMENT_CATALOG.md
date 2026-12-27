@@ -133,8 +133,9 @@ source query predicate remains in the typed filter wrapper; clearing the
 extra sort restores the query's physical ordering. Active form-filter
 membership is checked again for existing-row writes inside the mutation
 savepoint. Exact tick comparisons with explicit Decimal conversion also work
-above the double precision boundary; generic full-range scalar CCur remains
-subject to its existing exact REAL range refusal. Limited aliased/reordered/subset projections and DataEntry do
+above the double precision boundary. Explicit CCur in an exact Currency
+comparison also uses signed ticks throughout, while a generic standalone
+scalar CCur REAL projection retains its existing exact-range refusal. Limited aliased/reordered/subset projections and DataEntry do
 not support additional form filters; DataEntry also refuses extra sorting. The raw saved
 query, table identity, schema generation and physical predicate are checked
 again inside a savepoint. The UPDATE also matches the original field values
