@@ -266,7 +266,7 @@ if(BUILD_TESTING)
                  src/access_table_import.hpp
                  src/csv.hpp)
             target_include_directories(linaccess_mdb_inspector_gui_tests PRIVATE src)
-            target_link_libraries(linaccess_mdb_inspector_gui_tests PRIVATE linaccess_runtime linaccess_data Qt6::Widgets Qt6::Sql)
+            target_link_libraries(linaccess_mdb_inspector_gui_tests PRIVATE linaccess_forms linaccess_runtime linaccess_data Qt6::Widgets Qt6::Sql)
             add_test(NAME mdb_inspector_gui_tests
                 COMMAND linaccess_mdb_inspector_gui_tests "${LINACCESS_REAL_MDB_FILE}")
             set_tests_properties(mdb_inspector_gui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

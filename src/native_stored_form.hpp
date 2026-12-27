@@ -4,6 +4,7 @@
 #include "native_form_events.hpp"
 #include "native_form_controls.hpp"
 #include "access_query.hpp"
+#include "access_table_import.hpp"
 #include "native_source_view.hpp"
 #include "native_form_options.hpp"
 #include "vba_runtime.hpp"
@@ -70,6 +71,13 @@ inline QStringList nativeFormSourceColumns(QSqlDatabase database,const QString& 
     return accessQueryColumns(database,plan);
 }
 
+// Physical ACE attachment snapshots are archives, not editable form sources.
+inline bool nativeFormWritableTable(QSqlDatabase database,const QString& source) {
+    if(source.isEmpty() || !database.tables(QSql::Tables).contains(source,Qt::CaseInsensitive)) return false;
+    try {return !aceAttachmentTableArchive(database,source).has_value();}
+    catch(const std::exception&) {throw VbaRuntimeError(3251,"ACE attachment snapshot protection cannot be verified");}
+}
+
 // Runtime adapter for owned _la_objects definitions, not an Access export or
 // an alteration of imported SaveAsText/VBA bytes.
 inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definition,QSqlDatabase database) {
@@ -83,7 +91,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     if(fields.size()>255) throw VbaRuntimeError(3251,"Native stored form accepts at most 255 bound fields");
     bool parameterized=false;const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table,&parameterized);
     const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView);
-    const bool writableTable=database.tables(QSql::Tables).contains(table,Qt::CaseInsensitive);
+    const bool writableTable=nativeFormWritableTable(database,table);
     const auto options=nativeFormOptions(definition.value("form_options"),writableTable);
     if(definition.contains("form_options")) validateNativeFormOptions(options,writableTable,sourceView);
     QStringList names; QSet<QString> used;

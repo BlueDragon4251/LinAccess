@@ -3609,9 +3609,9 @@ void MainWindow::editForm(const QString& existingName) {
     });
     connect(formOptionsButton,&QPushButton::clicked,&dialog,[this,&dialog,source,startView,formOptions,checkProject,history] {
         try {
-            checkProject();const auto captured=source->currentText();const bool writable=db_.tables(QSql::Tables).contains(captured,Qt::CaseInsensitive);
+            checkProject();const auto captured=source->currentText();const bool writable=linaccess::nativeFormWritableTable(db_,captured);
             const auto result=editFormOptions(&dialog,*formOptions,writable,[&](const auto& settings) {
-                checkProject();if(source->currentText()!=captured || db_.tables(QSql::Tables).contains(captured,Qt::CaseInsensitive)!=writable) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");
+                checkProject();if(source->currentText()!=captured || linaccess::nativeFormWritableTable(db_,captured)!=writable) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");
                 const auto view=linaccess::nativeSourceView(startView->isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(*startView));
                 linaccess::validateNativeFormOptions(settings,writable,view);
             });

@@ -1349,7 +1349,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         layout_.allowEdits=dataMode==1; layout_.allowAdditions=dataMode==1; layout_.allowDeletions=dataMode==1;
     }
     if(layout_.dataEntry && layout_.allowAdditions && !layout_.recordSource.trimmed().isEmpty()
-        && (layout_.kind!=linaccess::AccessDocumentKind::Form || !db_.tables().contains(layout_.recordSource.trimmed(),Qt::CaseInsensitive)))
+        && (layout_.kind!=linaccess::AccessDocumentKind::Form || !linaccess::nativeFormWritableTable(db_,layout_.recordSource.trimmed())))
         throw linaccess::VbaRuntimeError(3251,"Native DataEntry requires a direct table source");
     nativeDialog_=windowMode==3;
     if(nativeDialog_) { layout_.modal=true; layout_.popup=true; }
@@ -2360,7 +2360,7 @@ void AccessFormPreview::loadRecords() {
     if (auto* model=qobject_cast<QStandardItemModel*>(recordSelector_->model());model && model->item(0)) model->item(0)->setEnabled(layout_.kind==linaccess::AccessDocumentKind::Form && layout_.allowAdditions && !source.isEmpty());
     if (!source.isEmpty() && db_.isOpen()) {
         try {
-            directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && db_.tables().contains(source,Qt::CaseInsensitive);
+            directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormWritableTable(db_,source);
             if(recordParameters_ && directTable_) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
             if (!directTable_) {
                 auto plan=controlSourcePlan(db_,source);const auto loadedSource=plan.source;
@@ -2580,7 +2580,7 @@ void AccessFormPreview::setAdditionPolicy(bool enabled) {
     }
     if(!enabled && currentRecordIndex_==0 && dirty_ && !saveRecord()) throw linaccess::VbaRuntimeError(2501,"Addition policy save cancelled");
     layout_.allowAdditions=enabled;
-    if(auto* model=qobject_cast<QStandardItemModel*>(recordSelector_->model());model && model->item(0)) model->item(0)->setEnabled(enabled);
+    if(auto* model=qobject_cast<QStandardItemModel*>(recordSelector_->model());model && model->item(0)) model->item(0)->setEnabled(enabled && dataSourceAvailable_ && directTable_);
     if(currentRecordIndex_==0) loadRecord();
 }
 
@@ -2783,7 +2783,8 @@ void AccessFormPreview::checkPhysicalRecordSource() const {
     if(query.next()) throw linaccess::VbaRuntimeError(3251,"Form source has a TEMP shadow");query.finish();
     if(!query.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type='table'")) throw linaccess::VbaRuntimeError(3146,"Form physical source cannot be checked");
     query.addBindValue(source);if(!query.exec()) throw linaccess::VbaRuntimeError(3146,"Form physical source cannot be checked");
-    if(!query.next()) throw linaccess::VbaRuntimeError(3251,"Form physical main source is unavailable");
+    if(!query.next()) throw linaccess::VbaRuntimeError(3251,"Form physical main source is unavailable");query.finish();
+    if(!linaccess::nativeFormWritableTable(db_,source)) throw linaccess::VbaRuntimeError(3251,"Form physical source is read-only");
     if(!recordIdentity_.isEmpty() && physicalRowIdentity()!=recordIdentity_) throw linaccess::VbaRuntimeError(3251,"Form physical row identity changed; requery required");
 }
 QVariant AccessFormPreview::boundFieldSqlValue(const linaccess::VbaValue& value,const QString& field,const QString& type) const {

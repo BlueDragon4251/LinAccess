@@ -119,6 +119,14 @@ The native form designer's **Dateneingabe und Bearbeitung** editor stores
 versioned user-facing AllowEdits, AllowAdditions, AllowDeletions and DataEntry
 properties and supports undo/redo and reopening. Existing forms without these
 settings retain the previous defaults; saved query sources remain read-only.
+Physical ACE attachment parent snapshots are also read-only form sources;
+the designer defaults their edit/add/delete options to off and rejects
+explicit writable options. Runtime permissions cannot override the archive
+guard, and a missing or invalid archive association fails closed. Bound
+scalar fields may be browsed; a stored attachment key is a technical
+archive key, not an Access attachment control. Actual attachment contents
+remain available through the separate archive viewer and read-only DAO
+attachment child records.
 Pure entry mode on a direct table hides earlier records but retains rows added
 during the current session. An active saved filter/order combined with pure
 entry mode is refused rather than silently hiding newly inserted rows. Deleting

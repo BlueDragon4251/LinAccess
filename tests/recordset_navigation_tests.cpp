@@ -114,6 +114,22 @@ End Sub
         assert(error!=0 && switching.hasDataSource() && root->member("RecordSource",{}).asText()=="source_second" && editor->text()=="second-b" && selector->currentIndex()==2);
         assert(get("source_first",1)=="saved-first" && get("source_second",1)=="saved-second" && switching.close());
     }
+    // A surviving ACE guard without matching catalog is not ordinary writable data.
+    {
+        assert(query.exec("CREATE TABLE guarded(id INTEGER PRIMARY KEY,label TEXT)"));
+        assert(query.exec("INSERT INTO guarded VALUES(1,'kept')"));
+        assert(query.exec("CREATE TRIGGER _la_ace_ro_test BEFORE UPDATE ON guarded BEGIN SELECT RAISE(ABORT,'archive'); END"));
+        query.finish();
+        const QJsonObject definition{{"table","guarded"},{"fields",QJsonArray{"id","label"}}};
+        int error=0;try {(void)nativeStoredForm("invalid archive",definition,db);}catch(const VbaRuntimeError& e){error=e.number;}
+        assert(error==3251);
+        const QByteArray guardLayout="Begin Form\nRecordSource =\"guarded\"\nBegin Section\nHeight =900\nBegin TextBox\nName =\"label\"\nControlSource =\"label\"\nEnd\nEnd\nEnd\n";
+        AccessFormPreview guarded("guarded form",guardLayout,{},db);
+        assert(!guarded.hasDataSource() && guarded.dataSourceErrorNumber()==3251);
+        assert(guarded.close());
+        assert(query.exec("SELECT label FROM guarded") && query.next() && query.value(0).toString()=="kept");query.finish();
+        assert(query.exec("DROP TABLE guarded"));query.finish();
+    }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"
 BeforeUpdate ="[Event Procedure]"

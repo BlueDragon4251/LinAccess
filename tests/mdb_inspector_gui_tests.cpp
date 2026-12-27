@@ -4,6 +4,11 @@
 #include "access_table_model.hpp"
 #include "access_autonumber.hpp"
 #include "dao_database.hpp"
+#include "native_stored_form.hpp"
+#include "access_form_preview.hpp"
+#include "access_form_objects.hpp"
+#include <QComboBox>
+#include <QStandardItemModel>
 #include "vba_runtime.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -260,6 +265,48 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
         using linaccess::VbaValue;using linaccess::VbaRuntimeError;
         assert(!cursor->member("Updatable",{}).truthy() && cursor->isNativeType("dao.recordset2"));
         const auto fails=[](const std::function<void()>& action,int expected) {int code=0;try {action();}catch(const VbaRuntimeError& error) {code=error.number;}assert(code==expected);};
+        // The native form must not offer edits to a physical archive.
+        {
+            QJsonObject definition{{"table",table},{"fields",QJsonArray{"id","files"}}};
+            auto packet=linaccess::nativeStoredForm("ACE parent form",definition,project);
+            const auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(packet.layout));
+            assert(!layout.allowEdits && !layout.allowAdditions && !layout.allowDeletions);
+            packet.code+=R"VBA(
+Sub NewRow()
+DoCmd.GoToRecord , , acNewRec
+End Sub
+Sub DeleteRow()
+DoCmd.RunCommand acCmdDeleteRecord
+End Sub
+)VBA";
+            AccessFormPreview preview(packet.name,packet.layout,packet.code,project);
+            preview.show();QApplication::processEvents();
+            auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+            auto* idEdit=preview.findChild<QLineEdit*>("access-control-id");
+            auto* keyEdit=preview.findChild<QLineEdit*>("access-control-files");
+            assert(preview.hasDataSource() && selector && selector->count()==4 && idEdit && keyEdit);
+            auto* items=qobject_cast<QStandardItemModel*>(selector->model());assert(items && !items->item(0)->isEnabled());
+            auto root=makePreviewFormObject(preview);
+            root->assign("AllowEdits",VbaValue::logical(true));root->assign("AllowAdditions",VbaValue::logical(true));root->assign("AllowDeletions",VbaValue::logical(true));
+            assert(!items->item(0)->isEnabled() && idEdit->isReadOnly() && keyEdit->isReadOnly());
+            for(int i=1;i<=3;++i) {
+                selector->setCurrentIndex(i);
+                assert(expectedKeys.contains(idEdit->text().toInt()) && expectedKeys.value(idEdit->text().toInt())==keyEdit->text().toInt());
+            }
+            auto controls=makePreviewControlsObject(preview);
+            auto key=controls->member("Item",{VbaValue::string("files")}).object;
+            fails([&] {key->assign("Value",VbaValue::numeric(99));},2448);
+            std::vector<VbaValue> args;
+            assert(preview.executeProcedure("NewRow",args).errorNumber==2046);
+            assert(preview.executeProcedure("DeleteRow",args).errorNumber==2046);
+            assert(preview.close());
+            definition.insert("form_options",linaccess::NativeFormOptions{true,true,true,false}.definition());
+            fails([&] {(void)linaccess::nativeStoredForm("ACE writable form",definition,project);},3251);
+            assert(linaccess::aceAttachmentTableArchive(project,table)==importedArchive);
+            assert(sql.exec("SELECT id,files FROM attachment_probe"));int rows=0;
+            while(sql.next()){assert(expectedKeys.value(sql.value(0).toInt())==sql.value(1).toInt());++rows;}
+            assert(rows==3);sql.finish();
+        }
         const auto field=cursor->member("Fields",{VbaValue::string("files")}).object;
         assert(field->isNativeType("dao.field2") && field->member("Type",{}).asNumber()==101 && field->member("IsComplex",{}).truthy() && !field->member("DataUpdatable",{}).truthy());
         assert(!cursor->member("Fields",{VbaValue::string("id")}).object->member("IsComplex",{}).truthy());
