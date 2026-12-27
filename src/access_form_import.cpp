@@ -376,6 +376,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "BeforeUpdate") control.beforeUpdate = value;
             else if (key == "Left") {control.left=integer();if(control.type=="Page")control.pageLeftKnown=true;}
             else if (key == "Top") {control.top=integer();if(control.type=="Page")control.pageTopKnown=true;}
+            else if(key=="Style" && control.type=="Tab") {bool valid=false;const auto style=value.toInt(&valid);if(!valid || style<0 || style>2)throw std::runtime_error("Invalid Access tab Style");control.tabStyle=style;}
             else if(key=="PageIndex" && control.type=="Page") {bool valid=false;const auto order=value.toInt(&valid);if(!valid || order<0 || order>63)throw std::runtime_error("Invalid tab page index");control.pageOrder=order;}
             else if (key == "Width") control.width = integer();
             else if (key == "Height") control.height = integer();
@@ -485,7 +486,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     for(int i=0;i<form.controls.size();++i) {
         const auto& control=form.controls[i];if(control.type!="Tab" && control.type!="Page")continue;
         if(control.name.isEmpty() || tabNames.contains(control.name.toCaseFolded()))throw std::runtime_error("Invalid tab/page control name");tabNames.insert(control.name.toCaseFolded());
-        if(!control.controlSource.isEmpty() || control.locked || !control.onClick.isEmpty() || !control.onChange.isEmpty() || !control.onDblClick.isEmpty() || !control.beforeUpdate.isEmpty() || !control.afterUpdate.isEmpty() || !control.onKeyDown.isEmpty() || !control.onKeyPress.isEmpty() || !control.onKeyUp.isEmpty() || !control.onMouseDown.isEmpty() || !control.onMouseUp.isEmpty() || !control.onMouseMove.isEmpty())throw std::runtime_error("Active tab/page events or binding are unsupported");
+        if(!control.controlSource.isEmpty() || control.locked || !control.onClick.isEmpty() || (control.type!="Tab" && !control.onChange.isEmpty()) || !control.onDblClick.isEmpty() || !control.beforeUpdate.isEmpty() || !control.afterUpdate.isEmpty() || !control.onKeyDown.isEmpty() || !control.onKeyPress.isEmpty() || !control.onKeyUp.isEmpty() || !control.onMouseDown.isEmpty() || !control.onMouseUp.isEmpty() || !control.onMouseMove.isEmpty())throw std::runtime_error("Active tab/page events or binding are unsupported");
         if(control.type=="Page") {
             const int ordinal=tabPages.value(control.tabOwnerIndex);if(control.tabOwnerIndex<0 || control.tabOwnerIndex>=i || ordinal>=64 || (control.pageOrder && *control.pageOrder!=ordinal) || !control.pageLeftKnown || !control.pageTopKnown)throw std::runtime_error("Tab page order or geometry is not available");
             tabPages[control.tabOwnerIndex]=ordinal+1;

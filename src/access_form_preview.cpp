@@ -35,6 +35,7 @@
 #include "native_input_box.hpp"
 #include "native_clock_keys.hpp"
 #include "native_cell_zoom.hpp"
+#include "native_tab_style.hpp"
 #include "native_find_value.hpp"
 #include "native_find_record_arguments.hpp"
 #include <QVariantMap>
@@ -1952,7 +1953,23 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
             tabs->setTabEnabled(index,control.enabled);tabs->setTabVisible(index,control.visible);controls_.insert(control.name.toCaseFolded(),page);continue;
         }
         if(control.type=="Tab") {
-            auto* tabs=new QTabWidget(canvas);tabs->setFocusPolicy(Qt::StrongFocus);widget=tabs;
+            auto* tabs=new linaccess::NativeTabWidget(canvas);linaccess::applyNativeTabStyle(*tabs,control.tabStyle);tabs->setFocusPolicy(Qt::StrongFocus);tabs->setProperty("la_last_tab_index",-1);widget=tabs;
+            connect(tabs,&QTabWidget::currentChanged,this,[this,tabs,name=control.name,binding=control.onChange](int index) {
+                const int previous=tabs->property("la_last_tab_index").toInt();
+                if(!opened_ || closed_ || openCancelled_ || loading_ || index<0){tabs->setProperty("la_last_tab_index",index);return;}
+                if(previous==index)return;
+                ++nativeExecutionDepth();const auto execution=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                const QPointer<QTabWidget> alive=tabs;
+                if(!commitControls()) {
+                    if(alive && previous>=0 && previous<tabs->count() && tabs->isTabVisible(previous)) {const QSignalBlocker blocked(tabs);tabs->setCurrentIndex(previous);tabs->setProperty("la_last_tab_index",previous);}
+                    return;
+                }
+                if(!alive || closed_ || openCancelled_ || tabs->currentIndex()!=index)return;
+                tabs->setProperty("la_last_tab_index",index);
+                // The tab itself is unbound: user page selection is Change,
+                // not an update to a physical record or a programmatic Value.
+                if(!binding.isEmpty())(void)runControlBinding(name,"Change",binding);
+            });
         } else if (control.locked && control.type!="TextBox") {
             auto* unavailable=new QLabel("Steuerelement-Sperre nicht unterstützt (3251)",canvas); unavailable->setWordWrap(true); widget=unavailable;
             if (control.type=="Subform") subformErrors_.insert(control.name.toCaseFolded(),3251);
@@ -2346,7 +2363,7 @@ void AccessFormPreview::applyControlStates() {
     for (int index=0;index<layout_.controls.size();++index) {
         const auto& control=layout_.controls[index]; auto* widget=controls_.value(control.name.toCaseFolded()).data();
         if (!widget) continue;
-        if(control.type=="Page") {auto* tabs=qobject_cast<QTabWidget*>(controls_.value(layout_.controls[control.tabOwnerIndex].name.toCaseFolded()).data());if(tabs){const int page=tabs->indexOf(widget);if(page>=0){tabs->setTabEnabled(page,control.enabled);tabs->setTabVisible(page,control.visible);}}continue;}
+        if(control.type=="Page") {auto* tabs=qobject_cast<QTabWidget*>(controls_.value(layout_.controls[control.tabOwnerIndex].name.toCaseFolded()).data());if(tabs){const int page=tabs->indexOf(widget);if(page>=0){const QSignalBlocker blocked(tabs);tabs->setTabEnabled(page,control.enabled);tabs->setTabVisible(page,control.visible);tabs->setProperty("la_last_tab_index",tabs->currentIndex());}}continue;}
         widget->setVisible(control.visible); widget->setEnabled(control.enabled && !(linkedSubform_ && (control.type=="CommandButton" || control.type=="ToggleButton")));
         const bool bound=!control.controlSource.isEmpty();
         const auto boundColumn=columnIndex(control.controlSource,dataColumns_);
@@ -3680,7 +3697,7 @@ void AccessFormPreview::setFieldValue(std::string_view name,const linaccess::Vba
         if(assigned.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Tab value cannot be Null");
         const auto index=linaccess::sqlFieldValue(assigned,"INTEGER2").toInt();
         if(index<0 || index>=tabs->count() || !tabs->isTabVisible(index) || !tabs->isTabEnabled(index))throw linaccess::VbaRuntimeError(5,"Tab page is unavailable");
-        tabs->setCurrentIndex(index);return;
+        {const QSignalBlocker blocked(tabs);tabs->setCurrentIndex(index);tabs->setProperty("la_last_tab_index",tabs->currentIndex());}return;
     }
     if(auto* list=dynamic_cast<AccessListBox*>(widget); list && list->multiSelectMode()) throw linaccess::VbaRuntimeError(3251,"Set multi-selection through Selected, not Value");
     if (auto* calendar=qobject_cast<QCalendarWidget*>(widget)) {

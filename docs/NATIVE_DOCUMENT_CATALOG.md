@@ -433,3 +433,20 @@ properties follow Microsoft's documented [Page object](https://learn.microsoft.c
 and [control type constants](https://learn.microsoft.com/en-us/office/vba/api/access.accontroltype)
 contracts; collection Add/Remove still require design view, and no Access 2003
 runtime event-order oracle is claimed.
+
+Bounded Tab OnChange executes an authored or imported event when a user
+actually selects another page (mouse or keyboard). Programmatic Value,
+PageIndex and page visibility changes do not dispatch it, including a Value
+change inside the handler. Selection itself never marks a bound record dirty;
+pending field validation is checked before accepting the user page change.
+The Access 2003 [Change event reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211341(v=office.11))
+and [TabControl.Change contract](https://learn.microsoft.com/en-us/office/vba/api/access.tabcontrol.change)
+describe the selection event and silent programmatic assignment. Other tab/page
+input events and exact Access 2003 focus/event ordering remain open.
+
+Access 2003's documented [Tab Style property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173437(v=office.11))
+is supported in imported layout, native designer and VBA. Styles 0, 1 and 2
+respectively render tabs, palette-based buttons and a hidden tab strip for
+wizard-like forms. Hidden-strip mode blocks user Ctrl+Tab switching while
+programmatic Value still selects a page silently. Button appearance is native
+Qt, not an Access pixel match; MultiRow and fixed tab dimensions remain open.

@@ -588,6 +588,25 @@ End Sub
         namePage->assign("PageIndex",linaccess::VbaValue::integer(0));assert(tabs->widget(0)==first->parentWidget() && amountPage->member("PageIndex",{}).asText()=="1");amountPage->assign("Visible",linaccess::VbaValue::logical(false));assert(!amountPage->member("Visible",{}).truthy() && tabs->currentIndex()==0);amountPage->assign("Visible",linaccess::VbaValue::logical(true));tab->assign("Value",linaccess::VbaValue::integer(0));assert(first->isVisible() && !imported.hasUnsavedChanges());
         first->setFocus();first->selectAll();QTest::keyClicks(first,"tab edited");QTest::mouseClick(tabs->tabBar(),Qt::LeftButton,Qt::NoModifier,tabs->tabBar()->tabRect(1).center());assert(imported.hasUnsavedChanges());selector->setCurrentIndex(3);assert(!imported.hasUnsavedChanges() && query.exec("SELECT name FROM items WHERE id=2") && query.next() && query.value(0).toString()=="tab edited");query.finish();assert(imported.close());assert(query.exec("UPDATE items SET name='second' WHERE id=2"));query.finish();
     }
+    // User page changes fire Change exactly once; programmatic Value, order
+    // and visibility changes remain silent, including inside the handler.
+    {
+        auto eventful=tabLayout;eventful.replace("Name =\"DetailsTab\"","Name =\"DetailsTab\"\nOnChange =\"[Event Procedure]\"");
+        const QByteArray code=R"VBA(Sub DetailsTab_Change()
+Me.Tag = Me.Tag & CStr(Me.Controls("DetailsTab").Value)
+If Me.Tag = "110" Then Me.Controls("DetailsTab").Value = 1
+End Sub
+)VBA";
+        AccessFormPreview imported("tab change example",eventful,code,db);imported.show();QApplication::processEvents();auto* tabs=imported.findChild<QTabWidget*>("access-control-DetailsTab");auto form=makePreviewFormObject(imported);auto tab=makePreviewControlsObject(imported)->member("Item",{linaccess::VbaValue::string("DetailsTab")}).object;auto amountPage=tab->member("Pages",{linaccess::VbaValue::string("AmountPage")}).object;assert(tabs && tabs->currentIndex()==0 && form->member("Tag",{}).asText().empty());
+        const auto click=[&](int i){QTest::mouseClick(tabs->tabBar(),Qt::LeftButton,Qt::NoModifier,tabs->tabBar()->tabRect(i).center());};click(1);assert(tabs->currentIndex()==1 && form->member("Tag",{}).asText()=="1" && !imported.hasUnsavedChanges());click(1);assert(form->member("Tag",{}).asText()=="1");
+        tab->assign("Value",linaccess::VbaValue::integer(0));assert(tabs->currentIndex()==0 && form->member("Tag",{}).asText()=="1");tabs->tabBar()->setFocus();QTest::keyClick(tabs->tabBar(),Qt::Key_Right);assert(tabs->currentIndex()==1 && form->member("Tag",{}).asText()=="11");
+        amountPage->assign("Visible",linaccess::VbaValue::logical(false));assert(tabs->currentIndex()==0 && form->member("Tag",{}).asText()=="11");amountPage->assign("Visible",linaccess::VbaValue::logical(true));amountPage->assign("PageIndex",linaccess::VbaValue::integer(0));amountPage->assign("PageIndex",linaccess::VbaValue::integer(1));assert(form->member("Tag",{}).asText()=="11");tab->assign("Value",linaccess::VbaValue::integer(1));click(0);assert(tabs->currentIndex()==1 && form->member("Tag",{}).asText()=="110" && !imported.hasUnsavedChanges());
+        tab->assign("Style",linaccess::VbaValue::integer(2));assert(tab->member("Style",{}).asText()=="2" && tabs->tabBar()->isHidden());QTest::keyClick(tabs,Qt::Key_Tab,Qt::ControlModifier);assert(tabs->currentIndex()==1 && form->member("Tag",{}).asText()=="110");tab->assign("Value",linaccess::VbaValue::integer(0));assert(tabs->currentIndex()==0 && form->member("Tag",{}).asText()=="110");tab->assign("Style",linaccess::VbaValue::integer(1));assert(!tabs->tabBar()->isHidden() && !tabs->tabBar()->styleSheet().isEmpty());tab->assign("Style",linaccess::VbaValue::integer(0));assert(tabs->tabBar()->styleSheet().isEmpty() && tab->member("Style",{}).asText()=="0" && !imported.hasUnsavedChanges() && imported.close());
+    }
+
+    {
+        auto wizard=tabLayout;wizard.replace("Name =\"DetailsTab\"","Name =\"DetailsTab\"\nStyle =2");AccessFormPreview imported("wizard tab",wizard,{},db);imported.show();QApplication::processEvents();auto* tabs=imported.findChild<QTabWidget*>("access-control-DetailsTab");auto tab=makePreviewControlsObject(imported)->member("Item",{linaccess::VbaValue::string("DetailsTab")}).object;assert(tabs && tabs->tabBar()->isHidden() && tab->member("Style",{}).asText()=="2" && tabs->currentIndex()==0);tab->assign("Value",linaccess::VbaValue::integer(1));assert(tabs->currentIndex()==1 && tabs->tabBar()->isHidden() && !imported.hasUnsavedChanges() && imported.close());
+    }
     auto unsupportedTab=tabLayout;unsupportedTab.replace("PageIndex =1","PageIndex =0");bool invalidPage=false;try{(void)linaccess::parseAccessFormLayout(QString::fromUtf8(unsupportedTab));}catch(const std::exception&){invalidPage=true;}assert(invalidPage);
 
     auto cycle=parentSource; cycle.replace("Form.child","Form.cycle"); artifact("form","cycle",cycle);

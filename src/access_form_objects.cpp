@@ -56,6 +56,7 @@
 #include <QSqlError>
 #include <QTabWidget>
 #include <QTabBar>
+#include "native_tab_style.hpp"
 #include <algorithm>
 #include <limits>
 
@@ -318,6 +319,7 @@ public:
             return editor->hasSelectedText() ? linaccess::VbaValue::string(bytes(editor->selectedText())) : linaccess::VbaValue{};
         }
         if (key=="column" || key=="spalte") return preview.controlColumnValue(name_,args);
+        if(key=="style" && qobject_cast<QTabWidget*>(widget)) {if(!args.empty())throw linaccess::VbaRuntimeError(450,"Style takes no arguments");return linaccess::VbaValue::byte(static_cast<unsigned char>(widget->property("la_tab_style").toInt()));}
         if(key=="pages" || (key=="controls" && nativeType_=="access.page")) {
             if(key=="pages" && !qobject_cast<QTabWidget*>(widget))throw linaccess::VbaRuntimeError(438,"Pages requires a tab control");
             auto collection=makePreviewScopedControlsObject(preview,name_,key=="pages");return args.empty()?linaccess::VbaValue::reference(collection):collection->member("Item",args);
@@ -658,10 +660,14 @@ public:
             control()->setProperty("la_access_tag",text(value.asText())); return;
         }
         if (key == "value") { requireValue(); preview.setFieldValue(bytes(name_),value); return; }
+        if(key=="style" && qobject_cast<QTabWidget*>(widget)) {
+            const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null Style");
+            const int style=linaccess::sqlFieldValue(scalar,"INTEGER2").toInt();auto* tabs=qobject_cast<QTabWidget*>(widget);const QSignalBlocker blocked(tabs);linaccess::applyNativeTabStyle(*tabs,style);return;
+        }
         if(key=="pageindex") {
             auto* tabs=pageTab();const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null PageIndex");
             const int index=linaccess::sqlFieldValue(scalar,"INTEGER2").toInt();if(index<0 || index>=tabs->count())throw linaccess::VbaRuntimeError(5,"PageIndex is outside the collection");
-            const int old=tabs->indexOf(widget);if(index!=old)tabs->tabBar()->moveTab(old,index);return;
+            const int old=tabs->indexOf(widget);if(index!=old){const QSignalBlocker blocked(tabs);tabs->tabBar()->moveTab(old,index);tabs->setProperty("la_last_tab_index",tabs->currentIndex());}return;
         }
         if (key == "caption") {
             (void)caption();

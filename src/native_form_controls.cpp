@@ -30,7 +30,7 @@
 namespace linaccess {
 namespace {
 const QStringList types{"TextBox","Label","CommandButton","CheckBox","ComboBox","ListBox","OptionGroup","Subform","Tab","Page"};
-const QStringList keys{"type","name","caption","control_source","left","top","width","height","row_source_type","row_source","onclick","column_count","bound_column","column_widths","default_value","format","input_mask","source_object","link_master_field","link_child_field","link_edit_existing","link_add_new","link_delete_existing","container"};
+const QStringList keys{"type","name","caption","control_source","left","top","width","height","row_source_type","row_source","onclick","column_count","bound_column","column_widths","default_value","format","input_mask","source_object","link_master_field","link_child_field","link_edit_existing","link_add_new","link_delete_existing","container","tab_style"};
 const QStringList stateKeys{"visible","enabled","locked","tab_stop","tab_index","tag"};
 const QStringList styleKeys{"font","fore_color","back_color","back_style","text_align"};
 class ControlPropertyDelegate final:public QStyledItemDelegate {
@@ -144,6 +144,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         const int tabIndex=integer("tab_index",type=="Label" || page ? 0 : ordinal,0);
         if(tabIndex>32767 || ((type=="Label" || page) && (tabStop || tabIndex!=0))) throw VbaRuntimeError(5,"Invalid native tab configuration");
         if(locked && type!="TextBox" && type!="ListBox") throw VbaRuntimeError(3251,"Locked authoring requires a TextBox or ListBox");
+        const int tabStyle=integer("tab_style",0,0);if(tabStyle>2 || (!tab && object.contains("tab_style")))throw VbaRuntimeError(5,"Tab Style requires a Tab and value 0, 1 or 2");
         const int columns=integer("column_count",1,1),bound=integer("bound_column",1,0);const auto columnWidths=string("column_widths");
         if(columns>255 || bound>columns) throw VbaRuntimeError(5,"Invalid native list column configuration");
         if(!list && (columns!=1 || bound!=1 || !columnWidths.isEmpty())) throw VbaRuntimeError(5,"Only list controls have column properties");
@@ -158,6 +159,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
             <<"            Left = "+QString::number(left)<<"            Top = "+QString::number(top)<<"            Width = "+QString::number(width)<<"            Height = "+QString::number(height)<<"            Visible = "+QString::number(visible ? -1 : 0)<<"            Enabled = "+QString::number(enabled ? -1 : 0);
         if(type!="Label" && !page) lines<<"            TabIndex = "+QString::number(tabIndex)<<"            TabStop = "+QString::number(tabStop ? -1 : 0);
         if(type=="TextBox" || type=="ListBox") lines<<"            Locked = "+QString::number(locked ? -1 : 0);
+        if(tab)lines<<"            Style = "+QString::number(tabStyle);
         ++ordinal;
         if(!caption.isEmpty()) lines<<"            Caption = "+quoted(caption);
         if(!tag.isEmpty()) lines<<"            Tag = "+quoted(tag);
@@ -196,7 +198,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(!click.isEmpty()) overrides=nativeEventOverrides(QJsonObject{{"OnClick",click}},nativeFieldMacroEvents());
         for(const auto* event:{"OnClick","OnChange","BeforeUpdate","AfterUpdate","OnDblClick","OnKeyDown","OnKeyPress","OnKeyUp","OnMouseDown","OnMouseUp","OnMouseMove"}) {
             const QString property=QString::fromLatin1(event);const auto suffix=property.startsWith("On") ? property.mid(2) : property;
-            if((tab || page) && procedures.contains((name+"_"+suffix).toCaseFolded()))throw VbaRuntimeError(3251,"Native tab/page events are not supported");
+            if((page || (tab && suffix!="Change")) && procedures.contains((name+"_"+suffix).toCaseFolded()))throw VbaRuntimeError(3251,"Native tab/page events are not supported");
             if(property=="OnMouseMove" && type!="TextBox") continue;
             if(overrides.contains(property)) lines<<"            "+property+" = "+quoted(overrides.value(property));
             else if(procedures.contains((name+"_"+suffix).toCaseFolded())) lines<<"            "+property+" = \"[Event Procedure]\"";
@@ -241,11 +243,11 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
 bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringList& fields,const QStringList& schema) {
     (void)nativeFormControls(controls,fields,schema,{});
     QDialog dialog(parent);dialog.setObjectName("native-form-controls-editor");dialog.setWindowTitle("Steuerelemente");dialog.resize(1080,620);
-    auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Eigene Steuerelemente anlegen. Position und Größe in Twips. Beschriftungen für Label, Schaltfläche und Checkbox; andere Eingabefelder erhalten bei Bedarf ein separates Label. Spaltenbreiten: Twips oder cm/mm/in/pt, mit Semikolon getrennt; 0 blendet eine Spalte aus. Gebundene Spalte: 1-basiert, 0 für Zeilennummer. Standardwerte: Zahlen, Wahrheitswerte, Null oder Text in doppelten Anführungszeichen. Eingabemaske: leer oder Password. Registerkarten: Tab anlegen, Page mit Tab-Namen im Container, weitere Felder mit Page-Namen. Seiten und Felder müssen geometrisch im Container liegen. Leeres Klickereignis verwendet eine vorhandene VBA-Prozedur automatisch.",&dialog);help->setWordWrap(true);layout->addWidget(help);
+    auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Eigene Steuerelemente anlegen. Position und Größe in Twips. Beschriftungen für Label, Schaltfläche und Checkbox; andere Eingabefelder erhalten bei Bedarf ein separates Label. Spaltenbreiten: Twips oder cm/mm/in/pt, mit Semikolon getrennt; 0 blendet eine Spalte aus. Gebundene Spalte: 1-basiert, 0 für Zeilennummer. Standardwerte: Zahlen, Wahrheitswerte, Null oder Text in doppelten Anführungszeichen. Eingabemaske: leer oder Password. Registerkarten: Tab anlegen, Page mit Tab-Namen im Container, weitere Felder mit Page-Namen. Seiten und Felder müssen geometrisch im Container liegen. Tab-Stil: 0 Registerkarten, 1 Schaltflächen, 2 ohne Registerleiste. Leeres Klickereignis verwendet eine vorhandene VBA-Prozedur automatisch.",&dialog);help->setWordWrap(true);layout->addWidget(help);
     QObject stateConnections; // Disconnect before stack callbacks and child widgets are destroyed.
     auto refreshStates=std::make_shared<std::function<void()>>();
     auto refreshStyle=std::make_shared<std::function<void()>>();
-    auto* grid=new QTableWidget(0,keys.size(),&dialog);grid->setObjectName("native-form-controls-grid");grid->setItemDelegate(new ControlPropertyDelegate(grid));grid->setHorizontalHeaderLabels({"Typ","Name","Beschriftung","Steuerelementinhalt","Links","Oben","Breite","Höhe","Herkunftsart","Datensatzherkunft","Beim Klicken","Spaltenanzahl","Gebundene Spalte","Spaltenbreiten","Standardwert","Format","Eingabemaske","Unterformular (Formularname)","Hauptfelder (; getrennt)","Kindfelder (; getrennt)","Verknüpfte Zeilen ändern","Verknüpfte Zeilen hinzufügen","Verknüpfte Zeilen löschen","Container (Tab/Seite)"});grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);layout->addWidget(grid);
+    auto* grid=new QTableWidget(0,keys.size(),&dialog);grid->setObjectName("native-form-controls-grid");grid->setItemDelegate(new ControlPropertyDelegate(grid));grid->setHorizontalHeaderLabels({"Typ","Name","Beschriftung","Steuerelementinhalt","Links","Oben","Breite","Höhe","Herkunftsart","Datensatzherkunft","Beim Klicken","Spaltenanzahl","Gebundene Spalte","Spaltenbreiten","Standardwert","Format","Eingabemaske","Unterformular (Formularname)","Hauptfelder (; getrennt)","Kindfelder (; getrennt)","Verknüpfte Zeilen ändern","Verknüpfte Zeilen hinzufügen","Verknüpfte Zeilen löschen","Container (Tab/Seite)","Tab-Stil (0/1/2)"});grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);layout->addWidget(grid);
     const auto append=[&](const QJsonObject& object) {
         const int row=grid->rowCount();grid->insertRow(row);
         for(int column=0;column<keys.size();++column) {
@@ -348,6 +350,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
                     if(column==0 || column==8) object.insert(keys[column],qobject_cast<QComboBox*>(grid->cellWidget(row,column))->currentText());
                     else if((column>=4 && column<=7) || column==11 || column==12) {bool valid=false;const auto number=grid->item(row,column)->text().toInt(&valid);if(!valid) throw VbaRuntimeError(5,"Position, Größe und Spaltenangaben müssen ganze Werte sein.");object.insert(keys[column],number);}
                     else if(column==20 || column==21 || column==22) {if(qobject_cast<QCheckBox*>(grid->cellWidget(row,column))->isChecked())object.insert(keys[column],true);}
+                    else if(column==24 && !grid->item(row,column)->text().trimmed().isEmpty()) {bool valid=false;const int style=grid->item(row,column)->text().toInt(&valid);if(!valid)throw VbaRuntimeError(5,"Tab-Stil muss ganzzahlig sein");object.insert(keys[column],style);}
                     else if(column<17 || !grid->item(row,column)->text().isEmpty())object.insert(keys[column],grid->item(row,column)->text());
                 }
                 const auto state=grid->item(row,1)->data(Qt::UserRole).toJsonObject();const auto type=object.value("type").toString();
