@@ -3760,7 +3760,7 @@ End Sub)VBA");
     assert(window.deleteDatabaseObject(2,"Native author snapshot").value("error").toInt()==0);
     assert(check.exec("SELECT v FROM author_mode_probe ORDER BY rowid") && check.next() && check.value(0).toString()=="existing" && check.next() && check.value(0).toString()=="new session row" && !check.next());check.finish();
     assert(check.exec("DROP TABLE author_mode_probe"));check.finish();
-    assert(check.exec("CREATE TABLE author_query_edit_probe(id INTEGER PRIMARY KEY,active INTEGER,label TEXT)"));
+    assert(check.exec("CREATE TABLE author_query_edit_probe(id INTEGER PRIMARY KEY AUTOINCREMENT,active INTEGER,label TEXT)"));
     assert(check.exec("INSERT INTO author_query_edit_probe VALUES(1,0,'hidden'),(2,1,'second'),(3,1,'third')"));check.finish();
     QTimer::singleShot(0,&window,[&] {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-query-designer");
@@ -3803,6 +3803,45 @@ End Sub)VBA");
     assert(check.exec("SELECT label FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.next() && check.value(0).toString()=="second" && check.next() && check.value(0).toString()=="changed in GUI" && !check.next());check.finish();
     assert(window.deleteDatabaseObject(2,"Native author editable query form").value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Native author editable query").value("error").toInt()==0);
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-query-designer");
+        designer->findChild<QLineEdit*>("native-query-name")->setText("Native author unfiltered query");
+        designer->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("SELECT * FROM author_query_edit_probe ORDER BY id DESC");
+        designer->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native author unfiltered form");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("Native author unfiltered query");
+        assert(designer->findChild<QLabel*>("native-form-source-status")->text().contains("aktivierbar"));
+        designer->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText("Sub Form_BeforeDelConfirm(Cancel As Integer,Response As Integer)\nResponse=0\nEnd Sub\n");
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            dialog->findChild<QCheckBox*>("native-form-option-edits")->setChecked(true);
+            dialog->findChild<QCheckBox*>("native-form-option-additions")->setChecked(true);
+            dialog->findChild<QCheckBox*>("native-form-option-deletions")->setChecked(true);
+            dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    open("form","Native author unfiltered form");{
+        auto preview=locate("Native author unfiltered form");auto root=makePreviewFormObject(*preview);
+        auto cmd=makePreviewApplicationObject(*preview)->member("DoCmd",{}).object;
+        auto* field=preview->findChild<QLineEdit*>("access-control-label");assert(field && preview->hasDataSource());
+        assert(root->member("AllowAdditions",{}).truthy() && root->member("AllowDeletions",{}).truthy());
+        cmd->member("RunCommand",{VbaValue::integer(28)});assert(root->member("NewRecord",{}).truthy());
+        field->setFocus();QTest::keyClicks(field,"GUI new query row");
+        QTest::mouseClick(preview->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+        assert(!preview->hasUnsavedChanges() && field->text()=="GUI new query row" && root->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==4);
+        assert(check.exec("SELECT id FROM author_query_edit_probe WHERE label='GUI new query row'") && check.next() && check.value(0).toInt()==4);check.finish();
+        cmd->member("RunCommand",{VbaValue::integer(223)});
+        assert(root->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==3);
+        assert(preview->close());dispose();
+    }
+    assert(check.exec("SELECT label FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.next() && check.value(0).toString()=="second" && check.next() && check.value(0).toString()=="changed in GUI" && !check.next());check.finish();
+    assert(window.deleteDatabaseObject(2,"Native author unfiltered form").value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(1,"Native author unfiltered query").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_query_edit_probe"));check.finish();
 
     // Bound field properties are now actual designer controls, not only

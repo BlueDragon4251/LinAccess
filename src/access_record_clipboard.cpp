@@ -87,7 +87,7 @@ void AccessFormPreview::pasteAppendRecord() {
     QMap<QString,QVariant> source;
     for (qsizetype i=0;i<block.fields.size();++i) source.insert(block.fields[i].toCaseFolded(),block.rows.front()[i]);
     QString table;
-    for (const auto& candidate:db_.tables()) if (candidate.compare(layout_.recordSource.trimmed(),Qt::CaseInsensitive)==0) { table=candidate; break; }
+    for (const auto& candidate:db_.tables()) if (candidate.compare(physicalFormTable_,Qt::CaseInsensitive)==0) { table=candidate; break; }
     if (table.isEmpty()) throw VbaRuntimeError(3078,"Append table unavailable");
     checkPhysicalRecordSource();
     QSet<QString> counters;
@@ -112,7 +112,9 @@ void AccessFormPreview::pasteAppendRecord() {
         if (!value.isNull() && ((type=="BLOB")!=(value.metaType().id()==QMetaType::QByteArray))) throw VbaRuntimeError(13,"Clipboard column type mismatch");
         columns.append(identifier(column)); placeholders.append("?"); values.append(value);
     }
+    const auto expectedQuerySql=queryWriteSql_;const auto expectedGeneration=queryWriteSchemaVersion_;
     if (!saveRecord()) throw VbaRuntimeError(2501,"Append save cancelled");
+    if(!dataSourceAvailable_ || !directTable_ || (layout_.nativeQueryFullWrites && (table!=physicalFormTable_ || expectedQuerySql!=queryWriteSql_ || expectedGeneration!=queryWriteSchemaVersion_))) throw VbaRuntimeError(3420,"Append source changed");
     QScopedValueRollback<bool> running(recordCommandRunning_,true);
     const auto snapshot=recordsetSnapshot_; const auto oldId=currentRecordIndex_>0 ? rowIds_.value(currentRecordIndex_-1) : QVariant{};
     static unsigned long long sequence=0; const auto savepoint="linaccess_append_"+QString::number(++sequence);
@@ -127,7 +129,9 @@ void AccessFormPreview::pasteAppendRecord() {
             const QSignalBlocker blocked(recordSelector_); recordSelector_->setCurrentIndex(index); currentRecordIndex_=index; loadRecord(); recordsetSnapshot_=snapshot;
         }
     });
-    const auto insert=columns.isEmpty() ? "INSERT INTO main."+identifier(table)+" DEFAULT VALUES RETURNING rowid" : "INSERT INTO main."+identifier(table)+"("+columns.join(',')+") VALUES("+placeholders.join(',')+") RETURNING rowid";
+    if(layout_.nativeQueryFullWrites) checkPhysicalRecordSource();
+    const auto returned=" RETURNING "+identifier(recordIdentity_);
+    const auto insert=columns.isEmpty() ? "INSERT INTO main."+identifier(table)+" DEFAULT VALUES"+returned : "INSERT INTO main."+identifier(table)+"("+columns.join(',')+") VALUES("+placeholders.join(',')+")"+returned;
     {
         linaccess::SqliteExecutionBudget budget(db_);
         if (!sql.prepare(insert)) throw VbaRuntimeError(3146,"Append preparation failed");
@@ -143,6 +147,7 @@ void AccessFormPreview::pasteAppendRecord() {
     const auto id=sql.value(0);
     if(id.isNull() || sql.next() || sql.lastError().isValid()) throw VbaRuntimeError(3146,"Appended row identity is ambiguous");
     sql.finish();
+    if(layout_.nativeQueryFullWrites) checkPhysicalRecordSource();
     loadRecords(); displayed=true;
     if (!dataSourceAvailable_ || dataTruncated_) throw VbaRuntimeError(3035,"Complete appended record view unavailable");
     const int index=rowIds_.indexOf(id)+1;

@@ -112,7 +112,7 @@ struct AccessFormLayout {
     int timerInterval{};
     int cycle{};
     int recordsetType{};
-    bool nativeQueryUpdateOnly{};
+    bool nativeQueryUpdateOnly{},nativeQueryFullWrites{};
     bool allowEdits{true};
     bool allowDeletions{true};
     bool dataEntry{};

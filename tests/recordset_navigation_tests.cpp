@@ -1,6 +1,7 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "native_stored_form.hpp"
+#include "dao_database.hpp"
 #include "vba_source_codec.hpp"
 #include "vba_analyzer.hpp"
 #include <QApplication>
@@ -257,6 +258,79 @@ End Sub
         assert(query.exec("DROP TABLE _la_objects"));query.finish();
         assert(query.exec("DROP TABLE query_form_probe"));query.finish();
         assert(query.exec("DROP TABLE other_query_form_probe"));query.finish();
+    }
+    // Unfiltered native query forms can explicitly opt into the complete
+    // single-table record lifecycle, including actual managed Jet counters.
+    {
+        auto lifeDb=QSqlDatabase::addDatabase("QSQLITE","query-form-lifecycle");lifeDb.setDatabaseName(":memory:");assert(lifeDb.open());
+        QSqlQuery check(lifeDb);auto database=makeDaoDatabase(lifeDb);
+        auto table=database->member("CreateTableDef",{VbaValue::string("full_query_probe")}).object;
+        auto id=table->member("CreateField",{VbaValue::string("id"),VbaValue::integer(4)}).object;
+        id->assign("Attributes",VbaValue::longInteger(16));table->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});
+        auto labelDef=table->member("CreateField",{VbaValue::string("label"),VbaValue::integer(10),VbaValue::longInteger(40)}).object;
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(labelDef)});
+        auto primary=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;
+        primary->assign("Primary",VbaValue::logical(true));primary->member("Fields",{}).object->member("Append",{primary->member("CreateField",{VbaValue::string("id")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(primary)});
+        auto unique=table->member("CreateIndex",{VbaValue::string("LabelKey")}).object;unique->assign("Unique",VbaValue::logical(true));unique->member("Fields",{}).object->member("Append",{unique->member("CreateField",{VbaValue::string("label")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(unique)});
+        database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+        database->member("Execute",{VbaValue::string("INSERT INTO full_query_probe(label) VALUES ('first')")});
+        const QString source="SELECT * FROM full_query_probe ORDER BY id";
+        QJsonObject definition{{"table",source},{"fields",QJsonArray{"id","label"}},
+            {"form_options",NativeFormOptions{true,true,true,false}.definition()},
+            {"vba",R"VBA(Sub Form_BeforeDelConfirm(Cancel As Integer,Response As Integer)
+Response=0
+End Sub
+Sub Form_Delete(Cancel As Integer)
+If Me!label="protected" Then Cancel=True
+End Sub
+)VBA"}};
+        const auto packet=nativeStoredForm("Full query lifecycle",definition,lifeDb);
+        assert(parseAccessFormLayout(QString::fromUtf8(packet.layout)).nativeQueryFullWrites);
+        const auto count=[&]{assert(check.exec("SELECT count(*) FROM full_query_probe") && check.next());const auto n=check.value(0).toInt();check.finish();return n;};
+        const auto fail=[](const std::function<void()>& f,int expected){int error=0;try{f();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+        {
+            AccessFormPreview preview(packet.name,packet.layout,packet.code,lifeDb);preview.show();preview.activateWindow();QApplication::processEvents();
+            auto root=makePreviewFormObject(preview);
+            auto cmd=makePreviewApplicationObject(preview)->member("DoCmd",{}).object;
+            auto label=makePreviewControlsObject(preview)->member("Item",{VbaValue::string("label")}).object;
+            auto* editor=preview.findChild<QLineEdit*>("access-control-label");auto* idEditor=preview.findChild<QLineEdit*>("access-control-id");
+            assert(preview.hasDataSource() && count()==1 && editor->text()=="first" && idEditor->isReadOnly());
+            auto newRow=[&]{cmd->member("RunCommand",{VbaValue::integer(28)});assert(root->member("NewRecord",{}).truthy());};
+            auto save=[&]{root->assign("Dirty",VbaValue::logical(false));};
+            newRow();label->assign("Value",VbaValue::string("protected"));save();assert(idEditor->text()=="2" && count()==2);
+            fail([&]{cmd->member("RunCommand",{VbaValue::integer(223)});},2501);assert(idEditor->text()=="2" && count()==2);
+            newRow();label->assign("Value",VbaValue::string("first"));fail(save,2501);assert(count()==2);
+            label->assign("Value",VbaValue::string("third"));save();assert(idEditor->text()=="4" && count()==3);
+            database->member("Execute",{VbaValue::string("UPDATE full_query_probe SET label='external' WHERE id=4")});
+            fail([&]{cmd->member("RunCommand",{VbaValue::integer(223)});},3021);assert(count()==3);
+            root->member("Requery",{});assert(idEditor->text()=="4" && editor->text()=="external");
+            cmd->member("RunCommand",{VbaValue::integer(223)});assert(count()==2);
+            assert(preview.close());
+        }
+        definition.insert("form_options",NativeFormOptions{true,true,true,true}.definition());
+        const auto inputPacket=nativeStoredForm("Unfiltered query input",definition,lifeDb);
+        for(int reopen=0;reopen<2;++reopen) {
+            AccessFormPreview preview(inputPacket.name,inputPacket.layout,inputPacket.code,lifeDb);
+            auto root=makePreviewFormObject(preview);auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+            assert(preview.hasDataSource() && root->member("DataEntry",{}).truthy() && root->member("NewRecord",{}).truthy() && selector->count()==1);
+            if(!reopen) {
+                makePreviewControlsObject(preview)->member("Item",{VbaValue::string("label")}).object->assign("Value",VbaValue::string("entry"));
+                root->assign("Dirty",VbaValue::logical(false));assert(selector->count()==2 && count()==3);
+                assert(preview.findChild<QLineEdit*>("access-control-id")->text()=="5");
+            }
+            assert(preview.close());
+        }
+        assert(check.exec("CREATE TABLE query_clipboard_probe(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT)"));
+        assert(check.exec("INSERT INTO query_clipboard_probe(label) VALUES('original')"));check.finish();
+        const auto clipPacket=nativeStoredForm("Unfiltered query clipboard",{{"table","SELECT * FROM query_clipboard_probe ORDER BY id"},{"fields",QJsonArray{"id","label"}},
+            {"form_options",NativeFormOptions{true,true,true,false}.definition()}},lifeDb);
+        {
+            AccessFormPreview preview(clipPacket.name,clipPacket.layout,clipPacket.code,lifeDb);preview.show();preview.activateWindow();QApplication::processEvents();
+            auto cmd=makePreviewApplicationObject(preview)->member("DoCmd",{}).object;
+            cmd->member("RunCommand",{VbaValue::integer(50)});cmd->member("RunCommand",{VbaValue::integer(190)});cmd->member("RunCommand",{VbaValue::integer(38)});
+            assert(check.exec("SELECT id,label FROM query_clipboard_probe ORDER BY id") && check.next() && check.value(0).toInt()==1 && check.value(1).toString()=="original" && check.next() && check.value(0).toInt()==2 && check.value(1).toString()=="original" && !check.next());check.finish();
+            assert(preview.close());
+        }
     }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"

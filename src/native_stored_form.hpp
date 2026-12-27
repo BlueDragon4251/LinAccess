@@ -107,6 +107,10 @@ inline bool nativeFormWritableQuery(QSqlDatabase db,const QString& source) {
     try {(void)nativeFormQueryWriteProof(db,source);return true;}
     catch(const VbaRuntimeError&) {return false;}
 }
+inline bool nativeFormUnfilteredQuery(QSqlDatabase db,const QString& source) {
+    try {return nativeFormQueryWriteProof(db,source).predicate.isEmpty();}
+    catch(const VbaRuntimeError&) {return false;}
+}
 // Runtime adapter for owned _la_objects definitions, not an Access export or
 // an alteration of imported SaveAsText/VBA bytes.
 inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definition,QSqlDatabase database) {
@@ -122,8 +126,9 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView);
     const bool writableTable=nativeFormWritableTable(database,table);
     const auto options=nativeFormOptions(definition.value("form_options"),writableTable);
-    const bool queryUpdates=!writableTable && definition.contains("form_options") && options.edits && nativeFormWritableQuery(database,table);
-    if(definition.contains("form_options")) validateNativeFormOptions(options,writableTable,sourceView,queryUpdates);
+    const bool queryUpdates=!writableTable && definition.contains("form_options") && (options.edits || options.additions || options.deletions || options.dataEntry) && nativeFormWritableQuery(database,table);
+    const bool fullQueryWrites=queryUpdates && nativeFormUnfilteredQuery(database,table);
+    if(definition.contains("form_options")) validateNativeFormOptions(options,writableTable,sourceView,queryUpdates,fullQueryWrites);
     QStringList names; QSet<QString> used;
     for(const auto& field:fields) {
         if(!field.isString() || field.toString().isEmpty())
@@ -177,6 +182,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     if(definition.contains("form_options")) lines+=nativeFormOptionProperties(options);
     else if(!table.isEmpty() && !writableTable) lines<<"    AllowAdditions =0"<<"    AllowEdits =0"<<"    AllowDeletions =0";
     if(queryUpdates) lines<<"    LinAccessQueryUpdateOnly =1";
+    if(fullQueryWrites) lines<<"    LinAccessQueryFullWrites =1";
     for(const auto* event:{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnError","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"}) {
         const QString property=QString::fromLatin1(event);
         auto procedure=property.startsWith("On") ? property.mid(2) : property;
@@ -238,7 +244,10 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     if(writableTable && options.recordsetType!=2) {
         button("btnNeu","Neu",240,"DoCmd.GoToRecord , , acNewRec");
         button("btnSpeichern","Speichern",1940,"DoCmd.RunCommand acCmdSaveRecord");
-    } else if(queryUpdates && options.recordsetType!=2) button("btnSpeichern","Speichern",1940,"DoCmd.RunCommand acCmdSaveRecord");
+    } else if(queryUpdates && options.recordsetType!=2) {
+        if(fullQueryWrites && options.additions) button("btnNeu","Neu",240,"DoCmd.GoToRecord , , acNewRec");
+        if(options.edits || options.additions) button("btnSpeichern","Speichern",1940,"DoCmd.RunCommand acCmdSaveRecord");
+    }
     button("btnAktion","Aktion",3640,{});
     lines<<"    End"<<"End";
     return {std::move(name),lines.join('\n').toUtf8(),code.toUtf8(),parameterized};

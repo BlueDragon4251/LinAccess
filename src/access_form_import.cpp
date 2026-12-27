@@ -396,6 +396,10 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 if(value!="1") throw std::runtime_error("Invalid native query update option");
                 form.nativeQueryUpdateOnly=true;
             }
+            else if (key == "LinAccessQueryFullWrites" && current.type=="Form") {
+                if(value!="1") throw std::runtime_error("Invalid native unfiltered query option");
+                form.nativeQueryFullWrites=true;
+            }
             else if (key == "RecordsetType" && current.type=="Form") {
                 bool valid=false;const auto mode=value.toInt(&valid);
                 if(!valid || mode<0 || mode>2) throw std::runtime_error("Invalid imported RecordsetType");

@@ -288,7 +288,7 @@ std::optional<QJsonObject> editSourceView(QWidget* owner,const QJsonObject& prio
     }catch(const std::exception& error) {status->setText(QString::fromUtf8(error.what()));}});
     dialog.exec();return result;
 }
-std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& prior,bool writable,bool writableQuery,const std::function<void(const linaccess::NativeFormOptions&)>& validate) {
+std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& prior,bool writable,bool writableQuery,bool fullQueryWrites,const std::function<void(const linaccess::NativeFormOptions&)>& validate) {
     const auto initial=linaccess::nativeFormOptions(prior.isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(prior),writable);
     QDialog dialog(owner);dialog.setObjectName("native-form-options-dialog");dialog.setWindowTitle("Formular: Dateneingabe und Bearbeitung");dialog.resize(540,405);
     auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Diese Einstellungen gelten beim Öffnen des Formulars. Sie sind keine Datenbank-Zugriffsrechte: VBA kann Felder bearbeiten und OpenForm kann den Eingabemodus überschreiben. Eine geprüfte Einzeltabellen-Abfrage erlaubt ausdrücklich vorhandene Datensätze zu ändern, aber keine neuen oder gelöschten Datensätze.",&dialog);help->setWordWrap(true);layout->addWidget(help);
@@ -296,7 +296,7 @@ std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& pri
         auto* box=new QCheckBox(label,&dialog);box->setObjectName(name);box->setChecked(checked);layout->addWidget(box);return box;
     };
     if(!writable && !writableQuery) help->setText("Diese Datenquelle kann im Formular nur gelesen werden.");
-    if(writableQuery) help->setText("Geprüfte Einzeltabellen-Abfrage: vorhandene Datensätze können bearbeitet werden. Neue und gelöschte Datensätze sowie zusätzliche Formularfilter/Sortierung werden noch nicht unterstützt.");
+    if(writableQuery) help->setText(fullQueryWrites ? "Geprüfte ungefilterte Einzeltabellen-Abfrage: Bearbeiten, Hinzufügen und Löschen können einzeln aktiviert werden. Zusätzliche Formularfilter und Sortierung werden noch nicht unterstützt." : "Geprüfte gefilterte Einzeltabellen-Abfrage: vorhandene Datensätze können bearbeitet werden. Neue und gelöschte Datensätze sowie zusätzliche Formularfilter/Sortierung werden noch nicht unterstützt.");
     auto* edits=checkbox("native-form-option-edits","Vorhandene Datensätze bearbeiten",initial.edits);
     auto* additions=checkbox("native-form-option-additions","Neue Datensätze hinzufügen",initial.additions);
     auto* deletions=checkbox("native-form-option-deletions","Bestehende Datensätze löschen (auch Bearbeiten erforderlich)",initial.deletions);
@@ -3413,7 +3413,8 @@ void MainWindow::editForm(const QString& existingName) {
             }
             if(!conventionalId.isEmpty()) available.append(conventionalId);
             if(physical) display=linaccess::nativeTableFieldDisplayProperties(db_,table);
-            if(!physical) sourceStatus->setText("Abfrageformular: schreibgeschützt; deklarierte Parameter werden beim manuellen Öffnen abgefragt.");
+            if(!physical) sourceStatus->setText(linaccess::nativeFormWritableQuery(db_,table) ? "Abfrageformular: standardmäßig schreibgeschützt, Bearbeitung in den Formularoptionen aktivierbar." : "Abfrageformular: schreibgeschützt; deklarierte Parameter werden beim manuellen Öffnen abgefragt.");
+            else if(!linaccess::nativeFormWritableTable(db_,table)) sourceStatus->setText("Archiv-Tabelle: schreibgeschützt.");
         } catch(const linaccess::VbaRuntimeError& error) {
             sourceStatus->setText("Datenquelle nicht verfügbar (Fehler "+QString::number(error.number)+")."); return;
         } catch(...) { sourceStatus->setText("Datenquelle nicht verfügbar."); return; }
@@ -3614,10 +3615,11 @@ void MainWindow::editForm(const QString& existingName) {
         try {
             checkProject();const auto captured=source->currentText();const bool writable=linaccess::nativeFormWritableTable(db_,captured);
             const bool writableQuery=!writable && linaccess::nativeFormWritableQuery(db_,captured);
-            const auto result=editFormOptions(&dialog,*formOptions,writable,writableQuery,[&](const auto& settings) {
+            const bool fullQueryWrites=writableQuery && linaccess::nativeFormUnfilteredQuery(db_,captured);
+            const auto result=editFormOptions(&dialog,*formOptions,writable,writableQuery,fullQueryWrites,[&](const auto& settings) {
                 checkProject();if(source->currentText()!=captured || linaccess::nativeFormWritableTable(db_,captured)!=writable) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");
                 const auto view=linaccess::nativeSourceView(startView->isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(*startView));
-                linaccess::validateNativeFormOptions(settings,writable,view,writableQuery && linaccess::nativeFormWritableQuery(db_,captured));
+                linaccess::validateNativeFormOptions(settings,writable,view,writableQuery && linaccess::nativeFormWritableQuery(db_,captured),fullQueryWrites && linaccess::nativeFormUnfilteredQuery(db_,captured));
             });
             checkProject();if(result && *result!=*formOptions) {*formOptions=*result;dialog.setWindowModified(true);if(history) history->record();}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}

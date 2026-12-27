@@ -129,9 +129,16 @@ again inside a savepoint. The UPDATE also matches the original field values
 and the selected physical predicate, refusing concurrent or stale records
 instead of overwriting them. A record that leaves the source predicate
 disappears on reload without presenting an editable new-row placeholder.
-Snapshot mode remains read-only. General projections, expressions, joins,
-parameters, editable query insertion/deletion and full Access dynaset
-behavior remain open.
+Snapshot mode remains read-only. For a SELECT-star source without a WHERE clause, the native designer can
+additionally opt into insertion/deletion and DataEntry. Existing primary
+keys remain protected, while new rows use the ordinary typed table default
+and AutoNumber handling. The checked physical query is revalidated within
+each mutation savepoint, and an existing row must still match its original
+field values before deletion. PasteAppend uses the same physical table and
+row identity (subject to the existing native clipboard and event limitations).
+A filtered query remains update-only. General projections, expressions,
+joins, parameters, insertion/deletion through filtered queries and full
+Access dynaset behavior remain open.
 Physical ACE attachment parent snapshots are also read-only form sources;
 the designer defaults their edit/add/delete options to off and rejects
 explicit writable options. Runtime permissions cannot override the archive
