@@ -9,6 +9,7 @@
 #include "native_macro.hpp"
 #include "native_module_definition.hpp"
 #include "vba_module_context.hpp"
+#include "vba_calendar.hpp"
 #include "native_stored_form.hpp"
 #include "native_stored_report.hpp"
 #include <QDateTime>
@@ -361,10 +362,65 @@ End Sub
     assert(sql.exec("DROP TABLE native_key_delete_probe") && sql.exec("DROP TABLE native_key_delete_trace"));sql.finish();
 }
 
+void exerciseAuthoredCalendarDefaults(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE native_default_dates(id INTEGER PRIMARY KEY AUTOINCREMENT, fixed DATETIME, stamp DATETIME, note TEXT)"));sql.finish();
+    QAction* create=nullptr;for(auto* action:window.findChild<QToolBar*>()->actions())if(action->text()=="+ Formular")create=action;assert(create);
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native Calendar Defaults");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("native_default_dates");
+        auto* fields=designer->findChild<QListWidget*>("native-form-fields");assert(fields&&fields->count()==4);
+        for(int i=0;i<fields->count();++i)fields->item(i)->setCheckState(Qt::Unchecked);
+        QTimer::singleShot(0,&window,[&]{
+            auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-form-controls-editor");
+            auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");auto* add=editor->findChild<QPushButton*>("native-form-controls-add");assert(grid&&add);
+            const QStringList names{"FixedDate","StampDate","ClockTime","NoteText","PureNumber","PureText"},sources{"fixed","stamp","","note","",""},defaults{"=DateSerial(2024,2,29)","Now()","Time()","","=(2+3)*4","=\"A\" & \"B\""};
+            for(int i=0;i<names.size();++i){add->click();grid->item(i,1)->setText(names[i]);grid->item(i,3)->setText(sources[i]);grid->item(i,5)->setText(QString::number(240+420*i));grid->item(i,14)->setText(defaults[i]);}
+            grid->item(0,14)->setText("=DateAdd(\"d\",1,Now())");
+            editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            assert(editor->isVisible()&&editor->findChild<QLabel*>("native-form-controls-status")->text().contains("(3251)"));
+            grid->item(0,14)->setText(defaults[0]);
+            editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-controls")->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });create->trigger();
+    const auto stored=loadNativeStoredForm(db,"Native Calendar Defaults");assert(stored);
+    const auto layout=parseAccessFormLayout(QString::fromUtf8(stored->layout));
+    QMap<QString,QString> expressions;for(const auto& control:layout.controls)expressions.insert(control.name,control.defaultValue);
+    assert(expressions.value("FixedDate")=="=DateSerial(2024,2,29)"&&expressions.value("StampDate")=="Now()"&&expressions.value("ClockTime")=="Time()"&&expressions.value("PureNumber")=="=(2+3)*4"&&expressions.value("PureText")=="=\"A\" & \"B\"");
+    const auto asDate=[](const QString& value){return vbaDateValue(VbaValue::string(value.toStdString())).asNumber();};
+    double savedStamp=0;
+    for(int reopen=0;reopen<2;++reopen){
+        const auto before=QDateTime::currentDateTime();
+        QPointer<AccessFormPreview> form=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db);assert(form&&form->hasDataSource());
+        const auto after=QDateTime::currentDateTime();auto root=makePreviewFormObject(*form);
+        const auto fixed=root->item("FixedDate"),stamp=root->item("StampDate"),clock=root->item("ClockTime");
+        assert(fixed.kind==VbaValue::Kind::Date&&fixed.asNumber()==asDate("2024-02-29")&&stamp.kind==VbaValue::Kind::Date&&clock.kind==VbaValue::Kind::Date);
+        const auto first=asDate(before.time().toString("HH:mm:ss")),last=asDate(after.time().toString("HH:mm:ss"));
+        assert(first<=last?(clock.asNumber()>=first&&clock.asNumber()<=last):(clock.asNumber()>=first||clock.asNumber()<=last));
+        assert(!form->hasUnsavedChanges()&&root->item("PureNumber").asNumber()==20&&root->item("PureText").asText()=="AB");
+        if(!reopen){
+            savedStamp=stamp.asNumber();assert(savedStamp>=asDate(before.toString("yyyy-MM-dd HH:mm:ss"))&&savedStamp<=asDate(after.toString("yyyy-MM-dd HH:mm:ss")));
+            assert(sql.exec("SELECT count(*) FROM native_default_dates")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
+            root->objectMember("NoteText",{}).object->assign("Value",VbaValue::string("authored"));
+            root->assign("Dirty",VbaValue::logical(false));
+        }else assert(stamp.asNumber()==savedStamp&&root->item("NoteText").asText()=="authored");
+        assert(form->close());disposeStoredFormEvents();
+    }
+    assert(sql.exec("SELECT fixed,stamp,note FROM native_default_dates")&&sql.next());
+    assert(asDate(sql.value(0).toString())==asDate("2024-02-29")&&asDate(sql.value(1).toString())==savedStamp&&sql.value(2).toString()=="authored"&&!sql.next());sql.finish();
+    assert(window.deleteDatabaseObject(2,"Native Calendar Defaults").value("error").toInt()==0);
+    assert(sql.exec("DROP TABLE native_default_dates"));sql.finish();
+}
+
 }
 void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     exerciseFormResize(db);
     exerciseAuthoredKeysAndDeletion(window,db);
+    exerciseAuthoredCalendarDefaults(window,db);
     testNativeBoundPrefixes(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));

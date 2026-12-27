@@ -347,5 +347,29 @@ End Sub
     group->assign("Value",VbaValue::numeric(2)); assert(buttons->checkedButton()==plain.findChild<QPushButton*>("access-control-second"));
     try { group->assign("Value",VbaValue::numeric(1.5)); assert(false); } catch(const linaccess::VbaRuntimeError& error) { assert(error.number==3251); }
     assert(plainObject->item("selection").asNumber()==2);
+    group->member("Requery",{});assert(plainObject->item("selection").asNumber()==2&&!plain.hasUnsavedChanges()&&buttons->checkedButton()==plain.findChild<QPushButton*>("access-control-second"));
     assert(plain.close());
+    auto computed=definition;computed.replace("DefaultValue =\"1\"","DefaultValue =\"=(1+1)\"");
+    const QByteArray assignChoice=R"VBA(Sub PickFirst()
+Me.first=True
+End Sub
+Sub PickSecond()
+Me.second.Value=True
+End Sub
+)VBA";
+    AccessFormPreview defaultGroup("computed option default",computed,assignChoice,db);
+    auto owner=makePreviewFormObject(defaultGroup);auto* selector=defaultGroup.findChild<QComboBox*>("access-record-selector");assert(selector);selector->setCurrentIndex(0);
+    assert(owner->item("selection").asNumber()==2&&defaultGroup.findChild<QPushButton*>("access-control-second")->isChecked()&&!defaultGroup.hasUnsavedChanges());
+    assert(query.exec("SELECT count(*) FROM records")&&query.next()&&query.value(0).toInt()==1);query.finish();
+    auto one=owner->objectMember("first",{}).object,two=owner->objectMember("second",{}).object;
+    assert(one->member("OptionValue",{}).numericType==VbaValue::NumericType::Long&&one->member("OptionValue",{}).asNumber()==1&&two->member("OptionValue",{}).asNumber()==2);
+    one->assign("Value",VbaValue::logical(false));assert(!defaultGroup.hasUnsavedChanges());
+    try{two->assign("Value",VbaValue::logical(false));assert(false);}catch(const linaccess::VbaRuntimeError& error){assert(error.number==3251);}
+    assert(defaultGroup.executeProcedure("PickFirst",noArguments).status==linaccess::VbaExecutionStatus::Completed);
+    assert(one->member("Value",{}).truthy()&&!two->member("Value",{}).truthy()&&owner->item("selection").asNumber()==1&&defaultGroup.hasUnsavedChanges());
+    owner->member("Undo",{});
+    assert(owner->item("selection").asNumber()==2&&!defaultGroup.hasUnsavedChanges());
+    assert(defaultGroup.executeProcedure("PickFirst",noArguments).status==linaccess::VbaExecutionStatus::Completed);
+    owner->assign("Dirty",VbaValue::logical(false));
+    assert(query.exec("SELECT choice FROM records WHERE id=2")&&query.next()&&query.value(0).toInt()==1);query.finish();assert(defaultGroup.close());
 }

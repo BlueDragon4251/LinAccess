@@ -2014,6 +2014,9 @@ VbaValue materializeAutomaticVbaObject(VbaValue& value,std::string_view type,Vba
     auto created=evaluateVbaObjectExpression("New "+std::string(name),host,{});
     value=coerceVbaModuleValue(created,type);return value;
 }
+VbaValue evaluateVbaClosedConstantExpression(std::string_view expression) {
+    return constantExpression(std::string(expression),{},VbaCompareMode::Binary);
+}
 VbaValue coerceVbaModuleValue(const VbaValue& value,std::string_view type) {
     if(type.ends_with("()")) {
         if(!isVbaArray(value) || vbaArrayElementType(value)+"()"!=type) throw VbaRuntimeError(13,"Dynamic array element type mismatch");

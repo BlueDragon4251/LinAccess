@@ -201,6 +201,8 @@ std::vector<std::string> vbaConstructedClasses(std::string_view expression);
 std::vector<std::string> vbaExpressionClassTypes(std::string_view expression);
 bool validVbaExpression(std::string_view expression,bool withContext=false,const VbaFunctionResolver& bindings={});
 bool vbaNeedsSingleBangBinding(std::string_view expression);
+// Side-effect-free scalar expression, with no runtime variables or function calls.
+VbaValue evaluateVbaClosedConstantExpression(std::string_view expression);
 VbaValue evaluateVbaExpression(std::string_view expression, VbaHost& host,
                                const VbaVariables& variables, const VbaFunctionResolver& resolver = {},const VbaValue* withContext=nullptr,VbaCompareMode compareMode=VbaCompareMode::Binary,int arrayBase=0,bool statementContext=false);
 VbaValue evaluateVbaObjectExpression(std::string_view expression,VbaHost& host,

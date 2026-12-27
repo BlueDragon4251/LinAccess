@@ -2,6 +2,7 @@
 #include "access_form_objects.hpp"
 #include <QApplication>
 #include "vba_source_codec.hpp"
+#include "vba_calendar.hpp"
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -47,6 +48,7 @@ void testControlFonts();
 void testAllowEdits();
 void testCheckboxClose();
 void testControlDefaults();
+void testCalendarControlDefaults();
 void testTextAlignment();
 void testForeColor();
 void testControlBackgrounds();
@@ -66,6 +68,7 @@ void testFormEvents() {
     testAllowEdits();
     testCheckboxClose();
     testControlDefaults();
+    testCalendarControlDefaults();
     testTextAlignment();
     testForeColor();
     testControlBackgrounds();
@@ -2025,6 +2028,77 @@ End
     assert(caller.close());
 }
 
+void testCalendarControlDefaults() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","calendar-control-defaults");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE dates(id INTEGER PRIMARY KEY AUTOINCREMENT, morning DATETIME, moment DATETIME, fixed DATETIME, label TEXT)"));
+    assert(sql.exec("INSERT INTO dates(morning,moment,fixed,label) VALUES('2001-01-01','2001-01-01 10:11:12','2001-01-02','existing')"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="dates"
+Begin Section
+Begin TextBox
+Name ="morning"
+ControlSource ="morning"
+DefaultValue ="=Date()"
+Width =2500
+Height =300
+End
+Begin TextBox
+Name ="moment"
+ControlSource ="moment"
+DefaultValue ="Now()"
+Top =400
+Width =2500
+Height =300
+End
+Begin TextBox
+Name ="fixed"
+ControlSource ="fixed"
+DefaultValue ="=DateSerial(2024,2,29)"
+Top =800
+Width =2500
+Height =300
+End
+Begin TextBox
+Name ="unboundClock"
+DefaultValue ="=TimeSerial(12,34,56)"
+Top =1200
+Width =2500
+Height =300
+End
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+Top =1600
+Width =2500
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("calendar defaults",source,{},db);
+    auto form=makePreviewFormObject(preview);
+    assert(vbaDateText(form->item("morning").asNumber()).starts_with("2001-01-01"));
+    assert(form->item("unboundClock").kind==VbaValue::Kind::Date);
+    const auto expectedTime=vbaCalendarFunction("timeserial",{VbaValue::integer(12),VbaValue::integer(34),VbaValue::integer(56)});
+    assert(form->item("unboundClock").asNumber()==expectedTime.asNumber());
+    const auto before=QDateTime::currentDateTime();
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(selector);selector->setCurrentIndex(0);
+    const auto after=QDateTime::currentDateTime();
+    const auto asDate=[](const QString& value){return vbaDateValue(VbaValue::string(value.toStdString())).asNumber();};
+    const auto morning=form->item("morning"),moment=form->item("moment"),fixed=form->item("fixed");
+    assert(morning.kind==VbaValue::Kind::Date&&moment.kind==VbaValue::Kind::Date&&fixed.kind==VbaValue::Kind::Date);
+    assert(morning.asNumber()>=asDate(before.date().toString(Qt::ISODate))&&morning.asNumber()<=asDate(after.date().toString(Qt::ISODate)));
+    assert(moment.asNumber()>=asDate(before.toString("yyyy-MM-dd HH:mm:ss"))&&moment.asNumber()<=asDate(after.toString("yyyy-MM-dd HH:mm:ss")));
+    assert(fixed.asNumber()==asDate("2024-02-29")&&!preview.hasUnsavedChanges());
+    assert(sql.exec("SELECT count(*) FROM dates")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    form->objectMember("label",{}).object->assign("Value",VbaValue::string("saved"));
+    form->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT morning,moment,fixed FROM dates WHERE label='saved'")&&sql.next());
+    assert(asDate(sql.value(0).toString())==morning.asNumber()&&asDate(sql.value(1).toString())==moment.asNumber()&&asDate(sql.value(2).toString())==fixed.asNumber());sql.finish();
+    assert(preview.close());
+}
+
 void testControlDefaults() {
     using linaccess::VbaValue;
     auto db=QSqlDatabase::addDatabase("QSQLITE","control-default-values"); db.setDatabaseName(":memory:"); assert(db.open());
@@ -2183,7 +2257,7 @@ End Sub
     number=0; try { root->objectMember("remember",{}).object->member("DefaultValue",{}); } catch(const linaccess::VbaRuntimeError& failure) { number=failure.number; } assert(number==438);
     qty->assign("DefaultValue",VbaValue::numeric(17)); assert(qty->member("DefaultValue",{}).asText()=="17" && root->item("qty").asNumber()==12 && !form.hasUnsavedChanges());
     assert(form.close());
-    auto bad=source; bad.replace("Name =\"txt\"\nControlSource =\"txt\"\nDefaultValue =\"\\\"A😀Z\\\"\"","Name =\"txt\"\nControlSource =\"txt\"\nDefaultValue =\"=Now()\"");
+    auto bad=source; bad.replace("Name =\"txt\"\nControlSource =\"txt\"\nDefaultValue =\"\\\"A😀Z\\\"\"","Name =\"txt\"\nControlSource =\"txt\"\nDefaultValue =\"=DateAdd(\\\"d\\\",1,Now())\"");
     assert(bad!=source);
     AccessFormPreview unsupported("unsupported default expression",bad,code,db); auto failed=makePreviewFormObject(unsupported); auto field=failed->objectMember("txt",{}).object;
     auto* badSelector=unsupported.findChild<QComboBox*>("access-record-selector"); badSelector->setCurrentIndex(0);

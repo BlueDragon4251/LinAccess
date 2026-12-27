@@ -79,3 +79,44 @@ exact payload/backend/permissions/fixture-exclusion checks; isolated installed
 Debian/Ubuntu packages pass backend/counter execution and GUI startup. All four
 original fixture hashes pass. Original counts remain 34 metadata / 15 unbound
 literal initializations / zero unsupported adapters for these entries.
+
+## Bounded calendar and closed expressions
+
+The native form designer and imported form initialization now also accept
+`Date()`, `Now()`, `Time()` and `DateSerial`/`TimeSerial` with three
+signed integer literals. Clock values are sampled at initialization using
+local civil time; the stored expression is retained on reopen. The existing
+isolated VBA constant-expression scanner/host supports additional scalar
+literal arithmetic, concatenation and known constants with no runtime
+variables, arbitrary functions, database access or side effects. Arbitrary
+expressions such as nested DateAdd calls, form references and user functions
+still refuse. General calculated default dependencies and full Access locale
+and timing behavior remain open.
+
+Actual imported-layout and native designer tests exercise Date/Now, leap-day
+DateSerial, Time/TimeSerial, numeric and string expressions, existing rows
+remaining unchanged, no phantom insert from defaults, exact saved SQL values
+and reopened typed controls. The authored dialog explicitly rejects an
+unsupported expression before accepting the supported one. The prior negative
+default regression continues to require a real unsupported expression; a failed
+default still blocks an incomplete new record until manually corrected.
+
+A bound option group with a computed scalar default chooses the matching
+option without making the new record dirty. Undo reinitializes that default.
+Native VBA can select a grouped child with True (or signed -1) by updating
+its owning group through the ordinary bound-value path; it does not synthesize
+a click. False for an already unselected child is a no-op; clearing a selected
+child requires an explicit group Value until exact Access behavior is compared.
+Grouped OptionValue is readable as Long; dynamic remapping is still open.
+An unbound, non-calculated option group can Requery its presentation without
+resetting the selected value or reloading/writing the surrounding record.
+[Access 2003 Value](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173476(v=office.11)),
+[OptionValue](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173173(v=office.11)),
+[Requery](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221575(v=office.11)).
+
+The unchanged original Kassa `frmArtikel.Form_Current` now completes on
+the actual imported `tblArtikel` copy, including the unbound article-search
+option group's Requery. The test verifies its retained chosen value,
+the actual enabled/visible search controls and unchanged article row count.
+It does not fabricate the missing linked child source, or claim the entire
+article-editing workflow is complete. Original archive hashes remain verified.

@@ -8578,3 +8578,12 @@ exercise source values, object identity, navigation, read-only rejection,
 clones and cursor cleanup. Exact Access 11.0 cursor scheduling and
 collection ownership remain reference-test work. See
 [DAO cursor and catalogue scope](DAO_FORWARD_READONLY_RECORDSETS.md).
+
+Native and imported form defaults support bounded local calendar functions
+and closed scalar literal expressions; actual authored forms save and reopen
+typed date values. Grouped option child selection follows the owning group's
+bound-value path, and unbound group Requery retains selection. The unchanged
+original Kassa frmArtikel.Form_Current passes with the real imported article
+table and checked UI states. Missing linked-child data and complete Access
+2003 event/locale behavior remain open. See
+[form default and option-group scope](CONTROL_DEFAULT_RUNTIME.md).

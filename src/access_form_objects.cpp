@@ -439,6 +439,13 @@ public:
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"TextAlign takes no arguments");
             return linaccess::VbaValue::numeric(alignmentDefinition().textAlign);
         }
+        if(key=="optionvalue") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"OptionValue takes no arguments");
+            if(widget->property("la_option_group_name").toString().isEmpty())throw linaccess::VbaRuntimeError(438,"OptionValue requires a grouped option");
+            bool valid=false;const auto choice=widget->property("la_option_value").toInt(&valid);
+            if(!valid)throw linaccess::VbaRuntimeError(3251,"Grouped OptionValue is unavailable");
+            return linaccess::VbaValue::longInteger(choice);
+        }
         if (key == "value") { requireValue(); return preview.getFieldValue(bytes(name_)); }
         if (key=="oldvalue") {
             requireValue();

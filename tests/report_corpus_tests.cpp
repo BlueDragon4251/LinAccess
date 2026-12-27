@@ -1406,6 +1406,47 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
     testOriginalControlFonts(directory,objects);
     testOriginalAllowEdits(directory,objects,db);
     testOriginalControlDefaults(directory,objects);
+    // Original article search Form_Current first requeries an unbound option
+    // group. Exercise the unchanged handler with the actual imported parent
+    // table; an unavailable linked child is not fabricated to pass this check.
+    {
+        const auto readArtifact=[&](const QString& kind,const QString& name){
+            QByteArray bytes;
+            for(const auto& item:objects){
+                const auto artifact=item.toObject();
+                if(artifact["kind"].toString()!=kind||artifact["name"].toString()!=name)continue;
+                assert(bytes.isEmpty());QFile source(directory.filePath(artifact["file"].toString()));
+                assert(source.open(QIODevice::ReadOnly));bytes=source.readAll();
+                assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
+            }
+            assert(!bytes.isEmpty());return bytes;
+        };
+        const auto articleLayout=readArtifact("form","frmArtikel");
+        const auto articleCode=readArtifact("vba","Form_frmArtikel");
+        const auto countArticles=[&]{QSqlQuery count(db);assert(count.exec("SELECT count(*) FROM tblArtikel")&&count.next());return count.value(0).toLongLong();};
+        const auto before=countArticles();assert(before>0);
+        AccessFormPreview article("frmArtikel",articleLayout,articleCode,db);
+        assert(article.hasDataSource());article.show();QApplication::setActiveWindow(&article);QApplication::processEvents();
+        const auto root=makePreviewFormObject(article);
+        auto group=root->objectMember("optfArtikelsuche",{}).object;
+        assert(group->member("Value",{}).asNumber()==1);
+        // Select another actual search mode locally. The unbound Requery in
+        // Form_Current must not reset its value or write a parent record.
+        group->assign("Value",linaccess::VbaValue::integer(2));
+        std::vector<linaccess::VbaValue> noArguments;
+        const auto current=article.executeProcedure("Form_Current",noArguments);
+        std::cout<<"Original frmArtikel Form_Current status="<<static_cast<int>(current.status)<<" error="<<current.errorNumber<<" line="<<current.line<<'\n';
+        assert(current.status==linaccess::VbaExecutionStatus::Completed);
+        assert(group->member("Value",{}).asNumber()==2&&!article.hasUnsavedChanges());
+        for(const auto* name:{"cmboArtikelname","cmboEAN","cmboLieferant"}){
+            auto control=root->objectMember(name,{}).object;
+            const bool expected=QString(name)=="cmboArtikelname";
+            assert(control->member("Enabled",{}).truthy()==expected&&control->member("Visible",{}).truthy()==expected);
+            auto* widget=article.findChild<QComboBox*>("access-control-"+QString(name));
+            assert(widget&&widget->isEnabled()==expected&&widget->isHidden()!=expected);
+        }
+        assert(countArticles()==before&&article.close());
+    }
     testOriginalTextAlignment(directory,objects);
     testOriginalForeColor(directory,objects);
     testOriginalBackgrounds(directory,objects);

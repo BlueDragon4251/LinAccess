@@ -3838,7 +3838,27 @@ void AccessFormPreview::setFieldValue(std::string_view name,const linaccess::Vba
         assigned=linaccess::VbaValue::numeric(number); widget->setProperty("la_option_error",0);
     }
     if (qobject_cast<QGroupBox*>(widget)) widget->setProperty("la_option_error",0);
-    if (!widget->property("la_option_group_name").toString().isEmpty()) throw linaccess::VbaRuntimeError(3251,"Individual grouped option assignment unsupported");
+    const auto optionParent=widget->property("la_option_group_name").toString();
+    if(!optionParent.isEmpty()) {
+        auto* button=qobject_cast<QAbstractButton*>(widget);
+        auto* group=qobject_cast<QGroupBox*>(controls_.value(optionParent.toCaseFolded()).data());
+        if(!button||!group||initializingDefault)throw linaccess::VbaRuntimeError(3251,"Grouped option assignment requires a live option group");
+        if(assigned.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Null grouped option value is not supported");
+        if(assigned.kind!=linaccess::VbaValue::Kind::Boolean &&
+           (assigned.kind!=linaccess::VbaValue::Kind::Number || (assigned.number!=0 && assigned.number!=-1)))
+            throw linaccess::VbaRuntimeError(13,"Grouped option Value requires True or False");
+        const bool selected=assigned.kind==linaccess::VbaValue::Kind::Boolean?assigned.boolean:assigned.number==-1;
+        if(!selected){
+            if(button->isChecked())throw linaccess::VbaRuntimeError(3251,"Clearing a selected child requires an explicit option-group Value");
+            return;
+        }
+        bool valid=false;const auto choice=button->property("la_option_value").toInt(&valid);
+        if(!valid)throw linaccess::VbaRuntimeError(3251,"Grouped option has no valid OptionValue");
+        // Use the owning group's normal bound-field, dirty, and validation
+        // path, never an independent button state or synthetic click event.
+        setFieldValue(optionParent.toUtf8().toStdString(),linaccess::VbaValue::longInteger(choice));
+        return;
+    }
     const auto type = widget->property("la_sql_type").toString();
     const auto converted = boundFieldSqlValue(assigned,widget->property("la_sql_field").toString(),type);
     const auto priorFormatted=formattedControlValues_.value(QString::fromUtf8(name.data(),name.size()).toCaseFolded());
@@ -3905,7 +3925,7 @@ void AccessFormPreview::requeryControl(std::string_view name) {
             (void)calculatedControlValue(control.name); return;
         }
     for (const auto& control : layout_.controls)
-        if (control.name.compare(target,Qt::CaseInsensitive)==0 && (control.type=="CommandButton" || (control.type=="TextBox" && control.controlSource.isEmpty()))) {
+        if (control.name.compare(target,Qt::CaseInsensitive)==0 && (control.type=="CommandButton" || ((control.type=="TextBox"||control.type=="OptionGroup") && control.controlSource.isEmpty()))) {
             // These controls have no record/row source. Invalidate their native
             // presentation while preserving the value and form event state.
             widget->update(); return;
