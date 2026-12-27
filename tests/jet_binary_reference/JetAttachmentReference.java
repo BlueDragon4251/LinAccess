@@ -34,10 +34,17 @@ public final class JetAttachmentReference {
         Map<String,byte[]> expected=new HashMap<>();expected.put("raw.png",raw);expected.put("compressed.txt",compressed);expected.put("empty.txt",new byte[0]);expected.put("large.png",large);
         LocalDateTime stamp=LocalDateTime.of(2024,2,29,12,34,56);
         try(Database db=DatabaseBuilder.create(Database.FileFormat.V2010,target.toFile())) {
-            Table table=new TableBuilder("attachment_probe").addColumn(new ColumnBuilder("id",DataType.LONG))
+            Table table=new TableBuilder("attachment_probe").addColumn(new ColumnBuilder("id",DataType.LONG).setAutoNumber(true))
                 .addColumn(new ColumnBuilder("files").setAttachment())
                 .addIndex(new IndexBuilder("AttachmentPrimary").addColumns("id").setPrimaryKey()).toTable(db);
-            table.addRow(1,Column.AUTO_NUMBER);table.addRow(2,Column.AUTO_NUMBER);table.addRow(3,Column.AUTO_NUMBER);
+            for(int i=1;i<=4;++i) {
+                Object[] added=table.addRow(Column.AUTO_NUMBER,Column.AUTO_NUMBER);
+                require(((Number)added[0]).intValue()==i,"scalar AutoNumber allocation");
+            }
+            Row highest=null;
+            for(Row row:table) if(row.getInt("id")==4) highest=row;
+            require(highest!=null,"allocated highest parent");
+            table.deleteRow(highest);
             for(Row row:table) {
                 int id=row.getInt("id");ComplexValueForeignKey key=(ComplexValueForeignKey)row.get("files");
                 if(id==1) {
@@ -46,6 +53,17 @@ public final class JetAttachmentReference {
                 } else if(id==2) {key.addAttachment(null,"empty.txt","txt",new byte[0],stamp,0);key.addAttachment(null,"large.png","png",large,stamp,0);}
             }
         }
+        // The last allocated ID is not the highest surviving row. Inspect the
+        // next allocation on a separate copy, never on the source fixture.
+        byte[] sourceDigest=JetCounterStateReference.digest(target);
+        Path counterCopy=directory.resolve("counter-check.accdb");
+        Files.copy(target,counterCopy);
+        try(Database db=new DatabaseBuilder(counterCopy.toFile()).open()) {
+            Object[] next=db.getTable("attachment_probe").addRow(Column.AUTO_NUMBER,Column.AUTO_NUMBER);
+            require(((Number)next[0]).intValue()==5,"independent next scalar AutoNumber");
+        }
+        Files.delete(counterCopy);
+        require(Arrays.equals(sourceDigest,JetCounterStateReference.digest(target)),"source unchanged by counter probe");
         int count=0;
         Set<Integer> rows=new HashSet<>(), foreignKeys=new HashSet<>();
         StringBuilder parents=new StringBuilder(), records=new StringBuilder();

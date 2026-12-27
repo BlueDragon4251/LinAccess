@@ -252,9 +252,9 @@ typed-table and full-database import still reject unhandled complex types.
 An immutable hash-verified source snapshot supplies the original column and
 index metadata, typed scalar data and independently verified positive
 attachment keys. Every attachment key must agree with the source-row
-association. Current scope excludes scalar AutoNumbers in attachment-bearing
-tables (unlike the separate ordinary ACE scalar AutoNumber implementation),
-unproven defaults/indexes, mixed complex field types and other ACE versions.
+association. Current scope excludes unproven defaults/indexes, mixed complex field types
+and other ACE versions. A proven scalar Long AutoNumber can now be preserved
+as read-only source evidence, as described below.
 This is a single-table copy, not a relationship-preserving full database import.
 
 The typed parent table, source metadata, associated original FileData archive
@@ -288,6 +288,33 @@ positive attachment-only source is independently generated in CI with real
 ACE parent rows, four payloads and an empty row; tests cover conflicting
 archive rollback, typed actual parent row/key mapping, write and schema
 refusal, project reopening after removal of the source and actual per-record
-Qt viewer with sorted parent rows. This positive path awaits its first CI
-result. No public binary sample or original fixture data is added to the
+Qt viewer with sorted parent rows. All four jobs of CI run 52064229183 passed, including genuine
+attachment-only table import and offline Qt viewer. No public binary sample or original fixture data is added to the
 repository. F016/F017 remain open.
+
+## Scalar AutoNumber in an attachment-bearing snapshot
+
+A single supported source Long AutoNumber now retains both the actual row IDs
+and the physically stored last-allocated value, including deleted IDs. The
+counter metadata is independently read again through the verified complex
+schema lane; a complex attachment key is not a scalar counter. Stored scalar
+values must fit the signed Long range and not exceed the proven last value.
+Missing or inconsistent source counter metadata is refused.
+
+The snapshot remains read-only. Its scalar counter has no SQLite AUTOINCREMENT
+or LinAccess allocation default, no allocator state row, and no active native
+generator. The original source flag and last value are retained in the table
+schema and original index metadata. A rejected INSERT with an omitted ID or
+with DEFAULT VALUES therefore cannot consume an ID. The ordinary editable
+Jet/ACE scalar AutoNumber import and its allocation semantics remain unchanged.
+The source is never altered; attachment editing and original-format writing
+are still open.
+
+The generated independent V2010 attachment corpus now uses a real scalar
+AutoNumber, deletes the fourth parent after allocation, and verifies next
+value 5 on a disposable copy. The native Inspector tests verify the three
+remaining parent IDs, original counter frontier 4, lack of any active
+allocator/default, and refusal of implicit inserts. This positive combined
+case awaits CI. Local application build, table import contracts, actual
+Inspector (public mixed ACE sample and ordinary scalar ACE reference) and
+MainWindow tests passed (39.26 seconds total). F015/F016/F017 remain open.

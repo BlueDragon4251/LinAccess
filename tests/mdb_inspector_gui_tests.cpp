@@ -2,6 +2,7 @@
 #include "ace_attachment_viewer.hpp"
 #include "access_table_import.hpp"
 #include "access_table_model.hpp"
+#include "access_autonumber.hpp"
 #include "dao_database.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -187,7 +188,11 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
     assert(importRefused && !project.tables().contains("complex_preview_not_importable"));
     const auto schema=QJsonDocument::fromJson(linaccess::AccessCatalog::tool("linaccess-mdb-metadata",{"--complex-schema",copy,table})).object();
     assert(schema.value("attachment_columns").toArray().size()==1 && schema.value("unsupported_complex_columns").toArray().size()==evidence.unsupportedColumns.size());
-    assert(schema.value("counter_columns").toArray().isEmpty());
+    const auto counters=schema.value("counter_columns").toArray();
+    if(independentDirectory.isEmpty()) assert(counters.isEmpty());
+    else {assert(counters.size()==1 && counters.at(0).toObject().value("name").toString()=="id" &&
+        counters.at(0).toObject().value("last_value").toInt(-1)==4);}
+
     const auto hash=QString::fromLatin1(sourceHash.toHex());
     bool rejected=false;try {(void)linaccess::importAceAttachmentTable(project,copy,table,QString(64,'0'));}catch(const std::exception&) {rejected=true;}
     assert(rejected && !project.tables().contains(table));
@@ -228,6 +233,25 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
         while(sql.next()) {const auto id=sql.value(0).toInt(),key=sql.value(1).toInt();assert(expectedKeys.value(id)==key && sql.value(2).toString()=="integer" && sql.value(3).toString()=="integer");
             const auto row=linaccess::aceAttachmentSourceRow(stored,{{"files",key}});assert(stored.columns.front().parents[row-1].key==key);++checkedRows;}
         assert(checkedRows==3);sql.finish();
+        // Source AutoNumber metadata survives, but its allocator must never
+        // be installed on a read-only snapshot. Three surviving IDs, last
+        // allocated four, independently observed next ID five.
+        const auto checkCounter=[&] {
+            assert(linaccess::generatedAccessColumns(project,table).isEmpty());
+            assert(sql.exec("SELECT definition FROM _la_table_schema WHERE table_name='attachment_probe'") && sql.next());
+            const auto columns=QJsonDocument::fromJson(sql.value(0).toByteArray()).array();sql.finish();
+            const auto id=columns.at(0).toObject();assert(id.value("name").toString()=="id" && id.value("auto_number").toBool() &&
+                !id.value("auto_number_native").toBool() && id.value("source_counter_last_value").toInt(-1)==4);
+            for(const auto& name:{QString("_la_counter_sequences"),QString("_la_counter32_sequences")}) if(project.tables().contains(name)) {
+                assert(sql.exec("SELECT COUNT(*) FROM "+name+" WHERE table_name='attachment_probe'") && sql.next() && sql.value(0).toInt()==0);sql.finish();
+            }
+            assert(sql.exec("PRAGMA table_info(attachment_probe)") && sql.next() && sql.value(1).toString()=="id" &&
+                sql.value(2).toString()=="INT" && sql.value(4).isNull());sql.finish();
+        };
+        checkCounter();
+        assert(!sql.exec("INSERT INTO attachment_probe(files) VALUES(99)"));sql.finish();
+        assert(!sql.exec("INSERT INTO attachment_probe DEFAULT VALUES"));sql.finish();
+        checkCounter();
         for(const auto& command:{QString("INSERT INTO attachment_probe VALUES(99,99)"),QString("UPDATE attachment_probe SET files=99 WHERE id=1"),QString("DELETE FROM attachment_probe WHERE id=1")}) {assert(!sql.exec(command));sql.finish();}
         linaccess::AccessTableModel model(nullptr,project);model.setTable(table);assert(model.select() && model.isReadOnly() && !model.setReadOnly(false));
         assert(!(model.flags(model.index(0,0))&Qt::ItemIsEditable) && !model.removeRows(0,1));

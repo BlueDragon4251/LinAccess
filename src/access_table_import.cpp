@@ -365,7 +365,6 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
         if(names.isEmpty() || names!=metadata.value("attachment_columns").toArray())
             throw fail("ACE-Anhangsfelder widersprechen den Originalmetadaten");
         for(const auto& column:columns) {
-            if(column.autoNumber) throw fail("ACE-Anhangstabellen mit skalarem AutoWert benötigen weitere Unterstützung");
             if(verifiedAttachmentNames.contains(column.name)!=(column.sourceType=="ACE_ATTACHMENT_KEY") ||
                (verifiedAttachmentNames.contains(column.name) && (column.sqliteType!="INTEGER" || !column.required || column.hasDefault)))
                 throw fail("ACE-Anhangsfeld hat unzulässige native Metadaten");
@@ -479,7 +478,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
             // A hash identifies the database, not the caller's claimed
             // counter value. Re-read the stored allocator (including deleted
             // high-water IDs) from the exact source before installing it.
-            const auto original=QJsonDocument::fromJson(AccessCatalog::tool("linaccess-mdb-metadata",{floatingReadPath,sourceTable})).object();
+            const auto original=QJsonDocument::fromJson(AccessCatalog::tool("linaccess-mdb-metadata",verifiedAttachments ? QStringList{"--complex-schema",floatingReadPath,sourceTable} : QStringList{floatingReadPath,sourceTable})).object();
             if(original.value("source_sha256").toString().toLatin1()!=counterDigest ||
                original.value("source_table").toString()!=sourceTable ||
                original.value("source_format")!=root.value("source_format") ||
@@ -515,7 +514,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
     if(!schema.sourceIndexMetadata.isEmpty() && (storedPrimary!=(declaredPrimary.isEmpty() ? 0 : 1) || storedOrdinary!=schema.indexes.size()))
         throw fail("Originaler Indexkatalog ist unvollständig");
     const bool descendingSinglePrimary=primaryCount==1 && !declaredPrimary.isEmpty() && primaryDirections.value(declaredPrimary.front());
-    const auto nativeCounter=[&](const AccessColumn& column) { return !sourceCounterStates.contains(column.name) && column.autoNumber && column.sqliteType=="INTEGER" && column.primaryKeyOrder==1 && primaryCount==1; };
+    const auto nativeCounter=[&](const AccessColumn& column) { return !verifiedAttachments && !sourceCounterStates.contains(column.name) && column.autoNumber && column.sqliteType=="INTEGER" && column.primaryKeyOrder==1 && primaryCount==1; };
     for (int i = 0; i < columns.size(); ++i) {
         const auto& column = columns[i];
         if (column.name.isEmpty() || seen.contains(column.name.toCaseFolded())
@@ -539,6 +538,8 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
             const auto literal=nativeDefaultLiteral(column.sourceDefault);
             if(!literal || *literal!=column.sqlDefault) throw fail("Nicht unterstützter oder widersprüchlicher Standardwert");
         } else if(!column.sourceDefault.isEmpty() || !column.sqlDefault.isEmpty()) throw fail("Standardwert-Metadaten widersprüchlich");
+        if(verifiedAttachments && column.autoNumber && (!sourceCounterStates.contains(column.name) || column.hasDefault || verifiedAttachmentNames.contains(column.name)))
+            throw fail("Skalarer ACE-AutoWert ist nicht vollständig nachgewiesen");
         if(nativeCounter(column) && primaryDirections.value(column.name)) throw fail("Absteigender AutoNumber-Primärindex ist nicht nachgewiesen");
         seen.insert(column.name.toCaseFolded());
         const auto properties=sourceDisplay ? sourceDisplay->value(column.name.toCaseFolded()) : AccessSourceFieldDisplay{};
@@ -556,7 +557,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
         }
         definitions << sqlQuote(column.name) + ' ' + (jetManaged ? QString("INT") : column.sqliteType)
             + (nativeCounter(column) ? " PRIMARY KEY AUTOINCREMENT" : descendingSinglePrimary && column.primaryKeyOrder ? " PRIMARY KEY DESC" : QString{})
-            + (!nativeCounter(column) && column.autoNumber ? " DEFAULT ("+accessCounterDefault(tableName,column.name)+")" : QString{})
+            + (!verifiedAttachments && !nativeCounter(column) && column.autoNumber ? " DEFAULT ("+accessCounterDefault(tableName,column.name)+")" : QString{})
             + (!column.autoNumber && column.hasDefault ? " DEFAULT "+storedDefault : QString{})
             + (column.sqliteType=="DECIMAL_EXACT" ? " CHECK (linaccess_jet_decimal_field_valid("+sqlQuote(column.name)+","+QString::number(column.sourcePrecision)+","+QString::number(column.sourceScale)+"))" : QString{})
             + (column.sqliteType=="CURRENCY_TICKS" ? " CHECK (typeof("+sqlQuote(column.name)+") IN ('integer','null'))" : QString{})
@@ -587,8 +588,8 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
         QSqlQuery query(db);
         if (!insertOnly && !query.exec("CREATE TABLE " + sqlQuote(tableName) + " (" + definitions.join(",") + ")"))
             throw fail("CREATE TABLE: " + query.lastError().text());
-        if (!insertOnly) for (const auto& column:columns) if (column.autoNumber && !nativeCounter(column)) createAccessCounter(db,tableName,column.name);
-        if(!insertOnly) for(const auto& column:columns) if(sourceCounterStates.contains(column.name)) {
+        if (!verifiedAttachments && !insertOnly) for (const auto& column:columns) if (column.autoNumber && !nativeCounter(column)) createAccessCounter(db,tableName,column.name);
+        if(!verifiedAttachments && !insertOnly) for(const auto& column:columns) if(sourceCounterStates.contains(column.name)) {
             createJetLongCounter(db,tableName,column.name);
             protectAccessCounterUpdates(db,tableName,column.name);
         }
@@ -644,6 +645,12 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                     bool ok = false;
                     const auto number = value.toLongLong(&ok);
                     if (!ok) throw fail("Ungültiger INTEGER-Wert in Zeile " + QString::number(r));
+                    // A read-only ACE snapshot retains the proven scalar counter
+                    // as source evidence, never as an active allocator. Even a
+                    // rejected SQLite insert must not reserve a source ID.
+                    if(verifiedAttachments && sourceCounterStates.contains(columns[c].name) &&
+                       (number<std::numeric_limits<qint32>::min() || number>sourceCounterStates.value(columns[c].name)))
+                        throw fail("ACE-AutoWert widerspricht dem gespeicherten Quellstand");
                     converted = number;
                 } else if(hasDoubleProof) {
                     const auto exact=(*doubleProof)[static_cast<qsizetype>(r-1)].value();
@@ -663,7 +670,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
             }
             if (!query.exec()) throw fail("INSERT: " + query.lastError().text());
         }
-        for(const auto& column:columns) if(sourceCounterStates.contains(column.name))
+        for(const auto& column:columns) if(!verifiedAttachments && sourceCounterStates.contains(column.name))
             restoreAccessCounter(db,tableName,column.name,sourceCounterStates.value(column.name),nativeCounter(column));
         if (!insertOnly) {
             for (const auto& index : schema.indexes) {
@@ -689,11 +696,12 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
             for (const auto& col : columns) {QJsonObject entry{
                 {"name", col.name}, {"source_type", col.sourceType}, {"sqlite_type", col.sqliteType},
                 {"required", col.required}, {"primary_key_order", col.primaryKeyOrder},
-                {"auto_number", col.autoNumber}, {"auto_number_native", col.autoNumber},
+                {"auto_number", col.autoNumber}, {"auto_number_native", col.autoNumber && !verifiedAttachments},
                 {"source_origin", col.sourceOrigin}, {"source_size", col.sourceSize},
                 {"source_precision",col.sourcePrecision},{"source_scale",col.sourceScale},
                 {"has_default", col.hasDefault}, {"source_default", col.sourceDefault}, {"default_sql", col.sqlDefault},
                 {"default_native", col.hasDefault && !col.autoNumber}};
+                if(verifiedAttachments && sourceCounterStates.contains(col.name)) entry.insert("source_counter_last_value",sourceCounterStates.value(col.name));
                 if(sourceDisplay && sourceDisplay->contains(col.name.toCaseFolded())) {entry.insert("source_display_properties_proven",true);const auto properties=sourceDisplay->value(col.name.toCaseFolded());if(properties.formatProven) entry.insert("source_format_properties_proven",true);if(properties.format) {entry.insert("source_format",*properties.format);entry.insert("source_format_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(properties.required) entry.insert("source_required",*properties.required);if(properties.allowZeroLength) entry.insert("source_allow_zero_length",*properties.allowZeroLength);if(properties.caption) {entry.insert("source_caption",*properties.caption);entry.insert("source_caption_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(properties.description) {entry.insert("source_description",*properties.description);entry.insert("source_description_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}}metadata.append(entry);}
 
             query.prepare("INSERT INTO _la_table_schema VALUES (?,?)");
