@@ -16,6 +16,7 @@
 #include <optional>
 #include <functional>
 
+namespace linaccess { struct NativePrintOutArguments; }
 class QComboBox;
 class QColor;
 class QTimer;
@@ -213,7 +214,7 @@ private:
     QToolBar* printToolbar_{};
     bool printingDocument_{};
     void printCurrentDocument();
-    void showDocumentPrintDialog(bool asCommand=false);
+    void showDocumentPrintDialog(bool asCommand=false,const linaccess::NativePrintOutArguments* options=nullptr);
     void buildPrintToolbar(QVBoxLayout* layout);
     bool renderLayout(QPrinter& printer);
     bool renderReport(QPrinter& printer);

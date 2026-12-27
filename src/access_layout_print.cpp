@@ -2,6 +2,7 @@
 #include <QLineEdit>
 #include "access_format.hpp"
 #include "native_report_text_layout.hpp"
+#include "native_printout_arguments.hpp"
 #include "native_find_value.hpp"
 #include "native_report_aggregate.hpp"
 #include "native_report_running.hpp"
@@ -153,6 +154,10 @@ bool applyReportPageLayout(QWidget* view,QPrinter& printer) {
     const auto* pages=dynamic_cast<NativeReportPageView*>(view);
     return !pages || (pages->property("la_page_setup_error").toString().isEmpty() && printer.setPageLayout(pages->pageLayout()));
 }
+QString reportOutputFailure(const QWidget* document,const QString& fallback) {
+    const auto specific=document->property("la_report_output_error").toString();
+    return specific.isEmpty()?fallback:specific;
+}
 void synchronizeReportView(QWidget* document,NativeReportPageView* pages) {
     auto* tabs=document->findChild<QTabWidget*>("access-report-view-tabs");
     auto* notice=document->findChild<QLabel*>("access-report-view-notice");
@@ -163,7 +168,7 @@ void synchronizeReportView(QWidget* document,NativeReportPageView* pages) {
     const auto groupingError=pages->property("la_grouping_error").toString();
     if(!pageError.isEmpty()) notice->setText(pageError+" Öffnen Sie Seite einrichten, um gültige Einstellungen zu wählen.");
     else if(!groupingError.isEmpty()) notice->setText(groupingError);
-    else notice->setText("Nur Layoutansicht: Die vollständige Berichtsausgabe ist für dieses Layout noch nicht unterstützt.");
+    else notice->setText(reportOutputFailure(document,"Nur Layoutansicht: Die vollständige Berichtsausgabe ist für dieses Layout noch nicht unterstützt."));
     tabs->setTabEnabled(0,valid); notice->setVisible(!valid);
     if (!valid) { tabs->setProperty("la_report_fallback",true); tabs->setCurrentIndex(1); }
     else if (tabs->property("la_report_fallback").toBool()) {
@@ -278,8 +283,8 @@ void AccessFormPreview::buildPrintToolbar(QVBoxLayout* layout) {
             }
         });
         dialog.exec();
-        if (failed) QMessageBox::warning(this,"Berichtsvorschau",
-            "Dieser Bericht enthält noch nicht unterstützte Druckregeln oder konnte nicht vollständig dargestellt werden.");
+        if (failed) QMessageBox::warning(this,"Berichtsvorschau",reportOutputFailure(this,
+            "Dieser Bericht enthält noch nicht unterstützte Druckregeln oder konnte nicht vollständig dargestellt werden."));
     });
     auto* reportPrint=printToolbar_->addAction("Bericht drucken …");
     reportPrint->setObjectName("access-report-print");
@@ -290,15 +295,15 @@ void AccessFormPreview::buildPrintToolbar(QVBoxLayout* layout) {
     connect(reportPdf,&QAction::triggered,this,[this] {
         const auto path=QFileDialog::getSaveFileName(this,"Bericht als PDF",{},"PDF (*.pdf)");
         if (!path.isEmpty() && !exportReportPdf(path))
-            QMessageBox::warning(this,"Bericht als PDF",
+            QMessageBox::warning(this,"Bericht als PDF",reportOutputFailure(this,
                 "Dieser Bericht konnte nicht vollständig ausgegeben werden. "
-                "Prüfen Sie die Druckregeln und die Datenquelle.");
+                "Prüfen Sie die Druckregeln und die Datenquelle."));
     });
     auto* close = printToolbar_->addAction("&Schließen");
     connect(close,&QAction::triggered,this,&AccessFormPreview::reject);
 
 }
-void AccessFormPreview::showDocumentPrintDialog(bool asCommand) {
+void AccessFormPreview::showDocumentPrintDialog(bool asCommand,const linaccess::NativePrintOutArguments* options) {
     const bool report=layout_.kind==linaccess::AccessDocumentKind::Report;
     if(report && asCommand) {
         const auto missing=missingReportGroupSettings(layout_);
@@ -309,6 +314,7 @@ void AccessFormPreview::showDocumentPrintDialog(bool asCommand) {
         if(asCommand) throw linaccess::VbaRuntimeError(3251,"Report page layout cannot be applied");
         QMessageBox::warning(this,"Bericht drucken","Die Seiteneinrichtung kann für diese Ausgabe nicht verwendet werden."); return;
     }
+    if(options){printer.setCopyCount(options->copies);printer.setCollateCopies(options->collate);}
     QPrintDialog dialog(&printer,this);
     dialog.setObjectName(report ? "access-report-print-dialog" : "access-layout-print-dialog");
     dialog.setWindowTitle(report ? "Bericht drucken" : "Aktuelles Formularlayout drucken");
@@ -316,16 +322,25 @@ void AccessFormPreview::showDocumentPrintDialog(bool asCommand) {
     dialog.setOption(QAbstractPrintDialog::PrintCurrentPage,false);
     if(report) if(const auto* pages=findChild<QPrintPreviewWidget*>("access-report-pages")) dialog.setMinMax(1,qMax(1,pages->pageCount()));
     dialog.setOption(QAbstractPrintDialog::PrintSelection,false);
+    if(options) {
+        const auto* pages=findChild<QPrintPreviewWidget*>("access-report-pages");
+        if(!report || !pages || pages->pageCount()<1)throw linaccess::VbaRuntimeError(3251,"PrintOut requires a paginated report");
+        if(options->to>pages->pageCount())throw linaccess::VbaRuntimeError(5,"PrintOut range exceeds the current report");
+        dialog.setPrintRange(options->from ? QAbstractPrintDialog::PageRange : QAbstractPrintDialog::AllPages);
+        if(options->from)dialog.setFromTo(options->from,options->to);
+        printer.setCopyCount(options->copies);printer.setCollateCopies(options->collate);
+    }
     if(dialog.exec()!=QDialog::Accepted || closed_ || openCancelled_) {
         if(asCommand) throw linaccess::VbaRuntimeError(2501,"Report output cancelled");
         return;
     }
+    if(options && linaccess::vbaExecutionStopRequested())throw linaccess::VbaExecutionStopped{};
     const bool printed=printer.outputFormat()==QPrinter::PdfFormat
         ? writePdf(printer.outputFileName(),report,&printer)
         : (printer.outputFileName().isEmpty() && (report ? renderReport(printer) : renderLayout(printer)));
     if(!printed || printer.printerState()==QPrinter::Error) {
-        if(asCommand) throw linaccess::VbaRuntimeError(3251,"Report output failed or layout unsupported");
-        QMessageBox::warning(this,"Drucken","Dieses Dokument konnte nicht vollständig ausgegeben werden.");
+        if(asCommand) throw linaccess::VbaRuntimeError(3251,reportOutputFailure(this,"Report output failed or layout unsupported").toStdString());
+        QMessageBox::warning(this,"Drucken",reportOutputFailure(this,"Dieses Dokument konnte nicht vollständig ausgegeben werden."));
     }
 }
 bool AccessFormPreview::renderLayout(QPrinter& printer) {
@@ -345,6 +360,7 @@ bool AccessFormPreview::renderLayout(QPrinter& printer) {
     return painter.end();
 }
 bool AccessFormPreview::renderReport(QPrinter& printer) {
+    setProperty("la_report_output_error",QString{});
     for (const auto* event:{"OnOpen","OnLoad","OnActivate","OnCurrent","OnNoData"})
         if (const auto result=eventResult(event);result && (result->status==linaccess::VbaExecutionStatus::Error
             || result->status==linaccess::VbaExecutionStatus::Unsupported)) return false;
@@ -777,7 +793,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     if (pageNumber>32767) return false;
     QVector<QSet<QString>> hiddenDuplicates(recordRows_.size());
     if(!hideDupColumns.isEmpty()){
-        QVector<int> rowPages(recordRows_.size());for(const auto& band:bands)if(band.section=="Section"&&band.record>0){if(band.slice||rowPages[band.record-1])return false;rowPages[band.record-1]=band.page;}
+        QVector<int> rowPages(recordRows_.size());for(const auto& band:bands)if(band.section=="Section"&&band.record>0){if(band.slice||rowPages[band.record-1]){setProperty("la_report_output_error","HideDuplicates (Duplikate ausblenden) bei seitenübergreifenden Detailabschnitten wird noch nicht unterstützt. Die Ausgabe wurde abgebrochen, ohne die Berichtseinstellungen zu ändern.");return false;}rowPages[band.record-1]=band.page;}
         try{for(int row=1;row<recordRows_.size();++row){
             if(!rowPages[row]||rowPages[row]!=rowPages[row-1])continue;
             bool groupStart=false;for(const auto& ranges:grouping->ranges)if(ranges[row].first==row){groupStart=true;break;}if(groupStart)continue;
@@ -863,6 +879,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
 bool AccessFormPreview::exportLayoutPdf(const QString& path) { return writePdf(path,false); }
 bool AccessFormPreview::exportReportPdf(const QString& path) { return writePdf(path,true); }
 bool AccessFormPreview::writePdf(const QString& path,bool report,const QPrinter* settings) {
+    setProperty("la_report_output_error",QString{});
     if(openCancelled_ || closed_) return false;
     if(path.contains(QChar(0)) || QFileInfo(path).isSymLink() || QFileInfo(path).suffix().compare("pdf",Qt::CaseInsensitive)!=0) return false;
     const auto destination=QFileInfo(path).canonicalFilePath(),database=QFileInfo(db_.databaseName()).canonicalFilePath();

@@ -3,6 +3,8 @@
 #include "native_report_grouping.hpp"
 #include "native_source_view.hpp"
 #include "native_macro.hpp"
+#include "native_printout_arguments.hpp"
+#include <QScopedValueRollback>
 #include "native_macro_runner.hpp"
 #include "native_macro_message_box.hpp"
 #include "native_application_run.hpp"
@@ -1840,6 +1842,7 @@ public:
         if(key=="transfertext") return Signature{{"TransferType","SpecificationName","TableName","FileName","HasFieldNames","HTMLTableName","CodePage"},0};
         if(key=="runsql") return Signature{{"SQLStatement","UseTransaction"},1};
         if(key=="runcommand") return Signature{{"Command"},1};
+        if(key=="printout") return Signature{{"PrintRange","PageFrom","PageTo","PrintQuality","Copies","CollateCopies"},0};
         if(key=="runmacro") return Signature{{"MacroName","RepeatCount","RepeatExpression"},1};
         if(key=="cancelevent") return Signature{{},0};
         if(key=="sendkeys") return Signature{{"Keys","Wait"},1};
@@ -1860,6 +1863,19 @@ public:
             if(!args.empty()) throw linaccess::VbaRuntimeError(450,"CancelEvent requires no arguments");
             if(!preview.property("la_bound_event_can_cancel").toBool()) throw linaccess::VbaRuntimeError(3251,"CancelEvent requires a supported cancellable event");
             preview.setProperty("la_bound_event_cancelled",true);return {};
+        }
+        if(key=="printout") {
+            std::vector<linaccess::VbaValue> values;
+            for(const auto& argument:args){values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}
+            const auto options=linaccess::nativePrintOutArguments(values);
+            auto* active=activePreviewDocument();
+            if(!active || active->documentKind()!=linaccess::AccessDocumentKind::Report ||
+                !AccessFormPreview::projectDocuments(preview.db_).contains(active) || active->printingDocument_ ||
+                QApplication::activeModalWidget())throw linaccess::VbaRuntimeError(2046,"PrintOut requires an active report in this project");
+            enterNativeUiExecution();const auto leave=qScopeGuard([]{leaveNativeUiExecution();});
+            QScopedValueRollback<bool> printing(active->printingDocument_,true);
+            active->showDocumentPrintDialog(true,&options);
+            (void)checked();return {};
         }
         if(key=="transfertext"){std::vector<linaccess::VbaValue> values;for(const auto& argument:args){values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}(void)linaccess::nativeTransferText(preview.db_,values);(void)checked();return {};}
         if(key=="applyfilter" || key=="showallrecords") {std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}return nativeProjectApplyFilter(preview.db_,&preview,values,key=="showallrecords",&preview);}

@@ -2892,6 +2892,51 @@ void testModuleFindRecord(MainWindow& window,QSqlDatabase db) {
     AccessFormPreview form("ModuleFindForm","Begin Form\nRecordSource =\"module_find_rows\"\nBeforeUpdate =\"[Event Procedure]\"\nBegin Section\nBegin TextBox\nName =\"Value\"\nControlSource =\"value\"\nWidth =1800\nHeight =300\nEnd\nEnd\nEnd","Private Sub Form_BeforeUpdate(Cancel As Integer)\nIf Me.Tag=\"deny\" Then Cancel=True\nEnd Sub",db,&window);form.show();QApplication::processEvents();auto root=makePreviewFormObject(form);assert(form.hasDataSource());commands->member("RunMacro",{VbaValue::string("FindArguments")});assert(root->member("CurrentRecord",{}).number==2);auto formCommands=makePreviewApplicationObject(form)->member("DoCmd",{}).object;root->assign("Tag",VbaValue::string("deny"));root->member("Controls",{VbaValue::string("Value")}).object->assign("Value",VbaValue::string("draft"));assert(root->member("Dirty",{}).truthy());error=0;try{formCommands->member("FindNext",{});}catch(const linaccess::VbaRuntimeError& failure){error=failure.number;}assert(error==2501&&root->member("CurrentRecord",{}).number==2&&root->member("Dirty",{}).truthy());assert(sql.exec("SELECT value FROM module_find_rows WHERE id=2")&&sql.next()&&sql.value(0).toString()=="needle");sql.finish();root->member("Undo",{});root->assign("Tag",VbaValue::string("allow"));linaccess::storeNativeMacro(db,"FindNextMacro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","FindNext"},{"arguments",QJsonArray{}}}}}});makePreviewApplicationObject(form)->member("DoCmd",{}).object->member("RunMacro",{VbaValue::string("FindNextMacro")});assert(root->member("CurrentRecord",{}).number==3);assert(form.close());commands->member("Close",{VbaValue::integer(1),VbaValue::string("ModuleFindQuery")});commands->member("Close",{VbaValue::integer(0),VbaValue::string("module_find_rows")});assert(sql.exec("DELETE FROM _la_objects WHERE kind='module' AND name='ModuleFindProcedure'"));
 }
 
+void testClassicMacroDataActions(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE classic_find_rows(id INTEGER PRIMARY KEY,left_value TEXT,right_value TEXT)"));assert(sql.exec("INSERT INTO classic_find_rows VALUES(1,'match','other'),(2,'match','not-match'),(3,'different','match')"));sql.finish();
+    const QByteArray header="Version =131074\nColumnsShown =0\n";
+    const auto archive=[&](const QString& name,const QByteArray& body){const int id=artifact(db,"macro",name,header+body);sql.prepare("UPDATE main._la_access_artifacts SET format='access-saveastext' WHERE id=?");sql.addBindValue(id);assert(sql.exec());sql.finish();return id;};
+    const int nextId=archive("ClassicFindNextSample","Begin\nAction =\"FindNext\"\nEnd\n"),focusId=archive("ClassicFocusFindSample","Begin\nAction =\"GoToControl\"\nArgument =\"RightValue\"\nEnd\nBegin\nAction =\"FindNext\"\nEnd\n");
+    const QByteArray layout=R"FORM(Begin Form
+RecordSource ="classic_find_rows"
+Width =4200
+Begin Section
+Height =900
+Begin TextBox
+Name ="LeftValue"
+ControlSource ="left_value"
+Width =1800
+Height =300
+End
+Begin TextBox
+Name ="RightValue"
+ControlSource ="right_value"
+Left =1900
+Width =1800
+Height =300
+End
+Begin CommandButton
+Name ="FocusNext"
+Caption ="Next"
+OnClick ="ClassicFocusFindSample"
+Top =400
+Width =1500
+Height =300
+End
+End
+End
+)FORM";
+    {AccessFormPreview form("Classic FindNext",layout,{},db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();auto root=makePreviewFormObject(form),commands=makePreviewApplicationObject(form)->member("DoCmd",{}).object;auto* left=form.findChild<QLineEdit*>("access-control-LeftValue");auto* right=form.findChild<QLineEdit*>("access-control-RightValue");auto* button=form.findChild<QPushButton*>("access-control-FocusNext");assert(left&&right&&button);
+    const auto start=[&]{left->setFocus();QApplication::processEvents();commands->member("FindRecord",{VbaValue::string("match")});assert(root->member("CurrentRecord",{}).asNumber()==1&&left->hasFocus());};
+    start();commands->member("RunMacro",{VbaValue::string("ClassicFindNextSample")});assert(root->member("CurrentRecord",{}).asNumber()==2&&left->hasFocus());
+    start();QTest::mouseClick(button,Qt::LeftButton);QApplication::processEvents();const auto result=form.eventResult("control:FocusNext:Click");assert(result&&result->status==VbaExecutionStatus::Completed);assert(root->member("CurrentRecord",{}).asNumber()==2&&right->hasFocus());assert(form.close());}
+    auto database=makeDaoDatabase(db);for(const char* tableName:{"ClassicTransferSource","ClassicTransferTarget"}){auto table=database->member("CreateTableDef",{VbaValue::string(tableName)}).object;auto col=table->member("CreateField",{VbaValue::string("Number"),VbaValue::integer(4)}).object;table->member("Fields",{}).object->member("Append",{VbaValue::reference(col)});database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});}
+    assert(sql.exec("INSERT INTO ClassicTransferSource VALUES(17),(42)"));sql.finish();QTemporaryDir tmp;assert(tmp.isValid());const auto path=tmp.filePath("classic.csv");const auto body=[&](int mode,const char* table){return QByteArray("Begin\nAction =\"TransferText\"\nArgument =\"")+QByteArray::number(mode)+"\"\nArgument =\"\"\nArgument =\""+table+"\"\nArgument =\""+path.toUtf8()+"\"\nArgument =\"-1\"\nArgument =\"\"\nArgument =\"65001\"\nEnd\n";};
+    const auto exportId=archive("ClassicCsvExportSample",body(2,"ClassicTransferSource")),importId=archive("ClassicCsvImportSample",body(0,"ClassicTransferTarget"));NativeStandardModuleHost host(&window,db,[]{});auto cmd=host.applicationObject()->member("DoCmd",{}).object;cmd->member("RunMacro",{VbaValue::string("ClassicCsvExportSample")});assert(QFileInfo(path).size()>0);cmd->member("RunMacro",{VbaValue::string("ClassicCsvImportSample")});assert(sql.exec("SELECT count(*),sum(Number) FROM ClassicTransferTarget")&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toInt()==59);sql.finish();
+    for(int id:{nextId,focusId,exportId,importId}){sql.prepare("DELETE FROM main._la_access_artifacts WHERE id=?");sql.addBindValue(id);assert(sql.exec());sql.finish();}assert(sql.exec("DROP TABLE classic_find_rows"));sql.finish();
+    for(const char* tableName:{"ClassicTransferSource","ClassicTransferTarget"})database->member("TableDefs",{}).object->member("Delete",{VbaValue::string(tableName)});
+}
+
 void testModuleRecordNavigation(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE module_nav_rows(id INTEGER PRIMARY KEY)"));assert(sql.exec("INSERT INTO module_nav_rows VALUES(1),(2),(3)"));sql.finish();auto database=linaccess::makeDaoDatabase(db);database->member("CreateQueryDef",{VbaValue::string("ModuleNavigationQuery"),VbaValue::string("SELECT id FROM module_nav_rows ORDER BY id DESC")});
     linaccess::NativeStandardModuleHost host(&window,db,[] {});auto application=host.applicationObject();auto commands=application->member("DoCmd",{}).object;commands->member("OpenTable",{VbaValue::string("module_nav_rows")});auto* tabs=window.findChild<QTabWidget*>();const auto currentRow=[&] {auto* view=tabs->currentWidget()->findChild<QTableView*>();assert(view);return view->currentIndex().row();};
@@ -6208,6 +6253,7 @@ End Sub
     testMacroMessageArguments(window,db);phase("testMacroMessageArguments");
     testModuleRecordNavigation(window,db);phase("testModuleRecordNavigation");
     testModuleFindRecord(window,db);phase("testModuleFindRecord");
+    testClassicMacroDataActions(window,db);phase("testClassicMacroDataActions");
     testModuleUiCommands(window,db);phase("testModuleUiCommands");
     testStandaloneProjectCatalog(window,db);phase("testStandaloneProjectCatalog");
     testStandaloneDocuments(window,db);phase("testStandaloneDocuments");

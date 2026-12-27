@@ -122,6 +122,7 @@ public:
         if(key=="openform") return VbaArgumentSignature{{"FormName","View","FilterName","WhereCondition","DataMode","WindowMode","OpenArgs"},1};
         if(key=="openreport") return VbaArgumentSignature{{"ReportName","View","FilterName","WhereCondition","WindowMode","OpenArgs"},1};
         if(key=="runcommand") return VbaArgumentSignature{{"Command"},1};
+        if(key=="printout") return VbaArgumentSignature{{"PrintRange","PageFrom","PageTo","PrintQuality","Copies","CollateCopies"},0};
         if(key=="requery") return VbaArgumentSignature{{"ControlName"},0};return {};
     }
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
@@ -167,6 +168,11 @@ public:
             if(values[0].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Invalid Null control name");
             if(auto* active=activePreviewDocument()) for(const auto& document:AccessFormPreview::projectDocuments(db_)) if(document==active && document->documentKind()==AccessDocumentKind::Form) {auto result=invokeNativePreviewCommand(*active,"GoToControl",values);host.check();return result;}
             throw VbaRuntimeError(2046,"GoToControl requires an active project form");
+        }
+        if(key=="printout"){
+            if(auto* active=activePreviewDocument()) for(const auto& document:AccessFormPreview::projectDocuments(db_))
+                if(document==active && active->documentKind()==AccessDocumentKind::Report){auto result=invokeNativePreviewCommand(*active,"PrintOut",values);host.check();return result;}
+            throw VbaRuntimeError(2046,"PrintOut requires an active project report");
         }
         if(key=="findnext"){
             if(!values.empty())throw VbaRuntimeError(450,"FindNext takes no arguments");

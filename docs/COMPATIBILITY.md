@@ -8432,3 +8432,28 @@ still uses the existing checked control/text-line split geometry, not an actual
 Access 11.0 rendering oracle. Non-detail splitting, arbitrary overlapping
 controls and complete Format/Print/Retreat event interactions remain separate
 requirements.
+
+
+### Access 2003: classic data macros and report PrintOut
+
+Actual classic SaveAsText FindNext and TransferText fixtures now exercise the
+native macro dispatch, including retaining the original search field after
+GoToControl, and writing and importing a real CSV. Exact focus semantics still
+require an Access 11 reference comparison.
+
+`DoCmd.PrintOut` for the active report in the current project supports
+`acPrintAll` and explicit one-based `acPages` ranges, default `acHigh`,
+1–100 copies and collation. The native print dialog is prefilled and the user
+chooses/confirms the destination; this is intentional interactive output,
+not yet Access's unattended default-printer behavior. Actual VBA named
+arguments and classic SaveAsText macro actions produce the requested PDF
+pages, and cancellation raises 2501. Selection, other quality settings and
+other active object types are not supported. See the [Access 2003 PrintOut
+reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220516(v=office.11)).
+
+A report with HideDuplicates and a detail record actually split across
+pages is explicitly refused with a specific preview/output message. This
+covers the newly supported default/No section KeepTogether policy. Explicit
+Yes can still produce intact details and supported duplicate hiding. The
+combined split case preserves existing PDF output and source data; neither
+property is rewritten. Access 11 continuation-page behavior remains unverified.

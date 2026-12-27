@@ -1,5 +1,6 @@
 #include "access_form_preview.hpp"
 #include "native_stored_report.hpp"
+#include "native_standard_module_host.hpp"
 #include "native_report_grouping.hpp"
 #include "native_report_metadata.hpp"
 #include <QJsonDocument>
@@ -746,6 +747,46 @@ End Sub
         activateReport();
         QTimer::singleShot(0,&paged,[&] {auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog);auto* printer=dialog->printer();printer->setOutputFormat(QPrinter::PdfFormat);printer->setOutputFileName(rangedPdf);printer->setFromTo(3,3);printer->setPrintRange(QPrinter::PageRange);QTimer::singleShot(0,&paged,[] {auto* warning=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(warning);warning->accept();});dialog->QDialog::done(QDialog::Accepted);});
         paged.findChild<QAction*>("access-report-print")->trigger();assert(ranged.open(QIODevice::ReadOnly) && ranged.readAll()==retained);ranged.close();
+        // A genuine Access 2003 PrintOut procedure and classic macro act on
+        // the current report, with real print-dialog/PDF output and no printer.
+        using linaccess::VbaValue;
+        const auto reportCommands=makePreviewApplicationObject(paged)->member("DoCmd",{}).object;
+        linaccess::NativeStandardModuleHost printHost(&paged,db,[]{});
+        const auto macroSource=QByteArray("Version =131074\nColumnsShown =0\nBegin\nAction =\"PrintOut\"\nArgument =\"2\"\nArgument =\"2\"\nArgument =\"2\"\nArgument =\"0\"\nArgument =\"2\"\nArgument =\"-1\"\nEnd\n");
+        assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format) VALUES('macro','ClassicPrintReport',?,'source_only','access-saveastext')"));query.addBindValue(macroSource);assert(query.exec());query.finish();
+        for(const bool macro:{false,true}) {
+            const auto path=output.filePath(macro?"classic-printout.pdf":"vba-printout.pdf");
+            activateReport();bool seen=false;
+            QTimer::singleShot(0,&paged,[&]{
+                auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog);
+                auto* printer=dialog->printer();
+                assert(dialog->printRange()==QAbstractPrintDialog::PageRange && dialog->fromPage()==2 && dialog->toPage()==2);
+                assert(printer->copyCount()==2 && printer->collateCopies());
+                printer->setOutputFormat(QPrinter::PdfFormat);printer->setOutputFileName(path);
+                seen=true;dialog->QDialog::done(QDialog::Accepted);
+            });
+            if(macro)reportCommands->member("RunMacro",{VbaValue::string("ClassicPrintReport")});
+            else {
+                const auto result=linaccess::executeVbaProcedure("Public Sub PrintCurrent()\nDoCmd.PrintOut acPages, 2, 2, acHigh, Copies:=2, CollateCopies:=True\nEnd Sub","PrintCurrent",printHost);
+                if(result.status!=linaccess::VbaExecutionStatus::Completed)std::cerr<<"PrintOut procedure: "<<result.explanation<<"\n";
+                assert(result.status==linaccess::VbaExecutionStatus::Completed);
+            }
+            assert(seen);QFile result(path);assert(result.open(QIODevice::ReadOnly));
+            auto matches=pagePattern.globalMatch(QString::fromLatin1(result.readAll()));int pages=0;while(matches.hasNext()){matches.next();++pages;}assert(pages==2);
+            if(!reader.isEmpty()){QProcess textReader;textReader.start(reader,{"-layout",path,"-"});assert(textReader.waitForFinished(10000)&&textReader.exitCode()==0);const auto text=QString::fromUtf8(textReader.readAllStandardOutput());assert(text.count("second")==2&&!text.contains("first"));}
+        }
+        assert(query.exec("DELETE FROM _la_access_artifacts WHERE name='ClassicPrintReport' AND kind='macro'"));query.finish();
+        for(const auto& failure:std::vector<std::pair<std::vector<VbaValue>,int>>{
+            {{VbaValue::integer(2),VbaValue::integer(3),VbaValue::integer(3)},5},
+            {{VbaValue::integer(1)},3251},
+            {{VbaValue::integer(2),VbaValue::integer(1)},450},
+            {{VbaValue::integer(0),VbaValue::missing(),VbaValue::missing(),VbaValue::integer(3)},3251},
+            {{VbaValue::integer(0),VbaValue::missing(),VbaValue::missing(),VbaValue::missing(),VbaValue::integer(101)},5}}){
+            activateReport();int code=0;try{reportCommands->member("PrintOut",failure.first);}catch(const linaccess::VbaRuntimeError& error){code=error.number;}assert(code==failure.second);
+        }
+        activateReport();QTimer::singleShot(0,&paged,[]{auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->printRange()==QAbstractPrintDialog::AllPages);assert(dialog->printer()->copyCount()==1&&dialog->printer()->collateCopies());dialog->reject();});
+        int printCancelled=0;try{reportCommands->member("PrintOut",{});}catch(const linaccess::VbaRuntimeError& error){printCancelled=error.number;}assert(printCancelled==2501);
+        assert(paged.findChild<QLineEdit*>("access-control-Name")->text()=="first");
         auto* setupAction=paged.findChild<QAction*>("access-report-page-setup"); assert(setupAction);
         QApplication::setActiveWindow(&paged);
         auto* setupSurface=reportPages->findChild<QGraphicsView*>(); assert(setupSurface);
@@ -1294,6 +1335,35 @@ End
         if(!reader.isEmpty()){assert(probeSplitPages.size()>=2&&probeWholePages.size()>=2);assert(probeSplitPages[0].contains("ROW1_TOP")&&probeSplitPages[0].contains("ROW1_BOTTOM")&&probeSplitPages[0].contains("ROW2_TOP")&&!probeSplitPages[0].contains("ROW2_BOTTOM")&&probeSplitPages[1].contains("ROW2_BOTTOM"));assert(probeWholePages[0].contains("ROW1_TOP")&&probeWholePages[0].contains("ROW1_BOTTOM")&&!probeWholePages[0].contains("ROW2_TOP")&&probeWholePages[1].contains("ROW2_TOP")&&probeWholePages[1].contains("ROW2_BOTTOM"));}
         auto defaultKeep=sectionKeepBase;defaultKeep.replace("KeepTogether =0\n","");const auto defaultPages=keepProbePages("section default split",defaultKeep,false);if(!reader.isEmpty())assert(defaultPages==probeSplitPages);
         auto tallSplit=sectionKeepBase;tallSplit.replace("Height =9000","Height =18000");tallSplit.replace("Top =8400","Top =17400");auto tallKeep=tallSplit;tallKeep.replace("KeepTogether =0","KeepTogether =-1");const auto tallSplitPages=keepProbePages("tall section split",tallSplit,false),tallWholePages=keepProbePages("tall section keep",tallKeep,true);if(!reader.isEmpty()){assert(tallSplitPages.size()>=3&&tallWholePages.size()>=4);assert(tallSplitPages[1].contains("ROW1_BOTTOM")&&tallSplitPages[1].contains("ROW2_TOP"));assert(tallWholePages[1].contains("ROW1_BOTTOM")&&!tallWholePages[1].contains("ROW2_TOP")&&tallWholePages[2].contains("ROW2_TOP")&&tallWholePages[3].contains("ROW2_BOTTOM"));}
+        // A split detail and a HideDuplicates field have no proven common
+        // Access 11.0 semantics. Do not silently force KeepTogether or hide
+        // values on continuation pages. Preserve the previous output.
+        assert(query.exec("ALTER TABLE section_keep_report ADD COLUMN repeated_value TEXT"));assert(query.exec("UPDATE section_keep_report SET repeated_value='DUPLICATE_MARK'"));query.finish();
+        auto duplicateSplit=sectionKeepBase;duplicateSplit.replace("SELECT id,top_tag,bottom_tag FROM","SELECT id,top_tag,bottom_tag,repeated_value FROM");
+        duplicateSplit.replace("Begin TextBox\nName =\"BottomTag\"",R"DUP(Begin TextBox
+Name ="Repeated"
+ControlSource ="repeated_value"
+HideDuplicates =-1
+Top =600
+Width =3000
+Height =300
+End
+Begin TextBox
+Name ="BottomTag")DUP");
+        auto duplicateWhole=duplicateSplit;duplicateWhole.replace("KeepTogether =0","KeepTogether =-1");
+        const auto duplicatePages=keepProbePages("whole duplicate",duplicateWhole,true);
+        if(!reader.isEmpty()){assert(duplicatePages[0].contains("DUPLICATE_MARK")&&duplicatePages[1].contains("DUPLICATE_MARK"));}
+        const auto existing=output.filePath("whole duplicate.pdf");QFile retainedOutput(existing);assert(retainedOutput.open(QIODevice::ReadOnly));const auto retainedBytes=retainedOutput.readAll();retainedOutput.close();
+        auto duplicateDefault=duplicateSplit;duplicateDefault.replace("KeepTogether =0\n","");
+        for(const auto& source:{duplicateSplit,duplicateDefault}){
+            AccessFormPreview report("split duplicate",source,{},db);
+            auto* notice=report.findChild<QLabel*>("access-report-view-notice");assert(notice&&notice->text().contains("HideDuplicates")&&notice->text().contains("seitenübergreifenden"));
+            assert(!report.exportReportPdf(existing));
+            assert(report.property("la_report_output_error").toString().contains("HideDuplicates"));
+            assert(retainedOutput.open(QIODevice::ReadOnly)&&retainedOutput.readAll()==retainedBytes);retainedOutput.close();
+            assert(!makePreviewFormObject(report)->member("Section",{VbaValue::integer(0)}).object->member("KeepTogether",{}).truthy());assert(report.close());
+        }
+        assert(query.exec("SELECT count(*) FROM section_keep_report WHERE repeated_value='DUPLICATE_MARK'")&&query.next()&&query.value(0).toInt()==2);query.finish();
         assert(query.exec("DROP TABLE section_keep_report"));query.finish();
         query.prepare("UPDATE records SET name=? WHERE id=1");
         const QString paragraphs="ALPHA paragraph\nOMEGA paragraph with wrapped words";
