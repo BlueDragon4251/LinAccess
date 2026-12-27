@@ -1393,7 +1393,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     if(linkedSubform_) {
         if(!embedded || dataMode!=2 || layout_.kind!=linaccess::AccessDocumentKind::Form || layout_.recordSource.trimmed()!=linkedSubform_->childTable || recordParameters_ || layout_.nativeQueryUpdateOnly)throw linaccess::VbaRuntimeError(3251,"Invalid linked subform");
         if(linkedSubform_->editExisting) {
-            if(!layout_.allowEdits || (linkedSubform_->addNew && !layout_.allowAdditions) || layout_.recordsetType!=0 || linkedSubform_->querySource.isEmpty())throw linaccess::VbaRuntimeError(3251,"Linked child does not permit existing row editing");
+            if(!layout_.allowEdits || (linkedSubform_->addNew && !layout_.allowAdditions) || (linkedSubform_->deleteExisting && !layout_.allowDeletions) || layout_.recordsetType!=0 || linkedSubform_->querySource.isEmpty())throw linaccess::VbaRuntimeError(3251,"Linked child does not permit existing row editing");
             // The existing checked single-table query path already enforces
             // exact parameter membership and transactional old-row guards.
             layout_.recordSource=linkedSubform_->querySource;layout_.nativeQueryUpdateOnly=true;layout_.nativeQueryFullWrites=false;
@@ -1477,6 +1477,10 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     auto* save = new QPushButton("Datensatz speichern", this);
     save->setObjectName("access-save-record");
     controls->addWidget(save);
+    if(linkedSubform_ && linkedSubform_->deleteExisting) {
+        auto* remove=new QPushButton("Datensatz löschen",this);remove->setObjectName("access-linked-delete-record");remove->setEnabled(false);controls->addWidget(remove);
+        connect(remove,&QPushButton::clicked,this,[this]{try{deleteCurrentRecord();}catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Löschen nicht durchgeführt ("+QString::number(error.number)+").");}});
+    }
     outer->addLayout(controls);
     outer->addLayout(filters);
 
@@ -2038,7 +2042,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if(linked) {
                     if(!nativeChild || childActions || childLayout.nativeQueryUpdateOnly || childLayout.dataEntry || childLayout.filterOnLoad || childLayout.orderByOnLoad ||
                         !childLayout.events.isEmpty() || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat native browsing form");
-                    link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting,control.nativeLinkedAddNew);
+                    link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting,control.nativeLinkedAddNew,control.nativeLinkedDeleteExisting);
                 }
                 auto* child=new AccessFormPreview(name,definition,code,db_,canvas,true,{}, {},0,linked?2:-1,{}, {},{},link);
                 if (child->cancelledByOpen()) { delete child; throw linaccess::VbaRuntimeError(2501,"Subform opening cancelled"); }
@@ -2440,7 +2444,7 @@ bool AccessFormPreview::advanceTabFocus(bool next) {
 }
 
 void AccessFormPreview::loadRecords() {
-    if(linkedSubform_)layout_.allowAdditions=linkedSubform_->addNew && linkedValue_.has_value();
+    if(linkedSubform_) {layout_.allowAdditions=linkedSubform_->addNew && linkedValue_.has_value();layout_.allowDeletions=linkedSubform_->deleteExisting && linkedValue_.has_value();}
     reportAggregateValues_.clear();loadedReportSourceSql_.clear();
     if (reportPageView_) reportPageView_->setProperty("la_report_pages_valid",false);
     recordsetSnapshot_.reset();
@@ -2876,6 +2880,7 @@ void AccessFormPreview::loadRecord() {
         }
     }
     refreshCalculatedControls();
+    if(linkedSubform_ && linkedSubform_->deleteExisting)if(auto* remove=findChild<QPushButton*>("access-linked-delete-record"))remove->setEnabled(layout_.allowDeletions && dataSourceAvailable_ && directTable_ && currentRecordIndex_>0);
     rememberControlEdit(QApplication::focusWidget());
 }
 
@@ -2975,9 +2980,9 @@ QString AccessFormPreview::physicalRowIdentity() const {
 void AccessFormPreview::checkPhysicalRecordSource() const {
     if(!db_.isOpen()) throw linaccess::VbaRuntimeError(3420,"Form source connection is closed");
     const auto source=physicalFormTable_;QSqlQuery query(db_);
-    if(linkedSubform_ && linkedSubform_->editExisting && dirty_) {
+    if(linkedSubform_ && linkedSubform_->editExisting && (dirty_ || recordCommandRunning_)) {
         const auto& link=*linkedSubform_;
-        (void)linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,true,link.addNew);
+        (void)linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,true,link.addNew,link.deleteExisting);
         const AccessFormPreview* parent=nullptr;for(auto* widget=parentWidget();widget;widget=widget->parentWidget())if((parent=dynamic_cast<const AccessFormPreview*>(widget)))break;
         if(!parent || !parent->dataSourceAvailable_ || parent->layout_.recordSource.trimmed()!=link.masterTable || !linkedValue_)throw linaccess::VbaRuntimeError(3420,"Linked master is unavailable");
         const int row=parent->currentRecordIndex_-1,field=columnIndex(link.masterField,parent->dataColumns_);
@@ -3048,7 +3053,9 @@ bool AccessFormPreview::saveRecord() {
     QScopedValueRollback<bool> saving(saving_,true);
     // Parent navigation/Requery/close already passes this save boundary;
     // never discard a linked child draft to load a different master key.
-    for(auto child:subforms_)if(child && child->linkedSubform_ && child->linkedSubform_->editExisting && child->dirty_ && !child->saveRecord())return false;
+    for(auto child:subforms_)if(child && child->linkedSubform_ && child->linkedSubform_->editExisting) {
+        if(child->recordCommandRunning_ || (child->dirty_ && !child->saveRecord()))return false;
+    }
     if (currentRecordIndex_==0 && !layout_.allowAdditions) return !dirty_;
     if (!commitControls()) return false;
     if (!dirty_) return true;

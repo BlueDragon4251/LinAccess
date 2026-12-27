@@ -335,3 +335,10 @@ The same checked physical transaction revalidates the parent and the
 inserted row's actual link after database triggers; a redirected row
 rolls back. Ordinary child defaults and AutoNumber handling remain in use.
 Deletion, DataEntry and bulk PasteAppend are still refused in this subset.
+
+A separate linked deletion opt-in exposes a child-local Delete Record
+button, using the existing confirmation and savepoint path. It checks the
+active master throughout, requires exact child membership and all original
+physical values, and prevents parent navigation while deletion confirmation
+is active. Cancellation rolls back and restores the original child record.
+The other child-creation/edit permissions and bulk restrictions remain separate.

@@ -138,16 +138,19 @@ void AccessFormPreview::deleteCurrentRecord() {
         QSqlQuery undo(db_); (void)undo.exec("ROLLBACK TO "+savepoint); (void)undo.exec("RELEASE "+savepoint);
         if (displayed) restore();
     });
+    const bool linkedDeletion=linkedSubform_ && linkedSubform_->deleteExisting && linkedValue_.has_value();
+    const bool checkedDeletion=layout_.nativeQueryFullWrites || linkedDeletion;
     if(layout_.nativeQueryUpdateOnly) {
-        if(!layout_.nativeQueryFullWrites) throw VbaRuntimeError(2046,"Filtered query deletion unavailable");
+        if(!checkedDeletion) throw VbaRuntimeError(2046,"Filtered query deletion unavailable");
         checkPhysicalRecordSource();checkQueryVisibleRow(oldId);
     }
     auto criteria=identifier(recordIdentity_)+"=?";
-    if(layout_.nativeQueryFullWrites) for(const auto& field:oldFields) criteria+=" AND "+identifier(field)+" COLLATE BINARY IS ?";
+    if(linkedDeletion) {if(queryWritePredicate_.isEmpty())throw VbaRuntimeError(3420,"Linked deletion membership unavailable");criteria+=" AND ("+queryWritePredicate_+")";}
+    if(checkedDeletion) for(const auto& field:oldFields) criteria+=" AND "+identifier(field)+" COLLATE BINARY IS ?";
     if (!sql.prepare("DELETE FROM main."+identifier(physicalFormTable_)+" WHERE "+criteria))
         throw VbaRuntimeError(3146,"Delete preparation failed");
     sql.addBindValue(oldId);
-    if(layout_.nativeQueryFullWrites) for(const auto& value:oldValues) sql.addBindValue(value);
+    if(checkedDeletion) for(const auto& value:oldValues) sql.addBindValue(value);
     {
         linaccess::SqliteExecutionBudget budget(db_);
         if (!sql.exec()) {
@@ -157,9 +160,9 @@ void AccessFormPreview::deleteCurrentRecord() {
     }
     if (sql.numRowsAffected()!=1) throw VbaRuntimeError(3021,"Record no longer available");
     sql.finish();
-    if(layout_.nativeQueryFullWrites) checkPhysicalRecordSource();
+    if(checkedDeletion) checkPhysicalRecordSource();
     loadRecords(); displayed=true;
-    if(layout_.nativeQueryFullWrites && !dataSourceAvailable_) throw VbaRuntimeError(3420,"Query form deletion could not reload its original source");
+    if(checkedDeletion && !dataSourceAvailable_) throw VbaRuntimeError(3420,"Query form deletion could not reload its original source");
     {
         const QSignalBlocker blocked(recordSelector_);
         const int index=qMin(oldIndex,static_cast<int>(recordRows_.size()));
@@ -185,7 +188,7 @@ void AccessFormPreview::deleteCurrentRecord() {
         if (!sql.exec("ROLLBACK TO "+savepoint) || !sql.exec("RELEASE "+savepoint)) throw VbaRuntimeError(3146,"Delete rollback failed");
         released=true; restore();
     } else {
-        if(layout_.nativeQueryFullWrites) checkPhysicalRecordSource();
+        if(checkedDeletion) checkPhysicalRecordSource();
         if (!sql.exec("RELEASE "+savepoint)) throw VbaRuntimeError(3146,"Delete commit failed");
         released=true;
         dataEntryRows_.remove(oldId.toLongLong());

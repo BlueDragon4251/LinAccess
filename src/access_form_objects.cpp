@@ -1440,8 +1440,8 @@ public:
             if (preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"AllowDeletions requires a form");
             if (value.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null AllowDeletions");
             if (preview.recordCommandRunning_) throw linaccess::VbaRuntimeError(3251,"Changing deletion policy during record command unsupported");
+            if(preview.linkedSubform_) {if(value.truthy()!=preview.layout_.allowDeletions)throw linaccess::VbaRuntimeError(3251,"Linked deletion policy is set in the design");return;}
             if(preview.layout_.nativeQueryUpdateOnly && !preview.layout_.nativeQueryFullWrites && value.truthy()) throw linaccess::VbaRuntimeError(3251,"Query update form does not support deletion");
-            if(preview.linkedSubform_ && value.truthy())throw linaccess::VbaRuntimeError(3251,"Linked browsing subform is read-only");
             preview.layout_.allowDeletions=value.truthy(); return;
         }
         if (key=="cycle") {
