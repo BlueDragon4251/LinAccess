@@ -393,10 +393,12 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     for (const auto& control:layout_.controls) {
         if (control.type!="Label" && control.type!="TextBox" && control.type!="Rectangle"
             && control.type!="Line") return false;
-        if(control.runningSum && ((control.runningSum!=1 && control.runningSum!=2) || (control.runningSum==1 && runningGroup<0) || control.type!="TextBox" || control.section!="Section" ||
-            control.canGrow)) return false;
+        if(control.runningSum && ((control.runningSum!=1 && control.runningSum!=2) || (control.runningSum==1 && runningGroup<0) || control.type!="TextBox" || control.section!="Section")) return false;
         if (control.canGrow) {
-            if(control.type!="TextBox" || control.section!="Section" || control.controlSource.trimmed().startsWith('=')) return false;
+            // Running prefixes are completed before height planning. Unlike
+            // general page-dependent expressions, their presentation is stable
+            // during pagination, including a calculated running source.
+            if(control.type!="TextBox" || control.section!="Section" || (!control.runningSum && control.controlSource.trimmed().startsWith('='))) return false;
             growers.append(control.name.toCaseFolded());
         }
         if (control.controlSource.trimmed().startsWith('=')) {

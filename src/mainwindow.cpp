@@ -3776,8 +3776,13 @@ void MainWindow::editReport(const QString& existingName) {
     runningMode->setToolTip("Je Gruppe beginnt die Summe beim Wechsel der innersten Gruppe mit Kopf oder Fuß neu.");
     auto* runningField=new QLineEdit(old.value("running_sum_field").toString(),&dialog);
     runningField->setObjectName("native-report-running-field");runningField->setPlaceholderText("Optional: numerischer Feldname der Datenquelle");
-    runningField->setToolTip("Dieses Detailfeld zeigt die laufende Summe im gewählten Bereich. Für dieses Feld wird die Textvergrößerung deaktiviert. Nullwerte werden noch nicht unterstützt.");
+    runningField->setToolTip("Dieses Detailfeld zeigt die laufende Summe im gewählten Bereich. Nullwerte ohne explizite Umwandlung werden nicht unterstützt.");
     auto* runningRow=new QHBoxLayout;runningRow->addWidget(new QLabel("Laufende Summe (Feldname)",&dialog));runningRow->addWidget(runningField,1);runningRow->addWidget(runningMode);outer->addLayout(runningRow);
+    const auto oldRunningGrow=old.value("running_sum_can_grow");
+    if(!oldRunningGrow.isUndefined() && !oldRunningGrow.isBool()) {messageError(this,"Die gespeicherte Textvergrößerung der laufenden Summe ist ungültig.");return;}
+    auto* runningGrow=new QCheckBox("Laufende Summe bei Bedarf vertikal erweitern",&dialog);runningGrow->setObjectName("native-report-running-cangrow");runningGrow->setChecked(oldRunningGrow.toBool());
+    runningGrow->setEnabled(!runningField->text().trimmed().isEmpty());
+    connect(runningField,&QLineEdit::textChanged,&dialog,[runningGrow](const QString& text){runningGrow->setEnabled(!text.trimmed().isEmpty());});outer->addWidget(runningGrow);
     auto* pageHeaderMode=new QComboBox(&dialog);pageHeaderMode->setObjectName("native-report-page-header-mode");
     auto* pageFooterMode=new QComboBox(&dialog);pageFooterMode->setObjectName("native-report-page-footer-mode");
     const QStringList pageModes{"Auf allen Seiten","Nicht mit Berichtskopf","Nicht mit Berichtsfuß","Nicht mit Berichtskopf oder Berichtsfuß"};
@@ -3809,7 +3814,7 @@ void MainWindow::editReport(const QString& existingName) {
     auto* row=new QHBoxLayout; auto* preview=addButton(row,"Vorschau"); preview->setObjectName("native-report-preview");
     auto* pdf=addButton(row,"PDF exportieren");pdf->setObjectName("native-report-export-pdf"); auto* save=addButton(row,"Speichern"); save->setObjectName("native-report-save"); outer->addLayout(row);
     installDesignerSaveShortcut(dialog,save);
-    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft] {
+    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,runningGrow,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft] {
         checkProject();auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool changedSource=content.value("sql").toString()!=sql->toPlainText();
         if(changedSource || !content.contains("field_captions") || !content.contains("field_formats")) {
@@ -3829,7 +3834,7 @@ void MainWindow::editReport(const QString& existingName) {
         if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);
         if(visual->value("sql_sha256").toString()==hash(sql->toPlainText()))content.insert("visual_query",*visual);else content.remove("visual_query");
         content.insert("vba",vba->toPlainText()); content.insert("can_grow",canGrow->isChecked());
-        content.insert("running_sum_field",runningField->text().trimmed());content.insert("running_sum_mode",runningMode->currentData().toInt());
+        content.insert("running_sum_field",runningField->text().trimmed());content.insert("running_sum_mode",runningMode->currentData().toInt());content.insert("running_sum_can_grow",runningGrow->isEnabled() && runningGrow->isChecked());
         content.insert("groups",*groups);const int dateMode=dateGrouping->currentData().toInt();if(dateMode<0) content.remove("date_grouping");else content.insert("date_grouping",dateMode);
         content.insert("page_header",pageHeaderMode->currentIndex());content.insert("page_footer",pageFooterMode->currentIndex());
         content.insert("detail_force_new_page",pageBreak->currentIndex());

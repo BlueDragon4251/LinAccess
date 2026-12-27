@@ -18,7 +18,9 @@ original current record and control values are restored afterward. Export still
 uses the existing temporary-file/atomic-target path.
 
 Running aggregates in headers/footers, arbitrary calculated running
-sources, Null source values and running CanGrow controls remain refused. This
+sources and unconverted Null source values remain refused. A bounded existing
+calculated source accepts numeric arithmetic, CCur and explicit Nz over
+proven source fields; that path is not a full expression grammar. This
 is not full RunningSum, grouping, event order, Access numeric-promotion or Windows
 rendering parity. F080/F085/F087 remain open; catalog totals stay 456/386/70.
 
@@ -73,3 +75,13 @@ source order/current record and prior-file refusal checks remain active. No new
 CTest/catalog identities;456/386/70. Latest checked package is app62d00929 plus
 packaging correction5ec76beb, before SQL-CStr and this mode; original116.96s,
 inventory49.42s, seven protected hashes unchanged.
+
+## RunningSum with explicit CanGrow
+
+Running detail textboxes, including the already checked calculated numeric
+sources, can now grow using their completed per-row prefix values. The
+existing line-height planning, nonoverlapping control flow and page-splitting
+bounds remain active. General calculated CanGrow fields are still refused
+because they may depend on page state. Native report design has a separate
+optional `running_sum_can_grow` setting, disabled by default; existing
+reports retain their fixed running textbox layout even if other fields grow.

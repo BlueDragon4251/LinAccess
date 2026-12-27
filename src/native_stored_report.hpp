@@ -50,6 +50,10 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     const auto runningValue=definition.value("running_sum_field");
     if(!runningValue.isUndefined() && !runningValue.isString()) throw VbaRuntimeError(5,"Invalid running sum field");
     const auto runningField=runningValue.toString().trimmed();
+    const auto runningGrowValue=definition.value("running_sum_can_grow");
+    if(!runningGrowValue.isUndefined() && !runningGrowValue.isBool())throw VbaRuntimeError(5,"Invalid running sum growth setting");
+    const bool runningGrow=runningGrowValue.toBool();
+    if(runningGrow && runningField.isEmpty())throw VbaRuntimeError(3251,"Running sum growth requires a running field");
     if(!runningField.isEmpty()) {
         if(runningMode==1 && std::none_of(groups.cbegin(),groups.cend(),[](const auto& group) {return group.header || !group.footer.isEmpty();}))
             throw VbaRuntimeError(3251,"Running sum over group requires a group header or footer");
@@ -123,7 +127,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     for (int i=0;i<columns.size();++i) {
         lines<<"Begin TextBox"<<"Name ="+quoted(columns[i])<<"ControlSource ="+quoted("["+columns[i]+"]");
         if(const auto format=formats.value(columns[i].toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native report field Format");lines<<"Format ="+quoted(format.toString());}
-        if(!runningField.isEmpty() && columns[i].compare(runningField,Qt::CaseInsensitive)==0) lines<<"RunningSum ="+QString::number(runningMode);
+        if(!runningField.isEmpty() && columns[i].compare(runningField,Qt::CaseInsensitive)==0) {lines<<"RunningSum ="+QString::number(runningMode);if(runningGrow)lines<<"CanGrow =-1";}
         else if(definition.value("can_grow").toBool()) lines<<"CanGrow =-1";
         lines<<"Left ="+QString::number(i*width+30)<<"Top =30"<<"Width ="+QString::number(width-60)<<"Height =270"<<"End";
     }

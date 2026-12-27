@@ -1041,6 +1041,48 @@ End)RUNNING";
                 assert(QRegularExpression(pattern).match(extracted).hasMatch());
             assert(running.exportReportPdf(runningPdf) && readRunning()==extracted);
         }
+        // A running total is precomputed before height planning. Narrow
+        // numeric text actually wraps, and markers below each grown control
+        // must follow the correct prefix without duplication on later pages.
+        const QByteArray growingSource=R"GROWING(Begin Report
+RecordSource ="SELECT id,amount FROM native_running_values ORDER BY id"
+Width =6000
+Begin Section
+Height =9000
+Begin TextBox
+Name ="GrowingValue"
+ControlSource ="amount"
+RunningSum =2
+CanGrow =-1
+Format ="0.0000"
+FontName ="DejaVu Sans"
+FontSize =8
+Width =450
+Height =300
+End
+Begin TextBox
+Name ="RecordMarker"
+ControlSource ="=[id]+1000"
+Top =350
+Width =1800
+Height =300
+End
+End
+End)GROWING";
+        for(bool calculated:{false,true}) {
+            auto input=growingSource;if(calculated)input.replace("ControlSource =\"amount\"","ControlSource =\"=CCur([amount])*2\"");
+            AccessFormPreview grown("grown running amount",input,{},db);
+            auto* field=grown.findChild<QLineEdit*>("access-control-GrowingValue");assert(field && field->sizeHint().height()>field->height());
+            const auto before=field->geometry();const auto growingPdf=output.filePath(calculated?"running-calculated-grow.pdf":"running-grow.pdf");
+            assert(grown.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()>=2 && grown.exportReportPdf(growingPdf));
+            assert(field->geometry()==before);
+            if(!reader.isEmpty()) {
+                const auto readGrown=[&] {QProcess task;task.start(reader,{"-layout",growingPdf,"-"});assert(task.waitForFinished(10000) && task.exitCode()==0);return QString::fromUtf8(task.readAllStandardOutput()).remove(QRegularExpression("\\s+"));};
+                const auto extracted=readGrown();const QString expected=calculated?"20.0002100160.00061002140.00141003":"10.0001100130.0003100270.00071003";
+                assert(extracted==expected);assert(grown.exportReportPdf(growingPdf) && readGrown()==extracted);
+            }
+            assert(grown.close());
+        }
         QFile runningProtected(runningPdf);assert(runningProtected.open(QIODevice::ReadOnly));const auto runningBytes=runningProtected.readAll();runningProtected.close();
         assert(query.exec("UPDATE native_running_values SET amount=NULL WHERE id=2"));
         (void)makePreviewFormObject(running)->member("Requery",{});
