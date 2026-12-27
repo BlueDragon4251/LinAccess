@@ -46,6 +46,8 @@ struct Api {
     void (*numberResult)(sqlite3_context*,double){};
     const unsigned char* (*text)(sqlite3_value*){};
     int (*bytes)(sqlite3_value*){};
+    int (*strlike)(const char*,const char*,unsigned int){};
+    int (*compileOptionUsed)(const char*){};
     void (*result)(sqlite3_context*,sqlite3_value*){};
     void (*error)(sqlite3_context*,const char*,int){};
     void* (*aggregate)(sqlite3_context*,int){};
@@ -64,6 +66,8 @@ struct Api {
         numberResult = reinterpret_cast<decltype(numberResult)>(library.resolve("sqlite3_result_double"));
         text = reinterpret_cast<decltype(text)>(library.resolve("sqlite3_value_text"));
         bytes = reinterpret_cast<decltype(bytes)>(library.resolve("sqlite3_value_bytes"));
+        strlike = reinterpret_cast<decltype(strlike)>(library.resolve("sqlite3_strlike"));
+        compileOptionUsed = reinterpret_cast<decltype(compileOptionUsed)>(library.resolve("sqlite3_compileoption_used"));
         result = reinterpret_cast<decltype(result)>(library.resolve("sqlite3_result_value"));
         error = reinterpret_cast<decltype(error)>(library.resolve("sqlite3_result_error"));
         aggregate = reinterpret_cast<decltype(aggregate)>(library.resolve("sqlite3_aggregate_context"));
@@ -72,7 +76,7 @@ struct Api {
         nullResult = reinterpret_cast<decltype(nullResult)>(library.resolve("sqlite3_result_null"));
         textResult = reinterpret_cast<decltype(textResult)>(library.resolve("sqlite3_result_text"));
     }
-    bool valid() const { return create && type && number && integer && userData && integerResult && numberResult && text && bytes && result && error && aggregate && duplicate && freeValue && nullResult && textResult; }
+    bool valid() const { return create && type && number && integer && userData && integerResult && numberResult && text && bytes && strlike && compileOptionUsed && result && error && aggregate && duplicate && freeValue && nullResult && textResult; }
 };
 Api& api() { static Api value; return value; }
 class ObjectContext final : public QObject {
@@ -136,9 +140,34 @@ void likeClass(sqlite3_context* context,int,sqlite3_value** args) noexcept {
     auto& native=api();try {
         if(native.type(args[0])==SQLITE_NULL || native.type(args[1])==SQLITE_NULL) {native.nullResult(context);return;}
         if(native.type(args[0])==SQLITE_BLOB || native.type(args[1])!=SQLITE_TEXT) throw VbaRuntimeError(13,"Jet SQL extended LIKE requires a text mask and scalar input");
-        const auto text=[&](sqlite3_value* v) {const auto* bytes=native.text(v);if(!bytes) throw VbaRuntimeError(7,"SQL value unavailable");return QString::fromUtf8(reinterpret_cast<const char*>(bytes),native.bytes(v));};
+        const auto text=[&](sqlite3_value* v) {const auto* bytes=native.text(v);if(!bytes) throw VbaRuntimeError(7,"SQL value unavailable");const auto size=native.bytes(v);if(size>4000000) throw VbaRuntimeError(3251,"Extended LIKE input exceeds its native bound");return QString::fromUtf8(reinterpret_cast<const char*>(bytes),size);};
         native.integerResult(context,nativeSqlClassLike(text(args[0]),text(args[1])) ? -1 : 0);
     } catch(const VbaRuntimeError& error) {functionError(context,error);}catch(...) {native.error(context,"Jet extended LIKE failed",-1);}
+}
+void likeEncoded(sqlite3_context* context,int,sqlite3_value** args) noexcept {
+    auto& native=api();try {
+        if(native.type(args[0])==SQLITE_NULL || native.type(args[1])==SQLITE_NULL) {native.nullResult(context);return;}
+        if(native.type(args[1])!=SQLITE_TEXT) throw VbaRuntimeError(13,"Jet SQL LIKE mask must be text");
+        const auto bytes=[&](sqlite3_value* v,int limit) {const auto* data=native.text(v);if(!data) throw VbaRuntimeError(7,"SQL value unavailable");const auto size=native.bytes(v);if(size>limit) throw VbaRuntimeError(3251,"LIKE value exceeds its native bound");return QByteArray(reinterpret_cast<const char*>(data),size);};
+        const auto encoded=bytes(args[1],50000);
+        // The preexisting parameter binding and dynamic conversion translate
+        // * / ? to % / _, escaping literal %, _ and backslash. That mapping
+        // is reversible; advanced masks use the raw Access matcher, while
+        // ordinary masks retain SQLite's actual wildcard matcher.
+        if(!encoded.contains('[') && !encoded.contains(']') && !encoded.contains('#')) {
+            if(native.type(args[0])==SQLITE_BLOB && native.compileOptionUsed("LIKE_DOESNT_MATCH_BLOBS")) {native.integerResult(context,0);return;}
+            const auto* input=native.text(args[0]);if(!input) throw VbaRuntimeError(7,"SQL value unavailable");native.integerResult(context,native.strlike(encoded.constData(),reinterpret_cast<const char*>(input),'\\')==0 ? -1 : 0);return;
+        }
+        if(native.type(args[0])==SQLITE_BLOB || encoded.size()>65536) throw VbaRuntimeError(3251,"Extended LIKE mask or input unsupported");
+        const auto converted=QString::fromUtf8(encoded);QString raw;raw.reserve(converted.size());
+        for(qsizetype i=0;i<converted.size();++i) {
+            const auto ch=converted[i];
+            if(ch=='\\') {if(++i>=converted.size() || (converted[i]!='%' && converted[i]!='_' && converted[i]!='\\')) throw VbaRuntimeError(93,"Invalid encoded LIKE mask");raw.append(converted[i]);}
+            else raw.append(ch=='%' ? QChar('*') : ch=='_' ? QChar('?') : ch);
+        }
+        const auto input=bytes(args[0],4000000);
+        native.integerResult(context,nativeSqlClassLike(QString::fromUtf8(input),raw) ? -1 : 0);
+    } catch(const VbaRuntimeError& error) {functionError(context,error);}catch(...) {native.error(context,"Jet dynamic LIKE failed",-1);}
 }
 void objectResult(sqlite3_context* context,const VbaValue& result) {
     auto& native=api();
@@ -1090,12 +1119,13 @@ std::optional<int> jetSqlFunctionErrorNumber(std::string_view foldedMessage) {
     int number=0;
     const auto parsed=std::from_chars(code.data(),code.data()+code.size(),number);
     if (parsed.ec!=std::errc{}) return {};
-    if (number==5 || number==6 || number==7 || number==11 || number==13 || number==52 || number==53 || number==70 || number==75 || number==76 || number==94 || number==438 || number==450 || number==3035 || number==3113 || number==3146 || number==3162 || number==3163 || number==3315 || number==3317 || number==3061 || number==2450 || number==2451 || number==2455 || number==2465 || number==3251 || number==3420 || number==3085) return number;
+    if (number==5 || number==6 || number==7 || number==11 || number==13 || number==52 || number==53 || number==70 || number==75 || number==76 || number==93 || number==94 || number==438 || number==450 || number==3035 || number==3113 || number==3146 || number==3162 || number==3163 || number==3315 || number==3317 || number==3061 || number==2450 || number==2451 || number==2455 || number==2465 || number==3251 || number==3420 || number==3085) return number;
     return {};
 }
 std::string jetSqlFunctionErrorExplanation(std::string_view message) {
     const auto original=QString::fromUtf8(message.data(),message.size());const QString marker="LinAccess SQL function error 3317: ";if(original.startsWith(marker)) {const auto text=original.mid(marker.size());if(!text.isEmpty() && text.size()<=255 && !text.contains(QChar(0)) && text.isValidUtf16()) return text.toStdString();}
     const auto storage=original.toCaseFolded().toStdString();const std::string_view foldedMessage(storage);
+    if(foldedMessage.find("linaccess sql function error 93")!=std::string_view::npos) return "Invalid Jet LIKE pattern";
     if(foldedMessage.find("linaccess sql function error 3317")!=std::string_view::npos) return "Field value violates its ValidationRule";
     if(foldedMessage.find("linaccess sql function error 3315:")!=std::string_view::npos) return "Field cannot contain a zero-length string";
     if(foldedMessage.find("linaccess sql function error 3163:")!=std::string_view::npos) return "Text is too long for this field";
@@ -1451,6 +1481,7 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_lenb",-1,&stringLenB,nullptr,nullptr);
     ensure("linaccess_jet_like_pattern",1,&likePattern,nullptr,nullptr);
     ensure("linaccess_jet_like_class",2,&likeClass,nullptr,nullptr);
+    ensure("linaccess_jet_like_encoded",2,&likeEncoded,nullptr,nullptr);
     ensure("linaccess_jet_object_value",3,&objectValue,nullptr,nullptr);
     ensure("linaccess_jet_object_property",4,&objectProperty,nullptr,nullptr);
     vba_sql::install(db,connection);

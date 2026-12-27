@@ -38,10 +38,19 @@ int main(int argc,char** argv) {
     assert(model.rowCount()==1 && model.data(model.index(0,0)).toBool());
     model.execute(db,"SELECT 'ab' LIKE 'a' & '?', Null LIKE 'a' & '*'");
     assert(model.data(model.index(0,0)).toBool() && model.data(model.index(0,1)).isNull());
-    bool unsupported=false;
-    try { model.execute(db,"SELECT 'abc' LIKE 'a' & '[bc]'"); }
-    catch(const linaccess::VbaRuntimeError& error) { unsupported=error.number==3085; }
-    assert(unsupported);
+    model.execute(db,"SELECT 'ab' LIKE 'a' & '[bc]', 'abc' LIKE 'a' & '[bc]', 'A7' NOT LIKE '[a-z]' & '#', Null LIKE '[a-z]' & '#'");
+    assert(model.data(model.index(0,0)).toBool() && !model.data(model.index(0,1)).toBool() && !model.data(model.index(0,2)).toBool() && model.data(model.index(0,3)).isNull());
+    model.execute(db,"PARAMETERS mask Text(255); SELECT 'A7' LIKE mask,mask,'a%' LIKE mask",{{"mask","[a-z]#"}});
+    assert(model.data(model.index(0,0)).toBool() && model.data(model.index(0,1)).toString()=="[a-z]#" && !model.data(model.index(0,2)).toBool());
+    model.execute(db,"PARAMETERS mask Text(255); SELECT 'a%' LIKE mask,mask",{{"mask","a%"}});
+    assert(model.data(model.index(0,0)).toBool() && model.data(model.index(0,1)).toString()=="a%");
+    assert(query.exec("CREATE TABLE like_masks(id INTEGER, value TEXT, mask TEXT)"));
+    assert(query.exec("INSERT INTO like_masks VALUES(1,'A7','[a-z]#'),(2,'a%9','[a]%#'),(3,'a_9','[a]_#'),(4,'b7','[!b]#'),(5,'abc','a*'),(6,'a',NULL)"));query.finish();
+    model.execute(db,"SELECT id FROM like_masks WHERE value LIKE mask ORDER BY id");
+    assert(model.rowCount()==4 && model.data(model.index(0,0)).toInt()==1 && model.data(model.index(1,0)).toInt()==2 && model.data(model.index(2,0)).toInt()==3 && model.data(model.index(3,0)).toInt()==5);
+    bool invalid=false;try { model.execute(db,"SELECT 'a' LIKE '[z-' & 'a]'"); }catch(const linaccess::VbaRuntimeError& error) {invalid=error.number==93;}assert(invalid);
+    invalid=false;try {model.execute(db,"PARAMETERS mask Text; SELECT 'a' LIKE mask",{{"mask","[z-a]"}});}catch(const linaccess::VbaRuntimeError& error){invalid=error.number==93;}assert(invalid);
+    assert(query.exec("DROP TABLE like_masks"));query.finish();
     const auto original=QLocale(); QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
     model.execute(db,"SELECT 1.5 & '', 1234567 & '', 9007199254740993 & ''");
     assert(model.data(model.index(0,0)).toString()=="1,5");

@@ -35,7 +35,7 @@ struct sqlite3_stmt;
 
 namespace linaccess {
 namespace {
-struct Token { enum Kind { Word, Identifier, String, Other } kind; QString value; bool dateLiteral{}; };
+struct Token { enum Kind { Word, Identifier, String, Other } kind; QString value; bool dateLiteral{}; bool likeParameter{}; };
 static bool relationNameToken(const Token& token) {
     return token.kind==Token::Word || token.kind==Token::Identifier
         || (token.kind==Token::String && !token.dateLiteral);
@@ -406,35 +406,33 @@ void adaptDynamicLike(QVector<Token>& tokens,qsizetype start,const QMap<QString,
         if (tokens[i].kind!=Token::Word || tokens[i].value.compare("LIKE",Qt::CaseInsensitive)!=0) continue;
         const auto last=operandEnd(tokens,i+1);
         require(last>i+1,"Jet SQL: LIKE operand missing");
-        const auto& first=tokens[i+1];
-        const bool simple=last==i+2 && (first.kind==Token::String ||
-            ((first.kind==Token::Identifier || first.kind==Token::Word) && parameters.contains(first.value.toCaseFolded())));
-        if(simple && first.kind==Token::String && (first.value.contains('[') || first.value.contains(']') || first.value.contains('#'))) {
-            // Validate literal masks even when the query would return no rows.
-            (void)nativeSqlClassLike(QString{},first.value);
-            auto leftEnd=i;const bool negated=i>start && tokens[i-1].kind==Token::Word && tokens[i-1].value.compare("NOT",Qt::CaseInsensitive)==0;
-            if(negated) --leftEnd;
-            qsizetype left=leftEnd;int depth=0;
-            for(auto at=leftEnd-1;at>=start;--at) {
-                if(symbol(tokens[at],")")) ++depth;
-                else if(symbol(tokens[at],"(")) {if(!depth) break;--depth;}
-                else if(!depth && expressionBoundary(tokens,at)) break;
-                left=at;
-            }
-            require(!depth && left<leftEnd,"Jet SQL: extended LIKE left operand missing");
-            QVector<Token> replacement{{Token::Other,"("}};
-            if(negated) replacement.append({Token::Word,"NOT"});
-            replacement.append({Token::Word,"linaccess_jet_like_class"});replacement.append({Token::Other,"("});
-            replacement+=tokens.mid(left,leftEnd-left);replacement.append({Token::Other,","});replacement.append(first);replacement.append({Token::Other,")"});replacement.append({Token::Other,")"});
-            replaceTokens(tokens,left,last,replacement);i=left;continue;
+        auto first=tokens[i+1];
+        const bool literal=last==i+2 && first.kind==Token::String;
+        const bool parameter=last==i+2 && (first.kind==Token::Identifier || first.kind==Token::Word) && parameters.contains(first.value.toCaseFolded());
+        const bool extended=literal && (first.value.contains('[') || first.value.contains(']') || first.value.contains('#'));
+        if(literal && !extended) continue; // Ordinary literal keeps native SQLite LIKE.
+        if(extended) (void)nativeSqlClassLike(QString{},first.value);
+        auto leftEnd=i;const bool negated=i>start && tokens[i-1].kind==Token::Word && tokens[i-1].value.compare("NOT",Qt::CaseInsensitive)==0;
+        if(negated) --leftEnd;
+        qsizetype left=leftEnd;int depth=0;
+        for(auto at=leftEnd-1;at>=start;--at) {
+            if(symbol(tokens[at],")")) ++depth;
+            else if(symbol(tokens[at],"(")) {if(!depth) break;--depth;}
+            else if(!depth && expressionBoundary(tokens,at)) break;
+            left=at;
         }
-        if (simple) continue;
-        QVector<Token> replacement{{Token::Word,"linaccess_jet_like_pattern"},{Token::Other,"("}};
-        replacement+=tokens.mid(i+1,last-i-1);
-        replacement.append({Token::Other,")"});
-        replacement.append({Token::Word,"ESCAPE"});
-        replacement.append({Token::String,"\\"});
-        replaceTokens(tokens,i+1,last,replacement);
+        require(!depth && left<leftEnd,"Jet SQL: LIKE left operand missing");
+        QVector<Token> replacement{{Token::Other,"("}};
+        if(negated) replacement.append({Token::Word,"NOT"});
+        replacement.append({Token::Word,extended ? "linaccess_jet_like_class" : "linaccess_jet_like_encoded"});replacement.append({Token::Other,"("});
+        replacement+=tokens.mid(left,leftEnd-left);replacement.append({Token::Other,","});
+        if(extended) replacement.append(first);
+        else if(parameter) {first.likeParameter=true;replacement.append(first);}
+        else {
+            replacement.append({Token::Word,"linaccess_jet_like_pattern"});replacement.append({Token::Other,"("});replacement+=tokens.mid(i+1,last-i-1);replacement.append({Token::Other,")"});
+        }
+        replacement.append({Token::Other,")"});replacement.append({Token::Other,")"});
+        replaceTokens(tokens,left,last,replacement);i=left;
     }
 }
 void adaptObjectReferences(QVector<Token>& tokens,qsizetype start) {
@@ -824,7 +822,7 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
         }
         if(expression.size()<3 || expression.front().kind!=Token::Word || !symbol(expression[1],"(") || !symbol(expression.back(),")")) return unknown();
         const auto function=expression.front().value.toCaseFolded();
-        if(function=="linaccess_jet_like_class") {
+        if(function=="linaccess_jet_like_class" || function=="linaccess_jet_like_encoded") {
             if(decimalSyntax(expression)) throw VbaRuntimeError(3251,"Exact numeric LIKE requires an explicit supported text conversion");
             int depth=0;qsizetype separator=-1;
             for(qsizetype at=2;at<expression.size()-1;++at) {
@@ -835,7 +833,7 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
             if(depth || separator<=2 || separator>=expression.size()-2) return unknown();
             const auto left=parse(expression.mid(2,separator-2),recursion+1),right=parse(expression.mid(separator+1,expression.size()-separator-2),recursion+1);
             if(QSet<QString>{"DECIMAL_EXACT","CURRENCY_TICKS"}.contains(left.type) || QSet<QString>{"DECIMAL_EXACT","CURRENCY_TICKS"}.contains(right.type)) throw VbaRuntimeError(3251,"Exact numeric LIKE requires an explicit supported text conversion");
-            auto code=left.code;code.append({Token::Other,","});code+=right.code;return {"BOOLEAN",call("linaccess_jet_like_class",code)};
+            auto code=left.code;code.append({Token::Other,","});code+=right.code;return {"BOOLEAN",call(function,code)};
         }
         if(function=="linaccess_jet_boolean_result") {
             int depth=0;for(qsizetype at=1;at<expression.size();++at) {
@@ -1654,7 +1652,7 @@ TopOneCandidate topOneCandidate(const QVector<Token>& tokens,qsizetype start,qsi
     return {renderJetTokens(candidate),relation[0].value,key.last().value};
 }
 QString pattern(const QString& input) {
-    require(!input.contains('[') && !input.contains(']') && !input.contains('#'), "Jet SQL: LIKE character classes unsupported");
+    if(input.contains('[') || input.contains(']') || input.contains('#')) (void)nativeSqlClassLike(QString{},input);
     QString result;
     for (const auto ch : input) {
         if (ch == '*') result += '%';
@@ -2277,7 +2275,8 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
                 i += 2; continue;
             }
         }
-        const bool like = i > pos && tokens[i-1].kind == Token::Word && tokens[i-1].value.compare("LIKE",Qt::CaseInsensitive) == 0;
+        const bool legacyLike = i > pos && tokens[i-1].kind == Token::Word && tokens[i-1].value.compare("LIKE",Qt::CaseInsensitive) == 0;
+        const bool like = legacyLike || token.likeParameter;
         const bool qualified = (i > pos && tokens[i-1].kind==Token::Word && tokens[i-1].value.compare("AS",Qt::CaseInsensitive)==0) || (i > pos && tokens[i-1].value == ".") || (i + 1 < tokens.size() && tokens[i+1].value == ".");
         const auto param = parameters.constFind(token.value.toCaseFolded());
         if ((token.kind == Token::Word || token.kind == Token::Identifier) && !qualified && param != parameters.cend()
@@ -2285,10 +2284,10 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
             plan.parameters[*param].likePattern |= like;
             plan.parameters[*param].direct |= !like;
             output << plan.parameters[*param].binding + (like ? "_like" : "");
-            if (like) output << "ESCAPE '\\'";
+            if (legacyLike) output << "ESCAPE '\\'";
         } else if (token.kind == Token::String) {
             output << literal(like ? pattern(token.value) : token.value);
-            if (like) output << "ESCAPE '\\'";
+            if (legacyLike) output << "ESCAPE '\\'";
         } else if (token.kind == Token::Identifier) output << identifier(token.value);
         else if(token.kind==Token::Word && i+1<tokens.size() && tokens[i+1].value=="(" && !nativeScalarSqlName(token.value).isEmpty())
             output << nativeScalarSqlName(token.value);
