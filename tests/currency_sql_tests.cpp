@@ -48,6 +48,20 @@ int main(int argc,char** argv) {
     assert(matchingIds("amount=CCur('922337203685477.5807')")==QList<int>({3}));
     assert(matchingIds("amount=CCur('-922337203685477.5808')")==QList<int>({4}));
     assert(matchingIds("amount=CCur(CDec('900719925474.0993'))")==QList<int>({1}));
+    bool rangesOk=true;
+    for(const auto& item:std::vector<std::pair<QString,QList<int>>>{
+        {"amount IN (CCur('900719925474.0993'),CCur('922337203685477.5807'))",{1,3}},
+        {"amount BETWEEN CCur('900719925474.0992') AND CCur('900719925474.0993')",{1,2}},
+        {"amount BETWEEN CCur('900719925474.0993') AND CCur('900719925474.0992')",{1,2}},
+        {"amount NOT BETWEEN CCur('900719925474.0993') AND CCur('900719925474.0992')",{3,4}},
+        {"amount IN (CCur('900719925474.0993'),NULL)",{1}},
+        {"amount NOT IN (CCur('900719925474.0993'),NULL)",{}},
+        {"CCur('900719925474.0993') IN (amount)",{1}}}) {
+        try {const auto actual=matchingIds(item.first);if(actual!=item.second){rangesOk=false;std::cerr<<"Technical range row mismatch "<<item.first.toStdString()<<"\n";}}
+        catch(const linaccess::VbaRuntimeError& error){rangesOk=false;std::cerr<<"Technical range error "<<error.number<<" "<<item.first.toStdString()<<"\n";}
+    }
+    assert(rangesOk);
+
     const auto add=run("SELECT amount+CCur('0.0001') AS exact_amount FROM tick_ccur_context WHERE id=1");
     assert(add.rows.size()==1 && add.types.value("exact_amount")=="CURRENCY_TICKS" && add.rows[0][0].toLongLong()==9007199254740994LL);
     for(const auto& failure:std::vector<std::pair<QString,int>>{{"CCur('922337203685477.5808')",6},{"CCur('invalid')",13},{"CCur(Null)",94}}) {

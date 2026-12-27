@@ -759,7 +759,12 @@ template<bool Between,bool RequireDecimal=true> void typedNumericPredicate(sqlit
         if(values[0].kind==VbaValue::Kind::Empty || (Between && null)) {native.nullResult(context);return;}
         ScalarStringHost host;bool result=false;
         if constexpr(Between) {
-            if(compareVbaValues(">",values[1],values[2],host,VbaCompareMode::Binary).truthy()) throw VbaRuntimeError(3251,"Reversed typed BETWEEN bounds require an Access reference");
+            if(compareVbaValues(">",values[1],values[2],host,VbaCompareMode::Binary).truthy()) {
+                // Jet BETWEEN accepts either endpoint order. Limit this new
+                // behavior to the proven exact-Currency predicate domain.
+                if(!types.contains("CURRENCY_TICKS")) throw VbaRuntimeError(3251,"Reversed typed BETWEEN bounds require an Access reference");
+                std::swap(values[1],values[2]);
+            }
             result=compareVbaValues(">=",values[0],values[1],host,VbaCompareMode::Binary).truthy() && compareVbaValues("<=",values[0],values[2],host,VbaCompareMode::Binary).truthy();
         } else {
             for(std::size_t at=1;at<values.size();++at) if(values[at].kind!=VbaValue::Kind::Empty && compareVbaValues("=",values[0],values[at],host,VbaCompareMode::Binary).truthy()) {result=true;break;}

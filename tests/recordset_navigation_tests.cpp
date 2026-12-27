@@ -396,6 +396,18 @@ End Sub
         assert(currencyValue->member("Value",{}).currencyUnits==9007199254740996LL);currencyValue->assign("Value",VbaValue::currency(9007199254740997LL));
         makePreviewFormObject(currencyForm)->assign("Dirty",VbaValue::logical(false));
         assert(query.exec("SELECT amount FROM alias_form_probe WHERE id=2") && query.next() && query.value(0).toLongLong()==9007199254740997LL);query.finish();assert(currencyForm.close());
+        auto rangeFilter=typedDefinition;
+        rangeFilter.insert("start_view",NativeSourceView{"amount BETWEEN CCur('900719925474.0997') AND CCur('900719925474.0991')",{},true,false}.definition());
+        const auto rangePacket=nativeStoredForm("Exact Currency range",rangeFilter,db);
+        AccessFormPreview rangeForm(rangePacket.name,rangePacket.layout,rangePacket.code,db);
+        auto* rangeSelector=rangeForm.findChild<QComboBox*>("access-record-selector");
+        assert(rangeForm.hasDataSource() && rangeSelector->count()==2);
+        auto rangeValue=makePreviewControlsObject(rangeForm)->member("Item",{VbaValue::string("amount")}).object;
+        assert(rangeValue->member("Value",{}).currencyUnits==9007199254740997LL);
+        rangeValue->assign("Value",VbaValue::currency(9007199254740998LL));auto rangeRoot=makePreviewFormObject(rangeForm);rangeRoot->assign("Dirty",VbaValue::logical(false));
+        assert(query.exec("SELECT amount FROM alias_form_probe WHERE id=2") && query.next() && query.value(0).toLongLong()==9007199254740998LL);query.finish();
+        assert(rangeSelector->count()==1 && !rangeRoot->member("NewRecord",{}).truthy());assert(rangeForm.close());
+
         auto incomplete=definition;incomplete.insert("table","SELECT amount AS Cost FROM alias_form_probe");incomplete.insert("fields",QJsonArray{"Cost"});
         fail([&]{(void)nativeStoredForm("Missing primary key",incomplete,db);},3251);
         assert(query.exec("DROP TABLE alias_form_probe"));query.finish();

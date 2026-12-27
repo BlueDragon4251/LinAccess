@@ -12,7 +12,14 @@ When a comparison or addition/subtraction/multiplication includes a proven
 CURRENCY_TICKS operand, an explicit CCur operand is likewise converted to
 signed ticks directly rather than transported through legacy REAL. This
 supports full signed-64-bit Currency endpoints and the native half-even
-conversion of text or typed Decimal literals. The generic standalone scalar
+conversion of text or typed Decimal literals.
+The same exact conversion applies within typed IN and BETWEEN lists/ranges
+when at least one operand is a proven tick value, including NOT and the
+existing Null propagation. In the exact Currency range domain the two
+non-Null bounds are inclusive in either order, following the [Microsoft
+Jet SQL BETWEEN specification](https://learn.microsoft.com/en-us/sql/odbc/microsoft/between-predicate?view=sql-server-ver17).
+Ordinary unproven predicates and other typed reversed-bound scopes are not
+changed; an independent Access 11.0 execution oracle remains open. The generic standalone scalar
 CCur REAL-result contract and Double division are unchanged; values outside
 the exact REAL range still refuse in unproven scalar projections. Comparisons use proven Currency
 operands or explicit Decimal conversion; unknown numeric mixing refuses3251.

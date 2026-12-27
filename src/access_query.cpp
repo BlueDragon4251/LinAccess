@@ -524,6 +524,14 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
         else if(!aliasDepth && word(at,"AS") && at+1<tokens.size() && name(tokens[at+1])) ++aliasCounts[tokens[at+1].value.toCaseFolded()];
     }
     struct Expression { QString type; QVector<Token> code; };
+    const auto exactCurrencyConversion=[](Expression& operand) {
+        if(operand.type!="CURRENCY_REAL" || operand.code.size()<3 || operand.code.front().kind!=Token::Word || !symbol(operand.code[1],"("))return;
+        auto& function=operand.code.front().value;
+        if(function.compare("linaccess_jet_ccur",Qt::CaseInsensitive)==0)function="linaccess_jet_ccur_exact";
+        else if(function.compare("linaccess_jet_ccur_typed",Qt::CaseInsensitive)==0)function="linaccess_jet_ccur_exact_typed";
+        else return;
+        operand.type="CURRENCY_TICKS";
+    };
     // Infer a Long only where an exact Currency operand needs it. In ordinary
     // SQLite expressions an untyped integer can legitimately exceed Long.
     const auto longLiteral=[](const Expression& value) {
@@ -653,7 +661,7 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
                     static const QSet<QString> special{"DECIMAL_EXACT","DATETIME","BOOL","BOOLEAN","SINGLE_REAL","CURRENCY_REAL","CURRENCY_TICKS"};
                     for(const auto& argument:arguments) {decimal=decimal || argument.type=="DECIMAL_EXACT";native=native || special.contains(argument.type);}
                     if(std::any_of(arguments.cbegin(),arguments.cend(),[](const auto& value) {return value.type=="CURRENCY_TICKS";})) {
-                        for(auto& argument:arguments) if(longLiteral(argument)) argument.type="INTEGER4";
+                        for(auto& argument:arguments) {exactCurrencyConversion(argument);if(longLiteral(argument)) argument.type="INTEGER4";}
                         for(const auto& value:arguments) if(!QSet<QString>{"CURRENCY_TICKS","CURRENCY_REAL","DECIMAL_EXACT","INTEGER1","INTEGER2","INTEGER4","BOOL","BOOLEAN"}.contains(value.type) && !nullLiteral(value)) throw VbaRuntimeError(3251,"Exact Currency predicates require proven numeric conversion");
                     }
                     static const QSet<QString> numeric{"DATETIME","DECIMAL_EXACT","INTEGER1","INTEGER2","INTEGER4","SINGLE_REAL","DOUBLE","BOOL","BOOLEAN","CURRENCY_REAL","CURRENCY_TICKS"};
@@ -716,16 +724,8 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
                 // explicit CCur operand through the legacy REAL result.
                 // Keep generic scalar CCur and Double division unchanged.
                 if(QSet<QString>{"=","<>","!=","<","<=",">",">=","+","-","*"}.contains(op)) {
-                    const auto exactConversion=[](Expression& operand) {
-                        if(operand.type!="CURRENCY_REAL" || operand.code.size()<3 || operand.code.front().kind!=Token::Word || !symbol(operand.code[1],"("))return;
-                        auto& function=operand.code.front().value;
-                        if(function.compare("linaccess_jet_ccur",Qt::CaseInsensitive)==0)function="linaccess_jet_ccur_exact";
-                        else if(function.compare("linaccess_jet_ccur_typed",Qt::CaseInsensitive)==0)function="linaccess_jet_ccur_exact_typed";
-                        else return;
-                        operand.type="CURRENCY_TICKS";
-                    };
-                    if(left.type=="CURRENCY_TICKS")exactConversion(right);
-                    if(right.type=="CURRENCY_TICKS")exactConversion(left);
+                    if(left.type=="CURRENCY_TICKS")exactCurrencyConversion(right);
+                    if(right.type=="CURRENCY_TICKS")exactCurrencyConversion(left);
                 }
                 if(longLiteral(left)) left.type="INTEGER4";
                 if(longLiteral(right)) right.type="INTEGER4";
