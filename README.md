@@ -529,6 +529,18 @@ Qt Widgets GUI
 Neue `.linaccess`-Dateien sind SQLite-Datenbanken mit reservierten
 Metadatentabellen `_la_objects`, `_la_import_log` und `_la_access_artifacts`.
 
+Unter Linux ist der Dateityp `.linaccess` in der Desktop-Datei und MIME-
+Definition des DEB-Pakets registriert. Eine vorhandene native Projektdatei
+kann direkt per Doppelklick (wenn der Desktop LinAccess als Handler verwendet)
+oder mit `linaccess "/Pfad/Projekt.linaccess"` geöffnet werden. Beim externen
+Dateistart wird AutoExec absichtlich übersprungen; für den normalen Start
+eines vertrauenswürdigen Projekts kann es in LinAccess über Datei → Öffnen
+erneut geöffnet werden. Mit `linaccess --check-project "/Pfad/Projekt.linaccess"`
+lässt sich der native Projektkatalog ohne GUI und ohne Datenänderung prüfen.
+Neue Projekte werden nur über Neu angelegt; explizites Öffnen einer
+vorhandenen allgemeinen SQLite-Datenbank in LinAccess bleibt möglich.
+
+
 ## Nächste, in dieser Reihenfolge geplante Schritte
 
 1. Weitere echte Testdateien (insbesondere ACCDB) und interaktive UI-Tests

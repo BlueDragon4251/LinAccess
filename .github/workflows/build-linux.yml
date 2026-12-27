@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=4 update
           sudo apt-get -o Acquire::Retries=4 install -y fonts-dejavu-core fonts-dejavu-extra poppler-utils \
-            build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless zlib1g-dev
+            build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless zlib1g-dev xvfb xauth x11-utils python3 shared-mime-info
       - name: Record MDBTools CLI and library metadata
         run: ./scripts/mdbtools-diagnostics.sh
       - name: Restore private regression fixtures
@@ -70,6 +70,7 @@ jobs:
         run: |
           sudo dpkg -i ./linaccess-*.deb
           /usr/bin/linaccess --check-sql-backend
+          xvfb-run -a ./scripts/check-installed-project-gui.sh /usr/bin/linaccess
           (cd fixtures && sha256sum -c SHA256SUMS)
       - name: Upload native DEB
         uses: actions/upload-artifact@v4
@@ -94,7 +95,7 @@ jobs:
           apt-get -o Acquire::Retries=4 update
           # Exercise real font metrics, bold italic controls and PDF text extraction.
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=4 install -y git ca-certificates fonts-dejavu-core fonts-dejavu-extra poppler-utils \
-            build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless zlib1g-dev
+            build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless zlib1g-dev xvfb xauth x11-utils python3 shared-mime-info
       - uses: actions/checkout@v4
       - name: Record MDBTools CLI and library metadata
         run: ./scripts/mdbtools-diagnostics.sh
@@ -135,6 +136,7 @@ jobs:
         run: |
           dpkg -i ./linaccess-*.deb
           /usr/bin/linaccess --check-sql-backend
+          xvfb-run -a ./scripts/check-installed-project-gui.sh /usr/bin/linaccess
           (cd fixtures && sha256sum -c SHA256SUMS)
       - name: Upload Debian package
         uses: actions/upload-artifact@v4

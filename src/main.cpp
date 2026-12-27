@@ -1,4 +1,5 @@
 #include "mainwindow.hpp"
+#include "native_project_file.hpp"
 #include "access_query.hpp"
 #include "jet_sql_functions.hpp"
 #include "access_autonumber.hpp"
@@ -47,11 +48,25 @@ int checkSqlBackend(int argc,char** argv) {
 
 int main(int argc, char* argv[]) {
     if (argc==2 && QByteArray(argv[1])=="--check-sql-backend") return checkSqlBackend(argc,argv);
+    if (argc==3 && QByteArray(argv[1])=="--check-project") {
+        QCoreApplication application(argc,argv);
+        const auto error=linaccess::inspectProjectFile(application.arguments().at(2),true);
+        if(!error.isEmpty()) {std::cerr<<error.toStdString()<<'\n';return 1;}
+        std::cout<<"LinAccess-Projektkatalog geprüft.\n";return 0;
+    }
     QApplication application(argc, argv);
     application.setApplicationName("LinAccess");
     application.setOrganizationName("LinAccess Community");
+    const auto args=application.arguments();
+    QString project;
+    if(args.size()==2 && !args.at(1).startsWith('-')) project=args.at(1);
+    else if(args.size()==3 && (args.at(1)=="--open" || args.at(1)=="--")) project=args.at(2);
+    else if(args.size()!=1) {
+        std::cerr<<"Usage: linaccess [existing-project.linaccess] or linaccess --check-project PATH\n";return args.size()==2 && args.at(1)=="--help" ? 0 : 2;
+    }
     linaccess::initializeClassicStyle();
     MainWindow window;
     window.show();
+    if(!project.isEmpty() && !window.openNativeProjectFile(project)) return 1;
     return application.exec();
 }

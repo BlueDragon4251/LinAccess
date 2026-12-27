@@ -372,4 +372,4 @@ The generated independent ACE2010 attachment-only corpus extends actual
 native parent import tests with Type/IsComplex, per-row child binding,
 requery/close invalidation, sorted direct SQL alias, actual VBA parent-child
 traversal, source timestamp comparison and exact attached bytes. This
-positive integrated case awaits CI. F016/F017/F053/F055 remain open.
+positive integrated case passed all four jobs of CI run 52076473610. F016/F017/F053/F055 remain open.

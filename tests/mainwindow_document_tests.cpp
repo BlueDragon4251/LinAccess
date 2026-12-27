@@ -22,6 +22,7 @@
 #include "native_datasheet_page_store.hpp"
 #include <QInputDialog>
 #include "mainwindow.hpp"
+#include "native_project_file.hpp"
 #include "access_catalog.hpp"
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
@@ -3140,6 +3141,7 @@ End Function)VBA"}});
     stale=0;try {(void)heldScreen->member("ActiveReport",{});}catch(const linaccess::VbaRuntimeError& error) {stale=error.number;}assert(stale==3420);
     stale=0;try {(void)heldPicker->member("Title",{});}catch(const linaccess::VbaRuntimeError& error) {stale=error.number;}assert(stale==3420);{linaccess::NativeStandardModuleHost current(&window,db,[] {});auto fresh=current.applicationObject()->member("FileDialog",{VbaValue::integer(3)}).object;assert(fresh!=heldPicker && fresh->member("DialogType",{}).number==3);}
     openProject(window,path);assert(window.property("la_startup_macro_status").toString()=="completed" && count()==4);
+    assert(window.openNativeProjectFile(path) && window.property("la_startup_macro_status").toString()=="bypassed" && count()==4);
     openProject(window,path,nullptr,true);QTest::keyRelease(&window,Qt::Key_Shift);assert(window.property("la_startup_macro_status").toString()=="bypassed" && count()==4);
     {QSqlQuery sql(db);assert(sql.exec("DELETE FROM _la_objects WHERE kind='macro'"));}
     const auto source=QByteArray("archived_macro_source_only");const int archived=artifact(db,"macro","AutoExec",source);openProject(window,path);assert(window.property("la_startup_macro_status").toString()=="none" && count()==4);
@@ -4231,6 +4233,42 @@ int main(int argc,char** argv) {
     QTest::keyClick(explorer,Qt::Key_N,Qt::ControlModifier);
     assert(refused && hash()==beforeRefusal && QSqlDatabase::database("linaccess-main").databaseName()==third);
     phase("project reopening and creation");
+    {
+        const auto active=db.databaseName(),title=window.windowTitle();
+        const auto generation=window.property("la_project_generation");
+        const auto missing=temporary.filePath("missing.linaccess");
+        const auto plain=temporary.filePath("other SQLite.linaccess");
+        const auto corrupt=temporary.filePath("conflicting catalog.linaccess");
+        {
+            auto probe=QSqlDatabase::addDatabase("QSQLITE","external-launch-probe");
+            probe.setDatabaseName(plain);assert(probe.open());
+            {QSqlQuery q(probe);assert(q.exec("CREATE TABLE ordinary(id INTEGER PRIMARY KEY)") && q.exec("INSERT INTO ordinary VALUES(1)"));}
+            probe.close();probe.setDatabaseName(corrupt);assert(probe.open());
+            {QSqlQuery q(probe);assert(q.exec("CREATE TABLE _la_objects(wrong TEXT)"));}
+            probe.close();
+            // The no-create URI boundary also refuses an absent path
+            // independently of the earlier read-only preflight.
+            assert(!linaccess::openExistingProjectConnection(probe,missing).isEmpty() && !QFileInfo::exists(missing));
+        }
+        QSqlDatabase::removeDatabase("external-launch-probe");
+        const auto digest=[](const QString& path){QFile f(path);assert(f.open(QIODevice::ReadOnly));return QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256);};
+        const auto plainHash=digest(plain),corruptHash=digest(corrupt);
+        for(const auto& path:{missing,plain,corrupt}) {
+            bool refusedLaunch=false;QTimer::singleShot(0,&window,[&] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);refusedLaunch=true;box->accept();});
+            assert(!window.openNativeProjectFile(path) && refusedLaunch && db.databaseName()==active &&
+                window.windowTitle()==title && window.property("la_project_generation")==generation && db.isOpen());
+        }
+        assert(!QFileInfo::exists(missing) && digest(plain)==plainHash && digest(corrupt)==corruptHash);
+        assert(!linaccess::inspectProjectFile(plain,true).isEmpty() && linaccess::inspectProjectFile(plain,false).isEmpty());
+        assert(!linaccess::inspectProjectFile(corrupt,false).isEmpty());
+        const auto special=temporary.filePath("native # 100% ?.linaccess");
+        assert(QFile::copy(third,special));const auto before=digest(special);
+        assert(linaccess::inspectProjectFile(special,true).isEmpty());
+        assert(window.openNativeProjectFile(special) && db.databaseName()==special && window.windowTitle().contains(QFileInfo(special).fileName()));
+        QSqlQuery physical(db);assert(physical.exec("PRAGMA database_list") && physical.next() && physical.value(2).toString()==special);physical.finish();
+        assert(digest(special)==before);openProject(window,third,explorer);assert(db.databaseName()==third);
+    }
+    phase("strict file launch, physical path and refusal without project replacement");
     exerciseQueryEditor(window,db);
     phase("query editor");
     exerciseVisualQueryDesigner(window,db);

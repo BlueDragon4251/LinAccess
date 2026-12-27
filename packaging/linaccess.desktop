@@ -2,6 +2,7 @@
 Type=Application
 Name=LinAccess Studio
 Comment=Native C++/Qt database designer (development preview)
-Exec=linaccess
+Exec=linaccess %f
+MimeType=application/x-linaccess-project;
 Terminal=false
 Categories=Development;Database;

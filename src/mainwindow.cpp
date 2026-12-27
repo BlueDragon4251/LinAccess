@@ -10,6 +10,7 @@
 #include "native_schema_editor.hpp"
 #include "native_field_defaults.hpp"
 #include "mainwindow.hpp"
+#include "native_project_file.hpp"
 #include "native_designer_dialog.hpp"
 #include "native_macro.hpp"
 #include "native_module_debugger.hpp"
@@ -1610,13 +1611,10 @@ bool MainWindow::hasProject() {
 }
 
 void MainWindow::newDatabase() {
-    const auto path = QFileDialog::getSaveFileName(this, "Projekt erstellen", "datenbank.linaccess", "LinAccess (*.linaccess)");
+    auto path = QFileDialog::getSaveFileName(this, "Projekt erstellen", "datenbank.linaccess", "LinAccess (*.linaccess)");
     if (path.isEmpty()) return;
-    if (QFileInfo::exists(path)) {
-        messageError(this, "Diese Datei existiert bereits und wird nicht überschrieben.");
-        return;
-    }
-    openDatabase(path);
+    if(QFileInfo(path).suffix().isEmpty()) path+=".linaccess";
+    openDatabase(path,ProjectOpen::New);
 }
 
 void MainWindow::chooseDatabase() {
@@ -1625,15 +1623,46 @@ void MainWindow::chooseDatabase() {
     if (!path.isEmpty()) openDatabase(path);
 }
 
-void MainWindow::openDatabase(const QString& path) {
+bool MainWindow::openNativeProjectFile(const QString& path) {
+    return openDatabase(path,ProjectOpen::NativeLaunch);
+}
+
+bool MainWindow::openDatabase(const QString& path,ProjectOpen mode) {
+    const bool create=mode==ProjectOpen::New,launch=mode==ProjectOpen::NativeLaunch;
     if (path.endsWith(".mdb", Qt::CaseInsensitive) || path.endsWith(".accdb", Qt::CaseInsensitive)) {
         messageError(this, "Access-Dateien bitte über 'Access untersuchen' öffnen. "
                            "Sie dürfen nicht als SQLite-Projekt geöffnet werden.");
-        return;
+        return false;
     }
-    const bool bypassStartup=QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
-    const auto projectPath=QFileInfo(path).absoluteFilePath();
-    if (!AccessFormPreview::closeProjectDocuments(db_)) return;
+    const auto requested=QFileInfo(path).absoluteFilePath();
+    if(create) {
+        const QFileInfo target(requested);
+        if(path.isEmpty() || target.exists() || target.isSymLink()) {
+            messageError(this,"Diese Datei existiert bereits und wird nicht überschrieben.");return false;
+        }
+    } else {
+        const auto failure=linaccess::inspectProjectFile(path,launch);
+        if(!failure.isEmpty()) {messageError(this,failure);return false;}
+    }
+    const bool bypassStartup=launch || QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
+    if (!AccessFormPreview::closeProjectDocuments(db_)) return false;
+    // Create exclusively only after the current project's close was accepted.
+    // Existing-file opens never use the driver's default create-if-missing.
+    if(create) {
+        QFile target(requested);
+        if(!target.open(QIODevice::WriteOnly|QIODevice::NewOnly)) {
+            messageError(this,"Die neue Projektdatei konnte nicht exklusiv erstellt werden.");return false;
+        }
+        target.close();
+    }
+    const auto projectPath=QFileInfo(requested).canonicalFilePath();
+    if(projectPath.isEmpty()) {messageError(this,"Die Projektdatei ist nicht mehr verfügbar.");return false;}
+    if(!create) {
+        // Dialogs during close might have given another process time to
+        // change the selection. Recheck before releasing the old connection.
+        const auto failure=linaccess::inspectProjectFile(requested,launch);
+        if(!failure.isEmpty()) {messageError(this,failure);return false;}
+    }
     setProperty("la_project_generation",QVariant::fromValue<qulonglong>(property("la_project_generation").toULongLong()+1));
     setProperty("la_native_current_projects",QVariant{});
     setProperty("la_native_document_contexts",QVariant{});
@@ -1647,31 +1676,44 @@ void MainWindow::openDatabase(const QString& path) {
     }
     linaccess::resetVbaProjectState(db_);
     db_.close();
-    db_.setDatabaseName(projectPath);
-    if (!db_.open()) {
-        messageError(this, "SQLite: " + db_.lastError().text());
-        return;
-    }
+    const auto failOpen=[this](const QString& error) {
+        db_.close();databasePath_.clear();setWindowTitle("LinAccess");refreshExplorer();
+        statusBar()->showMessage("Kein Projekt geöffnet.");
+        messageError(this,error);return false;
+    };
+    const auto openFailure=linaccess::openExistingProjectConnection(db_,projectPath);
+    if(!openFailure.isEmpty()) return failOpen(openFailure);
+    // Verify the actual opened database again, not just the preflight path.
+    const auto catalogFailure=linaccess::inspectProjectCatalog(db_,launch);
+    if(!catalogFailure.isEmpty()) return failOpen(catalogFailure);
     connectPreviewSqlObjects(db_);
     QSqlQuery query(db_);
-    if (!query.exec("PRAGMA foreign_keys=ON") ||
-        !query.exec("CREATE TABLE IF NOT EXISTS _la_objects ("
+    if(!query.exec("PRAGMA foreign_keys=ON")) return failOpen("SQLite: "+query.lastError().text());
+    // Manual SQLite open and creation may initialize the three catalogs, but
+    // a file-manager launch only accepts an already complete native project.
+    if(!launch) {
+        if(!query.exec("SAVEPOINT linaccess_project_init")) return failOpen("Projektinitialisierung: "+query.lastError().text());
+        const auto initializeFailed=[&] {
+            const auto error=query.lastError().text();query.finish();query.exec("ROLLBACK TO linaccess_project_init");query.exec("RELEASE linaccess_project_init");
+            return failOpen("Projektinitialisierung: "+error);
+        };
+        if(!query.exec("CREATE TABLE IF NOT EXISTS _la_objects ("
                     "kind TEXT NOT NULL, name TEXT NOT NULL, definition TEXT NOT NULL, "
                     "PRIMARY KEY (kind,name))") ||
-        !query.exec("CREATE TABLE IF NOT EXISTS _la_import_log ("
+           !query.exec("CREATE TABLE IF NOT EXISTS _la_import_log ("
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, source_file TEXT, kind TEXT, "
                     "name TEXT, status TEXT, details TEXT)") ||
-        !query.exec("CREATE TABLE IF NOT EXISTS _la_access_artifacts ("
+           !query.exec("CREATE TABLE IF NOT EXISTS _la_access_artifacts ("
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, "
                     "source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, "
                     "kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, "
                     "format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, "
-                    "UNIQUE(source_sha256,kind,name,format))")) {
-        messageError(this, "Projektinitialisierung: " + query.lastError().text());
-        db_.close();
-        return;
+                    "UNIQUE(source_sha256,kind,name,format))") ||
+           !query.exec("RELEASE linaccess_project_init")) return initializeFailed();
     }
-    linaccess::installAccessQueryViews(db_,true);
+    query.finish();
+    try {if(linaccess::installAccessQueryViews(db_,true)<0) return failOpen("Abfragekatalog konnte nicht geöffnet werden.");}
+    catch(const std::exception& error) {return failOpen(QString::fromUtf8(error.what()));}
     databasePath_ = projectPath;
     setWindowTitle("LinAccess — " + QFileInfo(projectPath).fileName());
     statusBar()->showMessage(projectPath);
@@ -1680,7 +1722,7 @@ void MainWindow::openDatabase(const QString& path) {
     try {
         const auto startup=linaccess::nativeMacroCatalogName(db_,"AutoExec");
         if(!startup.isEmpty()) {
-            if(bypassStartup) {setProperty("la_startup_macro_status","bypassed");statusBar()->showMessage("AutoExec mit Umschalttaste übersprungen.");}
+            if(bypassStartup) {setProperty("la_startup_macro_status","bypassed");statusBar()->showMessage(launch ? "AutoExec beim Dateistart übersprungen." : "AutoExec mit Umschalttaste übersprungen.");}
             else {
                 // Prevent a nested RunMacro from silently starting an imported
                 // source during native AutoExec, including calls from VBA.
@@ -1694,6 +1736,7 @@ void MainWindow::openDatabase(const QString& path) {
             }
         }
     }catch(const linaccess::VbaRuntimeError& error) {setProperty("la_startup_macro_status","failed");statusBar()->showMessage(QString("AutoExec fehlgeschlagen: Fehler %1").arg(error.number));messageError(this,QString("AutoExec: Fehler %1: %2").arg(error.number).arg(QString::fromUtf8(error.what())));}
+    return true;
 }
 
 QStringList MainWindow::tableNames() {

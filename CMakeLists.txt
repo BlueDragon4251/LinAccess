@@ -21,7 +21,7 @@ if(LINACCESS_BUILD_GUI)
     target_link_libraries(linaccess_mdb_metadata PRIVATE Qt6::Core PkgConfig::MDB)
     add_subdirectory(third_party/sqlite)
     add_library(linaccess_data STATIC
-        src/access_catalog.cpp src/access_index_metadata.cpp src/access_floating_metadata.cpp src/access_table_model.cpp src/access_autonumber.cpp src/access_table_import.cpp src/access_ole_package.cpp src/access_attachment.cpp src/access_query.cpp src/access_value_list.cpp src/access_format.cpp
+        src/native_project_file.cpp src/access_catalog.cpp src/access_index_metadata.cpp src/access_floating_metadata.cpp src/access_table_model.cpp src/access_autonumber.cpp src/access_table_import.cpp src/access_ole_package.cpp src/access_attachment.cpp src/access_query.cpp src/access_value_list.cpp src/access_format.cpp
         src/execution_capabilities.cpp src/native_macro.cpp src/native_macro_runner.cpp src/dao_database.cpp src/dao_attachment_recordset.cpp src/sqlite_execution.cpp src/jet_sql_functions.cpp src/vba_source_codec.cpp
         src/vba_qt_value.cpp src/vba_module_context.cpp src/access_form_import.cpp)
     target_link_libraries(linaccess_data PUBLIC linaccess_runtime Qt6::Core Qt6::Sql linaccess_sqlite PRIVATE ZLIB::ZLIB)
@@ -73,13 +73,14 @@ if(LINACCESS_BUILD_GUI)
     set(CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
         OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
     set(CPACK_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS ${CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS})
-    foreach(directory IN ITEMS "." "bin" "lib" "lib/linaccess" "share" "share/applications" "share/doc" "share/doc/linaccess" "share/doc/linaccess/licenses" "share/doc/linaccess/licenses/visualbasic-random")
+    foreach(directory IN ITEMS "." "bin" "lib" "lib/linaccess" "share" "share/applications" "share/mime" "share/mime/packages" "share/doc" "share/doc/linaccess" "share/doc/linaccess/licenses" "share/doc/linaccess/licenses/visualbasic-random")
         install(DIRECTORY DESTINATION "${directory}" DIRECTORY_PERMISSIONS
             OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
     endforeach()
     install(TARGETS linaccess RUNTIME DESTINATION bin)
     install(TARGETS linaccess_mdb_metadata RUNTIME DESTINATION lib/linaccess)
     install(FILES packaging/linaccess.desktop DESTINATION share/applications)
+    install(FILES packaging/linaccess.xml DESTINATION share/mime/packages)
     install(FILES third_party/visualbasic-random/LICENSE DESTINATION share/doc/linaccess/licenses/visualbasic-random)
 
     set(CPACK_PACKAGE_NAME "linaccess")
@@ -87,7 +88,9 @@ if(LINACCESS_BUILD_GUI)
     set(CPACK_PACKAGE_CONTACT "LinAccess Community")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Native Linux database designer (early prototype)")
     set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
-    set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6sql6-sqlite, mdbtools (>= 1.0)")
+    # These are direct GUI/plugin requirements even when shlibdeps cannot see
+    # a dynamically loaded Qt plugin or the SDK is installed separately.
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6widgets6 (>= ${Qt6Core_VERSION}), libqt6printsupport6 (>= ${Qt6Core_VERSION}), libqt6sql6 (>= ${Qt6Core_VERSION}), libqt6sql6-sqlite (>= ${Qt6Core_VERSION}), qt6-qpa-plugins, zlib1g, mdbtools (>= 1.0), shared-mime-info")
     set(CPACK_GENERATOR "DEB")
     include(CPack)
 endif()

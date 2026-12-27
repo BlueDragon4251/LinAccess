@@ -22,6 +22,9 @@ class MainWindow final : public QMainWindow, public linaccess::NativeProjectClos
 public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
+    // File-manager / command-line launch: existing native project only,
+    // with native AutoExec bypassed until an explicit in-app open.
+    bool openNativeProjectFile(const QString& path);
     bool allowProjectClose(const QString& connection);
     std::optional<Completion> prepareProjectClose(const QString& connection) override;
     Q_INVOKABLE void focusDatabaseWindow();
@@ -79,7 +82,8 @@ private:
 
     bool canCloseDataPage(QWidget* page);
     bool hasProject();
-    void openDatabase(const QString& path);
+    enum class ProjectOpen { Existing, New, NativeLaunch };
+    bool openDatabase(const QString& path,ProjectOpen mode=ProjectOpen::Existing);
     Q_INVOKABLE void newDatabase();
     Q_INVOKABLE void chooseDatabase();
     void inspectAccess();

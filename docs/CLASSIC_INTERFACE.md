@@ -42,3 +42,57 @@ visibility/bounds, plus rejected tiny dimensions and popup placement.
 Both existing desktop CTests passed (mainwindow_documents 23.41s,
 access_2003_layouts 20.97s); app built. No new catalog point or Windows
 rendering parity claim.
+
+
+## Existing projects and Linux file launch
+
+The actual application accepts one existing .linaccess project path on the
+command line (or --open PATH); the packaged desktop entry uses %f and
+registers the application/x-linaccess-project MIME glob. No default
+association is forcibly set. --check-project PATH is a read-only native
+catalog diagnostic with a meaningful exit status. Missing, non-SQLite,
+wrong-format or incomplete native catalogs are refused, without creating
+a file. A file-manager launch requires the three existing native catalog
+tables with matching physical columns/key shapes, including the archive
+unique index; it does not initialize arbitrary plain SQLite databases.
+Manual File → Open still permits explicitly selected existing SQLite
+files, including an empty existing database, and initializes missing
+catalog tables together in a savepoint. Conflicting reserved catalog
+shapes are refused before closing the current project.
+
+New creates a file exclusively only after the current project's document
+close was accepted, refuses existing files or symlinks, and appends the
+native suffix when absent. Existing-file opens use SQLite URI mode=rw
+to forbid creation by the Qt driver's normal create-if-missing mode.
+The encoded physical path is checked against SQLite's database_list;
+the logical local pathname is retained for CurrentProject.FullName and
+existing document identities, including filenames containing spaces,
+percent, question mark or hash. The actual live schema is rechecked
+after connection. A failed physical open after close clears the stale
+project presentation. This is format validation and normal application
+protection, not cryptographic authenticity or sandboxing of a selected
+database.
+
+Native AutoExec is suppressed on the external file launch (the status
+explicitly says so). A user can deliberately reopen a trusted file from
+the normal in-application Open command, preserving the existing Shift
+bypass and normal startup semantics. No imported macro is executed or
+file modified by the read-only CLI diagnostic.
+
+Local current app and the existing actual mainwindow_documents target
+passed (24.15 s), including full file-manager-mode open, unchanged original
+file, invalid/missing refusal without replacing the open project, ordinary
+SQLite versus native schema checks, URI special characters, and the real
+native AutoExec bypass followed by usual in-app behavior. A DEB was built
+and its MIME/desktop entry, package layout, Build-ID and SQLite 3.54.1
+checks passed. The local DEB dependency record had previously named only the
+SQLite plugin and MDBTools; direct Qt Widgets, PrintSupport, SQL, QPA, zlib
+and MIME runtime dependencies are now also explicit and checked. The
+extracted binary's CLI diagnostic and offscreen Qt
+launch held the original file unchanged, with bad/missing paths refused.
+The local execution environment could not establish an X11 listening
+socket; the existing CI package workflow adds a disposable Xvfb check
+of the actual installed executable's mapped project window and unchanged
+synthetic source file (with a deliberate would-write AutoExec). This
+installed visible-window case awaits CI. Full blank-project multi-object
+authoring and Windows file-format parity remain separate open scopes.
