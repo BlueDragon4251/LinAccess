@@ -5,6 +5,7 @@
 #include "native_form_controls.hpp"
 #include "access_query.hpp"
 #include "native_source_view.hpp"
+#include "native_form_options.hpp"
 #include "vba_runtime.hpp"
 #include <QByteArray>
 #include <QJsonArray>
@@ -55,6 +56,8 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table);
     const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView);
     const bool writableTable=database.tables(QSql::Tables).contains(table,Qt::CaseInsensitive);
+    const auto options=nativeFormOptions(definition.value("form_options"),writableTable);
+    if(definition.contains("form_options")) validateNativeFormOptions(options,writableTable,sourceView);
     QStringList names; QSet<QString> used;
     for(const auto& field:fields) {
         if(!field.isString() || field.toString().isEmpty())
@@ -105,7 +108,8 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         "    RecordSource = "+quoted(table),"    Width = "+QString::number(formWidth)};
     lines+=nativeSourceViewProperties(sourceView,quoted);
     if(definition.contains("timer_interval")) lines<<"    TimerInterval = "+QString::number(timerInterval);
-    if(!table.isEmpty() && !writableTable) lines<<"    AllowAdditions =0"<<"    AllowEdits =0"<<"    AllowDeletions =0";
+    if(definition.contains("form_options")) lines+=nativeFormOptionProperties(options);
+    else if(!table.isEmpty() && !writableTable) lines<<"    AllowAdditions =0"<<"    AllowEdits =0"<<"    AllowDeletions =0";
     for(const auto* event:{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnError","OnTimer"}) {
         const QString property=QString::fromLatin1(event);
         auto procedure=property.startsWith("On") ? property.mid(2) : property;

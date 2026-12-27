@@ -286,6 +286,29 @@ std::optional<QJsonObject> editSourceView(QWidget* owner,const QJsonObject& prio
     }catch(const std::exception& error) {status->setText(QString::fromUtf8(error.what()));}});
     dialog.exec();return result;
 }
+std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& prior,bool writable,const std::function<void(const linaccess::NativeFormOptions&)>& validate) {
+    const auto initial=linaccess::nativeFormOptions(prior.isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(prior),writable);
+    QDialog dialog(owner);dialog.setObjectName("native-form-options-dialog");dialog.setWindowTitle("Formular: Dateneingabe und Bearbeitung");dialog.resize(510,290);
+    auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Diese Einstellungen gelten beim Öffnen des Formulars. Sie sind keine Datenbank-Zugriffsrechte: VBA kann Felder bearbeiten und OpenForm kann den Eingabemodus überschreiben. Abfrageformulare unterstützen hier nur Lesen.",&dialog);help->setWordWrap(true);layout->addWidget(help);
+    const auto checkbox=[&](const QString& name,const QString& label,bool checked) {
+        auto* box=new QCheckBox(label,&dialog);box->setObjectName(name);box->setChecked(checked);layout->addWidget(box);return box;
+    };
+    auto* edits=checkbox("native-form-option-edits","Vorhandene Datensätze bearbeiten",initial.edits);
+    auto* additions=checkbox("native-form-option-additions","Neue Datensätze hinzufügen",initial.additions);
+    auto* deletions=checkbox("native-form-option-deletions","Bestehende Datensätze löschen (auch Bearbeiten erforderlich)",initial.deletions);
+    auto* entry=checkbox("native-form-option-data-entry","Nur Dateneingabe: vorhandene Datensätze beim Öffnen ausblenden",initial.dataEntry);
+    auto* status=new QLabel(&dialog);status->setObjectName("native-form-options-status");status->setWordWrap(true);layout->addWidget(status);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel|QDialogButtonBox::RestoreDefaults,&dialog);buttons->setObjectName("native-form-options-buttons");layout->addWidget(buttons);
+    std::optional<QJsonObject> result;
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    QObject::connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[&] {edits->setChecked(writable);additions->setChecked(writable);deletions->setChecked(writable);entry->setChecked(false);status->clear();});
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {
+        const linaccess::NativeFormOptions candidate{edits->isChecked(),additions->isChecked(),deletions->isChecked(),entry->isChecked()};validate(candidate);
+        const auto defaults=linaccess::nativeFormOptions(QJsonValue(QJsonValue::Undefined),writable);
+        result=candidate.definition()==defaults.definition()?QJsonObject{}:candidate.definition();dialog.accept();
+    }catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));}});
+    dialog.exec();return result;
+}
 QString asText(const QVariant& value) {
     return value.isNull() ? QString{} : value.toString();
 }
@@ -3230,6 +3253,8 @@ void MainWindow::editForm(const QString& existingName) {
     auto visual=std::make_shared<QJsonObject>(old.value("visual_query").toObject());
     auto startView=std::make_shared<QJsonObject>(old.value("start_view").toObject());
     try {(void)linaccess::nativeSourceView(old.value("start_view"));}catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));return;}
+    auto formOptions=std::make_shared<QJsonObject>(old.value("form_options").toObject());
+    try {(void)linaccess::nativeFormOptions(old.value("form_options"),false);}catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));return;}
     const auto hash=[](const QString& value){return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(),QCryptographicHash::Sha256).toHex());};
     QJsonObject formEvents;QMap<QString,QMap<QString,QString>> priorFieldEvents;int formTimerInterval=0;
     QPointer<linaccess::NativeDesignerHistory> history;
@@ -3258,7 +3283,8 @@ void MainWindow::editForm(const QString& existingName) {
     source->addItem(QString{});source->addItems(sourceNames);
     outer->addWidget(new QLabel("Datenquelle: Tabelle, Abfrage oder SELECT; leer für ein ungebundenes Formular"));
     outer->addWidget(source);auto* sourceDesign=new QPushButton("Datenquelle entwerfen…",&dialog);sourceDesign->setObjectName("native-form-source-design");outer->addWidget(sourceDesign);
-    auto* sourceViewButton=new QPushButton("Startfilter und Sortierung…",&dialog);sourceViewButton->setObjectName("native-form-source-view");outer->addWidget(sourceViewButton);
+    auto* sourceViewButton=new QPushButton("Startfilter und Sortierung…",&dialog);sourceViewButton->setObjectName("native-form-source-view");auto* sourceOptionsRow=new QHBoxLayout;sourceOptionsRow->addWidget(sourceViewButton);
+    auto* formOptionsButton=new QPushButton("Dateneingabe und Bearbeitung…",&dialog);formOptionsButton->setObjectName("native-form-options");sourceOptionsRow->addWidget(formOptionsButton);outer->addLayout(sourceOptionsRow);
     auto* sourceStatus=new QLabel(&dialog); sourceStatus->setObjectName("native-form-source-status");
     sourceStatus->setWordWrap(true); outer->addWidget(sourceStatus);
     auto* fields = new QListWidget(&dialog); fields->setObjectName("native-form-fields");
@@ -3426,7 +3452,7 @@ void MainWindow::editForm(const QString& existingName) {
             lines << "Noch nicht implementierte Abhängigkeit: " + QString::fromStdString(issue);
         findings->setPlainText(lines.join('\n'));
     });
-    connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,visual,hash,checkProject,revision,startView] {
+    connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,visual,hash,checkProject,revision,startView,formOptions] {
         try{checkProject();}catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));return;}
         QJsonArray chosen; QJsonObject captions,positions,eventBindings;
         for(int index=0;index<fields->count();++index) if(fields->item(index)->checkState()==Qt::Checked) {
@@ -3443,6 +3469,7 @@ void MainWindow::editForm(const QString& existingName) {
         for(const auto& value:chosen) {const auto key=value.toString().toCaseFolded();if(previousFormats.contains(key)) formats.insert(key,previousFormats.value(key));else if(inherited.value(key).format) formats.insert(key,*inherited.value(key).format);}
         content.insert("field_formats",formats);
         content.insert("table",source->currentText()); content.insert("fields",chosen);
+        if(formOptions->isEmpty()) content.remove("form_options");else content.insert("form_options",*formOptions);
         if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);
         if(visual->value("sql_sha256").toString()==hash(source->currentText()))content.insert("visual_query",*visual);else content.remove("visual_query");
         content.insert("caption",caption->text()); content.insert("field_captions",captions); content.insert("vba",vba->toPlainText());
@@ -3462,7 +3489,7 @@ void MainWindow::editForm(const QString& existingName) {
     });
     trackDesignerChanges(dialog);
     auto* historyButtons=new QHBoxLayout;outer->insertLayout(2,historyButtons);
-    const auto capture=[name,caption,source,fields,vba,importedBytes,&formEvents,&formTimerInterval,&extraControls,visual,checkProject,startView] {
+    const auto capture=[name,caption,source,fields,vba,importedBytes,&formEvents,&formTimerInterval,&extraControls,visual,checkProject,startView,formOptions] {
         checkProject();
         QJsonArray items;
         for(int row=0;row<fields->count();++row) {
@@ -3473,10 +3500,10 @@ void MainWindow::editForm(const QString& existingName) {
         }
         return QJsonObject{{"name",name->text()},{"caption",caption->text()},{"source",source->currentText()},
             {"fields",items},{"vba",vba->toPlainText()},{"original_vba",QString::fromLatin1(importedBytes->toBase64())},
-            {"events",formEvents},{"timer_interval",formTimerInterval},{"controls",extraControls},{"visual_query",*visual},{"start_view",*startView}};
+            {"events",formEvents},{"timer_interval",formTimerInterval},{"controls",extraControls},{"visual_query",*visual},{"start_view",*startView},{"form_options",*formOptions}};
     };
-    const auto restore=[name,caption,source,fields,vba,importedBytes,findings,updateGeometry,populate,&formEvents,&formTimerInterval,&extraControls,visual,checkProject,startView](const QJsonObject& state) {
-        checkProject();*visual=state.value("visual_query").toObject();*startView=state.value("start_view").toObject();
+    const auto restore=[name,caption,source,fields,vba,importedBytes,findings,updateGeometry,populate,&formEvents,&formTimerInterval,&extraControls,visual,checkProject,startView,formOptions](const QJsonObject& state) {
+        checkProject();*visual=state.value("visual_query").toObject();*startView=state.value("start_view").toObject();*formOptions=state.value("form_options").toObject();
         const QSignalBlocker blockName(name),blockCaption(caption),blockSource(source),blockFields(fields),blockModel(fields->model()),blockCode(vba);
         const auto current=fields->currentItem() ? fields->currentItem()->data(Qt::UserRole).toString() : QString{};
         if(!name->isReadOnly()) name->setText(state.value("name").toString());caption->setText(state.value("caption").toString());
@@ -3497,6 +3524,17 @@ void MainWindow::editForm(const QString& existingName) {
     connect(sourceViewButton,&QPushButton::clicked,&dialog,[this,&dialog,source,startView,checkProject,history] {
         try {checkProject();const auto captured=source->currentText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(source->currentText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings);});checkProject();if(result && *result!=*startView) {*startView=*result;dialog.setWindowModified(true);if(history) history->record();}}
         catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
+    });
+    connect(formOptionsButton,&QPushButton::clicked,&dialog,[this,&dialog,source,startView,formOptions,checkProject,history] {
+        try {
+            checkProject();const auto captured=source->currentText();const bool writable=db_.tables(QSql::Tables).contains(captured,Qt::CaseInsensitive);
+            const auto result=editFormOptions(&dialog,*formOptions,writable,[&](const auto& settings) {
+                checkProject();if(source->currentText()!=captured || db_.tables(QSql::Tables).contains(captured,Qt::CaseInsensitive)!=writable) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");
+                const auto view=linaccess::nativeSourceView(startView->isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(*startView));
+                linaccess::validateNativeFormOptions(settings,writable,view);
+            });
+            checkProject();if(result && *result!=*formOptions) {*formOptions=*result;dialog.setWindowModified(true);if(history) history->record();}
+        }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     const auto record=[history] {if(history) history->record();};
     connect(name,&QLineEdit::textChanged,history,record);connect(caption,&QLineEdit::textChanged,history,record);

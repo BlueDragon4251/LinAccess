@@ -3575,6 +3575,53 @@ End
     open("report","Saved start report");auto startReport=locate("Saved start report");assert(startReport->hasDataSource());
     assert(startReport->findChild<QLineEdit*>("access-control-id")->text()=="4" && makePreviewControlsObject(*startReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==2);assert(startReport->close());dispose();
     assert(window.deleteDatabaseObject(2,"Saved start view").value("error").toInt()==0 && window.deleteDatabaseObject(3,"Saved start report").value("error").toInt()==0);
+    // Actual design-time form data modes; the original composed project
+    // remains untouched and the scratch table is removed before export.
+    assert(check.exec("CREATE TABLE author_mode_probe(v TEXT)") && check.exec("INSERT INTO author_mode_probe VALUES('existing')"));check.finish();
+    const auto setFormMode=[&](QDialog* designer,bool entry) {
+        QTimer::singleShot(0,designer,[=] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            dialog->findChild<QCheckBox*>("native-form-option-edits")->setChecked(false);
+            dialog->findChild<QCheckBox*>("native-form-option-additions")->setChecked(entry);
+            dialog->findChild<QCheckBox*>("native-form-option-deletions")->setChecked(false);
+            dialog->findChild<QCheckBox*>("native-form-option-data-entry")->setChecked(entry);
+            dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+    };
+    for(const bool entry:{false,true}) {
+        const QString name=entry?"Entry only mode":"Read only mode";
+        QTimer::singleShot(0,&window,[&] {
+            auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+            designer->findChild<QLineEdit*>("native-form-name")->setText(name);
+            designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_mode_probe");
+            setFormMode(designer,entry);
+            auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(undo->isEnabled());undo->click();assert(redo->isEnabled());redo->click();
+            designer->findChild<QPushButton*>("native-form-save")->click();
+        });action(window,"+ Formular")->trigger();
+        for(int reopen=0;reopen<2;++reopen) {
+            open("form",name);auto preview=locate(name);auto root=makePreviewFormObject(*preview);
+            auto* field=preview->findChild<QLineEdit*>("access-control-v");auto* selector=preview->findChild<QComboBox*>("access-record-selector");
+            assert(preview->hasDataSource() && field && selector);
+            assert(!root->member("AllowEdits",{}).truthy() && root->member("AllowAdditions",{}).truthy()==entry && !root->member("AllowDeletions",{}).truthy() && root->member("DataEntry",{}).truthy()==entry);
+            if(!entry) {
+                assert(field->isReadOnly() && field->text()=="existing" && selector->currentIndex()==1);
+                selector->setCurrentIndex(0);assert(selector->currentIndex()==1);
+                field->setFocus();field->selectAll();QTest::keyClicks(field,"blocked");assert(field->text()=="existing");
+                int failure=0;try {makePreviewApplicationObject(*preview)->member("DoCmd",{}).object->member("RunCommand",{VbaValue::integer(223)});}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==2046);
+            } else {
+                assert(!field->isReadOnly() && field->text().isEmpty() && selector->count()==1 && root->member("NewRecord",{}).truthy());
+                if(!reopen) {
+                    field->setFocus();QTest::keyClicks(field,"new session row");QTest::mouseClick(preview->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+                    assert(root->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==1 && field->text()=="new session row");
+                }
+            }
+            assert(preview->close());dispose();
+        }
+        assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
+    }
+    assert(check.exec("SELECT v FROM author_mode_probe ORDER BY rowid") && check.next() && check.value(0).toString()=="existing" && check.next() && check.value(0).toString()=="new session row" && !check.next());check.finish();
+    assert(check.exec("DROP TABLE author_mode_probe"));check.finish();
     // Rename a configured startup form and preserve that exact setting in the
     // same mutation. A running form cannot be renamed or deleted.
     linaccess::saveNativeStartupForm(db,{},"Entry copy");

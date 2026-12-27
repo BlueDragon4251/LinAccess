@@ -112,3 +112,20 @@ and its data survive the real saved reopen/export. Locally
 mainwindow_documents (25.54 s) and dao_execution (8.68 s) passed,
 and an independent SQLite reader checked the closed output.
 The exact-commit Linux matrix is still the acceptance gate.
+
+### Saved native form entry options
+
+The native form designer's **Dateneingabe und Bearbeitung** editor stores
+versioned user-facing AllowEdits, AllowAdditions, AllowDeletions and DataEntry
+properties and supports undo/redo and reopening. Existing forms without these
+settings retain the previous defaults; saved query sources remain read-only.
+Pure entry mode on a direct table hides earlier records but retains rows added
+during the current session. An active saved filter/order combined with pure
+entry mode is refused rather than silently hiding newly inserted rows. Deleting
+a record requires both AllowEdits and AllowDeletions in the implemented runtime.
+These are form behavior settings, not database security controls: deliberate
+VBA assignments and explicit OpenForm DataMode retain their existing semantics
+([Access AllowEdits](https://learn.microsoft.com/en-us/office/vba/api/access.form.allowedits),
+[Access 2003 DataEntry](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224193(v=office.11))).
+Imported form definitions are unchanged. Full Access property-sheet parity and
+an independent Access 2003 comparison remain open.
