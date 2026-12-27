@@ -23,6 +23,7 @@
 #include "native_macro_argument_editor.hpp"
 #include "native_macro_storage.hpp"
 #include "native_object_dependencies.hpp"
+#include "native_dependency_repair.hpp"
 #include "native_module_definition.hpp"
 #include "native_standard_module_host.hpp"
 #include "native_form_event_editor.hpp"
@@ -463,6 +464,30 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
     });
     connect(viewMenu,&QMenu::aboutToShow,this,[this,renameQuery] {const auto* item=explorer_->currentItem();bool owned=false;if(db_.isOpen() && item && item->data(0,Qt::UserRole).toString()=="query" && !QApplication::activeModalWidget()) try {(void)linaccess::accessQuerySource(db_,item->text(0),nullptr,&owned,true);}catch(const std::exception&) {}renameQuery->setEnabled(owned);});
+    auto* repairQuery=viewMenu->addAction("Abfrage umbenennen und direkte Datenquellen korrigieren...");repairQuery->setObjectName("native-query-rename-repair");
+    const auto canRepair=[this] {
+        const auto* item=explorer_->currentItem();return db_.isOpen() && item && item->data(0,Qt::UserRole).toString()=="query" && !QApplication::activeModalWidget() && !queryExecutionDepth_ && !macroExecutionDepth_ && !linaccess::nativeProjectMacrosActive(db_);
+    };
+    const auto updateRepair=[repairQuery,canRepair] {repairQuery->setEnabled(canRepair());};updateRepair();connect(explorer_,&QTreeWidget::currentItemChanged,this,updateRepair);connect(viewMenu,&QMenu::aboutToShow,this,updateRepair);
+    connect(repairQuery,&QAction::triggered,this,[this,canRepair] {
+        if(!canRepair()) return;const auto name=explorer_->currentItem()->text(0),identity=db_.databaseName();const auto generation=property("la_project_generation");
+        const auto closed=[this] {
+            for(int i=0;i<tabs_->count();++i) if(tabs_->widget(i)->property("la_project_object_kind").toString()=="query") return false;
+            for(const auto& type:{QString("form"),QString("report")}) for(const auto& object:objectNames(type)) if(AccessFormPreview::projectObjectLoaded(db_,type=="form" ? linaccess::AccessDocumentKind::Form : linaccess::AccessDocumentKind::Report,object)) return false;
+            return AccessFormPreview::projectDocuments(db_).isEmpty();
+        };
+        try {
+            if(!closed()) throw linaccess::VbaRuntimeError(3251,"Alle geöffneten Abfragen, Formulare und Berichte vor der Verweiskorrektur schließen.");
+            const auto before=linaccess::findNativeDocument(db_,"query",name);if(!before) throw linaccess::VbaRuntimeError(7874,"Eigene Abfrage nicht gefunden.");
+            QInputDialog input(this);input.setObjectName("native-query-rename-repair-dialog");input.setWindowTitle("Abfrage umbenennen und direkte Verweise korrigieren");
+            input.setLabelText("Neuer Name. Nur eindeutige direkte Formulardatenquellen und einquellige, unqualifizierte SELECT-Quellen nativer Entwürfe werden korrigiert. VBA, Makros, komplexe/indirekte oder importierte Verweise bleiben unverändert.");input.setTextValue(name);if(auto* e=input.findChild<QLineEdit*>()) e->setMaxLength(64);if(input.exec()!=QDialog::Accepted) return;
+            if(!db_.isOpen() || db_.databaseName()!=identity || property("la_project_generation")!=generation || !closed()) throw linaccess::VbaRuntimeError(3420,"Projekt oder geöffnete Dokumente haben sich geändert.");
+            const auto current=linaccess::findNativeDocument(db_,"query",name);if(!current || current->name!=before->name || current->definition!=before->definition) throw linaccess::VbaRuntimeError(3420,"Abfrage wurde zwischenzeitlich geändert.");
+            const auto next=input.textValue().trimmed();const auto repaired=linaccess::renameNativeQueryAndDirectSources(db_,name,next);refreshExplorer();
+            for(auto* item:explorer_->findItems(next,Qt::MatchExactly|Qt::MatchRecursive,0)) if(item->data(0,Qt::UserRole).toString()=="query") {explorer_->setCurrentItem(item);break;}
+            statusBar()->showMessage(QString("Abfrage umbenannt; %1 direkte Entwürfe korrigiert. Andere Verweise bleiben unverändert.").arg(repaired.size()));
+        }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
+    });
     const auto documentSelection=[this](bool copy) {
         const auto* item=explorer_->currentItem();
         if(!db_.isOpen() || !item || QApplication::activeModalWidget() || queryExecutionDepth_>0) return false;
@@ -2153,6 +2178,7 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
     const auto append=[&](const QString& label,const QString& id) {auto* entry=menu.addAction(label);entry->setObjectName("navigator-"+id);operations.insert(entry,id);};
     if(kind=="table") {append("Felder bearbeiten...","native-table-fields-edit");append("Indizes bearbeiten...","native-table-indexes");}
     if(QSet<QString>{"table","query","form","report"}.contains(kind)) append("Objektabhängigkeiten anzeigen...","native-object-dependencies");
+    if(kind=="query") append("Umbenennen + direkte Datenquellen korrigieren...","native-query-rename-repair");
     if(kind=="macro") append("Makro ausführen","native-macro-run");
     if(kind=="table" || kind=="query" || kind=="form" || kind=="report" || kind=="macro") {
         menu.addSeparator();append("Kopieren...","native-document-copy");

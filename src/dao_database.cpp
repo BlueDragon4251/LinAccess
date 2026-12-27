@@ -1,4 +1,5 @@
 #include "dao_database.hpp"
+#include "native_dependency_repair.hpp"
 #include "dao_attachment_recordset.hpp"
 #include "vba_currency.hpp"
 #include "vba_decimal.hpp"
@@ -1810,7 +1811,7 @@ public:
         }
         installSource(source,compiled);
     }
-    void renameOwned(const VbaValue& value) {
+    void renameOwned(const VbaValue& value,QStringList* repaired=nullptr) {
         const auto scalar=scalarVbaValue(value);refresh();
         if(!owned_ || name_.isEmpty()) throw VbaRuntimeError(3251,"DAO: QueryDef rename requires an owned persistent query");
         if(scalar.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Invalid Null QueryDef name");
@@ -1828,15 +1829,18 @@ public:
             bool exists=false;try {(void)accessQuerySource(db_,next,nullptr,nullptr,true);exists=true;}catch(const VbaRuntimeError& failure) {if(failure.number!=3265) throw;}
             if(exists || db_.tables(QSql::AllTables).contains(next,Qt::CaseInsensitive)) throw VbaRuntimeError(3012,"DAO: QueryDef name already exists");
         }
+        const auto sourceChanges=repaired ? nativeDirectSourceChanges(db_,name_,next) : QVector<NativeDirectSourceChange>{};
         query.prepare("SELECT definition FROM main._la_objects WHERE kind='query' AND name=?");query.addBindValue(name_);
         if(!query.exec()) queryFailure(query);if(!query.next()) throw VbaRuntimeError(3420,"DAO: Owned query was removed");const auto previous=query.value(0);const auto document=QJsonDocument::fromJson(previous.toByteArray());
         if(!document.isObject() || document.object().value("sql").toString()!=source_) throw VbaRuntimeError(3197,"DAO: Owned query changed concurrently");query.finish();
         query.prepare("UPDATE main._la_objects SET name=? WHERE kind='query' AND name=? AND definition=?");query.addBindValue(next);query.addBindValue(name_);query.addBindValue(previous);
         if(!query.exec()) queryFailure(query);if(query.numRowsAffected()!=1) throw VbaRuntimeError(3197,"DAO: Owned query changed concurrently");query.finish();
         renameDatasheetPageCatalog(db_,"query",name_,next);
+        const auto corrected=applyNativeDirectSourceChanges(db_,sourceChanges);
         if(installAccessQueryViews(db_)<0) throw VbaRuntimeError(3251,"DAO: Query views are busy");
         if(!query.exec("RELEASE "+savepoint)) queryFailure(query);completed=true;
         ++workspace_->queryGenerations[oldKey];if(newKey!=oldKey) ++workspace_->queryGenerations[newKey];name_=next;namedGeneration_=workspace_->queryGenerations.value(newKey);
+        if(repaired) *repaired=corrected;
     }
     VbaValue parameter(const QString& name) const {
         checkParameter(name);
@@ -4410,6 +4414,11 @@ std::shared_ptr<VbaObject> makeDaoEngine(QSqlDatabase database) {
 }
 std::shared_ptr<VbaObject> makeDaoDatabase(QSqlDatabase database) {
     return std::make_shared<Database>(std::move(database));
+}
+QStringList renameNativeQueryAndDirectSources(QSqlDatabase db,const QString& oldName,const QString& newName) {
+    const auto item=makeDaoDatabase(db)->member("QueryDefs",{VbaValue::string(oldName.toStdString())}).object;
+    const auto native=std::dynamic_pointer_cast<QueryDefinition>(item);if(!native) throw VbaRuntimeError(3251,"Eigenes gespeichertes Abfrageobjekt erforderlich.");
+    QStringList repaired;native->renameOwned(VbaValue::string(newName.toStdString()),&repaired);return repaired;
 }
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
                                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids) {

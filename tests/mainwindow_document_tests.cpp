@@ -3500,7 +3500,7 @@ End
     assert(linaccess::nativeSelectSourceReferences("SELECT 1")==std::optional<QStringList>{QStringList{}});
     QTimer::singleShot(0,&window,[&] {auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d && d->objectName()=="native-query-designer");d->findChild<QLineEdit*>("native-query-name")->setText("Dependency SELECT");d->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("SELECT id,note FROM author_detail ORDER BY id");d->findChild<QPushButton*>("native-query-save")->click();});
     action(window,"+ Abfrage")->trigger();
-    QTimer::singleShot(0,&window,[&] {auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d && d->objectName()=="native-form-designer");d->findChild<QLineEdit*>("native-form-name")->setText("Dependency form");d->findChild<QComboBox*>("native-form-source")->setCurrentText("Dependency SELECT");auto* fields=d->findChild<QListWidget*>("native-form-fields");assert(fields && fields->count()==2);for(int i=0;i<fields->count();++i) if(fields->item(i)->data(Qt::UserRole).toString()=="note") fields->item(i)->setCheckState(Qt::Checked);d->findChild<QPushButton*>("native-form-save")->click();});
+    QTimer::singleShot(0,&window,[&] {auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d && d->objectName()=="native-form-designer");d->findChild<QLineEdit*>("native-form-name")->setText("Dependency form");d->findChild<QComboBox*>("native-form-source")->setCurrentText("Dependency SELECT");auto* fields=d->findChild<QListWidget*>("native-form-fields");assert(fields && fields->count()==2);for(int i=0;i<fields->count();++i) if(fields->item(i)->data(Qt::UserRole).toString()=="note") fields->item(i)->setCheckState(Qt::Checked);d->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText("Private Sub Form_Load()\nMe.Tag = \"Dependency SELECT\"\nEnd Sub\n");d->findChild<QPushButton*>("native-form-save")->click();});
     action(window,"+ Formular")->trigger();
     QTimer::singleShot(0,&window,[&] {auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d && d->objectName()=="native-report-designer");d->findChild<QLineEdit*>("native-report-name")->setText("Dependency report");d->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT id,note FROM [Dependency SELECT] ORDER BY id");d->findChild<QLineEdit*>("native-report-footer-expression")->setText("=Count(*)");d->findChild<QPushButton*>("native-report-save")->click();});
     action(window,"+ Bericht")->trigger();
@@ -3521,9 +3521,29 @@ End
     expectDependencies("form","Dependency form",QSet<QString>{"Verwendet|Dependency SELECT|Nicht gefunden"});
     expectDependencies("report","Dependency report",QSet<QString>{"Verwendet|Dependency SELECT|Nicht gefunden"});
     commands->member("Rename",{VbaValue::string("Dependency SELECT"),VbaValue::integer(1),VbaValue::string("Dependency renamed")});
-    open("form","Dependency form");auto dependencyForm=locate("Dependency form");assert(dependencyForm->hasDataSource());auto* boundNote=dependencyForm->findChild<QLineEdit*>("access-control-note");assert(boundNote && boundNote->text()=="alpha");assert(dependencyForm->close());dispose();
+    // Explicit direct repair is separate from the above plain Rename. It
+    // changes only the bound source token, not a string literal, VBA body or
+    // macro name. Qualified SELECT references remain unresolved, as warned.
+    for(const auto& item:QVector<QPair<QString,QString>>{{"Dependency literal","SELECT note, 'Dependency SELECT' AS literal FROM [Dependency SELECT]"},{"Dependency qualified","SELECT [Dependency SELECT].id FROM [Dependency SELECT]"}}) {
+        QTimer::singleShot(0,&window,[&] {auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d && d->objectName()=="native-query-designer");d->findChild<QLineEdit*>("native-query-name")->setText(item.first);d->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText(item.second);d->findChild<QPushButton*>("native-query-save")->click();});action(window,"+ Abfrage")->trigger();
+    }
+    const auto qualifiedBefore=definition("query","Dependency qualified");assert(!qualifiedBefore.isEmpty());
+    QStringList openQueries;for(int page=0;page<tabs->count();++page) if(tabs->widget(page)->property("la_project_object_kind").toString()=="query") openQueries.append(tabs->widget(page)->property("la_project_object_name").toString());
+    for(const auto& name:openQueries) assert(window.closeQueryDocument(1,name,0).value("error").toInt()==0);
+    find("query","Dependency SELECT");auto* repair=window.findChild<QAction*>("native-query-rename-repair");assert(repair);
+    assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection) && repair->isEnabled());
+    QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-query-rename-repair-dialog");input->setTextValue("Dependency repaired");input->accept();});
+    repair->trigger();
+    assert(definition("query","Dependency SELECT").isEmpty() && !definition("query","Dependency repaired").isEmpty());
+    auto repairedForm=QJsonDocument::fromJson(definition("form","Dependency form")).object(),repairedReport=QJsonDocument::fromJson(definition("report","Dependency report")).object();
+    const auto oldForm=QJsonDocument::fromJson(boundForm).object();assert(repairedForm.value("table").toString()=="Dependency repaired" && repairedForm.value("vba")==oldForm.value("vba"));
+    assert(repairedReport.value("sql").toString()=="SELECT id,note FROM [Dependency repaired] ORDER BY id");
+    assert(QJsonDocument::fromJson(definition("query","Dependency literal")).object().value("sql").toString()=="SELECT note, 'Dependency SELECT' AS literal FROM [Dependency repaired]");
+    assert(definition("query","Dependency qualified")==qualifiedBefore && definition("macro","Dependency macro")==boundMacro);
+    expectDependencies("query","Dependency repaired",QSet<QString>{"Verwendet|author_detail|Direkt","Verwendet von|Dependency form|Direkt","Verwendet von|Dependency report|Direkt","Verwendet von|Dependency literal|Direkt"});
+    open("form","Dependency form");auto dependencyForm=locate("Dependency form");assert(dependencyForm->hasDataSource());auto* boundNote=dependencyForm->findChild<QLineEdit*>("access-control-note");assert(boundNote && boundNote->text()=="alpha" && makePreviewFormObject(*dependencyForm)->member("Tag",{}).asText()=="Dependency SELECT");assert(dependencyForm->close());dispose();
     open("report","Dependency report");auto dependencyReport=locate("Dependency report");assert(dependencyReport->hasDataSource() && makePreviewControlsObject(*dependencyReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==4);assert(dependencyReport->close());dispose();
-    assert(window.deleteDatabaseObject(2,"Dependency form").value("error").toInt()==0 && window.deleteDatabaseObject(3,"Dependency report").value("error").toInt()==0 && window.deleteDatabaseObject(4,"Dependency macro").value("error").toInt()==0 && window.deleteDatabaseObject(1,"Dependency SELECT").value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(2,"Dependency form").value("error").toInt()==0 && window.deleteDatabaseObject(3,"Dependency report").value("error").toInt()==0 && window.deleteDatabaseObject(4,"Dependency macro").value("error").toInt()==0 && window.deleteDatabaseObject(1,"Dependency literal").value("error").toInt()==0 && window.deleteDatabaseObject(1,"Dependency qualified").value("error").toInt()==0 && window.deleteDatabaseObject(1,"Dependency repaired").value("error").toInt()==0);
     // Rename a configured startup form and preserve that exact setting in the
     // same mutation. A running form cannot be renamed or deleted.
     linaccess::saveNativeStartupForm(db,{},"Entry copy");
