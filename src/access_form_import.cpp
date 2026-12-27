@@ -466,6 +466,8 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 form.sectionCanGrow.insert(current.section,accessBoolean(value,false));
             } else if (key=="CanShrink") {
                 form.sectionCanShrink.insert(current.section,accessBoolean(value,false));
+            } else if (key=="KeepTogether") {
+                form.sectionKeepTogether.insert(current.section,accessBoolean(value,false));
             } else if (key=="BackColor") {
                 bool valid=false; const auto color=value.toLongLong(&valid);
                 if (!valid || color<std::numeric_limits<qint32>::min() || color>std::numeric_limits<qint32>::max())

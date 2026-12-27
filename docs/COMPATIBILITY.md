@@ -8406,3 +8406,29 @@ behavior still require reference tests. Other control types, calculated or
 running controls, split detail records, and combined CanGrow/CanShrink flow
 are deliberately outside this implementation and refused rather than silently
 approximated. No actual source data is deleted or modified by this option.
+
+### Access 2003 detail section: KeepTogether and page continuation
+
+Imported detail section `KeepTogether` now controls real pagination. With Yes,
+a section that does not fit the remaining area moves to a fresh page before
+printing; even a section longer than a page starts afresh and then continues
+at supported text/control boundaries. With No (including the documented
+Access default when omitted), the current available page area can be used and
+the remainder printed on the next page. Existing supported group keep rules
+override the smaller-detail split choice. The native report designer saves
+the independent detail setting, and report VBA reads it as a Boolean.
+
+Actual PDF tests compare the top/bottom markers and page positions of two
+ordinary-size and oversized records for explicit Yes, No and omitted default.
+Synthetic print-order, group-level keep, and shrink/stacked-growth fixtures
+whose intent requires intact detail rows now specify KeepTogether explicitly;
+their prior page-content assertions remain unchanged. Other synthetic growth
+coverage keeps the explicit split behavior. Original MDB/Bridge archives are
+unchanged. MainWindow verifies an authored setting and actual report VBA.
+
+The archived [Access 2003 section KeepTogether reference](https://learn.microsoft.com/en-us/previous-versions/office/aa196185(v=office.11))
+explains the default No, fresh-page behavior and group priority. This feature
+still uses the existing checked control/text-line split geometry, not an actual
+Access 11.0 rendering oracle. Non-detail splitting, arbitrary overlapping
+controls and complete Format/Print/Retreat event interactions remain separate
+requirements.

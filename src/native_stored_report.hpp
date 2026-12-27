@@ -108,6 +108,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         const int mode=value.toInt(-1);if(!value.isDouble() || mode<0 || mode>3 || value.toDouble()!=mode) throw VbaRuntimeError(5,"Invalid native report page header/footer setting");return mode;
     };
     const int pageHeader=pageMode("page_header"),pageFooter=pageMode("page_footer");
+    const auto detailKeepValue=definition.value("detail_keep_together");if(!detailKeepValue.isUndefined()&&!detailKeepValue.isBool())throw VbaRuntimeError(5,"Invalid native report detail KeepTogether setting");
     const auto forceValue=definition.value("detail_force_new_page");
     const int force=forceValue.toInt(-1);
     if(!forceValue.isUndefined() && (!forceValue.isDouble() || force<0 || force>3 || forceValue.toDouble()!=force))
@@ -160,6 +161,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     }
     lines<<"Begin Section"<<"Height ="+QString::number(detailGeometry.height);
     if(!detailShrinkValue.isUndefined())lines<<"CanShrink ="+QString::number(detailShrink?-1:0);
+    if(!detailKeepValue.isUndefined())lines<<"KeepTogether ="+QString::number(detailKeepValue.toBool()?-1:0);
     if(!forceValue.isUndefined()) lines<<"ForceNewPage ="+QString::number(force);
     for (int i=0;i<columns.size();++i) {
         const bool running=!runningField.isEmpty() && columns[i].compare(runningField,Qt::CaseInsensitive)==0;

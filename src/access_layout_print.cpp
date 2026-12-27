@@ -645,6 +645,9 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     // both headers and footers; first-detail groups need every header that
     // opens at this row before the first detail can be printed.
     const bool keepGroups=std::any_of(grouping->levels.cbegin(),grouping->levels.cend(),[](const auto& level){return level.keepTogether!=0;});
+    const bool explicitDetailKeep=layout_.sectionKeepTogether.contains("Section");
+    const bool storedDetailKeep=layout_.sectionKeepTogether.value("Section");
+    const bool keepSmallDetail=keepGroups || storedDetailKeep;
     QVector<qint64> detailPrefix;
     QVector<QVector<qint64>> groupBandPrefixes;
     if(keepGroups) {
@@ -719,10 +722,10 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         if((layout_.detailForceNewPage&1) && y>bodyTop) {finishPage();if(!startPage(row+1)) return false;}
         const int size=detailHeights[row];
         if(pageHeight<=header+footer) return false;
-        if (size<=pageHeight-bodyTop-footer && y+size>pageHeight-footer) { finishPage(); if(!startPage(row+1)) return false; }
+        if(y+size>pageHeight-footer && y>bodyTop && ((keepSmallDetail && size<=pageHeight-bodyTop-footer) || (explicitDetailKeep && storedDetailKeep))) {finishPage();if(!startPage(row+1))return false;}
         record=row+1;
         if(pageHeight<=header+footer) return false;
-        if(size<=pageHeight-bodyTop-footer) {
+        if(size<=pageHeight-footer-y) {
             append("Section",y,record); y+=size;
             pendingBodyBreak=(layout_.detailForceNewPage&2)!=0;if(!closeGroups(row)) return false;continue;
         }

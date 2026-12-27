@@ -132,6 +132,7 @@ struct AccessFormLayout {
     QMap<QString,qint32> sectionBackColors;
     QMap<QString,bool> sectionCanGrow;
     QMap<QString,bool> sectionCanShrink;
+    QMap<QString,bool> sectionKeepTogether;
     int detailForceNewPage{},reportHeaderForceNewPage{},reportFooterForceNewPage{};
     int reportPageHeader{},reportPageFooter{};
     std::optional<int> reportDateGrouping; // No guessed locale for imported reports.

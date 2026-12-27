@@ -1020,6 +1020,7 @@ public:
             return linaccess::VbaValue::integer(height);
         }
         if(key=="canshrink")return linaccess::VbaValue::logical(preview.layout_.sectionCanShrink.value(section_));
+        if(key=="keeptogether")return linaccess::VbaValue::logical(preview.layout_.sectionKeepTogether.value(section_));
         if(key=="cangrow") {
             bool enabled=preview.layout_.sectionCanGrow.value(section_);
             if(!preview.layout_.sectionCanGrow.contains(section_))

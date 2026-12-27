@@ -246,7 +246,8 @@ Height =1500)BANDS");
         assert(field("Name")->text()=="first");
         auto pagedSource=bandedSource;
         pagedSource.replace("RecordSource =\"ranked\"","RecordSource =\"records\"");
-        pagedSource.replace("Height =1500","Height =9000");
+        // These print-order/range fixtures require one whole detail per page.
+        pagedSource.replace("Begin Section\nHeight =1500","Begin Section\nHeight =9000\nKeepTogether =-1");
         pagedSource.replace("Height =300","Height =600");
         pagedSource.replace("Name =\"Info\"\nTop", "Name =\"Info\"\nControlSource =\"=[id] * 10\"\nTop");
         pagedSource.replace("Name =\"ReportSummary\"\nTop", "Name =\"ReportSummary\"\nControlSource =\"=Sum([id])\"\nTop");
@@ -562,7 +563,8 @@ End Sub)VBA";
                 {"groups",QJsonArray{QJsonObject{{"field","grp"},{"keep_together",keep},{"footer_expression",R"EXPR(="KEEP_END:" & CStr(Count(*)))EXPR"}}}}};
             auto packet=linaccess::nativeStoredReport("Keep group",definition,db);
             packet.layout.replace("Begin FormHeader\nHeight =600","Begin FormHeader\nHeight ="+QByteArray::number((pagePixels-30-24-remaining)*15));
-            packet.layout.replace("Begin Section\nHeight =360","Begin Section\nHeight =3000");
+            // Isolate group-level keep behavior with the detail section explicitly kept together.
+            packet.layout.replace("Begin Section\nHeight =360","Begin Section\nHeight =3000\nKeepTogether =-1");
             packet.layout.replace("Name =\"native_group_header_0\"\nControlSource =\"[grp]\"","Name =\"native_group_header_0\"\nControlSource =\"=\"\"KEEP_HEAD\"\"\"");
             const auto groupLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(packet.layout));
             assert(groupLayout.reportGroups[0].keepTogether==keep);
@@ -1222,6 +1224,7 @@ RecordSource ="SELECT id,note FROM shrink_report ORDER BY id"
 Width =4800
 Begin Section
 Height =9000
+KeepTogether =-1
 Begin TextBox
 Name ="Note"
 ControlSource ="note"
@@ -1263,6 +1266,35 @@ Name ="Marker")PEER");AccessFormPreview fixedPeer("fixed aligned peer",peerSourc
         auto unsupportedDup=duplicateSource;unsupportedDup.replace("HideDuplicates =-1","HideDuplicates =-1\nCanGrow =-1");AccessFormPreview combinedDup("unsupported duplicate flow",unsupportedDup,{},db);assert(!combinedDup.exportReportPdf(duplicatePdf)&&combinedDup.close());
         assert(query.exec("ALTER TABLE duplicate_report ADD COLUMN grp TEXT"));assert(query.exec("UPDATE duplicate_report SET grp=CASE WHEN id=1 THEN 'G1' ELSE 'G2' END"));query.finish();const QJsonObject groupedDupDefinition{{"version",1},{"title","Duplicate group test"},{"sql","SELECT id,grp,note FROM duplicate_report ORDER BY id"},{"field_hide_duplicates",QJsonObject{{"note",true}}},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true}}}}};const auto groupedDupPacket=linaccess::nativeStoredReport("grouped duplicates",groupedDupDefinition,db);AccessFormPreview groupedDup(groupedDupPacket.name,groupedDupPacket.layout,groupedDupPacket.code,db,nullptr,false,{}, {},0,-1,groupedDupPacket.recordSource);const auto groupedDupPdf=output.filePath("duplicates-groups.pdf");assert(groupedDup.exportReportPdf(groupedDupPdf));if(!reader.isEmpty()){QProcess readDup;readDup.start(reader,{"-layout",groupedDupPdf,"-"});assert(readDup.waitForFinished(10000)&&readDup.exitCode()==0);const auto text=QString::fromUtf8(readDup.readAllStandardOutput());assert(text.count("REPEAT_A")==3&&text.count("REPEAT_B")==1);}assert(groupedDup.close());
         auto invalidDuplicate=groupedDupDefinition;invalidDuplicate.insert("can_grow",true);int duplicateError=0;try{(void)linaccess::nativeStoredReport("invalid duplicate flow",invalidDuplicate,db);}catch(const linaccess::VbaRuntimeError& error){duplicateError=error.number;}assert(duplicateError==3251);assert(query.exec("DROP TABLE duplicate_report"));query.finish();
+        assert(query.exec("CREATE TABLE section_keep_report(id INTEGER PRIMARY KEY,top_tag TEXT,bottom_tag TEXT)"));assert(query.exec("INSERT INTO section_keep_report VALUES(1,'ROW1_TOP','ROW1_BOTTOM'),(2,'ROW2_TOP','ROW2_BOTTOM')"));query.finish();
+        const QByteArray sectionKeepBase=R"REPORT(Begin Report
+RecordSource ="SELECT id,top_tag,bottom_tag FROM section_keep_report ORDER BY id"
+Width =4200
+Begin Section
+Height =9000
+KeepTogether =0
+Begin TextBox
+Name ="TopTag"
+ControlSource ="top_tag"
+Width =3000
+Height =300
+End
+Begin TextBox
+Name ="BottomTag"
+ControlSource ="bottom_tag"
+Top =8400
+Width =3000
+Height =300
+End
+End
+End
+)REPORT";
+        const auto keepProbePages=[&](const QString& name,const QByteArray& source,bool keep){AccessFormPreview report(name,source,{},db);auto object=makePreviewFormObject(report);assert(object->member("Section",{linaccess::VbaValue::integer(0)}).object->member("KeepTogether",{}).truthy()==keep);const auto pdf=output.filePath(name+".pdf");assert(report.exportReportPdf(pdf));QStringList pages;if(!reader.isEmpty()){QProcess read;read.start(reader,{"-layout",pdf,"-"});assert(read.waitForFinished(10000)&&read.exitCode()==0);pages=QString::fromUtf8(read.readAllStandardOutput()).split(QChar('\f'));}assert(report.close());return pages;};
+        auto keepYes=sectionKeepBase;keepYes.replace("KeepTogether =0","KeepTogether =-1");const auto probeSplitPages=keepProbePages("section split",sectionKeepBase,false),probeWholePages=keepProbePages("section whole",keepYes,true);
+        if(!reader.isEmpty()){assert(probeSplitPages.size()>=2&&probeWholePages.size()>=2);assert(probeSplitPages[0].contains("ROW1_TOP")&&probeSplitPages[0].contains("ROW1_BOTTOM")&&probeSplitPages[0].contains("ROW2_TOP")&&!probeSplitPages[0].contains("ROW2_BOTTOM")&&probeSplitPages[1].contains("ROW2_BOTTOM"));assert(probeWholePages[0].contains("ROW1_TOP")&&probeWholePages[0].contains("ROW1_BOTTOM")&&!probeWholePages[0].contains("ROW2_TOP")&&probeWholePages[1].contains("ROW2_TOP")&&probeWholePages[1].contains("ROW2_BOTTOM"));}
+        auto defaultKeep=sectionKeepBase;defaultKeep.replace("KeepTogether =0\n","");const auto defaultPages=keepProbePages("section default split",defaultKeep,false);if(!reader.isEmpty())assert(defaultPages==probeSplitPages);
+        auto tallSplit=sectionKeepBase;tallSplit.replace("Height =9000","Height =18000");tallSplit.replace("Top =8400","Top =17400");auto tallKeep=tallSplit;tallKeep.replace("KeepTogether =0","KeepTogether =-1");const auto tallSplitPages=keepProbePages("tall section split",tallSplit,false),tallWholePages=keepProbePages("tall section keep",tallKeep,true);if(!reader.isEmpty()){assert(tallSplitPages.size()>=3&&tallWholePages.size()>=4);assert(tallSplitPages[1].contains("ROW1_BOTTOM")&&tallSplitPages[1].contains("ROW2_TOP"));assert(tallWholePages[1].contains("ROW1_BOTTOM")&&!tallWholePages[1].contains("ROW2_TOP")&&tallWholePages[2].contains("ROW2_TOP")&&tallWholePages[3].contains("ROW2_BOTTOM"));}
+        assert(query.exec("DROP TABLE section_keep_report"));query.finish();
         query.prepare("UPDATE records SET name=? WHERE id=1");
         const QString paragraphs="ALPHA paragraph\nOMEGA paragraph with wrapped words";
         query.addBindValue(paragraphs); assert(query.exec()); query.finish();
@@ -1401,7 +1433,7 @@ End Sub
         try { (void)section->member("Height",{}); }
         catch(const linaccess::VbaRuntimeError& error) { closedSection=error.number==2450; }
         assert(closedSection);
-        auto shortSource=pagedSource; shortSource.replace("Height =9000","Height =900");
+        auto shortSource=pagedSource; shortSource.replace("Height =9000","Height =900"); shortSource.replace("KeepTogether =-1","KeepTogether =0");
         // Freeze the metrics of these synthetic controls, including the
         // underlined split case, without changing application font defaults.
         shortSource.replace("Begin TextBox\n","Begin TextBox\nFontName =\"DejaVu Sans\"\nFontSize =8\n");
@@ -1453,7 +1485,7 @@ End Sub
             lines.append(id==1 ? "ALPHA_END" : "OMEGA_END");
             query.prepare("UPDATE records SET name=? WHERE id=?"); query.addBindValue(lines.join('\n')); query.addBindValue(id); assert(query.exec()); query.finish();
         }
-        auto stackedSource=shortSource;
+        auto stackedSource=shortSource;stackedSource.replace("KeepTogether =0","KeepTogether =-1"); // This fixture isolates stacked growth while requiring a whole detail per page.
         stackedSource.replace("Name =\"Info\"","Name =\"Info\"\nCanGrow =-1");
         stackedSource.replace("ControlSource =\"=[id] * 10\"","ControlSource =\"[name]\"");
         AccessFormPreview stacked("stacked growth report",stackedSource,{},db);

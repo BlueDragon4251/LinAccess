@@ -681,6 +681,7 @@ Me![Display value].Tag="bound"
 If Not Me![Display value].CanGrow Then Err.Raise 5
 If Not Me![Display value].CanShrink Then Err.Raise 5
 If Not Me.Section(acDetail).CanShrink Then Err.Raise 5
+If Not Me.Section(acDetail).KeepTogether Then Err.Raise 5
 If Me.Section(acHeader).ForceNewPage<>2 Then Err.Raise 5
 End Sub
 Sub Increment()
@@ -698,7 +699,7 @@ End Sub
         dialog->findChild<QLineEdit*>("native-report-title")->setText("Owned report title");
         dialog->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText(source);
         dialog->findChild<QPlainTextEdit*>("native-report-vba")->setPlainText(module);
-        dialog->findChild<QCheckBox*>("native-report-cangrow")->setChecked(true);dialog->findChild<QCheckBox*>("native-report-canshrink")->setChecked(true);dialog->findChild<QCheckBox*>("native-report-detail-canshrink")->setChecked(true);
+        dialog->findChild<QCheckBox*>("native-report-cangrow")->setChecked(true);dialog->findChild<QCheckBox*>("native-report-canshrink")->setChecked(true);dialog->findChild<QCheckBox*>("native-report-detail-canshrink")->setChecked(true);dialog->findChild<QCheckBox*>("native-report-detail-keep")->setChecked(true);
         dialog->findChild<QLineEdit*>("native-report-running-field")->setText("id");
         dialog->findChild<QComboBox*>("native-report-page-break")->setCurrentIndex(3);
         dialog->findChild<QComboBox*>("native-report-header-break")->setCurrentIndex(2);
@@ -715,7 +716,7 @@ End Sub
     assert(sql.exec("SELECT definition FROM main._la_objects WHERE kind='report' AND name='Owned Native Report'") && sql.next());
     const auto saved=QJsonDocument::fromJson(sql.value(0).toByteArray()).object(); sql.finish();
     assert(saved.value("sql").toString()==source && saved.value("vba").toString()==module);
-    assert(saved.value("can_grow").toBool()&&saved.value("can_shrink").toBool()&&saved.value("detail_can_shrink").toBool());
+    assert(saved.value("can_grow").toBool()&&saved.value("can_shrink").toBool()&&saved.value("detail_can_shrink").toBool()&&saved.value("detail_keep_together").toBool());
     assert(saved.value("running_sum_field").toString()=="id");
     {const auto packet=nativeStoredReport("validation",saved,db);const auto layout=parseAccessFormLayout(QString::fromUtf8(packet.layout));bool found=false;for(const auto& control:layout.controls) if(control.name=="id") {assert(control.runningSum==2 && !control.canGrow && control.canShrink);found=true;}assert(found);
         for(const auto& field:{QString("missing"),QString("Display value")}) {auto bad=saved;bad.insert("running_sum_field",field);int code=0;try {(void)nativeStoredReport("invalid",bad,db);}catch(const VbaRuntimeError& error){code=error.number;}assert(code==(field=="missing" ? 3265 : 3251));}}
