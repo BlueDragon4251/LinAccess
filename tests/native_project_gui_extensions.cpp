@@ -262,6 +262,11 @@ End)FORM";
     const auto origin=window.mapToGlobal(QPoint{});
     run(commands,"ResizeProjectForm");
     assert(form.geometry()==QRect(origin+QPoint(14,26),QSize(500,350)));
+    for(const auto* name:{"access-record-selector","access-filter","access-filter-on","access-save-record"}) {
+        const auto* control=form.findChild<QWidget*>(name);
+        assert(control && control->isVisible() && form.rect().contains(QRect(control->mapTo(&form,QPoint{}),control->size())));
+    }
+
     auto formCommands=makePreviewApplicationObject(form)->member("DoCmd",{}).object;
     run(formCommands,"ResizeFormHeight");
     const QRect expected(origin+QPoint(14,26),QSize(500,400));

@@ -24,3 +24,21 @@ prior assertions used a fixed Fusion gray; their transparent-surface expectation
 now follow the selected Window palette, while explicit RGB checks remain fixed.
 A real application startup smoke uses isolated XDG configuration/data directories.
 No extra CTest target or work-catalog ID was introduced.
+
+## Compact form navigator
+
+Form/report record navigation and filtering use two compact rows. The
+record selector and save button remain together; the filter editor and filter
+toggle remain visible on their own row. Object names, signals, record save,
+filter behavior and keyboard handling stay unchanged. The selector and filter
+have explicit accessible names.
+
+A local Debian 13/Qt 6.8.2 offscreen check found an actual 525-pixel minimum
+width from the previous single row, blocking the unchanged MoveSize macro's
+500×350 normal form. The compact layout preserves the existing window
+constraint check and permits the requested size without clipping controls.
+The existing MoveSize test verifies the exact frame and all four controls'
+visibility/bounds, plus rejected tiny dimensions and popup placement.
+Both existing desktop CTests passed (mainwindow_documents 23.41s,
+access_2003_layouts 20.97s); app built. No new catalog point or Windows
+rendering parity claim.

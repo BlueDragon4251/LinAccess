@@ -1336,15 +1336,20 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     recordSelector_->setObjectName("access-record-selector");
     recordSelector_->installEventFilter(this);
     controls->addWidget(recordSelector_, 1);
+    // Keep the record navigator compact without hiding filter controls or
+    // forcing a narrow Access form to exceed its requested window width.
+    recordSelector_->setAccessibleName("Datensatz auswählen");
+    auto* filters = new QHBoxLayout();
     filterEditor_=new QLineEdit(this); filterEditor_->setObjectName("access-filter");
-    filterEditor_->setPlaceholderText("Bedingung eingeben"); filterEditor_->setText(filter_);
-    controls->addWidget(filterEditor_,1);
+    filterEditor_->setPlaceholderText("Bedingung eingeben"); filterEditor_->setAccessibleName("Filterbedingung"); filterEditor_->setText(filter_);
+    filters->addWidget(filterEditor_,1);
     filterToggle_=new QCheckBox("Filter aktiv",this); filterToggle_->setObjectName("access-filter-on"); filterToggle_->setChecked(filterOn_);
-    controls->addWidget(filterToggle_);
+    filters->addWidget(filterToggle_);
     auto* save = new QPushButton("Datensatz speichern", this);
     save->setObjectName("access-save-record");
     controls->addWidget(save);
     outer->addLayout(controls);
+    outer->addLayout(filters);
 
     auto* scroll = new QScrollArea(this);
     scroll->setWidgetResizable(false);
