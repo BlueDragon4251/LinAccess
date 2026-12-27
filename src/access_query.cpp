@@ -1642,7 +1642,7 @@ QString updateSourceText(const QVector<Token>& tokens,qsizetype begin,qsizetype 
     }
     return parts.join(' ');
 }
-AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start,const QSqlDatabase* checkedDb=nullptr) {
+AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start,const QSqlDatabase* checkedDb=nullptr,QVector<qsizetype>* exactCurrencyAssignments=nullptr) {
     const auto word=[&](qsizetype index,const char* value) { return index<tokens.size() && tokens[index].kind==Token::Word && tokens[index].value.compare(value,Qt::CaseInsensitive)==0; };
     const auto name=[&](qsizetype index) { return index<tokens.size() && (tokens[index].kind==Token::Word || tokens[index].kind==Token::Identifier); };
     const auto check=[](bool valid) { if (!valid) throw VbaRuntimeError(3251,"Joined UPDATE shape unsupported"); };
@@ -1770,11 +1770,12 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
                 if(integers.contains(storage) && integers.contains(type)) fields.insert(field,type);
                 if((storage=="TEXT" || storage=="DATETIME" || storage=="DATE") && (type=="DATETIME" || type=="DATE"))
                     fields.insert(field,"DATETIME");
+                if(storage=="CURRENCY_TICKS" && type=="CURRENCY_TICKS") fields.insert(field,"CURRENCY_TICKS");
             }
             check(!query.lastError().isValid());
         }
         check(set-position==8 && symbol(tokens[position+4],"="));
-        check(directType(position+1)==directType(position+5));
+        const auto joinType=directType(position+1);check(joinType!="CURRENCY_TICKS" && joinType==directType(position+5));
     }
     auto first=set+1; depth=0;
     for (auto i=first;i<=where;++i) {
@@ -1782,7 +1783,13 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
         else if (i<where && symbol(tokens[i],")")) --depth;
         if (i!=where && (depth || !symbol(tokens[i],","))) continue;
         check(i-first>=5 && name(first) && symbol(tokens[first+1],".") && name(first+2) && symbol(tokens[first+3],"="));
-        if(checkedDb) check(i-first==7 && directType(first)==directType(first+4));
+        if(checkedDb) {
+            check(i-first==7);const auto targetType=directType(first);check(targetType==directType(first+4));
+            // Same-storage Currency fields can be copied without conversion.
+            // Keep the original plan comparable, and check the actual selected
+            // value as integer ticks in the final single atomic UPDATE.
+            if(targetType=="CURRENCY_TICKS") {check(exactCurrencyAssignments);exactCurrencyAssignments->append(assignments.size());}
+        }
         if (targetAlias.isEmpty()) targetAlias=tokens[first].value;
         check(targetAlias.compare(tokens[first].value,Qt::CaseInsensitive)==0);
         const auto column=tokens[first+2].value; check(!assigned.contains(column.toCaseFolded())); assigned.insert(column.toCaseFolded());
@@ -1796,7 +1803,7 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
         throw VbaRuntimeError(3251,"Joined UPDATE requires a non-null target predicate");
     if(checkedDb && side!=JoinSide::Inner) {
         check(optionalTarget && notNullField>=0 && tokens[notNullField].value.compare(targetAlias,Qt::CaseInsensitive)==0);
-        (void)directType(notNullField);
+        check(directType(notNullField)!="CURRENCY_TICKS");
     }
     const auto action=updateSourceText(tokens,0,end);
     const auto key=QString::fromLatin1(QCryptographicHash::hash(action.toUtf8(),QCryptographicHash::Sha256).toHex());
@@ -2872,8 +2879,9 @@ QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
     if(!targetProof.exec()) throw VbaRuntimeError(3146,"Joined UPDATE target metadata unavailable");
     if(!targetProof.next()) throw VbaRuntimeError(3251,"Joined UPDATE requires an unshadowed physical main table");
     targetProof.finish();
+    QVector<qsizetype> exactCurrencyAssignments;
     if(sqlUsesExactCurrencyStorage(db,plan.updateSource)) {
-        const auto verified=compileJoinedUpdate(tokenize(plan.source),0,&db);
+        const auto verified=compileJoinedUpdate(tokenize(plan.source),0,&db,&exactCurrencyAssignments);
         if(verified.sql!=plan.sql || verified.updateSource!=plan.updateSource || verified.updateTarget!=plan.updateTarget
             || verified.updateIdentity!=plan.updateIdentity || verified.updateSourceOffset!=plan.updateSourceOffset)
             throw VbaRuntimeError(3251,"Invalid joined UPDATE plan");
@@ -2888,6 +2896,14 @@ QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
     if (plan.updateSourceOffset<0 || plan.sql.mid(plan.updateSourceOffset,plan.updateSource.size())!=plan.updateSource) throw VbaRuntimeError(3251,"Invalid joined UPDATE plan");
     auto sql=plan.sql;
     sql.replace(plan.updateSourceOffset,plan.updateSource.size(),resolveQueryOrigins(db,plan.updateSource));
+    for(const auto index:exactCurrencyAssignments) {
+        const auto aggregate="linaccess_jet_update_value("+identifier("__la_value_"+QString::number(index))+")";
+        // Wrapping the aggregate validates each chosen value before SQLite
+        // can coerce it into the target column. NULL is preserved; integer
+        // addition with zero retains even amounts beyond double precision.
+        if(sql.count(aggregate)!=1) throw VbaRuntimeError(3251,"Invalid exact Currency joined UPDATE plan");
+        sql.replace(aggregate,"linaccess_jet_currency_ticks_add("+aggregate+",0)");
+    }
     sql.replace(identifier(plan.updateIdentity),identifier(identity));
     return sql;
 }

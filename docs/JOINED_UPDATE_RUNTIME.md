@@ -38,10 +38,16 @@ negation/ambiguous BETWEEN, and unchanged main and TEMP rows after refusal.
 
 For tables storing Currency ticks the entire WHERE still must be the
 qualified presence check, with no additional criteria. This lane also requires two physical
-tables, one qualified equality, one qualified direct field copy, and a direct
-integer or date field for the presence test. No expressions or Currency
-operands are admitted to that path. The earlier checked INNER JOIN path still
-requires no WHERE clause.
+tables, one qualified equality, qualified direct field copies of matching types,
+and a direct integer or date field for the presence test. Physical `CURRENCY_TICKS`
+source-to-target assignments of the same proven storage type now preserve the
+signed 64-bit integer representation, including values beyond Double precision
+and NULL. The actual candidate value is checked inside the atomic UPDATE before
+SQLite can coerce it; a non-integer value raises error 13 and rolls back all
+assignments. Conflicting candidate values continue to raise 3251 atomically.
+Currency join/presence operands, arithmetic, mixed storage, views, and generated
+fields remain unsupported in this checked lane. The checked INNER JOIN path
+still requires no WHERE clause.
 
 FULL joins, multiple joins or targets, saved-query targets and unavailable
 row identities remain unsupported. A missing target gives error 3078. A

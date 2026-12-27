@@ -200,7 +200,7 @@ int main(int argc,char** argv) {
         "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.stamp",
         "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.derived",
         "UPDATE day_target AS d INNER JOIN hidden_money AS s ON d.stamp=s.stamp SET d.seq=s.seq",
-        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq,d.amount=s.amount"}) {
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount+0"}) {
         error=0;try { execute(text); } catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
     }
     execute("UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq WHERE ((d.seq) Is Not Null)");
@@ -212,6 +212,27 @@ int main(int argc,char** argv) {
         "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.seq WHERE d.seq IS NOT NULL"}) {
         error=0;try { execute(unsafe); } catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
     }
+    // Same physical Currency tick storage now copies exact signed 64-bit
+    // values, never going through double. The older non-money lane stays
+    // checked, and a bad source value rolls the whole action back.
+    assert(sql.exec("SAVEPOINT exact_joined_currency"));
+    assert(sql.exec("INSERT INTO day_source(stamp,seq,amount) VALUES('2026-01-02 00:00:00',33,9223372036854775807)"));
+    execute("UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq,d.amount=s.amount");
+    assert(database->member("RecordsAffected",{}).asNumber()==2);
+    assert(sql.exec("SELECT seq,amount,typeof(amount) FROM day_target ORDER BY stamp") && sql.next());
+    assert(sql.value(0).toInt()==22 && sql.value(1).toLongLong()==-9007199254740993LL && sql.value(2).toString()=="integer");
+    assert(sql.next() && sql.value(0).toInt()==33 && sql.value(1).toLongLong()==9223372036854775807LL && sql.value(2).toString()=="integer");sql.finish();
+    assert(sql.exec("UPDATE day_source SET amount=CASE seq WHEN 22 THEN -9223372036854775808 ELSE NULL END"));
+    execute("UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE d.seq IS NOT NULL");
+    assert(sql.exec("SELECT amount,typeof(amount) FROM day_target ORDER BY stamp") && sql.next());
+    assert(sql.value(0).toLongLong()==(-9223372036854775807LL-1) && sql.value(1).toString()=="integer");assert(sql.next() && sql.value(0).isNull());sql.finish();
+    assert(sql.exec("UPDATE day_source SET amount=CASE seq WHEN 22 THEN 10001 ELSE 1.5 END"));
+    error=0;try {execute("UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount");}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==13);
+    assert(sql.exec("SELECT amount FROM day_target ORDER BY stamp") && sql.next() && sql.value(0).toLongLong()==(-9223372036854775807LL-1) && sql.next() && sql.value(0).isNull());sql.finish();
+    assert(sql.exec("UPDATE day_source SET amount=10001"));assert(sql.exec("INSERT INTO day_source(stamp,seq,amount) VALUES('2026-01-02 00:00:00',33,10002)"));
+    error=0;try {execute("UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount");}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    assert(sql.exec("SELECT amount FROM day_target ORDER BY stamp") && sql.next() && sql.value(0).toLongLong()==(-9223372036854775807LL-1) && sql.next() && sql.value(0).isNull());sql.finish();
+    assert(sql.exec("ROLLBACK TO exact_joined_currency") && sql.exec("RELEASE exact_joined_currency"));
     assert(sql.exec("CREATE TEMP TABLE day_source(stamp DATETIME,seq INTEGER4)"));
     error=0;try { execute("UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq"); }
     catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
