@@ -89,8 +89,42 @@ int main(int argc,char** argv) {
     assert(database->member("RecordsAffected",{}).asNumber()==1);
     assert(sql.exec("SELECT id,value FROM outer_right ORDER BY id") && sql.next() && sql.value(1).toInt()==66);
     assert(sql.next() && sql.value(0).toInt()==3 && sql.value(1).toInt()==9 && !sql.next()); sql.finish();
+    // The presence proof may be a required conjunct, including within
+    // parentheses. Other criteria retain their real SQL/parameter semantics.
+    assert(sql.exec("SAVEPOINT conjunctive_outer"));
+    execute("UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=41 WHERE r.id IS NOT NULL AND (((l.id) IS NOT NULL) AND (r.value=66 OR r.id=3))");
+    assert(database->member("RecordsAffected",{}).asNumber()==1);
+    assert(sql.exec("SELECT id,value FROM outer_left ORDER BY id") && sql.next() && sql.value(1).toInt()==41);
+    assert(sql.next() && sql.value(0).toInt()==2 && sql.value(1).toInt()==7 && !sql.next());sql.finish();
+    auto filtered=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string(
+        "PARAMETERS [minimum] Long; UPDATE outer_left AS l LEFT JOIN outer_right AS r ON l.id=r.id SET r.value=l.value WHERE ((l.value >= [minimum]) AND (r.id IS NOT NULL));")}).object;
+    filtered->member("Parameters",{VbaValue::string("minimum")}).object->assign("Value",VbaValue::numeric(40));
+    filtered->member("Execute",{});assert(filtered->member("RecordsAffected",{}).asNumber()==1);
+    assert(sql.exec("SELECT id,value FROM outer_right ORDER BY id") && sql.next() && sql.value(1).toInt()==41);
+    assert(sql.next() && sql.value(0).toInt()==3 && sql.value(1).toInt()==9 && !sql.next());sql.finish();
+    execute("UPDATE outer_left AS l LEFT JOIN outer_right AS r ON l.id=r.id SET r.value=99 WHERE r.id IS NOT NULL AND l.value>99");
+    assert(database->member("RecordsAffected",{}).asNumber()==0);
+    assert(sql.exec("ROLLBACK TO conjunctive_outer") && sql.exec("RELEASE conjunctive_outer"));
+    // The existence proof is not an authorization to write a different
+    // TEMP relation sharing the target's name.
+    assert(sql.exec("CREATE TEMP TABLE outer_left(id INTEGER PRIMARY KEY,value INTEGER)"));
+    assert(sql.exec("INSERT INTO temp.outer_left VALUES(1,111)"));
+    error=0;try { execute("UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE l.id IS NOT NULL AND r.id=1"); }
+    catch(const VbaRuntimeError& failure) {error=failure.number;}assert(error==3251);
+    assert(sql.exec("SELECT value FROM temp.outer_left") && sql.next() && sql.value(0).toInt()==111);sql.finish();
+    assert(sql.exec("SELECT value FROM main.outer_left WHERE id=1") && sql.next() && sql.value(0).toInt()==1);sql.finish();
+    assert(sql.exec("DROP TABLE temp.outer_left"));
+    assert(sql.exec("CREATE TEMP VIEW outer_left AS SELECT * FROM main.outer_left"));
+    error=0;try { execute("UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE l.id IS NOT NULL AND r.id=1"); }
+    catch(const VbaRuntimeError& failure) {error=failure.number;}assert(error==3251);
+    assert(sql.exec("DROP VIEW temp.outer_left"));
     for(const auto* unsafe:{
         "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE r.id IS NOT NULL",
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE (l.id IS NOT NULL OR r.id=3) AND r.id IS NOT NULL",
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE NOT (l.id IS NOT NULL AND r.id=1)",
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE NOT (l.id IS NOT NULL) AND r.id=1",
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE (r.id=1 AND l.id IS NOT NULL) OR r.id=3",
+        "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE r.id BETWEEN 1 AND l.id IS NOT NULL",
         "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE l.id IS NULL",
         "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE l.id IS NOT NULL OR r.id=3",
         "UPDATE outer_left AS l RIGHT JOIN outer_right AS r ON l.id=r.id SET l.value=3 WHERE (l.id IS NOT NULL) OR (r.id IS NOT NULL)",
@@ -172,6 +206,7 @@ int main(int argc,char** argv) {
     execute("UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq WHERE ((d.seq) Is Not Null)");
     assert(database->member("RecordsAffected",{}).asNumber()==1);
     for(const auto* unsafe:{
+        "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq WHERE d.seq IS NOT NULL AND s.amount<0",
         "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq WHERE d.amount IS NOT NULL",
         "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.amount WHERE d.seq IS NOT NULL",
         "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.seq WHERE d.seq IS NOT NULL"}) {

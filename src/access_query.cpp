@@ -1677,26 +1677,64 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
         else if (symbol(tokens[where],")")) --depth;
         if (!depth && word(where,"WHERE")) break;
     }
-    // Only the entire predicate "target.field IS NOT NULL" proves that
-    // an outer join cannot select a missing target. Accept parentheses around
-    // the field and the predicate, without discarding other Boolean operators.
-    const auto notNullField=[&]() -> qsizetype {
-        auto i=where+1;
+    // Recognize an exact qualified presence test, including the legacy
+    // parentheses around its field/predicate. Keep this strict form for the
+    // separate exact-Currency action lane.
+    const auto notNullFieldIn=[&](qsizetype begin,qsizetype finish) -> qsizetype {
+        auto i=begin;
         const auto skip=[&](const char* punctuation) {
-            const auto begin=i;
-            while(i<end && symbol(tokens[i],punctuation)) ++i;
-            return i-begin;
+            const auto first=i;
+            while(i<finish && symbol(tokens[i],punctuation)) ++i;
+            return i-first;
         };
         const auto opens=skip("(");
         const auto field=i;
-        if(i+3>end || !name(i) || !symbol(tokens[i+1],".") || !name(i+2)) return -1;
+        if(i+3>finish || !name(i) || !symbol(tokens[i+1],".") || !name(i+2)) return -1;
         i+=3;
         const auto closes=skip(")");
-        if(closes>opens || !word(i,"IS") || !word(i+1,"NOT") || !word(i+2,"NULL")) return -1;
+        if(closes>opens || i+3>finish || !word(i,"IS") || !word(i+1,"NOT") || !word(i+2,"NULL")) return -1;
         i+=3;
         const auto remaining=skip(")");
-        return i==end && closes+remaining==opens ? field : -1;
-    }();
+        return i==finish && closes+remaining==opens ? field : -1;
+    };
+    const auto notNullField=notNullFieldIn(where+1,end);
+    // A qualified presence test is also sufficient when it is a mandatory
+    // conjunct of the entire predicate. Do not treat arbitrary mentions of
+    // IS NOT NULL as proof: an OR branch, a negation, a BETWEEN separator
+    // or a CASE body can change whether it must hold for selected rows.
+    const auto mandatoryPresence=[&](auto&& self,qsizetype begin,qsizetype finish,
+                                        const QString& alias,int nesting) -> bool {
+        if(begin>=finish || nesting>32) return false;
+        const auto simple=notNullFieldIn(begin,finish);
+        if(simple>=0) return tokens[simple].value.compare(alias,Qt::CaseInsensitive)==0;
+        int depth=0;qsizetype firstClose=-1;
+        QVector<qsizetype> conjunctions;
+        for(auto i=begin;i<finish;++i) {
+            if(symbol(tokens[i],"(")) {++depth;continue;}
+            if(symbol(tokens[i],")")) {
+                if(--depth<0) return false;
+                if(!depth && firstClose<0) firstClose=i;
+                continue;
+            }
+            if(depth) continue;
+            if(word(i,"OR") || word(i,"XOR") || word(i,"EQV") || word(i,"IMP")
+                || word(i,"BETWEEN") || word(i,"CASE") || word(i,"WHEN") || word(i,"THEN") || word(i,"ELSE") || word(i,"END"))
+                return false;
+            if(word(i,"AND")) conjunctions.append(i);
+        }
+        if(depth) return false;
+        if(symbol(tokens[begin],"(") && firstClose==finish-1)
+            return self(self,begin+1,finish-1,alias,nesting+1);
+        // Only split an actual top-level AND expression. The retained SQL
+        // compiler still validates and executes every original term.
+        if(conjunctions.isEmpty()) return false;
+        auto first=begin;bool present=false;
+        for(const auto split:conjunctions) {
+            if(first>=split) return false;
+            present|=self(self,first,split,alias,nesting+1);first=split+1;
+        }
+        return first<finish && (present || self(self,first,finish,alias,nesting+1));
+    };
     struct Assignment { QString column; QString expression; };
     QVector<Assignment> assignments; QString targetAlias; QSet<QString> assigned;
     // When either relation stores Currency ticks, prove every operand against
@@ -1754,10 +1792,10 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
     const auto* target=targetAlias.compare(left.alias,Qt::CaseInsensitive)==0 ? &left : targetAlias.compare(right.alias,Qt::CaseInsensitive)==0 ? &right : nullptr;
     check(target);
     const bool optionalTarget=(side==JoinSide::Left && target!=&left) || (side==JoinSide::Right && target!=&right);
-    if(optionalTarget && (notNullField<0 || tokens[notNullField].value.compare(targetAlias,Qt::CaseInsensitive)!=0))
+    if(optionalTarget && !mandatoryPresence(mandatoryPresence,where+1,end,targetAlias,0))
         throw VbaRuntimeError(3251,"Joined UPDATE requires a non-null target predicate");
     if(checkedDb && side!=JoinSide::Inner) {
-        check(optionalTarget);
+        check(optionalTarget && notNullField>=0 && tokens[notNullField].value.compare(targetAlias,Qt::CaseInsensitive)==0);
         (void)directType(notNullField);
     }
     const auto action=updateSourceText(tokens,0,end);
@@ -2822,6 +2860,18 @@ QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
         throw VbaRuntimeError(3251,"Joined UPDATE requires a writable table target");
     }
     if (installAccessQueryViews(db)<0) throw VbaRuntimeError(3251,"Joined UPDATE query dependencies unavailable");
+    // The projected identity must resolve to the same physical main table
+    // as the UPDATE target. An equally named TEMP table/view could otherwise
+    // redirect the action and make a valid row identity belong to a different
+    // relation. Saved query views are valid sources, not writable targets.
+    QSqlQuery targetProof(db);
+    if(!targetProof.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
+                            "AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view'))"))
+        throw VbaRuntimeError(3146,"Joined UPDATE target metadata unavailable");
+    targetProof.addBindValue(plan.updateTarget);targetProof.addBindValue(plan.updateTarget);
+    if(!targetProof.exec()) throw VbaRuntimeError(3146,"Joined UPDATE target metadata unavailable");
+    if(!targetProof.next()) throw VbaRuntimeError(3251,"Joined UPDATE requires an unshadowed physical main table");
+    targetProof.finish();
     if(sqlUsesExactCurrencyStorage(db,plan.updateSource)) {
         const auto verified=compileJoinedUpdate(tokenize(plan.source),0,&db);
         if(verified.sql!=plan.sql || verified.updateSource!=plan.updateSource || verified.updateTarget!=plan.updateTarget

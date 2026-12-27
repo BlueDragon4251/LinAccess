@@ -16,14 +16,28 @@ actual target rows. These paths have native SQL assertions on independent
 expected values, including preserved LEFT/RIGHT rows and rollback.
 
 A target on the optional side of a LEFT or RIGHT JOIN needs an explicit
-non-null check. The entire WHERE condition must be a qualified field of
-that target followed by `IS NOT NULL`. Parentheses may wrap the field or
-predicate. A check on the preserved side cannot prove that the target exists.
-Disjunctions, calls, unqualified fields and `IS NULL` remain unsupported in
-this position. Tests exercise both directions and rollback on conflicting
-matches. No missing row is inserted.
+non-null check. A qualified target field followed by `IS NOT NULL` may be
+the entire WHERE condition or a mandatory conjunct of it. Parentheses may
+wrap the field, predicate and groups of AND-connected predicates. Additional
+criteria (including parameters and a parenthesized OR expression separate
+from the presence proof) are preserved and evaluated by the existing SQL
+compiler. A preserved-side condition alone cannot prove that the target
+exists. A guard inside a disjunction, negation, unqualified expression,
+or IS NULL test is not accepted. The proof deliberately refuses ambiguous
+top-level BETWEEN/CASE/other Boolean separators instead of treating their
+AND tokens as conjunctions. No missing row is inserted.
 
-For tables storing Currency ticks the extra check also requires two physical
+The destination must be an unshadowed physical main-schema table, verified
+after query-view installation. A same-named TEMP table or view is refused
+rather than allowing a valid presence test to redirect the UPDATE to a
+different physical row identity. Saved-query sources remain supported where
+previously available; saved-query destinations are still unsupported.
+Tests exercise both join directions, actual named QueryDef parameters,
+a zero-match action, duplicate-source rollback, rejection of disjunctions/
+negation/ambiguous BETWEEN, and unchanged main and TEMP rows after refusal.
+
+For tables storing Currency ticks the entire WHERE still must be the
+qualified presence check, with no additional criteria. This lane also requires two physical
 tables, one qualified equality, one qualified direct field copy, and a direct
 integer or date field for the presence test. No expressions or Currency
 operands are admitted to that path. The earlier checked INNER JOIN path still
@@ -40,3 +54,8 @@ of that name exists in the source files. The original INNER JOIN encounters
 conflicting values on the full data. Its separate test uses the unchanged
 statement with a unique technical match and the actual table definitions.
 It does not count towards the 86 executions or establish Access 2003 parity.
+
+The application rebuild and existing joined-update contracts passed locally.
+The actual original Kassa query inventory also passed (110.71 seconds total
+for both targets), maintaining the documented 78 standalone executions;
+full Access 2003 updateability and Windows reference parity remain open.
