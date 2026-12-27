@@ -109,5 +109,6 @@ private:
     void openExplorerItem(QTreeWidgetItem* item, int column);
     void openNavigatorQuery(const QString& name);
     void showExplorerContextMenu(const QPoint& position);
+    void showObjectDependencies(const QString& kind,const QString& name);
     void triggerExplorerAction(const QString& actionName);
 };

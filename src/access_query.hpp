@@ -7,6 +7,7 @@
 #include <QVariant>
 #include <QVector>
 #include <QPair>
+#include <optional>
 
 namespace linaccess {
 // Strict native-token comparison for guarded schema reconstruction; no SQL execution.
@@ -78,6 +79,9 @@ private:
 // Jet ANSI-89 strings, named PARAMETERS and basic LIKE patterns. Unsupported
 // grammar remains an explicit error; this is not a complete Jet SQL translator.
 QString accessLikePattern(const QString& value);
+// Lexically observed direct SELECT sources only; nullopt means an unproven
+// statement shape. Never prepares or evaluates projections, criteria or VBA.
+std::optional<QStringList> nativeSelectSourceReferences(const QString& source);
 // Checked single predicate compiled through the Jet adapter, without extra clauses.
 QString accessWhereClause(const QString& criteria);
 // Bounded scalar domain expression; no clauses, aggregates or unregistered calls.

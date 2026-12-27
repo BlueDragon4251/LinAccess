@@ -22,6 +22,7 @@
 #include "native_macro_editor_draft.hpp"
 #include "native_macro_argument_editor.hpp"
 #include "native_macro_storage.hpp"
+#include "native_object_dependencies.hpp"
 #include "native_module_definition.hpp"
 #include "native_standard_module_host.hpp"
 #include "native_form_event_editor.hpp"
@@ -387,6 +388,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         findNext->setEnabled(view && view->hasFindText() && !QApplication::activeModalWidget());
     });
     auto* viewMenu=menuBar()->addMenu("&Ansicht");viewMenu->setObjectName("native-view-menu");
+    auto* dependencies=viewMenu->addAction("Objektabhängigkeiten anzeigen...");dependencies->setObjectName("native-object-dependencies");
+    const auto canDependencies=[this] {const auto* item=explorer_->currentItem();return db_.isOpen() && item && !QApplication::activeModalWidget() && QSet<QString>{"table","query","form","report"}.contains(item->data(0,Qt::UserRole).toString());};
+    const auto updateDependencies=[dependencies,canDependencies] {dependencies->setEnabled(canDependencies());};
+    updateDependencies();connect(explorer_,&QTreeWidget::currentItemChanged,this,updateDependencies);connect(viewMenu,&QMenu::aboutToShow,this,updateDependencies);
+    connect(dependencies,&QAction::triggered,this,[this,canDependencies] {if(canDependencies()) {const auto* item=explorer_->currentItem();showObjectDependencies(item->data(0,Qt::UserRole).toString(),item->text(0));}});
+
     auto* objectMenu=menuBar()->addMenu("&Einfügen");
     objectMenu->setObjectName("project-insert-menu");
     toolbar->addSeparator();
@@ -2145,6 +2152,7 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
     QMap<QAction*,QString> operations;
     const auto append=[&](const QString& label,const QString& id) {auto* entry=menu.addAction(label);entry->setObjectName("navigator-"+id);operations.insert(entry,id);};
     if(kind=="table") {append("Felder bearbeiten...","native-table-fields-edit");append("Indizes bearbeiten...","native-table-indexes");}
+    if(QSet<QString>{"table","query","form","report"}.contains(kind)) append("Objektabhängigkeiten anzeigen...","native-object-dependencies");
     if(kind=="macro") append("Makro ausführen","native-macro-run");
     if(kind=="table" || kind=="query" || kind=="form" || kind=="report" || kind=="macro") {
         menu.addSeparator();append("Kopieren...","native-document-copy");
@@ -2179,6 +2187,28 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
         }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
     }
     else if(operations.contains(chosen)) triggerExplorerAction(operations.value(chosen));
+}
+
+void MainWindow::showObjectDependencies(const QString& kind,const QString& name) {
+    if(!hasProject() || QApplication::activeModalWidget()) return;
+    try {
+        const auto dependencies=linaccess::nativeObjectDependencies(db_,kind,name);
+        const auto readable=[](const QString& value) {
+            static const QMap<QString,QString> labels{{"table","Tabelle"},{"query","Abfrage"},{"form","Formular"},{"report","Bericht"},{"access_query","Archivierte Access-Abfrage"}};
+            return labels.value(value,value);
+        };
+        QDialog dialog(this);dialog.setObjectName("native-dependency-dialog");dialog.setWindowTitle("Objektabhängigkeiten: "+name);dialog.resize(720,460);
+        auto* layout=new QVBoxLayout(&dialog);auto* intro=new QLabel(readable(kind)+": "+name,&dialog);intro->setTextFormat(Qt::PlainText);intro->setWordWrap(true);layout->addWidget(intro);
+        auto* rows=new QTableWidget(dependencies.rows.size(),4,&dialog);rows->setObjectName("native-dependency-rows");rows->setHorizontalHeaderLabels({"Richtung","Objekttyp","Name","Befund"});rows->setEditTriggers(QAbstractItemView::NoEditTriggers);rows->setSelectionBehavior(QAbstractItemView::SelectRows);
+        rows->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);rows->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);layout->addWidget(rows,1);
+        for(int i=0;i<dependencies.rows.size();++i) {
+            const auto& row=dependencies.rows[i];const QStringList cells{row.direction,readable(row.kind),row.name,row.status};
+            for(int j=0;j<cells.size();++j) rows->setItem(i,j,new QTableWidgetItem(cells[j]));
+        }
+        auto* status=new QLabel((dependencies.rows.isEmpty() ? QString("Keine direkten Verweise in den ausgewerteten Entwürfen gefunden.\n") : QString{})+(dependencies.selectedSourceUnknown ? QString("Die Datenquelle des gewählten Entwurfs konnte nicht eindeutig ausgewertet werden.\n") : QString{})+QString("%1 nicht ausgewertete native Entwürfe. VBA, Makros, importierte Entwürfe, Steuerelementausdrücke und indirekte Verweise werden nicht geprüft. Namen und gespeicherte Definitionen bleiben unverändert.").arg(dependencies.unexamined),&dialog);status->setObjectName("native-dependency-status");status->setTextFormat(Qt::PlainText);status->setWordWrap(true);layout->addWidget(status);
+        auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);layout->addWidget(close);
+        dialog.exec();
+    }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
 }
 
 void MainWindow::openExplorerItem(QTreeWidgetItem* item, int) {

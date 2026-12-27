@@ -1850,6 +1850,55 @@ bool equivalentNativeSchemaSql(const QString& left,const QString& right) {
     return true;
 }
 QString accessLikePattern(const QString& value) { return pattern(value); }
+std::optional<QStringList> nativeSelectSourceReferences(const QString& source) {
+    if(source.size()>65536 || source.contains(QChar::Null) || !source.isValidUtf16()) return {};
+    try {
+        auto tokens=tokenize(source,false,true);normalizeRelationNames(tokens);
+        if(tokens.isEmpty() || tokens.size()>16384) return {};
+        qsizetype start=0,end=tokens.size();const auto word=[&](qsizetype at,const char* text) {
+            return at>=0 && at<tokens.size() && tokens[at].kind==Token::Word && tokens[at].value.compare(text,Qt::CaseInsensitive)==0;
+        };
+        if(word(0,"PARAMETERS")) {
+            int nesting=0;for(start=1;start<end;++start) {
+                if(symbol(tokens[start],"(")) ++nesting;else if(symbol(tokens[start],")") && --nesting<0) return {};
+                else if(!nesting && symbol(tokens[start],";")) {++start;break;}
+            }
+        }
+        if(!word(start,"SELECT")) return {};
+        if(symbol(tokens[end-1],";")) --end;
+        if(start+1>=end) return {};
+        qsizetype from=-1,fromEnd=end;int depth=0;
+        for(auto i=start+1;i<end;++i) {
+            if(symbol(tokens[i],"(")) {++depth;if(depth>32) return {};continue;}
+            if(symbol(tokens[i],")")) {if(--depth<0) return {};continue;}
+            if(symbol(tokens[i],";") || word(i,"SELECT") || word(i,"UNION") || word(i,"INTERSECT") || word(i,"EXCEPT") || word(i,"INTO") || word(i,"PIVOT") || word(i,"TRANSFORM")) return {};
+            if(!depth && word(i,"FROM")) {if(from>=0 || i==start+1) return {};from=i;continue;}
+            if(!depth && from>=0 && fromEnd==end && (word(i,"WHERE") || word(i,"GROUP") || word(i,"HAVING") || word(i,"ORDER") || word(i,"LIMIT"))) fromEnd=i;
+        }
+        if(depth) return {};
+        if(from<0) return QStringList{};
+        if(from+1>=fromEnd) return {};
+        QStringList result;
+        const auto add=[&](qsizetype position) {
+            while(position<fromEnd && symbol(tokens[position],"(")) ++position;
+            if(position>=fromEnd || (tokens[position].kind!=Token::Word && tokens[position].kind!=Token::Identifier) || tokens[position].value.isEmpty()) return false;
+            if(tokens[position].kind==Token::Word && expressionBoundary(tokens,position)) return false;
+            if(position+1<fromEnd && (symbol(tokens[position+1],".") || symbol(tokens[position+1],"("))) return false;
+            if(!result.contains(tokens[position].value,Qt::CaseInsensitive)) result.append(tokens[position].value);
+            return result.size()<=128;
+        };
+        if(!add(from+1)) return {};
+        // Explicit JOIN relations are visible even in a parenthesized Access
+        // join group. Refuse comma-source lists, external IN clauses and
+        // subqueries rather than guessing an incomplete dependency set.
+        for(auto i=from+1;i<fromEnd;++i) {
+            if(symbol(tokens[i],",") || word(i,"IN")) return {};
+            if(word(i,"JOIN") && !add(i+1)) return {};
+        }
+        return result;
+    } catch(const std::exception&) {return {};}
+}
+
 namespace {
 void adaptCounterDdl(QVector<Token>& tokens,qsizetype pos,AccessQueryPlan& plan) {
     const auto word=[&](qsizetype at,const char* text){return at<tokens.size() && tokens[at].kind==Token::Word && tokens[at].value.compare(text,Qt::CaseInsensitive)==0;};

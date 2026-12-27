@@ -3492,6 +3492,38 @@ End
     for(const auto& name:{"Author group","Group renamed","RUNTIME group","Macro administrator","Macro action renamed","Active macro"}) assert(window.deleteDatabaseObject(4,name).value("error").toInt()==0);
     assert(check.prepare("DELETE FROM main._la_access_artifacts WHERE id=?"));check.addBindValue(archivedMacro);assert(check.exec());check.finish();
     assert(check.exec("DROP TABLE macro_admin_rows"));check.finish();
+    // Display observed native project dependencies without executing SQL,
+    // rewriting caller code or treating unknown scopes as absent.
+    assert(linaccess::nativeSelectSourceReferences("SELECT 'FROM fake' AS label FROM [author_detail] WHERE note='JOIN fake'")==std::optional<QStringList>{QStringList{"author_detail"}});
+    assert(!linaccess::nativeSelectSourceReferences("SELECT * FROM (SELECT * FROM author_detail) AS x"));
+    assert(!linaccess::nativeSelectSourceReferences("SELECT * FROM author_detail UNION SELECT * FROM author_detail"));
+    assert(linaccess::nativeSelectSourceReferences("SELECT 1")==std::optional<QStringList>{QStringList{}});
+    QTimer::singleShot(0,&window,[&] {auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d && d->objectName()=="native-query-designer");d->findChild<QLineEdit*>("native-query-name")->setText("Dependency SELECT");d->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("SELECT id,note FROM author_detail ORDER BY id");d->findChild<QPushButton*>("native-query-save")->click();});
+    action(window,"+ Abfrage")->trigger();
+    QTimer::singleShot(0,&window,[&] {auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d && d->objectName()=="native-form-designer");d->findChild<QLineEdit*>("native-form-name")->setText("Dependency form");d->findChild<QComboBox*>("native-form-source")->setCurrentText("Dependency SELECT");auto* fields=d->findChild<QListWidget*>("native-form-fields");assert(fields && fields->count()==2);for(int i=0;i<fields->count();++i) if(fields->item(i)->data(Qt::UserRole).toString()=="note") fields->item(i)->setCheckState(Qt::Checked);d->findChild<QPushButton*>("native-form-save")->click();});
+    action(window,"+ Formular")->trigger();
+    QTimer::singleShot(0,&window,[&] {auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d && d->objectName()=="native-report-designer");d->findChild<QLineEdit*>("native-report-name")->setText("Dependency report");d->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT id,note FROM [Dependency SELECT] ORDER BY id");d->findChild<QLineEdit*>("native-report-footer-expression")->setText("=Count(*)");d->findChild<QPushButton*>("native-report-save")->click();});
+    action(window,"+ Bericht")->trigger();
+    linaccess::storeNativeMacro(db,"Dependency macro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","OpenQuery"},{"arguments",QJsonArray{"Dependency SELECT",0,2}}}}}});
+    action(window,"Aktualisieren")->trigger();
+    const auto boundForm=definition("form","Dependency form"),boundReport=definition("report","Dependency report"),boundMacro=definition("macro","Dependency macro");assert(!boundForm.isEmpty() && !boundReport.isEmpty() && !boundMacro.isEmpty());
+    auto* dependencyAction=window.findChild<QAction*>("native-object-dependencies");assert(dependencyAction);
+    const auto expectDependencies=[&](const QString& kind,const QString& name,const QSet<QString>& expected) {
+        find(kind,name);assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection) && dependencyAction->isEnabled());
+        QTimer::singleShot(0,&window,[&] {auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d && d->objectName()=="native-dependency-dialog");auto* grid=d->findChild<QTableWidget*>("native-dependency-rows");assert(grid);QSet<QString> actual;for(int i=0;i<grid->rowCount();++i) actual.insert(grid->item(i,0)->text()+"|"+grid->item(i,2)->text()+"|"+grid->item(i,3)->text());assert(actual==expected);assert(d->findChild<QLabel*>("native-dependency-status")->text().contains("VBA, Makros"));d->reject();});
+        dependencyAction->trigger();
+    };
+    expectDependencies("query","Dependency SELECT",QSet<QString>{"Verwendet|author_detail|Direkt","Verwendet von|Dependency form|Direkt","Verwendet von|Dependency report|Direkt"});
+    // Default rename remains reference-preserving, not an implicit global
+    // AutoCorrect. The graph honestly detects broken direct sources.
+    commands->member("Rename",{VbaValue::string("Dependency renamed"),VbaValue::integer(1),VbaValue::string("Dependency SELECT")});
+    assert(definition("form","Dependency form")==boundForm && definition("report","Dependency report")==boundReport && definition("macro","Dependency macro")==boundMacro);
+    expectDependencies("form","Dependency form",QSet<QString>{"Verwendet|Dependency SELECT|Nicht gefunden"});
+    expectDependencies("report","Dependency report",QSet<QString>{"Verwendet|Dependency SELECT|Nicht gefunden"});
+    commands->member("Rename",{VbaValue::string("Dependency SELECT"),VbaValue::integer(1),VbaValue::string("Dependency renamed")});
+    open("form","Dependency form");auto dependencyForm=locate("Dependency form");assert(dependencyForm->hasDataSource());auto* boundNote=dependencyForm->findChild<QLineEdit*>("access-control-note");assert(boundNote && boundNote->text()=="alpha");assert(dependencyForm->close());dispose();
+    open("report","Dependency report");auto dependencyReport=locate("Dependency report");assert(dependencyReport->hasDataSource() && makePreviewControlsObject(*dependencyReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==4);assert(dependencyReport->close());dispose();
+    assert(window.deleteDatabaseObject(2,"Dependency form").value("error").toInt()==0 && window.deleteDatabaseObject(3,"Dependency report").value("error").toInt()==0 && window.deleteDatabaseObject(4,"Dependency macro").value("error").toInt()==0 && window.deleteDatabaseObject(1,"Dependency SELECT").value("error").toInt()==0);
     // Rename a configured startup form and preserve that exact setting in the
     // same mutation. A running form cannot be renamed or deleted.
     linaccess::saveNativeStartupForm(db,{},"Entry copy");
