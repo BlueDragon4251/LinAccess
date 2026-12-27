@@ -17,7 +17,7 @@ controls referring to the running control see the prefix while rendering. The
 original current record and control values are restored afterward. Export still
 uses the existing temporary-file/atomic-target path.
 
-Running aggregates in headers/footers, arbitrary calculated running
+Running aggregates in headers and general footers, arbitrary calculated running
 sources and unconverted Null source values remain refused. A bounded existing
 calculated source accepts numeric arithmetic, CCur and explicit Nz over
 proven source fields; that path is not a full expression grammar. This
@@ -96,3 +96,15 @@ of silently guessing its contribution. The simple generated expressions also
 permit an empty report when the physical numeric source field is unambiguous.
 Other calculated running expressions still need actual row evaluation. This
 is explicit native authoring support, not an Access 2003 Null-behavior oracle.
+
+## Cumulative group footer sums
+
+Explicit Over All (`RunningSum=2`) on a group footer textbox with an
+unambiguous `=Sum([numeric field])` now accumulates each completed group
+subtotal at that level in actual sorted group order. The group designer
+exposes the optional cumulative setting; ordinary group footer totals stay
+unchanged. Exact Currency/Decimal state is reused and repeated printing never
+adds a group twice. Groups may contain individual Null values, which the
+ordinary Sum ignores; an all-Null group is still refused rather than guessing
+its running result. Other footer expressions, Over Group on footers, general
+header/footer running controls and footer CanGrow remain outside this scope.

@@ -2804,7 +2804,7 @@ void AccessFormPreview::loadRecord() {
         const int row=currentRecordIndex_-1;
         if(row<0 || row>=it.value().size()) continue;
         auto* widget=controls_.value(it.key()).data();const auto& value=*it.value()[row];
-        if(widget) {widget->setProperty("la_calculation_error",0);widget->setProperty("la_error_number",0);widget->setProperty("la_null",false);widget->setProperty("la_vba_kind",static_cast<int>(value.kind));}
+        if(widget) {widget->setProperty("la_calculation_error",0);widget->setProperty("la_error_number",0);widget->setProperty("la_null",value.kind==linaccess::VbaValue::Kind::Null);widget->setProperty("la_vba_kind",static_cast<int>(value.kind));}
         displayFormattedControl(widget,it.key(),value,QString::fromStdString(value.asText()));
     }
     dirty_ = false; insertionStarted_=false; pendingControls_.clear(); editOriginals_.clear();
@@ -3425,7 +3425,7 @@ linaccess::VbaValue AccessFormPreview::calculatedControlValue(const QString& nam
         calculatingControls_.insert(key);
         QString expression;bool running=false;
         for (const auto& control : layout_.controls)
-            if (control.name.compare(name,Qt::CaseInsensitive)==0) {expression=control.controlSource.trimmed().mid(1);running=layout_.kind==linaccess::AccessDocumentKind::Report && control.runningSum;}
+            if (control.name.compare(name,Qt::CaseInsensitive)==0) {expression=control.controlSource.trimmed().mid(1);running=layout_.kind==linaccess::AccessDocumentKind::Report && control.runningSum && control.section=="Section";}
         linaccess::VbaValue value;
         if(running) {
             // A calculated running control may share its name with the

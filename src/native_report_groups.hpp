@@ -1,6 +1,7 @@
 #pragma once
 #include "vba_expression.hpp"
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QJsonObject>
 #include <QSet>
 #include <QStringList>
@@ -25,7 +26,16 @@ inline bool nativeReportGroupModeSupported(QString type,int mode,int interval,st
     if(mode==8) return interval<=60 && 60%interval==0;
     return false;
 }
-struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1},keepTogether{};};
+// Only a single, unambiguous numeric Sum([field]) is supported for a
+// cumulative group footer. Ordinary non-running footer expressions are unchanged.
+inline int nativeReportFooterSumColumn(const QString& expression,const QStringList& columns,const QVector<QString>& types) {
+    static const QRegularExpression sum(R"(^=\s*Sum\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$)",QRegularExpression::CaseInsensitiveOption);
+    const auto match=sum.match(expression.trimmed());if(!match.hasMatch())return -1;
+    int column=-1;for(int i=0;i<columns.size();++i)if(columns[i].compare(match.captured(1),Qt::CaseInsensitive)==0){if(column>=0)return -1;column=i;}
+    static const QSet<QString> numeric{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","REAL","DOUBLE","SINGLE_REAL","CURRENCY_REAL","CURRENCY_TICKS","DECIMAL_EXACT"};
+    return column>=0 && numeric.contains(types.value(column).trimmed().toUpper())?column:-1;
+}
+struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1},keepTogether{};bool footerRunningSum{};};
 inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue& value,const QStringList& columns,const QVector<QString>& types={},std::optional<int> dateGrouping={}) {
     if(value.isUndefined()) return {};
     if(!value.isArray() || value.toArray().size()>10) throw VbaRuntimeError(3251,"Native report grouping requires at most ten levels");
@@ -41,6 +51,10 @@ inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue&
         if(fields.contains(field.toCaseFolded())) throw VbaRuntimeError(5,"Duplicate native report group field");fields.insert(field.toCaseFolded());
         const auto expression=item.value("footer_expression").toString().trimmed();
         if((!expression.isEmpty() && !expression.startsWith('=')) || expression.size()>32768 || expression.contains('\n') || expression.contains('\r') || expression.contains(QChar(0))) throw VbaRuntimeError(5,"Group footer calculation must be a single expression starting with equals");
+        const auto footerRunningValue=item.value("footer_running_sum");
+        if(!footerRunningValue.isUndefined() && !footerRunningValue.isBool())throw VbaRuntimeError(5,"Invalid group footer running sum setting");
+        const bool footerRunning=footerRunningValue.toBool();
+        if(footerRunning && nativeReportFooterSumColumn(expression,columns,types)<0)throw VbaRuntimeError(3251,"Running group footer requires Sum([numeric field])");
         const bool repeat=item.value("repeat_header").toBool();if(repeat && !item.value("header").toBool(true)) throw VbaRuntimeError(5,"Repeating group header requires a header");
         const auto onValue=item.value("group_on"),intervalValue=item.value("group_interval");
         const int groupOn=onValue.isUndefined()?0:onValue.toInt(-1);
@@ -54,7 +68,7 @@ inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue&
         if(!keepValue.isUndefined() && (!keepValue.isDouble() || keepValue.toDouble()!=keepTogether || keepTogether<0 || keepTogether>2))
             throw VbaRuntimeError(5,"Invalid report group KeepTogether setting");
         if((groupOn || keepTogether) && !item.value("header").toBool(true) && expression.isEmpty()) throw VbaRuntimeError(5,"Grouping mode or KeepTogether requires a group header or footer");
-        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat,groupOn,groupInterval,keepTogether});
+        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat,groupOn,groupInterval,keepTogether,footerRunning});
     }
     return groups;
 }

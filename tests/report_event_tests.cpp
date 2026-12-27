@@ -1152,6 +1152,30 @@ End)GROWING";
         assert(!calculatedRunning.exportReportPdf(runningPdf) && calculatedRunning.close());
         assert(runningProtected.open(QIODevice::ReadOnly) && runningProtected.readAll()==calculatedBytes);runningProtected.close();
         assert(query.exec("DROP TABLE native_running_values"));query.finish();
+        // Accumulate each actual group subtotal exactly once, in sorted
+        // group order, even when the underlying SELECT arrives reversed.
+        assert(query.exec("CREATE TABLE native_footer_money(id INTEGER PRIMARY KEY,grp TEXT,amount CURRENCY_TICKS)"));
+        assert(query.exec("INSERT INTO native_footer_money VALUES(1,'A',9007199254740993),(2,'A',1),(3,'B',10),(4,'B',NULL),(5,'C',-5),(6,'C',2)"));query.finish();
+        QJsonObject footerDefinition{{"sql","SELECT grp,amount FROM native_footer_money ORDER BY id DESC"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"footer_expression","=Sum([amount])"},{"footer_running_sum",true}}}}};
+        auto footerPacket=linaccess::nativeStoredReport("Cumulative group footers",footerDefinition,db);const auto footerLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(footerPacket.layout));bool foundFooter=false;for(const auto& control:footerLayout.controls)if(control.name=="native_group_footer_0"){assert(control.runningSum==2);foundFooter=true;}assert(foundFooter);
+        const auto footerPdf=output.filePath("cumulative-group-footers.pdf");
+        {
+            AccessFormPreview report(footerPacket.name,footerPacket.layout,footerPacket.code,db,nullptr,false,{}, {},0,-1,footerPacket.recordSource);
+            assert(report.hasDataSource() && report.exportReportPdf(footerPdf));
+            if(!reader.isEmpty()) {
+                const auto read=[&]{QProcess process;process.start(reader,{"-layout",footerPdf,"-"});assert(process.waitForFinished(10000) && process.exitCode()==0);return QString::fromUtf8(process.readAllStandardOutput());};
+                const auto text=read();int previous=-1;for(const QString amount:{QString("900719925474.0994"),QString("900719925474.1004"),QString("900719925474.1001")}) {assert(text.count(amount)==1 && text.indexOf(amount)>previous);previous=text.indexOf(amount);}
+                assert(report.exportReportPdf(footerPdf) && read()==text);
+            }
+            assert(report.close());
+        }
+        QFile previousFooter(footerPdf);assert(previousFooter.open(QIODevice::ReadOnly));const auto footerBytes=previousFooter.readAll();previousFooter.close();
+        assert(query.exec("INSERT INTO native_footer_money VALUES(7,'D',NULL)"));query.finish();
+        {AccessFormPreview report(footerPacket.name,footerPacket.layout,footerPacket.code,db,nullptr,false,{}, {},0,-1,footerPacket.recordSource);assert(!report.exportReportPdf(footerPdf) && report.close());}
+        assert(previousFooter.open(QIODevice::ReadOnly) && previousFooter.readAll()==footerBytes);previousFooter.close();
+        for(const auto& expression:{QString("=Count(*)"),QString("=Sum([grp])")}) {auto invalid=footerDefinition;auto groups=invalid["groups"].toArray();auto group=groups[0].toObject();group["footer_expression"]=expression;groups[0]=group;invalid["groups"]=groups;int error=0;try{(void)linaccess::nativeStoredReport("Invalid cumulative footer",invalid,db);}catch(const linaccess::VbaRuntimeError& e){error=e.number;}assert(error==3251);}
+        assert(query.exec("DROP TABLE native_footer_money"));query.finish();
+
         for(const auto& type:{QByteArray("BreakLevel"),QByteArray("breaklevel"),QByteArray("GroupLevel"),QByteArray("BreakHeader"),QByteArray("BreakFooter")}) {
             auto groupedSource=pagedSource;groupedSource.replace("Begin Report\n","Begin Report\nBegin "+type+"\nControlSource =\"id\"\nEnd\n");
             const auto groupedLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(groupedSource));assert(!groupedLayout.reportPrintLimitations.isEmpty());

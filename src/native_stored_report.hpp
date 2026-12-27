@@ -147,8 +147,9 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     lines<<"End";
     for(int level=groups.size()-1;level>=0;--level) if(!groups[level].footer.isEmpty()) {
         lines<<"Begin BreakFooter"<<"Name ="+quoted(unique("native_group_footer_section_"+QString::number(level)))<<"BreakLevel ="+QString::number(level)<<"Height =450"<<"KeepTogether =-1"
-            <<"Begin TextBox"<<"Name ="+quoted(unique("native_group_footer_"+QString::number(level)))<<"ControlSource ="+quoted(groups[level].footer)
-            <<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"FontWeight =700"<<"End"<<"End";
+            <<"Begin TextBox"<<"Name ="+quoted(unique("native_group_footer_"+QString::number(level)))<<"ControlSource ="+quoted(groups[level].footer);
+        if(groups[level].footerRunningSum)lines<<"RunningSum =2";
+        lines<<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"FontWeight =700"<<"End"<<"End";
     }
     if(!footerExpression.isEmpty())
         lines<<"Begin FormFooter"<<"Height =450"<<"ForceNewPage ="+QString::number(footerForce)

@@ -361,10 +361,22 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         if(!grouping->levels[level].header.isEmpty() || !grouping->levels[level].footer.isEmpty()) runningGroup=level;
     QMap<QString,QStringList> calculated;
     QStringList growers;
+    QMap<QString,QPair<int,int>> runningFooters; // control -> group level, physical source column
+    auto runningColumnTypes=dataColumnTypes_;runningColumnTypes.resize(dataColumns_.size());
+    for(int i=0;i<dataColumns_.size();++i)if(runningColumnTypes[i].isEmpty())runningColumnTypes[i]=dataTypes_.value(dataColumns_[i].toCaseFolded());
     for (const auto& control:layout_.controls) {
         if (control.type!="Label" && control.type!="TextBox" && control.type!="Rectangle"
             && control.type!="Line") return false;
-        if(control.runningSum && ((control.runningSum!=1 && control.runningSum!=2) || (control.runningSum==1 && runningGroup<0) || control.type!="TextBox" || control.section!="Section")) return false;
+        if(control.runningSum) {
+            if(control.type!="TextBox" || (control.runningSum!=1 && control.runningSum!=2))return false;
+            if(control.section=="Section") {if(control.runningSum==1 && runningGroup<0)return false;}
+            else {
+                int level=-1;for(int i=0;i<grouping->levels.size();++i)if(grouping->levels[i].footer==control.section)level=i;
+                const int column=linaccess::nativeReportFooterSumColumn(control.controlSource,dataColumns_,runningColumnTypes);
+                if(level<0 || control.runningSum!=2 || column<0 || control.canGrow)return false;
+                runningFooters.insert(control.name.toCaseFolded(),{level,column});
+            }
+        }
         if (control.canGrow) {
             // Running prefixes are completed before height planning. Unlike
             // general page-dependent expressions, their presentation is stable
@@ -455,6 +467,20 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if(!control.runningSum) continue;
             if(recordRows_.size()>1000000-prefixCells) return false;
             prefixCells+=recordRows_.size();
+            if(const auto footer=runningFooters.constFind(control.name.toCaseFolded());footer!=runningFooters.cend()) {
+                auto& values=reportRunningValues_[control.name.toCaseFolded()];
+                values.resize(recordRows_.size());const auto null=std::make_shared<linaccess::VbaValue>();for(auto& cell:values)cell=null;
+                linaccess::NativeReportAggregate cumulative("sum");const auto& ranges=grouping->ranges[footer->first];
+                const auto type=runningColumnTypes[footer->second];
+                for(int start=0;start<recordRows_.size();) {
+                    const auto range=ranges[start];if(range.first!=start || range.second<=start || range.second>recordRows_.size())return false;
+                    linaccess::NativeReportAggregate subtotal("sum");
+                    for(int row=start;row<range.second;++row)subtotal.add(linaccess::qtFieldValue(recordRows_[row][footer->second],type));
+                    const auto value=subtotal.result();if(value.kind!=linaccess::VbaValue::Kind::Number && value.kind!=linaccess::VbaValue::Kind::Currency && value.kind!=linaccess::VbaValue::Kind::Decimal)return false;
+                    cumulative.add(value);values[range.second-1]=std::make_shared<linaccess::VbaValue>(cumulative.result());start=range.second;
+                }
+                continue;
+            }
             auto field=control.controlSource.trimmed();
             const bool counter=field=="=1";
             std::string expression;
