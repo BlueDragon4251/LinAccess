@@ -133,6 +133,19 @@ stored name; duplicate names and stale SQL drafts are rejected.
 Parameter prompts recheck the project and source revision before
 execution. This is not general updatable-query compatibility.
 
+Native form and report designers distinguish creation from editing a
+saved definition. New names cannot silently overwrite a native object
+or an archived import, even with a different spelling of letter case.
+Stored names remain fixed in design view (rename through the
+Navigator); existing run-time documents must close normally first.
+Saving validates the exact stored design revision, including older
+JSON BLOB rows, before writing. A stale editor remains open so its
+changes can be recovered. An explicitly saved, independently validated
+report preview page setup is the only permitted concurrent metadata
+change and survives the designer save. New report previews cannot use
+an existing saved report's name. These guards do not implement general
+Access design-view or concurrent editing parity.
+
 The extended existing mainwindow_documents test creates a brand-new
 project through File → New and the real native designers, creates two
 tables with an enforced foreign key, stores a parameterized joined

@@ -1,6 +1,7 @@
 #pragma once
 #include "native_project_startup.hpp"
 #include "native_datasheet_page_store.hpp"
+#include "native_report_page_store.hpp"
 
 namespace linaccess {
 struct NativeDocumentRevision {
@@ -33,6 +34,46 @@ inline std::optional<NativeDocumentRevision> findNativeDocument(QSqlDatabase db,
     }
     if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Archive catalog could not be read completely");
     return found;
+}
+
+// Native designers create a new object only when its name is clear. Existing
+// definitions are saved against the exact captured catalog revision, never an
+// upsert of a name the user might have mistyped or another editor replaced.
+inline NativeDocumentRevision storeNativeDesign(QSqlDatabase db,const QString& kind,const QString& name,
+                                               const QJsonObject& definition,const std::optional<NativeDocumentRevision>& expected) {
+    if(kind!="form" && kind!="report") throw VbaRuntimeError(3251,"Dieser native Entwurfstyp wird nicht unterstützt.");
+    if(name.isEmpty() || name.trimmed()!=name || name.size()>64 || !name.isValidUtf16() || name.contains(QChar::Null) || name.contains('\n') || name.contains('\r'))
+        throw VbaRuntimeError(5,"Ungültiger Objektname.");
+    QSqlQuery query(db);
+    if(!query.exec("SAVEPOINT linaccess_designer_save")) throw VbaRuntimeError(3146,"Entwurf konnte nicht gesperrt werden.");
+    auto rollback=qScopeGuard([&] {query.finish();query.exec("ROLLBACK TO linaccess_designer_save");query.exec("RELEASE linaccess_designer_save");});
+    const auto current=findNativeDocument(db,kind,name);
+    auto stored=definition;
+    if(expected) {
+        if(expected->kind!=kind || expected->name!=name || !current || current->name!=name)
+            throw VbaRuntimeError(3420,"Gespeicherter Entwurf wurde geändert oder entfernt. Bitte neu öffnen.");
+        if(current->definition!=expected->definition) {
+            // Report preview has its own explicit page-setup save action. It
+            // is not part of the designer draft and must survive the design
+            // save, but no other concurrent design modification may be lost.
+            const auto prior=QJsonDocument::fromJson(expected->definition.toUtf8());const auto latest=QJsonDocument::fromJson(current->definition.toUtf8());
+            auto oldBody=prior.object(),newBody=latest.object();const auto oldPage=oldBody.take("page_setup"),newPage=newBody.take("page_setup");
+            if(kind!="report" || !prior.isObject() || !latest.isObject() || oldBody!=newBody || oldPage==newPage)
+                throw VbaRuntimeError(3420,"Gespeicherter Entwurf wurde geändert oder entfernt. Bitte neu öffnen.");
+            if(newPage.isUndefined()) stored.remove("page_setup");
+            else { (void)report_page_store::load(db,name);stored.insert("page_setup",newPage); }
+        }
+        query.prepare("UPDATE main._la_objects SET definition=? WHERE kind=? AND name=? AND CAST(definition AS TEXT)=?");
+        query.addBindValue(QString::fromUtf8(QJsonDocument(stored).toJson(QJsonDocument::Compact)));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(current->definition);
+    } else {
+        if(current) throw VbaRuntimeError(3012,"Der Objektname existiert bereits.");
+        query.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES(?,?,?)");
+        query.addBindValue(kind);query.addBindValue(name);query.addBindValue(QString::fromUtf8(QJsonDocument(stored).toJson(QJsonDocument::Compact)));
+    }
+    if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3146,"Entwurf konnte nicht gespeichert werden.");
+    query.finish();
+    if(!query.exec("RELEASE linaccess_designer_save")) throw VbaRuntimeError(3146,"Entwurf konnte nicht abgeschlossen werden.");
+    rollback.dismiss();return {kind,name,QString::fromUtf8(QJsonDocument(stored).toJson(QJsonDocument::Compact))};
 }
 
 enum class NativeDocumentMutation { Copy, Rename, Delete };
@@ -68,8 +109,8 @@ inline QString changeNativeDocument(QSqlDatabase db,const NativeDocumentRevision
         query.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES(?,?,?)");
         query.addBindValue(expected.kind);query.addBindValue(destination);query.addBindValue(expected.definition);
     } else {
-        if(remove) query.prepare("DELETE FROM main._la_objects WHERE kind=? AND name=? AND definition=?");
-        else {query.prepare("UPDATE main._la_objects SET name=? WHERE kind=? AND name=? AND definition=?");query.addBindValue(destination);}
+        if(remove) query.prepare("DELETE FROM main._la_objects WHERE kind=? AND name=? AND CAST(definition AS TEXT)=?");
+        else {query.prepare("UPDATE main._la_objects SET name=? WHERE kind=? AND name=? AND CAST(definition AS TEXT)=?");query.addBindValue(destination);}
         query.addBindValue(expected.kind);query.addBindValue(expected.name);query.addBindValue(expected.definition);
     }
     if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3146,"Native document could not be changed");

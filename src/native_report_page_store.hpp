@@ -68,7 +68,7 @@ inline void save(QSqlDatabase database,const QString& name,const QPageLayout& la
         {"orientation",layout.orientation()==QPageLayout::Landscape ? 1 : 0},
         {"margins_mm",QJsonArray{margins.left(),margins.top(),margins.right(),margins.bottom()}}});
     QSqlQuery query(database);
-    if(!query.prepare("UPDATE main._la_objects SET definition=? WHERE kind='report' AND name=? AND definition=?"))
+    if(!query.prepare("UPDATE main._la_objects SET definition=? WHERE kind='report' AND name=? AND CAST(definition AS TEXT)=?"))
         throw VbaRuntimeError(3146,"Report page setup update unavailable");
     query.addBindValue(QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact)));
     query.addBindValue(row->name); query.addBindValue(row->raw);

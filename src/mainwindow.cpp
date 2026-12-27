@@ -3105,10 +3105,23 @@ void MainWindow::editQuery(const QString& existingName) {
 }
 
 void MainWindow::editForm(const QString& existingName) {
-    if (!hasProject() || property("la_module_project_closing").toBool()) return;
-    const auto old = existingName.isEmpty() ? QJsonObject{} : objectDefinition("form", existingName);
+    if (!hasProject() || QApplication::activeModalWidget() || property("la_module_project_closing").toBool()) return;
     const QPointer<MainWindow> owner=this;const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
     const auto checkProject=[owner,identity,generation]{if(!owner || !owner->db_.isOpen() || owner->db_.databaseName()!=identity || owner->property("la_project_generation")!=generation)throw linaccess::VbaRuntimeError(3420,"Das Formular gehört nicht mehr zum aktuellen Projekt.");};
+    auto revision=std::make_shared<std::optional<linaccess::NativeDocumentRevision>>();QJsonObject old;QString canonical;
+    if(!existingName.isEmpty()) try {
+        *revision=linaccess::findNativeDocument(db_,"form",existingName);
+        if(!*revision) throw linaccess::VbaRuntimeError(7874,"Eigenes Formular wurde nicht gefunden.");
+        canonical=(**revision).name;
+        for(const auto& document:AccessFormPreview::projectDocuments(db_))
+            if(document && document->documentKind()==linaccess::AccessDocumentKind::Form && document->documentName().compare(canonical,Qt::CaseInsensitive)==0)
+                if(!document->close()) return;
+        checkProject();
+        if(AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Form,canonical)) throw linaccess::VbaRuntimeError(3251,"Formular zuerst vollständig schließen.");
+        const auto current=linaccess::findNativeDocument(db_,"form",canonical);
+        if(!current || current->name!=canonical || current->definition!=(**revision).definition) throw linaccess::VbaRuntimeError(3420,"Gespeicherter Entwurf wurde geändert. Bitte neu öffnen.");
+        const auto decoded=QJsonDocument::fromJson(current->definition.toUtf8());if(!decoded.isObject()) throw linaccess::VbaRuntimeError(3251,"Ungültiger Formularentwurf.");old=decoded.object();
+    }catch(const std::exception& error) {if(owner) messageError(this,QString::fromUtf8(error.what()));return;}
     auto visual=std::make_shared<QJsonObject>(old.value("visual_query").toObject());
     const auto hash=[](const QString& value){return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(),QCryptographicHash::Sha256).toHex());};
     QJsonObject formEvents;QMap<QString,QMap<QString,QString>> priorFieldEvents;int formTimerInterval=0;
@@ -3120,19 +3133,16 @@ void MainWindow::editForm(const QString& existingName) {
         QStringList names;for(const auto& value:old.value("fields").toArray()) names.append(value.toString());priorFieldEvents=linaccess::nativeFieldEventOverrides(old.value("field_events"),names);
     } catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));return;}
 
-    if(!existingName.isEmpty()) for(const auto& document:AccessFormPreview::projectDocuments(db_))
-        if(document && document->documentKind()==linaccess::AccessDocumentKind::Form && document->documentName().compare(existingName,Qt::CaseInsensitive)==0)
-            if(!document->close()) return;
     NativeDesignerDialog dialog(this);
     dialog.setObjectName("native-form-designer");
     dialog.setWindowTitle("Formulardesigner — experimentelle VBA-Ereignislaufzeit");
-    tagProjectObject(&dialog,this,db_,"form",existingName);
+    tagProjectObject(&dialog,this,db_,"form",canonical);
     dialog.resize(820, 690);
     auto* outer = new QVBoxLayout(&dialog);
-    auto* name = new QLineEdit(existingName, &dialog);
-    name->setObjectName("native-form-name"); name->setPlaceholderText("Formularname");
+    auto* name = new QLineEdit(canonical, &dialog);
+    name->setObjectName("native-form-name"); name->setPlaceholderText("Formularname");name->setMaxLength(64);name->setReadOnly(!canonical.isEmpty());
     outer->addWidget(name);
-    auto* caption=new QLineEdit(old.value("caption").toString(existingName),&dialog);
+    auto* caption=new QLineEdit(old.value("caption").toString(canonical),&dialog);
     caption->setObjectName("native-form-caption"); caption->setPlaceholderText("Formularüberschrift");
     outer->addWidget(caption);
     auto* source = new QComboBox(&dialog); source->setObjectName("native-form-source");
@@ -3308,7 +3318,7 @@ void MainWindow::editForm(const QString& existingName) {
             lines << "Noch nicht implementierte Abhängigkeit: " + QString::fromStdString(issue);
         findings->setPlainText(lines.join('\n'));
     });
-    connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,visual,hash,checkProject] {
+    connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,visual,hash,checkProject,revision] {
         try{checkProject();}catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));return;}
         QJsonArray chosen; QJsonObject captions,positions,eventBindings;
         for(int index=0;index<fields->count();++index) if(fields->item(index)->checkState()==Qt::Checked) {
@@ -3317,8 +3327,7 @@ void MainWindow::editForm(const QString& existingName) {
             if(!position.isEmpty()) positions.insert(field,position);
             const auto events=fields->item(index)->data(Qt::UserRole+2).toJsonObject();if(!events.isEmpty()) eventBindings.insert(field.toCaseFolded(),events);
         }
-        auto content=old; const auto savedName=dialog.property("la_editor_saved_name").toString();
-        if(!savedName.isEmpty()) { const auto latest=objectDefinition("form",savedName); if(!latest.isEmpty()) content=latest; }
+        auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool sameFormatSource=content.value("table").toString()==source->currentText();
         const auto previousFormats=sameFormatSource ? content.value("field_formats").toObject() : QJsonObject{};
         QJsonObject formats;QMap<QString,linaccess::NativeFieldDisplayProperties> inherited;
@@ -3332,12 +3341,15 @@ void MainWindow::editForm(const QString& existingName) {
         content.insert("controls",extraControls);
         content.insert("events",formEvents);content.insert("field_events",eventBindings);content.insert("timer_interval",formTimerInterval);
         content.insert("original_vba_base64",QString::fromLatin1(importedBytes->toBase64())); content.insert("language","vba_subset_experimental");
-        try { (void)linaccess::nativeStoredForm(name->text(),content,db_); }
-        catch(const std::exception& error) { messageError(&dialog,QString::fromUtf8(error.what())); return; }
-        if(saveObject("form",name->text(),content)) {
-            tagProjectObject(&dialog,this,db_,"form",name->text()); completeDesignerSave(dialog,name->text());
+        try {
+            const auto candidate=name->text().trimmed();
+            (void)linaccess::nativeStoredForm(candidate,content,db_);checkProject();
+            if(AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Form,candidate)) throw linaccess::VbaRuntimeError(3251,"Formular zuerst schließen.");
+            *revision=linaccess::storeNativeDesign(db_,"form",candidate,content,*revision);
+            name->setText((**revision).name);name->setReadOnly(true);refreshExplorer();
+            tagProjectObject(&dialog,this,db_,"form",(**revision).name);completeDesignerSave(dialog,(**revision).name);
             if(history) history->markSaved();
-        }
+        }catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     trackDesignerChanges(dialog);
     auto* historyButtons=new QHBoxLayout;outer->insertLayout(2,historyButtons);
@@ -3358,7 +3370,7 @@ void MainWindow::editForm(const QString& existingName) {
         checkProject();*visual=state.value("visual_query").toObject();
         const QSignalBlocker blockName(name),blockCaption(caption),blockSource(source),blockFields(fields),blockModel(fields->model()),blockCode(vba);
         const auto current=fields->currentItem() ? fields->currentItem()->data(Qt::UserRole).toString() : QString{};
-        name->setText(state.value("name").toString());caption->setText(state.value("caption").toString());
+        if(!name->isReadOnly()) name->setText(state.value("name").toString());caption->setText(state.value("caption").toString());
         source->setCurrentText(state.value("source").toString());populate();fields->clear();
         int selection=-1;
         for(const auto& value:state.value("fields").toArray()) {
@@ -3407,19 +3419,29 @@ void MainWindow::runReport(const QString& name) {
     } catch(const std::exception& error) { messageError(this,QString::fromUtf8(error.what())); }
 }
 void MainWindow::editReport(const QString& existingName) {
-    if (!hasProject() || property("la_module_project_closing").toBool()) return;
-    for (const auto& document:AccessFormPreview::projectDocuments(db_))
-        if (document && document->documentKind()==linaccess::AccessDocumentKind::Report && document->documentName().compare(existingName,Qt::CaseInsensitive)==0)
-            if (!document->close()) return;
-    const auto old=existingName.isEmpty() ? QJsonObject{} : objectDefinition("report",existingName);
+    if (!hasProject() || QApplication::activeModalWidget() || property("la_module_project_closing").toBool()) return;
     const QPointer<MainWindow> owner=this;const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
     const auto checkProject=[owner,identity,generation]{if(!owner || !owner->db_.isOpen() || owner->db_.databaseName()!=identity || owner->property("la_project_generation")!=generation)throw linaccess::VbaRuntimeError(3420,"Der Bericht gehört nicht mehr zum aktuellen Projekt.");};
+    auto revision=std::make_shared<std::optional<linaccess::NativeDocumentRevision>>();QJsonObject old;QString canonical;
+    if(!existingName.isEmpty()) try {
+        *revision=linaccess::findNativeDocument(db_,"report",existingName);
+        if(!*revision) throw linaccess::VbaRuntimeError(7874,"Eigener Bericht wurde nicht gefunden.");
+        canonical=(**revision).name;
+        for(const auto& document:AccessFormPreview::projectDocuments(db_))
+            if(document && document->documentKind()==linaccess::AccessDocumentKind::Report && document->documentName().compare(canonical,Qt::CaseInsensitive)==0)
+                if(!document->close()) return;
+        checkProject();
+        if(AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Report,canonical)) throw linaccess::VbaRuntimeError(3251,"Bericht zuerst vollständig schließen.");
+        const auto current=linaccess::findNativeDocument(db_,"report",canonical);
+        if(!current || current->name!=canonical || current->definition!=(**revision).definition) throw linaccess::VbaRuntimeError(3420,"Gespeicherter Entwurf wurde geändert. Bitte neu öffnen.");
+        const auto decoded=QJsonDocument::fromJson(current->definition.toUtf8());if(!decoded.isObject()) throw linaccess::VbaRuntimeError(3251,"Ungültiger Berichtsentwurf.");old=decoded.object();
+    }catch(const std::exception& error) {if(owner) messageError(this,QString::fromUtf8(error.what()));return;}
     auto visual=std::make_shared<QJsonObject>(old.value("visual_query").toObject());
     const auto hash=[](const QString& value){return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(),QCryptographicHash::Sha256).toHex());};
     NativeDesignerDialog dialog(this); dialog.setObjectName("native-report-designer");
-    dialog.setWindowTitle("Berichtsentwurf"); tagProjectObject(&dialog,this,db_,"report",existingName); dialog.resize(930,720);
+    dialog.setWindowTitle("Berichtsentwurf"); tagProjectObject(&dialog,this,db_,"report",canonical); dialog.resize(930,720);
     auto* outer=new QVBoxLayout(&dialog);
-    auto* name=new QLineEdit(existingName,&dialog); name->setObjectName("native-report-name"); name->setPlaceholderText("Berichtname"); outer->addWidget(name);
+    auto* name=new QLineEdit(canonical,&dialog); name->setObjectName("native-report-name"); name->setPlaceholderText("Berichtname");name->setMaxLength(64);name->setReadOnly(!canonical.isEmpty()); outer->addWidget(name);
     auto* title=new QLineEdit(old.value("title").toString(),&dialog); title->setObjectName("native-report-title"); title->setPlaceholderText("Überschrift"); outer->addWidget(title);
     auto* sql=new QPlainTextEdit(&dialog); sql->setObjectName("native-report-sql"); sql->setPlaceholderText("SQL-Datenquelle des Berichts"); sql->setPlainText(old.value("sql").toString()); outer->addWidget(sql,1);
     auto* design=new QPushButton("Datenquelle entwerfen…",&dialog);design->setObjectName("native-report-source-design");outer->addWidget(design);
@@ -3481,14 +3503,8 @@ void MainWindow::editReport(const QString& existingName) {
     auto* row=new QHBoxLayout; auto* preview=addButton(row,"Vorschau"); preview->setObjectName("native-report-preview");
     auto* pdf=addButton(row,"PDF exportieren"); auto* save=addButton(row,"Speichern"); save->setObjectName("native-report-save"); outer->addLayout(row);
     installDesignerSaveShortcut(dialog,save);
-    const auto definition=[this,&dialog,existingName,old,title,sql,vba,canGrow,runningField,runningMode,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject] {
-        checkProject();auto content=old;
-        auto savedName=dialog.property("la_editor_saved_name").toString();
-        if(savedName.isEmpty()) savedName=existingName;
-        if(!savedName.isEmpty()) {
-            const auto latest=objectDefinition("report",savedName);
-            if(!latest.isEmpty()) content=latest;
-        }
+    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision] {
+        checkProject();auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool changedSource=content.value("sql").toString()!=sql->toPlainText();
         if(changedSource || !content.contains("field_captions") || !content.contains("field_formats")) {
             QString table;try {table=linaccess::editableAccessQueryTable(db_,sql->toPlainText());}catch(const linaccess::VbaRuntimeError& error) {if(error.number!=3251) throw;}
@@ -3512,7 +3528,13 @@ void MainWindow::editReport(const QString& existingName) {
         content.insert("footer_force_new_page",footerBreak->currentIndex());
         content.insert("language","vba_subset_experimental"); return content;
     };
-    const auto packet=[this,name,definition] { return linaccess::nativeStoredReport(name->text().isEmpty() ? QString("Berichtsvorschau") : name->text(),definition(),db_); };
+    const auto packet=[this,name,definition,checkProject,revision] {
+        checkProject();const auto requested=name->text().trimmed();const auto candidate=requested.isEmpty() ? QString("Berichtsvorschau") : requested;
+        const auto current=linaccess::findNativeDocument(db_,"report",candidate);
+        if(!revision->has_value() && current) throw linaccess::VbaRuntimeError(3012,"Der Objektname existiert bereits. Bitte einen anderen Namen für die Vorschau wählen.");
+        if(revision->has_value() && (!current || current->name!=(**revision).name)) throw linaccess::VbaRuntimeError(3420,"Gespeicherter Bericht wurde umbenannt oder entfernt.");
+        return linaccess::nativeStoredReport(candidate,definition(),db_);
+    };
     connect(preview,&QPushButton::clicked,&dialog,[this,&dialog,packet] {
         try {
             const auto report=packet();
@@ -3533,16 +3555,15 @@ void MainWindow::editReport(const QString& existingName) {
             (void)document.close();
         } catch(const std::exception& error) { messageError(this,QString::fromUtf8(error.what())); }
     });
-    connect(save,&QPushButton::clicked,&dialog,[this,&dialog,name,definition,packet] {
+    connect(save,&QPushButton::clicked,&dialog,[this,&dialog,name,definition,checkProject,revision] {
         try {
-            (void)packet();
-            for (const auto& document:AccessFormPreview::projectDocuments(db_))
-                if (document && document->documentKind()==linaccess::AccessDocumentKind::Report && document->documentName().compare(name->text(),Qt::CaseInsensitive)==0)
-                    if (!document->close()) return;
-            if(saveObject("report",name->text(),definition())) {
-                tagProjectObject(&dialog,this,db_,"report",name->text()); completeDesignerSave(dialog,name->text());
-            }
-        } catch(const std::exception& error) { messageError(this,QString::fromUtf8(error.what())); }
+            const auto candidate=name->text().trimmed();const auto content=definition();
+            (void)linaccess::nativeStoredReport(candidate,content,db_);checkProject();
+            if(AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Report,candidate)) throw linaccess::VbaRuntimeError(3251,"Bericht zuerst schließen.");
+            *revision=linaccess::storeNativeDesign(db_,"report",candidate,content,*revision);
+            name->setText((**revision).name);name->setReadOnly(true);refreshExplorer();
+            tagProjectObject(&dialog,this,db_,"report",(**revision).name);completeDesignerSave(dialog,(**revision).name);
+        } catch(const std::exception& error) { messageError(&dialog,QString::fromUtf8(error.what())); }
     });
     trackDesignerChanges(dialog);
     dialog.exec();

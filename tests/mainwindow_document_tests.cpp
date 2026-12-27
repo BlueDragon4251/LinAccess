@@ -3343,6 +3343,50 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
     assert(check.exec("SELECT note FROM author_detail WHERE id=1") && check.next() && check.value(0).toString()=="alpha");check.finish();
     assert(window.closeQueryDocument(1,"Author edit",0).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Author edit").value("error").toInt()==0);
+    // Native form/report creation and later editing share strict catalog
+    // revision semantics. A case-insensitive duplicate is not an implicit
+    // overwrite, nor can a stale design replace an externally modified row.
+    for(const auto& kind:{QString("form"),QString("report")}) {
+        const bool isForm=kind=="form";const auto object=isForm ? QString("Author entry") : QString("Author report");
+        const auto dialogName="native-"+kind+"-designer",nameId="native-"+kind+"-name",saveId="native-"+kind+"-save";
+        const auto getDefinition=[&] {
+            QSqlQuery q(db);assert(q.prepare("SELECT definition FROM main._la_objects WHERE kind=? AND name=?"));q.addBindValue(kind);q.addBindValue(object);
+            assert(q.exec() && q.next());return q.value(0).toByteArray();
+        };
+        const auto original=getDefinition();
+        const auto replaceDefinition=[&](const QByteArray& bytes) {
+            QSqlQuery q(db);assert(q.prepare("UPDATE main._la_objects SET definition=? WHERE kind=? AND name=?"));q.addBindValue(bytes);q.addBindValue(kind);q.addBindValue(object);assert(q.exec() && q.numRowsAffected()==1);
+        };
+        const auto dismiss=[&](QDialog* editor,const QString& expected) {
+            QTimer::singleShot(0,editor,[expected] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box && box->text().contains(expected));box->accept();});
+        };
+        QTimer::singleShot(0,&window,[&] {
+            auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()==dialogName);
+            editor->findChild<QLineEdit*>(nameId)->setText(object.toUpper());
+            if(!isForm) editor->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT id FROM author_detail");
+            dismiss(editor,"existiert");editor->findChild<QPushButton*>(saveId)->click();
+            assert(editor->isVisible() && getDefinition()==original);
+            QTimer::singleShot(0,editor,[] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box && box->objectName()=="native-designer-close");box->button(QMessageBox::Discard)->click();});
+            editor->reject();
+        });
+        action(window,isForm ? "+ Formular" : "+ Bericht")->trigger();
+        find(kind,object);auto* editAction=window.findChild<QAction*>("native-"+kind+"-edit");assert(editAction);
+        assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection) && editAction->isEnabled());
+        QTimer::singleShot(0,&window,[&] {
+            auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()==dialogName);
+            auto* name=editor->findChild<QLineEdit*>(nameId);assert(name->isReadOnly() && name->text()==object);
+            const auto key=isForm ? QString("caption") : QString("title");auto* label=editor->findChild<QLineEdit*>(isForm ? "native-form-caption" : "native-report-title");assert(label);
+            auto external=QJsonDocument::fromJson(original).object();external.insert(key,"EXTERNAL revision");const auto externalBytes=QJsonDocument(external).toJson(QJsonDocument::Compact);replaceDefinition(externalBytes);
+            label->setText("LOCAL draft");dismiss(editor,"Entwurf wurde geändert");editor->findChild<QPushButton*>(saveId)->click();
+            assert(editor->isVisible() && getDefinition()==externalBytes);
+            // Restore the exact original BLOB-typed row to test storage
+            // representation as well as a fresh edit of its native definition.
+            replaceDefinition(original);label->setText(QJsonDocument::fromJson(original).object().value(key).toString());
+            editor->findChild<QPushButton*>(saveId)->click();
+        });
+        editAction->trigger();
+        assert(QJsonDocument::fromJson(getDefinition()).object().value(isForm ? "caption" : "title")==QJsonDocument::fromJson(original).object().value(isForm ? "caption" : "title"));
+    }
     open("report","Author report");auto report=locate("Author report");
     const auto total=makePreviewControlsObject(*report)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{});
     assert(total.asText()=="TOTAL:0.9009:4");
