@@ -12,6 +12,7 @@ option(LINACCESS_BUILD_GUI "Build the native Qt desktop application" ON)
 if(LINACCESS_BUILD_GUI)
     set(CMAKE_AUTOMOC ON)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Sql PrintSupport)
+    find_package(ZLIB 1.2.9 REQUIRED)
     enable_language(C)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(MDB REQUIRED IMPORTED_TARGET libmdb>=1.0)
@@ -20,10 +21,10 @@ if(LINACCESS_BUILD_GUI)
     target_link_libraries(linaccess_mdb_metadata PRIVATE Qt6::Core PkgConfig::MDB)
     add_subdirectory(third_party/sqlite)
     add_library(linaccess_data STATIC
-        src/access_catalog.cpp src/access_index_metadata.cpp src/access_floating_metadata.cpp src/access_table_model.cpp src/access_autonumber.cpp src/access_table_import.cpp src/access_ole_package.cpp src/access_query.cpp src/access_value_list.cpp src/access_format.cpp
+        src/access_catalog.cpp src/access_index_metadata.cpp src/access_floating_metadata.cpp src/access_table_model.cpp src/access_autonumber.cpp src/access_table_import.cpp src/access_ole_package.cpp src/access_attachment.cpp src/access_query.cpp src/access_value_list.cpp src/access_format.cpp
         src/execution_capabilities.cpp src/native_macro.cpp src/native_macro_runner.cpp src/dao_database.cpp src/sqlite_execution.cpp src/jet_sql_functions.cpp src/vba_source_codec.cpp
         src/vba_qt_value.cpp src/vba_module_context.cpp src/access_form_import.cpp)
-    target_link_libraries(linaccess_data PUBLIC linaccess_runtime Qt6::Core Qt6::Sql linaccess_sqlite)
+    target_link_libraries(linaccess_data PUBLIC linaccess_runtime Qt6::Core Qt6::Sql linaccess_sqlite PRIVATE ZLIB::ZLIB)
     target_include_directories(linaccess_data PUBLIC src)
     add_dependencies(linaccess_data linaccess_mdb_metadata)
     # The app and integration tests execute the same native form implementation.

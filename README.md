@@ -48,7 +48,7 @@ zusätzliche Boost-Laufzeitbibliothek ist nicht erforderlich.
 
 ```bash
 sudo apt update
-sudo apt install build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file
+sudo apt install build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file zlib1g-dev
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j

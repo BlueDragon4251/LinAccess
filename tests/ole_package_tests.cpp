@@ -1,4 +1,5 @@
 #include "access_ole_package.hpp"
+#include "access_attachment.hpp"
 #include "access_table_import.hpp"
 #include "access_table_view.hpp"
 #include <QApplication>
@@ -141,6 +142,45 @@ void verifyNativeOleCell() {
     view.close();
 }
 
+void verifyAceAttachmentWrappers() {
+    using namespace linaccess;
+    // Independent Python struct/zlib technical vectors, not our native encoder.
+    const auto raw=QByteArray::fromHex("000000001900000014000000010000000400000070006e006700000000ff010d0a");
+    const auto zipped=QByteArray::fromHex("01000000d4000000789c1361606060046216202e61a800620686c49292c4e48cdcd4bc1286ff43910d0028b453fa");
+    const auto empty=QByteArray::fromHex("010000000e000000789ce363606060846206060000e20011");
+    const auto r=decodeAccessAttachment(raw),z=decodeAccessAttachment(zipped),e=decodeAccessAttachment(empty);
+    assert(r && !r->compressed && r->fileExtension=="png" && r->payload==QByteArray::fromHex("00ff010d0a"));
+    assert(z && z->compressed && z->fileExtension=="txt" && z->payload==QByteArray("attachment\0\xff",12).repeated(16));
+    assert(e && e->compressed && e->fileExtension.isEmpty() && e->payload.isEmpty() && !e->payload.isNull());
+    for(const auto& item:{raw,zipped,empty}) {
+        for(qsizetype i=0;i<item.size();++i) assert(!decodeAccessAttachment(QByteArrayView(item).first(i)));
+        assert(!decodeAccessAttachment(item+'\0'));
+    }
+    for(int offset:{0,4,8,12,16,26}) {auto changed=raw;changed[offset]=static_cast<char>(0xff);assert(!decodeAccessAttachment(changed));}
+    auto tooBig=zipped;qToLittleEndian<quint32>(0xffffffffu,tooBig.data()+4);assert(!decodeAccessAttachment(tooBig));
+    auto falseLength=zipped;qToLittleEndian<quint32>(20,falseLength.data()+4);assert(!decodeAccessAttachment(falseLength));
+    for(bool compress:{false,true}) {
+        auto packet=encodeAccessAttachment("txt",r->payload,compress);assert(packet);
+        auto out=decodeAccessAttachment(*packet);assert(out && out->payload==r->payload && out->compressed==compress && out->fileExtension=="txt");
+        auto emptyPacket=encodeAccessAttachment("",{},compress);assert(emptyPacket);
+        auto emptyData=decodeAccessAttachment(*emptyPacket);assert(emptyData && emptyData->payload.isEmpty() && !emptyData->payload.isNull());
+    }
+    assert(!encodeAccessAttachment("../bad",{},false));assert(!encodeAccessAttachment(QString(1,QChar(0xd800)),{},true));
+    assert(!encodeAccessAttachment("txt",QByteArray(16*1024*1024,'x'),true));
+    const auto reference=qEnvironmentVariable("LINACCESS_ACE_ATTACHMENT_REFERENCE");
+    if(!reference.isEmpty()) {
+        const QDir directory(reference);
+        assert(QFileInfo(directory.filePath("attachment-probe.accdb")).isFile());
+        for(const auto& name:{QString("raw.png"),QString("compressed.txt"),QString("empty.txt")}) {
+            const auto wrapper=readFile(directory.filePath(name+".encoded"));
+            const auto expected=readFile(directory.filePath(name+".payload"));
+            const auto decoded=decodeAccessAttachment(wrapper);
+            assert(decoded && decoded->payload==expected && decoded->fileExtension==name.section('.',-1) && decoded->compressed==(name!="raw.png"));
+        }
+        std::cout<<"ACE attachment wrapper bytes from independently reopened V2010 database matched native decoder\n";
+    }
+}
+
 void verifyImportedFixture(const QString& path) {
     const auto sourceHash = QCryptographicHash::hash(readFile(path), QCryptographicHash::Sha256);
     const auto directory = QFileInfo(path).dir();
@@ -180,7 +220,7 @@ void verifyImportedFixture(const QString& path) {
 int main(int argc, char** argv) {
     if(qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY") && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) qputenv("QT_QPA_PLATFORM","offscreen");
     QApplication app(argc, argv);
-    verifyParser();verifyNativeOleCell();
+    verifyParser();verifyNativeOleCell();verifyAceAttachmentWrappers();
     const auto fixture = qEnvironmentVariable("LINACCESS_JET_OLE_PACKAGE_REFERENCE");
     if (!fixture.isEmpty()) {
         verifyImportedFixture(fixture);

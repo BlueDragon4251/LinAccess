@@ -125,3 +125,29 @@ staged SQL updates, undo/redo, export/overwrite refusal and stale selection.
 The local targeted test passed; real Windows Access consumption of the newly
 generated wrapper remains unverified. F016 and related full requirements remain
 open; no new fixed catalog point.
+
+## ACE attachment FileData wrapper
+
+The native codec now reads/writes the separately structured ACE attachment
+`FileData` value (raw or zlib-compressed). It checks the wrapper flag, claimed
+length, exact compressed-stream consumption, expansion bound, UTF-16 extension
+header/terminator and the full wrapper length. The 16 MiB limit applies both to
+stored bytes and decoded content. Empty payloads remain distinct from NULL.
+Extension metadata is not a trusted file name or path; the codec never loads or
+executes the contained data. Native round trips and independent Python/zlib
+technical vectors pass, including truncation, corrupt lengths and trailing data
+refusal. The codec is not applied speculatively to ordinary BLOB or OLE fields.
+
+The CI reference generator now creates a small actual ACE2010 database with a
+real attachment column and three technical attachments associated with two
+records, plus a third empty record. It independently reopens the database using
+Jackcess and exports the encoded wrappers and verified expected payloads for
+the existing native codec test. That Java reference path still needs its first
+successful CI run; the local machine cannot fetch the pinned Maven dependency.
+This is the bounded codec and reference foundation, not a claim that database
+complex-column mappings, native attachment controls or original ACCDB writeback
+are already implemented. Those remain open in F016/F017.
+
+Format evidence: [MDBTools developer documentation](https://github.com/mdbtools/mdbtools/blob/dev/HACKING.md),
+[Jackcess attachment implementation](https://github.com/jahlborn/jackcess/blob/master/src/main/java/com/healthmarketscience/jackcess/impl/complex/AttachmentColumnInfoImpl.java),
+and [Jackcess complex value API](https://jackcess.sourceforge.io/apidocs/com/healthmarketscience/jackcess/complex/ComplexValueForeignKey.html).

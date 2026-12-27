@@ -20,12 +20,16 @@ jar="${LINACCESS_JACKCESS_JAR:-$scratch/jackcess-5.0.4.jar}"
 
 mkdir "$scratch/classes" "$scratch/fixtures"
 javac --release 11 -classpath "$jar" -d "$scratch/classes" \
-    "$script_dir/../tests/jet_binary_reference/JetCurrencyReference.java"
+    "$script_dir/../tests/jet_binary_reference/JetCurrencyReference.java" \
+    "$script_dir/../tests/jet_binary_reference/JetAttachmentReference.java"
 java -Duser.timezone=UTC -classpath "$scratch/classes:$jar" JetCurrencyReference "$scratch/fixtures"
+java -Duser.timezone=UTC -classpath "$scratch/classes:$jar" JetAttachmentReference "$scratch/attachments"
 
 export LINACCESS_JET_CURRENCY_REFERENCE="$scratch/fixtures/currency-probe.mdb"
 export LINACCESS_ACE_CURRENCY_REFERENCE="$scratch/fixtures/currency-probe.accdb"
+export LINACCESS_ACE_ATTACHMENT_REFERENCE="$scratch/attachments"
 test -s "$LINACCESS_JET_CURRENCY_REFERENCE"
 test -s "$LINACCESS_ACE_CURRENCY_REFERENCE"
-echo 'Running tests with independently verified Jet4 and ACE2010 MONEY fixtures.'
+test -s "$LINACCESS_ACE_ATTACHMENT_REFERENCE/attachment-probe.accdb"
+echo 'Running tests with independently verified Jet4/ACE2010 MONEY and ACE2010 attachment fixtures.'
 "$@"
