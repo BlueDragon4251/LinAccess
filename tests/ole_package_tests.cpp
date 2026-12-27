@@ -1,5 +1,11 @@
 #include "access_ole_package.hpp"
 #include "access_table_import.hpp"
+#include "access_table_view.hpp"
+#include <QApplication>
+#include <QTemporaryDir>
+#include <QFileDialog>
+#include <QTimer>
+#include <QTest>
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -91,6 +97,50 @@ QByteArray readFile(const QString& path) {
     return file.readAll();
 }
 
+void verifyNativeOleCell() {
+    using namespace linaccess;
+    auto built=buildAccessOlePackage(embeddedName,embeddedBytes);assert(built);
+    const auto decoded=extractAccessOlePackage(*built);assert(decoded && decoded->displayName==embeddedName && decoded->payload==embeddedBytes);
+    const auto emptyPacket=buildAccessOlePackage("empty.bin",{});assert(emptyPacket && extractAccessOlePackage(*emptyPacket) && !extractAccessOlePackage(*emptyPacket)->payload.isNull() && extractAccessOlePackage(*emptyPacket)->payload.isEmpty());
+    for(const auto& name:{QString("../file"),QString("CON.txt"),QString("bad:name"),QString("trailing."),QString(1,QChar(0xd800))}) assert(!buildAccessOlePackage(name,embeddedBytes));
+    assert(!buildAccessOlePackage("large.bin",QByteArray(16*1024*1024,'x'))); // wrapper counts against the bound
+    QTemporaryDir directory;assert(directory.isValid());
+    const auto source=directory.filePath(embeddedName),destination=directory.filePath("saved.bin");
+    QFile input(source);assert(input.open(QIODevice::WriteOnly|QIODevice::NewOnly));assert(input.write(embeddedBytes)==embeddedBytes.size());input.close();
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-ole-cell");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE objects(id INTEGER PRIMARY KEY,payload BLOB)"));assert(query.exec("INSERT INTO objects VALUES(1,NULL),(2,x'0102')"));query.finish();
+    AccessTableModel model(nullptr,db);model.setTable("objects");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());
+    AccessTableView view;view.setModel(&model);view.show();view.activateWindow();QApplication::processEvents();
+    auto select=[&](int row,int column) {view.selectionModel()->setCurrentIndex(model.index(row,column),QItemSelectionModel::ClearAndSelect);};
+    select(0,1);assert(view.canInsertOlePackage() && !view.selectedOlePackage());
+    // Select the real context action and answer the real file picker.
+    auto menuAction=[&](QString action,QString path,bool enabled=true) {
+        QTimer::singleShot(0,&view,[&,action,path,enabled] {
+            auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());assert(menu);
+            auto* item=menu->findChild<QAction*>(action);assert(item && item->isEnabled()==enabled);
+            if(!enabled) {menu->close();return;}
+            QTimer::singleShot(0,&view,[path] {auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(dialog);dialog->selectFile(path);assert(QMetaObject::invokeMethod(dialog,"accept",Qt::DirectConnection));});
+            menu->setActiveAction(item);QTest::keyClick(menu,Qt::Key_Return);
+        });
+        const auto point=view.visualRect(view.currentIndex()).center();QContextMenuEvent event(QContextMenuEvent::Mouse,point,view.viewport()->mapToGlobal(point));QApplication::sendEvent(view.viewport(),&event);
+    };
+    menuAction("datasheet-ole-insert",source);assert(model.isDirty() && view.selectedOlePackage() && view.selectedOlePackage()->payload==embeddedBytes);
+    assert(query.exec("SELECT payload FROM objects WHERE id=1") && query.next() && query.value(0).isNull());query.finish();
+    assert(model.undoBlock() && !model.isDirty());select(0,1);assert(!view.selectedOlePackage());assert(model.redoBlock());select(0,1);assert(view.selectedOlePackage());
+    assert(model.submitTransactionally());select(0,1);
+    assert(query.exec("SELECT payload FROM objects WHERE id=1") && query.next() && query.value(0).toByteArray()==*built);query.finish();
+    menuAction("datasheet-ole-extract",destination);assert(readFile(destination)==embeddedBytes);
+    assert(!view.extractOlePackageToFile(destination) && readFile(destination)==embeddedBytes && !model.isDirty());
+    select(1,1);assert(!view.selectedOlePackage());menuAction("datasheet-ole-extract",{},false);
+    assert(model.setReadOnly(true));select(0,1);assert(!view.canInsertOlePackage() && view.selectedOlePackage());menuAction("datasheet-ole-insert",{},false);
+    assert(model.setReadOnly(false));select(0,1);
+    QTimer::singleShot(0,&view,[&] {auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);select(1,1);picker->selectFile(source);assert(QMetaObject::invokeMethod(picker,"accept",Qt::DirectConnection));});
+    assert(!view.chooseOlePackage(true) && !model.isDirty());
+    select(1,0);assert(!view.canInsertOlePackage() && !view.insertOlePackageFromFile(source));
+    assert(readFile(source)==embeddedBytes);assert(query.exec("SELECT hex(payload) FROM objects WHERE id=2") && query.next() && query.value(0).toString()=="0102");query.finish();
+    view.close();
+}
+
 void verifyImportedFixture(const QString& path) {
     const auto sourceHash = QCryptographicHash::hash(readFile(path), QCryptographicHash::Sha256);
     const auto directory = QFileInfo(path).dir();
@@ -128,8 +178,9 @@ void verifyImportedFixture(const QString& path) {
 }
 
 int main(int argc, char** argv) {
-    QCoreApplication app(argc, argv);
-    verifyParser();
+    if(qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY") && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) qputenv("QT_QPA_PLATFORM","offscreen");
+    QApplication app(argc, argv);
+    verifyParser();verifyNativeOleCell();
     const auto fixture = qEnvironmentVariable("LINACCESS_JET_OLE_PACKAGE_REFERENCE");
     if (!fixture.isEmpty()) {
         verifyImportedFixture(fixture);

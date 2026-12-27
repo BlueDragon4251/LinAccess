@@ -1,5 +1,9 @@
 #pragma once
 #include "access_table_model.hpp"
+#include "access_ole_package.hpp"
+#include <QFile>
+#include <QFileInfo>
+#include <QFileDialog>
 #include "native_grid_clipboard.hpp"
 #include "native_grid_mime.hpp"
 #include "native_text_replace.hpp"
@@ -305,6 +309,62 @@ public:
         if(target.model()!=model()) return false;
         if(!commitNativeCellEditor(editor,target)) return false;
         QTableView::closeEditor(editor,QAbstractItemDelegate::NoHint); return true;
+    }
+    QModelIndex singleOleCell() const {
+        const auto* typed=qobject_cast<AccessTableModel*>(model());const auto target=currentIndex();
+        if(!typed || !target.isValid() || target.model()!=typed || isColumnHidden(target.column()) ||
+           !selectionModel() || typed->isPendingRecordDeleted(target.row())) return {};
+        const auto ranges=selectionModel()->selection();
+        if(ranges.size()!=1 || ranges.front().topLeft()!=target || ranges.front().bottomRight()!=target) return {};
+        try {if(!typed->fieldSqlType(target.column()).contains("BLOB",Qt::CaseInsensitive)) return {};}
+        catch(const VbaRuntimeError&) {return {};}
+        return target;
+    }
+    bool canInsertOlePackage() const {
+        const auto target=singleOleCell();const auto* typed=qobject_cast<AccessTableModel*>(model());
+        return target.isValid() && typed && typed->isPasteColumn(target.column(),true);
+    }
+    std::optional<AccessOlePackage> selectedOlePackage() const {
+        const auto target=singleOleCell();if(!target.isValid()) return {};
+        const auto value=target.data(Qt::EditRole);
+        if(value.isNull() || value.metaType().id()!=QMetaType::QByteArray) return {};
+        return extractAccessOlePackage(value.toByteArray());
+    }
+    bool insertOlePackageFromFile(const QString& path) {
+        const QPointer<AccessTableView> self=this;
+        QPointer<AccessTableModel> typed=qobject_cast<AccessTableModel*>(model());
+        if(!typed || !finishEditing() || !self || !typed || !canInsertOlePackage()) return false;
+        const auto target=singleOleCell();
+        QFile file(path);constexpr qint64 limit=16*1024*1024;
+        if(!QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly) || file.size()>limit)
+            return refuse(3251,"OLE-Datei ist nicht lesbar oder überschreitet die Größenbegrenzung.");
+        const auto bytes=file.read(limit+1);
+        if(file.error()!=QFile::NoError || !file.atEnd() || file.size()!=bytes.size()) return refuse(3251,"OLE-Datei konnte nicht vollständig gelesen werden.");
+        const auto packet=buildAccessOlePackage(QFileInfo(file).fileName(),bytes);
+        if(!packet) return refuse(3251,"OLE-Dateiname oder Paketgröße wird nicht unterstützt.");
+        return typed->setTypedDataBlock(target.row(),target.column(),{{QVariant(*packet)}});
+    }
+    bool extractOlePackageToFile(const QString& path) {
+        const auto packet=selectedOlePackage();if(!packet) return false;
+        QFile file(path);
+        if(!file.open(QIODevice::WriteOnly|QIODevice::NewOnly)) return refuse(3251,"Zieldatei kann nicht neu erstellt werden.");
+        if(file.write(packet->payload)!=packet->payload.size() || !file.flush()) {
+            const bool removed=file.remove();return refuse(3251,removed ? "OLE-Datei konnte nicht vollständig geschrieben werden." : "Unvollständige OLE-Datei konnte nicht entfernt werden.");
+        }
+        file.close();return true;
+    }
+    bool chooseOlePackage(bool insert) {
+        const QPointer<AccessTableView> self=this;
+        if(!finishEditing() || !self) return false;
+        const QPersistentModelIndex target=singleOleCell();if(!target.isValid()) return false;
+        if(insert ? !canInsertOlePackage() : !selectedOlePackage()) return false;
+        const auto before=target.data(Qt::EditRole);
+        const auto path=insert ? QFileDialog::getOpenFileName(this,"Datei als OLE-Paket einfügen",{},"Alle Dateien (*)") :
+            QFileDialog::getSaveFileName(this,"OLE-Paket als neue Datei speichern",{},"Alle Dateien (*)",nullptr,QFileDialog::DontConfirmOverwrite);
+        if(!self || path.isEmpty()) return false;
+        if(!target.isValid() || target!=singleOleCell() || target.data(Qt::EditRole)!=before || target.data(Qt::EditRole).isNull()!=before.isNull())
+            return refuse(2501,"Das OLE-Zielfeld hat sich geändert. Vorgang abgebrochen.");
+        return insert ? insertOlePackageFromFile(path) : extractOlePackageToFile(path);
     }
     bool insertRecord() {
         const QPointer<AccessTableView> self=this;
@@ -684,6 +744,9 @@ protected:
         const auto* clipboard=QApplication::clipboard()->mimeData();
         auto* paste=add("paste","&Einfügen\tStrg+V",canPasteSelection() && clipboard && (clipboard->hasText() || clipboard->hasFormat(nativeGridMime)));
         auto* append=add("paste-append","Datensätze &anfügen",canAppendRecords());
+        auto* oleInsert=add("ole-insert","Datei als OLE-Paket einfügen...",canInsertOlePackage());
+        auto* oleExtract=add("ole-extract","OLE-Paket als Datei speichern...",selectedOlePackage().has_value());
+        const bool oleCell=singleOleCell().isValid();oleInsert->setVisible(oleCell);oleExtract->setVisible(oleCell);
         menu.addSeparator();
         auto* zoom=add("zoom","&Zoom...\tUmschalt+F2",native && currentIndex().isValid());
         auto* undoRecord=add("undo-record","Datensatzänderungen &verwerfen\tEsc",native && currentIndex().isValid() && !activeEditor() && native->hasPendingRecord(currentIndex().row()));
@@ -700,6 +763,8 @@ protected:
         else if(chosen==clear) (void)clearSelectedCells();
         else if(chosen==paste) (void)pasteSelection();
         else if(chosen==append) (void)pasteSelection(true);
+        else if(chosen==oleInsert) (void)chooseOlePackage(true);
+        else if(chosen==oleExtract) (void)chooseOlePackage(false);
         else if(chosen==zoom) (void)zoomCurrentCell();
         else if(chosen==undoRecord) (void)undoCurrentRecord();
         else if(chosen==row && currentIndex().isValid()) selectionModel()->select(currentIndex(),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);

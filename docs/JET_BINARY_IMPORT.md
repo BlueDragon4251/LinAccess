@@ -100,3 +100,28 @@ newly supplied Kassa copy again passes the existing import/cell/counter checks a
 four original fixture hashes pass. Earlier local distribution evidence remains
 separate; no fresh platform matrix or GitHub CI success is claimed for this stage.
 Catalog456 total/384 scoped confirmations/72 open full requirements, unchanged.
+
+## Native package editing in the datasheet
+
+The native datasheet context menu now offers inserting a chosen file as an
+embedded OLE Package and saving a supported package's payload as a **new** file.
+The commands apply only to one selected visible BLOB cell. Insert uses the same
+typed staged update and undo/redo history as native binary clipboard operations;
+it does not write until the table's normal Save. Read-only or removed records
+cannot be edited. Saving an embedded file is also available on read-only data;
+unsupported raw bytes and linked packages do not enable extraction. A file
+picker result is discarded if the selected cell or its value changed in the
+meantime. Existing filesystem destinations are never overwritten and no OLE
+server or embedded program is executed.
+
+The native encoder uses the simple embedded OLE1 Package shape with Unicode
+filename metadata, printable ASCII fallback and synthetic Windows paths (never
+the actual local source path). File names and the total wrapper size are bounded
+and checked; an empty payload is distinct from NULL. This supports local native
+project storage and extraction, not arbitrary package variants, OLE presentation
+rendering, ACE attachments or writing the original MDB/ACCDB. The existing
+OLE test now exercises encoder/parser, the real Qt context commands and pickers,
+staged SQL updates, undo/redo, export/overwrite refusal and stale selection.
+The local targeted test passed; real Windows Access consumption of the newly
+generated wrapper remains unverified. F016 and related full requirements remain
+open; no new fixed catalog point.

@@ -154,4 +154,44 @@ std::optional<AccessOlePackage> extractAccessOlePackage(QByteArrayView blob) {
     return extractPackageStream(data);
 }
 
+std::optional<QByteArray> buildAccessOlePackage(const QString& name,QByteArrayView payload) {
+    if(!name.isValidUtf16() || !isDisplayName(name) || name.size()>maxPathUnits-32 ||
+       name.endsWith(' ') || name.endsWith('.') || payload.size()>maxBlobBytes) return {};
+    for(const auto ch:name) if(QStringLiteral("<>:\"|?*").contains(ch)) return {};
+    // Windows device names are not portable file names, even with an extension.
+    const auto base=name.section('.',0,0).trimmed().toUpper();
+    if(base=="CON" || base=="PRN" || base=="AUX" || base=="NUL" || base=="CONIN$" || base=="CONOUT$" ||
+       (base.size()==4 && (base.startsWith("COM") || base.startsWith("LPT")) && QStringLiteral("123456789¹²³").contains(base.back()))) return {};
+    QByteArray ascii;
+    for(const auto ch:name) ascii.append(ch.unicode()>=' ' && ch.unicode()<='~' ? static_cast<char>(ch.unicode()) : '_');
+    // The paths are inert, synthetic metadata: never expose the actual Linux
+    // path or attempt to follow an embedded Windows path.
+    const auto pathAscii=QByteArray("C:\\LinAccess\\")+ascii;
+    const auto pathUnicode=QStringLiteral("C:\\LinAccess\\")+name;
+    auto number=[]<class T>(QByteArray& out,T value) {
+        char bytes[sizeof(T)];qToLittleEndian<T>(value,bytes);out.append(bytes,sizeof(T));
+    };
+    auto string=[&](QByteArray& out,const QByteArray& value) {out.append(value);out.append('\0');};
+    auto wide=[&](QByteArray& out,const QString& value) {
+        number(out,static_cast<quint32>(value.size()));for(const auto ch:value) number(out,static_cast<quint16>(ch.unicode()));
+    };
+    QByteArray stream;
+    number(stream,quint16(2));string(stream,ascii);string(stream,pathAscii);
+    number(stream,quint32(0x00030000));number(stream,static_cast<quint32>(pathAscii.size()+1));string(stream,pathAscii);
+    number(stream,static_cast<quint32>(payload.size()));stream.append(payload.data(),payload.size());
+    wide(stream,pathUnicode);wide(stream,name);wide(stream,pathUnicode);
+    constexpr QByteArrayView pretty("Packager Shell Object\0",22);
+    constexpr quint16 header=20+pretty.size()+packageClass.size();
+    QByteArray result;
+    number(result,quint16(0x1c15));number(result,header);number(result,quint32(2));
+    number(result,static_cast<quint16>(pretty.size()));number(result,static_cast<quint16>(packageClass.size()));
+    number(result,quint16(20));number(result,static_cast<quint16>(20+pretty.size()));number(result,quint32(0xffffffff));
+    result.append(pretty.data(),pretty.size());result.append(packageClass.data(),packageClass.size());
+    number(result,quint32(0x00000501));number(result,quint32(2));number(result,static_cast<quint32>(packageClass.size()));
+    result.append(packageClass.data(),packageClass.size());number(result,quint32(0));number(result,quint32(0));
+    number(result,static_cast<quint32>(stream.size()));result.append(stream);result.append(emptyPresentation.data(),emptyPresentation.size());
+    if(result.size()>maxBlobBytes) return {};
+    return result;
+}
+
 }

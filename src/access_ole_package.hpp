@@ -16,4 +16,8 @@ struct AccessOlePackage {
 // The input BLOB is read-only. Malformed and unsupported values return nullopt.
 std::optional<AccessOlePackage> extractAccessOlePackage(QByteArrayView blob);
 
+// Generates the same bounded embedded-file shape with synthetic, non-local
+// path metadata. No OLE server is launched; the input name is a display name.
+std::optional<QByteArray> buildAccessOlePackage(const QString& name,QByteArrayView payload);
+
 }
