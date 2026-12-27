@@ -1,4 +1,5 @@
 #include "access_form_preview.hpp"
+#include "access_table_view.hpp"
 #include "access_form_objects.hpp"
 #include "access_catalog.hpp"
 #include "access_table_import.hpp"
@@ -150,6 +151,21 @@ End Sub
     AccessFormPreview onlyForm("only counter form",onlyLayout,{},db); auto onlyRoot=makePreviewFormObject(onlyForm);
     onlyRoot->assign("Dirty",VbaValue::logical(true)); onlyRoot->assign("Dirty",VbaValue::logical(false));
     assert(onlyRoot->item("id").asNumber()==1 && onlyForm.close());
+    // Copy an actual native table grid, then append all records into a form.
+    assert(sql.exec("CREATE TABLE multi_clip_source(label TEXT,n INTEGER)"));assert(sql.exec("INSERT INTO multi_clip_source VALUES('first',11),('second',22)"));
+    assert(sql.exec("CREATE TABLE multi_clip_target(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT UNIQUE,n INTEGER NOT NULL)"));assert(sql.exec("INSERT INTO multi_clip_target(label,n) VALUES('existing',1)"));sql.finish();
+    AccessTableModel sourceModel(nullptr,db);sourceModel.setTable("multi_clip_source");assert(sourceModel.select());AccessTableView sourceView;sourceView.setModel(&sourceModel);sourceView.selectionModel()->select(QItemSelection(sourceModel.index(0,0),sourceModel.index(1,1)),QItemSelectionModel::ClearAndSelect);assert(sourceView.copySelection());
+    const auto grid=QApplication::clipboard()->mimeData()->data(nativeGridMime);assert(!grid.isEmpty());
+    const QByteArray multiLayout="Begin Form\nRecordSource =\"multi_clip_target\"\nBegin Section\nBegin TextBox\nName =\"label\"\nControlSource =\"label\"\nEnd\nEnd\nEnd\n";
+    {AccessFormPreview multiForm("multi append",multiLayout,code,db);multiForm.show();multiForm.activateWindow();QApplication::processEvents();auto multi=makePreviewFormObject(multiForm);auto oldClone=multi->member("Recordset",{}).object->member("Clone",{}).object;oldClone->member("MoveFirst",{});const auto oldBookmark=oldClone->member("Bookmark",{});
+    result=multiForm.executeProcedure("Append",arguments);assert(result.status==VbaExecutionStatus::Completed && multi->item("label").asText()=="second");oldClone->assign("Bookmark",oldBookmark);assert(oldClone->item("label").asText()=="existing"&&oldClone->member("RecordCount",{}).asNumber()==3);
+    assert(sql.exec("SELECT label,n FROM multi_clip_target ORDER BY id")&&sql.next()&&sql.value(0).toString()=="existing"&&sql.next()&&sql.value(0).toString()=="first"&&sql.value(1).toInt()==11&&sql.next()&&sql.value(0).toString()=="second"&&sql.value(1).toInt()==22&&!sql.next());sql.finish();
+    const auto setGrid=[&](const QString& left,const QString& right){auto* mime=new QMimeData;mime->setData(nativeGridMime,QJsonDocument(QJsonObject{{"version",1},{"fields",QJsonArray{"n","label"}},{"rows",QJsonArray{QJsonArray{nativeGridEncode(QVariant(30)),nativeGridEncode(QVariant(left))},QJsonArray{nativeGridEncode(QVariant(40)),nativeGridEncode(QVariant(right))}}}}).toJson());QApplication::clipboard()->setMimeData(mime);};
+    setGrid("not committed","existing");result=multiForm.executeProcedure("Append",arguments);assert(result.errorNumber==3022&&multi->item("label").asText()=="second");assert(sql.exec("SELECT count(*) FROM multi_clip_target")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+    multi->assign("Filter",VbaValue::string("n<=30"));multi->assign("FilterOn",VbaValue::logical(true));setGrid("visible candidate","excluded candidate");result=multiForm.executeProcedure("Append",arguments);assert(result.errorNumber==3251);assert(sql.exec("SELECT count(*) FROM multi_clip_target")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();multi->assign("FilterOn",VbaValue::logical(false));
+    setGrid("third","fourth");result=multiForm.executeProcedure("Append",arguments);assert(result.status==VbaExecutionStatus::Completed&&multi->item("label").asText()=="fourth");assert(sql.exec("SELECT count(*) FROM multi_clip_target")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();
+    QApplication::clipboard()->setText("n\tlabel\r\n50\t\"from\ttext\"\r\n60\t\"\"\r\n");result=multiForm.executeProcedure("Append",arguments);assert(result.status==VbaExecutionStatus::Completed&&multi->item("label").asText().empty());assert(sql.exec("SELECT label,n FROM multi_clip_target WHERE n>=50 ORDER BY id")&&sql.next()&&sql.value(0).toString()=="from\ttext"&&sql.value(1).toInt()==50&&sql.next()&&!sql.value(0).isNull()&&sql.value(0).toString().isEmpty()&&sql.value(1).toInt()==60&&!sql.next());sql.finish();
+    QApplication::clipboard()->setText("label\tn\nexternal first\t70\nexternal bad\tnot an integer\n");result=multiForm.executeProcedure("Append",arguments);assert(result.errorNumber==13);assert(sql.exec("SELECT count(*) FROM multi_clip_target")&&sql.next()&&sql.value(0).toInt()==7);sql.finish();assert(multiForm.close());}
     QApplication::clipboard()->clear();
 }
 

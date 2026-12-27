@@ -1,6 +1,8 @@
 #include "access_form_preview.hpp"
 #include "dao_database.hpp"
 #include "access_autonumber.hpp"
+#include "csv.hpp"
+#include <QRegularExpression>
 #include "jet_sql_functions.hpp"
 #include "native_grid_mime.hpp"
 #include "sqlite_execution.hpp"
@@ -82,11 +84,30 @@ void AccessFormPreview::pasteAppendRecord() {
     for (const auto* event:{"beforeinsert","afterinsert","beforeupdate","afterupdate","ondirty"})
         if (!layout_.events.value(event).trimmed().isEmpty()) throw VbaRuntimeError(3251,"PasteAppend insertion event pipeline unsupported");
     const auto* mime=QApplication::clipboard()->mimeData();
-    if (!mime || !mime->hasFormat(linaccess::nativeRecordMime)) throw VbaRuntimeError(2046,"No native record on clipboard");
-    const auto block=linaccess::nativeRecordDecode(mime->data(linaccess::nativeRecordMime));
-    if (block.fields.size()!=dataColumns_.size()) throw VbaRuntimeError(13,"Clipboard field shape mismatch");
-    QMap<QString,QVariant> source;
-    for (qsizetype i=0;i<block.fields.size();++i) source.insert(block.fields[i].toCaseFolded(),block.rows.front()[i]);
+    if (!mime) throw VbaRuntimeError(2046,"No native record on clipboard");
+    const bool recordMime=mime->hasFormat(linaccess::nativeRecordMime),gridMime=mime->hasFormat(linaccess::nativeGridMime);
+    if(recordMime && gridMime) throw VbaRuntimeError(2046,"Ambiguous native clipboard formats");
+    const bool external=!recordMime&&!gridMime;
+    linaccess::NativeClipboardBlock block;
+    if(recordMime) block=linaccess::nativeRecordDecode(mime->data(linaccess::nativeRecordMime));
+    else if(gridMime) block.rows=linaccess::nativeGridDecodeBlock(mime->data(linaccess::nativeGridMime),&block.fields);
+    else {
+        if(!mime->hasText())throw VbaRuntimeError(2046,"No named record data on clipboard");
+        const auto text=mime->text();if(!text.contains('\n')&&!text.contains('\r'))throw VbaRuntimeError(2046,"External append requires a header and records");
+        if(text.size()>4*1024*1024 || !text.isValidUtf16() || text.contains(QChar::Null))throw VbaRuntimeError(3035,"External append text exceeds supported size or encoding");
+        const auto utf8=text.toUtf8();std::vector<std::vector<linaccess::CsvField>> parsed;
+        try{parsed=linaccess::parseTsvDetailed(std::string_view(utf8.constData(),utf8.size()));}catch(const std::exception&){throw VbaRuntimeError(13,"Invalid external tab-delimited data");}
+        if(parsed.size()<2 || parsed.size()>1001 || parsed.front().size()>255)throw VbaRuntimeError(3035,"External append requires 1–1000 records and a header");
+        QSet<QString> seen;for(const auto& field:parsed.front()){const auto name=QString::fromUtf8(field.value),key=name.toCaseFolded();if(name.isEmpty()||seen.contains(key))throw VbaRuntimeError(13,"External append requires unique field names");seen.insert(key);block.fields.append(name);}
+        for(size_t row=1;row<parsed.size();++row){if(parsed[row].size()!=parsed.front().size())throw VbaRuntimeError(13,"External append field shape mismatch");QVector<QVariant> values;for(const auto& cell:parsed[row])values.append(!cell.quoted&&cell.value.empty()?QVariant{}:QVariant(QString::fromUtf8(cell.value)));block.rows.append(std::move(values));}
+    }
+    if(block.fields.isEmpty() || block.fields.size()>255 || block.rows.isEmpty() || block.rows.size()>1000)
+        throw VbaRuntimeError(3035,"Clipboard record shape or append limit exceeded");
+    if(recordMime && block.fields.size()!=dataColumns_.size())throw VbaRuntimeError(13,"Clipboard field shape mismatch");
+    QMap<QString,int> source;
+    for(int i=0;i<block.fields.size();++i) {
+        const auto key=block.fields[i].toCaseFolded();if(!dataColumns_.contains(block.fields[i],Qt::CaseInsensitive))throw VbaRuntimeError(3265,"Clipboard column unavailable");source.insert(key,i);
+    }
     QString table;
     for (const auto& candidate:db_.tables()) if (candidate.compare(physicalFormTable_,Qt::CaseInsensitive)==0) { table=candidate; break; }
     if (table.isEmpty()) throw VbaRuntimeError(3078,"Append table unavailable");
@@ -98,24 +119,37 @@ void AccessFormPreview::pasteAppendRecord() {
             if (field.toObject()["auto_number"].toBool()) counters.insert(field.toObject()["name"].toString().toCaseFolded());
     metadata.finish();
     const auto generated=linaccess::generatedAccessColumns(db_,table);
-    QStringList columns,placeholders; QVariantList values;
+    QStringList columns,placeholders;QVector<QVariantList> values(block.rows.size());
     for (const auto& column:dataColumns_) {
         const auto name=column.toCaseFolded();
-        if (!source.contains(name)) throw VbaRuntimeError(3265,"Clipboard column unavailable");
         if (counters.contains(name) && !generated.contains(name)) throw VbaRuntimeError(3251,"Counter generation for this column unsupported");
         if (generated.contains(name)) continue;
-        auto value=source.value(name); const auto type=dataTypes_.value(name);
-        if (value.metaType()==QMetaType::fromType<linaccess::NativeGridCurrency>()) {
-            if (type!="CURRENCY_TICKS" && type!="CURRENCY_REAL" && type!="TEXT") throw VbaRuntimeError(13,"Clipboard Currency column type mismatch");
-            value=linaccess::sqlFieldValue(VbaValue::currency(value.value<linaccess::NativeGridCurrency>().units),type);
-        } else if (!value.isNull() && type!="BLOB" && type!="TEXT" && !(type.contains("INT",Qt::CaseInsensitive) && value.metaType().id()==QMetaType::LongLong))
-            value=linaccess::sqlFieldValue(linaccess::qtFieldValue(value,type),type);
-        if (!value.isNull() && ((type=="BLOB")!=(value.metaType().id()==QMetaType::QByteArray))) throw VbaRuntimeError(13,"Clipboard column type mismatch");
-        columns.append(identifier(column)); placeholders.append("?"); values.append(value);
+        if (!source.contains(name)) throw VbaRuntimeError(3265,"Clipboard column unavailable");
+        const auto type=dataTypes_.value(name);
+        for(int row=0;row<block.rows.size();++row) {
+            auto value=block.rows[row][source.value(name)];
+            if(external && !value.isNull()) {
+                const auto typeName=type.toUpper(), text=value.toString();
+                const bool textual=typeName=="TEXT" || typeName.contains("CHAR") || typeName.contains("MEMO");
+                if(typeName.contains("BLOB") || typeName=="DECIMAL_EXACT" || (!textual && text.isEmpty()))throw VbaRuntimeError(13,"External append field type mismatch");
+                if(!textual && typeName.contains("BOOL")) {const auto token=text.toCaseFolded();if(token=="true"||token=="1"||token=="-1")value=true;else if(token=="false"||token=="0")value=false;else throw VbaRuntimeError(13,"External append invalid Boolean");}
+                else if(!textual && typeName.contains("INT")){static const QRegularExpression integral("^[+-]?[0-9]+$");bool valid=false;const auto number=text.toLongLong(&valid);if(!valid||!integral.match(text).hasMatch())throw VbaRuntimeError(13,"External append invalid integral value");if((typeName=="INTEGER1"&&(number<0||number>255))||(typeName=="INTEGER2"&&(number<-32768||number>32767))||(typeName=="INTEGER4"&&(number<-2147483648LL||number>2147483647LL)))throw VbaRuntimeError(6,"External append integral overflow");value=QVariant::fromValue(number);}
+                else if(!textual && typeName.contains("DATE")){static const QRegularExpression iso("^[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2}:[0-9]{2})?$");if(!iso.match(text).hasMatch())throw VbaRuntimeError(13,"External append requires ISO date/time");}
+                else if(!textual && typeName!="CURRENCY_REAL" && typeName!="CURRENCY_TICKS" && !typeName.contains("REAL") && !typeName.contains("DOUBLE") && !typeName.contains("FLOAT") && !typeName.contains("NUM"))throw VbaRuntimeError(3251,"External append field type unsupported");
+            }
+            if (value.metaType()==QMetaType::fromType<linaccess::NativeGridCurrency>()) {
+                if (type!="CURRENCY_TICKS" && type!="CURRENCY_REAL" && type!="TEXT") throw VbaRuntimeError(13,"Clipboard Currency column type mismatch");
+                value=linaccess::sqlFieldValue(VbaValue::currency(value.value<linaccess::NativeGridCurrency>().units),type);
+            } else if (!value.isNull() && type!="BLOB" && type!="TEXT" && !(type.contains("INT",Qt::CaseInsensitive) && value.metaType().id()==QMetaType::LongLong))
+                value=linaccess::sqlFieldValue(linaccess::qtFieldValue(value,type),type);
+            if (!value.isNull() && ((type=="BLOB")!=(value.metaType().id()==QMetaType::QByteArray))) throw VbaRuntimeError(13,"Clipboard column type mismatch");
+            values[row].append(value);
+        }
+        columns.append(identifier(column));placeholders.append("?");
     }
-    const auto expectedQuerySql=queryWriteSql_;const auto expectedGeneration=queryWriteSchemaVersion_;
+    const auto expectedQuerySql=queryWriteSql_;const auto expectedGeneration=queryWriteSchemaVersion_;const auto expectedColumns=dataColumns_;const auto expectedTypes=dataTypes_;const auto expectedIdentity=recordIdentity_;
     if (!saveRecord()) throw VbaRuntimeError(2501,"Append save cancelled");
-    if(!dataSourceAvailable_ || !directTable_ || (layout_.nativeQueryFullWrites && (table!=physicalFormTable_ || expectedQuerySql!=queryWriteSql_ || expectedGeneration!=queryWriteSchemaVersion_))) throw VbaRuntimeError(3420,"Append source changed");
+    if(!dataSourceAvailable_ || !directTable_ || table.compare(physicalFormTable_,Qt::CaseInsensitive)!=0 || expectedColumns!=dataColumns_ || expectedTypes!=dataTypes_ || expectedIdentity!=recordIdentity_ || (layout_.nativeQueryFullWrites && (expectedQuerySql!=queryWriteSql_ || expectedGeneration!=queryWriteSchemaVersion_))) throw VbaRuntimeError(3420,"Append source changed");
     QScopedValueRollback<bool> running(recordCommandRunning_,true);
     const auto snapshot=recordsetSnapshot_; const auto oldId=currentRecordIndex_>0 ? rowIds_.value(currentRecordIndex_-1) : QVariant{};
     static unsigned long long sequence=0; const auto savepoint="linaccess_append_"+QString::number(++sequence);
@@ -130,29 +164,32 @@ void AccessFormPreview::pasteAppendRecord() {
             const QSignalBlocker blocked(recordSelector_); recordSelector_->setCurrentIndex(index); currentRecordIndex_=index; loadRecord(); recordsetSnapshot_=snapshot;
         }
     });
-    if(layout_.nativeQueryFullWrites) checkPhysicalRecordSource();
+    checkPhysicalRecordSource();
     const auto returned=" RETURNING "+identifier(recordIdentity_);
     const auto insert=columns.isEmpty() ? "INSERT INTO main."+identifier(table)+" DEFAULT VALUES"+returned : "INSERT INTO main."+identifier(table)+"("+columns.join(',')+") VALUES("+placeholders.join(',')+")"+returned;
+    QVector<QVariant> identities;
     {
         linaccess::SqliteExecutionBudget budget(db_);
         if (!sql.prepare(insert)) throw VbaRuntimeError(3146,"Append preparation failed");
-        for (const auto& value:values) sql.addBindValue(value);
-        if (!sql.exec()) {
-            const auto message=sql.lastError().text().toCaseFolded();
-            const auto typed=linaccess::jetSqlFunctionErrorNumber(message.toStdString());
-            const int number=typed ? *typed : message.contains("unique constraint") || message.contains("primary key") ? 3022 : message.contains("not null") ? 3314 : message.contains("foreign key") ? 3201 : message.contains("interrupted") ? 3035 : 3146;
-            throw VbaRuntimeError(number,"Record append failed");
+        for(const auto& row:values) {
+            for(int i=0;i<row.size();++i)sql.bindValue(i,row[i]);
+            if (!sql.exec()) {
+                const auto message=sql.lastError().text().toCaseFolded();
+                const auto typed=linaccess::jetSqlFunctionErrorNumber(message.toStdString());
+                const int number=typed ? *typed : message.contains("unique constraint") || message.contains("primary key") ? 3022 : message.contains("not null") ? 3314 : message.contains("foreign key") ? 3201 : message.contains("interrupted") ? 3035 : 3146;
+                throw VbaRuntimeError(number,"Record append failed");
+            }
+            if(!sql.next()) throw VbaRuntimeError(3146,"Appended row identity unavailable");
+            const auto id=sql.value(0);
+            if(id.isNull() || identities.contains(id) || sql.next() || sql.lastError().isValid()) throw VbaRuntimeError(3146,"Appended row identity is ambiguous");
+            identities.append(id);sql.finish();
         }
     }
-    if(!sql.next()) throw VbaRuntimeError(3146,"Appended row identity unavailable");
-    const auto id=sql.value(0);
-    if(id.isNull() || sql.next() || sql.lastError().isValid()) throw VbaRuntimeError(3146,"Appended row identity is ambiguous");
-    sql.finish();
     if(layout_.nativeQueryFullWrites) checkPhysicalRecordSource();
     loadRecords(); displayed=true;
     if (!dataSourceAvailable_ || dataTruncated_) throw VbaRuntimeError(3035,"Complete appended record view unavailable");
-    const int index=rowIds_.indexOf(id)+1;
-    if (index<1) throw VbaRuntimeError(3251,"Appended record excluded by current form filter");
+    for(const auto& id:identities) if(!rowIds_.contains(id))throw VbaRuntimeError(3251,"Appended record excluded by current form filter");
+    const int index=rowIds_.indexOf(identities.last())+1;
     if (!sql.exec("RELEASE "+savepoint)) throw VbaRuntimeError(3146,"Append commit failed");
     released=true;
     counterScope.complete(true);

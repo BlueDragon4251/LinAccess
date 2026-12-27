@@ -8277,3 +8277,22 @@ fixed-width/HTML/link modes, saved transfer specifications, creating a new
 table by inference, binary/OLE and exact Decimal CSV are explicitly not
 implemented. Locale-specific parsing and Access text-driver equivalence are
 not claimed. Existing ACE code is unchanged; this is a scoped Jet-era feature.
+
+### Access 2003: multiple records from clipboard into a form
+
+`PasteAppend` now also accepts a named native grid from a real datasheet, or
+plain tab-delimited text with an explicit unique field-name header and one to
+1,000 records. All ordinary source columns must be mapped by name; generated
+AutoNumber columns may be omitted and are never copied. External text supports
+checked text, integral, finite numeric, Currency, ISO date/time and Boolean
+values with quoted empty text distinct from an unquoted Null. Non-null
+external binary/OLE and Decimal values are refused. Native typed-grid
+conversions retain the existing binary/Currency behavior. The full append
+batch is inserted in one savepoint, validates every resulting physical row
+identity and requires every new row visible under the current form filter.
+Failure rolls back appended rows (AutoNumber gaps may remain); successful
+append refreshes the form/clone and selects the last appended row. The
+existing current record is saved before append as before. Linked forms and
+forms with unimplemented insertion-event pipelines remain explicitly
+unsupported. No Access 11.0 reference comparison or general clipboard
+format/event parity is claimed.
