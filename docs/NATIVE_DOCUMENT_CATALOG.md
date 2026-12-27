@@ -145,10 +145,12 @@ keyboard macro/function callbacks, and full native Access parity remain open.
 
 Native read-only form and report design can prepare declared-parameter
 selection queries without executing data or inventing parameter values.
-A manual navigator open prompts for the typed values (with a separate NULL
-choice), validates conversion before constructing the document, and rechecks
-both the native design revision and resolved query source. Cancel opens
-nothing. Values live only in the open document, are not stored in metadata,
+A manual navigator open prompts for typed values (with a separate NULL
+choice) and rechecks the native design revision and resolved query source.
+For forms the query runs before Open, so binding is prepared before
+construction. For reports the bound Report_Open event runs first; only the
+final selected source is prompted and loaded. Cancelling leaves no opened
+document, although a report's legitimate Open event may already have run. Values live only in the open document, are not stored in metadata,
 and are reused for supported filters/sorting and Requery until close; a
 changed query source must be reopened. This does not implement implicit
 Access parameters, form-reference/undeclared prompts, programmatic or
@@ -169,10 +171,12 @@ Imported layouts remain unchanged. Other Access input masks, complete formatting
 locale behavior and full report formatting/authoring parity remain open.
 
 Parameterized native report designs can now be previewed and exported to PDF
-before saving. The same typed manual prompt is used as for navigator opening;
-cancelling it creates neither a report instance nor an output file. The draft
-and the resolved parameter source are checked after the prompt and after the
-PDF filename dialog. Existing same-name report instances are not duplicated.
+before saving. The same deferred typed manual prompt is used as for navigator
+opening; cancelling it opens no report and creates no output file. The report
+Open event precedes the final source query, while form query ordering remains
+unchanged. The draft and the actual resolved report source are checked after
+the prompt and after the PDF filename dialog; the loaded snapshot is used
+for output. Existing same-name report instances are not duplicated.
 An externally saved page-setup-only change remains independent of the draft;
 other saved-definition changes require reopening. No report definition is
 implicitly saved by preview or export.

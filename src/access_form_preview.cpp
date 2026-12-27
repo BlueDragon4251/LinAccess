@@ -1322,14 +1322,16 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
 
 AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                                      const QByteArray& vbaSource, QSqlDatabase database,
-                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters)
+                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard)
     : QDialog(parent), formName_(std::move(formName)),openArgs_(std::move(openArgs)),
       vba_(linaccess::decodeVbaSource(vbaSource)),
       layout_(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source))),
-      db_(std::move(database)),recordParameters_(std::move(recordParameters)) {
+      db_(std::move(database)),recordParameters_(std::move(recordParameters)),reportManualParameters_(bool(reportParameterPromptGuard)) {
     linaccess::VbaExecutionScope executionScope;
     if (!recordSourceOverride) (void)linaccess::recoverReportGroupMetadata(layout_,db_,formName_,source);
     if (recordSourceOverride) layout_.recordSource=std::move(*recordSourceOverride);
+    if(reportParameterPromptGuard && (layout_.kind!=linaccess::AccessDocumentKind::Report || recordParameters_))
+        throw linaccess::VbaRuntimeError(3251,"Deferred manual parameters require an unbound report prompt");
     const auto stopped=[&] {
         if(!linaccess::vbaExecutionStopRequested()) return false;
         openCancelled_=true; return true;
@@ -1473,7 +1475,21 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     if(stopped()) return;
     if (outcome.cancelled) { openCancelled_ = true; return; }
     if (report) {
-        loadRecords();if(recordParameters_ && !dataSourceAvailable_) throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Parameterized report source unavailable");
+        // Access loads the report query after Report_Open. Resolve the final
+        // source only now; Open can choose another query or cancel altogether.
+        if(reportParameterPromptGuard) {
+            if(failed(outcome)) throw linaccess::VbaRuntimeError(outcome.errorNumber?outcome.errorNumber:3251,"Report_Open failed before source loading");
+            reportParameterPromptGuard();
+            const auto finalSource=layout_.recordSource.trimmed();
+            if(!finalSource.isEmpty()) {
+                auto input=linaccess::promptNativeDocumentParameters(db_,finalSource,parentWidget(),reportParameterPromptGuard);
+                if(input.cancelled || stopped()) {openCancelled_=true;return;}
+                recordParameters_=std::move(input.parameters);
+            }
+            reportManualParameters_=false;
+        }
+        loadRecords();if((recordParameters_ || (reportParameterPromptGuard && !layout_.recordSource.trimmed().isEmpty())) && !dataSourceAvailable_)
+            throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Manual report source unavailable");
         if (dataSourceAvailable_ && recordRows_.isEmpty()) {
             const auto noData = formEvent("OnNoData","Report_NoData");
             if (noData.cancelled) { openCancelled_ = true; return; }
@@ -1518,7 +1534,7 @@ AccessFormPreview* AccessFormPreview::showDocument(linaccess::AccessDocumentKind
     for(auto* ancestor=projectOwner;ancestor;ancestor=ancestor->parentWidget())
         if(qobject_cast<QMainWindow*>(ancestor)) { owner=ancestor; break; }
     std::optional<linaccess::NativeDocumentParameters> parameters;
-    if(parameterPromptGuard) {
+    if(parameterPromptGuard && kind==linaccess::AccessDocumentKind::Form) {
         parameterPromptGuard();
         const auto recordSource=recordSourceOverride.value_or(parsed.recordSource).trimmed();
         if(!recordSource.isEmpty() && (kind==linaccess::AccessDocumentKind::Report || !database.tables(QSql::Tables).contains(recordSource,Qt::CaseInsensitive))) {
@@ -1528,7 +1544,15 @@ AccessFormPreview* AccessFormPreview::showDocument(linaccess::AccessDocumentKind
             parameters=result.parameters;
         }
     }
-    auto document=std::make_unique<AccessFormPreview>(std::move(name),source,vba,std::move(database),owner,false,QString{},std::nullopt,0,-1,std::move(recordSourceOverride),std::move(parameters));
+    std::function<void()> deferredReportPrompt;
+    if(parameterPromptGuard && kind==linaccess::AccessDocumentKind::Report) {
+        deferredReportPrompt=[parameterPromptGuard,database,kind,name] {
+            parameterPromptGuard();
+            if(projectObjectLoaded(database,kind,name)) throw linaccess::VbaRuntimeError(3420,"Bericht wurde während des Öffnens bereits geöffnet.");
+        };
+        deferredReportPrompt();
+    }
+    auto document=std::make_unique<AccessFormPreview>(std::move(name),source,vba,std::move(database),owner,false,QString{},std::nullopt,0,-1,std::move(recordSourceOverride),std::move(parameters),std::move(deferredReportPrompt));
     if(document->openCancelled_ || document->closed_) return nullptr;
     document->show(); document->activateWindow(); document->activateDocument();
     if(document->openCancelled_ || document->closed_) return nullptr;
@@ -2318,7 +2342,7 @@ bool AccessFormPreview::advanceTabFocus(bool next) {
 }
 
 void AccessFormPreview::loadRecords() {
-    reportAggregateValues_.clear();
+    reportAggregateValues_.clear();loadedReportSourceSql_.clear();
     if (reportPageView_) reportPageView_->setProperty("la_report_pages_valid",false);
     recordsetSnapshot_.reset();
     const bool wasNew = initialized_ && currentRecordIndex_ == 0 && directTable_ && dataSourceAvailable_ && layout_.kind==linaccess::AccessDocumentKind::Form && layout_.allowAdditions;
@@ -2337,7 +2361,7 @@ void AccessFormPreview::loadRecords() {
             directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && db_.tables().contains(source,Qt::CaseInsensitive);
             if(recordParameters_ && directTable_) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
             if (!directTable_) {
-                auto plan=controlSourcePlan(db_,source);
+                auto plan=controlSourcePlan(db_,source);const auto loadedSource=plan.source;
                 if(recordParameters_ && plan.source!=recordParameters_->source) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
                 if (filterOn_) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
                 if(orderByOn_) plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_);
@@ -2354,6 +2378,7 @@ void AccessFormPreview::loadRecords() {
                 for (int i = 0; i < recordRows_.size(); ++i)
                     recordSelector_->addItem("Datensatz " + QString::number(i+1));
                 dataSourceAvailable_ = true;
+                if(layout_.kind==linaccess::AccessDocumentKind::Report)loadedReportSourceSql_=loadedSource;
             } else {
                 checkPhysicalRecordSource();
                 dataTypes_ = linaccess::sqliteColumnTypes(db_,source);
@@ -2422,6 +2447,16 @@ void AccessFormPreview::loadRecords() {
             + QString::number(recordRows_.size()) + " Datensätze." + (!directTable_ ? " Datenquelle schreibgeschützt." : "") + (dataTruncated_ ? " Anzeige auf die ersten 10000 begrenzt." : "")
         : "Die Datenquelle ist nicht verfügbar oder ihre Ausführung wurde abgebrochen: " + source);
     refreshReportPageView();
+}
+
+void AccessFormPreview::verifyPreparedReportSource() const {
+    if(layout_.kind!=linaccess::AccessDocumentKind::Report || closed_ || openCancelled_ || !db_.isOpen())
+        throw linaccess::VbaRuntimeError(3420,"Bericht ist nicht mehr verfügbar.");
+    const auto source=layout_.recordSource.trimmed();
+    if(source.isEmpty()) return;
+    if(!dataSourceAvailable_ || loadedReportSourceSql_.isEmpty() || controlSourcePlan(db_,source).source!=loadedReportSourceSql_)
+        throw linaccess::VbaRuntimeError(3420,"Geladene Berichtsquelle wurde geändert.");
+    linaccess::verifyNativeDocumentParameters(db_,source,recordParameters_);
 }
 
 void AccessFormPreview::setDataEntryState(bool enabled) {

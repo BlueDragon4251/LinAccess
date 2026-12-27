@@ -155,6 +155,37 @@ End Sub)VBA";
         QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("dynamic-source.pdf");assert(dynamic.exportReportPdf(pdf));
         const auto textTool=QStandardPaths::findExecutable("pdftotext");if(!textTool.isEmpty()) {QProcess reader;reader.start(textTool,{"-layout",pdf,"-"});assert(reader.waitForFinished(10000) && reader.exitCode()==0);const auto text=reader.readAllStandardOutput();assert(text.contains("second") && !text.contains("first"));}
         assert(query.exec("SELECT COUNT(*) FROM records") && query.next() && query.value(0).toInt()==2);query.finish();assert(dynamic.close());
+        // The initial declared parameter must never be prompted or evaluated
+        // when actual Report_Open chooses an unparameterized final source.
+        auto noDataLayout=dynamicLayout;noDataLayout.replace("OnOpen =\"[Event Procedure]\"","OnOpen =\"[Event Procedure]\"\nOnNoData =\"[Event Procedure]\"");
+        const QString initial="PARAMETERS obsolete Long; SELECT id,name FROM records WHERE CInt(name)=obsolete";
+        const auto guard=[]{};
+        const auto noUnexpectedPrompt=[] {QTimer::singleShot(0,[] {
+            auto* dialog=QApplication::activeModalWidget();assert(!dialog || dialog->objectName()!="native-document-parameter-dialog");
+        });};
+        {
+            noUnexpectedPrompt();
+            AccessFormPreview noParams("Final nonparameter report",noDataLayout,"Sub Report_Open(Cancel As Integer)\nMe.RecordSource = \"SELECT id,name FROM records WHERE id=2\"\nEnd Sub",db,nullptr,false,{},std::nullopt,0,-1,initial,{},guard);
+            QApplication::processEvents();assert(noParams.hasDataSource() && !noParams.cancelledByOpen() && noParams.findChild<QLineEdit*>("access-control-DynamicName")->text()=="second");assert(noParams.close());
+        }
+        {
+            noUnexpectedPrompt();
+            AccessFormPreview cancelled("Cancelled before parameters",noDataLayout,"Sub Report_Open(Cancel As Integer)\nCancel=True\nEnd Sub\nSub Report_NoData(Cancel As Integer)\nErr.Raise 5\nEnd Sub",db,nullptr,false,{},std::nullopt,0,-1,initial,{},guard);
+            QApplication::processEvents();assert(cancelled.cancelledByOpen() && !cancelled.hasDataSource() && !cancelled.eventResult("OnNoData"));
+        }
+        {
+            noUnexpectedPrompt();
+            AccessFormPreview empty("Final successful empty query",noDataLayout,"Sub Report_Open(Cancel As Integer)\nMe.RecordSource = \"SELECT id,name FROM records WHERE id>200\"\nEnd Sub\nSub Report_NoData(Cancel As Integer)\nCancel=False\nMe.Tag=\"empty\"\nEnd Sub",db,nullptr,false,{},std::nullopt,0,-1,initial,{},guard);
+            QApplication::processEvents();assert(empty.hasDataSource() && !empty.cancelledByOpen() && empty.eventResult("OnNoData") && empty.eventResult("OnNoData")->status==linaccess::VbaExecutionStatus::Completed);
+            assert(makePreviewFormObject(empty)->member("Tag",{}).asText()=="empty" && empty.close());
+        }
+        {
+            noUnexpectedPrompt();int failure=0;
+            try {AccessFormPreview invalid("Final invalid source",noDataLayout,"Sub Report_Open(Cancel As Integer)\nMe.RecordSource = \"SELECT id FROM records\"\nEnd Sub",db,nullptr,false,{},std::nullopt,0,-1,initial,{},guard);}
+            catch(const linaccess::VbaRuntimeError& err){failure=err.number;}
+            QApplication::processEvents();assert(failure==3265);
+        }
+
     }
     auto bandedSource=source;
     bandedSource.replace("Begin Section\nHeight =1500",R"BANDS(Begin FormHeader

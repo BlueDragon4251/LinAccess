@@ -88,10 +88,19 @@ unqualified property) to a table, saved query or read-only SELECT before the
 report's rows are loaded. The candidate is prepared, not executed during
 assignment, and direct bound controls must retain unique valid source fields.
 Rejected assignments do not replace the previous source; row/aggregate/group
-validation still occurs in the actual report load/render. Sources needing
-undelivered declared parameters, a change to an already parameter-bound
-document, and general source mutation after opening are explicitly unsupported.
+validation still occurs in the actual report load/render. For a manually opened
+native report (navigator, designer preview or PDF), the source chosen by Open
+can require a different parameter signature or none. Only the final source is
+prompted, and a cancelled Open triggers neither a query nor a prompt. Successful
+empty and failed sources are distinct. Programmatic opens needing undelivered
+parameters, changes to an explicitly pre-bound low-level document, and source
+mutation after opening remain unsupported.
 This implements the documented opening-time use of RecordSource in
 [Access 2003](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173233(v=office.11))
 and [Report.Open](https://learn.microsoft.com/en-us/office/vba/api/access.report.open);
 it is not evidence of full form or report runtime requery equivalence.
+
+The Access 2003 [Open Event reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211439(v=office.11))
+distinguishes form query-before-Open from report query-after-Open. The native
+implementation follows that ordering; exact Access 11.0 system parameter
+dialog timing and complete event/output parity still need reference testing.

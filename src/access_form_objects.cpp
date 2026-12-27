@@ -1371,7 +1371,7 @@ public:
             }
             const auto plan=linaccess::nativeSourceViewPlan(current.db_,candidate.trimmed());
             if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw linaccess::VbaRuntimeError(3251,"Report RecordSource requires a read-only selection");
-            if(!plan.parameters.isEmpty()) throw linaccess::VbaRuntimeError(3061,"New report source requires unsupplied parameters");
+            if(!plan.parameters.isEmpty() && !current.reportManualParameters_) throw linaccess::VbaRuntimeError(3061,"New report source requires unsupplied parameters");
             const auto columns=linaccess::accessQueryColumns(current.db_,plan);
             if(columns.isEmpty() || columns.size()>2000) throw linaccess::VbaRuntimeError(3251,"Report source columns unavailable");
             QSet<QString> keys;for(const auto& column:columns) {if(column.isEmpty() || keys.contains(column.toCaseFolded())) throw linaccess::VbaRuntimeError(3251,"Ambiguous report source columns");keys.insert(column.toCaseFolded());}

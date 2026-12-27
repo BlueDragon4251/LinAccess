@@ -47,11 +47,12 @@ class AccessFormPreview final : public QDialog {
 public:
     AccessFormPreview(QString formName, const QByteArray& source,
                       const QByteArray& vbaSource, QSqlDatabase database,
-                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={});
+                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={},std::function<void()> reportParameterPromptGuard={});
 
     linaccess::VbaExecutionResult executeProcedure(const QString& name,std::vector<linaccess::VbaValue>& arguments);
     bool exportLayoutPdf(const QString& path);
     bool exportReportPdf(const QString& path);
+    void verifyPreparedReportSource() const;
     std::optional<linaccess::VbaExecutionResult> eventResult(const QString& property) const {
         const auto found = eventResults_.constFind(property.toCaseFolded());
         return found==eventResults_.cend() ? std::nullopt : std::optional<linaccess::VbaExecutionResult>(*found);
@@ -219,6 +220,8 @@ private:
     linaccess::AccessFormLayout layout_;
     QSqlDatabase db_;
     std::optional<linaccess::NativeDocumentParameters> recordParameters_;
+    bool reportManualParameters_{};
+    QString loadedReportSourceSql_;
     quint64 windowSequence_{};
     QComboBox* recordSelector_{};
     QPointer<QDialog> findDialog_;

@@ -3620,10 +3620,17 @@ End
     assert(!AccessFormPreview::projectObjectLoaded(db,linaccess::AccessDocumentKind::Form,"Parameterized author form"));
     check.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name='Author amounts'");check.addBindValue(QString::fromUtf8(originalParameterQuery));assert(check.exec());check.finish();
     assert(window.deleteDatabaseObject(2,"Parameterized author form").value("error").toInt()==0);
+    assert(check.exec("CREATE TABLE author_report_open_trace(event TEXT)"));check.finish();
     QTimer::singleShot(0,&window,[&] {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-report-designer");
         designer->findChild<QLineEdit*>("native-report-name")->setText("Parameterized author report");
-        designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("PARAMETERS required Long; SELECT id,note FROM author_detail WHERE id>=required ORDER BY id");
+        // The initial source would throw if evaluated on text rows. It is
+        // metadata-only; the actual Open selects a different signature.
+        designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("PARAMETERS obsolete Long; SELECT id,note FROM author_detail WHERE CInt(note)=obsolete ORDER BY id");
+        designer->findChild<QPlainTextEdit*>("native-report-vba")->setPlainText(R"VBA(Private Sub Report_Open(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO author_report_open_trace VALUES('open')"
+Me.RecordSource = "PARAMETERS required Long; SELECT id,note FROM author_detail WHERE id>=required ORDER BY id"
+End Sub)VBA");
         designer->findChild<QLineEdit*>("native-report-footer-expression")->setText("=Count(*)");
         const auto draftSql=designer->findChild<QPlainTextEdit*>("native-report-sql")->toPlainText();
         const auto pdfPath=directory.filePath("parameterized-draft.pdf");
@@ -3632,7 +3639,7 @@ End
         bool seenPreview=false;
         QTimer::singleShot(0,designer,[&] {
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
-            dialog->findChild<QLineEdit*>("native-document-parameter-value")->setText("3");
+            auto* value=dialog->findChild<QLineEdit*>("native-document-parameter-value");assert(value && value->property("parameter_name").toString()=="required");value->setText("3");
             QTimer::singleShot(0,designer,[&] {
                 auto* preview=dynamic_cast<AccessFormPreview*>(QApplication::activeModalWidget());assert(preview && preview->hasDataSource());
                 assert(preview->findChild<QLineEdit*>("access-control-id")->text()=="3");
@@ -3643,20 +3650,21 @@ End
         });previewButton->click();assert(seenPreview && definition("report","Parameterized author report").isEmpty());
         QTimer::singleShot(0,designer,[&] {
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
+            assert(dialog->findChild<QLineEdit*>("native-document-parameter-value")->property("parameter_name").toString()=="required");
             dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons")->button(QDialogButtonBox::Cancel)->click();
         });pdfButton->click();assert(QApplication::activeModalWidget()==designer && !QFile::exists(pdfPath));
         QTimer::singleShot(0,designer,[&] {
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
-            auto changed=draftSql;changed.replace("id>=required","id>required");
+            auto changed=draftSql;changed.replace("obsolete Long","obsolete Double");
             designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText(changed);
-            dialog->findChild<QLineEdit*>("native-document-parameter-value")->setText("3");
+            auto* value=dialog->findChild<QLineEdit*>("native-document-parameter-value");assert(value && value->property("parameter_name").toString()=="required");value->setText("3");
             QTimer::singleShot(0,designer,[&] {auto* error=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(error && error->text().contains("geändert"));error->accept();});
             dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons")->button(QDialogButtonBox::Ok)->click();
         });previewButton->click();assert(!AccessFormPreview::projectObjectLoaded(db,linaccess::AccessDocumentKind::Report,"Parameterized author report"));
         designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText(draftSql);
         QTimer::singleShot(0,designer,[&] {
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
-            dialog->findChild<QLineEdit*>("native-document-parameter-value")->setText("3");
+            auto* value=dialog->findChild<QLineEdit*>("native-document-parameter-value");assert(value && value->property("parameter_name").toString()=="required");value->setText("3");
             QTimer::singleShot(0,designer,[&] {
                 auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);
                 picker->selectFile(pdfPath);static_cast<QDialog*>(picker)->accept();
@@ -3667,6 +3675,7 @@ End
         const auto textTool=QStandardPaths::findExecutable("pdftotext");
         if(!textTool.isEmpty()) {QProcess tool;tool.start(textTool,{"-layout",pdfPath,"-"});assert(tool.waitForFinished(10000) && tool.exitCode()==0);const auto text=tool.readAllStandardOutput();assert(text.contains("beta") && text.contains("missing") && !text.contains("alpha"));}
         assert(definition("report","Parameterized author report").isEmpty());
+        assert(check.exec("SELECT COUNT(*) FROM author_report_open_trace") && check.next() && check.value(0).toInt()==4);check.finish();
         designer->findChild<QPushButton*>("native-report-save")->click();
     });action(window,"+ Bericht")->trigger();
     parameterOpenError=0;try {commands->member("OpenReport",{VbaValue::string("Parameterized author report")});}catch(const VbaRuntimeError& error) {parameterOpenError=error.number;}assert(parameterOpenError==3061);
@@ -3674,6 +3683,8 @@ End
     auto parameterReport=locate("Parameterized author report");assert(parameterReport->hasDataSource() && parameterReport->findChild<QLineEdit*>("access-control-id")->text()=="3");
     assert(makePreviewControlsObject(*parameterReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==2);
     assert(parameterReport->close());dispose();
+    assert(check.exec("SELECT COUNT(*) FROM author_report_open_trace") && check.next() && check.value(0).toInt()==5);check.finish();
+    assert(check.exec("DROP TABLE author_report_open_trace"));check.finish();
     assert(window.deleteDatabaseObject(3,"Parameterized author report").value("error").toInt()==0);
     // Actual design-time form data modes; the original composed project
     // remains untouched and the scratch table is removed before export.

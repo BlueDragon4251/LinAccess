@@ -3857,37 +3857,35 @@ void MainWindow::editReport(const QString& existingName) {
                 throw linaccess::VbaRuntimeError(3420,"Gespeicherter Bericht wurde geändert.");
             if(!newPage.isUndefined()) (void)linaccess::report_page_store::load(db_,candidate);
         }
-        if(AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Report,candidate))
-            throw linaccess::VbaRuntimeError(5,"Ein Bericht mit diesem Namen ist bereits geöffnet.");
         return linaccess::nativeStoredReport(candidate,definition(),db_);
     };
-    const auto verifyPacket=[packet](const linaccess::NativeStoredReport& before) {
+    const auto verifyPacket=[this,packet](const linaccess::NativeStoredReport& before,AccessFormPreview* allowed=nullptr) {
         const auto now=packet();
         if(now.name!=before.name || now.layout!=before.layout || now.code!=before.code || now.recordSource!=before.recordSource || now.parameterized!=before.parameterized)
             throw linaccess::VbaRuntimeError(3420,"Berichtsentwurf wurde während des Öffnens geändert.");
+        if(!allowed && AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Report,before.name))
+            throw linaccess::VbaRuntimeError(5,"Ein Bericht mit diesem Namen ist bereits geöffnet.");
+        for(const auto& instance:AccessFormPreview::projectDocuments(db_))
+            if(instance && instance!=allowed && instance->documentKind()==linaccess::AccessDocumentKind::Report && instance->documentName().compare(before.name,Qt::CaseInsensitive)==0)
+                throw linaccess::VbaRuntimeError(5,"Ein Bericht mit diesem Namen ist bereits geöffnet.");
     };
     connect(preview,&QPushButton::clicked,&dialog,[this,&dialog,packet,verifyPacket] {
         try {
-            const auto report=packet();const auto guard=[&]{verifyPacket(report);};
-            linaccess::NativeDocumentParameterPrompt input;
-            if(report.parameterized)input=linaccess::promptNativeDocumentParameters(db_,report.recordSource,&dialog,guard);
-            if(input.cancelled)return;guard();
-            AccessFormPreview document(report.name,report.layout,report.code,db_,&dialog,false,{},std::nullopt,0,-1,report.recordSource,std::move(input.parameters));
+            const auto report=packet();const auto guard=[&]{verifyPacket(report);};guard();
+            AccessFormPreview document(report.name,report.layout,report.code,db_,&dialog,false,{},std::nullopt,0,-1,report.recordSource,{},guard);
             if (!document.cancelledByOpen() && AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Report,report.name))
                 document.exec();
         } catch(const std::exception& error) { messageError(&dialog,QString::fromUtf8(error.what())); }
     });
     connect(pdf,&QPushButton::clicked,&dialog,[this,&dialog,name,packet,verifyPacket] {
         try {
-            const auto report=packet();const auto guard=[&]{verifyPacket(report);};
-            linaccess::NativeDocumentParameterPrompt input;
-            if(report.parameterized)input=linaccess::promptNativeDocumentParameters(db_,report.recordSource,&dialog,guard);
-            if(input.cancelled)return;guard();
+            const auto report=packet();const auto guard=[&]{verifyPacket(report);};guard();
+            AccessFormPreview document(report.name,report.layout,report.code,db_,&dialog,false,{},std::nullopt,0,-1,report.recordSource,{},guard);
+            if(document.cancelledByOpen())return;
+            const auto close=qScopeGuard([&]{(void)document.close();});
             const auto path=QFileDialog::getSaveFileName(&dialog,"PDF speichern",name->text()+".pdf","PDF (*.pdf)");if(path.isEmpty())return;
-            guard();linaccess::verifyNativeDocumentParameters(db_,report.recordSource,input.parameters);
-            AccessFormPreview document(report.name,report.layout,report.code,db_,&dialog,false,{},std::nullopt,0,-1,report.recordSource,std::move(input.parameters));
+            verifyPacket(report,&document);document.verifyPreparedReportSource();
             if(!document.exportReportPdf(path)) throw linaccess::VbaRuntimeError(3251,"Bericht konnte nicht vollständig ausgegeben werden.");
-            (void)document.close();
         } catch(const std::exception& error) { messageError(&dialog,QString::fromUtf8(error.what())); }
     });
     connect(save,&QPushButton::clicked,&dialog,[this,&dialog,name,definition,checkProject,revision] {
