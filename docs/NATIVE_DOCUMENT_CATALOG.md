@@ -153,13 +153,18 @@ row identity (subject to the existing native clipboard and event limitations).
 A filtered or incomplete/reordered/aliased query projection remains update-only.
 Manually opened native update-only forms also accept declared ordinary
 integer parameters (Long/Integer/Short/Byte) in direct conjunctive
-comparisons to integral physical fields. The designer prepares only a
-typed placeholder proof; actual values come from the existing manual
-parameter dialog. The runtime binds and validates the integer range,
-substitutes only verified predicate parameter tokens as integer/NULL
-literals, and checks the exact query source and same values before writing.
-No auto-binding is enabled for programmatic opens, other types, OR or
-calculated predicates or the existing DAO/datasheet proof. Calculated
+comparisons to integral physical fields, and declared Text/VarChar/Char
+parameters in equality/inequality comparisons to proven physical text
+fields. The designer prepares only a typed placeholder proof; actual
+values come from the existing manual parameter dialog. The runtime binds
+and checks integer ranges and bounded text, substitutes only verified
+predicate parameter tokens as integer, quoted text or NULL literals, and
+checks the exact query source and same values before writing. Apostrophes
+and SQL-looking characters remain literal text, and empty text is distinct
+from NULL. Text comparison follows the existing native collation, not an
+independent Jet locale oracle. Text ordering comparisons, LIKE, other
+types, OR and calculated predicates remain refused. No auto-binding is
+enabled for programmatic opens or the existing DAO/datasheet proof. Calculated
 projections, joins, general parameters, insertion/deletion through limited
 queries and full Access dynaset behavior remain open.
 Physical ACE attachment parent snapshots are also read-only form sources;

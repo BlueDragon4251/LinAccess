@@ -479,6 +479,48 @@ End Sub
         // parameter auto-binding path from the form-specific adapter.
         fail([&]{(void)editableAccessQueryTable(paramDb,sql);},3251);
     }
+    // Text parameters are validated literal values, not SQL fragments.
+    {
+        auto textDb=QSqlDatabase::addDatabase("QSQLITE","native-text-param-edit");textDb.setDatabaseName(":memory:");assert(textDb.open());
+        QSqlQuery check(textDb);assert(check.exec("CREATE TABLE text_form_probe(id INTEGER PRIMARY KEY,label VARCHAR(255),note TEXT)"));
+        const QString literal="x' OR 1=1 --";
+        const QList<QPair<QVariant,QString>> data{{QStringLiteral("O'Brien"),"one"},{QStringLiteral("O'Brien"),"two"},{literal,"literal"},{QStringLiteral(""),"empty"},{QVariant{},"null"},{QStringLiteral("other"),"other"}};
+        for(int i=0;i<data.size();++i) {
+            assert(check.prepare("INSERT INTO text_form_probe VALUES(?,?,?)"));check.addBindValue(i+1);check.addBindValue(data[i].first);check.addBindValue(data[i].second);assert(check.exec());check.finish();
+        }
+        const QString sql="PARAMETERS minimum Long, lookup Text(255); SELECT * FROM text_form_probe WHERE id>=minimum AND label=lookup ORDER BY id DESC";
+        QJsonObject definition{{"table",sql},{"fields",QJsonArray{"id","label","note"}},
+            {"form_options",NativeFormOptions{true,false,false,false}.definition()}};
+        const auto packet=nativeStoredForm("Text parameter edit",definition,textDb);assert(packet.parameterized && parseAccessFormLayout(QString::fromUtf8(packet.layout)).nativeQueryUpdateOnly);
+        const auto plan=compileAccessQuery(sql);
+        const auto noteAt=[&](int id){assert(check.prepare("SELECT note FROM text_form_probe WHERE id=?"));check.addBindValue(id);assert(check.exec() && check.next());const auto note=check.value(0).toString();check.finish();return note;};
+        const auto edit=[&](const QVariant& sought,int expected,const QString& replacement) {
+            NativeDocumentParameters params{plan.source,{{"minimum",2},{"lookup",sought}}};
+            AccessFormPreview preview(packet.name,packet.layout,packet.code,textDb,nullptr,false,{}, {},0,-1,{},params);
+            auto root=makePreviewFormObject(preview);auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+            assert(preview.hasDataSource() && selector->count()==(expected?2:1));
+            if(expected) {
+                assert(preview.findChild<QLineEdit*>("access-control-id")->text()==QString::number(expected));
+                auto field=makePreviewControlsObject(preview)->member("Item",{VbaValue::string("note")}).object;
+                field->assign("Value",VbaValue::string(replacement.toStdString()));root->assign("Dirty",VbaValue::logical(false));
+                assert(noteAt(expected)==replacement);root->member("Requery",{});assert(selector->count()==2);
+            } else assert(!root->member("NewRecord",{}).truthy());
+            assert(preview.close());
+        };
+        edit(QStringLiteral("O'Brien"),2,"apostrophe edit");
+        edit(literal,3,"literal edit");
+        edit(QStringLiteral(""),4,"empty edit");
+        edit(QVariant{},0,{});
+        assert(noteAt(1)=="one" && noteAt(5)=="null" && noteAt(6)=="other");
+        assert(check.exec("SELECT count(*) FROM text_form_probe") && check.next() && check.value(0).toInt()==6);check.finish();
+        const auto fail=[](const std::function<void()>& f,int expected){int error=0;try{f();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+        for(const auto& bad:{QString("PARAMETERS lookup Text; SELECT * FROM text_form_probe WHERE id=lookup"),
+                             QString("PARAMETERS lookup Text; SELECT * FROM text_form_probe WHERE label>lookup"),
+                             QString("PARAMETERS lookup Text; SELECT * FROM text_form_probe WHERE label LIKE lookup")}) {
+            auto invalid=definition;invalid.insert("table",bad);fail([&]{(void)nativeStoredForm("Invalid text form",invalid,textDb);},3251);
+        }
+        fail([&]{edit(QString("bad")+QChar::Null+"suffix",0,{});},3251);
+    }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"
 BeforeUpdate ="[Event Procedure]"

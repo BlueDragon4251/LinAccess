@@ -96,7 +96,10 @@ inline NativeFormQueryWriteProof nativeFormQueryWriteProof(QSqlDatabase db,const
     proof.sql=(source.trimmed().startsWith("SELECT",Qt::CaseInsensitive) || source.trimmed().startsWith("PARAMETERS",Qt::CaseInsensitive))?source:accessQuerySource(db,source);
     const auto plan=compileAccessQuery(proof.sql);proof.parameterized=!plan.parameters.isEmpty();proof.parameterSource=plan.source;
     QMap<QString,QVariant> prepareOnly;
-    if(proof.parameterized && !parameterValues) {for(const auto& item:plan.parameters)prepareOnly.insert(item.name.toCaseFolded(),0);parameterValues=&prepareOnly;}
+    if(proof.parameterized && !parameterValues) {
+        for(const auto& item:plan.parameters)prepareOnly.insert(item.name.toCaseFolded(),QSet<QString>{"text","varchar","char"}.contains(item.type)?QVariant(QStringLiteral("")):QVariant(0));
+        parameterValues=&prepareOnly;
+    }
     QVector<QPair<int,Qt::SortOrder>> order;QVector<AccessQueryColumn> projection;
     proof.table=editableAccessQueryTable(db,proof.sql,&proof.predicate,&order,&projection,proof.parameterized?parameterValues:nullptr);
     const auto columns=db.record(proof.table);QStringList clauses;

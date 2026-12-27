@@ -3979,24 +3979,33 @@ QString accessScalarDomainExpression(const QString& expression,bool deterministi
     return value;
 }
 
-QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* filter,QVector<QPair<int,Qt::SortOrder>>* sort,QVector<AccessQueryColumn>* projection,const QMap<QString,QVariant>* integerParameters) {
+QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* filter,QVector<QPair<int,Qt::SortOrder>>* sort,QVector<AccessQueryColumn>* projection,const QMap<QString,QVariant>* formParameters) {
     // Match native SQLite identifier rules; full Jet identifier folding is not
     // inferred from Qt's broader Unicode case-insensitive comparison.
     const auto nativeName=[](QString text) {for(auto& ch:text) if(ch>=QChar('A') && ch<=QChar('Z')) ch=QChar(ch.unicode()+('a'-'A'));return text;};
     const auto plan=compileAccessQuery(source);
-    QMap<QString,QVariant> integerBindings;
-    if(!plan.parameters.isEmpty() && integerParameters) {
-        for(const auto& parameter:plan.parameters)
-            if(!QSet<QString>{"long","integer","short","byte"}.contains(parameter.type) || !parameter.direct || parameter.likePattern || parameter.currencyTicks)
-                throw VbaRuntimeError(3251,"Editable form parameters require declared ordinary integer values");
-        integerBindings=bindAccessQueryParameters(plan,*integerParameters);
-        if(integerBindings.size()!=plan.parameters.size())throw VbaRuntimeError(3251,"Editable integer parameter binding is incomplete");
+    QMap<QString,QVariant> formBindings;QMap<QString,QString> parameterKinds;
+    if(!plan.parameters.isEmpty() && formParameters) {
+        for(const auto& parameter:plan.parameters) {
+            const bool integral=QSet<QString>{"long","integer","short","byte"}.contains(parameter.type);
+            const bool textual=QSet<QString>{"text","varchar","char"}.contains(parameter.type);
+            if((!integral && !textual) || !parameter.direct || parameter.likePattern || parameter.currencyTicks)
+                throw VbaRuntimeError(3251,"Editable form parameters require declared ordinary integer or text values");
+            parameterKinds.insert(parameter.binding,integral?"integer":"text");
+            if(textual) {
+                const auto raw=formParameters->constFind(parameter.name.toCaseFolded());
+                if(raw!=formParameters->cend() && !raw->isNull() && raw->metaType().id()!=QMetaType::QString)
+                    throw VbaRuntimeError(13,"Editable text parameter requires text");
+            }
+        }
+        formBindings=bindAccessQueryParameters(plan,*formParameters);
+        if(formBindings.size()!=plan.parameters.size())throw VbaRuntimeError(3251,"Editable form parameter binding is incomplete");
     }
     auto tokens=tokenize(plan.sql,true);
     if(!tokens.isEmpty() && symbol(tokens.last(),";")) tokens.removeLast();
     const auto word=[&](qsizetype at,const char* value) {return at<tokens.size() && tokens[at].kind==Token::Word && tokens[at].value.compare(QLatin1String(value),Qt::CaseInsensitive)==0;};
     const auto name=[&](qsizetype at) {return at<tokens.size() && (tokens[at].kind==Token::Word || tokens[at].kind==Token::Identifier);};
-    if((!plan.parameters.isEmpty() && !integerParameters) || !plan.makeTable.isEmpty() || plan.topLimit || plan.hiddenRank || tokens.size()<4 || !word(0,"SELECT"))
+    if((!plan.parameters.isEmpty() && !formParameters) || !plan.makeTable.isEmpty() || plan.topLimit || plan.hiddenRank || tokens.size()<4 || !word(0,"SELECT"))
         throw VbaRuntimeError(3251,"Editable query requires a complete projection from one keyed table");
     const QSet<QString> clauses{"WHERE","ORDER","JOIN","INNER","LEFT","RIGHT","FULL","CROSS","GROUP","HAVING","UNION","INTERSECT","EXCEPT","LIMIT","OFFSET","WITH","RETURNING","SELECT","FROM","AS","ON","DISTINCT","DISTINCTROW","ALL","TOP"};
     struct ProjectedField {QString qualifier,name,alias;};QVector<ProjectedField> selected;
@@ -4123,9 +4132,9 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
         if(!known) throw VbaRuntimeError(3251,"Editable qualified predicate field is unavailable");
         predicateTokens[i].value=table;predicateTokens[i].kind=Token::Identifier;i+=2;
     }
-    if(!integerBindings.isEmpty()) {
-        // Only direct conjunctive integral-field comparisons may use the
-        // new form-local parameter adapter. Do not interpret a parameter as
+    if(!formBindings.isEmpty()) {
+        // Only direct conjunctive type-proven field comparisons may use the
+        // form-local parameter adapter. Do not interpret a parameter as
         // an identifier, function, Currency/Date unit, or arbitrary SQL.
         const auto strip=[](QVector<Token> value) {
             for(;;) {
@@ -4135,7 +4144,7 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
                     if(symbol(value[i],"("))++depth;
                     else if(symbol(value[i],")"))--depth;
                     if(depth==0 && i!=value.size()-1){wraps=false;break;}
-                    if(depth<0)throw VbaRuntimeError(3251,"Unbalanced editable integer predicate");
+                    if(depth<0)throw VbaRuntimeError(3251,"Unbalanced editable form predicate");
                 }
                 if(!wraps || depth) return value;
                 value=value.mid(1,value.size()-2);
@@ -4152,20 +4161,24 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
         }
         terms.append(strip(all.mid(begin)));
         const auto types=sqliteColumnTypes(db,table);QSet<QString> seen;
-        const auto field=[&](QVector<Token> part) {
+        const auto field=[&](QVector<Token> part,const QString& binding,const QString& op) {
             part=strip(part);
             const auto isName=[](const Token& token){return token.kind==Token::Word || token.kind==Token::Identifier;};
             QString requestedField;
             if(part.size()==1 && isName(part[0]))requestedField=part[0].value;
             else if(part.size()==3 && isName(part[0]) && symbol(part[1],".") && isName(part[2]) && nativeName(part[0].value)==nativeName(table))requestedField=part[2].value;
             else return false;
-            for(int i=0;i<schema.count();++i) if(nativeName(schema.fieldName(i))==nativeName(requestedField))
-                return QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","BIGINT"}.contains(types.value(schema.fieldName(i).toCaseFolded()));
+            for(int i=0;i<schema.count();++i) if(nativeName(schema.fieldName(i))==nativeName(requestedField)) {
+                const auto type=types.value(schema.fieldName(i).toCaseFolded()).trimmed().toUpper();
+                if(parameterKinds.value(binding)=="integer") return QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","BIGINT"}.contains(type);
+                static const QRegularExpression textShape("^(TEXT|(?:VAR)?CHAR(?:\\s*\\(\\s*[0-9]+\\s*\\))?)$");
+                return parameterKinds.value(binding)=="text" && QSet<QString>{"=","<>","!="}.contains(op) && textShape.match(type).hasMatch();
+            }
             return false;
         };
         const auto parameter=[&](QVector<Token> part) {
             part=strip(part);
-            if(part.size()==1 && part[0].kind==Token::Other && integerBindings.contains(part[0].value))return part[0].value;
+            if(part.size()==1 && part[0].kind==Token::Other && formBindings.contains(part[0].value))return part[0].value;
             return QString{};
         };
         for(const auto& term:terms) {
@@ -4174,22 +4187,28 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
                 if(symbol(term[i],"("))++depth;
                 else if(symbol(term[i],")"))--depth;
                 else if(!depth && term[i].kind==Token::Other && QSet<QString>{"=","<>","!=","<",">","<=",">="}.contains(term[i].value)) {
-                    if(comparison!=-1)throw VbaRuntimeError(3251,"Ambiguous editable integer comparison");
+                    if(comparison!=-1)throw VbaRuntimeError(3251,"Ambiguous editable form comparison");
                     comparison=i;
                 }
             }
-            if(comparison<=0 || comparison>=term.size()-1)throw VbaRuntimeError(3251,"Editable integer form requires a direct field comparison");
+            if(comparison<=0 || comparison>=term.size()-1)throw VbaRuntimeError(3251,"Editable parameter form requires a direct field comparison");
             const auto left=term.mid(0,comparison),right=term.mid(comparison+1);
             const auto a=parameter(left),b=parameter(right);
-            if(!a.isEmpty() && b.isEmpty() && field(right))seen.insert(a);
-            else if(a.isEmpty() && !b.isEmpty() && field(left))seen.insert(b);
-            else throw VbaRuntimeError(3251,"Editable parameter must compare to an ordinary integral physical field");
+            if(!a.isEmpty() && b.isEmpty() && field(right,a,term[comparison].value))seen.insert(a);
+            else if(a.isEmpty() && !b.isEmpty() && field(left,b,term[comparison].value))seen.insert(b);
+            else throw VbaRuntimeError(3251,"Editable parameter must compare to a matching physical field and supported operator");
         }
-        if(seen.size()!=integerBindings.size())throw VbaRuntimeError(3251,"Every editable integer parameter must be used in a checked predicate");
-        for(auto& token:predicateTokens) if(token.kind==Token::Other && integerBindings.contains(token.value)) {
-            const auto bound=integerBindings.value(token.value);
+        if(seen.size()!=formBindings.size())throw VbaRuntimeError(3251,"Every editable form parameter must be used in a checked predicate");
+        for(auto& token:predicateTokens) if(token.kind==Token::Other && formBindings.contains(token.value)) {
+            const auto bound=formBindings.value(token.value);
             if(bound.isNull())token={Token::Word,"NULL"};
-            else {
+            else if(parameterKinds.value(token.value)=="text") {
+                const auto value=bound.toString();
+                if(value.contains(QChar::Null) || value.size()>32768)throw VbaRuntimeError(3251,"Editable text parameter exceeds the checked literal boundary");
+                // renderJetTokens quotes this token as a single string,
+                // including doubled apostrophes; never concatenate raw text.
+                token={Token::String,value};
+            } else {
                 bool exact=false;const auto value=bound.toLongLong(&exact);
                 if(!exact || value<std::numeric_limits<qint32>::min() || value>std::numeric_limits<qint32>::max())throw VbaRuntimeError(6,"Editable integer parameter overflow");
                 token={Token::Other,QString::number(value)};

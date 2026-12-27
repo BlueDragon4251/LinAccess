@@ -3964,6 +3964,45 @@ End Sub)VBA");
     assert(check.exec("SELECT label FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.next() && check.value(0).toString()=="filtered GUI edit" && check.next() && check.value(0).toString()=="parameter GUI edit" && !check.next());check.finish();
     assert(window.deleteDatabaseObject(2,"Native author parameter edit form").value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Native author integer parameter query").value("error").toInt()==0);
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-query-designer");
+        designer->findChild<QLineEdit*>("native-query-name")->setText("Native author text parameter query");
+        designer->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("PARAMETERS lookup Text(255); SELECT * FROM author_query_edit_probe WHERE label=lookup ORDER BY id DESC");
+        designer->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native author text parameter form");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("Native author text parameter query");
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            dialog->findChild<QCheckBox*>("native-form-option-edits")->setChecked(true);
+            dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    for(int reopen=0;reopen<2;++reopen) {
+        QTimer::singleShot(0,&window,[&,reopen] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
+            auto* field=dialog->findChild<QLineEdit*>("native-document-parameter-value");assert(field && field->property("parameter_name").toString()=="lookup");
+            field->setText(reopen?"text parameter GUI's":"parameter GUI edit");
+            dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons")->button(QDialogButtonBox::Ok)->click();
+        });open("form","Native author text parameter form");
+        auto preview=locate("Native author text parameter form");auto root=makePreviewFormObject(*preview);
+        auto* field=preview->findChild<QLineEdit*>("access-control-label");auto* selector=preview->findChild<QComboBox*>("access-record-selector");
+        assert(preview->hasDataSource() && field && !field->isReadOnly() && selector->count()==2 && field->text()==(reopen?"text parameter GUI's":"parameter GUI edit"));
+        if(!reopen) {
+            field->setFocus();field->selectAll();QTest::keyClicks(field,"text parameter GUI's");
+            QTest::mouseClick(preview->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+            assert(!preview->hasUnsavedChanges() && selector->count()==1 && !root->member("NewRecord",{}).truthy());
+            root->member("Requery",{});assert(selector->count()==1);
+        }
+        assert(preview->close());dispose();
+    }
+    assert(check.exec("SELECT label FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.next() && check.value(0).toString()=="filtered GUI edit" && check.next() && check.value(0).toString()=="text parameter GUI's" && !check.next());check.finish();
+    assert(window.deleteDatabaseObject(2,"Native author text parameter form").value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(1,"Native author text parameter query").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_query_edit_probe"));check.finish();
 
     // Bound field properties are now actual designer controls, not only
