@@ -400,6 +400,73 @@ End Sub
         fail([&]{(void)nativeStoredForm("Missing primary key",incomplete,db);},3251);
         assert(query.exec("DROP TABLE alias_form_probe"));query.finish();
     }
+    // A manually supplied declared integer predicate can update only its
+    // checked physical query rows; no SQL text from the parameter is accepted.
+    {
+        auto paramDb=QSqlDatabase::addDatabase("QSQLITE","native-param-query-edit");paramDb.setDatabaseName(":memory:");assert(paramDb.open());
+        QSqlQuery check(paramDb);
+        assert(check.exec("CREATE TABLE integer_form_probe(id INTEGER PRIMARY KEY,active INTEGER,label TEXT)"));
+        assert(check.exec("CREATE TABLE other_integer_probe(id INTEGER PRIMARY KEY,active INTEGER,label TEXT)"));
+        assert(check.exec("INSERT INTO integer_form_probe VALUES(1,1,'hidden'),(2,1,'second'),(3,0,'third'),(4,2,'excluded')"));
+        assert(check.exec("INSERT INTO other_integer_probe VALUES(3,0,'other')"));
+        assert(check.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));check.finish();
+        const QString sql="PARAMETERS minimum Long, maximum Byte; SELECT * FROM integer_form_probe WHERE id>=minimum AND active<=maximum ORDER BY id DESC";
+        const auto saveQuery=[&](const QString& text) {
+            assert(check.prepare("INSERT OR REPLACE INTO _la_objects VALUES('query','Integer editable source',?)"));
+            check.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql",text}}).toJson(QJsonDocument::Compact)));
+            assert(check.exec());check.finish();
+        };saveQuery(sql);
+        QJsonObject definition{{"table","Integer editable source"},{"fields",QJsonArray{"id","active","label"}},
+            {"form_options",NativeFormOptions{true,false,false,false}.definition()}};
+        const auto packet=nativeStoredForm("Parameterized edit form",definition,paramDb);
+        assert(packet.parameterized && parseAccessFormLayout(QString::fromUtf8(packet.layout)).nativeQueryUpdateOnly);
+        const auto fail=[](const std::function<void()>& f,int expected){int error=0;try{f();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+        const auto value=[&](const QString& table,int id){
+            assert(check.prepare("SELECT label FROM "+table+" WHERE id=?"));check.addBindValue(id);assert(check.exec() && check.next());const auto label=check.value(0).toString();check.finish();return label;
+        };
+        const auto plan=compileAccessQuery(sql);NativeDocumentParameters params{plan.source,{{"minimum",2},{"maximum",1}}};
+        {
+            AccessFormPreview unavailable(packet.name,packet.layout,packet.code,paramDb);
+            assert(!unavailable.hasDataSource() && unavailable.dataSourceErrorNumber()==3061);assert(unavailable.close());
+        }
+        {
+            auto invalid=params;invalid.values["minimum"]=QVariant::fromValue(2147483648LL);
+            int error=0;try {AccessFormPreview unavailable(packet.name,packet.layout,packet.code,paramDb,nullptr,false,{}, {},0,-1,{},invalid);(void)unavailable;}catch(const VbaRuntimeError& e){error=e.number;}
+            assert(error==13); // existing declared-query parameter type/range refusal
+        }
+        {
+            auto nullParams=params;nullParams.values["minimum"]=QVariant{};
+            AccessFormPreview empty(packet.name,packet.layout,packet.code,paramDb,nullptr,false,{}, {},0,-1,{},nullParams);
+            assert(empty.hasDataSource() && empty.findChild<QComboBox*>("access-record-selector")->count()==1 && !makePreviewFormObject(empty)->member("NewRecord",{}).truthy());
+            assert(empty.close());
+        }
+        {
+            AccessFormPreview preview(packet.name,packet.layout,packet.code,paramDb,nullptr,false,{}, {},0,-1,{},params);
+            auto root=makePreviewFormObject(preview);auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+            auto* labelEdit=preview.findChild<QLineEdit*>("access-control-label");auto label=makePreviewControlsObject(preview)->member("Item",{VbaValue::string("label")}).object;
+            assert(preview.hasDataSource() && selector->count()==3 && labelEdit->text()=="third" && !labelEdit->isReadOnly());
+            label->assign("Value",VbaValue::string("selected"));root->assign("Dirty",VbaValue::logical(false));
+            assert(value("integer_form_probe",3)=="selected" && value("integer_form_probe",1)=="hidden" && value("integer_form_probe",4)=="excluded");
+            root->member("Requery",{});assert(selector->count()==3 && labelEdit->text()=="selected");
+            fail([&]{root->assign("AllowAdditions",VbaValue::logical(true));},3251);
+            root->assign("RecordsetType",VbaValue::numeric(2));assert(labelEdit->isReadOnly() && selector->count()==3);
+            root->assign("RecordsetType",VbaValue::numeric(0));assert(!labelEdit->isReadOnly());
+            label->assign("Value",VbaValue::string("stale parameter source"));
+            saveQuery("PARAMETERS minimum Long, maximum Byte; SELECT * FROM other_integer_probe WHERE id>=minimum AND active<=maximum ORDER BY id DESC");
+            fail([&]{root->assign("Dirty",VbaValue::logical(false));},2501);assert(value("integer_form_probe",3)=="selected" && value("other_integer_probe",3)=="other");
+            root->member("Undo",{});saveQuery(sql);assert(preview.close());
+        }
+        for(const auto& bad:{QString("PARAMETERS minimum Text; SELECT * FROM integer_form_probe WHERE id>=minimum"),
+                             QString("PARAMETERS minimum Long; SELECT * FROM integer_form_probe WHERE label=minimum"),
+                             QString("PARAMETERS minimum Long; SELECT * FROM integer_form_probe WHERE id>=minimum+1"),
+                             QString("PARAMETERS minimum Long; SELECT * FROM integer_form_probe WHERE id>=minimum OR active=minimum")}) {
+            auto invalid=definition;invalid.insert("table",bad);
+            fail([&]{(void)nativeStoredForm("Invalid editable parameter",invalid,paramDb);},3251);
+        }
+        // Existing generic DAO/datasheet proof does not gain a silent
+        // parameter auto-binding path from the form-specific adapter.
+        fail([&]{(void)editableAccessQueryTable(paramDb,sql);},3251);
+    }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"
 BeforeUpdate ="[Event Procedure]"

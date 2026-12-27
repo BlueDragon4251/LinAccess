@@ -2366,9 +2366,11 @@ void AccessFormPreview::loadRecords() {
     if (!source.isEmpty() && db_.isOpen()) {
         try {
             if(layout_.nativeQueryUpdateOnly && layout_.recordsetType!=2) {
-                if(recordParameters_ || !subforms_.isEmpty() || (layout_.dataEntry && (filterOn_ || orderByOn_)))
+                if(!subforms_.isEmpty() || (layout_.dataEntry && (filterOn_ || orderByOn_)))
                     throw linaccess::VbaRuntimeError(3251,"Native query update form requires its original flat query without extra filters");
-                const auto proof=linaccess::nativeFormQueryWriteProof(db_,source);
+                const auto proof=linaccess::nativeFormQueryWriteProof(db_,source,recordParameters_?&recordParameters_->values:nullptr);
+                if(proof.parameterized && !recordParameters_) throw linaccess::VbaRuntimeError(3061,"Editable query form requires manual parameter values");
+                if(recordParameters_ && (!proof.parameterized || proof.parameterSource!=recordParameters_->source)) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
                 if(filterOn_ && !proof.completeUnaliased) throw linaccess::VbaRuntimeError(3251,"Additional query-form filters require the complete physical projection");
                 if(layout_.nativeQueryFullWrites && (!proof.predicate.isEmpty() || !proof.completeUnaliased)) throw linaccess::VbaRuntimeError(3251,"Unfiltered query write proof changed");
                 physicalFormTable_=proof.table;queryWriteSql_=proof.sql;queryWritePredicate_=proof.predicate;
@@ -2377,7 +2379,7 @@ void AccessFormPreview::loadRecords() {
                 directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormWritableTable(db_,source) && layout_.recordsetType!=2;
                 if(directTable_) physicalFormTable_=source;
             }
-            if(recordParameters_ && directTable_) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
+            if(recordParameters_ && directTable_ && !layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
             if (!directTable_) {
                 auto plan=controlSourcePlan(db_,source);const auto loadedSource=plan.source;
                 if(recordParameters_ && plan.source!=recordParameters_->source) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
@@ -2850,7 +2852,9 @@ void AccessFormPreview::checkPhysicalRecordSource() const {
     if(!db_.isOpen()) throw linaccess::VbaRuntimeError(3420,"Form source connection is closed");
     const auto source=physicalFormTable_;QSqlQuery query(db_);
     if(layout_.nativeQueryUpdateOnly){
-        const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed());
+        const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed(),recordParameters_?&recordParameters_->values:nullptr);
+        if(proof.parameterized && !recordParameters_) throw linaccess::VbaRuntimeError(3061,"Editable query form requires manual parameters");
+        if(recordParameters_ && (!proof.parameterized || proof.parameterSource!=recordParameters_->source)) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
         if(proof.table!=source || proof.sql!=queryWriteSql_ || proof.predicate!=queryWritePredicate_ || proof.ordering!=queryWriteOrdering_ || proof.physicalFields!=queryWritePhysicalFields_ || proof.visibleFields!=queryWriteVisibleFields_ || proof.schemaVersion!=queryWriteSchemaVersion_)
             throw linaccess::VbaRuntimeError(3420,"Form query write source changed; requery required");
     }

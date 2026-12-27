@@ -151,8 +151,17 @@ each mutation savepoint, and an existing row must still match its original
 field values before deletion. PasteAppend uses the same physical table and
 row identity (subject to the existing native clipboard and event limitations).
 A filtered or incomplete/reordered/aliased query projection remains update-only.
-Calculated projections, expressions, joins, parameters, insertion/deletion
-through limited queries and full Access dynaset behavior remain open.
+Manually opened native update-only forms also accept declared ordinary
+integer parameters (Long/Integer/Short/Byte) in direct conjunctive
+comparisons to integral physical fields. The designer prepares only a
+typed placeholder proof; actual values come from the existing manual
+parameter dialog. The runtime binds and validates the integer range,
+substitutes only verified predicate parameter tokens as integer/NULL
+literals, and checks the exact query source and same values before writing.
+No auto-binding is enabled for programmatic opens, other types, OR or
+calculated predicates or the existing DAO/datasheet proof. Calculated
+projections, joins, general parameters, insertion/deletion through limited
+queries and full Access dynaset behavior remain open.
 Physical ACE attachment parent snapshots are also read-only form sources;
 the designer defaults their edit/add/delete options to off and rejects
 explicit writable options. Runtime permissions cannot override the archive
