@@ -1836,6 +1836,7 @@ public:
         if(key=="runmacro") return Signature{{"MacroName","RepeatCount","RepeatExpression"},1};
         if(key=="cancelevent") return Signature{{},0};
         if(key=="sendkeys") return Signature{{"Keys","Wait"},1};
+        if(key=="findnext") return Signature{{},0};
         if(key=="findrecord") return Signature{{"FindWhat","Match","MatchCase","Search","SearchAsFormatted","OnlyCurrentField","FindFirst"},1};
         if(key=="gotocontrol") return Signature{{"ControlName"},1};
         if(key=="requery") return Signature{{"ControlName"},0};
@@ -1845,6 +1846,7 @@ public:
     }
     linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         auto& preview=checked(); const auto key=text(name).toCaseFolded();
+        if(key=="findnext"){if(!args.empty())throw linaccess::VbaRuntimeError(450,"FindNext takes no arguments");return dispatchPreviewDocumentCommand(preview,"findnext",{});}
         if (key=="domenuitem" || key=="runcommand" || key=="sendkeys" || key=="findrecord" || key=="gotorecord" || key=="requery" || key=="maximize" || key=="minimize" || key=="restore" || key=="runsql" || key=="selectobject")
             return dispatchPreviewDocumentCommand(preview,key.toStdString(),args);
         if(key=="cancelevent") {

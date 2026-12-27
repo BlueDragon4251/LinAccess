@@ -113,6 +113,7 @@ public:
         if(key=="opentable") return VbaArgumentSignature{{"TableName","View","DataMode"},1};
         if(key=="openmodule") return VbaArgumentSignature{{"ModuleName","ProcedureName"},0};
         if(key=="openquery") return VbaArgumentSignature{{"QueryName","View","DataMode"},1};
+        if(key=="findnext") return VbaArgumentSignature{{},0};
         if(key=="findrecord") return VbaArgumentSignature{{"FindWhat","Match","MatchCase","Search","SearchAsFormatted","OnlyCurrentField","FindFirst"},1};
         if(key=="repaintobject") return VbaArgumentSignature{{"ObjectType","ObjectName"},0};
         if(key=="applyfilter") return VbaArgumentSignature{{"FilterName","WhereCondition"},0};
@@ -166,6 +167,11 @@ public:
             if(values[0].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Invalid Null control name");
             if(auto* active=activePreviewDocument()) for(const auto& document:AccessFormPreview::projectDocuments(db_)) if(document==active && document->documentKind()==AccessDocumentKind::Form) {auto result=invokeNativePreviewCommand(*active,"GoToControl",values);host.check();return result;}
             throw VbaRuntimeError(2046,"GoToControl requires an active project form");
+        }
+        if(key=="findnext"){
+            if(!values.empty())throw VbaRuntimeError(450,"FindNext takes no arguments");
+            if(auto* active=activePreviewDocument())for(const auto& document:AccessFormPreview::projectDocuments(db_))if(document==active){auto result=invokeNativePreviewCommand(*active,"FindNext",{});host.check();return result;}
+            const QVariantMap payload{{"repeat",true}};QVariantMap result;if(!QMetaObject::invokeMethod(owner_,"findTableRecord",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QVariantMap,payload)))throw VbaRuntimeError(3251,"FindNext data dispatch is unavailable");if(!result.value("handled").toBool())throw VbaRuntimeError(2046,"No active data document supports FindNext");resultError(result);host.check();return VbaValue::empty();
         }
         if(key=="findrecord") {
             const auto request=nativeFindRecordArguments(values);

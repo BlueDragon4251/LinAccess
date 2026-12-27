@@ -1461,6 +1461,13 @@ QVariantMap MainWindow::findTableRecord(const QVariantMap& request) {
     if(!db_.isOpen() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return {};
     if(QApplication::activeModalWidget()) return tableCommandFailure(2046,"FindRecord ist durch ein modales Fenster blockiert.");
     try {
+        if(request.value("repeat").toBool()){
+            if(page->property("la_project_object_kind").toString()=="query" && !page->property("la_editable_query").toBool()){
+                auto* view=dynamic_cast<linaccess::NativeQueryView*>(page->findChild<QTableView*>("native-query-view"));if(!view || !view->hasFindText())return tableCommandFailure(2046,"Keine vorherige Abfragesuche vorhanden.");view->repeatFind();return {{"handled",true},{"error",0}};
+            }
+            for(auto* candidate:page->findChildren<QTableView*>())if(auto* table=dynamic_cast<linaccess::AccessTableView*>(candidate)){if(!table->hasFindText())return tableCommandFailure(2046,"Keine vorherige Tabellensuche vorhanden.");if(!table->repeatFind())return tableModelFailure(qobject_cast<linaccess::AccessTableModel*>(table->model()),2046);return {{"handled",true},{"error",0}};}
+            return tableCommandFailure(2046,"Keine aktive Datenblattansicht für FindNext.");
+        }
         const auto sought=linaccess::nativeFindValueFromPayload(request);
         const int mode=request.value("match").toInt(),direction=request.value("direction").toInt();
         const bool sensitive=request.value("sensitive").toBool(),first=request.value("first").toBool(),formatted=request.value("formatted").toBool(),all=request.value("allfields").toBool();

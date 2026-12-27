@@ -928,13 +928,16 @@ public:
         return true;
     }
     bool findTableRecord(const linaccess::VbaValue& sought,int mode,bool sensitive,bool first,int direction,bool formatted,bool all) {
+        auto request=linaccess::nativeFindValuePayload(sought);
+        request.insert("match",mode); request.insert("sensitive",sensitive); request.insert("first",first); request.insert("direction",direction);request.insert("formatted",formatted);request.insert("allfields",all);
+        return findTableRequest(request);
+    }
+    bool findTableRequest(const QVariantMap& request) {
         if(!usesActiveTableContext()) return false;
         QWidget* owner=nullptr;
         for(auto* ancestor=preview_.parentWidget();ancestor;ancestor=ancestor->parentWidget())
             if(qobject_cast<QMainWindow*>(ancestor)) { owner=ancestor; break; }
         if(!owner || owner->metaObject()->indexOfMethod("findTableRecord(QVariantMap)")<0) return false;
-        auto request=linaccess::nativeFindValuePayload(sought);
-        request.insert("match",mode); request.insert("sensitive",sensitive); request.insert("first",first); request.insert("direction",direction);request.insert("formatted",formatted);request.insert("allfields",all);
         QVariantMap result;
         if(!QMetaObject::invokeMethod(owner,"findTableRecord",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QVariantMap,request)))
             throw linaccess::VbaRuntimeError(3251,"Native FindRecord dispatch is unavailable");
@@ -976,7 +979,7 @@ public:
     void pasteAppendRecord() { commandDocument().pasteAppendRecord(); }
     void zoomField() { if(!commandDocument().zoomFocusedText()) throw linaccess::VbaRuntimeError(2046,"Zoom is unavailable in the active control"); }
     void findRecords() { commandDocument().openFindDialog(); }
-    void repeatFind() { commandDocument().repeatFind(); }
+    void repeatFind(bool requireValidation=false) { commandDocument().repeatFind(requireValidation); }
     void sortRecords(bool descending) {
         auto& document=commandDocument();
         if(document.layout_.kind!=linaccess::AccessDocumentKind::Form || !document.dataSourceAvailable_) throw linaccess::VbaRuntimeError(2046,"Sorting requires an active bound form");
@@ -1312,6 +1315,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         const bool wait=args.size()>1 && args[1].kind!=VbaValue::Kind::Missing ? linaccess::coerceVbaModuleValue(args[1],"boolean").boolean : false;
         host.sendKeys(args[0].asText(),wait); return {};
     }
+    if(command=="findnext"){if(!args.empty())throw VbaRuntimeError(450,"FindNext takes no arguments");if(!host.findTableRequest({{"repeat",true}}))host.repeatFind(true);return {};}
     if(command=="findrecord") {
         const auto request=linaccess::nativeFindRecordArguments(args);
         if(!host.findTableRecord(request.sought,request.match,request.sensitive,request.first,request.direction,request.formatted,request.all)) host.findFormRecord(request.sought,request.match,request.sensitive,request.first,request.direction,request.formatted,request.all);
@@ -4369,10 +4373,11 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
     search->advance=true;
     return self->currentRecordIndex_==0 ? "Aktueller neuer Datensatz gefunden." : QString("Datensatz %1 gefunden.").arg(self->currentRecordIndex_);
 }
-void AccessFormPreview::repeatFind() {
+void AccessFormPreview::repeatFind(bool requireValidation) {
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
+    if(requireValidation && QApplication::activeModalWidget() && QApplication::activeModalWidget()!=window())throw linaccess::VbaRuntimeError(2046,"FindNext is blocked by a modal window");
     if(findState_.text.isEmpty()) throw linaccess::VbaRuntimeError(2046,"Keine vorherige Suche vorhanden.");
-    const auto message=findNextRecord(findState_.text,findState_.field,findState_.mode,findState_.sensitive,0,false,findState_.direction,findState_.value,findState_.formatted,findState_.formatControl,findState_.wildcards);
+    const auto message=findNextRecord(findState_.text,findState_.field,findState_.mode,findState_.sensitive,0,requireValidation,findState_.direction,findState_.value,findState_.formatted,findState_.formatControl,findState_.wildcards);
     if(status_) status_->setText(message);
     if(findDialog_) if(auto* result=findDialog_->findChild<QLabel*>("access-find-result")) result->setText(message);
 }

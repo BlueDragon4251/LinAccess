@@ -8296,3 +8296,16 @@ existing current record is saved before append as before. Linked forms and
 forms with unimplemented insertion-event pipelines remain explicitly
 unsupported. No Access 11.0 reference comparison or general clipboard
 format/event parity is claimed.
+
+### Access 2003: DoCmd.FindNext
+
+Direct `DoCmd.FindNext` and the native `FindNext` macro action repeat the
+active document's previous FindRecord/dialog search in native tables,
+read-only queries and supported directly bound forms, retaining the criteria,
+search field, direction and existing formatted/typed/wildcard state. The
+explicit API takes no arguments and returns 2046 without opening a dialog
+when no previous search exists. Cancellation of a form edit or save during
+explicit FindNext reports error 2501 and keeps the original pending record;
+keyboard/UI FindNext retains its existing UI status handling. Actual VBA,
+macro and native GUI searches are verified within this scope; remaining
+Access 11.0 search, locale and event-reference comparisons are open.
