@@ -4,6 +4,10 @@
 #include <QSqlQuery>
 #include <QLineEdit>
 #include <QComboBox>
+#include <QTabWidget>
+#include <QTabBar>
+#include <QApplication>
+#include <QTest>
 #include <iostream>
 #ifdef NDEBUG
 #undef NDEBUG
@@ -489,6 +493,82 @@ End)FORM";
         const QStringList expected{"10-1","10-2","10-1","","","20-1"};for(int i=0;i<expected.size();++i) {parentSelector->setCurrentIndex(i+1);assert(child->hasDataSource() && childSelector->count()==(expected[i].isEmpty()?1:2) && childNote->text()==expected[i]);}
         parentSelector->setCurrentIndex(0);assert(childSelector->count()==1 && childNote->text().isEmpty());assert(imported.close());
     }
+
+    // Actual Qt tab pages contain independent bound controls rather than
+    // drawing every page's contents over each other on one form canvas.
+    const QByteArray tabLayout=R"FORM(Begin Form
+RecordSource ="items"
+Width =9000
+Begin Section
+Height =5000
+Begin Tab
+Name ="DetailsTab"
+Left =200
+Top =200
+Width =6000
+Height =3500
+Begin
+Begin Page
+Name ="NamePage"
+Caption ="Name"
+PageIndex =0
+Left =350
+Top =700
+Width =5700
+Height =2700
+Begin
+Begin TextBox
+Name ="TabName"
+ControlSource ="name"
+Left =500
+Top =900
+Width =2000
+Height =400
+End
+End
+End
+Begin Page
+Name ="AmountPage"
+Caption ="Amount"
+PageIndex =1
+Left =350
+Top =700
+Width =5700
+Height =2700
+Begin
+Begin TextBox
+Name ="TabAmount"
+ControlSource ="amount"
+Left =500
+Top =900
+Width =2000
+Height =400
+End
+End
+End
+Begin Page
+Name ="HiddenPage"
+Caption ="Hidden"
+PageIndex =2
+Visible =0
+Left =350
+Top =700
+Width =5700
+Height =2700
+End
+End
+End
+End
+End)FORM";
+    {
+        const auto parsed=linaccess::parseAccessFormLayout(QString::fromUtf8(tabLayout));assert(parsed.controls.size()==6 && parsed.controls[1].tabOwnerIndex==0 && parsed.controls[2].tabPageIndex==1 && parsed.controls[4].tabPageIndex==3);
+        AccessFormPreview imported("tab example",tabLayout,{},db);imported.show();QApplication::processEvents();auto* tabs=imported.findChild<QTabWidget*>("access-control-DetailsTab");auto* first=imported.findChild<QLineEdit*>("access-control-TabName");auto* second=imported.findChild<QLineEdit*>("access-control-TabAmount");auto* selector=imported.findChild<QComboBox*>("access-record-selector");assert(tabs && first && second && selector && tabs->count()==3 && tabs->currentIndex()==0 && first->parentWidget()==tabs->widget(0) && second->parentWidget()==tabs->widget(1) && first->isVisible() && !second->isVisible() && !tabs->isTabVisible(2));
+        auto tab=makePreviewControlsObject(imported)->member("Item",{linaccess::VbaValue::string("DetailsTab")}).object;assert(tab && tab->member("Value",{}).asText()=="0" && !imported.hasUnsavedChanges());
+        QTest::mouseClick(tabs->tabBar(),Qt::LeftButton,Qt::NoModifier,tabs->tabBar()->tabRect(1).center());assert(tabs->currentIndex()==1 && !first->isVisible() && second->isVisible() && tab->member("Value",{}).asText()=="1" && !imported.hasUnsavedChanges());
+        selector->setCurrentIndex(2);assert(tabs->currentIndex()==1 && second->text()=="3.5" && first->text()=="second");tab->assign("Value",linaccess::VbaValue::integer(0));assert(tabs->currentIndex()==0 && first->isVisible() && !second->isVisible() && !imported.hasUnsavedChanges());int rejected=0;try{tab->assign("Value",linaccess::VbaValue::integer(2));}catch(const linaccess::VbaRuntimeError& error){rejected=error.number;}assert(rejected==5 && tabs->currentIndex()==0);
+        first->setFocus();first->selectAll();QTest::keyClicks(first,"tab edited");QTest::mouseClick(tabs->tabBar(),Qt::LeftButton,Qt::NoModifier,tabs->tabBar()->tabRect(1).center());assert(imported.hasUnsavedChanges());selector->setCurrentIndex(3);assert(!imported.hasUnsavedChanges() && query.exec("SELECT name FROM items WHERE id=2") && query.next() && query.value(0).toString()=="tab edited");query.finish();assert(imported.close());assert(query.exec("UPDATE items SET name='second' WHERE id=2"));query.finish();
+    }
+    auto unsupportedTab=tabLayout;unsupportedTab.replace("PageIndex =1","PageIndex =0");bool invalidPage=false;try{(void)linaccess::parseAccessFormLayout(QString::fromUtf8(unsupportedTab));}catch(const std::exception&){invalidPage=true;}assert(invalidPage);
 
     auto cycle=parentSource; cycle.replace("Form.child","Form.cycle"); artifact("form","cycle",cycle);
     AccessFormPreview recursive("cycle",cycle,parentCode,db);

@@ -402,3 +402,12 @@ repeat a child UPDATE that already succeeded. This is the native ordinary-save
 behavior, not a claim about Access 2003 implicit transaction/event ordering or
 a new cross-form transaction. An explicit outer transaction still controls
 whether accepted writes ultimately commit.
+
+A bounded imported Access Tab/Page layout now uses actual Qt tab pages. Page
+membership is decoded from the nested SaveAsText structure, including explicit
+positions and ordered page indices. Bound controls on inactive tabs retain
+their data/drafts but are not shown; mouse selection and the event-free Tab
+Value property do not create a dirty record. Hidden/disabled pages cannot be
+selected through Value. Nested tabs, eventful/bound tab controls, missing page
+geometry and ambiguous page order fail explicitly; native tab designer and
+complete Access Pages collection/event/visual equivalence remain open.

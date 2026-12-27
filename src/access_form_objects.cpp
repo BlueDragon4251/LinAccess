@@ -801,7 +801,7 @@ private:
         throw linaccess::VbaRuntimeError(438,"Control has no supported Caption property");
     }
     void requireValue() const {
-        if (qobject_cast<QCalendarWidget*>(control())) return;
+        if (qobject_cast<QCalendarWidget*>(control()) || qobject_cast<QTabWidget*>(control())) return;
         for (const auto& control : checked().layout_.controls)
             if (control.name.compare(name_,Qt::CaseInsensitive)==0 &&
                 (control.type=="OptionGroup" || control.type=="TextBox" || control.type=="ComboBox" || control.type=="ListBox" ||

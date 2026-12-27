@@ -106,7 +106,7 @@ bool isControl(const QString& type) {
     static const QSet<QString> types = {
         "TextBox", "Label", "CommandButton", "ComboBox", "ListBox",
         "CheckBox", "OptionButton", "ToggleButton", "Subform",
-        "Rectangle", "Line", "Image", "Tab", "OptionGroup",
+        "Rectangle", "Line", "Image", "Tab", "Page", "OptionGroup",
         "BoundObjectFrame", "UnboundObjectFrame", "CustomControl"
     };
     return types.contains(type);
@@ -165,6 +165,12 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 control = static_cast<int>(form.controls.size());
                 AccessVisualControl item;
                 item.type = type;
+                if(type=="Page") {
+                    if(form.kind!=AccessDocumentKind::Form)throw std::runtime_error("Tab pages are supported only in forms");
+                    for(auto it=stack.crbegin();it!=stack.crend();++it)if(it->type=="Tab" && it->control>=0){item.tabOwnerIndex=it->control;break;}
+                    if(item.tabOwnerIndex<0)throw std::runtime_error("Page has no tab control");
+                } else for(auto it=stack.crbegin();it!=stack.crend();++it)if(it->type=="Page" && it->control>=0){item.tabPageIndex=it->control;break;}
+                if(type=="Tab" && item.tabPageIndex>=0)throw std::runtime_error("Nested tab controls are unsupported");
                 item.defaultButton=templateDefaultButtons.value(type,false);
                 item.cancelButton=templateCancelButtons.value(type,false);
                 item.font = templateFonts.value(type);
@@ -368,8 +374,9 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "OLEClass") control.oleClass = value;
             else if (key == "AfterUpdate") control.afterUpdate = value;
             else if (key == "BeforeUpdate") control.beforeUpdate = value;
-            else if (key == "Left") control.left = integer();
-            else if (key == "Top") control.top = integer();
+            else if (key == "Left") {control.left=integer();if(control.type=="Page")control.pageLeftKnown=true;}
+            else if (key == "Top") {control.top=integer();if(control.type=="Page")control.pageTopKnown=true;}
+            else if(key=="PageIndex" && control.type=="Page") {bool valid=false;const auto order=value.toInt(&valid);if(!valid || order<0 || order>63)throw std::runtime_error("Invalid tab page index");control.pageOrder=order;}
             else if (key == "Width") control.width = integer();
             else if (key == "Height") control.height = integer();
             else if (key == "Visible") control.visible = accessBoolean(value,true);
@@ -474,6 +481,18 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             throw std::runtime_error("Imported control exceeds coordinate range");
         control.top=static_cast<int>(top);
     }
+    QHash<int,int> tabPages;QSet<QString> tabNames;
+    for(int i=0;i<form.controls.size();++i) {
+        const auto& control=form.controls[i];if(control.type!="Tab" && control.type!="Page")continue;
+        if(control.name.isEmpty() || tabNames.contains(control.name.toCaseFolded()))throw std::runtime_error("Invalid tab/page control name");tabNames.insert(control.name.toCaseFolded());
+        if(!control.controlSource.isEmpty() || control.locked || !control.onClick.isEmpty() || !control.onChange.isEmpty() || !control.onDblClick.isEmpty() || !control.beforeUpdate.isEmpty() || !control.afterUpdate.isEmpty() || !control.onKeyDown.isEmpty() || !control.onKeyPress.isEmpty() || !control.onKeyUp.isEmpty() || !control.onMouseDown.isEmpty() || !control.onMouseUp.isEmpty() || !control.onMouseMove.isEmpty())throw std::runtime_error("Active tab/page events or binding are unsupported");
+        if(control.type=="Page") {
+            const int ordinal=tabPages.value(control.tabOwnerIndex);if(control.tabOwnerIndex<0 || control.tabOwnerIndex>=i || ordinal>=64 || (control.pageOrder && *control.pageOrder!=ordinal) || !control.pageLeftKnown || !control.pageTopKnown)throw std::runtime_error("Tab page order or geometry is not available");
+            tabPages[control.tabOwnerIndex]=ordinal+1;
+        }
+    }
+    for(int i=0;i<form.controls.size();++i)if(form.controls[i].type=="Tab" && !tabPages.contains(i))throw std::runtime_error("Tab control has no supported pages");
+    for(const auto& name:tabNames) {int count=0;for(const auto& control:form.controls)if(control.name.toCaseFolded()==name)++count;if(count!=1)throw std::runtime_error("Tab/page control name is ambiguous");}
     form.height=qMax(2000,static_cast<int>(total));
     return form;
 }

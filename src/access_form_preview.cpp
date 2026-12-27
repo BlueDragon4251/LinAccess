@@ -75,6 +75,7 @@
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QGroupBox>
+#include <QTabWidget>
 #include <QButtonGroup>
 #include <QRadioButton>
 #include <QWheelEvent>
@@ -1943,7 +1944,16 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
     for (const auto& control : layout_.controls) {
 
         QWidget* widget = nullptr;
-        if (control.locked && control.type!="TextBox") {
+        if(control.type=="Page") {
+            const auto& owner=layout_.controls[control.tabOwnerIndex];auto* tabs=qobject_cast<QTabWidget*>(controls_.value(owner.name.toCaseFolded()).data());
+            if(!tabs)throw linaccess::VbaRuntimeError(3251,"Tab page parent is unavailable");
+            auto* page=new QWidget(tabs);page->setObjectName("access-control-"+control.name);page->setProperty("la_access_tag",control.tag);
+            const int index=tabs->addTab(page,control.caption.isEmpty()?control.name:control.caption);
+            tabs->setTabEnabled(index,control.enabled);tabs->setTabVisible(index,control.visible);controls_.insert(control.name.toCaseFolded(),page);continue;
+        }
+        if(control.type=="Tab") {
+            auto* tabs=new QTabWidget(canvas);tabs->setFocusPolicy(Qt::StrongFocus);widget=tabs;
+        } else if (control.locked && control.type!="TextBox") {
             auto* unavailable=new QLabel("Steuerelement-Sperre nicht unterstützt (3251)",canvas); unavailable->setWordWrap(true); widget=unavailable;
             if (control.type=="Subform") subformErrors_.insert(control.name.toCaseFolded(),3251);
         } else if (control.type=="OptionGroup") {
@@ -2121,11 +2131,15 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         if (auto* button=qobject_cast<QPushButton*>(widget)) { button->setAutoDefault(false); button->setDefault(control.type=="CommandButton" && control.defaultButton); }
         widget->setGeometry(pixels(control.left), pixels(control.top),
                             qMax(12, pixels(control.width)), qMax(14, pixels(control.height)));
+        if(control.tabPageIndex>=0 && control.optionGroupIndex<0) {
+            const auto& page=layout_.controls[control.tabPageIndex];auto* pageWidget=controls_.value(page.name.toCaseFolded()).data();if(!pageWidget)throw linaccess::VbaRuntimeError(3251,"Tab page is unavailable");
+            const auto geometry=widget->geometry();widget->setParent(pageWidget);widget->setGeometry(geometry.translated(-pixels(page.left),-pixels(page.top)));
+        }
         if (control.optionGroupIndex>=0) {
             const auto& parent=layout_.controls[control.optionGroupIndex];
             if (auto* group=qobject_cast<QGroupBox*>(controls_.value(parent.name.toCaseFolded()).data())) {
                 const auto geometry=widget->geometry(); widget->setParent(group);
-                widget->setGeometry(geometry.translated(-group->pos()));
+                widget->setGeometry(geometry.translated(-pixels(parent.left),-pixels(parent.top)));
                 if (auto* button=qobject_cast<QAbstractButton*>(widget)) {
                     button->setCheckable(true); button->setProperty("la_option_value",control.optionValue);
                     button->setProperty("la_option_group_name",parent.name);
@@ -2332,6 +2346,7 @@ void AccessFormPreview::applyControlStates() {
     for (int index=0;index<layout_.controls.size();++index) {
         const auto& control=layout_.controls[index]; auto* widget=controls_.value(control.name.toCaseFolded()).data();
         if (!widget) continue;
+        if(control.type=="Page") {auto* tabs=qobject_cast<QTabWidget*>(controls_.value(layout_.controls[control.tabOwnerIndex].name.toCaseFolded()).data());if(tabs){const int page=tabs->indexOf(widget);if(page>=0){tabs->setTabEnabled(page,control.enabled);tabs->setTabVisible(page,control.visible);}}continue;}
         widget->setVisible(control.visible); widget->setEnabled(control.enabled && !(linkedSubform_ && (control.type=="CommandButton" || control.type=="ToggleButton")));
         const bool bound=!control.controlSource.isEmpty();
         const auto boundColumn=columnIndex(control.controlSource,dataColumns_);
@@ -3430,6 +3445,7 @@ void AccessFormPreview::setField(std::string_view name, std::optional<std::strin
     ensureWritableControl(name);
     auto* widget = controls_.value(QString::fromUtf8(name.data(), name.size()).toCaseFolded()).data();
     if (!widget) throw std::runtime_error("Unbekanntes Access-Control: " + std::string(name));
+    if(qobject_cast<QTabWidget*>(widget)){setFieldValue(name,value?linaccess::VbaValue::string(*value):linaccess::VbaValue{});return;}
     if(auto* list=dynamic_cast<AccessListBox*>(widget); list && list->multiSelectMode()) throw linaccess::VbaRuntimeError(3251,"Set multi-selection through Selected, not Value");
     bool formatApplicable=layout_.kind==linaccess::AccessDocumentKind::Report || widget->property("la_format_owned_value").toBool();
     for(const auto& definition:layout_.controls) if(definition.name.compare(QString::fromUtf8(name.data(),name.size()),Qt::CaseInsensitive)==0) formatApplicable|=!definition.format.isEmpty();
@@ -3477,6 +3493,7 @@ linaccess::VbaValue AccessFormPreview::getFieldValue(std::string_view name) cons
         const auto row=currentRecordIndex_-1;
         return row>=0 && row<recordRows_.size() ? linaccess::qtFieldValue(recordRows_[row][index],type) : currentRecordIndex_==0 && tableLiteralDefaults_.contains(canonical) ? linaccess::qtFieldValue(tableLiteralDefaults_.value(canonical),type) : linaccess::VbaValue{};
     }
+    if(auto* tabs=qobject_cast<QTabWidget*>(widget)) {const int index=tabs->currentIndex();if(index<0 || !tabs->isTabVisible(index))return {};return linaccess::VbaValue::integer(index);}
     if(auto* list=dynamic_cast<AccessListBox*>(widget); list && list->multiSelectMode()) return {};
     if(widget->property("la_default_error").toInt()) throw linaccess::VbaRuntimeError(widget->property("la_default_error").toInt(),"Control default unavailable");
     if(const auto formatted=formattedControlValues_.value(key.toCaseFolded())) return *formatted;
@@ -3659,6 +3676,12 @@ void AccessFormPreview::setFieldValue(std::string_view name,const linaccess::Vba
     if(!initializingDefault) ensureWritableControl(name);
     auto* widget = controls_.value(QString::fromUtf8(name.data(),name.size()).toCaseFolded()).data();
     if (!widget) throw linaccess::VbaRuntimeError(2465,"Unknown form control");
+    if(auto* tabs=qobject_cast<QTabWidget*>(widget)) {
+        if(assigned.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Tab value cannot be Null");
+        const auto index=linaccess::sqlFieldValue(assigned,"INTEGER2").toInt();
+        if(index<0 || index>=tabs->count() || !tabs->isTabVisible(index) || !tabs->isTabEnabled(index))throw linaccess::VbaRuntimeError(5,"Tab page is unavailable");
+        tabs->setCurrentIndex(index);return;
+    }
     if(auto* list=dynamic_cast<AccessListBox*>(widget); list && list->multiSelectMode()) throw linaccess::VbaRuntimeError(3251,"Set multi-selection through Selected, not Value");
     if (auto* calendar=qobject_cast<QCalendarWidget*>(widget)) {
         if (calendar->property("la_calendar_bound").toBool()) throw linaccess::VbaRuntimeError(3251,"Bound calendar adapter is unsupported");

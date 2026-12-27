@@ -49,6 +49,10 @@ struct AccessVisualControl {
     int optionValue{1};
     int optionGroupIndex{-1};
     int attachedControlIndex{-1};
+    int tabPageIndex{-1};
+    int tabOwnerIndex{-1};
+    std::optional<int> pageOrder;
+    bool pageLeftKnown{},pageTopKnown{};
     QString rowSource;
     QString rowSourceType;
     int boundColumn{1};
