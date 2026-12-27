@@ -126,6 +126,10 @@ inline bool nativeFormWritableQuery(QSqlDatabase db,const QString& source) {
     try {(void)nativeFormQueryWriteProof(db,source);return true;}
     catch(const VbaRuntimeError&) {return false;}
 }
+inline bool nativeFormCompleteProjection(QSqlDatabase db,const QString& source) {
+    try {return nativeFormQueryWriteProof(db,source).completeUnaliased;}
+    catch(const VbaRuntimeError&) {return false;}
+}
 inline bool nativeFormUnfilteredQuery(QSqlDatabase db,const QString& source) {
     try {const auto proof=nativeFormQueryWriteProof(db,source);return proof.predicate.isEmpty() && proof.completeUnaliased;}
     catch(const VbaRuntimeError&) {return false;}
@@ -147,7 +151,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto options=nativeFormOptions(definition.value("form_options"),writableTable);
     const bool queryUpdates=!writableTable && definition.contains("form_options") && (options.edits || options.additions || options.deletions || options.dataEntry) && nativeFormWritableQuery(database,table);
     const bool fullQueryWrites=queryUpdates && nativeFormUnfilteredQuery(database,table);
-    if(definition.contains("form_options")) validateNativeFormOptions(options,writableTable,sourceView,queryUpdates,fullQueryWrites);
+    if(definition.contains("form_options")) validateNativeFormOptions(options,writableTable,sourceView,queryUpdates,fullQueryWrites,queryUpdates && nativeFormCompleteProjection(database,table));
     QStringList names; QSet<QString> used;
     for(const auto& field:fields) {
         if(!field.isString() || field.toString().isEmpty())

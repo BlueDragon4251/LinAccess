@@ -125,8 +125,17 @@ projections, supported WHERE and physical ORDER BY. Every physical primary-key
 field must be included. Visible fields are mapped to their actual physical names
 and types for exact writes; alias and sort-field collisions cannot redirect an
 update. The native query form updates only existing selected records:
-primary/AutoNumber fields are locked, new/delete/DataEntry and additional
-form filters/sort or runtime RecordSource changes are refused. The raw saved
+primary/AutoNumber fields are locked; new/delete/DataEntry and runtime
+RecordSource changes are refused for limited query forms. Native saved or
+runtime sorting on the visible projection is supported, and additional
+filters are supported for the complete unaliased physical projection. The
+source query predicate remains in the typed filter wrapper; clearing the
+extra sort restores the query's physical ordering. Active form-filter
+membership is checked again for existing-row writes inside the mutation
+savepoint. Exact tick comparisons with explicit Decimal conversion also work
+above the double precision boundary; generic full-range scalar CCur remains
+subject to its existing exact REAL range refusal. Limited aliased/reordered/subset projections and DataEntry do
+not support additional form filters; DataEntry also refuses extra sorting. The raw saved
 query, table identity, schema generation and physical predicate are checked
 again inside a savepoint. The UPDATE also matches the original field values
 and the selected physical predicate, refusing concurrent or stale records

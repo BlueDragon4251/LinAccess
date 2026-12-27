@@ -2357,7 +2357,7 @@ void AccessFormPreview::loadRecords() {
         ? rowIds_[currentRecordIndex_-1] : QVariant{};
     const int oldIndex = currentRecordIndex_;
     recordSelector_->blockSignals(true);
-    recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); dataColumnTypes_.clear(); recordIdentity_.clear(); physicalFormTable_.clear();queryWriteSql_.clear();queryWritePredicate_.clear();queryWriteOrdering_.clear();queryWritePhysicalFields_.clear();queryWriteVisibleFields_.clear();queryWriteSchemaVersion_=0; tableLiteralDefaults_.clear();
+    recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); dataColumnTypes_.clear(); recordIdentity_.clear(); physicalFormTable_.clear();queryWriteSql_.clear();queryWritePredicate_.clear();queryWriteOrdering_.clear();queryWritePhysicalFields_.clear();queryWriteVisibleFields_.clear();queryWriteVisibleSql_.clear();queryWriteIdentityAlias_.clear();queryWriteSchemaVersion_=0; tableLiteralDefaults_.clear();
     dataSourceAvailable_ = false; directTable_ = false; dataTruncated_ = false;
     dataSourceErrorNumber_=0;
     const auto source = layout_.recordSource.trimmed();
@@ -2366,9 +2366,10 @@ void AccessFormPreview::loadRecords() {
     if (!source.isEmpty() && db_.isOpen()) {
         try {
             if(layout_.nativeQueryUpdateOnly && layout_.recordsetType!=2) {
-                if(filterOn_ || orderByOn_ || recordParameters_ || !subforms_.isEmpty())
+                if(recordParameters_ || !subforms_.isEmpty() || (layout_.dataEntry && (filterOn_ || orderByOn_)))
                     throw linaccess::VbaRuntimeError(3251,"Native query update form requires its original flat query without extra filters");
                 const auto proof=linaccess::nativeFormQueryWriteProof(db_,source);
+                if(filterOn_ && !proof.completeUnaliased) throw linaccess::VbaRuntimeError(3251,"Additional query-form filters require the complete physical projection");
                 if(layout_.nativeQueryFullWrites && (!proof.predicate.isEmpty() || !proof.completeUnaliased)) throw linaccess::VbaRuntimeError(3251,"Unfiltered query write proof changed");
                 physicalFormTable_=proof.table;queryWriteSql_=proof.sql;queryWritePredicate_=proof.predicate;
                 queryWriteOrdering_=proof.ordering;queryWriteSchemaVersion_=proof.schemaVersion;queryWritePhysicalFields_=proof.physicalFields;queryWriteVisibleFields_=proof.visibleFields;directTable_=true;
@@ -2420,10 +2421,19 @@ void AccessFormPreview::loadRecords() {
                     }
                 } else for(const auto& field:sortColumns) sourceColumns.append(quotedField(field));
                 auto plan=linaccess::compileAccessQuery("SELECT "+sourceColumns.join(',')+" FROM ["+name+"]");
+                if(layout_.nativeQueryUpdateOnly) {
+                    if(!queryWritePredicate_.isEmpty())plan.sql+=" WHERE ("+queryWritePredicate_+")";
+                    // This is the exact checked compiled physical source; the
+                    // filter wrapper must not recompile away its predicate.
+                    plan.source.clear();plan.compiledSql.clear();plan.resultTypes={"INTEGER"};
+                    for(const auto& field:queryWriteVisibleFields_)plan.resultTypes.append(dataTypes_.value(field.toCaseFolded()));
+                }
                 if(filterOn_ && !filter_.trimmed().isEmpty()) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
-                const auto order=layout_.nativeQueryUpdateOnly ? queryWriteOrdering_ : orderByOn_ ? linaccess::accessOrderByClause(orderBy_,sortColumns,source) : QString{};
+                if(layout_.nativeQueryUpdateOnly && !plan.parameters.isEmpty()) throw linaccess::VbaRuntimeError(3061,"Additional query-form parameters unavailable");
+                const auto order=orderByOn_ ? linaccess::accessOrderByClause(orderBy_,layout_.nativeQueryUpdateOnly?queryWriteVisibleFields_:sortColumns,layout_.nativeQueryUpdateOnly?QString{}:source) :
+                    layout_.nativeQueryUpdateOnly?queryWriteOrdering_:QString{};
                 auto statement=plan.sql;
-                if(layout_.nativeQueryUpdateOnly && !queryWritePredicate_.isEmpty()) statement+=" WHERE ("+queryWritePredicate_+")";
+                if(layout_.nativeQueryUpdateOnly) {queryWriteVisibleSql_=statement;queryWriteIdentityAlias_=identityAlias;}
                 QVariantList entryBindings;
                 if(layout_.dataEntry && layout_.allowAdditions) {
                     QStringList entryPlaceholders;
@@ -2603,7 +2613,7 @@ void AccessFormPreview::setDataEntryState(bool enabled) {
     if(recordCommandRunning_ || changingRecordSource_ || changingDataEntry_ || changingFilter_ || changingOrder_)
         throw linaccess::VbaRuntimeError(3251,"Reentrant DataEntry transition unsupported");
     const bool bound=!layout_.recordSource.trimmed().isEmpty();
-    if(enabled && layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites) throw linaccess::VbaRuntimeError(3251,"Limited query update form does not support DataEntry");
+    if(enabled && layout_.nativeQueryUpdateOnly && (!layout_.nativeQueryFullWrites || filterOn_ || orderByOn_)) throw linaccess::VbaRuntimeError(3251,"Query update form DataEntry requires the original unfiltered source");
     if(enabled && layout_.recordsetType==2) throw linaccess::VbaRuntimeError(3251,"Snapshot does not support DataEntry");
     if(enabled && layout_.allowAdditions && bound && !directTable_) throw linaccess::VbaRuntimeError(3251,"Native DataEntry requires a direct table source");
     if(layout_.dataEntry==enabled && (enabled || (!filterOn_ && !orderByOn_))) return;
@@ -2644,13 +2654,13 @@ void AccessFormPreview::setAdditionPolicy(bool enabled) {
 }
 
 void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
-    if(enabled && layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3251,"Query update form does not support additional sorting");
+    if(enabled && layout_.nativeQueryUpdateOnly && layout_.dataEntry) throw linaccess::VbaRuntimeError(3251,"Query DataEntry does not support additional sorting");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"OrderBy requires a form");
     if(recordCommandRunning_ || (changingRecordSource_ && loading_) || changingOrder_ || changingFilter_) throw linaccess::VbaRuntimeError(3251,"Reentrant record sorting unsupported");
     const bool reload=orderByOn_!=enabled || (enabled && orderBy_!=orderBy);
     if(!reload || (!enabled && layout_.recordSource.trimmed().isEmpty())) { orderBy_=orderBy; orderByOn_=enabled; return; }
     if(layout_.recordSource.trimmed().isEmpty() || !dataSourceAvailable_) throw linaccess::VbaRuntimeError(3251,"Sort source unavailable");
-    if(enabled) (void)linaccess::accessOrderByClause(orderBy,dataColumns_,directTable_ ? layout_.recordSource.trimmed() : QString{});
+    if(enabled) (void)linaccess::accessOrderByClause(orderBy,dataColumns_,directTable_ && !layout_.nativeQueryUpdateOnly ? layout_.recordSource.trimmed() : QString{});
     QScopedValueRollback<bool> changing(changingOrder_,true);
     if(!saveRecord()) throw linaccess::VbaRuntimeError(2501,"Sort change cancelled");
     const auto oldOrder=orderBy_; const bool oldEnabled=orderByOn_; const auto oldIndex=currentRecordIndex_;
@@ -2669,7 +2679,7 @@ void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
 }
 
 void AccessFormPreview::setFilterState(const QString& filter,bool enabled) {
-    if(enabled && layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3251,"Query update form does not support additional filters");
+    if(enabled && layout_.nativeQueryUpdateOnly && (layout_.dataEntry || !linaccess::nativeFormCompleteProjection(db_,layout_.recordSource.trimmed()))) throw linaccess::VbaRuntimeError(3251,"Additional query-form filters require the complete physical projection outside DataEntry");
     if (recordCommandRunning_ || (changingRecordSource_ && loading_) || changingOrder_) throw linaccess::VbaRuntimeError(3251,"Filter change during record/sort command unsupported");
     const bool reload=filterOn_!=enabled || (enabled && filter_!=filter);
     if (reload && changingFilter_) throw linaccess::VbaRuntimeError(3251,"Reentrant filter change unsupported");
@@ -2853,6 +2863,15 @@ void AccessFormPreview::checkPhysicalRecordSource() const {
     if(!linaccess::nativeFormWritableTable(db_,source)) throw linaccess::VbaRuntimeError(3251,"Form physical source is read-only");
     if(!recordIdentity_.isEmpty() && physicalRowIdentity()!=recordIdentity_) throw linaccess::VbaRuntimeError(3251,"Form physical row identity changed; requery required");
 }
+void AccessFormPreview::checkQueryVisibleRow(const QVariant& id) const {
+    if(!layout_.nativeQueryUpdateOnly || !filterOn_ || filter_.trimmed().isEmpty())return;
+    if(queryWriteVisibleSql_.isEmpty() || queryWriteIdentityAlias_.isEmpty()) throw linaccess::VbaRuntimeError(3420,"Form filter proof unavailable");
+    linaccess::SqliteExecutionBudget budget(db_);QSqlQuery check(db_);
+    if(!check.prepare("SELECT 1 FROM ("+queryWriteVisibleSql_+") AS __la_checked_query_row WHERE "+sqlIdentifier(queryWriteIdentityAlias_)+"=? LIMIT 1"))
+        throw linaccess::VbaRuntimeError(3146,"Current form filter cannot be checked");
+    check.addBindValue(id);if(!check.exec()) throw linaccess::VbaRuntimeError(3146,"Current form filter cannot be checked");
+    if(!check.next()) throw linaccess::VbaRuntimeError(3021,"Record is no longer in the active form filter");
+}
 QSet<QString> AccessFormPreview::protectedFormFields() const {
     auto result=linaccess::generatedAccessColumns(db_,physicalFormTable_);
     if(layout_.nativeQueryUpdateOnly && currentRecordIndex_>0) {
@@ -2959,7 +2978,9 @@ bool AccessFormPreview::saveRecord() {
     const auto previousId=updating ? rowIds_[row] : QVariant{};
     QVariant savedId;
     if (updating) {
-        savedId = rowIds_[row]; QStringList assignments;
+        savedId = rowIds_[row];
+        try {checkQueryVisibleRow(savedId);} catch(const std::exception& error) {status_->setText(QString::fromUtf8(error.what()));return false;}
+        QStringList assignments;
         for (const auto& column : columns) assignments << column + "=?";
         auto criteria=sqlIdentifier(recordIdentity_)+"=?";
         values << savedId;

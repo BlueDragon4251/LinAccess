@@ -109,6 +109,7 @@ private:
     void initializeControlDefaults(bool unbound);
     bool saveRecord();
     void checkPhysicalRecordSource() const;
+    void checkQueryVisibleRow(const QVariant& id) const;
     QString physicalRowIdentity() const;
     QSet<QString> protectedFormFields() const;
     QString physicalFormField(const QString& visible) const;
@@ -269,6 +270,7 @@ private:
     bool directTable_{};
     QString recordIdentity_,physicalFormTable_,queryWriteSql_,queryWritePredicate_,queryWriteOrdering_;
     QStringList queryWritePhysicalFields_,queryWriteVisibleFields_;
+    QString queryWriteVisibleSql_,queryWriteIdentityAlias_;
     qint64 queryWriteSchemaVersion_{};
     bool openCancelled_{};
     bool opened_{};

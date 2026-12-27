@@ -3876,6 +3876,51 @@ End Sub)VBA");
     assert(check.exec("SELECT label,active FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.value(1).toInt()==0 && check.next() && check.value(0).toString()=="second" && check.value(1).toInt()==1 && check.next() && check.value(0).toString()=="aliased GUI edit" && check.value(1).toInt()==1 && !check.next());check.finish();
     assert(window.deleteDatabaseObject(2,"Native author alias form").value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Native author alias query").value("error").toInt()==0);
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-query-designer");
+        designer->findChild<QLineEdit*>("native-query-name")->setText("Native author filtered query");
+        designer->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("SELECT * FROM author_query_edit_probe WHERE active=1 ORDER BY id DESC");
+        designer->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native author filtered form");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("Native author filtered query");
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            dialog->findChild<QCheckBox*>("native-form-option-edits")->setChecked(true);
+            dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-source-view-dialog");
+            dialog->findChild<QLineEdit*>("native-source-filter")->setText("id=2");
+            dialog->findChild<QCheckBox*>("native-source-filter-on")->setChecked(true);
+            dialog->findChild<QLineEdit*>("native-source-order")->setText("id ASC");
+            dialog->findChild<QCheckBox*>("native-source-order-on")->setChecked(true);
+            dialog->findChild<QDialogButtonBox*>("native-source-view-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-source-view")->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    for(int reopen=0;reopen<2;++reopen) {
+        open("form","Native author filtered form");auto preview=locate("Native author filtered form");auto root=makePreviewFormObject(*preview);
+        auto* field=preview->findChild<QLineEdit*>("access-control-label");auto* selector=preview->findChild<QComboBox*>("access-record-selector");
+        assert(preview->hasDataSource() && field && !field->isReadOnly() && selector->count()==2 && field->text()==(reopen?"filtered GUI edit":"second"));
+        assert(root->member("FilterOn",{}).truthy() && root->member("OrderByOn",{}).truthy());
+        if(!reopen) {
+            field->setFocus();field->selectAll();QTest::keyClicks(field,"filtered GUI edit");
+            QTest::mouseClick(preview->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+            assert(!preview->hasUnsavedChanges() && field->text()=="filtered GUI edit");
+        } else {
+            root->assign("FilterOn",VbaValue::logical(false));assert(selector->count()==3);
+            root->assign("OrderByOn",VbaValue::logical(false));selector->setCurrentIndex(1);assert(field->text()=="aliased GUI edit");
+        }
+        assert(preview->close());dispose();
+    }
+    assert(check.exec("SELECT label FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.next() && check.value(0).toString()=="filtered GUI edit" && check.next() && check.value(0).toString()=="aliased GUI edit" && !check.next());check.finish();
+    assert(window.deleteDatabaseObject(2,"Native author filtered form").value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(1,"Native author filtered query").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_query_edit_probe"));check.finish();
 
     // Bound field properties are now actual designer controls, not only

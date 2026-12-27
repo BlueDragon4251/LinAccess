@@ -140,7 +140,7 @@ void AccessFormPreview::deleteCurrentRecord() {
     });
     if(layout_.nativeQueryUpdateOnly) {
         if(!layout_.nativeQueryFullWrites) throw VbaRuntimeError(2046,"Filtered query deletion unavailable");
-        checkPhysicalRecordSource();
+        checkPhysicalRecordSource();checkQueryVisibleRow(oldId);
     }
     auto criteria=identifier(recordIdentity_)+"=?";
     if(layout_.nativeQueryFullWrites) for(const auto& field:oldFields) criteria+=" AND "+identifier(field)+" COLLATE BINARY IS ?";

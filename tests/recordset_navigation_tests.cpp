@@ -226,18 +226,26 @@ End Sub
         fails([&]{root->assign("AllowAdditions",VbaValue::logical(true));},3251);
         fails([&]{root->assign("AllowDeletions",VbaValue::logical(true));},3251);
         fails([&]{root->assign("DataEntry",VbaValue::logical(true));},3251);
-        fails([&]{root->assign("FilterOn",VbaValue::logical(true));},3251);
-        fails([&]{root->assign("OrderByOn",VbaValue::logical(true));},3251);
+        root->assign("Filter",VbaValue::string("id=2"));root->assign("FilterOn",VbaValue::logical(true));
+        assert(selector->count()==2 && idEditor->text()=="2");
+        root->assign("Filter",VbaValue::string("id=1"));assert(selector->count()==1 && !root->member("NewRecord",{}).truthy());
+        root->assign("Filter",VbaValue::string("id=2"));assert(selector->count()==2 && idEditor->text()=="2");
+        root->assign("FilterOn",VbaValue::logical(false));assert(selector->count()==3);
+        root->assign("OrderBy",VbaValue::string("id ASC"));root->assign("OrderByOn",VbaValue::logical(true));
+        selector->setCurrentIndex(1);assert(idEditor->text()=="2");root->assign("OrderByOn",VbaValue::logical(false));assert(idEditor->text()=="2");
+        selector->setCurrentIndex(1);assert(idEditor->text()=="3");
         fails([&]{root->assign("RecordSource",VbaValue::string("other_query_form_probe"));},3251);
         fails([&]{controls->member("Item",{VbaValue::string("id")}).object->assign("Value",VbaValue::numeric(88));},2448);
         label->assign("Value",VbaValue::string("saved-third"));root->assign("Dirty",VbaValue::logical(false));
         assert(data("query_form_probe",3)=="saved-third" && data("query_form_probe",1)=="hidden");
         active->assign("Value",VbaValue::numeric(0));root->assign("Dirty",VbaValue::logical(false));
         assert(selector->count()==2 && idEditor->text()=="2" && editor->text()=="second");
+        root->assign("Filter",VbaValue::string("id=2 AND label='second'"));root->assign("FilterOn",VbaValue::logical(true));
+        assert(selector->count()==2 && editor->text()=="second");
         assert(query.exec("UPDATE query_form_probe SET label='external' WHERE id=2"));query.finish();
         label->assign("Value",VbaValue::string("stale edit"));
         fails([&]{root->assign("Dirty",VbaValue::logical(false));},2501);assert(data("query_form_probe",2)=="external");
-        root->member("Undo",{});root->member("Requery",{});assert(editor->text()=="external");
+        root->member("Undo",{});root->assign("FilterOn",VbaValue::logical(false));root->member("Requery",{});assert(editor->text()=="external");
         label->assign("Value",VbaValue::string("fresh edit"));root->assign("Dirty",VbaValue::logical(false));assert(data("query_form_probe",2)=="fresh edit");
         label->assign("Value",VbaValue::string("wrong source"));
         definitionSql("SELECT * FROM other_query_form_probe WHERE active=1 ORDER BY id DESC");
@@ -359,7 +367,31 @@ End Sub
         assert(query.exec("SELECT amount,note,untouched FROM alias_form_probe WHERE id=1") && query.next() && query.value(0).toLongLong()==1111 && query.value(1).toString()=="z" && query.value(2).toString()=="keep one");query.finish();
         assert(query.exec("UPDATE alias_form_probe SET note='newer' WHERE id=2"));query.finish();note->assign("Value",VbaValue::string("stale alias"));
         fail([&]{root->assign("Dirty",VbaValue::logical(false));},2501);root->member("Undo",{});root->member("Requery",{});assert(noteEdit->text()=="newer");
+        root->assign("OrderBy",VbaValue::string("Key ASC"));root->assign("OrderByOn",VbaValue::logical(true));
+        auto* selector=preview.findChild<QComboBox*>("access-record-selector");selector->setCurrentIndex(1);assert(key->text()=="1");
+        root->assign("OrderByOn",VbaValue::logical(false));selector->setCurrentIndex(1);assert(key->text()=="2");
+        root->assign("Filter",VbaValue::string("Key=2"));fail([&]{root->assign("FilterOn",VbaValue::logical(true));},3251);
         assert(preview.close());
+        // A complete query can save an additional exact Currency filter.
+        QJsonObject typedDefinition{{"table","SELECT * FROM alias_form_probe WHERE id>=1 ORDER BY id ASC"},{"fields",QJsonArray{"id","amount"}},
+          {"form_options",NativeFormOptions{true,false,false,false}.definition()},
+          {"start_view",NativeSourceView{"amount > CDec('900719925474.0992')","id DESC",true,true}.definition()}};
+        const auto typedPacket=nativeStoredForm("Typed query filter",typedDefinition,db);
+        AccessFormPreview filtered(typedPacket.name,typedPacket.layout,typedPacket.code,db);
+        auto typedRoot=makePreviewFormObject(filtered);auto* typedSelector=filtered.findChild<QComboBox*>("access-record-selector");
+        assert(filtered.hasDataSource() && typedSelector->count()==2 && filtered.findChild<QLineEdit*>("access-control-id")->text()=="2");
+        auto typedAmount=makePreviewControlsObject(filtered)->member("Item",{VbaValue::string("amount")}).object;
+        assert(typedAmount->member("Value",{}).currencyUnits==9007199254740995LL);
+        typedAmount->assign("Value",VbaValue::currency(9007199254740996LL));typedRoot->assign("Dirty",VbaValue::logical(false));
+        assert(query.exec("SELECT amount FROM alias_form_probe WHERE id=2") && query.next() && query.value(0).toLongLong()==9007199254740996LL);query.finish();
+        assert(filtered.close());
+        // Generic scalar CCur outside its existing exact REAL range must
+        // refuse, not select or update the wrong Currency row.
+        auto unsupportedFilter=typedDefinition;
+        unsupportedFilter.insert("start_view",NativeSourceView{"amount > CCur('900719925474.0992')",{},true,false}.definition());
+        const auto unsupportedPacket=nativeStoredForm("Unsupported scalar Currency filter",unsupportedFilter,db);
+        AccessFormPreview unsupported(unsupportedPacket.name,unsupportedPacket.layout,unsupportedPacket.code,db);
+        assert(!unsupported.hasDataSource() && unsupported.dataSourceErrorNumber()==3251);assert(unsupported.close());
         auto incomplete=definition;incomplete.insert("table","SELECT amount AS Cost FROM alias_form_probe");incomplete.insert("fields",QJsonArray{"Cost"});
         fail([&]{(void)nativeStoredForm("Missing primary key",incomplete,db);},3251);
         assert(query.exec("DROP TABLE alias_form_probe"));query.finish();

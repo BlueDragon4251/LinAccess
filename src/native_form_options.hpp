@@ -28,11 +28,11 @@ inline NativeFormOptions nativeFormOptions(const QJsonValue& value,bool writable
     return {body.value("allow_edits").toBool(),body.value("allow_additions").toBool(),
             body.value("allow_deletions").toBool(),body.value("data_entry").toBool(),body.value("key_preview").toBool(),body.value("cycle").toInt(),snapshot?2:0};
 }
-inline void validateNativeFormOptions(const NativeFormOptions& options,bool writableTable,const NativeSourceView& view,bool writableQuery=false,bool fullQueryWrites=false) {
+inline void validateNativeFormOptions(const NativeFormOptions& options,bool writableTable,const NativeSourceView& view,bool writableQuery=false,bool fullQueryWrites=false,bool completeProjection=false) {
     if(options.recordsetType==2 && options.dataEntry) throw VbaRuntimeError(3251,"Snapshot-Formulare unterstützen keine reine Dateneingabe.");
     if(!writableTable && (options.edits || options.additions || options.deletions || options.dataEntry)) {
-        if(!writableQuery || view.filterOn || view.orderOn || (!fullQueryWrites && (!options.edits || options.additions || options.deletions || options.dataEntry)))
-            throw VbaRuntimeError(3251,"Abfragebearbeitung benötigt eine geprüfte Einzeltabelle ohne neue/löschbare Datensätze oder zusätzliche Startfilter/Sortierung.");
+        if(!writableQuery || (view.filterOn && !completeProjection) || (!fullQueryWrites && (!options.edits || options.additions || options.deletions || options.dataEntry)))
+            throw VbaRuntimeError(3251,"Abfragebearbeitung benötigt eine geprüfte Einzeltabelle mit einem vollständigen Originalspaltensatz für zusätzliche Filter und ohne neue/löschbare Datensätze bei begrenzten Abfragen.");
     }
     if(options.dataEntry && options.additions && (view.filterOn || view.orderOn))
         throw VbaRuntimeError(3251,"Reine Dateneingabe mit aktivem Startfilter oder aktiver Startsortierung wird noch nicht unterstützt.");
