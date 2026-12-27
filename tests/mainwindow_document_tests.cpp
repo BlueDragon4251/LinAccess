@@ -3416,17 +3416,20 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
         auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-report-designer");
         dialog->findChild<QLineEdit*>("native-report-name")->setText("Author cumulative footer");
         dialog->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT parent_id,amount FROM author_detail ORDER BY id DESC");
+        dialog->findChild<QLineEdit*>("native-report-footer-expression")->setText("=Count(*)");dialog->findChild<QLineEdit*>("native-report-footer-format")->setText("0000");
         QTimer::singleShot(0,dialog,[&] {
             auto* groups=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(groups && groups->objectName()=="native-report-group-designer");
             groups->findChild<QPushButton*>("native-report-group-add")->click();auto* grid=groups->findChild<QTableWidget*>("native-report-groups-list");
             qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("parent_id");qobject_cast<QLineEdit*>(grid->cellWidget(0,3))->setText("=Sum([amount])");
             auto* running=qobject_cast<QCheckBox*>(grid->cellWidget(0,8));assert(running && !running->isChecked());running->setChecked(true);
+            qobject_cast<QLineEdit*>(grid->cellWidget(0,9))->setText("0.000000");
             groups->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(QDialogButtonBox::Ok)->click();
         });dialog->findChild<QPushButton*>("native-report-group-design")->click();dialog->findChild<QPushButton*>("native-report-save")->click();
     });action(window,"+ Bericht")->trigger();
-    assert(QJsonDocument::fromJson(definition("report","Author cumulative footer")).object().value("groups").toArray()[0].toObject().value("footer_running_sum").toBool());
+    const auto formatted=QJsonDocument::fromJson(definition("report","Author cumulative footer")).object();
+    assert(formatted.value("groups").toArray()[0].toObject().value("footer_running_sum").toBool() && formatted.value("groups").toArray()[0].toObject().value("footer_format").toString()=="0.000000" && formatted.value("footer_format").toString()=="0000");
     open("report","Author cumulative footer");auto cumulative=locate("Author cumulative footer");const auto cumulativePdf=directory.filePath("author-cumulative.pdf");assert(cumulative->hasDataSource() && cumulative->exportReportPdf(cumulativePdf));
-    if(!reader.isEmpty()) {QProcess p;p.start(reader,{"-layout",cumulativePdf,"-"});assert(p.waitForFinished(10000) && p.exitCode()==0);const auto text=QString::fromUtf8(p.readAllStandardOutput());assert(text.count("0.6006")==1 && text.count("0.9009")==1 && text.indexOf("0.6006")<text.indexOf("0.9009"));}
+    if(!reader.isEmpty()) {QProcess p;p.start(reader,{"-layout",cumulativePdf,"-"});assert(p.waitForFinished(10000) && p.exitCode()==0);const auto text=QString::fromUtf8(p.readAllStandardOutput());assert(text.count("0.600600")==1 && text.count("0.900900")==1 && text.indexOf("0.600600")<text.indexOf("0.900900") && text.contains("0004"));}
     assert(cumulative->close());dispose();assert(window.deleteDatabaseObject(3,"Author cumulative footer").value("error").toInt()==0);
     const auto formDef=definition("form","Author entry"),reportDef=definition("report","Author report"),queryDef=definition("query","Author amounts");assert(!formDef.isEmpty() && !reportDef.isEmpty() && !queryDef.isEmpty());
     auto* copyAction=window.findChild<QAction*>("native-document-copy");

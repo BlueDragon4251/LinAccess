@@ -99,6 +99,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     if(!footerExpression.isEmpty() && (!footerExpression.startsWith('=') || footerExpression.size()>32768))
         throw VbaRuntimeError(5,"Report footer calculation must start with equals");
     (void)quoted(footerExpression);
+    const auto footerFormat=nativeReportFooterFormat(definition.value("footer_format"),footerExpression,columns,columnTypes);
     const auto footerForceValue=definition.value("footer_force_new_page");
     const int footerForce=footerForceValue.toInt(0);
     if(!footerForceValue.isUndefined() && (!footerForceValue.isDouble() || footerForce<0 || footerForce>3 || footerForceValue.toDouble()!=footerForce))
@@ -149,12 +150,15 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         lines<<"Begin BreakFooter"<<"Name ="+quoted(unique("native_group_footer_section_"+QString::number(level)))<<"BreakLevel ="+QString::number(level)<<"Height =450"<<"KeepTogether =-1"
             <<"Begin TextBox"<<"Name ="+quoted(unique("native_group_footer_"+QString::number(level)))<<"ControlSource ="+quoted(groups[level].footer);
         if(groups[level].footerRunningSum)lines<<"RunningSum =2";
+        if(!groups[level].footerFormat.isEmpty())lines<<"Format ="+quoted(groups[level].footerFormat);
         lines<<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"FontWeight =700"<<"End"<<"End";
     }
-    if(!footerExpression.isEmpty())
+    if(!footerExpression.isEmpty()) {
         lines<<"Begin FormFooter"<<"Height =450"<<"ForceNewPage ="+QString::number(footerForce)
-            <<"Begin TextBox"<<"Name ="+quoted(unique("native_report_summary"))<<"ControlSource ="+quoted(footerExpression)
-            <<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"End"<<"End";
+            <<"Begin TextBox"<<"Name ="+quoted(unique("native_report_summary"))<<"ControlSource ="+quoted(footerExpression);
+        if(!footerFormat.isEmpty())lines<<"Format ="+quoted(footerFormat);
+        lines<<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"End"<<"End";
+    }
     lines<<"Begin PageFooter"<<"Height =360"<<"Begin TextBox"<<"Name ="+quoted(unique("native_report_page"))
         <<"ControlSource =\"=CStr([Page]) & Chr(47) & CStr([Pages])\""<<"Top =30"<<"Width =900"<<"Height =270"<<"End"<<"End"<<"End";
     return {std::move(name),lines.join('\n').toUtf8(),bytes,source,!plan.parameters.isEmpty()};

@@ -108,3 +108,13 @@ adds a group twice. Groups may contain individual Null values, which the
 ordinary Sum ignores; an all-Null group is still refused rather than guessing
 its running result. Other footer expressions, Over Group on footers, general
 header/footer running controls and footer CanGrow remain outside this scope.
+
+## Native group and report footer numeric formats
+
+Optional `footer_format` in the group design and report design is preserved
+independently of detail-field formats. The bounded authoring path permits a
+proven numeric `Sum([field])` or `Count(*)`, with sample mask validation using
+the same typed Currency/Decimal/numeric formatter as actual output. Existing
+footer expressions without a format are unchanged. Invalid masks and
+unproven calculated result types are rejected without executing user code
+at design time; report output retains the exact typed value.

@@ -1,5 +1,7 @@
 #pragma once
 #include "vba_expression.hpp"
+#include "access_format.hpp"
+#include "vba_decimal.hpp"
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QJsonObject>
@@ -35,7 +37,22 @@ inline int nativeReportFooterSumColumn(const QString& expression,const QStringLi
     static const QSet<QString> numeric{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","REAL","DOUBLE","SINGLE_REAL","CURRENCY_REAL","CURRENCY_TICKS","DECIMAL_EXACT"};
     return column>=0 && numeric.contains(types.value(column).trimmed().toUpper())?column:-1;
 }
-struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1},keepTogether{};bool footerRunningSum{};};
+inline QString nativeReportFooterFormat(const QJsonValue& value,const QString& expression,const QStringList& columns,const QVector<QString>& types) {
+    if(value.isUndefined())return {};
+    if(!value.isString())throw VbaRuntimeError(5,"Invalid report footer format");
+    const auto mask=value.toString();if(mask.isEmpty())return {};
+    if(mask.toUtf8().size()>1024 || !mask.isValidUtf16() || mask.contains(QChar::Null) || mask.contains('\n') || mask.contains('\r'))throw VbaRuntimeError(5,"Invalid report footer format length");
+    const int column=nativeReportFooterSumColumn(expression,columns,types);
+    static const QRegularExpression count(R"(^=\s*Count\s*\(\s*\*\s*\)\s*$)",QRegularExpression::CaseInsensitiveOption);
+    if(column<0 && !count.match(expression.trimmed()).hasMatch())throw VbaRuntimeError(3251,"Footer format requires a proven numeric Sum([field]) or Count(*)");
+    const auto type=types.value(column).trimmed().toUpper();std::vector<VbaValue> samples;
+    if(type=="CURRENCY_TICKS" || type=="CURRENCY_REAL")samples={VbaValue::currency(123456),VbaValue::currency(-123456),VbaValue::currency(0)};
+    else if(type=="DECIMAL_EXACT")samples={decimalLiteral("12.3456"),decimalLiteral("-12.3456"),decimalLiteral("0")};
+    else samples={VbaValue::numeric(12.3456),VbaValue::numeric(-12.3456),VbaValue::numeric(0)};
+    for(const auto& sample:samples)(void)formatAccessValue(sample,mask.toUtf8().toStdString(),true);
+    return mask;
+}
+struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1},keepTogether{};bool footerRunningSum{};QString footerFormat;};
 inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue& value,const QStringList& columns,const QVector<QString>& types={},std::optional<int> dateGrouping={}) {
     if(value.isUndefined()) return {};
     if(!value.isArray() || value.toArray().size()>10) throw VbaRuntimeError(3251,"Native report grouping requires at most ten levels");
@@ -55,6 +72,7 @@ inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue&
         if(!footerRunningValue.isUndefined() && !footerRunningValue.isBool())throw VbaRuntimeError(5,"Invalid group footer running sum setting");
         const bool footerRunning=footerRunningValue.toBool();
         if(footerRunning && nativeReportFooterSumColumn(expression,columns,types)<0)throw VbaRuntimeError(3251,"Running group footer requires Sum([numeric field])");
+        const auto footerFormat=nativeReportFooterFormat(item.value("footer_format"),expression,columns,types);
         const bool repeat=item.value("repeat_header").toBool();if(repeat && !item.value("header").toBool(true)) throw VbaRuntimeError(5,"Repeating group header requires a header");
         const auto onValue=item.value("group_on"),intervalValue=item.value("group_interval");
         const int groupOn=onValue.isUndefined()?0:onValue.toInt(-1);
@@ -68,7 +86,7 @@ inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue&
         if(!keepValue.isUndefined() && (!keepValue.isDouble() || keepValue.toDouble()!=keepTogether || keepTogether<0 || keepTogether>2))
             throw VbaRuntimeError(5,"Invalid report group KeepTogether setting");
         if((groupOn || keepTogether) && !item.value("header").toBool(true) && expression.isEmpty()) throw VbaRuntimeError(5,"Grouping mode or KeepTogether requires a group header or footer");
-        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat,groupOn,groupInterval,keepTogether,footerRunning});
+        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat,groupOn,groupInterval,keepTogether,footerRunning,footerFormat});
     }
     return groups;
 }

@@ -3808,6 +3808,8 @@ void MainWindow::editReport(const QString& existingName) {
     auto* footerExpression=new QLineEdit(old.value("footer_expression").toString(),&dialog);
     footerExpression->setObjectName("native-report-footer-expression"); footerExpression->setPlaceholderText("=Sum([Betrag])");
     outer->addWidget(new QLabel("Berechnung im Berichtsfuß (optional, mit = beginnen)",&dialog)); outer->addWidget(footerExpression);
+    auto* footerFormat=new QLineEdit(old.value("footer_format").toString(),&dialog);footerFormat->setObjectName("native-report-footer-format");footerFormat->setPlaceholderText("Optional, z. B. 0.0000");footerFormat->setMaxLength(1024);
+    footerFormat->setToolTip("Zahlenformat für Sum([numerisches Feld]) oder Count(*).");auto* footerFormatRow=new QHBoxLayout;footerFormatRow->addWidget(new QLabel("Berichtsfuß-Zahlenformat",&dialog));footerFormatRow->addWidget(footerFormat,1);outer->addLayout(footerFormatRow);
     auto* footerBreak=new QComboBox(&dialog); footerBreak->setObjectName("native-report-footer-break");
     footerBreak->addItems({"Kein erzwungener Seitenwechsel","Vor dem Berichtsfuß","Nach dem Berichtsfuß","Vor und nach dem Berichtsfuß"});
     footerBreak->setCurrentIndex(qBound(0,old.value("footer_force_new_page").toInt(),3));
@@ -3819,7 +3821,7 @@ void MainWindow::editReport(const QString& existingName) {
     auto* row=new QHBoxLayout; auto* preview=addButton(row,"Vorschau"); preview->setObjectName("native-report-preview");
     auto* pdf=addButton(row,"PDF exportieren");pdf->setObjectName("native-report-export-pdf"); auto* save=addButton(row,"Speichern"); save->setObjectName("native-report-save"); outer->addLayout(row);
     installDesignerSaveShortcut(dialog,save);
-    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,runningGrow,runningNull,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft] {
+    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,runningGrow,runningNull,pageBreak,headerBreak,footerExpression,footerFormat,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft] {
         checkProject();auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool changedSource=content.value("sql").toString()!=sql->toPlainText();
         if(changedSource || !content.contains("field_captions") || !content.contains("field_formats")) {
@@ -3844,7 +3846,7 @@ void MainWindow::editReport(const QString& existingName) {
         content.insert("page_header",pageHeaderMode->currentIndex());content.insert("page_footer",pageFooterMode->currentIndex());
         content.insert("detail_force_new_page",pageBreak->currentIndex());
         content.insert("header_force_new_page",headerBreak->currentIndex());
-        content.insert("footer_expression",footerExpression->text());
+        content.insert("footer_expression",footerExpression->text());if(footerFormat->text().isEmpty())content.remove("footer_format");else content.insert("footer_format",footerFormat->text());
         content.insert("footer_force_new_page",footerBreak->currentIndex());
         content.insert("language","vba_subset_experimental"); return content;
     };
