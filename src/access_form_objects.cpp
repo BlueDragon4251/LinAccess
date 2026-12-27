@@ -167,14 +167,20 @@ public:
         auto& preview = checked();
         auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="listwidth") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"ListWidth takes no arguments");
+            const auto* combo=listCombo();
+            const int width=combo->property("la_access_list_width_twips").toInt();
+            return linaccess::VbaValue::string(width?std::to_string(width):"Auto");
+        }
         if(key=="listrows") {
             if(!args.empty()) throw linaccess::VbaRuntimeError(450,"ListRows takes no arguments");
-            return linaccess::VbaValue::numeric(listCombo()->maxVisibleItems());
+            return linaccess::VbaValue::integer(static_cast<std::int16_t>(listCombo()->maxVisibleItems()));
         }
         if(auto* list=dynamic_cast<AccessListBox*>(widget); list && (key=="selected" || key=="itemsselected" || key=="listindex" || key=="itemdata" || key=="multiselect")) {
             if(key=="multiselect") {
                 if(!args.empty()) throw linaccess::VbaRuntimeError(450,"MultiSelect takes no arguments");
-                return linaccess::VbaValue::numeric(list->multiSelectMode());
+                return linaccess::VbaValue::byte(static_cast<unsigned char>(list->multiSelectMode()));
             }
             if(key!="itemdata" && preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(3251,"List selection requires native Form view");
             if(!widget->property("la_rows_loaded").toBool()) preview.requeryControl(bytes(name_));
@@ -184,7 +190,7 @@ public:
             }
             if(key=="listindex") {
                 if(!args.empty()) throw linaccess::VbaRuntimeError(450,"ListIndex takes no arguments");
-                return linaccess::VbaValue::numeric(list->currentIndex().row());
+                return linaccess::VbaValue::longInteger(list->currentIndex().row());
             }
             if(args.size()!=1) throw linaccess::VbaRuntimeError(450,"List property requires one row index");
             const auto row=listRowIndex(args[0],list->rowCount());
@@ -213,6 +219,36 @@ public:
             return linaccess::VbaValue::logical(key=="fontbold" ? font.weight()>=700 : key=="fontitalic" ? font.italic() : font.underline());
         }
 
+        if(key=="recordset" && (qobject_cast<QComboBox*>(widget)||dynamic_cast<AccessListBox*>(widget))) {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"Control Recordset takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(3251,"Control Recordset requires native Form view");
+            bool supported=false;
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0){
+                const auto type=definition.rowSourceType.toCaseFolded();supported=!definition.rowSource.trimmed().isEmpty()&&(type.isEmpty()||type=="table/query"||type=="tabelle/abfrage");break;
+            }
+            if(!supported)throw linaccess::VbaRuntimeError(3251,"Control Recordset requires a table/query row source");
+            if(!widget->property("la_rows_loaded").toBool())preview.requeryControl(bytes(name_));
+            if(const int error=widget->property("la_rows_error").toInt())throw linaccess::VbaRuntimeError(error,"Control row source failed");
+            const auto columns=widget->property("la_row_columns").toStringList(),types=widget->property("la_row_types").toStringList();
+            QSet<QString> seen;QMap<QString,QString> typed;
+            for(int i=0;i<columns.size();++i){
+                const auto name=columns[i].toCaseFolded();
+                if(name.isEmpty()||seen.contains(name))throw linaccess::VbaRuntimeError(3251,"Control Recordset requires unique named projection columns");
+                seen.insert(name);if(!types.value(i).isEmpty())typed.insert(name,types[i]);
+            }
+            const auto* model=qobject_cast<QComboBox*>(widget)?qobject_cast<QComboBox*>(widget)->model():dynamic_cast<AccessListBox*>(widget)->model();
+            if(!model||columns.isEmpty()||model->rowCount()>10000)throw linaccess::VbaRuntimeError(3251,"Control Recordset source is not available");
+            QVector<QVariantList> rows;QVector<QVariant> ids;
+            for(int i=0;i<model->rowCount();++i){
+                const auto row=model->index(i,0).data(Qt::UserRole+1).toList();
+                if(row.size()!=columns.size())throw linaccess::VbaRuntimeError(3251,"Control Recordset row shape is inconsistent");
+                rows.append(row);ids.append(i+1);
+            }
+            // Read the exact loaded model rather than re-running its query.
+            // This bounded getter is an independent frozen DAO snapshot, not
+            // an editable or shared Access control cursor.
+            return linaccess::VbaValue::reference(linaccess::makeDaoSnapshot(preview.db_,columns,typed,rows,ids));
+        }
         if(key=="additem" || key=="removeitem") {
             auto* combo=qobject_cast<QComboBox*>(widget); auto* list=dynamic_cast<AccessListBox*>(widget);
             if(!combo && !list) throw linaccess::VbaRuntimeError(438,"Control has no list mutation methods");
@@ -237,9 +273,22 @@ public:
                 if(!adding || args.size()==2) {
                     const auto value=linaccess::scalarVbaValue(args[adding ? 1 : 0]);
                     if(value.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null list index");
-                    if(!adding && value.kind==linaccess::VbaValue::Kind::Text)
-                        throw linaccess::VbaRuntimeError(3251,"RemoveItem text-value matching requires reference validation");
-                    index=linaccess::sqlFieldValue(value,"INTEGER").toLongLong();
+                    if(!adding && value.kind==linaccess::VbaValue::Kind::Text){
+                        // Access 2003 accepts an item number or the item text.
+                        // For single-column lists only, accept an unambiguous
+                        // exact String; do not guess duplicate/collation or
+                        // which field is the text in a multi-column list.
+                        const auto search=text(value.text);
+                        if(definition.columnCount!=1||search.isEmpty())throw linaccess::VbaRuntimeError(3251,"RemoveItem text requires an unambiguous single-column nonempty value");
+                        int matches=0;index=-1;
+                        for(qsizetype row=headingRows;row<rows.size();++row){
+                            const auto& cell=rows[row].front();
+                            if(cell.isNull()||cell.toString().compare(search,Qt::CaseInsensitive)!=0)continue;
+                            ++matches;if(cell.toString()==search)index=row-headingRows;
+                        }
+                        if(matches>1||(matches==1&&index<0))throw linaccess::VbaRuntimeError(3251,"RemoveItem ambiguous text or locale comparison is not proven");
+                        if(index<0)throw linaccess::VbaRuntimeError(5,"RemoveItem text not found");
+                    } else index=linaccess::sqlFieldValue(value,"INTEGER").toLongLong();
                 }
                 if(index<0 || index>dataRows || (!adding && index==dataRows))
                     throw linaccess::VbaRuntimeError(5,"List mutation index out of range");
@@ -280,7 +329,7 @@ public:
                 if(combo->lineEdit() && combo->lineEdit()->isModified())
                     throw linaccess::VbaRuntimeError(3251,"ListIndex during an uncommitted editable draft is not implemented");
                 if(!combo->property("la_rows_loaded").toBool()) preview.requeryControl(bytes(name_));
-                return linaccess::VbaValue::numeric(combo->currentIndex());
+                return linaccess::VbaValue::longInteger(combo->currentIndex());
             }
             if(args.size()!=1) throw linaccess::VbaRuntimeError(450,"ItemData requires one row index");
             const auto scalar=linaccess::scalarVbaValue(args[0]);
@@ -295,16 +344,16 @@ public:
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected ListCount arguments");
             if (!widget->property("la_rows_loaded").toBool()) preview.requeryControl(bytes(name_));
             const int headers=widget->property("la_header_rows").toInt();
-            if(auto* list=dynamic_cast<AccessListBox*>(widget)) return linaccess::VbaValue::numeric(list->rowCount()+headers);
-            return linaccess::VbaValue::numeric(qobject_cast<QComboBox*>(widget)->count()+headers);
+            if(auto* list=dynamic_cast<AccessListBox*>(widget)) return linaccess::VbaValue::longInteger(list->rowCount()+headers);
+            return linaccess::VbaValue::longInteger(qobject_cast<QComboBox*>(widget)->count()+headers);
         }
         if ((qobject_cast<QComboBox*>(widget) || dynamic_cast<AccessListBox*>(widget)) && (key=="rowsource" || key=="rowsourcetype" || key=="boundcolumn" || key=="columncount" || key=="columnwidths" || key=="columnheads")) {
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected combo property arguments");
             for (const auto& definition : preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 if (key=="rowsource") return linaccess::VbaValue::string(bytes(definition.rowSource));
                 if (key=="rowsourcetype") return linaccess::VbaValue::string(bytes(definition.rowSourceType));
-                if (key=="boundcolumn") return linaccess::VbaValue::numeric(definition.boundColumn);
-                if (key=="columncount") return linaccess::VbaValue::numeric(definition.columnCount);
+                if (key=="boundcolumn") return linaccess::VbaValue::longInteger(definition.boundColumn);
+                if (key=="columncount") {if(definition.columnCount<0||definition.columnCount>32767)throw linaccess::VbaRuntimeError(6,"ColumnCount Integer overflow");return linaccess::VbaValue::integer(static_cast<std::int16_t>(definition.columnCount));}
                 if (key=="columnwidths") return linaccess::VbaValue::string(bytes(definition.columnWidths));
                 if (key=="columnheads") return linaccess::VbaValue::logical(definition.columnHeads);
             }
@@ -501,6 +550,32 @@ public:
             if(key=="default") button->setDefault(enabled);
             return;
         }
+        if(key=="listwidth") {
+            auto* combo=listCombo();
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||combo->view()->isVisible())
+                throw linaccess::VbaRuntimeError(3251,"ListWidth requires a stable native Form popup");
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null ListWidth");
+            double twips=0;
+            if(scalar.kind==linaccess::VbaValue::Kind::Text) {
+                auto source=text(scalar.text).trimmed();
+                if(source.compare("Auto",Qt::CaseInsensitive)!=0) {
+                    static const QRegularExpression measure(R"(^(\d+(?:[.,]\d+)?)\s*(cm|in)?$)",QRegularExpression::CaseInsensitiveOption);
+                    const auto match=measure.match(source);
+                    if(!match.hasMatch())throw linaccess::VbaRuntimeError(13,"ListWidth requires twips, Auto or explicit cm/in");
+                    bool valid=false;twips=QString(match.captured(1)).replace(',','.').toDouble(&valid);
+                    if(!valid||!std::isfinite(twips))throw linaccess::VbaRuntimeError(13,"Invalid ListWidth");
+                    const auto unit=match.captured(2).toCaseFolded();
+                    if(unit=="cm")twips*=1440.0/2.54;
+                    else if(unit=="in")twips*=1440.0;
+                }
+            }else twips=scalar.asNumber();
+            if(!std::isfinite(twips)||twips>32767.0)throw linaccess::VbaRuntimeError(6,"ListWidth exceeds supported twips");
+            if(twips<0)throw linaccess::VbaRuntimeError(5,"Invalid negative ListWidth");
+            const auto width=static_cast<int>(std::nearbyint(twips));
+            for(auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)definition.listWidthTwips=width;
+            combo->setProperty("la_access_list_width_twips",width);return;
+        }
         if(key=="listrows") {
             auto* combo=listCombo();
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(3251,"Runtime ListRows requires native Form view");
@@ -512,6 +587,8 @@ public:
             for(auto& definition:preview.layout_.controls) if(definition.name.compare(name_,Qt::CaseInsensitive)==0) definition.listRows=static_cast<int>(rows);
             combo->setMaxVisibleItems(static_cast<int>(rows)); return;
         }
+        if(key=="recordset" && (qobject_cast<QComboBox*>(widget)||dynamic_cast<AccessListBox*>(widget)))
+            throw linaccess::VbaRuntimeError(3251,"Assigning a control Recordset is not implemented");
         if(dynamic_cast<AccessListBox*>(widget) && (key=="multiselect" || key=="listindex" || key=="selected" || key=="itemsselected" || key=="itemdata"))
             throw linaccess::VbaRuntimeError(key=="selected" ? 450 : key=="itemsselected" || key=="itemdata" ? 383 : 3251,"ListBox selection assignment requires its supported runtime API");
         if(key=="listindex" || key=="itemdata") {

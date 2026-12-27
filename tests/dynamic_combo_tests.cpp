@@ -2,6 +2,7 @@
 #include "access_form_objects.hpp"
 #include "access_list_box.hpp"
 #include <QApplication>
+#include <QScreen>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QTreeView>
@@ -26,6 +27,7 @@ void testNativeListBox();
 void testColumnHeads();
 void testMultiSelectListBox();
 void testComboListRows();
+void testComboListWidth();
 
 void testDynamicCombos() {
     using linaccess::VbaValue;
@@ -90,6 +92,7 @@ End Sub
     testColumnHeads();
     testMultiSelectListBox();
     testComboListRows();
+    testComboListWidth();
 }
 
 void testComboListRows() {
@@ -143,6 +146,43 @@ void testComboListRows() {
     auto reportSource=layout; reportSource.replace("Begin Form","Begin Report"); AccessFormPreview report("popup report",reportSource,{},db);
     auto reportPick=makePreviewFormObject(report)->objectMember("pick",{}).object; assert(reportPick->member("ListRows",{}).asNumber()==3);
     actual=0; try { reportPick->assign("ListRows",VbaValue::numeric(5)); } catch(const linaccess::VbaRuntimeError& failure) { actual=failure.number; } assert(actual==3251); assert(report.close());
+}
+
+void testComboListWidth() {
+    using linaccess::VbaValue;
+    const auto parsed=linaccess::parseAccessFormLayout(QStringLiteral("Begin Form\nBegin ComboBox\nListWidth =4500\nEnd\nBegin Section\nBegin ComboBox\nName =\"Inherited\"\nEnd\nBegin ComboBox\nName =\"Override\"\nListWidth =0\nEnd\nEnd\nEnd"));
+    assert(parsed.controls.size()==2&&parsed.controls[0].listWidthTwips==4500&&parsed.controls[1].listWidthTwips==0);
+    for(const auto* value:{"-1","32768","bad"}){
+        bool failed=false;try{(void)linaccess::parseAccessFormLayout(QStringLiteral("Begin Form\nBegin ComboBox\nListWidth =")+value+"\nEnd\nEnd");}catch(const std::exception&){failed=true;}assert(failed);
+    }
+    auto db=QSqlDatabase::addDatabase("QSQLITE","popup-list-width");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE choices(id INTEGER,label TEXT)"));assert(sql.exec("INSERT INTO choices VALUES(1,'first'),(2,'second')"));
+    assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,choice INTEGER)"));assert(sql.exec("INSERT INTO records VALUES(1,1)"));sql.finish();
+    const QByteArray layout="Begin Form\nRecordSource =\"records\"\nBegin Section\nBegin ComboBox\nName =\"pick\"\nControlSource =\"choice\"\nRowSource =\"SELECT id,label FROM choices ORDER BY id\"\nColumnCount =2\nColumnWidths =\"1440;4000\"\nListWidth =4500\nWidth =3000\nHeight =300\nEnd\nEnd\nEnd";
+    AccessFormPreview form("popup width",layout,"Sub ResizePopup()\nMe.pick.ListWidth=7200\nIf VarType(Me.pick.ListWidth)<>vbString Then Err.Raise 13\nEnd Sub",db);
+    form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto root=makePreviewFormObject(form),pick=root->objectMember("pick",{}).object;
+    auto* combo=form.findChild<QComboBox*>("access-control-pick");assert(combo&&pick->member("ListWidth",{}).asText()=="4500");
+    const auto popup=[&](int twips){
+        pick->member("Dropdown",{});QApplication::processEvents();
+        auto* view=qobject_cast<QTreeView*>(combo->view());assert(view&&view->isVisible());
+        const int expected=qMin(combo->screen()->availableGeometry().width(),qMax(combo->width(),qRound(twips/15.0)));
+        assert(view->window()->width()==expected);
+        return view;
+    };
+    auto* view=popup(4500);assert(view->window()->width()>combo->width());
+    int activeError=0;try{pick->assign("ListWidth",VbaValue::integer(1440));}catch(const linaccess::VbaRuntimeError& error){activeError=error.number;}assert(activeError==3251);combo->hidePopup();
+    QPointer<QAbstractItemModel> model=combo->model();std::vector<VbaValue> none;assert(form.executeProcedure("ResizePopup",none).status==linaccess::VbaExecutionStatus::Completed);
+    assert(pick->member("ListWidth",{}).asText()=="7200"&&combo->model()==model&&!form.hasUnsavedChanges());popup(7200);combo->hidePopup();
+    pick->assign("ListWidth",VbaValue::string("5 cm"));assert(pick->member("ListWidth",{}).asText()=="2835");popup(2835);combo->hidePopup();
+    pick->assign("ListWidth",VbaValue::string("Auto"));assert(pick->member("ListWidth",{}).asText()=="Auto");popup(0);combo->hidePopup();
+    combo->lineEdit()->setFocus();combo->lineEdit()->selectAll();QTest::keyClicks(combo->lineEdit(),"draft");
+    pick->assign("ListWidth",VbaValue::string("4 in"));assert(pick->member("ListWidth",{}).asText()=="5760"&&combo->model()==model&&combo->currentText()=="draft"&&combo->lineEdit()->isModified());
+    for(const auto& failure:std::vector<std::pair<VbaValue,int>>{{VbaValue{},94},{VbaValue::integer(-1),5},{VbaValue::longInteger(32768),6},{VbaValue::string("bogus"),13}}){
+        int code=0;try{pick->assign("ListWidth",failure.first);}catch(const linaccess::VbaRuntimeError& error){code=error.number;}assert(code==failure.second&&combo->model()==model&&combo->currentText()=="draft"&&pick->member("ListWidth",{}).asText()=="5760");
+    }
+    QTest::keyClick(combo->lineEdit(),Qt::Key_Escape);assert(!form.hasUnsavedChanges());
+    assert(sql.exec("SELECT choice FROM records WHERE id=1")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();assert(form.close());
 }
 
 void testMultiSelectListBox() {

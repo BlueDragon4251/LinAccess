@@ -8483,3 +8483,47 @@ hash comparisons, preserved renamed AutoNumber allocation and late-index
 failure rollback; the original Kassa item table
 provides the empty structure-only check. See the [Access 2003
 TransferDatabase method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220761(v=office.11)).
+
+
+### Access 2003: ComboBox/ListBox data and text removal
+
+For a native Form control with a Table/Query row source, the Recordset getter
+now returns an independent read-only DAO snapshot of the actual loaded model,
+including non-displayed source columns, exact typed Currency and Null. It does
+not execute the source query again or commit the current field. Explicit
+control Requery updates subsequent snapshots; previously returned snapshots
+retain their original rows. This is not yet a shared editable control cursor,
+and Recordset assignment, Value/Field List recordsets and ambiguous duplicate
+projection names are explicitly unsupported. Actual VBA declares a
+DAO.Recordset, checks its fields and values, and exercises stale/new snapshots,
+an empty result and refusal to edit or assign the recordset.
+
+RemoveItem accepts a unique nonempty exact String in a single-column Value
+List, independently of numeric row-index removal. Headers are not data rows.
+Missing values fail; case/duplicate ambiguity, selected-row and multi-column
+text matching remain unsupported until an Access 11.0 comparison. Tests
+exercise both real native controls, named VBA calls, quoted semicolons and
+unchanged source/record state on failure.
+
+The list-property getters return the documented declared subtypes: Long for
+ListCount, ListIndex and BoundColumn, Integer for ColumnCount and ListRows,
+and Byte for MultiSelect. Actual VBA VarType exercises these properties;
+runtime setter restrictions and the remaining Windows timing oracle remain.
+References: [Access 2003 Recordset](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173231(v=office.11)),
+[RemoveItem](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221565(v=office.11)),
+[ListCount](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196327(v=office.11)),
+[ListIndex](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196331(v=office.11)),
+[BoundColumn](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223987(v=office.11)),
+[ColumnCount](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224053(v=office.11)),
+[MultiSelect](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa172938(v=office.11))
+and [ListRows](https://learn.microsoft.com/en-us/office/vba/api/access.combobox.listrows).
+
+Imported ComboBox ListWidth now affects the actual native popup rather than
+being ignored. Control templates and per-control overrides are retained; Auto
+uses the control width, explicit twips can expand it, and the available
+screen bounds the popup. VBA reads canonical twips text or Auto and accepts
+numeric twips and explicit cm/in. Actual popup geometry and preservation of
+an uncommitted draft are tested. Report runtime assignment, changing width
+while the popup is open, and exact localized Access display strings remain
+outside the supported scope. Eight restored original form layouts contain
+explicit ListWidth properties (three Keksrezepte and five Kassa).

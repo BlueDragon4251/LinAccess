@@ -61,6 +61,7 @@
 #include "vba_source_codec.hpp"
 
 #include <QApplication>
+#include <QScreen>
 #include <QFont>
 #include <QCalendarWidget>
 #include <QDate>
@@ -356,7 +357,20 @@ public:
         // Qt also emits activated for the current popup row. Compare rows,
         // since different bound keys can have identical display labels.
         popupRow_=currentIndex()>=0 && currentText()==itemText(currentIndex()) ? currentIndex() : -1;
+        // SaveAsText ListWidth is in twips; Auto is the control width.
+        // Set the native popup container, not the control or its row model.
+        auto* popup=view()->window();
+        const int twips=property("la_access_list_width_twips").toInt();
+        const auto* currentScreen=screen();if(!currentScreen){QComboBox::showPopup();return;}
+        const auto available=currentScreen->availableGeometry();
+        const int target=qMin(available.width(),qMax(width(),qRound(twips/15.0)));
+        if(popup && popup!=window() && popup->windowType()==Qt::Popup && target>0)popup->setFixedWidth(target);
         QComboBox::showPopup();
+        popup=view()->window();
+        if(popup && popup!=window() && popup->windowType()==Qt::Popup && target>0) {
+            popup->setFixedWidth(target);
+            popup->move(qBound(available.left(),popup->x(),available.right()-popup->width()+1),popup->y());
+        }
     }
     bool reselectedPopupRow(int row) {
         const bool same=row>=0 && row==popupRow_;
@@ -2021,6 +2035,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
             auto* combo = new AccessComboBox(canvas);
             combo->setEditable(true);
             combo->setMaxVisibleItems(control.listRows);
+            combo->setProperty("la_access_list_width_twips",control.listWidthTwips);
             combo->preparePopup=[this,combo,name=control.name] {
                 try {
                     if (!combo->property("la_rows_loaded").toBool()) requeryControl(name.toStdString());
@@ -3871,6 +3886,7 @@ void AccessFormPreview::requeryControl(std::string_view name) {
         // QComboBox deletes its previous owned model inside setModel.
         // Do not dereference or schedule that freed model afterwards.
         if(list) list->setModel(model.release()); else combo->setModel(model.release());
+        widget->setProperty("la_row_columns",result.columns);
         widget->setProperty("la_row_types",QStringList(result.columnTypes));
         widget->setProperty("la_row_bound_type",boundType);
         auto* view=list ? static_cast<QTreeView*>(list) : qobject_cast<QTreeView*>(combo->view());

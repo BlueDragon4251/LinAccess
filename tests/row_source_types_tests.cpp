@@ -110,7 +110,22 @@ End
 End
 )FORM";
         if(!combo) layout.replace("Begin ComboBox","Begin ListBox");
-        AccessFormPreview preview("exact choices",layout,{},db);
+        const QByteArray recordsetCode=R"VBA(Sub InspectChoices()
+Dim rows As DAO.Recordset
+Set rows=Me.pick.Recordset
+If rows.RecordCount<>3 Then Err.Raise 5
+If rows.Fields("amount").Type<>dbCurrency Then Err.Raise 13
+If rows.Updatable Then Err.Raise 5
+If VarType(Me.pick.ListCount)<>vbLong Then Err.Raise 13
+If VarType(Me.pick.ListIndex)<>vbLong Then Err.Raise 13
+If VarType(Me.pick.BoundColumn)<>vbLong Then Err.Raise 13
+If VarType(Me.pick.ColumnCount)<>vbInteger Then Err.Raise 13
+rows.Close
+End Sub
+)VBA";
+        const auto typeProbe=combo ? QByteArray("Public Sub CheckListType()\nIf VarType(Me.pick.ListRows)<>vbInteger Then Err.Raise 13\nEnd Sub") :
+            QByteArray("Public Sub CheckListType()\nIf VarType(Me.pick.MultiSelect)<>vbByte Then Err.Raise 13\nEnd Sub");
+        AccessFormPreview preview("exact choices",layout,recordsetCode+"\n"+typeProbe,db);
         assert(preview.hasDataSource());
         auto form=makePreviewFormObject(preview);
         auto pick=form->member("Controls",{VbaValue::string("pick")}).object;
@@ -122,6 +137,35 @@ End
                           : preview.findChild<QTreeView*>("access-control-pick")->model();
         assert(model->index(0,0).data().toString()=="922337203685477.5806");
         const auto first=VbaValue::numeric(0),second=VbaValue::numeric(1);
+        std::vector<VbaValue> noArguments;
+        assert(preview.executeProcedure("InspectChoices",noArguments).status==VbaExecutionStatus::Completed);
+        // All underlying projection columns remain present even if the
+        // control displays only one. Read exact typed loaded rows, not display
+        // strings or a newly executed query.
+        pick->assign("ColumnCount",VbaValue::integer(1));
+        auto snapshot=pick->member("Recordset",{}).object;
+        assert(snapshot->member("RecordCount",{}).asNumber()==3&&!snapshot->member("Updatable",{}).truthy());
+        auto amount=snapshot->member("Fields",{VbaValue::string("amount")}).object;
+        auto label=snapshot->member("Fields",{VbaValue::string("label")}).object;
+        assert(amount->member("Type",{}).asNumber()==5);snapshot->member("MoveFirst",{});
+        exact(amount->member("Value",{}),high);assert(label->member("Value",{}).asText()=="high");
+        snapshot->member("MoveNext",{});exact(amount->member("Value",{}),1);assert(label->member("Value",{}).asText()=="low");
+        bool readonly=false;try{snapshot->member("Edit",{});}catch(const std::exception&){readonly=true;}assert(readonly);
+        assert(query.exec("UPDATE [cash rates] SET label='changed' WHERE label='low'"));query.finish();
+        auto cached=pick->member("Recordset",{}).object;cached->member("MoveFirst",{});cached->member("MoveNext",{});
+        assert(cached->member("Fields",{VbaValue::string("label")}).object->member("Value",{}).asText()=="low");
+        pick->member("Requery",{});
+        auto refreshed=pick->member("Recordset",{}).object;refreshed->member("MoveFirst",{});refreshed->member("MoveNext",{});
+        assert(refreshed->member("Fields",{VbaValue::string("label")}).object->member("Value",{}).asText()=="changed");
+        assert(label->member("Value",{}).asText()=="low");snapshot->member("MoveNext",{});assert(amount->member("Value",{}).kind==VbaValue::Kind::Null);
+        int assignment=0;try{pick->assign("Recordset",VbaValue::reference(refreshed));}catch(const VbaRuntimeError& error){assignment=error.number;}assert(assignment==3251);
+        assert(query.exec("UPDATE [cash rates] SET label='low' WHERE label='changed'"));query.finish();
+        pick->assign("ColumnCount",VbaValue::integer(2));
+        pick->assign("RowSource",VbaValue::string("SELECT amount,label FROM [cash rates] WHERE 0"));
+        auto emptyRows=pick->member("Recordset",{}).object;
+        assert(emptyRows->member("RecordCount",{}).asNumber()==0&&emptyRows->member("BOF",{}).truthy()&&emptyRows->member("EOF",{}).truthy());
+        assert(emptyRows->member("Fields",{VbaValue::string("amount")}).object->member("Type",{}).asNumber()==5);
+        pick->assign("RowSource",VbaValue::string("cash rates"));
         exact(pick->member("Column",{first,first}),high);
         exact(pick->member("ItemData",{first}),high);
         assert(pick->member("ItemData",{VbaValue::numeric(2)}).kind==VbaValue::Kind::Null);
@@ -296,5 +340,31 @@ End Sub
     catch (const VbaRuntimeError& failure) { number=failure.number; } assert(number==438);
     countedControl->assign("RowSource",VbaValue::string(""));
     assert(countedControl->member("ListCount",{}).asNumber()==0 && counted.close());
+    for(const auto* kind:{"ComboBox","ListBox"}){
+        // Build the quoted Value List through the native property setter;
+        // the actual VBA text selector is not a numeric index.
+        const auto source=QByteArray("Begin Form\nBegin Section\nBegin ")+kind+
+            "\nName =\"pick\"\nColumnCount =1\nColumnHeads =-1\nRowSourceType =\"Value List\"\nWidth =3000\nHeight =900\nEnd\nEnd\nEnd";
+        AccessFormPreview controlForm(QString("text removal ")+kind,source,
+            "Public Sub RemoveText()\nMe.pick.RemoveItem Index:=\"1\"\nEnd Sub",db);
+        auto pick=makePreviewFormObject(controlForm)->member("Controls",{VbaValue::string("pick")}).object;
+        pick->assign("RowSource",VbaValue::string("Title;zero;one;1;\"quoted;label\""));
+        std::vector<VbaValue> args;assert(controlForm.executeProcedure("RemoveText",args).status==VbaExecutionStatus::Completed);
+        assert(pick->member("ListCount",{}).asNumber()==4);
+        assert(pick->member("ItemData",{VbaValue::integer(1)}).asText()=="one"&&pick->member("ItemData",{VbaValue::integer(2)}).asText()=="quoted;label");
+        pick->member("RemoveItem",{VbaValue::integer(1)});
+        assert(pick->member("ItemData",{VbaValue::integer(1)}).asText()=="quoted;label");
+        pick->member("RemoveItem",{VbaValue::string("quoted;label")});
+        assert(pick->member("ListCount",{}).asNumber()==2&&pick->member("ItemData",{VbaValue::integer(0)}).asText()=="zero");
+        const auto reject=[&](const std::string& value,int expected){
+            const auto prior=pick->member("RowSource",{}).asText();int code=0;
+            try{pick->member("RemoveItem",{VbaValue::string(value)});}catch(const VbaRuntimeError& failure){code=failure.number;}
+            assert(code==expected&&pick->member("RowSource",{}).asText()==prior);
+        };
+        reject("Title",5);reject("missing",5);reject("ZERO",3251);
+        pick->assign("RowSource",VbaValue::string("Title;alpha;Alpha;other"));reject("alpha",3251);
+        int recordsetError=0;try{pick->member("Recordset",{});}catch(const VbaRuntimeError& failure){recordsetError=failure.number;}assert(recordsetError==3251);
+        assert(!controlForm.hasUnsavedChanges()&&controlForm.close());
+    }
     testCurrencyRowSources(db);
 }

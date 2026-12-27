@@ -130,7 +130,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,int> templateRunningSum;
     QHash<QString,int> templateMultiSelect;
     QHash<QString,bool> templateColumnHeads;
-    QHash<QString,int> templateListRows;
+    QHash<QString,int> templateListRows,templateListWidths;
     QHash<QString,bool> templateDefaultButtons;
     QHash<QString,bool> templateCancelButtons;
     static const QRegularExpression begin(R"(^\s*Begin(?:\s+(\w+))?\s*$)",
@@ -181,6 +181,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 item.multiSelect = templateMultiSelect.value(type);
                 item.columnHeads = templateColumnHeads.value(type);
                 item.listRows = templateListRows.value(type,16);
+                item.listWidthTwips = templateListWidths.value(type);
                 if (templateForeColors.contains(type)) item.foreColor=templateForeColors.value(type);
                 if (templateBackColors.contains(type)) item.backColor=templateBackColors.value(type);
                 item.backStyle=templateBackStyles.value(type,type=="OptionGroup" ? 0 : 1);
@@ -301,6 +302,14 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             const auto setting=accessBoolean(value,false);
             if(current.controlTemplate) templateDefaultButtons[current.type]=setting;
             else form.controls[current.control].defaultButton=setting;
+            continue;
+        }
+        if(key=="ListWidth" && (current.controlTemplate || current.control>=0)) {
+            bool valid=false;const auto width=value.compare("Auto",Qt::CaseInsensitive)==0 ? 0 : value.toInt(&valid);
+            if(value.compare("Auto",Qt::CaseInsensitive)==0)valid=true;
+            if(!valid||width<0||width>32767)throw std::runtime_error("Invalid imported ListWidth");
+            if(current.controlTemplate)templateListWidths[current.type]=width;
+            else form.controls[current.control].listWidthTwips=width;
             continue;
         }
         if(key=="ListRows" && (current.controlTemplate || current.control>=0)) {

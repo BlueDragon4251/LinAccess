@@ -60,6 +60,7 @@ struct AccessVisualControl {
     int columnCount{1};
     bool columnHeads{};
     int listRows{16};
+    int listWidthTwips{}; // zero means Auto
     int multiSelect{};
     QString columnWidths;
     QString sourceObject;

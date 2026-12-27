@@ -17,7 +17,7 @@ value during an uncommitted editable text draft also rejects with 3251, because
 exact Windows selection timing has not been established. ItemData can still
 inspect stored row data during that draft without committing it. The differently documented ListBox property and multi-selection API now have
 their own bounded adapter in MULTISELECT_LISTBOX_RUNTIME.md.
-Full declared Long/Variant subtype identity remains open.
+ListIndex now returns Long; exact ItemData Variant subtype identity remains open.
 
 The regression exposed an older null-selection bug: string matching could pick
 a NULL-key list row when assigning Null. Typed load/assignment/mirroring/requery
@@ -57,7 +57,7 @@ With ColumnHeads enabled, the first row supplies the headers. The first AddItem
 on an empty source initializes them. Subsequent indices count data rows from
 zero and leave the header intact. Active combo popups, selected ListBox rows, removal of
 the selected combo row and mutation during that control's update are refused3251.
-RemoveItem text-key matching, empty AddItem strings, single Null-only one-column
+Unique exact nonempty text keys in single-column Value Lists are now supported; case/duplicate ambiguity and multi-column matching remain open. Empty AddItem strings, single Null-only one-column
 serialization, ordinal-bound cases, full event/reentrancy/error precedence
 and exact Access2003 behavior remain open. Wrong indices5, Null94, arity450 and
 existing row limit3035 use native errors. F162 is not closed.
@@ -68,3 +68,16 @@ with reversed named arguments. Final target1/1 passes (10.66 s); updated Debian/
 build-ID/SQLite3.54.1 and four original hashes pass. Headless runtime unchanged
 from FileCopy1/1 (1.69 s), last broader full suite48/48 (87.98 s). No added test
 target or catalog ID; fixed456/384/72 unchanged.
+
+## ListWidth, list subtypes and the loaded data snapshot
+
+Imported ComboBox ListWidth respects SaveAsText control templates, overrides
+and zero/Auto. The real Qt popup uses the requested twips width (15 twips per
+native layout pixel), never smaller than the control unless constrained by
+the screen. VBA reads a string ("Auto" or canonical twips), and can assign
+numeric twips or explicit cm/in strings. Changes don't reload the list,
+commit a pending text edit or change the stored value. An already open popup
+and runtime report assignment are explicitly unsupported; precise localized
+Access string formatting remains unverified. Actual popup windows are tested
+for wider, clamped and Auto widths.
+See the [Access 2003 ListWidth reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196345(v=office.11)).
