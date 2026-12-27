@@ -25,6 +25,7 @@
 #include <QRawFont>
 #include <QFontMetricsF>
 #include "access_form_preview.hpp"
+#include "native_document_parameter_prompt.hpp"
 #include "access_form_objects.hpp"
 #include "native_access_cursor.hpp"
 #include "native_project_close_guard.hpp"
@@ -577,6 +578,23 @@ int columnIndex(QString source, const QStringList& columns) {
         if (columns[i].compare(source, Qt::CaseInsensitive) == 0) return i;
     return -1;
 }
+}
+
+linaccess::NativeDocumentParameterPrompt linaccess::promptNativeDocumentParameters(QSqlDatabase database,const QString& source,QWidget* owner,const std::function<void()>& guard) {
+    guard();const auto plan=controlSourcePlan(database,source);
+    if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
+        throw VbaRuntimeError(3251,"Dokumentparameter benötigen eine Auswahlabfrage.");
+    if(plan.parameters.isEmpty()) return {};
+    auto values=promptDocumentParameters(owner,plan);if(!values)return {true,{}};
+    guard();NativeDocumentParameterPrompt result{false,NativeDocumentParameters{plan.source,std::move(*values)}};
+    verifyNativeDocumentParameters(database,source,result.parameters);
+    return result;
+}
+void linaccess::verifyNativeDocumentParameters(QSqlDatabase database,const QString& source,const std::optional<NativeDocumentParameters>& parameters) {
+    const auto plan=controlSourcePlan(database,source);
+    if((!parameters && !plan.parameters.isEmpty()) || (parameters && (plan.source!=parameters->source || plan.parameters.isEmpty())))
+        throw VbaRuntimeError(3420,"Dokument oder Datenquelle wurde während der Parametereingabe geändert.");
+    if(parameters) (void)bindAccessQueryParameters(plan,parameters->values);
 }
 
 QString AccessFormPreview::controlEventPrefix(const QString& name) const {
@@ -1503,15 +1521,10 @@ AccessFormPreview* AccessFormPreview::showDocument(linaccess::AccessDocumentKind
         parameterPromptGuard();
         const auto recordSource=recordSourceOverride.value_or(parsed.recordSource).trimmed();
         if(!recordSource.isEmpty() && (kind==linaccess::AccessDocumentKind::Report || !database.tables(QSql::Tables).contains(recordSource,Qt::CaseInsensitive))) {
-            const auto plan=controlSourcePlan(database,recordSource);
-            if(!plan.parameters.isEmpty()) {
-                if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw linaccess::VbaRuntimeError(3251,"Dokumentparameter benötigen eine Auswahlabfrage.");
-                auto values=promptDocumentParameters(owner,plan);if(!values) return nullptr;
-                parameterPromptGuard();
-                if(projectObjectLoaded(database,kind,name) || controlSourcePlan(database,recordSource).source!=plan.source)
-                    throw linaccess::VbaRuntimeError(3420,"Dokument oder Datenquelle wurde während der Parametereingabe geändert.");
-                parameters=linaccess::NativeDocumentParameters{plan.source,std::move(*values)};
-            }
+            const auto result=linaccess::promptNativeDocumentParameters(database,recordSource,owner,parameterPromptGuard);
+            if(result.cancelled)return nullptr;
+            if(result.parameters && projectObjectLoaded(database,kind,name)) throw linaccess::VbaRuntimeError(3420,"Dokument wurde während der Parametereingabe geöffnet.");
+            parameters=result.parameters;
         }
     }
     auto document=std::make_unique<AccessFormPreview>(std::move(name),source,vba,std::move(database),owner,false,QString{},std::nullopt,0,-1,std::move(recordSourceOverride),std::move(parameters));

@@ -167,3 +167,12 @@ Password masking only hides typed characters; it is not encryption or database
 authorization. The form designer records these changes in its undo/redo history.
 Imported layouts remain unchanged. Other Access input masks, complete formatting
 locale behavior and full report formatting/authoring parity remain open.
+
+Parameterized native report designs can now be previewed and exported to PDF
+before saving. The same typed manual prompt is used as for navigator opening;
+cancelling it creates neither a report instance nor an output file. The draft
+and the resolved parameter source are checked after the prompt and after the
+PDF filename dialog. Existing same-name report instances are not duplicated.
+An externally saved page-setup-only change remains independent of the draft;
+other saved-definition changes require reopening. No report definition is
+implicitly saved by preview or export.

@@ -3625,6 +3625,48 @@ End
         designer->findChild<QLineEdit*>("native-report-name")->setText("Parameterized author report");
         designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("PARAMETERS required Long; SELECT id,note FROM author_detail WHERE id>=required ORDER BY id");
         designer->findChild<QLineEdit*>("native-report-footer-expression")->setText("=Count(*)");
+        const auto draftSql=designer->findChild<QPlainTextEdit*>("native-report-sql")->toPlainText();
+        const auto pdfPath=directory.filePath("parameterized-draft.pdf");
+        auto* previewButton=designer->findChild<QPushButton*>("native-report-preview");
+        auto* pdfButton=designer->findChild<QPushButton*>("native-report-export-pdf");assert(previewButton && pdfButton);
+        bool seenPreview=false;
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
+            dialog->findChild<QLineEdit*>("native-document-parameter-value")->setText("3");
+            QTimer::singleShot(0,designer,[&] {
+                auto* preview=dynamic_cast<AccessFormPreview*>(QApplication::activeModalWidget());assert(preview && preview->hasDataSource());
+                assert(preview->findChild<QLineEdit*>("access-control-id")->text()=="3");
+                assert(makePreviewControlsObject(*preview)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==2);
+                seenPreview=true;preview->reject();
+            });
+            dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons")->button(QDialogButtonBox::Ok)->click();
+        });previewButton->click();assert(seenPreview && definition("report","Parameterized author report").isEmpty());
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
+            dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons")->button(QDialogButtonBox::Cancel)->click();
+        });pdfButton->click();assert(QApplication::activeModalWidget()==designer && !QFile::exists(pdfPath));
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
+            auto changed=draftSql;changed.replace("id>=required","id>required");
+            designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText(changed);
+            dialog->findChild<QLineEdit*>("native-document-parameter-value")->setText("3");
+            QTimer::singleShot(0,designer,[&] {auto* error=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(error && error->text().contains("geändert"));error->accept();});
+            dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons")->button(QDialogButtonBox::Ok)->click();
+        });previewButton->click();assert(!AccessFormPreview::projectObjectLoaded(db,linaccess::AccessDocumentKind::Report,"Parameterized author report"));
+        designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText(draftSql);
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
+            dialog->findChild<QLineEdit*>("native-document-parameter-value")->setText("3");
+            QTimer::singleShot(0,designer,[&] {
+                auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);
+                picker->selectFile(pdfPath);static_cast<QDialog*>(picker)->accept();
+            });
+            dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons")->button(QDialogButtonBox::Ok)->click();
+        });pdfButton->click();
+        QFile draftPdf(pdfPath);assert(draftPdf.open(QIODevice::ReadOnly) && draftPdf.read(5)=="%PDF-");draftPdf.close();
+        const auto textTool=QStandardPaths::findExecutable("pdftotext");
+        if(!textTool.isEmpty()) {QProcess tool;tool.start(textTool,{"-layout",pdfPath,"-"});assert(tool.waitForFinished(10000) && tool.exitCode()==0);const auto text=tool.readAllStandardOutput();assert(text.contains("beta") && text.contains("missing") && !text.contains("alpha"));}
+        assert(definition("report","Parameterized author report").isEmpty());
         designer->findChild<QPushButton*>("native-report-save")->click();
     });action(window,"+ Bericht")->trigger();
     parameterOpenError=0;try {commands->member("OpenReport",{VbaValue::string("Parameterized author report")});}catch(const VbaRuntimeError& error) {parameterOpenError=error.number;}assert(parameterOpenError==3061);
