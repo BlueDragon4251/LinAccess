@@ -618,7 +618,20 @@ QMap<QString,QVariant> literalDefaultValues(QSqlDatabase db,const QVector<TableS
     for(int i=0;i<keys.size();++i) {auto value=values.value(i);for(const auto& field:columns) if(field.name.toCaseFolded()==keys[i] && (field.type=="SINGLE_REAL" || field.type.contains("DATE",Qt::CaseInsensitive))) {value=sqlFieldValue(fromSql(value),field.type);break;}result.insert(keys[i],value);}
     return result;
 }
-struct NativeRecordsetIndex {QString name;QStringList fields,types;QVector<bool> descending;bool operator==(const NativeRecordsetIndex&) const=default;};
+struct NativeRecordsetIndex {QString name;QStringList fields,types;QVector<bool> descending;QVector<int> textSizes;bool operator==(const NativeRecordsetIndex&) const=default;};
+void verifyRecordsetIndexCell(const NativeRecordsetIndex& index,int field,const QVariant& value) {
+    if(value.isNull())throw VbaRuntimeError(3251,"DAO: Nullable Seek index is not supported");
+    const auto type=index.types[field];const int textSize=index.textSizes.value(field);
+    if(textSize>0) {
+        if(value.metaType().id()!=QMetaType::QString)throw VbaRuntimeError(13,"DAO: Text index requires text storage");const auto text=value.toString();
+        if(!text.isValidUtf16() || text.contains(QChar::Null) || text.size()>textSize)throw VbaRuntimeError(3251,"DAO: Text index storage is not proven");
+    } else if(type=="INTEGER1" || type=="INTEGER2" || type=="INTEGER4") {
+        const auto kind=value.metaType().id();const auto n=value.toLongLong();
+        const qint64 low=type=="INTEGER1"?0:type=="INTEGER2"?-32768:std::numeric_limits<qint32>::min(),high=type=="INTEGER1"?255:type=="INTEGER2"?32767:std::numeric_limits<qint32>::max();
+        if((kind!=QMetaType::Int && kind!=QMetaType::LongLong) || n<low || n>high)throw VbaRuntimeError(3251,"DAO: Integral index storage is not proven");
+    }
+}
+
 NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& table,const QString& requested);
 class Recordset;
 VbaValue copyRecordsetQueryDefinition(QSqlDatabase db,const QString& source);
@@ -943,6 +956,10 @@ public:
         if (key == "bof") return VbaValue::logical(!deleted_ && (data_->rows.empty() ? emptyBoundary_<=0 : position_<0));
         if (key == "recordcount") return longCount(data_->rows.size());
         if (key=="absoluteposition") return longCount(deleted_ || position_<0 || position_>=data_->rows.size() ? -1 : position_);
+        if(key=="percentposition") {
+            if(!recordsetType_ || (*recordsetType_!=1 && *recordsetType_!=2 && *recordsetType_!=4))throw VbaRuntimeError(3251,"DAO: PercentPosition requires a populated native table, dynaset or snapshot");
+            current();return VbaValue::single(static_cast<float>(100.0*position_/data_->rows.size()));
+        }
         if (key == "movefirst" || key == "movelast" || key == "movenext" || key == "moveprevious") {
             auto target=position_;
             if (key == "movefirst") target=0;
@@ -1037,6 +1054,16 @@ public:
             if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
             checkTransaction();
             throw VbaRuntimeError(383,"DAO: Recordset.Type is read-only");
+        }
+        if(lower(name)=="percentposition") {
+            checkTransaction();if(closed_)throw VbaRuntimeError(3420,"DAO: Recordset is closed");
+            if(!recordsetType_ || (*recordsetType_!=1 && *recordsetType_!=2 && *recordsetType_!=4))throw VbaRuntimeError(3251,"DAO: PercentPosition requires a populated native table, dynaset or snapshot");
+            const auto pendingMode=mode_;const auto revision=data_->revision;const auto scalar=scalarVbaValue(value);
+            checkTransaction();if(closed_)throw VbaRuntimeError(3420,"DAO: Recordset closed during position evaluation");if(mode_!=pendingMode || revision!=data_->revision)throw VbaRuntimeError(3219,"DAO: Recordset changed during position evaluation");
+            if(scalar.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"DAO: Invalid Null position");
+            const auto percent=scalar.asNumber();if(!std::isfinite(percent) || percent<0 || percent>100)throw VbaRuntimeError(5,"DAO: PercentPosition outside 0-100");if(data_->rows.isEmpty())throw VbaRuntimeError(3021,"DAO: No current record");
+            const auto target=qMin(static_cast<qsizetype>(std::llround(percent*data_->rows.size()/100.0)),data_->rows.size()-1);
+            navigate(target,recordsetType_==2?SamePosition::Discard:SamePosition::Reject);return;
         }
         if(lower(name)=="absoluteposition") {
             checkTransaction();
@@ -1291,9 +1318,14 @@ private:
                 const auto& type=index.types[field];
                 const bool date=type.contains("DATE",Qt::CaseInsensitive);
                 const bool currency=type=="CURRENCY_REAL" || type=="CURRENCY_TICKS";
-                if(date ? value.kind!=VbaValue::Kind::Date : (value.kind!=VbaValue::Kind::Number && value.kind!=VbaValue::Kind::Boolean && !(currency && value.kind==VbaValue::Kind::Currency)))
-                    throw VbaRuntimeError(13,"DAO: Seek requires a matching numeric, Currency or Date key");
-                keys.append(sqlFieldValue(value,type));
+                if(index.textSizes.value(field)>0) {
+                    if(value.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"DAO: Text Seek requires a String");
+                    const auto keyText=QString::fromUtf8(value.text);if(!keyText.isValidUtf16() || keyText.contains(QChar::Null) || keyText.size()>255 || keyText.toUtf8().toStdString()!=value.text)throw VbaRuntimeError(3251,"DAO: Text Seek key is outside the native bounded scope");keys.append(keyText);
+                } else {
+                    if(date ? value.kind!=VbaValue::Kind::Date : (value.kind!=VbaValue::Kind::Number && value.kind!=VbaValue::Kind::Boolean && !(currency && value.kind==VbaValue::Kind::Currency)))
+                        throw VbaRuntimeError(13,"DAO: Seek requires a matching numeric, Currency or Date key");
+                    keys.append(sqlFieldValue(value,type));
+                }
             }
             positions.append(column(index.fields[field]));
         }
@@ -1308,9 +1340,10 @@ private:
             int order=0;
             for(int field=0;field<positions.size();++field) {
                 const auto& value=data_->rows[row][positions[field]];
-                if(value.isNull()) throw VbaRuntimeError(3251,"DAO: Nullable Seek index is not supported");
+                verifyRecordsetIndexCell(index,field,value);
                 if(keys[field].isNull()) {order=1;break;}
-                if(index.types[field]=="CURRENCY_TICKS") {
+                if(index.textSizes.value(field)>0) {order=value.toString().toUtf8().compare(keys[field].toString().toUtf8());}
+                else if(index.types[field]=="CURRENCY_TICKS") {
                     // Adjacent ticks can have the same Double value. Subtraction can overflow, too.
                     const auto kind=value.metaType().id();
                     if(kind!=QMetaType::Int && kind!=QMetaType::LongLong) throw VbaRuntimeError(13,"DAO: Currency Seek requires integer ticks");
@@ -1472,7 +1505,7 @@ private:
         }
         SqliteExecutionBudget budget(db_);
         QSqlQuery query(db_);
-        data_->rowIdentity=physicalRowIdentity(db_,source_);std::optional<NativeRecordsetIndex> selected;QString order;if(!indexName_.isEmpty()) {selected=checkedRecordsetIndex(db_,source_,indexName_);QStringList terms;for(int field=0;field<selected->fields.size();++field) terms.append(quote(selected->fields[field])+(selected->descending[field] ? " DESC" : " ASC"));terms.append(data_->rowIdentity+" ASC");order=" ORDER BY "+terms.join(',');}
+        data_->rowIdentity=physicalRowIdentity(db_,source_);std::optional<NativeRecordsetIndex> selected;QString order;if(!indexName_.isEmpty()) {selected=checkedRecordsetIndex(db_,source_,indexName_);QStringList terms;for(int field=0;field<selected->fields.size();++field) terms.append(quote(selected->fields[field])+(selected->textSizes.value(field)>0?" COLLATE BINARY":"")+(selected->descending[field] ? " DESC" : " ASC"));terms.append(data_->rowIdentity+" ASC");order=" ORDER BY "+terms.join(',');}
         if(indexName_.isEmpty() && !queryOrdering_.isEmpty()) {auto terms=queryOrdering_;terms.append(data_->rowIdentity+" ASC");order=" ORDER BY "+terms.join(',');}
         QStringList selection;for(int i=0;i<queryProjection_.size();++i) selection.append(quote(queryProjection_[i])+" AS "+quote(queryOutputNames_[i]));
         exec(query,"SELECT "+data_->rowIdentity+","+(queryBased_ ? selection.join(',') : QString("*"))+" FROM main." + quote(source_)+(queryWhere_.isEmpty() ? QString{} : " WHERE ("+queryWhere_+")")+order);data_->selectedIndex=std::move(selected);
@@ -1480,6 +1513,7 @@ private:
         data_->columns.clear(); data_->rows.clear(); data_->ids.clear(); position_ = 0;
         const int end = query.record().count();
         for (int i = offset; i < end; ++i) data_->columns << query.record().fieldName(i);
+        QVector<int> indexColumns;if(data_->selectedIndex)for(const auto& field:data_->selectedIndex->fields) {const int at=column(field);indexColumns.append(at);}
         data_->fieldOrigins.resize(data_->columns.size());
         if(!tableOrigin.isEmpty()) for(int i=0;i<data_->columns.size();++i) data_->fieldOrigins[i]={tableOrigin,queryBased_ ? queryProjection_[i] : data_->columns[i]};
         while (query.next()) {
@@ -1487,6 +1521,7 @@ private:
             QVariantList row;
             if (table_) data_->ids.append(query.value(0));
             for (int i = offset; i < end; ++i) row << query.value(i);
+            if(data_->selectedIndex)for(int field=0;field<indexColumns.size();++field)verifyRecordsetIndexCell(*data_->selectedIndex,field,row.value(indexColumns[field]));
             data_->rows.append(row);
         }
         if (query.lastError().isValid()) queryFailure(query);
@@ -2376,22 +2411,26 @@ QVector<NativeIndexData> readNativeIndexCatalog(QSqlDatabase db,const QString& t
 }
 NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source,const QString& requested) {
     QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(source,Qt::CaseInsensitive)==0) {table=name;break;}if(table.isEmpty()) throw VbaRuntimeError(3251,"DAO: Index requires a physical main table");std::optional<AccessSourceIndex> selected;for(const auto& index:readNativeIndexCatalog(db,table)) if(index.source.name.compare(requested,Qt::CaseInsensitive)==0) selected=index.source;if(!selected) throw VbaRuntimeError(3265,"DAO: Index not found");const auto schema=readTableSchemaColumns(db,table);QSet<QString> required;QMap<QString,QString> declarations;QSqlQuery columns(db);if(!columns.exec("PRAGMA main.table_info("+quote(table)+")")) queryFailure(columns);while(columns.next()) {const auto name=columns.value(1).toString();if(columns.value(3).toBool()) required.insert(name.toCaseFolded());declarations.insert(name.toCaseFolded(),columns.value(2).toString().trimmed().toUpper());}
-    NativeRecordsetIndex result{selected->name,selected->columns,{},selected->descending};
-    QString tableSql;
+    NativeRecordsetIndex result{selected->name,selected->columns,{},selected->descending,{}};
+    QString tableSql;const auto ensureTableSql=[&]{if(!tableSql.isEmpty())return;QSqlQuery ddl(db);ddl.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");ddl.addBindValue(table);if(!ddl.exec())queryFailure(ddl);if(ddl.next())tableSql=ddl.value(0).toString();};
     for(const auto& name:selected->columns) {
         const auto key=name.toCaseFolded();
         std::optional<TableSchemaColumn> field;
         for(const auto& column:schema) if(column.name==name) field=column;
         if(!field || !required.contains(key)) throw VbaRuntimeError(3251,"DAO: Index navigation requires non-null keys");
-        if(field->sourceType==5 && field->type=="CURRENCY_TICKS" && declarations.value(key)=="CURRENCY_TICKS") {
+        auto declaration=declarations.value(key);declaration.remove(QRegularExpression("\\s+"));const auto shortText=QString("VARCHAR(")+QString::number(field->sourceSize)+")";
+        if(field->sourceType==10 && field->nativeAttributes && field->sourceSize>0 && (declaration=="TEXT" || declaration==shortText)) {
+            // Native BINARY comparison is deliberately not a Jet locale claim.
+            ensureTableSql();const auto bracket='['+QString(name).replace("]","]]")+']';const auto size=QString::number(field->sourceSize);const auto check=[&](const QString& id){return hasExactNativeCheck(tableSql,"linaccess_jet_text_capacity("+id+","+size+")") || hasExactNativeCheck(tableSql,"linaccess_jet_text_capacity ( "+id+" , "+size+" )");};
+            QSqlQuery encoding(db);if(!encoding.exec("PRAGMA main.encoding") || !encoding.next() || encoding.value(0).toString().compare("UTF-8",Qt::CaseInsensitive)!=0 || (!check(quote(name)) && !check(bracket)))throw VbaRuntimeError(3251,"DAO: Text index requires checked UTF-8 native storage");
+            result.types.append("TEXT");result.textSizes.append(field->sourceSize);continue;
+        } else if(!field->nativeAttributes && field->sourceType>=2 && field->sourceType<=4 && QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4"}.contains(declarations.value(key))) {
+            // Original imported Jet integral keys have their source subtype
+            // and actual physical index metadata. Validate every loaded cell.
+            result.types.append(field->sourceType==2?"INTEGER1":field->sourceType==3?"INTEGER2":"INTEGER4");result.textSizes.append(0);continue;
+        } else if(field->sourceType==5 && field->type=="CURRENCY_TICKS" && declarations.value(key)=="CURRENCY_TICKS") {
             // Imported Currency fields lack DAO native attributes. Verify the actual integer constraint.
-            if(tableSql.isEmpty()) {
-                QSqlQuery ddl(db);
-                ddl.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");
-                ddl.addBindValue(table);
-                if(!ddl.exec()) queryFailure(ddl);
-                if(ddl.next()) tableSql=ddl.value(0).toString();
-            }
+            ensureTableSql();
             const auto quoted=quote(name);
             if(!hasExactNativeCheck(tableSql,"typeof("+quoted+") IN ('integer','null')")
                 && !hasExactNativeCheck(tableSql,quoted+" IS NULL OR typeof("+quoted+")='integer'"))
@@ -2401,9 +2440,9 @@ NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source
                 && !(field->sourceType==8 && field->canonicalDate.value_or(false) && declarations.value(key)=="DATETIME"))
             || (field->sourceType==5 && !exactNativeCurrencyColumn(db,table,*field))
             || (field->sourceType==6 && declarations.value(key)!="SINGLE_REAL")) {
-            throw VbaRuntimeError(3251,"DAO: Index navigation requires non-null native numeric or canonical Date keys");
+            throw VbaRuntimeError(3251,"DAO: Index navigation requires proven non-null native numeric, Date or Text keys, or imported integral keys");
         }
-        result.types.append(field->type);
+        result.types.append(field->type);result.textSizes.append(0);
     }
     return result;
 }
@@ -2507,7 +2546,7 @@ private:
 
 class NativeIndex final : public VbaObject,public std::enable_shared_from_this<NativeIndex> {
 public:
-    NativeIndex(NativeIndexReader reader,NativeIndexData data) : reader_(std::move(reader)),data_(std::move(data)) {}
+    NativeIndex(NativeIndexReader reader,NativeIndexData data,QSqlDatabase database,QString table) : reader_(std::move(reader)),data_(std::move(data)),db_(std::move(database)),table_(std::move(table)) {}
     std::string_view className() const override { return "Index"; }
     bool isNativeType(std::string_view type) const override { return type=="dao.index"; }
     bool matches(const NativeIndexData& data) const { return data_==data; }
@@ -2522,7 +2561,7 @@ public:
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         check(); const auto key=lower(name);
         if(key=="properties") {
-            static const CatalogProperties::Names names{{"Name",10},{"Primary",1},{"Unique",1},{"Required",1},{"IgnoreNulls",1}};
+            static const CatalogProperties::Names names{{"Name",10},{"Primary",1},{"Unique",1},{"Required",1},{"IgnoreNulls",1},{"DistinctCount",4}};
             return CatalogProperties::get(shared_from_this(),properties_,names,args);
         }
         if(key=="fields") {
@@ -2545,6 +2584,14 @@ public:
         if(key=="unique") return VbaValue::logical(data_.source.flags&1);
         if(key=="required") return VbaValue::logical(data_.source.flags&8);
         if(key=="ignorenulls") return VbaValue::logical(data_.source.flags&2);
+        if(key=="distinctcount") {
+            // Live native cardinality of the verified physical key tuple, not
+            // a guessed/stale original Jet index-statistics value.
+            if(!db_.isOpen() || data_.source.columns.isEmpty() || (data_.source.flags&2))throw VbaRuntimeError(3251,"DAO: Index cardinality unavailable");
+            QStringList columns;for(const auto& field:data_.source.columns)columns.append(quote(field)+" COLLATE BINARY");
+            SqliteExecutionBudget budget(db_);QSqlQuery count(db_);if(!count.exec("SELECT COUNT(*) FROM (SELECT DISTINCT "+columns.join(',')+" FROM main."+quote(table_)+")") || !count.next())queryFailure(count);
+            const auto result=longCount(count.value(0).toLongLong());count.finish();check();return result;
+        }
         throw VbaRuntimeError(3251,"DAO: Index property unsupported");
     }
     void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
@@ -2553,7 +2600,7 @@ public:
     }
     void assign(std::string_view,const VbaValue&) override { check(); throw VbaRuntimeError(383,"DAO: Imported index metadata is read-only"); }
 private:
-    NativeIndexReader reader_; NativeIndexData data_; std::weak_ptr<VbaObject> fields_;
+    NativeIndexReader reader_; NativeIndexData data_; QSqlDatabase db_;QString table_;std::weak_ptr<VbaObject> fields_;
     std::weak_ptr<VbaObject> properties_;
 };
 std::shared_ptr<VbaObject> createExistingTableIndex(QSqlDatabase db,const QString& table,const QString& name);
@@ -2584,7 +2631,7 @@ public:
         } else { const auto index=coerceVbaModuleValue(value,"long").number; if(index>=0 && index<rows.size()) position=static_cast<int>(index); }
         if(position<0) throw VbaRuntimeError(3265,"DAO: Index not found");
         const auto& row=rows[position]; auto& cached=objects_[row.source.name.toCaseFolded()]; auto object=cached.lock();
-        if(!object || !object->matches(row)) { object=std::make_shared<NativeIndex>(reader_,row); cached=object; }
+        if(!object || !object->matches(row)) { object=std::make_shared<NativeIndex>(reader_,row,db_,table_); cached=object; }
         return VbaValue::reference(object);
     }
     VbaValue item(std::string_view name) override { return member("Item",{VbaValue::string(std::string(name))}); }

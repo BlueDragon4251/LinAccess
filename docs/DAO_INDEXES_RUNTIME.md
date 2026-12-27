@@ -186,3 +186,14 @@ key. DAO proves nullable-data refusal, retry after explicit data correction,
 nonunique duplicate acceptance, separate Field.Required=False metadata, physical
 Null rejection/removal, original zero-length checks and unchanged counter state.
 No new target/broad suite; fixed456/384/72 unchanged, F121 remains open.
+
+Native `Index.DistinctCount` and its named DAO Property now return the live
+count of distinct complete physical key tuples, including duplicates only
+once, using the checked BINARY index catalog. It works for composite and
+single native indexes, and the original imported Jet 4 primary index is
+checked against an independent row count. The read-only Long updates when
+rows change. Microsoft's [DAO DistinctCount reference](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/index-distinctcount-property-dao)
+notes that Jet statistics can be stale after deletions or rollback; LinAccess
+reports actual native cardinality rather than recreating stale values or
+inventing original source statistics. Unknown/partial/collated/IgnoreNulls
+indices still refuse under the existing catalog proof.

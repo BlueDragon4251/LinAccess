@@ -59,3 +59,25 @@ its lowest-key position, so >=prefix locates the corresponding range. Explicit
 Missing at the suffix is accepted; explicit Null inputs, nonterminal holes and
 missing first key remain unsupported. Numeric and typed Date prefixes are
 checked in existing DAO1/1 (2.25s), app built. No new target/full-suite claim.
+
+Native non-null Short Text keys with owned UTF-8 capacity constraints and
+verified BINARY index metadata now participate in exact Index/Seek, including
+mixed numeric keys, empty strings, case-sensitive equality, apostrophes and
+supplementary Unicode. The snapshot orders these fields with the same explicit
+SQLite BINARY collation; comparisons use UTF-8 bytes, not UTF-16 code units.
+Imported non-null Jet Byte/Integer/Long keys also use their verified metadata
+and physical index, with all snapshot values checked for integer subtype/range
+before exposing indexed results. The actual original Kassa `tblArtikel` key
+is located through its preserved index; no original source value is invented.
+Jet locale text ordering, imported text collation, nullable indices and
+mixed descending range semantics remain outside this bounded implementation.
+
+Native table, dynaset and snapshot cursors also expose approximate
+`PercentPosition` as a Single, with a populated zero-based position divided by
+record count, and a checked nearest/clamped position assignment from 0 to 100.
+For five records, assigning 77 selects the last row and reports 80. The
+property is intended for progress/navigation controls, not exact bookmarks;
+empty, deleted or invalid current rows and invalid assignments fail explicitly.
+Cursor clones remain independent and the existing draft navigation rules apply.
+[Microsoft's documented approximate positioning contract](https://learn.microsoft.com/en-us/office/vba/access/concepts/data-access-objects/find-the-current-position-in-a-dao-recordset)
+is the basis, not an Access 11.0 exact percentage/rounding oracle.

@@ -135,6 +135,15 @@ int main(int argc, char** argv) {
                     assert(field->member("Attributes",{}).asNumber()==(originalIndex.descending[ordinal] ? 1 : 0));
                 }
             }
+            if(table=="tblArtikel") {
+                // Imported Jet Long primary index, independently select an
+                // existing physical key without inventing original rows.
+                QString primary;for(const auto& idx:originalIndexes)if(idx.kind==1 && idx.columns==QStringList{"ArtikelNr"})primary=idx.name;assert(!primary.isEmpty());
+                QSqlQuery first(db);assert(first.exec("SELECT min(ArtikelNr),count(*) FROM main.tblArtikel") && first.next() && !first.value(0).isNull());const auto expected=first.value(0).toLongLong(),expectedCount=first.value(1).toLongLong();first.finish();assert(daoIndexes->member("Item",{linaccess::VbaValue::string(primary.toStdString())}).object->member("DistinctCount",{}).asNumber()==expectedCount);
+                auto dao=linaccess::makeDaoDatabase(db);auto recordset=dao->member("OpenRecordset",{linaccess::VbaValue::string("tblArtikel"),linaccess::VbaValue::integer(1)}).object;
+                recordset->assign("Index",linaccess::VbaValue::string(primary.toStdString()));recordset->member("Seek",{linaccess::VbaValue::string("="),linaccess::VbaValue::longInteger(expected)});
+                assert(!recordset->member("NoMatch",{}).truthy() && recordset->item("ArtikelNr").asNumber()==expected);recordset->member("Close",{});
+            }
             {
                 const auto fields=linaccess::makeDaoDatabase(db)->member("TableDefs",{linaccess::VbaValue::string(table.toStdString())}).object->member("Fields",{}).object;
                 const auto records=linaccess::makeDaoDatabase(db)->member("OpenRecordset",{linaccess::VbaValue::string(table.toStdString())}).object;
