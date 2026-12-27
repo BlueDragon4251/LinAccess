@@ -342,3 +342,15 @@ active master throughout, requires exact child membership and all original
 physical values, and prevents parent navigation while deletion confirmation
 is active. Cancellation rolls back and restores the original child record.
 The other child-creation/edit permissions and bulk restrictions remain separate.
+
+A bounded native linked child can also contain one authored `Form_Current`
+procedure (no other authored action handlers; insertion/deletion with this
+procedure remains outside the scope). Initial dispatch waits for a real
+related row; accepted parent relinks dispatch Current once after loading
+the new child, even when its selector index is unchanged. Empty child
+sets and parent navigation refused by a failed child save do not dispatch
+a related-row Current. Direct child record navigation uses the same event
+path. Reentrant parent/child navigation or record edits during this
+linked event are refused, without disabling ordinary VBA state/database
+work in the handler. This is a checked native scope, not full imported
+Access linked-event ordering.

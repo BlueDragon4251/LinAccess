@@ -4274,6 +4274,32 @@ End Sub)VBA");
     assert(check.exec("SELECT count(*) FROM author_link_child WHERE note='B new child'") && check.next() && check.value(0).toInt()==0);check.finish();
     insertingMaster->setCurrentIndex(0);assert(insertingSelector->count()==1 && !insertingSave->isEnabled() && !remove->isEnabled() && !makePreviewFormObject(*insertingChild)->member("AllowAdditions",{}).truthy());
     assert(insertingParent->close());dispose();assert(window.deleteDatabaseObject(2,"Native linked inserting parent").value("error").toInt()==0);assert(window.deleteDatabaseObject(2,"Native linked child").value("error").toInt()==0);
+    // A linked child with a real Current procedure sees the accepted new
+    // master row even at the same child list index, not a rejected switch.
+    assert(check.exec("CREATE TABLE author_link_current_trace(note TEXT)"));check.finish();
+    const auto linkTrace=[&] {assert(check.exec("SELECT note FROM author_link_current_trace ORDER BY rowid"));QStringList result;while(check.next())result.append(check.value(0).toString());check.finish();return result;};
+    QTimer::singleShot(0,&window,[&] {auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native linked current child");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_link_child");
+        designer->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText(R"VBA(Sub Form_Current()
+Me.Tag=CStr(Me!note)
+CurrentDb.Execute "INSERT INTO author_link_current_trace VALUES('" & CStr(Me!note) & "')"
+End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});action(window,"+ Formular")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native linked current parent");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_link_master");
+        QTimer::singleShot(0,designer,[&] {auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-form-controls-editor");auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");editor->findChild<QPushButton*>("native-form-controls-add")->click();
+            qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("Subform");grid->item(0,1)->setText("LinkedCurrent");grid->item(0,6)->setText("12000");grid->item(0,7)->setText("9000");grid->item(0,17)->setText("Native linked current child");grid->item(0,18)->setText("id");grid->item(0,19)->setText("parent_id");qobject_cast<QCheckBox*>(grid->cellWidget(0,20))->setChecked(true);editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-form-controls")->click();designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    assert(linkTrace().isEmpty());open("form","Native linked current parent");auto currentParent=locate("Native linked current parent");assert(currentParent);auto* currentChild=dynamic_cast<AccessFormPreview*>(currentParent->findChild<QWidget*>("access-control-LinkedCurrent"));assert(currentChild && currentChild->hasDataSource());
+    auto currentRoot=makePreviewFormObject(*currentChild);auto* currentMaster=currentParent->findChild<QComboBox*>("access-record-selector");auto* currentSelector=currentChild->findChild<QComboBox*>("access-record-selector");auto* currentNote=currentChild->findChild<QLineEdit*>("access-control-note");
+    assert(currentMaster && currentSelector && currentNote && currentSelector->currentIndex()==1 && currentNote->text()=="A1 linked edit" && currentRoot->member("Tag",{}).asText()=="A1 linked edit" && linkTrace()==QStringList{"A1 linked edit"});
+    currentMaster->setCurrentIndex(2);assert(currentSelector->currentIndex()==1 && currentNote->text()=="external" && currentRoot->member("Tag",{}).asText()=="external" && linkTrace()==QStringList({"A1 linked edit","external"}));
+    currentNote->setFocus();currentNote->selectAll();QTest::keyClicks(currentNote,"stale event edit");assert(check.exec("UPDATE author_link_child SET note='event external' WHERE id=3"));check.finish();
+    currentMaster->setCurrentIndex(1);assert(currentMaster->currentIndex()==2 && currentChild->hasUnsavedChanges() && linkTrace()==QStringList({"A1 linked edit","external"}));
+    currentRoot->member("Undo",{});currentMaster->setCurrentIndex(1);assert(currentMaster->currentIndex()==1 && currentRoot->member("Tag",{}).asText()=="A1 linked edit" && linkTrace()==QStringList({"A1 linked edit","external","A1 linked edit"}));
+    currentSelector->setCurrentIndex(2);assert(currentNote->text()=="A2" && currentRoot->member("Tag",{}).asText()=="A2" && linkTrace()==QStringList({"A1 linked edit","external","A1 linked edit","A2"}));
+    currentMaster->setCurrentIndex(3);assert(currentSelector->count()==1 && linkTrace()==QStringList({"A1 linked edit","external","A1 linked edit","A2"}));
+    assert(currentParent->close());dispose();assert(window.deleteDatabaseObject(2,"Native linked current parent").value("error").toInt()==0);assert(window.deleteDatabaseObject(2,"Native linked current child").value("error").toInt()==0);assert(check.exec("DROP TABLE author_link_current_trace"));check.finish();
+
     assert(check.exec("SELECT count(*) FROM author_link_child") && check.next() && check.value(0).toInt()==6);check.finish();assert(check.exec("DROP TABLE author_link_child"));assert(check.exec("DROP TABLE author_link_master"));check.finish();
 
 

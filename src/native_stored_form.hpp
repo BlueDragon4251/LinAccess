@@ -24,13 +24,23 @@
 #include <functional>
 
 namespace linaccess {
-struct NativeStoredForm { QString name; QByteArray layout,code; bool parameterized{},authoredActions{}; };
+struct NativeStoredForm { QString name; QByteArray layout,code; bool parameterized{},authoredActions{},linkedCurrentOnly{}; };
 
 inline bool nativeFormHasAuthoredActions(const QJsonObject& definition) {
     if(!definition.value("vba").toString().trimmed().isEmpty() || !definition.value("original_vba_base64").toString().isEmpty() ||
        !definition.value("events").toObject().isEmpty() || !definition.value("field_events").toObject().isEmpty() || definition.value("timer_interval").toInt()>0)return true;
     for(const auto& item:definition.value("controls").toArray())if(!item.toObject().value("onclick").toString().trimmed().isEmpty())return true;
     return false;
+}
+inline bool nativeFormLinkedCurrentOnly(const QJsonObject& definition) {
+    if(!definition.value("original_vba_base64").toString().isEmpty() || !definition.value("field_events").toObject().isEmpty() || definition.value("timer_interval").toInt()>0)return false;
+    for(const auto& item:definition.value("controls").toArray())if(!item.toObject().value("onclick").toString().trimmed().isEmpty())return false;
+    const auto events=definition.value("events").toObject();for(auto it=events.begin();it!=events.end();++it) {
+        if(it.key().compare("OnCurrent",Qt::CaseInsensitive)!=0 || it.value().toString().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)return false;
+    }
+    const auto code=definition.value("vba").toString().toUtf8();if(code.isEmpty())return false;
+    const auto analysis=analyzeVba(preprocessVbaConditional(std::string_view(code.constData(),static_cast<size_t>(code.size()))));
+    return analysis.procedures.size()==1 && QString::fromStdString(analysis.procedures.front().name).compare("Form_Current",Qt::CaseInsensitive)==0 && QString::fromStdString(analysis.procedures.front().kind).compare("Sub",Qt::CaseInsensitive)==0;
 }
 // Native designer metadata for automatically generated bound TextBoxes.
 // No access-right or encryption semantics are implied by input presentation.
@@ -169,7 +179,7 @@ inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,cons
         check.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");check.addBindValue(table);if(!check.exec() || !check.next())throw VbaRuntimeError(3251,"Linked table unavailable");check.finish();
         if(!integer.contains(sqliteColumnTypes(database,table).value(field.toCaseFolded()).toUpper()))throw VbaRuntimeError(3251,"Linked fields must be ordinary integers");
     };verify(master,masterField);verify(child,childField);
-    NativeLinkedSubform result{master,masterField,child,childField,editExisting,addNew,deleteExisting,{},{}};
+    NativeLinkedSubform result{master,masterField,child,childField,editExisting,addNew,deleteExisting,false,{},{}};
     if((addNew || deleteExisting) && !editExisting)throw VbaRuntimeError(3251,"Linked insertion/deletion requires editable child");
     if(editExisting) {
         const auto fields=database.record(child);QSet<QString> used;for(int i=0;i<fields.count();++i)used.insert(fields.fieldName(i).toCaseFolded());
@@ -214,7 +224,8 @@ inline void validateNativeSubformGraph(QSqlDatabase database,const QString& root
                 const bool editExisting=body.value("link_edit_existing").toBool(),addNew=body.value("link_add_new").toBool(),deleteExisting=body.value("link_delete_existing").toBool();
                 (void)checkedNativeLinkedSubform(database,object.value("table").toString(),masterField,source,childField,editExisting,addNew,deleteExisting);
                 if(editExisting) {const auto options=nativeFormOptions(candidate.value("form_options"),true);if(!options.edits || (addNew && !options.additions) || (deleteExisting && !options.deletions) || options.recordsetType!=0)throw VbaRuntimeError(3251,"Linked child must permit existing-row editing");}
-                if(nativeFormHasAuthoredActions(candidate) || hasChild(candidate) || candidate.value("form_options").toObject().value("data_entry").toBool())throw VbaRuntimeError(3251,"Linked child must be a flat event-free browsing form");
+                const bool currentOnly=nativeFormLinkedCurrentOnly(candidate);
+                if((nativeFormHasAuthoredActions(candidate) && (!currentOnly || addNew || deleteExisting)) || hasChild(candidate) || candidate.value("form_options").toObject().value("data_entry").toBool())throw VbaRuntimeError(3251,"Linked child requires bounded native events and a flat source");
                 const auto view=nativeSourceView(candidate.value("start_view"));if(view.filterOn || view.orderOn)throw VbaRuntimeError(3251,"Linked child start filters and sorting are not supported");
             }
             active.insert(key);visit(candidate,depth+1);active.remove(key);
@@ -359,7 +370,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     }
     button("btnAktion","Aktion",3640,{});
     lines<<"    End"<<"End";
-    return {std::move(name),lines.join('\n').toUtf8(),code.toUtf8(),parameterized,nativeFormHasAuthoredActions(definition)};
+    return {std::move(name),lines.join('\n').toUtf8(),code.toUtf8(),parameterized,nativeFormHasAuthoredActions(definition),nativeFormLinkedCurrentOnly(definition)};
 }
 
 inline std::optional<NativeStoredForm> loadNativeStoredForm(QSqlDatabase database,const QString& name) {

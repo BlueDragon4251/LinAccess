@@ -1447,8 +1447,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     const auto currentBinding=layout_.events.value("oncurrent").trimmed();
     const bool currentMacro=windowMode==0 && qobject_cast<QMainWindow*>(parentWidget())
         && !currentBinding.isEmpty() && !eventProcedure(currentBinding) && !currentBinding.startsWith('=');
-    initialCurrentDeferred_=!embedded && windowMode!=1
-        && (currentMacro || !layout_.events.value("onactivate").trimmed().isEmpty());
+    initialCurrentDeferred_=(!embedded && windowMode!=1 && (currentMacro || !layout_.events.value("onactivate").trimmed().isEmpty())) || (linkedSubform_ && linkedSubform_->currentEvent);
     if (db_.isOpen()) connectPreviewSqlObjects(db_);
     static qlonglong openingSequence = 0;
     setProperty("la_form_open_order",++openingSequence);
@@ -2021,9 +2020,9 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 int depth=0;for(QWidget* ancestor=this;ancestor;ancestor=ancestor->parentWidget())if(auto* form=dynamic_cast<AccessFormPreview*>(ancestor)) {
                     if(++depth>8 || form->documentName().compare(name,Qt::CaseInsensitive)==0)throw linaccess::VbaRuntimeError(2455,"Recursive or excessively nested subform");
                 }
-                QByteArray definition,code;bool nativeChild=false,childActions=false;
+                QByteArray definition,code;bool nativeChild=false,childActions=false,childCurrent=false;
                 if(const auto owned=linaccess::loadNativeStoredForm(db_,name)) {
-                    nativeChild=true;childActions=owned->authoredActions;
+                    nativeChild=true;childActions=owned->authoredActions;childCurrent=owned->linkedCurrentOnly;
                     if(owned->parameterized) throw linaccess::VbaRuntimeError(3061,"Parameterized subform requires manual opening");
                     name=owned->name; definition=owned->layout; code=owned->code;
                 } else {
@@ -2040,9 +2039,10 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if(childLayout.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(2455,"Subform source is not a form");
                 std::optional<linaccess::NativeLinkedSubform> link;
                 if(linked) {
-                    if(!nativeChild || childActions || childLayout.nativeQueryUpdateOnly || childLayout.dataEntry || childLayout.filterOnLoad || childLayout.orderByOnLoad ||
-                        !childLayout.events.isEmpty() || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat native browsing form");
+                    if(!nativeChild || (childActions && (!childCurrent || control.nativeLinkedAddNew || control.nativeLinkedDeleteExisting)) || childLayout.nativeQueryUpdateOnly || childLayout.dataEntry || childLayout.filterOnLoad || childLayout.orderByOnLoad ||
+                        (!childLayout.events.isEmpty() && (!childCurrent || childLayout.events.size()!=1 || !childLayout.events.contains("oncurrent"))) || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat native form with bounded events");
                     link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting,control.nativeLinkedAddNew,control.nativeLinkedDeleteExisting);
+                    link->currentEvent=childCurrent;
                 }
                 auto* child=new AccessFormPreview(name,definition,code,db_,canvas,true,{}, {},0,linked?2:-1,{}, {},{},link);
                 if (child->cancelledByOpen()) { delete child; throw linaccess::VbaRuntimeError(2501,"Subform opening cancelled"); }
@@ -2877,6 +2877,12 @@ void AccessFormPreview::loadRecord() {
             child->linkedValue_=master;
             if(link.editExisting)child->recordParameters_->values[link.parameterName]=master?QVariant(*master):QVariant{};
             child->loadRecords();
+            // Exactly one accepted relink decision owns Current dispatch;
+            // loadRecords itself is also used for saves and startup.
+            if(link.currentEvent && child->dataSourceAvailable_ && child->currentRecordIndex_>0 && child->opened_) {
+                if(!child->initialCurrentDispatched_)child->initialCurrent();
+                else (void)child->formEvent("OnCurrent","Form_Current");
+            }
         }
     }
     refreshCalculatedControls();
@@ -4691,6 +4697,15 @@ linaccess::VbaExecutionResult AccessFormPreview::formEvent(const QString& proper
 
     auto name = handler;
     if (layout_.kind==linaccess::AccessDocumentKind::Report && name.startsWith("Form_")) name.replace(0,5,"Report_");
+    if(linkedSubform_ && linkedSubform_->currentEvent && property.compare("OnCurrent",Qt::CaseInsensitive)==0) {
+        if(currentRecordIndex_<=0 || !dataSourceAvailable_ || recordCommandRunning_)return {};
+        AccessFormPreview* parent=nullptr;for(auto* widget=parentWidget();widget;widget=widget->parentWidget())if((parent=dynamic_cast<AccessFormPreview*>(widget)))break;
+        if(!parent)return {};
+        // Bound child event may update VBA state or database data, but cannot
+        // reenter navigation/edit/close of its current parent or itself.
+        QScopedValueRollback<bool> childGuard(recordCommandRunning_,true),parentGuard(parent->recordCommandRunning_,true);
+        const auto result=runBoundEvent(binding,name);eventResults_.insert(property.toCaseFolded(),result);return result;
+    }
     const auto result = runBoundEvent(binding,name);
     eventResults_.insert(property.toCaseFolded(),result);
     return result;
