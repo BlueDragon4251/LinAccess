@@ -19,11 +19,13 @@ param(
     [ValidatePattern('^Access\.Application(\.\d+)?$')][string]$AccessProgId = 'Access.Application',
     [ValidateRange(0, 99)][int]$RequiredAccessMajorVersion = 0,
     [switch]$MacrosOnly,
-    [switch]$IncludeQueryMetadata
+    [switch]$IncludeQueryMetadata,
+    [switch]$IncludeReportMetadata
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($MacrosOnly -and $IncludeReportMetadata) { throw 'Report metadata requires the corresponding report source export.' }
 $access = $null
 $accessVersion = ''
 $database = $null
@@ -93,6 +95,74 @@ function Export-SaveAsText([string]$kind, [int]$accessType, [string]$name) {
     } catch {
         Add-Entry $kind $name 'failed' 'access-saveastext' '' ('HRESULT ' + [string]$_.Exception.HResult)
     }
+}
+
+# Opt-in only: inspect a report in hidden Design view, never preview, print,
+# execute its RecordSource, change properties or save the temporary design.
+function Export-ReportMetadata([string]$name, [string]$reportHash) {
+    $target = New-ArtifactPath 'report_metadata' '.json'
+    $report = $null
+    $opened = $false
+    $levels = New-Object 'System.Collections.Generic.List[object]'
+    try {
+        if ([bool]$script:access.CurrentProject.AllReports.Item($name).IsLoaded) {
+            throw 'Report was already loaded; design metadata not inspected.'
+        }
+        # acViewDesign=1; acHidden=1. AutomationSecurity was verified before opening the copy.
+        $script:access.DoCmd.OpenReport($name, 1, '', '', 1)
+        $opened = $true
+        $report = $script:access.Reports.Item($name)
+        for ($index = 0; $index -lt 10; $index++) {
+            $level = $null
+            try {
+                $level = $report.GroupLevel($index)
+                $sourceValue = $level.ControlSource
+                $sortValue = $level.SortOrder
+                $headerValue = $level.GroupHeader
+                $footerValue = $level.GroupFooter
+                $onValue = $level.GroupOn
+                $intervalValue = $level.GroupInterval
+                $keepValue = $level.KeepTogether
+                if ($null -eq $sourceValue -or $null -eq $sortValue -or $null -eq $headerValue -or
+                    $null -eq $footerValue -or $null -eq $onValue -or $null -eq $intervalValue -or $null -eq $keepValue) {
+                    throw 'A required GroupLevel property returned Null.'
+                }
+                $levels.Add([pscustomobject]@{
+                    index = $index
+                    status = 'read'
+                    control_source = [string]$sourceValue
+                    sort_order = [bool]$sortValue
+                    group_header = [bool]$headerValue
+                    group_footer = [bool]$footerValue
+                    group_on = [int]$onValue
+                    group_interval = [int]$intervalValue
+                    keep_together = [int]$keepValue
+                })
+            } catch {
+                # A failed slot is not evidence that the slot is unused.
+                $levels.Add([pscustomobject]@{ index = $index; status = 'unavailable'; hresult = [int]$_.Exception.HResult })
+            } finally {
+                if ($null -ne $level) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($level) }
+            }
+        }
+    } catch {
+        Add-Entry 'report_metadata' $name 'failed' 'access-report-design-metadata' '' ('HRESULT ' + [string]$_.Exception.HResult)
+        return
+    } finally {
+        if ($null -ne $report) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($report) }
+        if ($opened) { $script:access.DoCmd.Close(3, $name, 2) } # acReport, acSaveNo
+    }
+    $payload = [ordered]@{
+        format = 'linaccess-access-report-groups-v1'
+        source_sha256 = $originalHash.ToLowerInvariant()
+        report_sha256 = $reportHash
+        report_name = $name
+        view = 'design'
+        levels = @($levels.ToArray())
+    }
+    [IO.File]::WriteAllText($target.absolute, (ConvertTo-Json -InputObject $payload -Depth 6),
+        (New-Object Text.UTF8Encoding($false)))
+    Add-Entry 'report_metadata' $name 'metadata_only' 'access-report-design-metadata' $target.relative ''
 }
 
 function Export-Query([string]$name, [string]$sql) {
@@ -238,8 +308,17 @@ try {
     foreach ($form in $access.CurrentProject.AllForms) {
         Export-SaveAsText 'form' 2 ([string]$form.Name)
     }
-    foreach ($report in $access.CurrentProject.AllReports) {
-        Export-SaveAsText 'report' 3 ([string]$report.Name)
+    $reportNames = @(foreach ($report in $access.CurrentProject.AllReports) { [string]$report.Name })
+    foreach ($reportName in $reportNames) {
+        Export-SaveAsText 'report' 3 $reportName
+        if ($IncludeReportMetadata) {
+            $reportSource = $script:entries[$script:entries.Count - 1]
+            if ($reportSource.status -eq 'source_only') {
+                Export-ReportMetadata $reportName $reportSource.sha256
+            } else {
+                Add-Entry 'report_metadata' $reportName 'failed' 'access-report-design-metadata' '' 'Matching report source export failed.'
+            }
+        }
     }
     foreach ($module in $access.CurrentProject.AllModules) {
         Export-SaveAsText 'module' 5 ([string]$module.Name)

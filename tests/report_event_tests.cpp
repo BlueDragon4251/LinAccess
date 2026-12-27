@@ -1,6 +1,8 @@
 #include "access_form_preview.hpp"
 #include "native_stored_report.hpp"
 #include "native_report_grouping.hpp"
+#include "native_report_metadata.hpp"
+#include <QJsonDocument>
 #include "native_report_group_designer.hpp"
 #include <QTableWidget>
 #include "vba_calendar.hpp"
@@ -59,7 +61,7 @@ void testReportEvents() {
     assert(query.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,name TEXT)"));
     assert(query.exec("INSERT INTO records VALUES(1,'first'),(2,'second')"));
     assert(query.exec("CREATE TABLE events(id INTEGER PRIMARY KEY,name TEXT)"));
-    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));
     query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('query','ranked',?)");
     query.addBindValue(QByteArray("SELECT TOP 1 id,name FROM records ORDER BY id")); assert(query.exec()); query.finish();
     const QByteArray source = R"REPORT(Begin Report
@@ -229,6 +231,66 @@ End)BAND");
         const auto restoredSummary=makePreviewControlsObject(grouped)->member("Item",{linaccess::VbaValue::string("native_report_summary")}).object->member("Value",{});assert(restoredSummary.asText()=="REPORT:2.1024:8:ROW33:ROW11");assert(grouped.close());
         auto unsupportedGrouped=groupedPacket.layout;unsupportedGrouped.replace("GroupOn =0","GroupOn =1");AccessFormPreview intervalGroup("Unsupported group interval",unsupportedGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(intervalGroup.hasDataSource());assert(!intervalGroup.exportReportPdf(groupedPdf));assert(groupedBytes.open(QIODevice::ReadOnly) && groupedBytes.readAll()==previousGrouped);groupedBytes.close();assert(intervalGroup.close());
         auto unprovenGrouped=groupedPacket.layout;unprovenGrouped.replace("GroupOn =0\n","");AccessFormPreview unprovenGroup("Unproven group metadata",unprovenGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(unprovenGroup.hasDataSource());assert(!unprovenGroup.exportReportPdf(groupedPdf) && unprovenGroup.close());
+        // A design-export sidecar may recover omitted properties only for the
+        // exact original source and database identity. Exercise the real print
+        // path, then prove conflicting evidence never partially changes it.
+        auto recoverySource=unprovenGrouped;
+        recoverySource.replace("Begin Report\n",QByteArray("Begin Report\nRecordSource =\"")+groupedPacket.recordSource.toUtf8()+"\"\n");
+        const QString recoveryName="Report metadata recovery",origin=QString(64,'a');
+        const auto reportHash=QString::fromLatin1(QCryptographicHash::hash(recoverySource,QCryptographicHash::Sha256).toHex());
+        QJsonArray recoveredLevels;
+        for(int i=0;i<10;++i) {
+            QJsonObject item{{"index",i},{"status",i<groupedLayout.reportGroups.size()?"read":"unavailable"}};
+            if(i<groupedLayout.reportGroups.size()) {
+                const auto& group=groupedLayout.reportGroups[i];
+                item.insert("control_source",*group.controlSource);item.insert("sort_order",*group.sortOrder);
+                item.insert("group_header",*group.groupHeader);item.insert("group_footer",*group.groupFooter);
+                item.insert("group_on",*group.groupOn);item.insert("group_interval",*group.groupInterval);
+                item.insert("keep_together",*group.keepTogether);
+            }
+            recoveredLevels.append(item);
+        }
+        QJsonObject receipt{{"format","linaccess-access-report-groups-v1"},{"source_sha256",origin},
+            {"report_sha256",reportHash},{"report_name",recoveryName},{"view","design"},{"levels",recoveredLevels}};
+        const auto insertArtifact=[&](const QString& kind,const QString& status,const QString& format,const QByteArray& data) {
+            assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,source_sha256,status,format) VALUES(?,?,?,?,?,?)"));
+            query.addBindValue(kind);query.addBindValue(recoveryName);query.addBindValue(data);query.addBindValue(origin);
+            query.addBindValue(status);query.addBindValue(format);assert(query.exec());query.finish();
+        };
+        insertArtifact("report","source_only","access-saveastext",recoverySource);
+        insertArtifact("report_metadata","metadata_only","access-report-design-metadata",QJsonDocument(receipt).toJson(QJsonDocument::Compact));
+        auto recovered=linaccess::parseAccessFormLayout(QString::fromUtf8(recoverySource));
+        assert(!recovered.reportGroups[0].groupOn && linaccess::recoverReportGroupMetadata(recovered,db,recoveryName,recoverySource));
+        assert(recovered.reportGroups[0].groupOn==0 && recovered.reportGroups[1].groupOn==0);
+        // Equal report bytes from different original databases are still
+        // ambiguous, even if only one origin has a matching metadata artifact.
+        assert(query.exec("INSERT INTO _la_access_artifacts(kind,name,source_bytes,source_sha256,status,format) "
+                          "SELECT kind,name,source_bytes,'another origin',status,format FROM _la_access_artifacts "
+                          "WHERE kind='report' AND name='Report metadata recovery'"));query.finish();
+        auto ambiguous=linaccess::parseAccessFormLayout(QString::fromUtf8(recoverySource));
+        assert(!linaccess::recoverReportGroupMetadata(ambiguous,db,recoveryName,recoverySource) && !ambiguous.reportGroups[0].groupOn);
+        assert(query.exec("DELETE FROM _la_access_artifacts WHERE kind='report' AND source_sha256='another origin'"));query.finish();
+        const auto recoveredPdf=output.filePath("recovered-groups.pdf");
+        AccessFormPreview recoveredReport(recoveryName,recoverySource,{},db);
+        assert(recoveredReport.hasDataSource() && recoveredReport.exportReportPdf(recoveredPdf) && recoveredReport.close());
+        auto updateReceipt=[&](const QJsonObject& changed) {
+            assert(query.prepare("UPDATE _la_access_artifacts SET source_bytes=? WHERE kind='report_metadata' AND name=?"));
+            query.addBindValue(QJsonDocument(changed).toJson(QJsonDocument::Compact));query.addBindValue(recoveryName);assert(query.exec());query.finish();
+        };
+        for(const auto field:{QString("report_sha256"),QString("source_sha256"),QString("report_name")}) {
+            auto invalid=receipt;invalid.insert(field,"mismatch");updateReceipt(invalid);
+            auto absent=linaccess::parseAccessFormLayout(QString::fromUtf8(recoverySource));
+            assert(!linaccess::recoverReportGroupMetadata(absent,db,recoveryName,recoverySource) && !absent.reportGroups[0].groupOn);
+        }
+        auto conflicting=receipt;auto changedLevels=recoveredLevels;auto last=changedLevels[1].toObject();
+        last.insert("sort_order",!*groupedLayout.reportGroups[1].sortOrder);changedLevels[1]=last;conflicting.insert("levels",changedLevels);updateReceipt(conflicting);
+        auto absent=linaccess::parseAccessFormLayout(QString::fromUtf8(recoverySource));
+        assert(!linaccess::recoverReportGroupMetadata(absent,db,recoveryName,recoverySource) && !absent.reportGroups[0].groupOn && !absent.reportGroups[1].groupOn);
+        QFile recoveredFile(recoveredPdf);assert(recoveredFile.open(QIODevice::ReadOnly));const auto recoveredBytes=recoveredFile.readAll();recoveredFile.close();
+        AccessFormPreview mismatchedReport(recoveryName,recoverySource,{},db);
+        assert(!mismatchedReport.exportReportPdf(recoveredPdf) && mismatchedReport.close());
+        assert(recoveredFile.open(QIODevice::ReadOnly) && recoveredFile.readAll()==recoveredBytes);recoveredFile.close();
+        assert(query.exec("DELETE FROM _la_access_artifacts WHERE kind IN ('report_metadata','report') AND name='Report metadata recovery'"));query.finish();
         // Group keys are bucketed independently of the raw display values.
         // Verify both the real renderer/PDF and the sorted nested scopes.
         assert(query.exec("CREATE TABLE native_interval_rows(label TEXT,stamp DATETIME,id INTEGER)"));

@@ -107,3 +107,24 @@ Auf Linux wurden Syntax, Plattformprüfung und Ergebnisumwandlung geprüft.
 Der Lauf mit Access 2003 steht noch aus. Das Skript löscht zum Schluss die
 erzeugte MDB und ihre Sperrdatei. Geöffnete Office-Sicherheitsdialoge und
 lokale Richtlinien können die Ausführung verhindern.
+
+## Optional report design metadata
+
+For a **trusted** database, pass `-IncludeReportMetadata` with a normal complete
+export (not `-MacrosOnly`). The bridge inspects report GroupLevel properties in
+hidden Design view on the temporary copy, after checking automation security.
+It neither requests report preview/printing nor executes the report query or
+sets group properties. It closes the design with `acSaveNo`. Every unsuccessful
+level is explicitly unavailable; it does not mean the level is absent. This
+mode is opt-in because it opens report designs through the installed Access COM
+server, and real Access 2003 operation still needs verification.
+
+The manifest hashes the metadata JSON just like other artifacts. The JSON is
+also bound to the exact original MDB/ACCDB SHA-256, report name and SaveAsText
+bytes. Import the whole export into a fresh native project; this is not yet a
+metadata-only update workflow for an existing imported project. LinAccess can
+recover missing properties on matching existing BreakLevel records at runtime.
+It rejects contradictory, missing, ambiguous or mismatched evidence without
+changing the preserved original source. Existing section-link, type, grouping
+and pagination bounds still apply; successful recovery alone does not establish
+Access output equivalence.

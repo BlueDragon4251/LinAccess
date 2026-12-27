@@ -15,6 +15,7 @@
 #include "native_column_widths.hpp"
 #include "native_control_default.hpp"
 #include "native_stored_report.hpp"
+#include "native_report_metadata.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_report_aggregate.hpp"
 #include "native_domain_lookup.hpp"
@@ -1280,6 +1281,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
       layout_(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source))),
       db_(std::move(database)) {
     linaccess::VbaExecutionScope executionScope;
+    if (!recordSourceOverride) (void)linaccess::recoverReportGroupMetadata(layout_,db_,formName_,source);
     if (recordSourceOverride) layout_.recordSource=std::move(*recordSourceOverride);
     const auto stopped=[&] {
         if(!linaccess::vbaExecutionStopRequested()) return false;

@@ -53,3 +53,17 @@ https://learn.microsoft.com/en-us/office/vba/api/access.grouplevel.groupinterval
 https://learn.microsoft.com/en-us/office/vba/api/access.grouplevel.keeptogether
 
 Bounded native repeated group headers and live Section access are now documented in [NATIVE_REPORT_REPEAT_HEADER.md](NATIVE_REPORT_REPEAT_HEADER.md); broader grouping/Windows bounds remain.
+
+## Optional design-view recovery
+
+The Windows bridge option `-IncludeReportMetadata` requests all ten design-view
+GroupLevel slots on a temporary database copy without saving or previewing the
+report. Unavailable properties are recorded as unavailable, not inferred defaults.
+A report receives supplemental properties only when its saved text, origin file
+SHA-256 and exact report name match a unique imported sidecar, all active parsed
+levels are available, and every explicit source property agrees. The apply is
+atomic; no preserved source or group/section is rewritten. The bounded renderer
+and source-dependent section checks remain authoritative. The existing native
+report-event harness exercises synthetic matching evidence through actual PDF
+output, mismatch and contradictory-second-level refusal, and prior-file
+preservation. This is not a real Access COM or original-receipt comparison.
