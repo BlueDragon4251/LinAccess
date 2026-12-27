@@ -3347,6 +3347,54 @@ End
     check.prepare("DELETE FROM main._la_access_artifacts WHERE id=?");check.addBindValue(archived);assert(check.exec());check.finish();
     assert(definition("form","Author entry")==formDef && definition("report","Author report")==reportDef && definition("query","Author amounts")==queryDef);
     assert(check.exec("SELECT COUNT(*) FROM author_detail") && check.next() && check.value(0).toInt()==4);check.finish();
+    // Table copy is a physical data+schema operation, not SELECT INTO.
+    // Refuse related/custom-trigger sources rather than silently dropping
+    // behaviour; successfully clone an owned standalone native table.
+    code=0;try {invokeCopy(VbaValue::missing(),"related_copy",0,"author_detail");}catch(const VbaRuntimeError& error) {code=error.number;}
+    assert(code==3251 && !db.tables().contains("related_copy"));
+    table("author_copy_source",{{"amount","CURRENCY"},{"label","TEXT"},{"moment","DATE"},{"payload","BLOB"}});
+    auto database=linaccess::makeDaoDatabase(db);
+    auto tableDef=database->member("TableDefs",{VbaValue::string("author_copy_source")}).object;
+    auto unique=tableDef->member("CreateIndex",{VbaValue::string("LabelDesc")}).object;
+    unique->assign("Unique",VbaValue::logical(true));auto field=unique->member("CreateField",{VbaValue::string("label")}).object;field->assign("Attributes",VbaValue::integer(1));
+    unique->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});tableDef->member("Indexes",{}).object->member("Append",{VbaValue::reference(unique)});
+    linaccess::updateNativeFieldProperties(db,"author_copy_source","label",{{"Caption",VbaValue::string("Label caption")}});
+    linaccess::configureNewAccessCounterStep(db,"author_copy_source","id",10,2,true);
+    assert(check.exec("INSERT INTO author_copy_source(amount,label,moment,payload) VALUES(1.2345,'alpha','2026-01-02 03:04:05',X'00FF10')"));
+    assert(check.exec("INSERT INTO author_copy_source(amount,label,moment,payload) VALUES(NULL,'beta',NULL,X'')"));
+    assert(check.exec("INSERT INTO author_copy_source(label) VALUES('deleted highest')"));
+    assert(check.exec("DELETE FROM author_copy_source WHERE id=14") && check.numRowsAffected()==1);
+    auto tablePage=linaccess::datasheet_page_store::defaults();tablePage.setOrientation(QPageLayout::Landscape);
+    linaccess::datasheet_page_store::save(db,"table","author_copy_source",linaccess::datasheet_page_store::read(db,"table","author_copy_source"),tablePage);
+    assert(check.exec("CREATE TRIGGER custom_copy_guard AFTER INSERT ON author_copy_source BEGIN SELECT 1; END"));
+    code=0;try {invokeCopy(VbaValue::missing(),"trigger_copy",0,"author_copy_source");}catch(const VbaRuntimeError& error) {code=error.number;}
+    assert(code==3251 && !db.tables().contains("trigger_copy") && check.exec("DROP TRIGGER custom_copy_guard"));
+    assert(check.exec("INSERT INTO main._la_counter32_steps VALUES('orphan_copy','id',3)"));
+    code=0;try {invokeCopy(VbaValue::missing(),"orphan_copy",0,"author_copy_source");}catch(const VbaRuntimeError& error) {code=error.number;}
+    assert(code==3251 && !db.tables().contains("orphan_copy") && check.exec("DELETE FROM main._la_counter32_steps WHERE table_name='orphan_copy'"));
+    find("table","author_copy_source");assert(copyAction->isEnabled());
+    QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-document-copy-dialog");input->setTextValue("author_copy_target");input->accept();});
+    QTimer tableCopyError;tableCopyError.setInterval(1);QObject::connect(&tableCopyError,&QTimer::timeout,&window,[]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {std::cerr<<"Native synthetic table copy: "<<box->text().toStdString()<<'\n';box->accept();}});
+    tableCopyError.start();copyAction->trigger();tableCopyError.stop();assert(db.tables().contains("author_copy_target"));
+    const auto tableRows=[&](const QString& name) {QSqlQuery q(db);assert(q.exec("SELECT rowid,id,amount,label,moment,payload FROM "+name+" ORDER BY id"));QList<QVariantList> rows;while(q.next()) {QVariantList row;for(int i=0;i<6;++i) row.append(q.value(i));rows.append(row);}return rows;};
+    const auto copied=tableRows("author_copy_target"),sourceRows=tableRows("author_copy_source");assert(copied==sourceRows && copied.size()==2);
+    assert(copied[0][1].toInt()==10 && copied[1][1].toInt()==12 && qtFieldValue(copied[0][2],"CURRENCY_REAL").currencyUnits==12345 && copied[1][2].isNull() && copied[0][5].toByteArray()==QByteArray::fromHex("00ff10") && copied[1][5].toByteArray().isEmpty());
+    assert(check.exec("SELECT typeof(payload),length(payload) FROM author_copy_target WHERE id=12") && check.next() && check.value(0).toString()=="blob" && check.value(1).toInt()==0);check.finish();
+    assert(linaccess::nativeTableFieldDisplayProperties(db,"author_copy_target").value("label").caption==QString("Label caption"));
+    assert(linaccess::datasheet_page_store::read(db,"table","author_copy_target").raw==linaccess::datasheet_page_store::read(db,"table","author_copy_source").raw);
+    auto clonedDef=database->member("TableDefs",{VbaValue::string("author_copy_target")}).object;
+    auto clonedIndex=clonedDef->member("Indexes",{VbaValue::string("LabelDesc")}).object;
+    assert(clonedIndex->member("Unique",{}).truthy() && clonedIndex->member("Fields",{VbaValue::string("label")}).object->member("Attributes",{}).asNumber()==1);
+    // Compare the exact allocator frontier, then allocate on each table
+    // independently: the previously deleted 14 must not be reused.
+    for(const auto* name:{"author_copy_source","author_copy_target"}) assert(linaccess::currentAccessCounterReservation(db,{QString(name),"id",0,false,true}).value==14);
+    assert(check.exec("INSERT INTO author_copy_target(label) VALUES('copy next')"));
+    assert(linaccess::currentAccessCounterReservation(db,{"author_copy_source","id",0,false,true}).value==14);
+    assert(tableRows("author_copy_target").back()[1].toInt()==16 && tableRows("author_copy_source")==sourceRows);
+    assert(check.exec("INSERT INTO author_copy_source(label) VALUES('source next')") && tableRows("author_copy_source").back()[1].toInt()==16);
+    assert(!check.exec("UPDATE author_copy_target SET id=17 WHERE id=16"));check.finish();
+    assert(window.deleteDatabaseObject(0,"author_copy_target").value("error").toInt()==0 && window.deleteDatabaseObject(0,"author_copy_source").value("error").toInt()==0);
+    assert(!db.tables().contains("author_copy_target") && !db.tables().contains("author_copy_source"));
     action(window,"Alle schließen")->trigger();dispose();
     openProject(window,oldProject);
     const auto exported=qEnvironmentVariable("LINACCESS_AUTHORED_PROJECT_OUTPUT");

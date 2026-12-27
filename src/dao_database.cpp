@@ -1696,6 +1696,19 @@ void renameDatasheetPageCatalog(QSqlDatabase db,const QString& kind,const QStrin
     query.prepare("SELECT 1 FROM main._la_datasheet_page_setup WHERE kind=? AND name=?");query.addBindValue(kind);query.addBindValue(newKey);if(!query.exec()) queryFailure(query);if(query.next()) throw VbaRuntimeError(3251,"DAO: Target datasheet page settings already exist");query.finish();
     query.prepare("UPDATE main._la_datasheet_page_setup SET name=? WHERE kind=? AND name=?");query.addBindValue(newKey);query.addBindValue(kind);query.addBindValue(oldKey);if(!query.exec()) queryFailure(query);
 }
+void copyDatasheetPageCatalog(QSqlDatabase db,const QString& kind,const QString& oldName,const QString& newName) {
+    if(!checkedDatasheetPageCatalog(db)) return;QSqlQuery query(db);
+    const auto oldKey=oldName.toCaseFolded(),newKey=newName.toCaseFolded();
+    query.prepare("SELECT 1 FROM main._la_datasheet_page_setup WHERE kind=? AND name=?");query.addBindValue(kind);query.addBindValue(newKey);
+    if(!query.exec()) queryFailure(query);if(query.next()) throw VbaRuntimeError(3251,"DAO: Target datasheet page settings already exist");query.finish();
+    query.prepare("SELECT layout FROM main._la_datasheet_page_setup WHERE kind=? AND name=?");query.addBindValue(kind);query.addBindValue(oldKey);
+    if(!query.exec()) queryFailure(query);if(!query.next()) return;
+    const auto raw=query.value(0).toString();if(raw.size()>8192 || !QJsonDocument::fromJson(raw.toUtf8()).isObject() || query.next()) throw VbaRuntimeError(3251,"DAO: Source datasheet page settings invalid");query.finish();
+    // The headless DAO layer copies the checked stored document verbatim;
+    // the actual Qt page-layout reader still validates printable geometry.
+    query.prepare("INSERT INTO main._la_datasheet_page_setup(kind,name,layout) VALUES(?,?,?)");query.addBindValue(kind);query.addBindValue(newKey);query.addBindValue(raw);
+    if(!query.exec() || query.numRowsAffected()!=1) queryFailure(query);
+}
 class QueryDefinition;
 class QueryParameter final : public VbaObject {
 public:
@@ -3569,8 +3582,10 @@ void checkNativeForeignKeys(QSqlDatabase db) {
     QSqlQuery query(db);if(!query.exec("PRAGMA main.foreign_key_check")) queryFailure(query);
     if(query.next()) throw VbaRuntimeError(3251,"DAO: Existing rows violate a foreign-key constraint");if(query.lastError().isValid()) queryFailure(query);
 }
-void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVector<NativeRelationData>& before,const QVector<NativeRelationData>& after,const QMap<QString,NativeFieldChange>& changes={},const std::optional<QVector<AccessSourceIndex>>& replacementIndexes={},const QString& counterDestination={},const QStringList& reorderedColumns={},const QString& appendedCounter={}) {
+void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVector<NativeRelationData>& before,const QVector<NativeRelationData>& after,const QMap<QString,NativeFieldChange>& changes={},const std::optional<QVector<AccessSourceIndex>>& replacementIndexes={},const QString& counterDestination={},const QStringList& reorderedColumns={},const QString& appendedCounter={},const QString& copyDestination={}) {
     refuseAceSnapshotMutation(db,table);
+    if(!copyDestination.isEmpty() && (!before.isEmpty() || !after.isEmpty() || !changes.isEmpty() || replacementIndexes || !reorderedColumns.isEmpty() || !appendedCounter.isEmpty() || counterDestination!=copyDestination))
+        throw VbaRuntimeError(3251,"DAO: Standalone table copy requires unchanged native schema");
     SqliteExecutionBudget budget(db,100000000,30000);
     checkNativeForeignKeys(db);
     const auto columns=readTableSchemaColumns(db,table);const auto indexes=readNativeIndexCatalog(db,table);
@@ -3619,7 +3634,7 @@ void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVect
     if(!query.exec()) queryFailure(query);qint64 objectBytes=0;
     while(query.next()) {if(replacementIndexes && query.value(1).toString()=="index" && !retainedIndexes.contains(query.value(0).toString())) continue;const auto sql=query.value(2).toString();objectBytes+=sql.size();if(objects.size()>=4096 || objectBytes>4*1024*1024) throw VbaRuntimeError(3251,"DAO: Relation schema object bound exceeded");objects.append(sql);}query.finish();
     const auto original=nativeTableValueDigest(db,table,names,numericColumns);
-    const auto temporary="_la_relation_rebuild_"+QUuid::createUuid().toString(QUuid::Id128);
+    const auto temporary=copyDestination.isEmpty() ? "_la_relation_rebuild_"+QUuid::createUuid().toString(QUuid::Id128) : copyDestination;
     if(!query.exec(makeSql(temporary,after,modifiedDefinitions))) queryFailure(query);
     QStringList quoted{"rowid"};for(const auto& name:names) quoted.append(quote(name));
     const auto oldProjection=quoted.join(',');
@@ -3632,6 +3647,9 @@ void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVect
     }
     if(!query.exec("INSERT INTO main."+quote(temporary)+" ("+newProjection+") SELECT "+copyProjection+" FROM main."+quote(table))) queryFailure(query);
     if(nativeTableValueDigest(db,temporary,names,numericColumns)!=original) throw VbaRuntimeError(3251,"DAO: Relation migration changed row identities or values");
+    // The copy caller installs independently verified index and counter
+    // metadata in its own savepoint. Never enter destructive rebuild code.
+    if(!copyDestination.isEmpty()) return;
     if(!query.exec("DROP TABLE main."+quote(table)) || !query.exec("ALTER TABLE main."+quote(temporary)+" RENAME TO "+quote(table))) queryFailure(query);
     for(const auto& sql:objects) if(!query.exec(sql)) queryFailure(query);
     if(nativeTableValueDigest(db,table,names,numericColumns)!=original) throw VbaRuntimeError(3251,"DAO: Relation migration final value verification failed");
@@ -4237,6 +4255,98 @@ private:
     std::weak_ptr<VbaObject> workspaces_;
 };
 }
+QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& destination) {
+    auto workspace=workspaceState(db);workspace->check();checkReservedCounterSchemaAction(db);
+    if(destination.isEmpty() || destination.trimmed()!=destination || destination.size()>64 || !destination.isValidUtf16() || destination.contains(QChar(0)) ||
+       destination.startsWith("_la_",Qt::CaseInsensitive) || destination.startsWith("sqlite_",Qt::CaseInsensitive))
+        throw VbaRuntimeError(5,"DAO: Invalid destination table name");
+    QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(requested,Qt::CaseInsensitive)==0) {if(!table.isEmpty()) throw VbaRuntimeError(5,"DAO: Source table name ambiguous");table=name;}
+    if(table.isEmpty()) throw VbaRuntimeError(3078,"DAO: Source table not found");
+    refuseAceSnapshotMutation(db,table);
+    QSqlQuery query(db);const auto savepoint="la_table_copy_"+QUuid::createUuid().toString(QUuid::Id128);
+    if(!query.exec("SAVEPOINT "+savepoint)) queryFailure(query);bool completed=false;
+    const auto rollback=qScopeGuard([&] {if(!completed) {query.finish();query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);}});
+    for(const auto* schema:{"main.sqlite_schema","temp.sqlite_schema"}) {
+        query.prepare(QString("SELECT 1 FROM ")+schema+" WHERE name=? COLLATE NOCASE");query.addBindValue(destination);
+        if(!query.exec()) queryFailure(query);if(query.next()) throw VbaRuntimeError(3010,"DAO: Destination table or view already exists");query.finish();
+    }
+    // A deleted/recreated or externally edited name must not inherit stale
+    // field/index/counter metadata, including a step on an otherwise empty
+    // destination. All catalog writes below are exclusive.
+    for(const auto* storage:{"_la_table_schema","_la_access_indexes","_la_counter32_sequences","_la_counter32_steps","_la_counter_sequences"}) if(db.tables().contains(storage,Qt::CaseInsensitive)) {
+        query.prepare("SELECT 1 FROM main."+quote(storage)+" WHERE table_name=? COLLATE NOCASE");query.addBindValue(destination);
+        if(!query.exec()) queryFailure(query);if(query.next()) throw VbaRuntimeError(3251,"DAO: Destination has orphaned table metadata");query.finish();
+    }
+    for(const auto* catalog:{"_la_objects","_la_access_artifacts"}) if(db.tables().contains(catalog,Qt::CaseInsensitive)) {
+        if(!query.exec(QString("SELECT name FROM main.")+quote(catalog)+" WHERE kind='query'")) queryFailure(query);
+        while(query.next()) if(query.value(0).toString().compare(destination,Qt::CaseInsensitive)==0) throw VbaRuntimeError(3010,"DAO: Destination conflicts with a saved query");
+        if(query.lastError().isValid()) queryFailure(query);query.finish();
+    }
+    const auto columns=readTableSchemaColumns(db,table);const auto indexes=readNativeIndexCatalog(db,table);
+    QStringList names,counters;for(const auto& column:columns) {
+        if(!column.nativeAttributes || !column.required) throw VbaRuntimeError(3251,"DAO: Copy requires complete native table declarations");
+        names.append(column.name);if(*column.nativeAttributes&16) counters.append(column.name);
+    }
+    QSet<QString> declared;for(const auto& name:counters) declared.insert(name.toCaseFolded());
+    if(jetLongAccessColumns(db,table)!=declared || generatedAccessColumns(db,table)!=declared)
+        throw VbaRuntimeError(3251,"DAO: Native copy requires proven managed Long AutoNumber columns");
+    verifyNativeCopyCounterTriggers(db,table,counters);
+    auto relationships=std::make_shared<NativeRelationCatalog>(db);
+    for(const auto& relation:relationships->read(table))
+        if(relation.parent.compare(table,Qt::CaseInsensitive)==0 || relation.child.compare(table,Qt::CaseInsensitive)==0)
+            throw VbaRuntimeError(3251,"DAO: Copy of a relationship-bearing table is not yet supported; no relationship is silently omitted");
+    const auto metadata=[&](const QString& storage) {
+        query.prepare("SELECT definition FROM main."+quote(storage)+" WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+        if(!query.exec() || !query.next()) throw VbaRuntimeError(3251,"DAO: Native metadata unavailable");
+        const auto value=query.value(0).toString();if(query.next()) throw VbaRuntimeError(3251,"DAO: Native metadata ambiguous");query.finish();return value;
+    };
+    const auto fields=metadata("_la_table_schema");
+    auto indexMetadata=QJsonDocument::fromJson(metadata("_la_access_indexes").toUtf8()).object();indexMetadata.insert("source_table",destination);
+    const auto indexDefinition=QString::fromUtf8(QJsonDocument(indexMetadata).toJson(QJsonDocument::Compact));
+    (void)checkedAccessSourceIndexes(indexDefinition.toUtf8(),names);
+    QMap<QString,qint32> frontiers,steps;
+    for(const auto& column:counters) {
+        const auto state=currentAccessCounterReservation(db,{table,column,0,false,true});
+        if(state.value<std::numeric_limits<qint32>::min() || state.value>std::numeric_limits<qint32>::max()) throw VbaRuntimeError(3251,"DAO: Invalid stored AutoNumber frontier");
+        frontiers.insert(column,static_cast<qint32>(state.value));
+    }
+    if(db.tables().contains("_la_counter32_steps")) {
+        query.prepare("SELECT column_name,increment,typeof(increment) FROM main._la_counter32_steps WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+        if(!query.exec()) queryFailure(query);
+        while(query.next()) {
+            const auto column=query.value(0).toString(),type=query.value(2).toString();const auto step=query.value(1).toLongLong();
+            if(!frontiers.contains(column) || steps.contains(column) || type!="integer" || step<1 || step>std::numeric_limits<qint32>::max())
+                throw VbaRuntimeError(3251,"DAO: Invalid stored AutoNumber step");
+            steps.insert(column,static_cast<qint32>(step));
+        }
+        if(query.lastError().isValid()) queryFailure(query);query.finish();
+    }
+    // A native physical copy preserves row identity and exact storage,
+    // including the stored allocator frontier even if high IDs were deleted.
+    const auto digest=nativeTableValueDigest(db,table,names);
+    const auto generation=workspace->tableGenerations.value(destination.toCaseFolded());
+    if(generation==std::numeric_limits<quint64>::max()) throw VbaRuntimeError(6,"DAO: Table generation overflow");
+    rebuildNativeRelationTable(db,table,{},{},{},{},destination,{},{},destination);
+    for(const auto& item:indexes) if(item.source.kind!=1) {
+        const auto& index=item.source;QStringList keys;for(int i=0;i<index.columns.size();++i) keys.append(quote(index.columns[i])+(index.descending[i] ? " DESC" : " ASC"));
+        if(!query.exec(QString("CREATE ")+((index.flags&1) ? "UNIQUE " : "")+"INDEX main."+quote(destination+"_"+index.name)+" ON "+quote(destination)+" ("+keys.join(',')+")")) queryFailure(query);
+    }
+    for(const auto& pair:QList<QPair<QString,QString>>{{"_la_table_schema",fields},{"_la_access_indexes",indexDefinition}}) {
+        query.prepare("INSERT INTO main."+quote(pair.first)+"(table_name,definition) VALUES(?,?)");query.addBindValue(destination);query.addBindValue(pair.second);if(!query.exec()) queryFailure(query);
+    }
+    for(const auto& column:counters) {createJetLongCounter(db,destination,column,frontiers.value(column));protectAccessCounterUpdates(db,destination,column);}
+    for(auto step=steps.cbegin();step!=steps.cend();++step) {
+        query.prepare("INSERT INTO main._la_counter32_steps VALUES(?,?,?)");query.addBindValue(destination);query.addBindValue(step.key());query.addBindValue(step.value());if(!query.exec()) queryFailure(query);
+    }
+    copyDatasheetPageCatalog(db,"table",table,destination);
+    if(nativeTableValueDigest(db,destination,names)!=digest || nativeTableValueDigest(db,table,names)!=digest) throw VbaRuntimeError(3251,"DAO: Native table copy changed row values or identities");
+    (void)readTableSchemaColumns(db,destination);(void)readNativeIndexCatalog(db,destination);verifyNativeCopyCounterTriggers(db,destination,counters);checkNativeForeignKeys(db);
+    for(const auto& column:counters) if(currentAccessCounterReservation(db,{destination,column,0,false,true}).value!=frontiers.value(column) ||
+        currentAccessCounterReservation(db,{table,column,0,false,true}).value!=frontiers.value(column)) throw VbaRuntimeError(3251,"DAO: Native table copy changed counter frontier");
+    query.finish();if(!query.exec("RELEASE "+savepoint)) queryFailure(query);completed=true;workspace->tableGenerations[destination.toCaseFolded()]=generation+1;
+    return destination;
+}
+
 bool nativeFieldHasExactCurrencyStorage(QSqlDatabase db,const QString& table,const QString& field) {
     workspaceState(db)->check();for(const auto& column:readTableSchemaColumns(db,table)) if(column.name.compare(field,Qt::CaseInsensitive)==0) return exactNativeCurrencyColumn(db,table,column);return false;
 }

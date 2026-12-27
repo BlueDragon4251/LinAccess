@@ -230,23 +230,55 @@ void configureNewAccessCounters(QSqlDatabase db,const QString& table) {
     query.finish();
     for(const auto& column:names) {createJetLongCounter(db,table,column);protectAccessCounterUpdates(db,table,column);}
 }
+namespace {
+QString counterIdentity(const QString& table,const QString& column) {
+    auto identity=table.toUtf8();identity.append('\0');identity+=column.toUtf8();
+    return QString::fromLatin1(QCryptographicHash::hash(identity,QCryptographicHash::Sha256).toHex());
+}
+QString jetLongInsertTrigger(const QString& table,const QString& column) {
+    return "CREATE TRIGGER "+identifier("_la_counter32_"+counterIdentity(table,column))+" AFTER INSERT ON "+identifier(table)
+        +" BEGIN SELECT CASE WHEN typeof(NEW."+identifier(column)+")!='integer' OR NEW."+identifier(column)+" NOT BETWEEN -2147483648 AND 2147483647 THEN RAISE(ABORT,'LinAccess SQL function error 3251: native counter SQL wrap requires explicit Jet allocation') END; UPDATE _la_counter32_sequences SET value=MAX(value,NEW."
+        +identifier(column)+") WHERE table_name="+literal(table)+" AND column_name="+literal(column)+"; END";
+}
+QString jetLongNullTrigger(const QString& table,const QString& column) {
+    return "CREATE TRIGGER "+identifier("_la_counter32_"+counterIdentity(table,column)+"_null")+" BEFORE INSERT ON "+identifier(table)
+        +" WHEN NEW."+identifier(column)+" IS NULL BEGIN SELECT RAISE(ABORT,'LinAccess SQL function error 3162'); END";
+}
+QString readonlyCounterTrigger(const QString& table,const QString& column) {
+    return "CREATE TRIGGER "+identifier("_la_counter_readonly_"+counterIdentity(table,column))+" BEFORE UPDATE OF "+identifier(column)+" ON "+identifier(table)
+        +" BEGIN SELECT RAISE(ABORT,'LinAccess SQL function error 3113'); END";
+}
+}
+void verifyNativeCopyCounterTriggers(QSqlDatabase db,const QString& table,const QStringList& columns) {
+    QMap<QString,QString> expected;
+    for(const auto& column:columns) {
+        const auto identity=counterIdentity(table,column);
+        expected.insert("_la_counter32_"+identity,jetLongInsertTrigger(table,column));
+        expected.insert("_la_counter32_"+identity+"_null",jetLongNullTrigger(table,column));
+        expected.insert("_la_counter_readonly_"+identity,readonlyCounterTrigger(table,column));
+    }
+    QSqlQuery query(db);query.prepare("SELECT name,sql FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=?");query.addBindValue(table);
+    if(!query.exec()) throw VbaRuntimeError(3146,"DAO: Table trigger catalog unavailable");
+    while(query.next()) {
+        const auto name=query.value(0).toString();
+        if(!expected.contains(name) || expected.take(name)!=query.value(1).toString())
+            throw VbaRuntimeError(3251,"DAO: Custom or changed trigger prevents safe native table copy");
+    }
+    if(query.lastError().isValid() || !expected.isEmpty()) throw VbaRuntimeError(3251,"DAO: Native counter trigger set is incomplete");
+}
+
 void createJetLongCounter(QSqlDatabase db,const QString& table,const QString& column,qint32 lastAssigned) {
     QSqlQuery query(db);
     if(!query.exec("CREATE TABLE IF NOT EXISTS main._la_counter32_sequences(table_name TEXT NOT NULL,column_name TEXT NOT NULL,value INTEGER NOT NULL CHECK(typeof(value)='integer' AND value BETWEEN -2147483648 AND 2147483647),PRIMARY KEY(table_name,column_name))"))
         throw VbaRuntimeError(3146,"Jet Long counter storage unavailable");
     query.prepare("INSERT INTO main._la_counter32_sequences VALUES(?,?,?)");query.addBindValue(table);query.addBindValue(column);query.addBindValue(lastAssigned);
     if(!query.exec()) throw VbaRuntimeError(3146,"Jet Long counter initialization failed");
-    QByteArray identity=table.toUtf8();identity.append('\0');identity+=column.toUtf8();
-    const auto name="_la_counter32_"+QString::fromLatin1(QCryptographicHash::hash(identity,QCryptographicHash::Sha256).toHex());
-    if(!query.exec("CREATE TRIGGER "+identifier(name)+" AFTER INSERT ON "+identifier(table)
-        +" BEGIN SELECT CASE WHEN typeof(NEW."+identifier(column)+")!='integer' OR NEW."+identifier(column)+" NOT BETWEEN -2147483648 AND 2147483647 THEN RAISE(ABORT,'LinAccess SQL function error 3251: native counter SQL wrap requires explicit Jet allocation') END; UPDATE _la_counter32_sequences SET value=MAX(value,NEW."
-        +identifier(column)+") WHERE table_name="+literal(table)+" AND column_name="+literal(column)+"; END"))
+    if(!query.exec(jetLongInsertTrigger(table,column)))
         throw VbaRuntimeError(3146,"Jet Long counter observation unavailable");
     const auto handle=db.driver()->handle();auto* connection=*static_cast<sqlite3* const*>(handle.constData());int native=0;
     if(sqlite3_table_column_metadata(connection,"main",table.toUtf8().constData(),column.toUtf8().constData(),nullptr,nullptr,nullptr,nullptr,&native)!=SQLITE_OK)
         throw VbaRuntimeError(3251,"Jet Long field identity unavailable");
-    if(!native && !query.exec("CREATE TRIGGER "+identifier(name+"_null")+" BEFORE INSERT ON "+identifier(table)
-        +" WHEN NEW."+identifier(column)+" IS NULL BEGIN SELECT RAISE(ABORT,'LinAccess SQL function error 3162'); END"))
+    if(!native && !query.exec(jetLongNullTrigger(table,column)))
         throw VbaRuntimeError(3146,"Jet Long Null guard unavailable");
 }
 AccessCounterReservation currentAccessCounterReservation(QSqlDatabase db,AccessCounterReservation reservation) {
@@ -345,11 +377,8 @@ void retainAccessCounterReservation(QSqlDatabase db,const AccessCounterReservati
     if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3146,"Consumed counter persistence failed");
 }
 void protectAccessCounterUpdates(QSqlDatabase db,const QString& table,const QString& column) {
-    QByteArray identity=table.toUtf8(); identity.append('\0'); identity+=column.toUtf8();
-    const auto name="_la_counter_readonly_"+QString::fromLatin1(QCryptographicHash::hash(identity,QCryptographicHash::Sha256).toHex());
     QSqlQuery query(db);
-    if(!query.exec("CREATE TRIGGER "+identifier(name)+" BEFORE UPDATE OF "+identifier(column)+" ON "+identifier(table)
-        +" BEGIN SELECT RAISE(ABORT,'LinAccess SQL function error 3113'); END"))
+    if(!query.exec(readonlyCounterTrigger(table,column)))
         throw VbaRuntimeError(3146,"Source counter update protection failed");
 }
 void restoreAccessCounter(QSqlDatabase db,const QString& table,const QString& column,qint32 last,bool native) {

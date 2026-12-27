@@ -3,6 +3,7 @@
 #include <QSet>
 #include <QVector>
 #include <QString>
+#include <QStringList>
 #include <memory>
 struct sqlite3_context;
 struct sqlite3_value;
@@ -36,6 +37,8 @@ void retainAccessCounterReservation(QSqlDatabase db,const AccessCounterReservati
 QString accessCounterDefault(const QString& table,const QString& column);
 void createAccessCounter(QSqlDatabase db,const QString& table,const QString& column);
 void protectAccessCounterUpdates(QSqlDatabase db,const QString& table,const QString& column);
+// Exact supported managed counter trigger set; rejects other source triggers.
+void verifyNativeCopyCounterTriggers(QSqlDatabase db,const QString& table,const QStringList& columns);
 void restoreAccessCounter(QSqlDatabase db,const QString& table,const QString& column,qint32 last,bool native);
 QSet<QString> generatedAccessColumns(QSqlDatabase db,const QString& table);
 // Registered only after installJetSqlFunctions verifies the SQLite backend.

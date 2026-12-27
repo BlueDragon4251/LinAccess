@@ -1,10 +1,11 @@
 # Native document copies, rename and deletion
 
-The actual project Navigator supports **Ansicht → Abfrage/Formular/Bericht
+The actual project Navigator supports **Ansicht → Tabelle/Abfrage/Formular/Bericht
 kopieren**, **Formular/Bericht umbenennen**, and **Formular/Bericht löschen**.
-These are native design-catalog operations, not writes to an original MDB
-or ACCDB. The copy is a separate saved definition, not an alias or a copy
-of the underlying table rows. Selecting a native query and copying it also
+These are native project operations, not writes to an original MDB
+or ACCDB. A query/form/report copy is a separate saved definition, not an
+alias or a copy of the underlying table rows. A supported standalone
+native table copy includes its committed physical data (see below). Selecting a native query and copying it also
 preserves the query's saved datasheet page layout. Native form/report
 definitions, including their VBA, layout, report grouping/page configuration
 and native field binding, are copied as stored. No copied source is executed
@@ -14,7 +15,7 @@ The same-project subset of
 [Access 2003 CopyObject](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa212269(v=office.11))
 is wired through actual VBA/DoCmd, the standard-module object and supported
 native macros. It requires the destination database argument to be omitted
-or empty, an explicit new name, source object type (acQuery, acForm or
+or empty, an explicit new name, source object type (acTable, acQuery, acForm or
 acReport) and source name. For example, in a native project:
 
 ```vb
@@ -61,3 +62,51 @@ access_2003_layouts (23.74 s) passed after the actual runtime and desktop
 were rebuilt. The complete Linux matrix and package checks remain the
 exact-commit acceptance gate; the installed visible application is not
 claimed merely from the offscreen tests.
+
+## Native standalone table copy
+
+CopyObject / Navigator table copy can duplicate an explicitly selected,
+owned native physical table in the current project. Unlike a SELECT INTO
+shortcut, the checked reconstruction proves the source native columns,
+constraints and primary/index definitions, creates a separate physical
+table, copies the committed rows with their SQLite row identities and
+storage classes, then installs independently named indexes, exact native
+field declarations/display properties and the stored datasheet page
+configuration. A digest over row identities and typed values verifies
+both the preserved source and the finished copy. The operation has one
+outer savepoint, so a failed copy cannot leave a partial table or metadata.
+
+Managed Jet Long AutoNumber columns retain their stored allocator
+frontier and supported increment, even when a higher allocated row was
+deleted. The target receives its own newly generated and checked
+observation, Null and update-protection triggers; explicit row copying
+does not consume IDs or run source insert triggers. The source trigger
+set must match the known native generator statements exactly. The next
+allocation on the two tables is independent. Orphan destination
+catalog, counter or print metadata prevents copying rather than being
+silently inherited. This is native allocator cloning, not a claim about
+Access 2003's precise allocator-copy/reset behavior.
+
+The bounded lane refuses imported tables, unproven declarations or
+generator modes, custom/changed triggers, unsupported index/constraint
+shapes, and source tables participating in any relationship. In
+particular, no relationship is silently omitted and no table is copied
+by dropping its original constraints. It copies committed stored rows;
+an open source datasheet must be closed before invoking the GUI or DoCmd
+operation. Pending form/datasheet drafts are not part of the stored data.
+
+The actual authored-project regression creates a standalone native
+table with Currency, Text caption, Date and BLOB fields, a unique
+descending index, page layout and AutoNumber seed 10/increment 2.
+It allocates 10, 12 and 14, deletes 14, rejects an existing relationship,
+a custom trigger and orphan counter-step metadata, then copies through
+the Navigator. Both physical row sets, the Null distinction and
+zero-byte BLOB, caption, descending/unique index and saved print layout
+are checked. The stored frontier on both tables is 14; their next
+allocation is independently 16 rather than reusing the deleted 14.
+Updating the generated ID fails. Both scratch tables and every
+associated metadata row are removed; the original composed application
+and its data survive the real saved reopen/export. Locally
+mainwindow_documents (25.54 s) and dao_execution (8.68 s) passed,
+and an independent SQLite reader checked the closed output.
+The exact-commit Linux matrix is still the acceptance gate.
