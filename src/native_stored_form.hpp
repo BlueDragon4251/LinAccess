@@ -170,13 +170,16 @@ inline bool nativeFormUnfilteredQuery(QSqlDatabase db,const QString& source) {
 // an alteration of imported SaveAsText/VBA bytes.
 // Initial linked subform contract: a distinct physical child table and a
 // single ordinary integer master primary key. Field names are simple native
-// identifiers and raw values are later restricted to signed Long.
+// identifiers and raw values are later restricted to signed Long or proven Text.
 inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,const QString& master,const QString& masterField,const QString& child,const QString& childField,bool editExisting=false,bool addNew=false,bool deleteExisting=false) {
-    if(!nativeLinkedSubformField(masterField) || !nativeLinkedSubformField(childField) || master.compare(child,Qt::CaseInsensitive)==0 || !nativeFormWritableTable(database,master))
-        throw VbaRuntimeError(3251,"Linked subform requires a direct physical master table");
+    const auto masters=nativeLinkedSubformFields(masterField),children=nativeLinkedSubformFields(childField);
+    if(masters.isEmpty() || masters.size()!=children.size() || master.compare(child,Qt::CaseInsensitive)==0 || !nativeFormWritableTable(database,master))
+        throw VbaRuntimeError(3251,"Linked subform requires a direct physical master table and matching fields");
     const bool directChild=nativeFormWritableTable(database,child);
-    if(!directChild && (editExisting || addNew || deleteExisting || database.tables(QSql::Tables).contains(child,Qt::CaseInsensitive)))throw VbaRuntimeError(3251,"Linked editing requires a distinct writable physical child table");
-    const auto pk=database.primaryIndex(master);if(pk.count()!=1 || pk.fieldName(0).compare(masterField,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3251,"Linked master requires a single primary-key field");
+    if(!directChild && (editExisting || addNew || deleteExisting || masters.size()!=1 || database.tables(QSql::Tables).contains(child,Qt::CaseInsensitive)))throw VbaRuntimeError(3251,"Linked editing or multiple keys require a distinct writable physical child table");
+    const auto pk=database.primaryIndex(master);QStringList pkFields;for(int i=0;i<pk.count();++i)pkFields.append(pk.fieldName(i));
+    if(pk.count()!=masters.size())throw VbaRuntimeError(3251,"Linked master requires its full primary key");
+    for(const auto& field:masters)if(!pkFields.contains(field,Qt::CaseInsensitive))throw VbaRuntimeError(3251,"Linked master requires its full primary key");
     static const QSet<QString> integer{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","SMALLINT","TINYINT"};
     static const QRegularExpression textShape("^(TEXT|(?:VAR)?CHAR(?:\\s*\\(\\s*[0-9]+\\s*\\))?)$");
     const auto verify=[&](const QString& table,const QString& field){
@@ -187,45 +190,51 @@ inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,cons
         if(textShape.match(type).hasMatch())return QString("text");
         throw VbaRuntimeError(3251,"Linked fields must be ordinary integers or proven text");
     };
-    const auto masterType=verify(master,masterField);const bool textKey=masterType=="text";
-    NativeLinkedSubform result{master,masterField,child,childField,editExisting,addNew,deleteExisting,false,textKey,{},{}};
-    if(directChild) {
-        if(verify(child,childField)!=masterType)throw VbaRuntimeError(3251,"Master/child link types must match");
-        if(textKey) {
-            // Do not guess Jet locale equivalence or collapse distinct native
-            // text master keys via a different child collation.
+    NativeLinkedSubform result{master,masterField,child,childField,editExisting,addNew,deleteExisting,false,{},{}};
+    for(int i=0;i<masters.size();++i) {
+        const auto masterType=verify(master,masters[i]);const bool textKey=masterType=="text";
+        result.pairs.append({masters[i],children[i],{},textKey});
+        if(directChild && verify(child,children[i])!=masterType)throw VbaRuntimeError(3251,"Master/child link types must match");
+        if(textKey || masters.size()>1) {
+            // Every component of a composite key must be explicitly non-Null;
+            // text additionally requires native BINARY equality on both sides.
+            if(!directChild)throw VbaRuntimeError(3251,"Text query link collation is not proven");
             const auto handle=database.driver()->handle();
-            if(!handle.isValid() || QByteArray(handle.typeName())!="sqlite3*")throw VbaRuntimeError(3251,"Text link collation proof unavailable");
-            auto* connection=*static_cast<sqlite3* const*>(handle.constData());if(!connection)throw VbaRuntimeError(3251,"Text link connection unavailable");
+            if(!handle.isValid() || QByteArray(handle.typeName())!="sqlite3*")throw VbaRuntimeError(3251,"Link metadata proof unavailable");
+            auto* connection=*static_cast<sqlite3* const*>(handle.constData());if(!connection)throw VbaRuntimeError(3251,"Link connection unavailable");
             const auto prove=[&](const QString& table,const QString& field,bool primary){const char* collation=nullptr;int notNull=0,pk=0;
-                if(sqlite3_table_column_metadata(connection,"main",table.toUtf8().constData(),field.toUtf8().constData(),nullptr,&collation,&notNull,&pk,nullptr)!=SQLITE_OK || !collation || QByteArray(collation)!="BINARY" || (primary && (!notNull || !pk)))throw VbaRuntimeError(3251,"Text links require a non-Null primary key and BINARY collation");};
-            prove(master,masterField,true);prove(child,childField,false);
+                if(sqlite3_table_column_metadata(connection,"main",table.toUtf8().constData(),field.toUtf8().constData(),nullptr,&collation,&notNull,&pk,nullptr)!=SQLITE_OK || (textKey && (!collation || QByteArray(collation)!="BINARY")) || (primary && (!notNull || !pk)))throw VbaRuntimeError(3251,"Linked keys require non-Null master fields and BINARY text collation");};
+            prove(master,masters[i],true);if(textKey)prove(child,children[i],false);
         }
-    } else {
-        if(textKey)throw VbaRuntimeError(3251,"Text query link collation is not proven");
+    }
+    if(!directChild) {
         // Read-only named selection: prove an actual exposed integer link
         // column; never invent a missing query or bind an implicit parameter.
         const auto source=accessQuerySource(database,child);const auto plan=compileAccessQuery(source);
         if(!plan.parameters.isEmpty() || !plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))throw VbaRuntimeError(3251,"Linked query child requires a parameter-free selection");
         QVector<QString> types;const auto columns=accessQueryColumns(database,plan,&types);int column=-1;
-        for(int i=0;i<columns.size();++i)if(columns[i].compare(childField,Qt::CaseInsensitive)==0){if(column>=0)throw VbaRuntimeError(3251,"Ambiguous linked query field");column=i;}
+        for(int i=0;i<columns.size();++i)if(columns[i].compare(children.front(),Qt::CaseInsensitive)==0){if(column>=0)throw VbaRuntimeError(3251,"Ambiguous linked query field");column=i;}
         if(column<0 || !integer.contains(types.value(column).trimmed().toUpper()))throw VbaRuntimeError(3251,"Linked query field must be a proven integer");
         result.querySource=source;
     }
     if((addNew || deleteExisting) && !editExisting)throw VbaRuntimeError(3251,"Linked insertion/deletion requires editable child");
     if(editExisting) {
         const auto fields=database.record(child);QSet<QString> used;for(int i=0;i<fields.count();++i)used.insert(fields.fieldName(i).toCaseFolded());
-        QString parameter="LinkedMasterValue";int suffix=0;while(used.contains(parameter.toCaseFolded()))parameter="LinkedMasterValue"+QString::number(++suffix);
+        QStringList declarations,predicates;int suffix=0;
+        for(auto& pair:result.pairs) {
+            QString parameter="LinkedMasterValue";while(used.contains(parameter.toCaseFolded()))parameter="LinkedMasterValue"+QString::number(++suffix);
+            pair.parameter=parameter.toCaseFolded();used.insert(pair.parameter);declarations.append(parameter+(pair.text?" Text":" Long"));predicates.append("["+pair.child+"]="+parameter);
+        }
         auto table=child;table.replace(']',"]]");
-        result.parameterName=parameter.toCaseFolded();result.querySource="PARAMETERS "+parameter+(textKey?" Text; SELECT * FROM [":" Long; SELECT * FROM [")+table+"] WHERE ["+childField+"]="+parameter;
+        result.querySource="PARAMETERS "+declarations.join(", ")+"; SELECT * FROM ["+table+"] WHERE "+predicates.join(" AND ");
         const auto proof=nativeFormQueryWriteProof(database,result.querySource);
         if(!proof.parameterized || !proof.completeUnaliased || proof.table.compare(child,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3251,"Linked child write proof unavailable");
     }
     return result;
 }
-inline std::optional<QVariant> checkedLinkedMasterValue(const QVariant& cell,const NativeLinkedSubform& link) {
+inline std::optional<QVariant> checkedLinkedMasterValue(const QVariant& cell,bool textKey) {
     if(cell.isNull() || !cell.isValid())return {};
-    if(link.textKey) {
+    if(textKey) {
         if(cell.metaType().id()!=QMetaType::QString)return {};
         const auto value=cell.toString();if(value.size()>255 || !value.isValidUtf16() || value.contains(QChar::Null))return {};
         return QVariant(value);

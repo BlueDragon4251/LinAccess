@@ -51,8 +51,12 @@ QString nativeFormEventPrefix(QString name) {
     if(name.isEmpty() || name.front().isDigit()) name.prepend('_');
     return name;
 }
-bool nativeLinkedSubformField(const QString& field) {
-    static const QRegularExpression identifier("^[A-Za-z_][A-Za-z0-9_]{0,63}$");return identifier.match(field).hasMatch();
+QStringList nativeLinkedSubformFields(const QString& fields) {
+    static const QRegularExpression identifier("^[A-Za-z_][A-Za-z0-9_]{0,63}$");
+    const auto parts=fields.split(';');if(parts.size()>8)return {};
+    QStringList result;QSet<QString> seen;
+    for(auto part:parts) {part=part.trimmed();const auto folded=part.toCaseFolded();if(!identifier.match(part).hasMatch() || seen.contains(folded))return {};seen.insert(folded);result.append(part);}
+    return result;
 }
 QString nativeSubformName(QString source) {
     source=source.trimmed();if(source.startsWith("Form.",Qt::CaseInsensitive))source=source.mid(5).trimmed();
@@ -93,7 +97,8 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         else if(!sourceObject.isEmpty())throw VbaRuntimeError(5,"Only subforms have SourceObject");
         const auto linkMaster=string("link_master_field"),linkChild=string("link_child_field");
         if(!linkMaster.isEmpty() || !linkChild.isEmpty()) {
-            if(!subform || !nativeLinkedSubformField(linkMaster) || !nativeLinkedSubformField(linkChild))throw VbaRuntimeError(3251,"Native subform link requires two simple field names");
+            const auto masters=nativeLinkedSubformFields(linkMaster),children=nativeLinkedSubformFields(linkChild);
+            if(!subform || masters.isEmpty() || masters.size()!=children.size())throw VbaRuntimeError(3251,"Native subform link requires matching semicolon-separated field names");
         }
         const auto editLink=object.value("link_edit_existing");if(!editLink.isUndefined() && !editLink.isBool())throw VbaRuntimeError(5,"Invalid linked subform edit setting");
         if(editLink.toBool() && (!subform || linkMaster.isEmpty() || linkChild.isEmpty()))throw VbaRuntimeError(3251,"Linked edits require a native linked subform");
@@ -217,7 +222,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
     QObject stateConnections; // Disconnect before stack callbacks and child widgets are destroyed.
     auto refreshStates=std::make_shared<std::function<void()>>();
     auto refreshStyle=std::make_shared<std::function<void()>>();
-    auto* grid=new QTableWidget(0,keys.size(),&dialog);grid->setObjectName("native-form-controls-grid");grid->setItemDelegate(new ControlPropertyDelegate(grid));grid->setHorizontalHeaderLabels({"Typ","Name","Beschriftung","Steuerelementinhalt","Links","Oben","Breite","Höhe","Herkunftsart","Datensatzherkunft","Beim Klicken","Spaltenanzahl","Gebundene Spalte","Spaltenbreiten","Standardwert","Format","Eingabemaske","Unterformular (Formularname)","Hauptfeld (Verknüpfung)","Kindfeld (Verknüpfung)","Verknüpfte Zeilen ändern","Verknüpfte Zeilen hinzufügen","Verknüpfte Zeilen löschen"});grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);layout->addWidget(grid);
+    auto* grid=new QTableWidget(0,keys.size(),&dialog);grid->setObjectName("native-form-controls-grid");grid->setItemDelegate(new ControlPropertyDelegate(grid));grid->setHorizontalHeaderLabels({"Typ","Name","Beschriftung","Steuerelementinhalt","Links","Oben","Breite","Höhe","Herkunftsart","Datensatzherkunft","Beim Klicken","Spaltenanzahl","Gebundene Spalte","Spaltenbreiten","Standardwert","Format","Eingabemaske","Unterformular (Formularname)","Hauptfelder (; getrennt)","Kindfelder (; getrennt)","Verknüpfte Zeilen ändern","Verknüpfte Zeilen hinzufügen","Verknüpfte Zeilen löschen"});grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);layout->addWidget(grid);
     const auto append=[&](const QJsonObject& object) {
         const int row=grid->rowCount();grid->insertRow(row);
         for(int column=0;column<keys.size();++column) {

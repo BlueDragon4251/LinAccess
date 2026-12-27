@@ -1398,7 +1398,8 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             // exact parameter membership and transactional old-row guards.
             layout_.recordSource=linkedSubform_->querySource;layout_.nativeQueryUpdateOnly=true;layout_.nativeQueryFullWrites=false;
             const auto plan=linaccess::compileAccessQuery(layout_.recordSource);
-            recordParameters_=linaccess::NativeDocumentParameters{plan.source,{{linkedSubform_->parameterName,QVariant{}}}};
+            QMap<QString,QVariant> parameters;for(const auto& pair:linkedSubform_->pairs)parameters.insert(pair.parameter,QVariant{});
+            recordParameters_=linaccess::NativeDocumentParameters{plan.source,parameters};
         } else layout_.recordsetType=2;
         layout_.dataEntry=false;
     }
@@ -2490,14 +2491,17 @@ void AccessFormPreview::loadRecords() {
                     const auto& link=*linkedSubform_;
                     if(source!=link.childTable || filterOn_ || orderByOn_)throw linaccess::VbaRuntimeError(3251,"Linked source or overlay changed");
                     const auto verified=linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField);
-                    if(verified.querySource!=link.querySource)throw linaccess::VbaRuntimeError(3420,"Linked query definition changed; reopen the parent");
+                    if(verified.querySource!=link.querySource || verified.pairs!=link.pairs)throw linaccess::VbaRuntimeError(3420,"Linked query definition changed; reopen the parent");
                     // Mandatory predicate is not the editable Filter property.
                     // An unknown/new master may never expose unfiltered rows.
                     QString condition="False";
                     if(linkedValue_) {
-                        auto literal=linkedValue_->toString();
-                        if(link.textKey) {literal.replace("'","''");literal="'"+literal+"'";}
-                        condition="["+link.childField+"]="+literal;
+                        QStringList predicates;for(int i=0;i<link.pairs.size();++i) {
+                            const auto& pair=link.pairs[i];auto literal=linkedValue_->at(i).toString();
+                            if(pair.text) {literal.replace("'","''");literal="'"+literal+"'";}
+                            predicates.append("["+pair.child+"]="+literal);
+                        }
+                        condition=predicates.join(" AND ");
                     }
                     plan=linaccess::filterAccessQueryPlan(db_,plan,condition);
                 }
@@ -2584,7 +2588,7 @@ void AccessFormPreview::loadRecords() {
                 query.finish();
                 if(layout_.nativeQueryUpdateOnly && dataTruncated_) throw linaccess::VbaRuntimeError(3035,"Incomplete editable form query");
                 if(directTable_ && (!layout_.nativeQueryUpdateOnly || layout_.nativeQueryFullWrites || (linkedSubform_ && linkedSubform_->addNew))) tableLiteralDefaults_=linaccess::nativeTableLiteralDefaults(db_,physicalFormTable_);
-                if(linkedSubform_ && layout_.allowAdditions && linkedValue_)tableLiteralDefaults_.insert(linkedSubform_->childField.toCaseFolded(),*linkedValue_);
+                if(linkedSubform_ && layout_.allowAdditions && linkedValue_)for(int i=0;i<linkedSubform_->pairs.size();++i)tableLiteralDefaults_.insert(linkedSubform_->pairs[i].child.toCaseFolded(),linkedValue_->at(i));
                 dataSourceAvailable_ = true;
             }
         } catch (const std::exception& error) {
@@ -2879,15 +2883,19 @@ void AccessFormPreview::loadRecord() {
     initializeControlDefaults(false);
     applyControlStates();
     for(auto child:subforms_)if(child && child->linkedSubform_) {
-        const auto& link=*child->linkedSubform_;std::optional<QVariant> master;
-        const int row=currentRecordIndex_-1,field=columnIndex(link.masterField,dataColumns_);
-        if(dataSourceAvailable_ && layout_.recordSource.trimmed()==link.masterTable && row>=0 && row<recordRows_.size() && field>=0) {
-            master=linaccess::checkedLinkedMasterValue(recordRows_[row].value(field),link);
+        const auto& link=*child->linkedSubform_;std::optional<QList<QVariant>> master;
+        const int row=currentRecordIndex_-1;
+        if(dataSourceAvailable_ && layout_.recordSource.trimmed()==link.masterTable && row>=0 && row<recordRows_.size()) {
+            QList<QVariant> values;for(const auto& pair:link.pairs) {
+                const int field=columnIndex(pair.master,dataColumns_);if(field<0)break;
+                const auto value=linaccess::checkedLinkedMasterValue(recordRows_[row].value(field),pair.text);if(!value)break;values.append(*value);
+            }
+            if(values.size()==link.pairs.size())master=values;
         }
         if(child->linkedValue_!=master) {
             if(child->dirty_) {child->status_->setText("Hauptdatensatz geändert: Entwurf erhalten; zum ursprünglichen Datensatz zurückkehren oder Änderung rückgängig machen.");continue;}
             child->linkedValue_=master;
-            if(link.editExisting)child->recordParameters_->values[link.parameterName]=master?*master:QVariant{};
+            if(link.editExisting)for(int i=0;i<link.pairs.size();++i)child->recordParameters_->values[link.pairs[i].parameter]=master?master->at(i):QVariant{};
             child->loadRecords();
             // Exactly one accepted relink decision owns Current dispatch;
             // loadRecords itself is also used for saves and startup.
@@ -3000,15 +3008,20 @@ void AccessFormPreview::checkPhysicalRecordSource() const {
     const auto source=physicalFormTable_;QSqlQuery query(db_);
     if(linkedSubform_ && linkedSubform_->editExisting && (dirty_ || recordCommandRunning_)) {
         const auto& link=*linkedSubform_;
-        (void)linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,true,link.addNew,link.deleteExisting);
+        const auto verified=linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,true,link.addNew,link.deleteExisting);
+        if(verified.querySource!=link.querySource || verified.pairs!=link.pairs)throw linaccess::VbaRuntimeError(3420,"Linked key definition changed; reopen the parent");
         const AccessFormPreview* parent=nullptr;for(auto* widget=parentWidget();widget;widget=widget->parentWidget())if((parent=dynamic_cast<const AccessFormPreview*>(widget)))break;
         if(!parent || !parent->dataSourceAvailable_ || parent->layout_.recordSource.trimmed()!=link.masterTable || !linkedValue_)throw linaccess::VbaRuntimeError(3420,"Linked master is unavailable");
-        const int row=parent->currentRecordIndex_-1,field=columnIndex(link.masterField,parent->dataColumns_);
-        if(row<0 || row>=parent->recordRows_.size() || field<0)throw linaccess::VbaRuntimeError(3420,"Linked master is not persisted");
-        const auto value=linaccess::checkedLinkedMasterValue(parent->recordRows_[row].value(field),link);
-        if(value!=linkedValue_)throw linaccess::VbaRuntimeError(3420,"Linked master changed");
-        if(!query.prepare("SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+sqlIdentifier(link.masterField)+" COLLATE BINARY IS ?"))throw linaccess::VbaRuntimeError(3146,"Linked master proof unavailable");
-        query.addBindValue(*linkedValue_);if(!query.exec() || !query.next())throw linaccess::VbaRuntimeError(3420,"Linked master no longer exists");query.finish();
+        const int row=parent->currentRecordIndex_-1;
+        if(row<0 || row>=parent->recordRows_.size())throw linaccess::VbaRuntimeError(3420,"Linked master is not persisted");
+        QStringList predicates;for(int i=0;i<link.pairs.size();++i) {
+            const auto& pair=link.pairs[i];const int field=columnIndex(pair.master,parent->dataColumns_);if(field<0)throw linaccess::VbaRuntimeError(3420,"Linked master field is unavailable");
+            const auto value=linaccess::checkedLinkedMasterValue(parent->recordRows_[row].value(field),pair.text);
+            if(!value || *value!=linkedValue_->at(i))throw linaccess::VbaRuntimeError(3420,"Linked master changed");
+            predicates.append(sqlIdentifier(pair.master)+" COLLATE BINARY IS ?");
+        }
+        if(!query.prepare("SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+predicates.join(" AND ")))throw linaccess::VbaRuntimeError(3146,"Linked master proof unavailable");
+        for(const auto& value:*linkedValue_)query.addBindValue(value);if(!query.exec() || !query.next())throw linaccess::VbaRuntimeError(3420,"Linked master no longer exists");query.finish();
     }
     if(layout_.nativeQueryUpdateOnly){
         const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed(),recordParameters_?&recordParameters_->values:nullptr);
@@ -3042,7 +3055,7 @@ QSet<QString> AccessFormPreview::protectedFormFields() const {
         if(index.count()==0) throw linaccess::VbaRuntimeError(3251,"Form query primary key unavailable");
         for(int i=0;i<index.count();++i)result.insert(index.fieldName(i).toCaseFolded());
     }
-    if(linkedSubform_ && linkedSubform_->editExisting)result.insert(linkedSubform_->childField.toCaseFolded());
+    if(linkedSubform_ && linkedSubform_->editExisting)for(const auto& pair:linkedSubform_->pairs)result.insert(pair.child.toCaseFolded());
     if(layout_.nativeQueryUpdateOnly) {
         QSet<QString> visible;
         for(int i=0;i<queryWritePhysicalFields_.size();++i)
@@ -3099,7 +3112,7 @@ bool AccessFormPreview::saveRecord() {
         if (!widget || fieldIndex < 0) continue;
         const auto column = sqlIdentifier(physicalFormField(dataColumns_[fieldIndex]));
         if (columns.contains(column)) continue;
-        if(linkedSubform_ && currentRecordIndex_==0 && physicalFormField(dataColumns_[fieldIndex]).compare(linkedSubform_->childField,Qt::CaseInsensitive)==0)continue;
+        if(linkedSubform_ && currentRecordIndex_==0 && std::any_of(linkedSubform_->pairs.cbegin(),linkedSubform_->pairs.cend(),[&](const auto& pair){return physicalFormField(dataColumns_[fieldIndex]).compare(pair.child,Qt::CaseInsensitive)==0;}))continue;
         try {
             const auto value=getFieldValue(control.name.toUtf8().toStdString());
             if(layout_.nativeQueryUpdateOnly && currentRecordIndex_>0) {
@@ -3135,8 +3148,8 @@ bool AccessFormPreview::saveRecord() {
     }
     if(linkedSubform_ && currentRecordIndex_==0) {
         if(!linkedSubform_->addNew || !linkedValue_)return false;
-        const auto column=sqlIdentifier(linkedSubform_->childField);if(columns.contains(column))return false;
-        columns.append(column);placeholders.append("?");values.append(*linkedValue_);
+        for(int i=0;i<linkedSubform_->pairs.size();++i) {const auto column=sqlIdentifier(linkedSubform_->pairs[i].child);if(columns.contains(column))return false;
+            columns.append(column);placeholders.append("?");values.append(linkedValue_->at(i));}
     }
     if(currentRecordIndex_==0) for(auto it=tableLiteralDefaults_.cbegin();it!=tableLiteralDefaults_.cend();++it) if(dataTypes_.value(it.key()).contains("DATE",Qt::CaseInsensitive)) {
         const int index=columnIndex(it.key(),dataColumns_);if(index<0) continue;const auto column=sqlIdentifier(dataColumns_[index]);if(columns.contains(column)) continue;columns.append(column);placeholders.append("?");values.append(it.value());

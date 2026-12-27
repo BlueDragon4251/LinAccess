@@ -374,3 +374,12 @@ case, quoted characters and empty text distinct from Null. Existing-row
 updates and inserted membership use the checked Text parameter path;
 read-only selection quotes the raw value as one literal. Text-link query
 projections and general Jet locale/collation parity remain unsupported.
+
+Native direct master/detail links also accept up to eight simple field names
+separated by semicolons in each link property. Each master component must
+belong to the complete, non-Null primary key and match the corresponding
+physical child field type. All comparisons are conjunctive; the same complete
+tuple guards existing-row writes, inserts and confirmed deletion. Text
+components use the exact BINARY subset described above; a missing/invalid
+component supplies no records. Composite query-derived links, nullable master
+keys and arbitrary control/expression links remain unsupported.
