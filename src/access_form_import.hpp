@@ -60,7 +60,7 @@ struct AccessVisualControl {
     QString sourceObject;
     QString linkMasterFields;
     QString linkChildFields;
-    bool nativeLinkedEditExisting{};
+    bool nativeLinkedEditExisting{},nativeLinkedAddNew{};
     QString section;
     QString onClick;
     QString onChange;

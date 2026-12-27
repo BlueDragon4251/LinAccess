@@ -327,3 +327,11 @@ the write against concurrent modifications. Parent navigation must first
 save the child's pending edits; a failed child save prevents the parent
 from advancing. Child insertion, deletion and arbitrary source/overlay
 changes remain refused. The existing read-only default is unchanged.
+
+A separate opt-in for linked insertion supplies the current persisted
+master key internally in each new child row and leaves its link field
+read-only. A missing/new master disables the child New Record placeholder.
+The same checked physical transaction revalidates the parent and the
+inserted row's actual link after database triggers; a redirected row
+rolls back. Ordinary child defaults and AutoNumber handling remain in use.
+Deletion, DataEntry and bulk PasteAppend are still refused in this subset.

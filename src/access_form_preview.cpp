@@ -1393,7 +1393,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     if(linkedSubform_) {
         if(!embedded || dataMode!=2 || layout_.kind!=linaccess::AccessDocumentKind::Form || layout_.recordSource.trimmed()!=linkedSubform_->childTable || recordParameters_ || layout_.nativeQueryUpdateOnly)throw linaccess::VbaRuntimeError(3251,"Invalid linked subform");
         if(linkedSubform_->editExisting) {
-            if(!layout_.allowEdits || layout_.recordsetType!=0 || linkedSubform_->querySource.isEmpty())throw linaccess::VbaRuntimeError(3251,"Linked child does not permit existing row editing");
+            if(!layout_.allowEdits || (linkedSubform_->addNew && !layout_.allowAdditions) || layout_.recordsetType!=0 || linkedSubform_->querySource.isEmpty())throw linaccess::VbaRuntimeError(3251,"Linked child does not permit existing row editing");
             // The existing checked single-table query path already enforces
             // exact parameter membership and transactional old-row guards.
             layout_.recordSource=linkedSubform_->querySource;layout_.nativeQueryUpdateOnly=true;layout_.nativeQueryFullWrites=false;
@@ -2038,7 +2038,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if(linked) {
                     if(!nativeChild || childActions || childLayout.nativeQueryUpdateOnly || childLayout.dataEntry || childLayout.filterOnLoad || childLayout.orderByOnLoad ||
                         !childLayout.events.isEmpty() || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat native browsing form");
-                    link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting);
+                    link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting,control.nativeLinkedAddNew);
                 }
                 auto* child=new AccessFormPreview(name,definition,code,db_,canvas,true,{}, {},0,linked?2:-1,{}, {},{},link);
                 if (child->cancelledByOpen()) { delete child; throw linaccess::VbaRuntimeError(2501,"Subform opening cancelled"); }
@@ -2440,6 +2440,7 @@ bool AccessFormPreview::advanceTabFocus(bool next) {
 }
 
 void AccessFormPreview::loadRecords() {
+    if(linkedSubform_)layout_.allowAdditions=linkedSubform_->addNew && linkedValue_.has_value();
     reportAggregateValues_.clear();loadedReportSourceSql_.clear();
     if (reportPageView_) reportPageView_->setProperty("la_report_pages_valid",false);
     recordsetSnapshot_.reset();
@@ -2565,7 +2566,8 @@ void AccessFormPreview::loadRecords() {
                 if (query.lastError().isValid()) throw std::runtime_error("Record source read interrupted");
                 query.finish();
                 if(layout_.nativeQueryUpdateOnly && dataTruncated_) throw linaccess::VbaRuntimeError(3035,"Incomplete editable form query");
-                if(directTable_ && (!layout_.nativeQueryUpdateOnly || layout_.nativeQueryFullWrites)) tableLiteralDefaults_=linaccess::nativeTableLiteralDefaults(db_,physicalFormTable_);
+                if(directTable_ && (!layout_.nativeQueryUpdateOnly || layout_.nativeQueryFullWrites || (linkedSubform_ && linkedSubform_->addNew))) tableLiteralDefaults_=linaccess::nativeTableLiteralDefaults(db_,physicalFormTable_);
+                if(linkedSubform_ && layout_.allowAdditions && linkedValue_)tableLiteralDefaults_.insert(linkedSubform_->childField.toCaseFolded(),*linkedValue_);
                 dataSourceAvailable_ = true;
             }
         } catch (const std::exception& error) {
@@ -2737,7 +2739,7 @@ void AccessFormPreview::setDataEntryState(bool enabled) {
 }
 
 void AccessFormPreview::setAdditionPolicy(bool enabled) {
-    if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
+    if(linkedSubform_) {if(enabled!=layout_.allowAdditions)throw linaccess::VbaRuntimeError(3251,"Linked subform insertion policy is set in the design");return;}
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"AllowAdditions requires a form");
     if(recordCommandRunning_ || changingDataEntry_) throw linaccess::VbaRuntimeError(3251,"Changing addition policy during record command unsupported");
     if(enabled && layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites) throw linaccess::VbaRuntimeError(3251,"Limited query update form does not support new records");
@@ -2975,7 +2977,7 @@ void AccessFormPreview::checkPhysicalRecordSource() const {
     const auto source=physicalFormTable_;QSqlQuery query(db_);
     if(linkedSubform_ && linkedSubform_->editExisting && dirty_) {
         const auto& link=*linkedSubform_;
-        (void)linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,true);
+        (void)linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,true,link.addNew);
         const AccessFormPreview* parent=nullptr;for(auto* widget=parentWidget();widget;widget=widget->parentWidget())if((parent=dynamic_cast<const AccessFormPreview*>(widget)))break;
         if(!parent || !parent->dataSourceAvailable_ || parent->layout_.recordSource.trimmed()!=link.masterTable || !linkedValue_)throw linaccess::VbaRuntimeError(3420,"Linked master is unavailable");
         const int row=parent->currentRecordIndex_-1,field=columnIndex(link.masterField,parent->dataColumns_);
@@ -3072,6 +3074,7 @@ bool AccessFormPreview::saveRecord() {
         if (!widget || fieldIndex < 0) continue;
         const auto column = sqlIdentifier(physicalFormField(dataColumns_[fieldIndex]));
         if (columns.contains(column)) continue;
+        if(linkedSubform_ && currentRecordIndex_==0 && physicalFormField(dataColumns_[fieldIndex]).compare(linkedSubform_->childField,Qt::CaseInsensitive)==0)continue;
         try {
             const auto value=getFieldValue(control.name.toUtf8().toStdString());
             if(layout_.nativeQueryUpdateOnly && currentRecordIndex_>0) {
@@ -3104,6 +3107,11 @@ bool AccessFormPreview::saveRecord() {
         const int index=columnIndex(it.key(),dataColumns_);if(index<0 || generated.contains(it.key())) {status_->setText("Geändertes Datensatzfeld ist nicht verfügbar oder schreibgeschützt.");return false;}
         const auto column=sqlIdentifier(physicalFormField(dataColumns_[index]));if(columns.contains(column)) {status_->setText("Mehrdeutige Datensatzfeldänderung.");return false;}
         columns.append(column);placeholders.append("?");values.append(it.value());
+    }
+    if(linkedSubform_ && currentRecordIndex_==0) {
+        if(!linkedSubform_->addNew || !linkedValue_)return false;
+        const auto column=sqlIdentifier(linkedSubform_->childField);if(columns.contains(column))return false;
+        columns.append(column);placeholders.append("?");values.append(*linkedValue_);
     }
     if(currentRecordIndex_==0) for(auto it=tableLiteralDefaults_.cbegin();it!=tableLiteralDefaults_.cend();++it) if(dataTypes_.value(it.key()).contains("DATE",Qt::CaseInsensitive)) {
         const int index=columnIndex(it.key(),dataColumns_);if(index<0) continue;const auto column=sqlIdentifier(dataColumns_[index]);if(columns.contains(column)) continue;columns.append(column);placeholders.append("?");values.append(it.value());
@@ -3152,7 +3160,7 @@ bool AccessFormPreview::saveRecord() {
             }
         }
         query.prepare("UPDATE main."+sqlIdentifier(table)+" SET "+assignments.join(',')+" WHERE "+criteria+" RETURNING "+sqlIdentifier(recordIdentity_));
-    } else if(layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites) {status_->setText("Gefiltertes Abfrageformular unterstützt keine neuen Datensätze.");return false;}
+    } else if(layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites && !(linkedSubform_ && linkedSubform_->addNew && linkedValue_)) {status_->setText("Gefiltertes Abfrageformular unterstützt keine neuen Datensätze.");return false;}
     else if (columns.empty()) query.prepare("INSERT INTO main."+sqlIdentifier(table)+" DEFAULT VALUES RETURNING "+sqlIdentifier(recordIdentity_));
     else query.prepare("INSERT INTO main." + sqlIdentifier(table) + " (" + columns.join(',') + ") VALUES (" + placeholders.join(',') + ") RETURNING "+sqlIdentifier(recordIdentity_));
     for (const auto& value : values) query.addBindValue(value);
@@ -3165,7 +3173,8 @@ bool AccessFormPreview::saveRecord() {
         try {checkPhysicalRecordSource();}
         catch(const std::exception& error) {status_->setText(QString::fromUtf8(error.what()));return false;}
         QSqlQuery rowProof(db_);
-        if(!rowProof.prepare("SELECT 1 FROM main."+sqlIdentifier(table)+" WHERE "+sqlIdentifier(recordIdentity_)+"=?")) return false;
+        const auto membership=linkedSubform_?" AND ("+queryWritePredicate_+")":QString{};
+        if(!rowProof.prepare("SELECT 1 FROM main."+sqlIdentifier(table)+" WHERE "+sqlIdentifier(recordIdentity_)+"=?"+membership)) return false;
         rowProof.addBindValue(savedId);
         if(!rowProof.exec() || !rowProof.next()) {status_->setText("Gespeicherte Quellenidentität nicht mehr vorhanden.");return false;}
         rowProof.finish();

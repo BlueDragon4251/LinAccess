@@ -4242,8 +4242,30 @@ End Sub)VBA");
     assert(editableChild->hasUnsavedChanges() && check.exec("SELECT note FROM author_link_child WHERE id=1") && check.next() && check.value(0).toString()=="A1 linked edit");check.finish();
     assert(check.exec("INSERT INTO author_link_master VALUES(1,'A')"));check.finish();makePreviewFormObject(*editableChild)->member("Undo",{});
     assert(editableParent->close());dispose();assert(window.deleteDatabaseObject(2,"Native linked editable parent").value("error").toInt()==0);
-    assert(window.deleteDatabaseObject(2,"Native linked child").value("error").toInt()==0);
-    assert(check.exec("SELECT count(*) FROM author_link_child") && check.next() && check.value(0).toInt()==5);check.finish();assert(check.exec("DROP TABLE author_link_child"));assert(check.exec("DROP TABLE author_link_master"));check.finish();
+    // Explicit linked insert supplies the active master key itself, not
+    // a writable field value or a default from a previous master.
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native linked inserting parent");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_link_master");
+        QTimer::singleShot(0,designer,[&] {
+            auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-form-controls-editor");auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");editor->findChild<QPushButton*>("native-form-controls-add")->click();
+            qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("Subform");grid->item(0,1)->setText("LinkedInsert");grid->item(0,6)->setText("12000");grid->item(0,7)->setText("9000");grid->item(0,17)->setText("Native linked child");grid->item(0,18)->setText("id");grid->item(0,19)->setText("parent_id");auto* edit=qobject_cast<QCheckBox*>(grid->cellWidget(0,20));auto* add=qobject_cast<QCheckBox*>(grid->cellWidget(0,21));assert(edit && add && !edit->isChecked() && !add->isChecked());edit->setChecked(true);add->setChecked(true);editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-form-controls")->click();designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    assert(QJsonDocument::fromJson(definition("form","Native linked inserting parent")).object().value("controls").toArray()[0].toObject().value("link_add_new").toBool());
+    assert(check.exec("CREATE TRIGGER author_link_redirect AFTER INSERT ON author_link_child WHEN NEW.note='relink attempt' BEGIN UPDATE author_link_child SET parent_id=99 WHERE id=NEW.id; END"));check.finish();
+    open("form","Native linked inserting parent");auto insertingParent=locate("Native linked inserting parent");assert(insertingParent);auto* insertingChild=dynamic_cast<AccessFormPreview*>(insertingParent->findChild<QWidget*>("access-control-LinkedInsert"));assert(insertingChild && insertingChild->hasDataSource());
+    auto* insertingMaster=insertingParent->findChild<QComboBox*>("access-record-selector");auto* insertingSelector=insertingChild->findChild<QComboBox*>("access-record-selector");auto* insertingNote=insertingChild->findChild<QLineEdit*>("access-control-note");auto* insertingKey=insertingChild->findChild<QLineEdit*>("access-control-parent_id");auto* insertingSave=insertingChild->findChild<QPushButton*>("access-save-record");assert(insertingMaster && insertingSelector && insertingNote && insertingKey && insertingSave);
+    insertingSelector->setCurrentIndex(0);assert(insertingSelector->currentIndex()==0 && insertingKey->isReadOnly() && insertingKey->text()=="1");
+    insertingNote->setFocus();QTest::keyClicks(insertingNote,"A new child");QTest::mouseClick(insertingSave,Qt::LeftButton);
+    assert(!insertingChild->hasUnsavedChanges() && check.exec("SELECT parent_id FROM author_link_child WHERE note='A new child'") && check.next() && check.value(0).toInt()==1 && !check.next());check.finish();
+    insertingMaster->setCurrentIndex(2);insertingSelector->setCurrentIndex(0);assert(insertingKey->text()=="2");
+    insertingNote->setFocus();QTest::keyClicks(insertingNote,"relink attempt");QTest::mouseClick(insertingSave,Qt::LeftButton);assert(insertingChild->hasUnsavedChanges());
+    assert(check.exec("SELECT count(*) FROM author_link_child WHERE note='relink attempt'") && check.next() && check.value(0).toInt()==0);check.finish();
+    makePreviewFormObject(*insertingChild)->member("Undo",{});insertingSelector->setCurrentIndex(0);insertingNote->setFocus();insertingNote->selectAll();QTest::keyClicks(insertingNote,"B new child");QTest::mouseClick(insertingSave,Qt::LeftButton);
+    assert(!insertingChild->hasUnsavedChanges() && check.exec("SELECT parent_id FROM author_link_child WHERE note='B new child'") && check.next() && check.value(0).toInt()==2 && !check.next());check.finish();
+    insertingMaster->setCurrentIndex(0);assert(insertingSelector->count()==1 && !insertingSave->isEnabled() && !makePreviewFormObject(*insertingChild)->member("AllowAdditions",{}).truthy());
+    assert(insertingParent->close());dispose();assert(window.deleteDatabaseObject(2,"Native linked inserting parent").value("error").toInt()==0);assert(window.deleteDatabaseObject(2,"Native linked child").value("error").toInt()==0);
+    assert(check.exec("SELECT count(*) FROM author_link_child") && check.next() && check.value(0).toInt()==7);check.finish();assert(check.exec("DROP TABLE author_link_child"));assert(check.exec("DROP TABLE author_link_master"));check.finish();
 
 
 

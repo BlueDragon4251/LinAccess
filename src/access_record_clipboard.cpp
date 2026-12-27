@@ -75,6 +75,7 @@ void AccessFormPreview::copyCurrentRecord() {
 }
 
 void AccessFormPreview::pasteAppendRecord() {
+    if(linkedSubform_)throw linaccess::VbaRuntimeError(3251,"Linked form bulk append requires a separate checked insertion path");
     using linaccess::VbaValue;
     if (recordCommandRunning_ || layout_.kind!=linaccess::AccessDocumentKind::Form || !layout_.allowAdditions || !directTable_ || !dataSourceAvailable_)
         throw VbaRuntimeError(2046,"Record append unavailable");

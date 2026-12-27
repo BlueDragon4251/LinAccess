@@ -29,7 +29,7 @@
 namespace linaccess {
 namespace {
 const QStringList types{"TextBox","Label","CommandButton","CheckBox","ComboBox","ListBox","OptionGroup","Subform"};
-const QStringList keys{"type","name","caption","control_source","left","top","width","height","row_source_type","row_source","onclick","column_count","bound_column","column_widths","default_value","format","input_mask","source_object","link_master_field","link_child_field","link_edit_existing"};
+const QStringList keys{"type","name","caption","control_source","left","top","width","height","row_source_type","row_source","onclick","column_count","bound_column","column_widths","default_value","format","input_mask","source_object","link_master_field","link_child_field","link_edit_existing","link_add_new"};
 const QStringList stateKeys{"visible","enabled","locked","tab_stop","tab_index","tag"};
 const QStringList styleKeys{"font","fore_color","back_color","back_style","text_align"};
 class ControlPropertyDelegate final:public QStyledItemDelegate {
@@ -97,6 +97,8 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         }
         const auto editLink=object.value("link_edit_existing");if(!editLink.isUndefined() && !editLink.isBool())throw VbaRuntimeError(5,"Invalid linked subform edit setting");
         if(editLink.toBool() && (!subform || linkMaster.isEmpty() || linkChild.isEmpty()))throw VbaRuntimeError(3251,"Linked edits require a native linked subform");
+        const auto addLink=object.value("link_add_new");if(!addLink.isUndefined() && !addLink.isBool())throw VbaRuntimeError(5,"Invalid linked insertion setting");
+        if(addLink.toBool() && !editLink.toBool())throw VbaRuntimeError(3251,"Linked insertion requires existing row editing");
         const auto optionValue=object.value("options");QJsonArray options;
         if(optionGroup) {
             if(!optionValue.isArray() || optionValue.toArray().size()<2 || optionValue.toArray().size()>16)throw VbaRuntimeError(5,"OptionGroup requires two to sixteen options");
@@ -150,6 +152,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(subform)lines<<"            SourceObject = "+quoted("Form."+nativeSubformName(sourceObject));
         if(!linkMaster.isEmpty())lines<<"            LinkMasterFields = "+quoted(linkMaster)<<"            LinkChildFields = "+quoted(linkChild);
         if(editLink.toBool())lines<<"            LinAccessLinkEditExisting = -1";
+        if(addLink.toBool())lines<<"            LinAccessLinkAddNew = -1";
         if(!defaultValue.isEmpty()) lines<<"            DefaultValue = "+quoted(defaultValue);
         if(!format.isEmpty()) lines<<"            Format = "+quoted(format);
         if(!inputMask.isEmpty()) lines<<"            InputMask = "+quoted(inputMask);
@@ -211,14 +214,14 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
     QObject stateConnections; // Disconnect before stack callbacks and child widgets are destroyed.
     auto refreshStates=std::make_shared<std::function<void()>>();
     auto refreshStyle=std::make_shared<std::function<void()>>();
-    auto* grid=new QTableWidget(0,keys.size(),&dialog);grid->setObjectName("native-form-controls-grid");grid->setItemDelegate(new ControlPropertyDelegate(grid));grid->setHorizontalHeaderLabels({"Typ","Name","Beschriftung","Steuerelementinhalt","Links","Oben","Breite","Höhe","Herkunftsart","Datensatzherkunft","Beim Klicken","Spaltenanzahl","Gebundene Spalte","Spaltenbreiten","Standardwert","Format","Eingabemaske","Unterformular (Formularname)","Hauptfeld (Verknüpfung)","Kindfeld (Verknüpfung)","Verknüpfte Zeilen ändern"});grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);layout->addWidget(grid);
+    auto* grid=new QTableWidget(0,keys.size(),&dialog);grid->setObjectName("native-form-controls-grid");grid->setItemDelegate(new ControlPropertyDelegate(grid));grid->setHorizontalHeaderLabels({"Typ","Name","Beschriftung","Steuerelementinhalt","Links","Oben","Breite","Höhe","Herkunftsart","Datensatzherkunft","Beim Klicken","Spaltenanzahl","Gebundene Spalte","Spaltenbreiten","Standardwert","Format","Eingabemaske","Unterformular (Formularname)","Hauptfeld (Verknüpfung)","Kindfeld (Verknüpfung)","Verknüpfte Zeilen ändern","Verknüpfte Zeilen hinzufügen"});grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);layout->addWidget(grid);
     const auto append=[&](const QJsonObject& object) {
         const int row=grid->rowCount();grid->insertRow(row);
         for(int column=0;column<keys.size();++column) {
             if(column==0 || column==8) {auto* combo=new QComboBox(grid);combo->addItems(column==0 ? types : QStringList{"Table/Query","Value List"});combo->setCurrentText(object.value(keys[column]).toString(column==0 ? "TextBox" : "Table/Query"));grid->setCellWidget(row,column,combo);
                 if(column==0) QObject::connect(combo,&QComboBox::currentTextChanged,&stateConnections,[grid,combo,refreshStates,refreshStyle] {for(int index=0;index<grid->rowCount();++index) if(grid->cellWidget(index,0)==combo) {grid->setCurrentCell(index,0);break;}if(*refreshStates) (*refreshStates)();if(*refreshStyle) (*refreshStyle)();});
             }
-            else if(column==20) {auto* edit=new QCheckBox(grid);edit->setChecked(object.value("link_edit_existing").toBool());edit->setToolTip("Bestehende verknüpfte Kinddatensätze bearbeiten; neue und gelöschte Datensätze bleiben gesperrt.");grid->setCellWidget(row,column,edit);}
+            else if(column==20 || column==21) {auto* edit=new QCheckBox(grid);edit->setChecked(object.value(keys[column]).toBool());edit->setToolTip(column==20?"Bestehende verknüpfte Kinddatensätze bearbeiten.":"Neue Kinddatensätze mit dem Hauptschlüssel hinzufügen. Erfordert Bearbeiten.");grid->setCellWidget(row,column,edit);}
             else {const int defaults[]{240,240+(static_cast<int>(fields.size())+row)*420,2200,300};const auto value=object.contains(keys[column]) ? object.value(keys[column]) : column>=4 && column<=7 ? QJsonValue(defaults[column-4]) : column==11 || column==12 ? QJsonValue(1) : QJsonValue(QString{});auto* item=new QTableWidgetItem(value.isDouble() ? QString::number(value.toInt()) : value.toString());grid->setItem(row,column,item);}
         }
         QJsonObject state;for(const auto& key:stateKeys) if(object.contains(key)) state.insert(key,object.value(key));grid->item(row,1)->setData(Qt::UserRole,state);
@@ -313,7 +316,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
                 for(int column=0;column<keys.size();++column) {
                     if(column==0 || column==8) object.insert(keys[column],qobject_cast<QComboBox*>(grid->cellWidget(row,column))->currentText());
                     else if((column>=4 && column<=7) || column==11 || column==12) {bool valid=false;const auto number=grid->item(row,column)->text().toInt(&valid);if(!valid) throw VbaRuntimeError(5,"Position, Größe und Spaltenangaben müssen ganze Werte sein.");object.insert(keys[column],number);}
-                    else if(column==20) {if(qobject_cast<QCheckBox*>(grid->cellWidget(row,column))->isChecked())object.insert(keys[column],true);}
+                    else if(column==20 || column==21) {if(qobject_cast<QCheckBox*>(grid->cellWidget(row,column))->isChecked())object.insert(keys[column],true);}
                     else if(column<17 || !grid->item(row,column)->text().isEmpty())object.insert(keys[column],grid->item(row,column)->text());
                 }
                 const auto state=grid->item(row,1)->data(Qt::UserRole).toJsonObject();const auto type=object.value("type").toString();
