@@ -36,18 +36,27 @@ Tests exercise both join directions, actual named QueryDef parameters,
 a zero-match action, duplicate-source rollback, rejection of disjunctions/
 negation/ambiguous BETWEEN, and unchanged main and TEMP rows after refusal.
 
-For tables storing Currency ticks the entire WHERE still must be the
-qualified presence check, with no additional criteria. This lane also requires two physical
-tables, one qualified equality, qualified direct field copies of matching types,
-and a direct integer or date field for the presence test. Physical `CURRENCY_TICKS`
-source-to-target assignments of the same proven storage type now preserve the
-signed 64-bit integer representation, including values beyond Double precision
-and NULL. The actual candidate value is checked inside the atomic UPDATE before
-SQLite can coerce it; a non-integer value raises error 13 and rolls back all
-assignments. Conflicting candidate values continue to raise 3251 atomically.
-Currency join/presence operands, arithmetic, mixed storage, views, and generated
-fields remain unsupported in this checked lane. The checked INNER JOIN path
-still requires no WHERE clause.
+For tables storing Currency ticks the checked lane requires two physical
+tables, one direct qualified equality of matching non-Currency types and
+qualified direct field copies of matching types. The WHERE may now contain
+bounded conjunctions/disjunctions of direct non-Currency comparisons,
+including matching-type field-to-field comparisons, signed Long literals for
+integer fields, and direct `IS NULL`/`IS NOT NULL` checks. An optional-side
+target still requires a mandatory qualified non-null target predicate;
+a disjunctive bypass is not accepted. The preserved outer side does not
+require that presence predicate: missing source matches can supply NULL.
+Physical `CURRENCY_TICKS` source-to-target assignments of the same proven
+storage type preserve the signed 64-bit integer representation, including
+values beyond Double precision and NULL. The actual candidate value is checked
+inside the atomic UPDATE before SQLite can coerce it; a non-integer value raises
+error 13 and rolls back all assignments. Conflicting candidate values continue
+to raise 3251 atomically. The checked filters additionally support declared integer and DateTime
+parameters on the right side of compatible direct non-Currency comparisons.
+The canonical parameter name/type/binding and direct-use flags are verified
+against the compiled source before execution. NULL parameters retain SQL
+three-valued selection semantics. Currency join/predicate operands, Currency
+parameters, computed expressions, mixed storage, views and generated fields
+remain unsupported.
 
 FULL joins, multiple joins or targets, saved-query targets and unavailable
 row identities remain unsupported. A missing target gives error 3078. A
@@ -65,3 +74,15 @@ The application rebuild and existing joined-update contracts passed locally.
 The actual original Kassa query inventory also passed (110.71 seconds total
 for both targets), maintaining the documented 78 standalone executions;
 full Access 2003 updateability and Windows reference parity remain open.
+
+The checked-lane filter regression exercises exact signed Currency values,
+INNER WHERE, RIGHT JOIN with mandatory presence plus an OR group, LEFT
+JOIN preserved target with a missing source (NULL), and the unchanged source
+identity and unsafe predicate refusals. The actual named QueryDef also checks
+Long and DateTime filters on the nullable side, exact maximum Currency copy,
+NULL parameter selects no rows, and refusal of a forged parameter type or a
+Currency parameter in an ordinary comparison. Local joined_update_contracts
+passed on the combined scope (0.28 seconds).
+
+On the combined final local build the original Kassa query inventory
+passed (112.49 seconds), with the original coverage count unchanged.

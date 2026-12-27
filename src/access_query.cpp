@@ -1673,7 +1673,7 @@ QString updateSourceText(const QVector<Token>& tokens,qsizetype begin,qsizetype 
     }
     return parts.join(' ');
 }
-AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start,const QSqlDatabase* checkedDb=nullptr,QVector<qsizetype>* exactCurrencyAssignments=nullptr) {
+AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start,const QSqlDatabase* checkedDb=nullptr,QVector<qsizetype>* exactCurrencyAssignments=nullptr,const QVector<AccessQueryParameter>* checkedParameters=nullptr) {
     const auto word=[&](qsizetype index,const char* value) { return index<tokens.size() && tokens[index].kind==Token::Word && tokens[index].value.compare(value,Qt::CaseInsensitive)==0; };
     const auto name=[&](qsizetype index) { return index<tokens.size() && (tokens[index].kind==Token::Word || tokens[index].kind==Token::Identifier); };
     const auto check=[](bool valid) { if (!valid) throw VbaRuntimeError(3251,"Joined UPDATE shape unsupported"); };
@@ -1709,8 +1709,7 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
         if (!depth && word(where,"WHERE")) break;
     }
     // Recognize an exact qualified presence test, including the legacy
-    // parentheses around its field/predicate. Keep this strict form for the
-    // separate exact-Currency action lane.
+    // parentheses around its field/predicate.
     const auto notNullFieldIn=[&](qsizetype begin,qsizetype finish) -> qsizetype {
         auto i=begin;
         const auto skip=[&](const char* punctuation) {
@@ -1728,7 +1727,6 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
         const auto remaining=skip(")");
         return i==finish && closes+remaining==opens ? field : -1;
     };
-    const auto notNullField=notNullFieldIn(where+1,end);
     // A qualified presence test is also sufficient when it is a mandatory
     // conjunct of the entire predicate. Do not treat arbitrary mentions of
     // IS NOT NULL as proof: an OR branch, a negation, a BETWEEN separator
@@ -1779,8 +1777,7 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
         return type;
     };
     if(checkedDb) {
-        check(start==0 && word(0,"UPDATE") && ((side==JoinSide::Inner && where==end) ||
-            (side!=JoinSide::Inner && notNullField>=0)));
+        check(word(start,"UPDATE") && (start==0 || (word(0,"PARAMETERS") && checkedParameters)));
         for(const auto& relation:{left,right}) {
             QSqlQuery query(*checkedDb);
             query.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
@@ -1807,6 +1804,71 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
         }
         check(set-position==8 && symbol(tokens[position+4],"="));
         const auto joinType=directType(position+1);check(joinType!="CURRENCY_TICKS" && joinType==directType(position+5));
+        // The checked money lane can now retain ordinary direct predicates
+        // without ever exposing raw money ticks to SQL coercion. No computed
+        // fields, arbitrary functions, subqueries, or Currency operands are
+        // used as selection proof. The emitted predicate remains unchanged.
+        const auto strip=[&](qsizetype first,qsizetype last) {
+            while(first<last && symbol(tokens[first],"(")) {
+                int depth=0;qsizetype close=-1;
+                for(auto i=first;i<last;++i) {
+                    if(symbol(tokens[i],"(")) ++depth;
+                    else if(symbol(tokens[i],")") && --depth==0) {close=i;break;}
+                }
+                if(close!=last-1) break;++first;--last;
+            }
+            return qMakePair(first,last);
+        };
+        const auto typeOf=[&](qsizetype first,qsizetype last) {
+            const auto part=strip(first,last);first=part.first;last=part.second;
+            if(last-first!=3 || !name(first) || !symbol(tokens[first+1],".") || !name(first+2)) return QString{};
+            const auto type=directTypes.value(tokens[first].value.toCaseFolded()).value(tokens[first+2].value.toCaseFolded());
+            return type=="CURRENCY_TICKS" ? QString{} : type;
+        };
+        const auto integerConstant=[&](qsizetype first,qsizetype last) {
+            const auto part=strip(first,last);first=part.first;last=part.second;bool negative=false;
+            if(last-first==2 && (symbol(tokens[first],"-") || symbol(tokens[first],"+"))) {negative=symbol(tokens[first],"-");++first;}
+            if(last-first!=1 || tokens[first].kind!=Token::Other || tokens[first].value.isEmpty()) return false;
+            for(const auto ch:tokens[first].value) if(ch<'0' || ch>'9') return false;
+            bool valid=false;const auto value=tokens[first].value.toLongLong(&valid);
+            return valid && value>=0 && value<=(negative ? 2147483648LL : 2147483647LL);
+        };
+        const auto compatibleParameter=[&](qsizetype first,qsizetype last,const QString& fieldType) {
+            if(!checkedParameters) return false;const auto part=strip(first,last);first=part.first;last=part.second;
+            if(last-first!=1 || !name(first)) return false;
+            for(const auto& parameter:*checkedParameters) if(parameter.name.compare(tokens[first].value,Qt::CaseInsensitive)==0) {
+                if(!parameter.direct || parameter.likePattern || parameter.currencyTicks) return false;
+                if(QSet<QString>{"long","integer","short","byte"}.contains(parameter.type)) return QSet<QString>{"INT","INTEGER","INTEGER1","INTEGER2","INTEGER4"}.contains(fieldType);
+                return (parameter.type=="date" || parameter.type=="datetime") && fieldType=="DATETIME";
+            }
+            return false;
+        };
+        const auto checkedPredicate=[&](auto&& self,qsizetype first,qsizetype last,int nesting)->bool {
+            if(first>=last || nesting>32) return false;
+            const auto part=strip(first,last);first=part.first;last=part.second;if(first>=last) return false;
+            int depth=0;QVector<qsizetype> ands,ors,operators;
+            for(auto i=first;i<last;++i) {
+                if(symbol(tokens[i],"(")) {++depth;continue;}
+                if(symbol(tokens[i],")")) {if(--depth<0) return false;continue;}
+                if(depth) continue;
+                if(word(i,"OR")) ors.append(i);
+                else if(word(i,"AND")) ands.append(i);
+                else if(word(i,"IS") || (tokens[i].kind==Token::Other && QSet<QString>{"=","<>","<",">","<=",">="}.contains(tokens[i].value))) operators.append(i);
+            }
+            if(depth) return false;
+            if(!ors.isEmpty() || !ands.isEmpty()) {
+                const auto& splits=ors.isEmpty() ? ands : ors;auto begin=first;
+                for(const auto separator:splits) {if(!self(self,begin,separator,nesting+1)) return false;begin=separator+1;}
+                return self(self,begin,last,nesting+1);
+            }
+            if(operators.size()!=1) return false;
+            const auto op=operators.front();const auto leftType=typeOf(first,op);if(leftType.isEmpty()) return false;
+            if(word(op,"IS")) return (last==op+2 && word(op+1,"NULL")) || (last==op+3 && word(op+1,"NOT") && word(op+2,"NULL"));
+            const auto rightType=typeOf(op+1,last);if(!rightType.isEmpty()) return rightType==leftType;
+            if(compatibleParameter(op+1,last,leftType)) return true;
+            return QSet<QString>{"INT","INTEGER","INTEGER1","INTEGER2","INTEGER4"}.contains(leftType) && integerConstant(op+1,last);
+        };
+        if(where<end) check(checkedPredicate(checkedPredicate,where+1,end,0));
     }
     auto first=set+1; depth=0;
     for (auto i=first;i<=where;++i) {
@@ -1832,10 +1894,6 @@ AccessQueryPlan compileJoinedUpdate(const QVector<Token>& tokens,qsizetype start
     const bool optionalTarget=(side==JoinSide::Left && target!=&left) || (side==JoinSide::Right && target!=&right);
     if(optionalTarget && !mandatoryPresence(mandatoryPresence,where+1,end,targetAlias,0))
         throw VbaRuntimeError(3251,"Joined UPDATE requires a non-null target predicate");
-    if(checkedDb && side!=JoinSide::Inner) {
-        check(optionalTarget && notNullField>=0 && tokens[notNullField].value.compare(targetAlias,Qt::CaseInsensitive)==0);
-        check(directType(notNullField)!="CURRENCY_TICKS");
-    }
     const auto action=updateSourceText(tokens,0,end);
     const auto key=QString::fromLatin1(QCryptographicHash::hash(action.toUtf8(),QCryptographicHash::Sha256).toHex());
     const auto cte="__la_update_"+key,identity="__la_identity_"+key,row="__la_row_"+key;
@@ -2962,10 +3020,20 @@ QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
     targetProof.finish();
     QVector<qsizetype> exactCurrencyAssignments;
     if(sqlUsesExactCurrencyStorage(db,plan.updateSource)) {
-        const auto verified=compileJoinedUpdate(tokenize(plan.source),0,&db,&exactCurrencyAssignments);
+        const auto tokens=tokenize(plan.source);qsizetype actionStart=0;
+        if(!tokens.isEmpty() && tokens[0].kind==Token::Word && tokens[0].value.compare("PARAMETERS",Qt::CaseInsensitive)==0) {
+            while(actionStart<tokens.size() && !symbol(tokens[actionStart],";")) ++actionStart;
+            if(actionStart>=tokens.size()) throw VbaRuntimeError(3251,"Invalid joined UPDATE parameter declaration");++actionStart;
+        }
+        const auto verified=compileJoinedUpdate(tokens,actionStart,&db,&exactCurrencyAssignments,&plan.parameters);
         if(verified.sql!=plan.sql || verified.updateSource!=plan.updateSource || verified.updateTarget!=plan.updateTarget
-            || verified.updateIdentity!=plan.updateIdentity || verified.updateSourceOffset!=plan.updateSourceOffset)
+            || verified.updateIdentity!=plan.updateIdentity || verified.updateSourceOffset!=plan.updateSourceOffset || verified.parameters.size()!=plan.parameters.size())
             throw VbaRuntimeError(3251,"Invalid joined UPDATE plan");
+        for(qsizetype i=0;i<verified.parameters.size();++i) {
+            const auto& expected=verified.parameters[i];const auto& supplied=plan.parameters[i];
+            if(expected.name!=supplied.name || expected.type!=supplied.type || expected.binding!=supplied.binding || expected.direct!=supplied.direct || expected.likePattern!=supplied.likePattern || expected.currencyTicks!=supplied.currencyTicks)
+                throw VbaRuntimeError(3251,"Invalid joined UPDATE parameter plan");
+        }
     }
     const auto record=db.record(plan.updateTarget); QString identity;
     for (const auto* candidate:{"rowid","_rowid_","oid"}) {

@@ -233,6 +233,46 @@ int main(int argc,char** argv) {
     error=0;try {execute("UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount");}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
     assert(sql.exec("SELECT amount FROM day_target ORDER BY stamp") && sql.next() && sql.value(0).toLongLong()==(-9223372036854775807LL-1) && sql.next() && sql.value(0).isNull());sql.finish();
     assert(sql.exec("ROLLBACK TO exact_joined_currency") && sql.exec("RELEASE exact_joined_currency"));
+    // Checked Currency actions can now select on direct ordinary fields,
+    // with an independent mandatory presence proof on the nullable side.
+    assert(sql.exec("SAVEPOINT exact_joined_filter"));
+    assert(sql.exec("INSERT INTO day_source(stamp,seq,amount) VALUES('2026-01-02 00:00:00',33,9223372036854775807),('2026-01-03 00:00:00',44,12345)"));
+    execute("UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE s.seq>=22 AND s.seq<33");
+    assert(database->member("RecordsAffected",{}).asNumber()==1);
+    assert(sql.exec("SELECT amount FROM day_target ORDER BY stamp") && sql.next() && sql.value(0).toLongLong()==-9007199254740993LL && sql.next() && sql.value(0).toLongLong()==-1);sql.finish();
+    execute("UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq,d.amount=s.amount WHERE (d.seq IS NOT NULL) AND (s.seq=33 OR s.seq=44)");
+    assert(database->member("RecordsAffected",{}).asNumber()==1);
+    assert(sql.exec("SELECT seq,amount FROM day_target ORDER BY stamp") && sql.next() && sql.value(0).toInt()==22 && sql.value(1).toLongLong()==-9007199254740993LL);
+    assert(sql.next() && sql.value(0).toInt()==33 && sql.value(1).toLongLong()==9223372036854775807LL && !sql.next());sql.finish();
+    for(const auto* unsafe:{
+        "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE d.seq IS NOT NULL OR s.seq=44",
+        "UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE d.seq IS NOT NULL AND s.amount IS NOT NULL",
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE s.seq+0>1",
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE s.seq=d.amount",
+        "UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE s.seq=2147483648"}) {
+        error=0;try {execute(unsafe);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    }
+    assert(sql.exec("DELETE FROM day_source WHERE seq=33"));
+    execute("UPDATE day_target AS d LEFT JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE d.seq>=22");
+    assert(database->member("RecordsAffected",{}).asNumber()==2);
+    assert(sql.exec("SELECT amount FROM day_target ORDER BY stamp") && sql.next() && sql.value(0).toLongLong()==-9007199254740993LL && sql.next() && sql.value(0).isNull());sql.finish();
+    assert(sql.exec("ROLLBACK TO exact_joined_filter") && sql.exec("RELEASE exact_joined_filter"));
+    assert(sql.exec("SAVEPOINT exact_joined_parameters"));
+    assert(sql.exec("INSERT INTO day_source(stamp,seq,amount) VALUES('2026-01-02 00:00:00',33,9223372036854775807),('2026-01-03 00:00:00',44,12345)"));
+    const auto parameterSql="PARAMETERS [minimum] Long, [cutoff] DateTime; UPDATE day_target AS d RIGHT JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE d.seq IS NOT NULL AND (s.seq >= [minimum] AND s.stamp <= [cutoff])";
+    auto parameterUpdate=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string(parameterSql)}).object;
+    auto criteria=parameterUpdate->member("Parameters",{}).object;
+    criteria->member("Item",{VbaValue::string("minimum")}).object->assign("Value",VbaValue::integer(23));
+    criteria->member("Item",{VbaValue::string("cutoff")}).object->assign("Value",VbaValue::string("2026-01-03 00:00:00"));
+    parameterUpdate->member("Execute",{});assert(parameterUpdate->member("RecordsAffected",{}).asNumber()==1);
+    assert(sql.exec("SELECT amount FROM day_target ORDER BY stamp") && sql.next() && sql.value(0).toLongLong()==9007199254740993LL && sql.next() && sql.value(0).toLongLong()==9223372036854775807LL && !sql.next());sql.finish();
+    criteria->member("Item",{VbaValue::string("minimum")}).object->assign("Value",VbaValue{});parameterUpdate->member("Execute",{});assert(parameterUpdate->member("RecordsAffected",{}).asNumber()==0);
+    auto forged=compileAccessQuery(parameterSql);assert(forged.parameters.size()==2);forged.parameters[0].type="double";
+    error=0;try {(void)accessActionSql(db,forged);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    auto unsafeParameter=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS p Currency; UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.amount=s.amount WHERE s.seq>=p")}).object;
+    unsafeParameter->member("Parameters",{VbaValue::string("p")}).object->assign("Value",VbaValue::integer(1));error=0;try {unsafeParameter->member("Execute",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    assert(sql.exec("SELECT amount FROM day_target ORDER BY stamp") && sql.next() && sql.value(0).toLongLong()==9007199254740993LL && sql.next() && sql.value(0).toLongLong()==9223372036854775807LL);sql.finish();
+    assert(sql.exec("ROLLBACK TO exact_joined_parameters") && sql.exec("RELEASE exact_joined_parameters"));
     assert(sql.exec("CREATE TEMP TABLE day_source(stamp DATETIME,seq INTEGER4)"));
     error=0;try { execute("UPDATE day_target AS d INNER JOIN day_source AS s ON d.stamp=s.stamp SET d.seq=s.seq"); }
     catch(const VbaRuntimeError& failure) { error=failure.number; } assert(error==3251);
