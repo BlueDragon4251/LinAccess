@@ -3575,6 +3575,63 @@ End
     open("report","Saved start report");auto startReport=locate("Saved start report");assert(startReport->hasDataSource());
     assert(startReport->findChild<QLineEdit*>("access-control-id")->text()=="4" && makePreviewControlsObject(*startReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==2);assert(startReport->close());dispose();
     assert(window.deleteDatabaseObject(2,"Saved start view").value("error").toInt()==0 && window.deleteDatabaseObject(3,"Saved start report").value("error").toInt()==0);
+    // Parameterized authored forms/reports use the actual interactive opening
+    // path. Cancellation and a stale source cannot construct a document.
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Parameterized author form");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("Author amounts");
+        auto* fields=designer->findChild<QListWidget*>("native-form-fields");assert(fields->count()==3);for(int i=0;i<fields->count();++i)fields->item(i)->setCheckState(Qt::Checked);
+        setStartView(designer,"form","id>=1","id DESC");
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    const auto answerParameter=[&](const QString& name,const QString& answer,bool cancel=false) {
+        QTimer::singleShot(0,&window,[=] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
+            auto* field=dialog->findChild<QLineEdit*>("native-document-parameter-value");assert(field && field->property("parameter_name").toString()==name);
+            auto* buttons=dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons");
+            if(cancel) {buttons->button(QDialogButtonBox::Cancel)->click();return;}
+            field->setText("invalid-numeric");buttons->button(QDialogButtonBox::Ok)->click();
+            assert(dialog->isVisible() && !dialog->findChild<QLabel*>("native-document-parameter-status")->text().isEmpty());
+            field->setText(answer);buttons->button(QDialogButtonBox::Ok)->click();assert(!dialog->isVisible());
+        });
+    };
+    int parameterStartupError=0;try {linaccess::saveNativeStartupForm(db,linaccess::readNativeStartupForm(db),"Parameterized author form");}catch(const VbaRuntimeError& error) {parameterStartupError=error.number;}assert(parameterStartupError==3251);
+    int parameterOpenError=0;try {commands->member("OpenForm",{VbaValue::string("Parameterized author form")});}catch(const VbaRuntimeError& error) {parameterOpenError=error.number;}assert(parameterOpenError==3061);
+    answerParameter("minimum","",true);open("form","Parameterized author form");
+    assert(!AccessFormPreview::projectObjectLoaded(db,linaccess::AccessDocumentKind::Form,"Parameterized author form"));
+    answerParameter("minimum","0.2500");open("form","Parameterized author form");
+    auto parameterForm=locate("Parameterized author form");auto parameterRoot=makePreviewFormObject(*parameterForm);
+    auto* parameterId=parameterForm->findChild<QLineEdit*>("access-control-id");
+    assert(parameterForm->hasDataSource() && parameterId && parameterId->isReadOnly() && parameterId->text()=="3");
+    assert(parameterRoot->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==2);
+    parameterRoot->member("Requery",{});assert(parameterForm->hasDataSource() && parameterId->text()=="3");
+    assert(parameterForm->close());dispose();
+    const auto originalParameterQuery=definition("query","Author amounts");assert(!originalParameterQuery.isEmpty());
+    QTimer::singleShot(0,&window,[&] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-parameter-dialog");
+        auto changed=QJsonDocument::fromJson(originalParameterQuery).object();auto sql=changed.value("sql").toString();sql.replace("d.amount>=minimum","d.amount>minimum");changed.insert("sql",sql);
+        check.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name='Author amounts'");check.addBindValue(QString::fromUtf8(QJsonDocument(changed).toJson(QJsonDocument::Compact)));assert(check.exec());check.finish();
+        dialog->findChild<QLineEdit*>("native-document-parameter-value")->setText("0.2500");
+        QTimer::singleShot(0,&window,[&] {auto* error=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(error && error->text().contains("geändert"));error->accept();});
+        dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons")->button(QDialogButtonBox::Ok)->click();
+    });open("form","Parameterized author form");
+    assert(!AccessFormPreview::projectObjectLoaded(db,linaccess::AccessDocumentKind::Form,"Parameterized author form"));
+    check.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name='Author amounts'");check.addBindValue(QString::fromUtf8(originalParameterQuery));assert(check.exec());check.finish();
+    assert(window.deleteDatabaseObject(2,"Parameterized author form").value("error").toInt()==0);
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-report-designer");
+        designer->findChild<QLineEdit*>("native-report-name")->setText("Parameterized author report");
+        designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("PARAMETERS required Long; SELECT id,note FROM author_detail WHERE id>=required ORDER BY id");
+        designer->findChild<QLineEdit*>("native-report-footer-expression")->setText("=Count(*)");
+        designer->findChild<QPushButton*>("native-report-save")->click();
+    });action(window,"+ Bericht")->trigger();
+    parameterOpenError=0;try {commands->member("OpenReport",{VbaValue::string("Parameterized author report")});}catch(const VbaRuntimeError& error) {parameterOpenError=error.number;}assert(parameterOpenError==3061);
+    answerParameter("required","3");open("report","Parameterized author report");
+    auto parameterReport=locate("Parameterized author report");assert(parameterReport->hasDataSource() && parameterReport->findChild<QLineEdit*>("access-control-id")->text()=="3");
+    assert(makePreviewControlsObject(*parameterReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==2);
+    assert(parameterReport->close());dispose();
+    assert(window.deleteDatabaseObject(3,"Parameterized author report").value("error").toInt()==0);
     // Actual design-time form data modes; the original composed project
     // remains untouched and the scratch table is removed before export.
     assert(check.exec("CREATE TABLE author_mode_probe(v TEXT)") && check.exec("INSERT INTO author_mode_probe VALUES('existing')"));check.finish();

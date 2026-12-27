@@ -19,10 +19,11 @@
 #include <cmath>
 
 namespace linaccess {
-struct NativeStoredForm { QString name; QByteArray layout,code; };
+struct NativeStoredForm { QString name; QByteArray layout,code; bool parameterized{}; };
 
 // Prepare real field metadata only; SELECT expressions are never evaluated here.
-inline QStringList nativeFormSourceColumns(QSqlDatabase database,const QString& source) {
+inline QStringList nativeFormSourceColumns(QSqlDatabase database,const QString& source,bool* parameterized=nullptr) {
+    if(parameterized) *parameterized=false;
     if(!database.isOpen() || source.isEmpty() || source.contains(QChar::Null))
         throw VbaRuntimeError(3251,"Native form data source unavailable");
     if(database.tables(QSql::Tables).contains(source,Qt::CaseInsensitive)) {
@@ -37,8 +38,9 @@ inline QStringList nativeFormSourceColumns(QSqlDatabase database,const QString& 
     } else if(!source.trimmed().startsWith("SELECT",Qt::CaseInsensitive)
         && !source.trimmed().startsWith("PARAMETERS",Qt::CaseInsensitive)) query=accessQuerySource(database,source);
     const auto plan=compileAccessQuery(query);
-    if(!plan.makeTable.isEmpty() || !plan.parameters.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
-        throw VbaRuntimeError(3251,"Native form requires a non-parameter read-only SELECT source");
+    if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
+        throw VbaRuntimeError(3251,"Native form requires a read-only SELECT source");
+    if(parameterized) *parameterized=!plan.parameters.isEmpty();
     return accessQueryColumns(database,plan);
 }
 
@@ -53,7 +55,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto table=definition.value("table").toString();
     const auto fields=definition.value("fields").toArray();
     if(fields.size()>255) throw VbaRuntimeError(3251,"Native stored form accepts at most 255 bound fields");
-    const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table);
+    bool parameterized=false;const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table,&parameterized);
     const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView);
     const bool writableTable=database.tables(QSql::Tables).contains(table,Qt::CaseInsensitive);
     const auto options=nativeFormOptions(definition.value("form_options"),writableTable);
@@ -164,7 +166,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     }
     button("btnAktion","Aktion",3640,{});
     lines<<"    End"<<"End";
-    return {std::move(name),lines.join('\n').toUtf8(),code.toUtf8()};
+    return {std::move(name),lines.join('\n').toUtf8(),code.toUtf8(),parameterized};
 }
 
 inline std::optional<NativeStoredForm> loadNativeStoredForm(QSqlDatabase database,const QString& name) {

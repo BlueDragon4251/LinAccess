@@ -69,6 +69,7 @@
 #include <QScopeGuard>
 #include <QSignalBlocker>
 #include <QCheckBox>
+#include <QDialogButtonBox>
 #include <QGroupBox>
 #include <QButtonGroup>
 #include <QRadioButton>
@@ -494,6 +495,31 @@ linaccess::AccessQueryPlan controlSourcePlan(QSqlDatabase db,const QString& sour
     const auto sql=source.startsWith("SELECT",Qt::CaseInsensitive) || source.startsWith("PARAMETERS",Qt::CaseInsensitive)
         ? source : linaccess::accessQuerySource(db,source);
     return linaccess::compileAccessQuery(sql);
+}
+
+std::optional<QMap<QString,QVariant>> promptDocumentParameters(QWidget* parent,const linaccess::AccessQueryPlan& plan) {
+    if(plan.parameters.size()>32) throw linaccess::VbaRuntimeError(3251,"Zu viele Dokumentparameter.");
+    QDialog dialog(parent);dialog.setObjectName("native-document-parameter-dialog");dialog.setWindowTitle("Dokumentparameter");dialog.resize(560,qMin(500,150+45*static_cast<int>(plan.parameters.size())));
+    auto* layout=new QVBoxLayout(&dialog);
+    auto* description=new QLabel("Die Werte gelten für dieses geöffnete Dokument. NULL wird nur über die entsprechende Checkbox gewählt.",&dialog);description->setWordWrap(true);layout->addWidget(description);
+    auto* scroll=new QScrollArea(&dialog);scroll->setWidgetResizable(true);auto* body=new QWidget(scroll);auto* rows=new QFormLayout(body);scroll->setWidget(body);layout->addWidget(scroll);
+    struct Input {QString key;QLineEdit* text;QCheckBox* null;};QList<Input> inputs;
+    for(const auto& parameter:plan.parameters) {
+        auto* row=new QWidget(body);auto* line=new QHBoxLayout(row);line->setContentsMargins(0,0,0,0);
+        auto* edit=new QLineEdit(row);edit->setObjectName("native-document-parameter-value");edit->setProperty("parameter_name",parameter.name);edit->setMaxLength(32768);line->addWidget(edit,1);
+        auto* null=new QCheckBox("NULL",row);null->setObjectName("native-document-parameter-null");line->addWidget(null);
+        QObject::connect(null,&QCheckBox::toggled,edit,&QLineEdit::setDisabled);
+        auto* label=new QLabel(parameter.name+" ("+parameter.type+")",body);label->setTextFormat(Qt::PlainText);label->setWordWrap(true);label->setBuddy(edit);rows->addRow(label,row);
+        inputs.append({parameter.name.toCaseFolded(),edit,null});
+    }
+    auto* status=new QLabel(&dialog);status->setObjectName("native-document-parameter-status");status->setWordWrap(true);layout->addWidget(status);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);buttons->setObjectName("native-document-parameter-buttons");layout->addWidget(buttons);
+    std::optional<QMap<QString,QVariant>> result;QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {
+        QMap<QString,QVariant> values;for(const auto& input:inputs) values.insert(input.key,input.null->isChecked()?QVariant{}:QVariant(input.text->text().isNull()?QStringLiteral(""):input.text->text()));
+        (void)linaccess::bindAccessQueryParameters(plan,values);result=std::move(values);dialog.accept();
+    }catch(const std::exception&){status->setText("Mindestens ein Wert passt nicht zum deklarierten Parametertyp.");}});
+    if(!inputs.isEmpty()) inputs.front().text->setFocus();dialog.exec();return result;
 }
 
 linaccess::VbaValue selectedRowValue(QWidget* widget,const QVariant& value) {
@@ -1277,11 +1303,11 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
 
 AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                                      const QByteArray& vbaSource, QSqlDatabase database,
-                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride)
+                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters)
     : QDialog(parent), formName_(std::move(formName)),openArgs_(std::move(openArgs)),
       vba_(linaccess::decodeVbaSource(vbaSource)),
       layout_(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source))),
-      db_(std::move(database)) {
+      db_(std::move(database)),recordParameters_(std::move(recordParameters)) {
     linaccess::VbaExecutionScope executionScope;
     if (!recordSourceOverride) (void)linaccess::recoverReportGroupMetadata(layout_,db_,formName_,source);
     if (recordSourceOverride) layout_.recordSource=std::move(*recordSourceOverride);
@@ -1410,7 +1436,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         canvas->setEnabled(false); save->setEnabled(false); return;
     }
     const bool report = layout_.kind==linaccess::AccessDocumentKind::Report;
-    if (!report) loadRecords();
+    if (!report) {loadRecords();if(recordParameters_ && !dataSourceAvailable_) throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Parameterized form source unavailable");}
     for(const auto& control:layout_.controls)
         if(auto* list=dynamic_cast<AccessListBox*>(controls_.value(control.name.toCaseFolded()).data())) {
             try { requeryControl(control.name.toUtf8().toStdString()); }
@@ -1428,7 +1454,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     if(stopped()) return;
     if (outcome.cancelled) { openCancelled_ = true; return; }
     if (report) {
-        loadRecords();
+        loadRecords();if(recordParameters_ && !dataSourceAvailable_) throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Parameterized report source unavailable");
         if (dataSourceAvailable_ && recordRows_.isEmpty()) {
             const auto noData = formEvent("OnNoData","Report_NoData");
             if (noData.cancelled) { openCancelled_ = true; return; }
@@ -1449,7 +1475,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
 }
 
 AccessFormPreview* AccessFormPreview::showDocument(linaccess::AccessDocumentKind kind,QString name,
-    const QByteArray& source,const QByteArray& vba,QSqlDatabase database,QWidget* projectOwner,std::optional<QString> recordSourceOverride) {
+    const QByteArray& source,const QByteArray& vba,QSqlDatabase database,QWidget* projectOwner,std::optional<QString> recordSourceOverride,std::function<void()> parameterPromptGuard) {
     if (closingProjects().contains(projectKey(database))) throw linaccess::VbaRuntimeError(2501,"Project is closing");
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
     QPointer<AccessFormPreview> existing;
@@ -1466,12 +1492,29 @@ AccessFormPreview* AccessFormPreview::showDocument(linaccess::AccessDocumentKind
         existing->show(); existing->raise(); existing->activateWindow(); existing->activateDocument();
         return existing && !existing->closed_ ? existing.data() : nullptr;
     }
-    if(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source)).kind!=kind)
+    const auto parsed=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source));
+    if(parsed.kind!=kind)
         throw linaccess::VbaRuntimeError(kind==linaccess::AccessDocumentKind::Report ? 2103 : 2102,"Document target kind mismatch");
     QWidget* owner=nullptr;
     for(auto* ancestor=projectOwner;ancestor;ancestor=ancestor->parentWidget())
         if(qobject_cast<QMainWindow*>(ancestor)) { owner=ancestor; break; }
-    auto document=std::make_unique<AccessFormPreview>(std::move(name),source,vba,std::move(database),owner,false,QString{},std::nullopt,0,-1,std::move(recordSourceOverride));
+    std::optional<linaccess::NativeDocumentParameters> parameters;
+    if(parameterPromptGuard) {
+        parameterPromptGuard();
+        const auto recordSource=recordSourceOverride.value_or(parsed.recordSource).trimmed();
+        if(!recordSource.isEmpty() && (kind==linaccess::AccessDocumentKind::Report || !database.tables(QSql::Tables).contains(recordSource,Qt::CaseInsensitive))) {
+            const auto plan=controlSourcePlan(database,recordSource);
+            if(!plan.parameters.isEmpty()) {
+                if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw linaccess::VbaRuntimeError(3251,"Dokumentparameter benötigen eine Auswahlabfrage.");
+                auto values=promptDocumentParameters(owner,plan);if(!values) return nullptr;
+                parameterPromptGuard();
+                if(projectObjectLoaded(database,kind,name) || controlSourcePlan(database,recordSource).source!=plan.source)
+                    throw linaccess::VbaRuntimeError(3420,"Dokument oder Datenquelle wurde während der Parametereingabe geändert.");
+                parameters=linaccess::NativeDocumentParameters{plan.source,std::move(*values)};
+            }
+        }
+    }
+    auto document=std::make_unique<AccessFormPreview>(std::move(name),source,vba,std::move(database),owner,false,QString{},std::nullopt,0,-1,std::move(recordSourceOverride),std::move(parameters));
     if(document->openCancelled_ || document->closed_) return nullptr;
     document->show(); document->activateWindow(); document->activateDocument();
     if(document->openCancelled_ || document->closed_) return nullptr;
@@ -1858,6 +1901,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if (name.isEmpty()) throw linaccess::VbaRuntimeError(2455,"Subform source unavailable");
                 QByteArray definition,code;
                 if(const auto owned=linaccess::loadNativeStoredForm(db_,name)) {
+                    if(owned->parameterized) throw linaccess::VbaRuntimeError(3061,"Parameterized subform requires manual opening");
                     name=owned->name; definition=owned->layout; code=owned->code;
                 } else {
                     QSqlQuery source(db_);
@@ -2277,11 +2321,13 @@ void AccessFormPreview::loadRecords() {
     if (!source.isEmpty() && db_.isOpen()) {
         try {
             directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && db_.tables().contains(source,Qt::CaseInsensitive);
+            if(recordParameters_ && directTable_) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
             if (!directTable_) {
                 auto plan=controlSourcePlan(db_,source);
+                if(recordParameters_ && plan.source!=recordParameters_->source) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
                 if (filterOn_) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
                 if(orderByOn_) plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_);
-                auto result = linaccess::executeAccessQueryPlan(db_,plan,linaccess::bindAccessQueryParameters(plan,{}));
+                auto result = linaccess::executeAccessQueryPlan(db_,plan,linaccess::bindAccessQueryParameters(plan,recordParameters_?recordParameters_->values:QMap<QString,QVariant>{}));
                 for(int column=0;column<result.columns.size();++column) {
                     const auto type=result.columnTypes.value(column);
                     if((type=="CURRENCY_TICKS" || type=="DECIMAL_EXACT")
@@ -3464,6 +3510,7 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
     QString canonical; QByteArray form,code;
     const auto stored=report ? std::optional<linaccess::NativeStoredForm>{} : linaccess::loadNativeStoredForm(database,name);
     const auto storedReport=report ? linaccess::loadNativeStoredReport(database,name) : std::optional<linaccess::NativeStoredReport>{};
+    if((stored && stored->parameterized) || (storedReport && storedReport->parameterized)) throw linaccess::VbaRuntimeError(3061,"Parameterized native document requires manual navigator opening");
     std::optional<QString> sourceOverride;
     if(storedReport) { canonical=storedReport->name; form=storedReport->layout; code=storedReport->code; sourceOverride=storedReport->recordSource; }
     else if(stored) { canonical=stored->name; form=stored->layout; code=stored->code; }

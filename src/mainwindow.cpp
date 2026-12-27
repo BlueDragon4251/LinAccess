@@ -2040,6 +2040,7 @@ bool MainWindow::openDatabase(const QString& path,ProjectOpen mode) {
         if(linaccess::readNativeStartupForm(db_).revision!=startupForm.revision) throw linaccess::VbaRuntimeError(3420,"Startoptionen wurden beim Öffnen geändert");
         const auto form=linaccess::loadNativeStoredForm(db_,startupForm.form);
         if(!form) throw linaccess::VbaRuntimeError(2102,"Das gespeicherte Startformular fehlt");
+        if(form->parameterized) throw linaccess::VbaRuntimeError(3251,"Startformulare mit Parametereingabe werden noch nicht unterstützt");
         const QPointer<AccessFormPreview> document=AccessFormPreview::showDocument(linaccess::AccessDocumentKind::Form,form->name,form->layout,form->code,db_,this);
         if(!stillOpening()) return true;
         if(!document) {setProperty("la_startup_form_status","cancelled");statusBar()->showMessage("Startformular nicht geöffnet.");return true;}
@@ -3341,7 +3342,7 @@ void MainWindow::editForm(const QString& existingName) {
             }
             if(!conventionalId.isEmpty()) available.append(conventionalId);
             if(physical) display=linaccess::nativeTableFieldDisplayProperties(db_,table);
-            if(!physical) sourceStatus->setText("Abfrageformular: schreibgeschützt; keine Parameterbindung.");
+            if(!physical) sourceStatus->setText("Abfrageformular: schreibgeschützt; deklarierte Parameter werden beim manuellen Öffnen abgefragt.");
         } catch(const linaccess::VbaRuntimeError& error) {
             sourceStatus->setText("Datenquelle nicht verfügbar (Fehler "+QString::number(error.number)+")."); return;
         } catch(...) { sourceStatus->setText("Datenquelle nicht verfügbar."); return; }
@@ -3557,18 +3558,34 @@ void MainWindow::editForm(const QString& existingName) {
 void MainWindow::runForm(const QString& name) {
     if (!hasProject() || !finishActiveDataEditors()) return;
     try {
+        const auto revision=linaccess::findNativeDocument(db_,"form",name);
+        const QPointer<MainWindow> owner=this;const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
+        const auto guard=[owner,identity,generation,revision] {
+            if(!owner || !owner->db_.isOpen() || owner->db_.databaseName()!=identity || owner->property("la_project_generation")!=generation || !revision)
+                throw linaccess::VbaRuntimeError(3420,"Projekt oder Dokument wurde geändert.");
+            const auto now=linaccess::findNativeDocument(owner->db_,revision->kind,revision->name);
+            if(!now || now->name!=revision->name || now->definition!=revision->definition) throw linaccess::VbaRuntimeError(3420,"Gespeicherter Entwurf wurde während des Öffnens geändert.");
+        };
         const auto form=linaccess::loadNativeStoredForm(db_,name);
         if(!form) throw linaccess::VbaRuntimeError(2102,"Gespeichertes Formular ist nicht verfügbar.");
-        (void)AccessFormPreview::showDocument(linaccess::AccessDocumentKind::Form,form->name,form->layout,form->code,db_,this);
+        (void)AccessFormPreview::showDocument(linaccess::AccessDocumentKind::Form,form->name,form->layout,form->code,db_,this,std::nullopt,guard);
     } catch(const std::exception& error) { messageError(this,QString::fromUtf8(error.what())); }
 }
 
 void MainWindow::runReport(const QString& name) {
     if (!hasProject() || !finishActiveDataEditors()) return;
     try {
+        const auto revision=linaccess::findNativeDocument(db_,"report",name);
+        const QPointer<MainWindow> owner=this;const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
+        const auto guard=[owner,identity,generation,revision] {
+            if(!owner || !owner->db_.isOpen() || owner->db_.databaseName()!=identity || owner->property("la_project_generation")!=generation || !revision)
+                throw linaccess::VbaRuntimeError(3420,"Projekt oder Dokument wurde geändert.");
+            const auto now=linaccess::findNativeDocument(owner->db_,revision->kind,revision->name);
+            if(!now || now->name!=revision->name || now->definition!=revision->definition) throw linaccess::VbaRuntimeError(3420,"Gespeicherter Entwurf wurde während des Öffnens geändert.");
+        };
         const auto report=linaccess::loadNativeStoredReport(db_,name);
         if (!report) throw linaccess::VbaRuntimeError(2103,"Gespeicherter Bericht ist nicht verfügbar.");
-        (void)AccessFormPreview::showDocument(linaccess::AccessDocumentKind::Report,report->name,report->layout,report->code,db_,this,report->recordSource);
+        (void)AccessFormPreview::showDocument(linaccess::AccessDocumentKind::Report,report->name,report->layout,report->code,db_,this,report->recordSource,guard);
     } catch(const std::exception& error) { messageError(this,QString::fromUtf8(error.what())); }
 }
 void MainWindow::editReport(const QString& existingName) {

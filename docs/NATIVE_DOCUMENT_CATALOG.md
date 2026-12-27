@@ -140,3 +140,16 @@ with an unsupported deletion binding now refuses deletion before any record
 mutation; it no longer silently skips the unknown callback. Keyboard mapping
 remains bounded to the supported virtual-key and ASCII paths; page cycle,
 keyboard macro/function callbacks, and full native Access parity remain open.
+
+### Declared parameters in manually opened documents
+
+Native read-only form and report design can prepare declared-parameter
+selection queries without executing data or inventing parameter values.
+A manual navigator open prompts for the typed values (with a separate NULL
+choice), validates conversion before constructing the document, and rechecks
+both the native design revision and resolved query source. Cancel opens
+nothing. Values live only in the open document, are not stored in metadata,
+and are reused for supported filters/sorting and Requery until close; a
+changed query source must be reopened. This does not implement implicit
+Access parameters, form-reference/undeclared prompts, programmatic or
+startup parameter dialogs, or editable parameterized forms.

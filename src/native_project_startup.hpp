@@ -47,6 +47,7 @@ inline void saveNativeStartupForm(QSqlDatabase db,const NativeStartupFormSetting
         const auto form=loadNativeStoredForm(db,name);
         if(!form || form->name.size()>255 || form->name.contains(QChar::Null))
             throw VbaRuntimeError(2102,"Nur vorhandene eigene native Formulare können als Startformular gewählt werden");
+        if(form->parameterized) throw VbaRuntimeError(3251,"Startformulare mit Parametereingabe werden noch nicht unterstützt");
         name=form->name;
     }
     if(name.isEmpty() && !expected.revision) {if(!query.exec("RELEASE linaccess_startup_setting")) throw VbaRuntimeError(3146,"Startoptionen konnten nicht abgeschlossen werden");rollback.dismiss();return;}

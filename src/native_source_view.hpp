@@ -29,7 +29,7 @@ inline AccessQueryPlan nativeSourceViewPlan(QSqlDatabase db,const QString& sourc
 inline void validateNativeSourceView(QSqlDatabase db,const QString& source,const NativeSourceView& settings) {
     if(settings.empty()) return;
     auto plan=nativeSourceViewPlan(db,source);
-    if(!plan.makeTable.isEmpty() || !plan.parameters.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Startfilter/Sortierung benötigt eine nicht parametrisierte Auswahlabfrage.");
+    if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Startfilter/Sortierung benötigt eine Auswahlabfrage.");
     // Validate saved inactive criteria too, without evaluating any rows or
     // invoking user functions. Runtime still obeys the separate on-load flags.
     if(!settings.filter.isEmpty()) plan=filterAccessQueryPlan(db,plan,settings.filter);

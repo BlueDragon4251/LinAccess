@@ -12,7 +12,7 @@
 #include <QSqlQuery>
 
 namespace linaccess {
-struct NativeStoredReport { QString name; QByteArray layout,code; QString recordSource; };
+struct NativeStoredReport { QString name; QByteArray layout,code; QString recordSource; bool parameterized{}; };
 inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& definition,QSqlDatabase database) {
     const auto quoted=[](QString value) {
         if (value.contains('\r') || value.contains('\n') || value.contains(QChar(0)))
@@ -139,7 +139,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
             <<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"End"<<"End";
     lines<<"Begin PageFooter"<<"Height =360"<<"Begin TextBox"<<"Name ="+quoted(unique("native_report_page"))
         <<"ControlSource =\"=CStr([Page]) & Chr(47) & CStr([Pages])\""<<"Top =30"<<"Width =900"<<"Height =270"<<"End"<<"End"<<"End";
-    return {std::move(name),lines.join('\n').toUtf8(),bytes,source};
+    return {std::move(name),lines.join('\n').toUtf8(),bytes,source,!plan.parameters.isEmpty()};
 }
 inline std::optional<NativeStoredReport> loadNativeStoredReport(QSqlDatabase database,const QString& name) {
     if (!database.isOpen() || !database.tables().contains("_la_objects",Qt::CaseInsensitive)) return {};

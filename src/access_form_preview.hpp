@@ -13,6 +13,7 @@
 #include <QVector>
 
 #include <optional>
+#include <functional>
 
 class QComboBox;
 class QColor;
@@ -29,6 +30,7 @@ class QCheckBox;
 class QKeyEvent;
 
 namespace linaccess {
+struct NativeDocumentParameters {QString source;QMap<QString,QVariant> values;};
 struct NativeGoToRecordArguments {
     int type=-1;
     QString name;
@@ -45,7 +47,7 @@ class AccessFormPreview final : public QDialog {
 public:
     AccessFormPreview(QString formName, const QByteArray& source,
                       const QByteArray& vbaSource, QSqlDatabase database,
-                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={});
+                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={});
 
     linaccess::VbaExecutionResult executeProcedure(const QString& name,std::vector<linaccess::VbaValue>& arguments);
     bool exportLayoutPdf(const QString& path);
@@ -76,7 +78,7 @@ public:
     static void cycleProjectDocuments(QSqlDatabase database,QWidget* projectWindow,bool backwards,AccessFormPreview* current=nullptr);
     static AccessFormPreview* showDocument(linaccess::AccessDocumentKind kind,QString name,
         const QByteArray& source,const QByteArray& vba,QSqlDatabase database,QWidget* projectOwner=nullptr,
-        std::optional<QString> recordSourceOverride={});
+        std::optional<QString> recordSourceOverride={},std::function<void()> parameterPromptGuard={});
     void accept() override;
     void reject() override;
 
@@ -216,6 +218,7 @@ private:
     QString vba_;
     linaccess::AccessFormLayout layout_;
     QSqlDatabase db_;
+    std::optional<linaccess::NativeDocumentParameters> recordParameters_;
     quint64 windowSequence_{};
     QComboBox* recordSelector_{};
     QPointer<QDialog> findDialog_;
