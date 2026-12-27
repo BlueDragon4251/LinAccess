@@ -8309,3 +8309,27 @@ explicit FindNext reports error 2501 and keeps the original pending record;
 keyboard/UI FindNext retains its existing UI status handling. Actual VBA,
 macro and native GUI searches are verified within this scope; remaining
 Access 11.0 search, locale and event-reference comparisons are open.
+
+### Access 2003 query scope: TOP PERCENT and derived ranked results
+
+The Jet-era `TOP n PERCENT` form is supported for whole percentages 1–100.
+The native SQL adapter counts rows after ordinary WHERE/grouping, computes a
+ceiling percentage using integer arithmetic, and includes ties at the ordered
+boundary; unordered queries choose an arbitrary subset of the calculated
+size. The hidden eligibility column is not exposed as a result field. Native
+query design has a percentage checkbox with validated, reopenable metadata,
+without evaluating rows during design. Saved-query consumers and explicit
+parameters, grouped aggregates and exact ordered Currency ticks have real
+Linux acceptance fixtures. The existing named-field filter/sort wrapper now
+also supports unique-output inline ranked TOP (count or percentage), applying
+the boundary before the outer filter/sort; it checks actual prepared output
+names including hidden-alias collisions and refuses ambiguous outputs or
+unsupported exact-Currency parameter bindings. A real inline form confirms
+that filtering does not re-rank outside the original top set.
+
+The general TOP/percentage/tie behavior is documented by [Microsoft Access SQL](https://learn.microsoft.com/en-us/office/vba/access/Concepts/Structured-Query-Language/all-distinct-distinctrow-top-predicates-microsoft-access-sql).
+The documentation is not an Access 11.0 execution oracle: exact fractional
+rounding and edge cases still need matching Access 2003 reference tests.
+Ordered/percentage DISTINCT combinations, TOP ORDER BY ordinals, ranked
+make-table actions, and unsupported nested TOP forms remain explicitly out
+of this bounded implementation.

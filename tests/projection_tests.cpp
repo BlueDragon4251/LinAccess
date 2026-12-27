@@ -178,4 +178,25 @@ int main(int argc,char** argv) {
     catch(const linaccess::VbaRuntimeError& error) { nestedVolatile=error.number==3146; }
     assert(nestedVolatile && calls==0);
 
+    // Integer percentage, ties at the boundary, count after WHERE, no hidden
+    // output column, both direct and saved query (including alias collision).
+    model.execute(db,"SELECT TOP 34 PERCENT id,score FROM ordering ORDER BY score");assert(model.rowCount()==4&&model.columnCount()==2);
+    model.execute(db,"SELECT TOP 25 PERCENT id FROM ordering WHERE enabled=1 ORDER BY score DESC");assert(model.rowCount()==1&&model.data(model.index(0,0)).toInt()==6);
+    model.execute(db,"SELECT TOP 100 PERCENT id FROM ordering ORDER BY id");assert(model.rowCount()==6);
+    model.execute(db,"SELECT TOP 1 PERCENT id FROM ordering ORDER BY score");assert(model.rowCount()==2);
+    model.execute(db,"SELECT TOP 50 PERCENT id FROM ordering");assert(model.rowCount()==3&&model.columnCount()==1);
+    model.execute(db,"SELECT TOP 50 PERCENT id FROM ordering WHERE id<0");assert(model.rowCount()==0&&model.columnCount()==1);
+    const auto pctPlan=linaccess::compileAccessQuery("PARAMETERS [floor] Long; SELECT TOP 50 PERCENT id,score FROM ordering WHERE id >= [floor] ORDER BY id");assert(pctPlan.topPercent==50&&pctPlan.parameters.size()==1);auto pct=linaccess::executeAccessQueryPlan(db,pctPlan,linaccess::bindAccessQueryParameters(pctPlan,{{"floor",3}}));assert(pct.rows.size()==2&&pct.rows[0][0].toInt()==3&&pct.rows[1][0].toInt()==4);
+    artifact("percent collision","SELECT TOP 34 PERCENT id+100 AS __la_top_rank,score FROM ordering ORDER BY score");artifact("percent consumer","SELECT __la_top_rank,score FROM [percent collision] ORDER BY __la_top_rank");assert(linaccess::installAccessQueryViews(db)>0);model.execute(db,"SELECT * FROM [percent consumer]");assert(model.rowCount()==4&&model.columnCount()==2&&model.data(model.index(0,0)).toInt()==101&&model.data(model.index(3,0)).toInt()==104);
+    model.execute(db,"SELECT TOP 50 PERCENT enabled,Count(*) AS n FROM ordering GROUP BY enabled ORDER BY n DESC");assert(model.rowCount()==2&&model.columnCount()==2&&model.data(model.index(0,1)).toInt()==3&&model.data(model.index(1,1)).toInt()==3);
+    assert(query.exec("CREATE TABLE percent_money(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS)"));assert(query.exec("INSERT INTO percent_money VALUES(1,9007199254740992),(2,9007199254740993),(3,9007199254740993),(4,-10)"));query.finish();
+    const auto money=linaccess::compileAccessQuery("SELECT TOP 25 PERCENT amount FROM percent_money ORDER BY amount DESC");auto moneyRows=linaccess::executeAccessQueryPlan(db,money,{});assert(moneyRows.rows.size()==2&&moneyRows.columnTypes[0]=="CURRENCY_TICKS"&&moneyRows.rows[0][0].toLongLong()==9007199254740993LL&&moneyRows.rows[1][0].toLongLong()==9007199254740993LL);
+    const auto bounded=linaccess::compileAccessQuery("SELECT TOP 34 PERCENT id,score FROM ordering ORDER BY score");const auto filtered=linaccess::filterAccessQueryPlan(db,bounded,"id>=4");auto boundedResult=linaccess::executeAccessQueryPlan(db,filtered,{});assert(boundedResult.columns==QStringList({"id","score"})&&boundedResult.rows.size()==1&&boundedResult.rows[0][0].toInt()==4);
+    const auto sorted=linaccess::sortAccessQueryPlan(db,bounded,"id DESC");boundedResult=linaccess::executeAccessQueryPlan(db,sorted,{});assert(boundedResult.rows.size()==4&&boundedResult.rows.front()[0].toInt()==4&&boundedResult.rows.back()[0].toInt()==1);
+    const auto collision=linaccess::compileAccessQuery("SELECT TOP 34 PERCENT id+100 AS __la_top_rank,score FROM ordering ORDER BY score");auto collisionResult=linaccess::executeAccessQueryPlan(db,linaccess::filterAccessQueryPlan(db,collision,"__la_top_rank>=104"),{});assert(collisionResult.columns==QStringList({"__la_top_rank","score"})&&collisionResult.rows.size()==1&&collisionResult.rows[0][0].toInt()==104);
+    const auto parameterFilter=linaccess::filterAccessQueryPlan(db,pctPlan,"id>3");auto parameterRows=linaccess::executeAccessQueryPlan(db,parameterFilter,linaccess::bindAccessQueryParameters(parameterFilter,{{"floor",3}}));assert(parameterRows.rows.size()==1&&parameterRows.rows[0][0].toInt()==4);
+    const auto normal=linaccess::compileAccessQuery("SELECT TOP 2 id,score FROM ordering ORDER BY score");auto normalRows=linaccess::executeAccessQueryPlan(db,linaccess::filterAccessQueryPlan(db,normal,"id>1"),{});assert(normalRows.rows.size()==1&&normalRows.rows[0][0].toInt()==2);
+    bool duplicateRanked=false;try{(void)linaccess::filterAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT TOP 2 id AS same,score AS same FROM ordering ORDER BY id"),"same=1");}catch(const linaccess::VbaRuntimeError& error){duplicateRanked=error.number==3251;}assert(duplicateRanked);
+    for(const auto* invalid:{"SELECT TOP 0 PERCENT id FROM ordering","SELECT TOP 101 PERCENT id FROM ordering","SELECT DISTINCT TOP 50 PERCENT score FROM ordering ORDER BY score"}){bool refused=false;try{(void)linaccess::compileAccessQuery(invalid);}catch(const linaccess::VbaRuntimeError&){refused=true;}assert(refused);}
+
 }

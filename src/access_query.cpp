@@ -455,7 +455,7 @@ void preserveComputedProjectionNames(QVector<Token>& tokens,qsizetype start) {
     if(!word(start,"SELECT")) return;
     qsizetype first=start+1;
     if(word(first,"DISTINCT") || word(first,"DISTINCTROW") || word(first,"ALL")) ++first;
-    if(word(first,"TOP")) first+=2;
+    if(word(first,"TOP")){first+=2;if(word(first,"PERCENT"))++first;}
     QVector<QPair<qsizetype,QString>> aliases; int depth=0;
     for(qsizetype i=first;i<=tokens.size();++i) {
         const bool end=i==tokens.size() || (depth==0 && (word(i,"FROM") || word(i,"INTO") || word(i,"WHERE") || word(i,"ORDER") || word(i,"GROUP") || word(i,"HAVING") || word(i,"UNION") || word(i,"INTERSECT") || word(i,"EXCEPT") || symbol(tokens[i],";")));
@@ -1127,7 +1127,7 @@ QVector<QString> typedProjectionExpressions(QVector<Token>& tokens,qsizetype sta
     };
     qsizetype first=start+1;
     if(word(first,"DISTINCT") || word(first,"DISTINCTROW") || word(first,"ALL")) ++first;
-    if(word(first,"TOP")) first+=2;
+    if(word(first,"TOP")){first+=2;if(word(first,"PERCENT"))++first;}
     struct Rewrite { qsizetype first,last; QVector<Token> code; };
     QVector<Rewrite> rewrites; QVector<QString> result; depth=0;
     for(qsizetype i=first;i<=tokens.size();++i) {
@@ -1238,7 +1238,7 @@ void preserveQualifiedProjectionNames(QVector<Token>& tokens,qsizetype start) {
     if (!word(start,"SELECT")) return;
     qsizetype first=start+1;
     if (word(first,"DISTINCT") || word(first,"DISTINCTROW") || word(first,"ALL")) ++first;
-    if (word(first,"TOP")) first+=2;
+    if (word(first,"TOP")){first+=2;if(word(first,"PERCENT"))++first;}
     QVector<QPair<qsizetype,QString>> aliases;
     int depth=0;
     const auto projection=[&](qsizetype end) {
@@ -2275,7 +2275,10 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
             require(modifier + 1 < tokens.size(),"Jet SQL: TOP count required");
             bool valid = false; plan.topLimit = tokens[modifier+1].value.toInt(&valid);
             require(valid && plan.topLimit > 0,"Jet SQL: TOP requires a positive integer");
-            require(!word(modifier+2,"PERCENT"),"Jet SQL: TOP PERCENT unsupported");
+            if(word(modifier+2,"PERCENT")){
+                require(plan.topLimit<=100,"Jet SQL: TOP PERCENT requires an integer from 1 to 100");
+                plan.topPercent=plan.topLimit;plan.topLimit=1;tokens.removeAt(modifier+2);
+            }
             tokens.removeAt(modifier); tokens.removeAt(modifier);
             while (!tokens.empty() && tokens.last().value == ";") tokens.removeLast();
             int depth = 0; qsizetype from = -1, order = -1;
@@ -2287,8 +2290,8 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
                 if (from < 0 && word(i,"FROM")) from = i;
                 if (word(i,"ORDER") && word(i+1,"BY")) order = i;
             }
-            if (order >= 0) {
-                require(from >= 0,"Jet SQL: ordered TOP requires FROM");
+            if (order >= 0 || plan.topPercent) {
+                require(from >= 0,"Jet SQL: ranked TOP requires FROM");
                 require(!distinctProjection,"Jet SQL: ordered TOP DISTINCT requires a deduplication stage");
                 QMap<QString,QVector<Token>> aliases;
                 int expressionDepth = 0; qsizetype expressionStart = pos + 1;
@@ -2306,17 +2309,19 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
                     } else if (tokens[i].value == "(") ++expressionDepth;
                     else if (tokens[i].value == ")") --expressionDepth;
                 }
-                if (plan.topLimit==1) {
+                if (plan.topLimit==1 && !plan.topPercent) {
                     const auto candidate=topOneCandidate(tokens,pos,from,order,aliases);
                     if (!candidate.source.isEmpty()) {
                         plan.topOneSql=compileAccessQuery(candidate.source).sql;
                         plan.topOneTable=candidate.table; plan.topOneColumn=candidate.column;
                     }
                 }
-                QVector<Token> rank{{Token::Other,","},{Token::Word,"RANK"},{Token::Other,"("},{Token::Other,")"},
-                    {Token::Word,"OVER"},{Token::Other,"("},{Token::Word,"ORDER"},{Token::Word,"BY"}};
+                QVector<Token> rank{{Token::Other,","}};
+                if(plan.topPercent)rank.append({Token::Word,"CASE WHEN"});
+                rank+=QVector<Token>{{Token::Word,order>=0?"RANK":"ROW_NUMBER"},{Token::Other,"("},{Token::Other,")"},{Token::Word,"OVER"},{Token::Other,"("}};
+                if(order>=0)rank+=QVector<Token>{{Token::Word,"ORDER"},{Token::Word,"BY"}};
                 bool termStart = true; int orderDepth = 0;
-                for (qsizetype i = order + 2; i < tokens.size(); ++i) {
+                for (qsizetype i = order<0?tokens.size():order + 2; i < tokens.size(); ++i) {
                     bool ordinal = false; tokens[i].value.toInt(&ordinal);
                     require(!(termStart && ordinal),"Jet SQL: TOP ORDER BY ordinals require expression binding");
                     const bool qualified = (i > order+2 && tokens[i-1].value == ".")
@@ -2330,7 +2335,9 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
                     else if (tokens[i].value == ")") --orderDepth;
                     termStart = orderDepth == 0 && tokens[i].value == ",";
                 }
-                rank.append({Token::Other,")"}); rank.append({Token::Word,"AS"}); rank.append({Token::Identifier,"__la_top_rank"});
+                rank.append({Token::Other,")"});
+                if(plan.topPercent){const auto fraction=QString::number(plan.topPercent);rank.append({Token::Other,"<= ((COUNT(*) OVER () / 100) * "+fraction+" + (((COUNT(*) OVER () % 100) * "+fraction+" + 99) / 100)) THEN 1 ELSE 2 END"});}
+                rank.append({Token::Word,"AS"}); rank.append({Token::Identifier,"__la_top_rank"});
                 for (qsizetype i = rank.size(); i > 0; --i) tokens.insert(from,rank[i-1]);
                 plan.hiddenRank = true;
             } else {
@@ -2620,7 +2627,7 @@ static AccessQueryPlan resolveCurrencyQuery(QSqlDatabase db,const AccessQueryPla
     if(exact) {
         auto firstColumn=body+1;
         if(word(firstColumn,"DISTINCT") || word(firstColumn,"DISTINCTROW") || word(firstColumn,"ALL")) ++firstColumn;
-        if(word(firstColumn,"TOP")) firstColumn+=2;
+        if(word(firstColumn,"TOP")){firstColumn+=2;if(word(firstColumn,"PERCENT"))++firstColumn;}
         QVector<Token> projection;
         int level=0;
         for(auto i=firstColumn,begin=firstColumn;i<=from;++i) {
@@ -3078,7 +3085,7 @@ AccessQueryPlan filterAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& unt
     if (!source.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3065,"Filter source requires SELECT");
     installJetSqlFunctions(db);
     const bool topOne=useTopOneBoundary(db,source);
-    if (source.hiddenRank && !topOne) throw VbaRuntimeError(3251,"Filtering an inline ranked TOP source is unsupported");
+    const bool ranked=source.hiddenRank && !topOne;
     auto sql=resolveQueryOrigins(db,topOne ? source.topOneSql : useLeftJoin(db,source) ? source.rightJoinSql : source.sql).trimmed();
     while (sql.endsWith(';')) sql.chop(1);
     QMap<QString,QString> outputTypes;QStringList projections;bool unique=true;
@@ -3089,6 +3096,20 @@ AccessQueryPlan filterAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& unt
         if(source.resultTypes.size()==columns.size() && !source.resultTypes[column].isEmpty()) outputTypes.insert(key,source.resultTypes[column]);
     }
     if(!unique && source.resultTypes.contains("DECIMAL_EXACT")) throw VbaRuntimeError(3251,"Exact Decimal derived snapshots require unique output names");
+    if(ranked) {
+        if(!unique || columns.isEmpty() || source.topLimit<1 || source.currencyParameterDerived || std::any_of(source.parameters.cbegin(),source.parameters.cend(),[](const auto& p){return p.currencyTicks;}))
+            throw VbaRuntimeError(3251,"Derived ranked TOP requires unique outputs and supported bindings");
+        // A wrapper can rename duplicate SQLite field names. Ask the actual
+        // prepared statement for its complete shape, including our one hidden
+        // rank/eligibility column; never guess its name when it collides.
+        const auto rankedRelation="("+sql+") AS "+identifier("__la_ranked_source");
+        AccessQueryPlan shape;shape.sql="SELECT * FROM "+rankedRelation;shape.parameters=source.parameters;
+        const auto names=accessQueryColumns(db,shape);
+        if(names.size()!=columns.size()+1 || names.mid(0,columns.size())!=columns || outputNames.contains(names.last().toCaseFolded()))
+            throw VbaRuntimeError(3251,"Derived ranked TOP output identity is ambiguous");
+        QStringList visible;for(const auto& name:columns)visible.append(identifier(name));
+        sql="SELECT "+visible.join(',')+" FROM "+rankedRelation+" WHERE "+identifier(names.last())+" <= "+QString::number(source.topLimit);
+    }
     auto filtered=unique && !outputTypes.isEmpty()
         ? compileCurrencyQuery("SELECT "+projections.join(',')+" FROM [__la_filter_source] WHERE "+criteria,outputTypes)
         : compileAccessQuery("SELECT * FROM [__la_filter_source] WHERE "+criteria);
@@ -3930,7 +3951,7 @@ static AccessQueryResult executeAccessQueryPlanObserved(QSqlDatabase db, const A
             result.types.insert(result.columns[i].toCaseFolded(),prepared.types[i]);
     }
     while (query.next()) {
-        if (prepared.hiddenRank && query.value(count).toLongLong() > plan.topLimit) break;
+        if (prepared.hiddenRank && query.value(count).toLongLong() > plan.topLimit) {if(plan.topPercent)continue;break;}
         if (result.rows.size() >= 100000) throw VbaRuntimeError(3035,"Query row limit exceeded");
         QVariantList row;
         for (int i = 0; i < count; ++i) {const auto value=query.value(i);row.append(result.columnTypes.value(i)=="DECIMAL_EXACT" && !value.isNull() ? QVariant(QString::fromStdString(qtFieldValue(value,"DECIMAL_EXACT").asText())) : value);}

@@ -31,6 +31,7 @@ struct AccessQueryPlan {
     QString makeTable;
     QVector<AccessQueryParameter> parameters;
     int topLimit{};
+    int topPercent{}; // Nonzero for TOP n PERCENT; hidden rank compares to topLimit=1.
     bool hiddenRank{};
     QString topOneSql;
     QString topOneTable;

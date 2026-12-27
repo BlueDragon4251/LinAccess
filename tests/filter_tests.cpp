@@ -121,6 +121,10 @@ End Sub
     const auto top=linaccess::compileAccessQuery("SELECT TOP 1 id,amount FROM items ORDER BY id DESC");
     const auto filtered=linaccess::filterAccessQueryPlan(db,top,"id<3");
     assert(linaccess::executeAccessQueryPlan(db,filtered,{}).rows.empty());
+    auto inlinePercent=definition;inlinePercent.replace("RecordSource =\"items\"","RecordSource =\"SELECT TOP 50 PERCENT id,amount,label,stamp FROM items ORDER BY id DESC\"");
+    AccessFormPreview percentForm("inline percent filter",inlinePercent,code,db);auto percentRoot=makePreviewFormObject(percentForm);assert(percentForm.hasDataSource()&&percentRoot->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==2);
+    args.front()=linaccess::VbaValue::string("[id]=1");assert(percentForm.executeProcedure("Apply",args).status==linaccess::VbaExecutionStatus::Completed&&percentRoot->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==0);
+    percentRoot->assign("FilterOn",linaccess::VbaValue::logical(false));percentRoot->assign("OrderBy",linaccess::VbaValue::string("id ASC"));percentRoot->assign("OrderByOn",linaccess::VbaValue::logical(true));auto percentRows=percentRoot->member("Recordset",{}).object;assert(percentRows->member("RecordCount",{}).asNumber()==2);auto percentClone=percentRows->member("Clone",{}).object;percentClone->member("MoveFirst",{});assert(percentClone->item("id").asNumber()==2);assert(percentForm.close());
     query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('query','saved_top',?)");
     query.addBindValue(QByteArray("SELECT TOP 2 id,amount FROM items ORDER BY id DESC")); assert(query.exec()); query.finish();
     auto topDefinition=definition; topDefinition.replace("RecordSource =\"items\"","RecordSource =\"saved_top\"");

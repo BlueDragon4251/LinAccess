@@ -4155,6 +4155,9 @@ End Sub
     assert(countRows("SELECT TOP 3 id FROM ranking ORDER BY score DESC") == 4);
     assert(countRows("SELECT TOP 1 id FROM ranking ORDER BY score DESC,id ASC") == 1);
     assert(countRows("SELECT TOP 2 id FROM ranking") == 2);
+    assert(countRows("SELECT TOP 25 PERCENT id FROM ranking ORDER BY score DESC")==2);
+    assert(countRows("SELECT TOP 75 PERCENT id FROM ranking ORDER BY score DESC")==4);
+    assert(countRows("SELECT TOP 25 PERCENT id FROM ranking")==1);
     auto aliasRows = native->member("OpenRecordset",{linaccess::VbaValue::string("SELECT TOP 1 -score AS score FROM ranking ORDER BY score DESC")});
     assert(aliasRows.object->member("RecordCount",{}).asNumber() == 2);
     assert(aliasRows.object->member("Fields",{linaccess::VbaValue::numeric(0)}).object->member("Value",{}).asNumber() == -5);
