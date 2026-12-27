@@ -43,6 +43,13 @@ Parts parts(const VbaValue& value) {return parse(convertDecimal(value).text);}
 cpp_int signedMagnitude(const Parts& value,int scale) {cpp_int result=value.magnitude*power(scale-value.scale);return value.negative ? -result : result;}
 }
 VbaValue decimalLiteral(std::string_view text) {return store(parse(text));}
+VbaValue decimalNonnegativeIntervalKey(const VbaValue& value,int interval) {
+    if(interval<1) throw VbaRuntimeError(5,"Invalid Decimal interval");
+    const auto decoded=parts(value);
+    if(decoded.negative && decoded.magnitude!=0) throw VbaRuntimeError(3251,"Negative report intervals require Access reference verification");
+    // Quotient of a nonnegative exact coefficient, with no division rounding.
+    return store({decoded.magnitude/(power(decoded.scale)*interval),0,false});
+}
 std::vector<unsigned char> decimalSqlKey(const VbaValue& input) {
     const auto value=parts(decimalLiteral(convertDecimal(input).text));
     cpp_int ordered=signedMagnitude(value,28)+(cpp_int(1)<<191);

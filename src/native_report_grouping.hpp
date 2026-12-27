@@ -46,6 +46,17 @@ inline VbaValue nativeReportGroupKey(const VbaValue& value,int mode,int interval
         // generating the same replacement character for different keys.
         return VbaValue::string(nativeUtf8(prefix));
     }
+    if(mode==9) {
+        if(value.kind==VbaValue::Kind::Currency) {
+            if(value.currencyUnits<0) throw VbaRuntimeError(3251,"Negative report intervals require Access reference verification");
+            return decimalLiteral(std::to_string(value.currencyUnits/(static_cast<std::int64_t>(interval)*10000)));
+        }
+        if(value.kind==VbaValue::Kind::Decimal) return decimalNonnegativeIntervalKey(value,interval);
+        if(value.kind!=VbaValue::Kind::Number || !std::isfinite(value.number) || value.number<0
+            || std::trunc(value.number)!=value.number || value.number>9007199254740992.0)
+            throw VbaRuntimeError(3251,"Numeric interval requires a nonnegative exact integer, Currency or Decimal");
+        return decimalLiteral(std::to_string(static_cast<std::uint64_t>(value.number)/static_cast<unsigned>(interval)));
+    }
     if(value.kind!=VbaValue::Kind::Date) throw VbaRuntimeError(3251,"Calendar grouping requires Date values");
     (void)VbaValue::dateSerial(value.number);
     // Automation Date's negative fractional part is a positive time of day.
@@ -118,8 +129,17 @@ inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFor
     for(const auto& row:rows) {
         QVector<VbaValue> key;key.reserve(plan.levels.size());
         for(const auto& level:plan.levels) {
-            if(level.column>=row.size() || row[level.column].metaType().id()==QMetaType::QByteArray) return {};
-            auto value=qtFieldValue(row[level.column],types.value(columns[level.column].toCaseFolded()));
+            if(level.column>=row.size()) return {};
+            const auto mapped=types.value(columns[level.column].toCaseFolded()).toUpper();
+            const auto proven=columnTypes.value(level.column,mapped).toUpper();
+            const auto& cell=row[level.column];const auto storage=cell.metaType().id();
+            if(storage==QMetaType::QByteArray && (proven!="DECIMAL_EXACT" || mapped!="DECIMAL_EXACT")) return {};
+            if(level.groupOn==9 && !cell.isNull() && proven.contains("INT") &&
+                storage!=QMetaType::Int && storage!=QMetaType::LongLong && storage!=QMetaType::UInt && storage!=QMetaType::ULongLong)
+                throw VbaRuntimeError(13,"Integer interval requires actual integral storage");
+            if(level.groupOn==9 && (proven=="DECIMAL_EXACT" || proven.startsWith("CURRENCY_")) && mapped!=proven)
+                throw VbaRuntimeError(3251,"Exact report interval type is ambiguous");
+            auto value=qtFieldValue(cell,mapped);
             if(value.kind==VbaValue::Kind::Text) {textBytes+=value.text.size();if(textBytes>16*1024*1024) throw VbaRuntimeError(3251,"Report group text bound exceeded");}
             value=nativeReportGroupKey(value,level.groupOn,level.groupInterval,layout.reportDateGrouping);
             (void)nativeReportGroupCompare(value,value);key.append(std::move(value));

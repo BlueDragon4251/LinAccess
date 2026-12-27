@@ -47,12 +47,12 @@ std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase dat
         auto* mode=new QComboBox(table);mode->setAccessibleName("Gruppenbildung");
         mode->addItem("Jeder Wert",0);mode->addItem("Textanfang",1);mode->addItem("Jahr",2);
         mode->addItem("Quartal",3);mode->addItem("Monat",4);mode->addItem("Woche (US)",5);mode->addItem("Tag",6);
-        mode->addItem("Stunde",7);mode->addItem("Minute",8);
+        mode->addItem("Stunde",7);mode->addItem("Minute",8);mode->addItem("Zahlenintervall (ab 0)",9);
         const int storedMode=item.value("group_on").toInt(0);
         if(mode->findData(storedMode)<0) mode->addItem("Nicht unterstützt",storedMode);
         mode->setCurrentIndex(mode->findData(storedMode));table->setCellWidget(row,5,mode);
         auto* interval=new QSpinBox(table);interval->setAccessibleName("Gruppenintervall");interval->setRange(1,std::numeric_limits<int>::max());
-        interval->setValue(item.value("group_interval").toInt(1));interval->setToolTip("Text: Zeichenanzahl. Stunden/Minuten: Teiler von 24 bzw. 60. Sonst 1.");
+        interval->setValue(item.value("group_interval").toInt(1));interval->setToolTip("Text: Zeichenanzahl. Stunden/Minuten: Teiler von 24 bzw. 60. Zahlen: positive Intervallbreite (nichtnegative exakte Werte). Sonst 1.");
         table->setCellWidget(row,6,interval);
         auto* keep=new QComboBox(table);keep->setAccessibleName("Gruppe zusammenhalten");
         keep->addItem("Nein",0);keep->addItem("Ganze Gruppe",1);keep->addItem("Mit erstem Detail",2);

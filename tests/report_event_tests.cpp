@@ -9,6 +9,7 @@
 #include "original_bound_value.hpp"
 #include "access_form_objects.hpp"
 #include <QLineEdit>
+#include <QLabel>
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -26,6 +27,7 @@
 #include <QMenu>
 #include <iostream>
 #include <cmath>
+#include <limits>
 #include <QToolBar>
 #include <QComboBox>
 #include <QSqlQuery>
@@ -377,6 +379,72 @@ End Sub)VBA";
             assert(!linaccess::nativeReportGroupModeSupported("DATETIME",mode.first,mode.second));
         }
         assert(!linaccess::nativeReportGroupModeSupported("INTEGER",1,2));
+        // Numeric intervals use exact, zero-based bucket keys. The native
+        // positive scope is deliberately distinct from an Access oracle.
+        using linaccess::VbaValue;
+        const auto numericKey=[&](const VbaValue& value,int interval){return key(value,9,interval);};
+        assert(numericKey(VbaValue::integer(9),10).asText()=="0" && numericKey(VbaValue::integer(10),10).asText()=="1");
+        assert(numericKey(VbaValue::currency(99999),10).asText()=="0" && numericKey(VbaValue::currency(100000),10).asText()=="1");
+        assert(numericKey(VbaValue::currency(std::numeric_limits<std::int64_t>::max()),1).asText()=="922337203685477");
+        assert(numericKey(linaccess::decimalLiteral("9.999999999999999999999999999"),10).asText()=="0");
+        assert(numericKey(linaccess::decimalLiteral("79228162514264337593543950335"),10).asText()=="7922816251426433759354395033");
+        assert(numericKey(VbaValue::numeric(9007199254740992.0),2).asText()=="4503599627370496");
+        assert(numericKey(VbaValue{},10).kind==VbaValue::Kind::Null);
+        for(const auto& invalid:{VbaValue::currency(-1),linaccess::decimalLiteral("-0.001"),VbaValue::numeric(1.5),VbaValue::logical(true)}) {
+            int error=0;try {(void)numericKey(invalid,10);}catch(const linaccess::VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+        }
+        assert(!linaccess::nativeReportGroupModeSupported("REAL",9,10) && !linaccess::nativeReportGroupModeSupported("TEXT",9,10));
+        assert(query.exec("CREATE TABLE native_numeric_intervals(id INTEGER,n INTEGER,amount CURRENCY_TICKS,precise DECIMAL_EXACT)"));
+        assert(query.exec("CREATE TABLE IF NOT EXISTS _la_table_schema(table_name TEXT PRIMARY KEY,definition BLOB NOT NULL)"));
+        assert(query.prepare("INSERT INTO _la_table_schema(table_name,definition) VALUES(?,?)"));
+        query.addBindValue("native_numeric_intervals");
+        query.addBindValue(QJsonDocument(QJsonArray{QJsonObject{{"name","precise"},{"source_type","DECIMAL"},{"source_precision",28},{"source_scale",26}}}).toJson(QJsonDocument::Compact));
+        assert(query.exec());query.finish();
+        const QStringList decimals{"0","9.99999999999999999999999999","10","19.99999999999999999999999999","20"};
+        const int integers[]{0,9,10,19,20};const qlonglong amounts[]{0,99999,100000,199999,200000};
+        for(int i=0;i<5;++i) {
+            const auto bytes=linaccess::decimalSqlKey(linaccess::decimalLiteral(decimals[i].toStdString()));
+            assert(query.prepare("INSERT INTO native_numeric_intervals VALUES(?,?,?,?)"));query.addBindValue(1<<i);query.addBindValue(integers[i]);query.addBindValue(amounts[i]);query.addBindValue(QByteArray(reinterpret_cast<const char*>(bytes.data()),static_cast<qsizetype>(bytes.size())));assert(query.exec());query.finish();
+        }
+        assert(query.exec("INSERT INTO native_numeric_intervals VALUES(32,NULL,NULL,NULL)"));query.finish();
+        for(const QString field:{"n","amount","precise"}) {
+            QJsonObject definition{{"sql","SELECT id,["+field+"] FROM native_numeric_intervals ORDER BY id DESC"},
+                {"groups",QJsonArray{QJsonObject{{"field",field},{"group_on",9},{"group_interval",10},{"footer_expression",R"EXPR(="RANGE:" & CStr(Sum([id])) & ":" & CStr(Count(*)))EXPR"}}}},
+                {"vba","Private Sub Report_Open(Cancel As Integer)\nMe.GroupLevel(0).GroupOn = 9\nMe.GroupLevel(0).GroupInterval = 10\nEnd Sub"}};
+            QVector<QString> numericTypes;(void)linaccess::accessQueryColumns(db,linaccess::compileAccessQuery(definition.value("sql").toString()),&numericTypes);
+            if(!linaccess::nativeReportGroupModeSupported(numericTypes.value(1),9,10)) std::cerr<<"Numeric interval synthetic prepared field "<<field.toStdString()<<" type "<<numericTypes.value(1).toStdString()<<"\n";
+            assert(linaccess::nativeReportGroupModeSupported(numericTypes.value(1),9,10));
+            QTimer::singleShot(0,[] {
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-report-group-designer");
+                auto* table=dialog->findChild<QTableWidget*>("native-report-groups-list");
+                auto* mode=qobject_cast<QComboBox*>(table->cellWidget(0,5));assert(mode->currentData().toInt()==9 && mode->currentText().contains("Zahlenintervall"));
+                assert(qobject_cast<QSpinBox*>(table->cellWidget(0,6))->value()==10);
+                dialog->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(QDialogButtonBox::Ok)->click();
+                if(dialog->isVisible()) {for(auto* label:dialog->findChildren<QLabel*>()) std::cerr<<"Numeric interval synthetic designer label: "<<label->text().toStdString()<<"\n";}
+                assert(!dialog->isVisible());
+            });
+            const auto groups=linaccess::editNativeReportGroups(nullptr,db,definition.value("sql").toString(),definition.value("groups").toArray(),[]{});
+            assert(groups && groups->size()==1);definition.insert("groups",*groups);
+            auto packet=linaccess::nativeStoredReport("Numeric "+field,definition,db);
+            auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(packet.layout));assert(layout.reportGroups[0].groupOn==9);
+            const auto data=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(packet.recordSource),{});
+            const auto plan=linaccess::nativeReportGrouping(layout,data.columns,data.types,data.rows,data.columnTypes);
+            assert(plan && plan->order==QVector<int>({0,4,5,2,3,1}));
+            assert((plan->ranges[0]==QVector<QPair<int,int>>({{0,1},{1,3},{1,3},{3,5},{3,5},{5,6}})));
+            AccessFormPreview report("Numeric "+field,packet.layout,packet.code,db,nullptr,false,{},std::nullopt,0,-1,packet.recordSource);
+            assert(report.hasDataSource() && report.eventResult("OnOpen") && report.eventResult("OnOpen")->status==linaccess::VbaExecutionStatus::Completed);
+            const auto pdf=output.filePath("numeric-"+field+".pdf");assert(report.exportReportPdf(pdf));
+            if(!textTool.isEmpty()) {QProcess reader;reader.start(textTool,{"-layout",pdf,"-"});assert(reader.waitForFinished(10000) && reader.exitCode()==0);const auto text=QString::fromUtf8(reader.readAllStandardOutput());for(const auto* total:{"RANGE:32:1","RANGE:3:2","RANGE:12:2","RANGE:16:1"}) assert(text.contains(total));}
+            assert(report.close());
+            if(field=="n") {
+                assert(query.exec("INSERT INTO native_numeric_intervals VALUES(64,-1,NULL,NULL)"));query.finish();
+                QFile prior(pdf);assert(prior.open(QIODevice::ReadOnly));const auto bytes=prior.readAll();prior.close();
+                AccessFormPreview negative("Negative numeric",packet.layout,packet.code,db,nullptr,false,{},std::nullopt,0,-1,packet.recordSource);
+                assert(!negative.exportReportPdf(pdf));assert(prior.open(QIODevice::ReadOnly) && prior.readAll()==bytes);prior.close();assert(negative.close());
+                assert(query.exec("DELETE FROM native_numeric_intervals WHERE id=64"));query.finish();
+            }
+        }
+        assert(query.exec("DELETE FROM _la_table_schema WHERE table_name='native_numeric_intervals'") && query.exec("DROP TABLE native_numeric_intervals"));query.finish();
         // Week grouping has an explicitly documented Sunday-Saturday origin
         // only with US DateGrouping. Locale/unproven and multiweek cases do
         // not become a guessed receipt layout.

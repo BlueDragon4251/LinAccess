@@ -87,3 +87,21 @@ Report_Open, guarded mutation after Open, and refusal of system-locale and
 cross-year modes without replacing an earlier PDF. The actual group designer
 accepts the explicit mode. On this exact local build access_2003_layouts
 passed (22.69 seconds) and mainwindow_documents passed (29.94 seconds).
+
+## Exact numeric intervals (bounded native behavior)
+
+The numeric interval mode (GroupOn 9) is now offered in the native report
+grouping designer and honored by the actual report renderer. Whole positive
+interval widths define nonnegative ranges starting at zero. Integer, scaled
+Currency and exact Decimal group keys use integer division, not a floating
+conversion of money or a rounded Decimal division. Decimal binary keys are
+accepted only for explicitly proven DECIMAL_EXACT projections; ordinary BLOB
+keys remain unsupported. NULL is its own group. The raw group header/control
+value is still the representative row, not the numerical bucket identifier.
+
+The [Access 2003 GroupOn reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195916(v=office.11))
+defines numeric interval mode 9 but does not establish all range-boundary
+details. Negative values, approximate Single/Double values, and unproven
+types are therefore not treated as verified Access-compatible ranges.
+Original Access output and grouping-origin parity remain open. Failed output
+does not overwrite an existing PDF.

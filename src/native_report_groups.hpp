@@ -13,9 +13,11 @@ inline bool nativeReportGroupModeSupported(QString type,int mode,int interval,st
     if(mode==0) return interval==1;
     if(interval<1) return false;
     if(mode==1) return type.contains("CHAR") || type.contains("TEXT") || type=="MEMO" || type=="CLOB";
+    if(mode==9) return type=="INTEGER" || type=="INT" || type=="INTEGER1" || type=="INTEGER2" || type=="INTEGER4" || type=="SMALLINT" || type=="TINYINT"
+        || type=="CURRENCY_TICKS" || type=="CURRENCY_REAL" || type=="DECIMAL_EXACT";
     if(!type.contains("DATE")) return false;
     // Access documents Sunday–Saturday weeks for explicit US DateGrouping.
-    // Locale-defined weeks, biweekly origins and numeric interval boundaries
+    // Locale-defined weeks, biweekly origins and negative/approximate intervals
     // still require independent Access reference evidence.
     if(mode==5) return dateGrouping==0 && interval==1;
     if(mode==2 || mode==3 || mode==4 || mode==6) return interval==1;
