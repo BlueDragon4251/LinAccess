@@ -4,6 +4,7 @@
 #include "access_table_model.hpp"
 #include "access_autonumber.hpp"
 #include "dao_database.hpp"
+#include "vba_runtime.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -256,9 +257,80 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
         linaccess::AccessTableModel model(nullptr,project);model.setTable(table);assert(model.select() && model.isReadOnly() && !model.setReadOnly(false));
         assert(!(model.flags(model.index(0,0))&Qt::ItemIsEditable) && !model.removeRows(0,1));
         auto database=linaccess::makeDaoDatabase(project);const auto cursor=database->member("OpenRecordset",{linaccess::VbaValue::string(table.toStdString())}).object;
-        assert(!cursor->member("Updatable",{}).truthy());cursor->member("Close",{});
-        const auto definition=database->member("TableDefs",{linaccess::VbaValue::string(table.toStdString())}).object;
+        using linaccess::VbaValue;using linaccess::VbaRuntimeError;
+        assert(!cursor->member("Updatable",{}).truthy() && cursor->isNativeType("dao.recordset2"));
+        const auto fails=[](const std::function<void()>& action,int expected) {int code=0;try {action();}catch(const VbaRuntimeError& error) {code=error.number;}assert(code==expected);};
+        const auto field=cursor->member("Fields",{VbaValue::string("files")}).object;
+        assert(field->isNativeType("dao.field2") && field->member("Type",{}).asNumber()==101 && field->member("IsComplex",{}).truthy() && !field->member("DataUpdatable",{}).truthy());
+        assert(!cursor->member("Fields",{VbaValue::string("id")}).object->member("IsComplex",{}).truthy());
+        fails([&] {cursor->member("GetRows",{VbaValue::numeric(1)});},3251);
+        cursor->member("MoveFirst",{});const auto first=field->member("Value",{}).object;
+        const int firstId=cursor->member("id",{}).asNumber();
+        assert(first->member("RecordCount",{}).asNumber()==(firstId<=2?2:0));
+        cursor->member("MoveNext",{});const auto second=field->member("Value",{}).object;
+        const int secondId=cursor->member("id",{}).asNumber();
+        assert(firstId!=secondId && second->member("RecordCount",{}).asNumber()==(secondId<=2?2:0));
+        // A retained child cannot silently switch to the next parent.
+        assert(first->member("RecordCount",{}).asNumber()==(firstId<=2?2:0));
+        if(firstId<=2) {
+            const auto name=QString::fromStdString(first->member("FileName",{}).asText());
+            const auto destination=QDir(outputDirectory).filePath("dao-attachment.bin");
+            first->member("Fields",{VbaValue::string("FileData")}).object->member("SaveToFile",{VbaValue::string(destination.toStdString())});
+            assert(readFile(destination)==readFile(QDir(independentDirectory).filePath(name+".payload")));
+            const auto key=expectedKeys.value(firstId);bool matched=false;
+            for(const auto& record:stored.columns.front().attachments) if(record.parentKey==key && record.name==name) matched=true;
+            assert(matched);
+        }
+        cursor->member("Requery",{});fails([&] {first->member("RecordCount",{});},3420);
+        const auto reopened=field->member("Value",{}).object;cursor->member("Close",{});fails([&] {reopened->member("EOF",{});},3420);
+        const auto definition=database->member("TableDefs",{VbaValue::string(table.toStdString())}).object;
         assert(!definition->member("Updatable",{}).truthy());
+        const auto schemaField=definition->member("Fields",{VbaValue::string("files")}).object;
+        assert(schemaField->member("Type",{}).asNumber()==101 && schemaField->member("IsComplex",{}).truthy());
+        // Direct physical field origin survives a query alias and sort; this
+        // is not a guess based on an integer's value or a matching label.
+        const auto projected=database->member("OpenRecordset",{VbaValue::string("SELECT id,files AS docs FROM attachment_probe ORDER BY id DESC"),VbaValue::numeric(4)}).object;
+        assert(projected->member("id",{}).asNumber()==3);
+        const auto docs=projected->member("Fields",{VbaValue::string("docs")}).object;
+        assert(docs->member("IsComplex",{}).truthy() && docs->member("Value",{}).object->member("EOF",{}).truthy());
+        projected->member("MoveNext",{});assert(projected->member("id",{}).asNumber()==2);
+        assert(docs->member("Value",{}).object->member("RecordCount",{}).asNumber()==2);projected->member("Close",{});
+        class ParentVbaHost final:public linaccess::VbaHost {
+        public:
+            explicit ParentVbaHost(QSqlDatabase project):project_(std::move(project)){}
+            std::shared_ptr<linaccess::VbaObject> currentDatabase() override {return linaccess::makeDaoDatabase(project_);}
+            std::optional<std::string> field(std::string_view) override {return {};}
+            void setField(std::string_view,std::optional<std::string>) override {assert(false);}
+            void message(std::string_view) override {assert(false);}
+            void saveRecord() override {assert(false);}
+        private:QSqlDatabase project_;
+        } host(project);
+        const auto executed=linaccess::executeVbaProcedure(R"VBA(
+Public Function ReadOriginalAttachments() As Long
+    Dim rs As DAO.Recordset2
+    Dim child As DAO.Recordset2
+    Dim f As DAO.Field2
+    Dim total As Long
+    Set rs = CurrentDb.OpenRecordset("attachment_probe")
+    Do While Not rs.EOF
+        Set f = rs.Fields("files")
+        If Not f.IsComplex Then Err.Raise 5
+        If f.Type <> dbAttachment Then Err.Raise 5
+        Set child = f.Value
+        Do While Not child.EOF
+            If Len(child.Fields("FileName").Value) = 0 Then Err.Raise 5
+            total = total + 1
+            child.MoveNext
+        Loop
+        child.Close
+        rs.MoveNext
+    Loop
+    rs.Close
+    ReadOriginalAttachments = total
+End Function
+)VBA","ReadOriginalAttachments",host);
+        if(executed.status!=linaccess::VbaExecutionStatus::Completed) std::cerr<<"Attachment VBA parent failed: "<<executed.explanation<<" line "<<executed.line<<"\n";
+        assert(executed.status==linaccess::VbaExecutionStatus::Completed && executed.typedReturnValue && executed.typedReturnValue->asNumber()==4);
         for(const auto* command:{"UPDATE attachment_probe SET files=99 WHERE id=1","DROP TABLE attachment_probe","ALTER TABLE attachment_probe ADD COLUMN bad INTEGER"}) {
             bool refused=false;try {database->member("Execute",{linaccess::VbaValue::string(command)});}catch(const std::exception&) {refused=true;}assert(refused);
         }

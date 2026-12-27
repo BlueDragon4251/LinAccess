@@ -261,8 +261,8 @@ The typed parent table, source metadata, associated original FileData archive
 and archive identity commit in one savepoint. A conflict or source change
 aborts the copy without leaving a partial table. Existing tables are not
 overwritten. The physical integer column is an internal snapshot foreign key,
-not an ordinary editable Access Long field or a DAO Attachment/Recordset2
-implementation. The native datasheet displays attachment counts, explicitly
+not an ordinary editable Access Long field. The bounded read-only DAO
+Attachment/Recordset2 adapter below interprets this key as an actual child. The native datasheet displays attachment counts, explicitly
 labels attachment columns, refuses editing, scalar clipboard use and sorting
 by complex key. It opens the selected record's attachment viewer by the stored
 complex key, even after sorting other columns, without needing the original
@@ -314,7 +314,62 @@ The generated independent V2010 attachment corpus now uses a real scalar
 AutoNumber, deletes the fourth parent after allocation, and verifies next
 value 5 on a disposable copy. The native Inspector tests verify the three
 remaining parent IDs, original counter frontier 4, lack of any active
-allocator/default, and refusal of implicit inserts. This positive combined
-case awaits CI. Local application build, table import contracts, actual
+allocator/default, and refusal of implicit inserts. This positive combined case passed all four jobs in CI run 52069323405. Local application build, table import contracts, actual
 Inspector (public mixed ACE sample and ordinary scalar ACE reference) and
 MainWindow tests passed (39.26 seconds total). F015/F016/F017 remain open.
+
+## Read-only DAO Field2 / Recordset2 attachment children
+
+The native DAO adapter now recognizes an attachment field only when its
+actual project snapshot schema, archive identity and verified field name
+agree. Its Type is dbAttachment (101), IsComplex is true and DataUpdatable
+is false. The source TableDef exposes the same Type/IsComplex. DAO.Field2
+and DAO.Recordset2 declarations are recognized in the VBA runtime. Direct
+parent Field.Value produces a child Recordset2, not the physical integer
+storage key. The same applies to a direct query projection with an
+independently proven physical field origin and unique output name, including
+an alias. Arbitrary computed SQL expressions over the snapshot still have
+only the documented internal raw-key storage semantics.
+
+The child is an immutable view of one verified parent complex key. It
+provides EOF/BOF, actual snapshot RecordCount, MoveFirst/Last/Next/Previous,
+Close and named Fields/ordinary default lookup. Parent navigation retains
+an existing child's original key; parent close, requery, rollback or
+invalidated source identity invalidates the child. GetRows is refused
+when it would expose raw attachment keys as simple scalar cells.
+FileName and FileType come from actual source evidence, FileFlags retains
+the nullable Long, and FileTimeStamp uses the preserved nullable little-
+endian Date bits. The FileData field exposes SaveToFile with the documented
+FileName argument, including a named argument and Recordset default-member
+syntax. Its reserved internal Value representation is deliberately not
+invented. Original FileURL values were not retained and are explicitly
+unavailable. The adapter does not follow a URL.
+
+SaveToFile accepts an explicit absolute local filename, creates a new file
+exclusively, rejects an existing path and never derives the destination
+from archived names. Reentrant destination evaluation cannot retarget a
+different attachment. Empty payloads are exported as empty files, not Null.
+Write failures report failure and possible incomplete new output; there is
+no implicit overwrite or deletion. Edits/AddNew/Delete/LoadFromFile are
+refused. Field ordinal ordering/enumeration/count, actual Access cursor
+lifecycle and exact Error/TypeName parity beyond this scope, editable
+attachment values and original-format writing remain open.
+
+Microsoft API reference:
+- https://learn.microsoft.com/en-us/office/vba/access/Concepts/Data-Access-Objects/work-with-attachments-in-dao
+- https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/field2-iscomplex-property-dao
+- https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/field2-savetofile-method-dao
+- https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/datatypeenum-enumeration-dao
+
+Local native application build and five existing targets (DAO execution,
+OLE, Inspector, MainWindow and actual original Kassa query inventory) passed
+in 168.48 seconds. The actual public mixed-complex ACE sample exercises
+the verified child adapter, real typed VBA declarations and named export
+arguments, exact payload, empty child, lifecycle, no-overwrite and reentrant
+destination refusal. The final default-member VBA spelling also passed
+locally. Its mixed parent table is still refused for whole-table import.
+The generated independent ACE2010 attachment-only corpus extends actual
+native parent import tests with Type/IsComplex, per-row child binding,
+requery/close invalidation, sorted direct SQL alias, actual VBA parent-child
+traversal, source timestamp comparison and exact attached bytes. This
+positive integrated case awaits CI. F016/F017/F053/F055 remain open.

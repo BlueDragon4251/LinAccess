@@ -1332,7 +1332,7 @@ private:
         static const std::unordered_map<std::string,int> daoTypes{
             {"dbboolean",1},{"dbbyte",2},{"dbinteger",3},{"dblong",4},{"dbcurrency",5},
             {"dbdecimal",20},{"dbsingle",6},{"dbdouble",7},{"dbdate",8},{"dbbinary",9},{"dbtext",10},
-            {"dblongbinary",11},{"dbmemo",12},{"dbguid",15}};
+            {"dblongbinary",11},{"dbmemo",12},{"dbguid",15},{"dbattachment",101}};
         if (const auto type=daoTypes.find(word);type!=daoTypes.end()) return VbaValue::longInteger(type->second);
         static const std::unordered_map<std::string,int> fieldAttributes{
             {"dbfixedfield",1},{"dbvariablefield",2},{"dbautoincrfield",16},

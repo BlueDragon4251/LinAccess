@@ -1,4 +1,5 @@
 #include "dao_database.hpp"
+#include "dao_attachment_recordset.hpp"
 #include "vba_currency.hpp"
 #include "vba_decimal.hpp"
 #include "dao_schema_change.hpp"
@@ -38,6 +39,13 @@ namespace {
 QString text(std::string_view value) { return QString::fromUtf8(value.data(), value.size()); }
 QString quote(QString name) { return '"' + name.replace('"', "\"\"") + '"'; }
 std::string lower(std::string_view value) { return text(value).toCaseFolded().toStdString(); }
+std::optional<AccessAttachmentCatalog> daoAttachmentEvidence(QSqlDatabase db,const QString& table) {
+    try {
+        const auto id=aceAttachmentTableArchive(db,table);
+        if(!id) return {};
+        return loadAceAttachmentArchive(db,*id);
+    } catch(const std::exception&) {throw VbaRuntimeError(3251,"DAO: Attachment snapshot evidence could not be verified");}
+}
 bool aceSnapshotReadOnly(QSqlDatabase db,const QString& table) {
     try {return aceAttachmentTableArchive(db,table).has_value();}
     catch(const std::exception&) {throw VbaRuntimeError(3251,"ACE attachment snapshot protection could not be verified");}
@@ -478,7 +486,7 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
             const auto document=QJsonDocument::fromJson(query.value(0).toByteArray());
             if(!document.isArray()) throw VbaRuntimeError(3251,"DAO source schema metadata invalid");
             if(query.next()) throw VbaRuntimeError(5,"DAO source schema metadata ambiguous");
-            QSet<QString> seen;
+            QSet<QString> seen;std::optional<AccessAttachmentCatalog> attachmentEvidence;
             for(const auto& entry:document.array()) {
                 const auto object=entry.toObject();
                 if(!object.value("name").isString() || (object.contains("source_type") && !object.value("source_type").isString())) throw VbaRuntimeError(3251,"DAO source field metadata invalid");
@@ -491,11 +499,18 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
                     throw VbaRuntimeError(3251,"DAO source field capacity invalid");
                 const int code=!object.contains("source_type") ? 0 : (source=="BOOLEAN" || source=="BIT") ? 1 : source=="TINYINT" ? 2 : source=="SMALLINT" ? 3 : source=="INT" ? 4
                     : source=="CURRENCY" ? 5 : source=="SINGLE" ? 6 : source=="DOUBLE" ? 7 : (source=="DATE" || source=="DATETIME") ? 8
-                    : (source=="DECIMAL" || source=="NUMERIC") ? 20 : source=="VARCHAR" ? 10 : source=="BLOB" ? 11 : (source=="MEMO" || (source=="TEXT" && origin=="MDBTOOLS_MYSQL")) ? 12 : source=="GUID" ? 15 : -1;
+                    : (source=="DECIMAL" || source=="NUMERIC") ? 20 : source=="VARCHAR" ? 10 : source=="BLOB" ? 11 : (source=="MEMO" || (source=="TEXT" && origin=="MDBTOOLS_MYSQL")) ? 12 : source=="GUID" ? 15 : source=="ACE_ATTACHMENT_KEY" ? 101 : -1;
                 bool found=false;
                 if(size>0 && (code!=10 || (origin!="MDBTOOLS_MYSQL" && origin!="DAO_NATIVE"))) throw VbaRuntimeError(3251,"DAO source field capacity provenance unavailable");
                 for(auto& column:columns) if(column.name.toCaseFolded()==name) {
                     column.sourceType=code;column.sourceSize=static_cast<int>(size);
+                    if(code==101) {
+                        if(!attachmentEvidence) attachmentEvidence=daoAttachmentEvidence(db,tableName);
+                        bool exact=false;
+                        if(attachmentEvidence) for(const auto& group:attachmentEvidence->columns) exact|=group.name==column.name;
+                        if(!exact || column.type!="INTEGER" || column.hasDefault || origin!="MDBTOOLS_MYSQL" || size!=0)
+                            throw VbaRuntimeError(3251,"DAO: Attachment field has no proven source identity");
+                    }
                     if(code==20) {const auto precision=object.value("source_precision"),scale=object.value("source_scale");const auto p=precision.toDouble(-1),s=scale.toDouble(-1);if(column.type!="DECIMAL_EXACT" || !precision.isDouble() || !scale.isDouble() || p<1 || p>28 || std::floor(p)!=p || s<0 || s>p || std::floor(s)!=s) throw VbaRuntimeError(3251,"DAO: Decimal source precision/scale is not proven");column.decimalPrecision=static_cast<int>(p);column.decimalScale=static_cast<int>(s);}
                     if(origin=="DAO_NATIVE" && object.contains("native_required")) {
                         const auto required=object.value("native_required");
@@ -615,6 +630,7 @@ struct RecordsetData {
     std::optional<NativeRecordsetIndex> selectedIndex;
     QMap<QString,QString> types;
     QMap<QString,int> daoTypes,definitionSizes;
+    QMap<QString,QPair<QString,QString>> attachmentOrigins;
     QMap<QString,QPair<int,int>> decimalTypes;
     QMap<QString,QVariant> literalDefaults;
     QMap<QString,QString> defaultExpressions,validationRules,validationTexts;
@@ -635,7 +651,7 @@ bool binaryFieldType(const QString& type) {
 class Field final : public VbaObject {
 public:
     std::string_view className() const override { return "Field"; }
-    bool isNativeType(std::string_view type) const override { return type.starts_with("dao.") && type.substr(4)==lower(className()); }
+    bool isNativeType(std::string_view type) const override { return type=="dao.field" || type=="dao.field2"; }
     Field(std::shared_ptr<Recordset> owner, QString name) : owner_(std::move(owner)), name_(std::move(name)) {}
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
         if(lower(name)=="properties") return VbaArgumentSignature{{"Index"},0};
@@ -659,7 +675,7 @@ private:
 class Recordset final : public VbaObject, public std::enable_shared_from_this<Recordset> {
 public:
     std::string_view className() const override { return "Recordset"; }
-    bool isNativeType(std::string_view type) const override { return type.starts_with("dao.") && type.substr(4)==lower(className()); }
+    bool isNativeType(std::string_view type) const override { return type=="dao.recordset" || type=="dao.recordset2"; }
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
         const auto key=lower(name);
         if (key=="findfirst" || key=="findlast" || key=="findnext" || key=="findprevious")
@@ -805,6 +821,7 @@ public:
         if(key=="index") {if(!args.empty()) throw VbaRuntimeError(450,"DAO: Index property takes no arguments");if(!table_ || recordsetType_!=1) throw VbaRuntimeError(3251,"DAO: Index requires a table-type Recordset");if(!indexName_.isEmpty() && (!data_->selectedIndex || checkedRecordsetIndex(db_,source_,indexName_)!=*data_->selectedIndex)) throw VbaRuntimeError(3251,"DAO: Index changed; Requery is required");return VbaValue::string(indexName_.toStdString());}
         if(key=="seek") {seek(args);return {};}
         if(key=="getrows") {
+            if(!data_->attachmentOrigins.isEmpty()) throw VbaRuntimeError(3251,"DAO: GetRows cannot expose attachment storage keys as scalar cells");
             if(args.size()>1) throw VbaRuntimeError(450,"DAO: GetRows accepts one row count");
             if(args.empty() || args[0].kind==VbaValue::Kind::Missing) throw VbaRuntimeError(3251,"DAO: GetRows currently requires explicit positive NumRows");
             const auto requested=static_cast<qsizetype>(coerceVbaModuleValue(scalarVbaValue(args[0]),"long").number);
@@ -1135,6 +1152,28 @@ public:
         if(mode_==Mode::Browse) current();
         const auto& raw=mode_!=Mode::Browse ? pending_[index] : data_->rows[position_][index];
         const auto type=data_->types.value(name.toCaseFolded());
+        if(const auto origin=data_->attachmentOrigins.constFind(name.toCaseFolded());origin!=data_->attachmentOrigins.cend()) {
+            if(mode_!=Mode::Browse || raw.isNull() ||
+               (raw.metaType().id()!=QMetaType::Int && raw.metaType().id()!=QMetaType::LongLong))
+                throw VbaRuntimeError(3251,"DAO: Attachment parent key is not available");
+            bool valid=false;const auto key=raw.toLongLong(&valid);
+            if(!valid || key<=0 || key>std::numeric_limits<int>::max()) throw VbaRuntimeError(3251,"DAO: Attachment key invalid");
+            const auto evidence=daoAttachmentEvidence(db_,origin->first);
+            if(!evidence) throw VbaRuntimeError(3251,"DAO: Attachment archive unavailable");
+            for(const auto& field:evidence->columns) if(field.name==origin->second) {
+                // Capture the exact row/field key. Parent navigation must
+                // never silently retarget an already opened child; requery,
+                // closure, generation replacement or rollback invalidate it.
+                const auto self=shared_from_this();const auto revision=data_->revision;
+                return openReadOnlyAttachmentRecordset(field,static_cast<int>(key),[self,revision] {
+                    self->checkTransaction();
+                    if(self->closed_ || self->data_->revision!=revision)
+                        throw VbaRuntimeError(3420,"DAO: Attachment parent cursor was closed or requeried");
+                    self->checkPhysicalSource();
+                });
+            }
+            throw VbaRuntimeError(3251,"DAO: Attachment field association unavailable");
+        }
         if(!raw.isNull() && raw.metaType().id()==QMetaType::QByteArray && type!="DECIMAL_EXACT") {
             if(!type.isEmpty() && !binaryFieldType(type)) throw VbaRuntimeError(13,"Binary storage does not match declared field type");
             const auto bytes=raw.toByteArray();
@@ -1379,7 +1418,7 @@ private:
             completed=true;
         };
         QString tableOrigin;data_->fieldOrigins.clear();
-        data_->types.clear();data_->decimalTypes.clear(); data_->daoTypes.clear(); data_->definitionSizes.clear(); data_->literalDefaults.clear(); data_->defaultExpressions.clear();data_->requiredFields.clear();data_->allowZeroLengthFields.clear();data_->validationRules.clear();data_->validationTexts.clear();
+        data_->types.clear();data_->decimalTypes.clear(); data_->daoTypes.clear();data_->attachmentOrigins.clear(); data_->definitionSizes.clear(); data_->literalDefaults.clear(); data_->defaultExpressions.clear();data_->requiredFields.clear();data_->allowZeroLengthFields.clear();data_->validationRules.clear();data_->validationTexts.clear();
         if(table_) {
             QSqlQuery origin(db_); origin.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE"); origin.addBindValue(source_);
             if(!origin.exec()) queryFailure(origin);
@@ -1398,7 +1437,8 @@ private:
                 if(decimalTypes.contains(field.name.toCaseFolded())) data_->decimalTypes.insert(key,decimalTypes.value(field.name.toCaseFolded()));
                 const auto code=field.sourceType ? field.sourceType : provenDaoFieldType(field.type);
                 data_->daoTypes.insert(key,code);
-                const auto size=(code<=0 || code==20) ? -1 : code==10 ? (field.sourceSize>0 ? field.sourceSize : -1)
+                if(code==101) data_->attachmentOrigins.insert(key,{mainName,field.name});
+                const auto size=(code<=0 || code==20 || code==101) ? -1 : code==10 ? (field.sourceSize>0 ? field.sourceSize : -1)
                     : static_cast<int>(fixedDaoFieldSize(code).number);
                 data_->definitionSizes.insert(key,size);
                 if(const auto expression=nativeFieldDefaultExpression(field)) data_->defaultExpressions.insert(key,*expression);
@@ -1410,8 +1450,24 @@ private:
             auto plan=queryPlan_;
             if (plan.sql.isEmpty()) plan.sql=source_;
             const auto result = executeAccessQueryPlan(db_,plan,bindings_);
-            data_->columns = result.columns; data_->fieldOrigins=result.fieldOrigins; data_->types=result.types; data_->rows = result.rows; data_->ids.clear(); finalize();
-            return;
+            data_->columns = result.columns; data_->fieldOrigins=result.fieldOrigins; data_->types=result.types; data_->rows = result.rows; data_->ids.clear();
+            if(db_.tables().contains("_la_ace_attachment_tables",Qt::CaseInsensitive)) {
+                QMap<QString,std::optional<AccessAttachmentCatalog>> proven;
+                for(int at=0;at<data_->columns.size();++at) {
+                    const auto origin=data_->fieldOrigins.value(at);
+                    if(origin.first.isEmpty() || origin.second.isEmpty()) continue;
+                    if(!proven.contains(origin.first)) proven.insert(origin.first,daoAttachmentEvidence(db_,origin.first));
+                    const auto& evidence=proven[origin.first];if(!evidence) continue;
+                    for(const auto& field:evidence->columns) if(field.name==origin.second) {
+                        const auto label=data_->columns[at].toCaseFolded();
+                        int matches=0;for(const auto& other:data_->columns) matches+=other.toCaseFolded()==label;
+                        if(matches!=1) throw VbaRuntimeError(3251,"DAO: Ambiguous projected attachment field");
+                        data_->attachmentOrigins.insert(label,origin);
+                        data_->daoTypes.insert(label,101);
+                    }
+                }
+            }
+            finalize();return;
         }
         SqliteExecutionBudget budget(db_);
         QSqlQuery query(db_);
@@ -1560,6 +1616,10 @@ VbaValue Field::member(std::string_view name, const std::vector<VbaValue>& args)
     if(lower(name)=="getchunk") {
         if(args.size()!=2) throw VbaRuntimeError(450,"Field.GetChunk requires Offset and Bytes");
         return owner_->binaryChunk(name_,args[0],args[1]);
+    }
+    if(lower(name)=="iscomplex") {
+        if(!args.empty()) throw VbaRuntimeError(450,"Field.IsComplex takes no arguments");
+        return VbaValue::logical(owner_->declaredFieldType(name_).asNumber()==101);
     }
     if(lower(name)=="dataupdatable") {
         if(!args.empty()) throw VbaRuntimeError(450,"Field.DataUpdatable takes no arguments");
@@ -2098,7 +2158,7 @@ public:
     TableSchemaReader storeDisplayProperty(const QString& key,const VbaValue& value) {if(!setter_) throw VbaRuntimeError(383,"DAO: Field properties are readonly");auto next=setter_(name_,key.toStdString(),value);reader_=std::move(next);return reader_;}
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {if(lower(name)=="properties") return VbaArgumentSignature{{"Index"},0};return {};}
     std::string_view className() const override { return "Field"; }
-    bool isNativeType(std::string_view type) const override { return type=="dao.field"; }
+    bool isNativeType(std::string_view type) const override { return type=="dao.field" || type=="dao.field2"; }
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         if(lower(name)=="properties") {if(!defaults_) throw VbaRuntimeError(3251,"DAO: Query field properties are not proven");const auto self=shared_from_this();bool native=false;for(const auto& column:reader_()) if(column.name.compare(name_,Qt::CaseInsensitive)==0) native=column.nativeAttributes.has_value();NativeFieldSetter setter;if(setter_ && native) setter=[self](const QString&,std::string_view key,const VbaValue& value) {if(key=="caption" || key=="description" || key=="format") return self->storeDisplayProperty(QString::fromUtf8(key.data(),key.size()),value);self->assign(key,value);return self->displayPropertyReader();};auto properties=makeNativeFieldProperties(reader_,name_,setter,[self](std::string_view key) {return self->member(key,{});});if(args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)) return VbaValue::reference(properties);return properties->member("Item",args);}
         if(!args.empty()) throw VbaRuntimeError(450,"DAO schema field properties take no arguments");
@@ -2140,10 +2200,11 @@ public:
             if(!expression) throw VbaRuntimeError(3251,"Schema Field.DefaultValue is not proven");
             return VbaValue::string(expression->toStdString());
         }
-        if(key=="type" || key=="size") {
+        if(key=="type" || key=="size" || key=="iscomplex") {
             const auto& column=columns[position];
             const int code=column.sourceType ? column.sourceType : provenDaoFieldType(column.type);
             if(code<=0) throw VbaRuntimeError(3251,"DAO schema field type is not proven");
+            if(key=="iscomplex") return VbaValue::logical(code==101);
             if(key=="size" && code==10 && column.sourceSize>0) return VbaValue::longInteger(column.sourceSize);
             return key=="size" ? fixedDaoFieldSize(code) : VbaValue::integer(static_cast<std::int16_t>(code));
         }

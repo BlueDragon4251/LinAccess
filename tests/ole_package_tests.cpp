@@ -1,6 +1,8 @@
 #include "access_ole_package.hpp"
 #include "access_attachment.hpp"
 #include "access_catalog.hpp"
+#include "dao_attachment_recordset.hpp"
+#include "vba_runtime.hpp"
 #include "access_table_import.hpp"
 #include "access_table_view.hpp"
 #include <QApplication>
@@ -12,6 +14,8 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDate>
+#include <cmath>
 #include <QFile>
 #include <QFileInfo>
 #include <QSqlQuery>
@@ -143,6 +147,7 @@ void verifyNativeOleCell() {
     view.close();
 }
 
+void verifyDaoAttachmentChild(const linaccess::AccessAttachmentColumn& column,std::optional<double> expectedStamp={});
 void verifyAceAttachmentWrappers() {
     using namespace linaccess;
     // Independent Python struct/zlib technical vectors, not our native encoder.
@@ -197,8 +202,91 @@ void verifyAceAttachmentWrappers() {
         }
         bool refused=false;try {(void)AccessCatalog(source).attachments("not an actual table");}catch(const std::exception&) {refused=true;}assert(refused);
         assert(QCryptographicHash::hash(readFile(source),QCryptographicHash::Sha256)==digest);
+        verifyDaoAttachmentChild(column,QDate(1899,12,30).daysTo(QDate(2024,2,29))+(12*3600+34*60+56)/86400.0);
         std::cout<<"ACE attachment wrapper and parent-row association from independently reopened V2010 database matched native reader\n";
     }
+}
+
+class MovingAttachmentDestination final:public linaccess::VbaObject {
+public:
+    MovingAttachmentDestination(std::shared_ptr<linaccess::VbaObject> cursor,QString path):cursor_(std::move(cursor)),path_(std::move(path)){}
+    bool hasScalarDefault() const override {return true;}
+    linaccess::VbaValue scalarValue() override {cursor_->member("MoveNext",{});return linaccess::VbaValue::string(path_.toStdString());}
+    linaccess::VbaValue member(std::string_view,const std::vector<linaccess::VbaValue>&) override {return scalarValue();}
+private:std::shared_ptr<linaccess::VbaObject> cursor_;QString path_;
+};
+class AttachmentVbaHost final:public linaccess::VbaHost {
+public:
+    std::optional<std::string> field(std::string_view) override {return {};}
+    void setField(std::string_view,std::optional<std::string>) override {assert(false);}
+    void message(std::string_view) override {assert(false);}
+    void saveRecord() override {assert(false);}
+};
+void verifyDaoAttachmentChild(const linaccess::AccessAttachmentColumn& column,std::optional<double> expectedStamp) {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());bool parentValid=true;
+    const auto guard=[&] {if(!parentValid) throw VbaRuntimeError(3420,"Parent invalid");};
+    const auto fails=[](const std::function<void()>& action,int number) {int got=0;try {action();}catch(const VbaRuntimeError& error) {got=error.number;}assert(got==number);};
+    for(const auto& parent:column.parents) {
+        QVector<AccessAttachmentRecord> expected;for(const auto& record:column.attachments) if(record.parentKey==parent.key) expected.append(record);
+        const auto cursor=openReadOnlyAttachmentRecordset(column,parent.key,guard).object;
+        assert(cursor && cursor->isNativeType("dao.recordset2") && !cursor->member("Updatable",{}).truthy());
+        assert(cursor->member("RecordCount",{}).asNumber()==expected.size());
+        assert(cursor->member("EOF",{}).truthy()==expected.isEmpty() && cursor->member("BOF",{}).truthy()==expected.isEmpty());
+        const auto fileData=cursor->member("Fields",{VbaValue::string("FileData")}).object;
+        assert(fileData->isNativeType("dao.field2") && fileData->member("Type",{}).asNumber()==11);
+        fails([&] {cursor->member("Fields",{VbaValue::numeric(0)});},3251);
+        fails([&] {cursor->member("AddNew",{});},3027);
+        fails([&] {fileData->member("LoadFromFile",{VbaValue::string("bad")});},3027);
+        if(expected.isEmpty()) {fails([&] {cursor->member("MoveFirst",{});},3021);fails([&] {fileData->member("Value",{});},3021);}
+        for(int i=0;i<expected.size();++i) {
+            assert(!cursor->member("EOF",{}).truthy());
+            assert(cursor->member("FileName",{}).asText()==expected[i].name.toStdString());
+            assert(cursor->item("FileType").asText()==expected[i].fileType.toStdString());
+            const auto time=cursor->member("FileTimeStamp",{});
+            assert(time.kind==(expected[i].timestampBits.isEmpty()?VbaValue::Kind::Null:VbaValue::Kind::Date));
+            if(expectedStamp) assert(time.kind==VbaValue::Kind::Date && std::abs(time.number-*expectedStamp)<1e-8);
+            fails([&] {fileData->member("Value",{});},3251);
+            fails([&] {cursor->member("FileURL",{});},3251);
+            const auto path=output.filePath(QString("key-%1-file-%2.bin").arg(parent.key).arg(i));
+            fileData->member("SaveToFile",{VbaValue::string(path.toStdString())});assert(readFile(path)==expected[i].data.payload);
+            fails([&] {fileData->member("SaveToFile",{VbaValue::string(path.toStdString())});},58);
+            assert(readFile(path)==expected[i].data.payload);
+            fails([&] {fileData->member("SaveToFile",{VbaValue::string("relative.bin")});},52);
+            cursor->member("MoveNext",{});
+        }
+        assert(cursor->member("EOF",{}).truthy());
+        if(!expected.isEmpty()) {
+            cursor->member("MoveFirst",{});
+            const auto movedPath=output.filePath(QString("retarget-%1.bin").arg(parent.key));
+            fails([&] {fileData->member("SaveToFile",{VbaValue::reference(std::make_shared<MovingAttachmentDestination>(cursor,movedPath))});},3219);
+            assert(!QFileInfo::exists(movedPath));cursor->member("MoveFirst",{});
+            AttachmentVbaHost host;
+            const auto viaVba=output.filePath(QString("vba-key-%1.bin").arg(parent.key));
+            std::vector<VbaValue> args{VbaValue::reference(cursor),VbaValue::string(viaVba.toStdString())};
+            const auto executed=executeVbaProcedureWithArguments(R"VBA(
+Public Function ReadChild(ByVal rs As DAO.Recordset2, ByVal destination As String) As Long
+    Dim f As DAO.Field2
+    Set f = rs.Fields("FileData")
+    If f.Type <> dbLongBinary Then Err.Raise 5
+    rs("FileData").SaveToFile FileName:=destination
+    Do While Not rs.EOF
+        Set f = rs.Fields("FileName")
+        If Len(f.Value) = 0 Then Err.Raise 5
+        ReadChild = ReadChild + 1
+        rs.MoveNext
+    Loop
+End Function
+)VBA","ReadChild",host,args);
+            if(executed.status!=VbaExecutionStatus::Completed) std::cerr<<"Attachment VBA child failed: "<<executed.explanation<<" line "<<executed.line<<"\n";
+            assert(executed.status==VbaExecutionStatus::Completed && executed.typedReturnValue && executed.typedReturnValue->asNumber()==expected.size());
+            assert(readFile(viaVba)==expected.front().data.payload);
+        }
+        cursor->member("Close",{});fails([&] {fileData->member("Name",{});},3420);
+    }
+    const auto stale=openReadOnlyAttachmentRecordset(column,column.parents.front().key,guard).object;
+    parentValid=false;fails([&] {stale->member("RecordCount",{});},3420);
+    fails([&] {openReadOnlyAttachmentRecordset(column,0,{});},3251);
 }
 
 void verifyPublicAceAttachmentFixture() {
@@ -215,6 +303,7 @@ void verifyPublicAceAttachmentFixture() {
     QMap<int,int> count;for(const auto& attachment:column.attachments) {++count[attachment.parentKey];assert(expected.contains(attachment.name) && !attachment.data.payload.isNull());
         const auto hashes=expected.value(attachment.name);assert(QCryptographicHash::hash(attachment.encoded,QCryptographicHash::Sha256).toHex()==hashes.first && QCryptographicHash::hash(attachment.data.payload,QCryptographicHash::Sha256).toHex()==hashes.second);}
     assert(count.value(1)==0 && count.value(2)==2 && count.value(3)==0 && count.value(4)==1);
+    verifyDaoAttachmentChild(column);
     assert(QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256)==hash);
     std::cout<<"Independent public ACE technical complex-column fixture verified\n";
 }
