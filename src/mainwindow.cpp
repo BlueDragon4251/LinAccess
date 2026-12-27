@@ -296,7 +296,7 @@ std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& pri
         auto* box=new QCheckBox(label,&dialog);box->setObjectName(name);box->setChecked(checked);layout->addWidget(box);return box;
     };
     if(!writable && !writableQuery) help->setText("Diese Datenquelle kann im Formular nur gelesen werden.");
-    if(writableQuery) help->setText(fullQueryWrites ? "Geprüfte ungefilterte Einzeltabellen-Abfrage: Bearbeiten, Hinzufügen und Löschen können einzeln aktiviert werden. Zusätzliche Formularfilter und Sortierung werden noch nicht unterstützt." : "Geprüfte gefilterte Einzeltabellen-Abfrage: vorhandene Datensätze können bearbeitet werden. Neue und gelöschte Datensätze sowie zusätzliche Formularfilter/Sortierung werden noch nicht unterstützt.");
+    if(writableQuery) help->setText(fullQueryWrites ? "Geprüfte ungefilterte Einzeltabellen-Abfrage mit allen Spalten: Bearbeiten, Hinzufügen und Löschen können einzeln aktiviert werden. Zusätzliche Formularfilter und Sortierung werden noch nicht unterstützt." : "Geprüfte begrenzte Einzeltabellen-Abfrage (Filter oder Spaltenauswahl): vorhandene Datensätze können bearbeitet werden. Neue und gelöschte Datensätze sowie zusätzliche Formularfilter/Sortierung werden noch nicht unterstützt.");
     auto* edits=checkbox("native-form-option-edits","Vorhandene Datensätze bearbeiten",initial.edits);
     auto* additions=checkbox("native-form-option-additions","Neue Datensätze hinzufügen",initial.additions);
     auto* deletions=checkbox("native-form-option-deletions","Bestehende Datensätze löschen (auch Bearbeiten erforderlich)",initial.deletions);

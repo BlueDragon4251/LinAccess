@@ -253,7 +253,7 @@ End Sub
         assert(preview.close());
         auto readonly=definition;readonly.remove("form_options");
         assert(!parseAccessFormLayout(QString::fromUtf8(nativeStoredForm("Default query read only",readonly,db).layout)).nativeQueryUpdateOnly);
-        auto subset=definition;subset.insert("table","SELECT id,active,label FROM query_form_probe");
+        auto subset=definition;subset.insert("table","SELECT active,label FROM query_form_probe");subset.insert("fields",QJsonArray{"active","label"});
         fails([&]{(void)nativeStoredForm("Unsupported query projection",subset,db);},3251);
         assert(query.exec("DROP TABLE _la_objects"));query.finish();
         assert(query.exec("DROP TABLE query_form_probe"));query.finish();
@@ -331,6 +331,38 @@ End Sub
             assert(check.exec("SELECT id,label FROM query_clipboard_probe ORDER BY id") && check.next() && check.value(0).toInt()==1 && check.value(1).toString()=="original" && check.next() && check.value(0).toInt()==2 && check.value(1).toString()=="original" && !check.next());check.finish();
             assert(preview.close());
         }
+    }
+    // Physical projections with aliases can edit only their checked source
+    // columns, including a Currency value beyond double precision.
+    {
+        assert(query.exec("CREATE TABLE alias_form_probe(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS,sortkey INTEGER,note TEXT,untouched TEXT)"));
+        assert(query.exec("INSERT INTO alias_form_probe VALUES(1,1111,1,'z','keep one'),(2,9007199254740993,9,'a','keep two')"));query.finish();
+        const QString source="SELECT amount AS [Cost], id AS [Key], note AS sortkey FROM alias_form_probe ORDER BY alias_form_probe.sortkey DESC";
+        QJsonObject definition{{"table",source},{"fields",QJsonArray{"Cost","Key","sortkey"}},
+            {"form_options",NativeFormOptions{true,false,false,false}.definition()}};
+        const auto packet=nativeStoredForm("Aliased query form",definition,db);
+        const auto parsed=parseAccessFormLayout(QString::fromUtf8(packet.layout));assert(parsed.nativeQueryUpdateOnly && !parsed.nativeQueryFullWrites);
+        AccessFormPreview preview(packet.name,packet.layout,packet.code,db);preview.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);
+        auto controls=makePreviewControlsObject(preview);auto cost=controls->member("Item",{VbaValue::string("Cost")}).object;
+        auto note=controls->member("Item",{VbaValue::string("sortkey")}).object;
+        auto* key=preview.findChild<QLineEdit*>("access-control-Key");auto* noteEdit=preview.findChild<QLineEdit*>("access-control-sortkey");
+        assert(preview.hasDataSource() && key && key->text()=="2" && key->isReadOnly() && noteEdit && noteEdit->text()=="a");
+        auto original=cost->member("Value",{});assert(original.kind==VbaValue::Kind::Currency && original.currencyUnits==9007199254740993LL);
+        const auto fail=[](const std::function<void()>& f,int expected){int error=0;try{f();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+        fail([&]{root->assign("AllowAdditions",VbaValue::logical(true));},3251);
+        fail([&]{controls->member("Item",{VbaValue::string("Key")}).object->assign("Value",VbaValue::numeric(5));},2448);
+        assert(query.exec("UPDATE alias_form_probe SET sortkey=10,untouched='external preserved' WHERE id=2"));query.finish();
+        cost->assign("Value",VbaValue::currency(9007199254740995LL));note->assign("Value",VbaValue::string("edited alias"));
+        root->assign("Dirty",VbaValue::logical(false));
+        assert(query.exec("SELECT amount,sortkey,note,untouched FROM alias_form_probe WHERE id=2") && query.next() && query.value(0).toLongLong()==9007199254740995LL && query.value(1).toInt()==10 && query.value(2).toString()=="edited alias" && query.value(3).toString()=="external preserved");query.finish();
+        assert(query.exec("SELECT amount,note,untouched FROM alias_form_probe WHERE id=1") && query.next() && query.value(0).toLongLong()==1111 && query.value(1).toString()=="z" && query.value(2).toString()=="keep one");query.finish();
+        assert(query.exec("UPDATE alias_form_probe SET note='newer' WHERE id=2"));query.finish();note->assign("Value",VbaValue::string("stale alias"));
+        fail([&]{root->assign("Dirty",VbaValue::logical(false));},2501);root->member("Undo",{});root->member("Requery",{});assert(noteEdit->text()=="newer");
+        assert(preview.close());
+        auto incomplete=definition;incomplete.insert("table","SELECT amount AS Cost FROM alias_form_probe");incomplete.insert("fields",QJsonArray{"Cost"});
+        fail([&]{(void)nativeStoredForm("Missing primary key",incomplete,db);},3251);
+        assert(query.exec("DROP TABLE alias_form_probe"));query.finish();
     }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"

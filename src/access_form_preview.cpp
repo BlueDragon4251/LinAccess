@@ -2357,7 +2357,7 @@ void AccessFormPreview::loadRecords() {
         ? rowIds_[currentRecordIndex_-1] : QVariant{};
     const int oldIndex = currentRecordIndex_;
     recordSelector_->blockSignals(true);
-    recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); dataColumnTypes_.clear(); recordIdentity_.clear(); physicalFormTable_.clear();queryWriteSql_.clear();queryWritePredicate_.clear();queryWriteOrdering_.clear();queryWriteSchemaVersion_=0; tableLiteralDefaults_.clear();
+    recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); dataColumnTypes_.clear(); recordIdentity_.clear(); physicalFormTable_.clear();queryWriteSql_.clear();queryWritePredicate_.clear();queryWriteOrdering_.clear();queryWritePhysicalFields_.clear();queryWriteVisibleFields_.clear();queryWriteSchemaVersion_=0; tableLiteralDefaults_.clear();
     dataSourceAvailable_ = false; directTable_ = false; dataTruncated_ = false;
     dataSourceErrorNumber_=0;
     const auto source = layout_.recordSource.trimmed();
@@ -2369,9 +2369,9 @@ void AccessFormPreview::loadRecords() {
                 if(filterOn_ || orderByOn_ || recordParameters_ || !subforms_.isEmpty())
                     throw linaccess::VbaRuntimeError(3251,"Native query update form requires its original flat query without extra filters");
                 const auto proof=linaccess::nativeFormQueryWriteProof(db_,source);
-                if(layout_.nativeQueryFullWrites && !proof.predicate.isEmpty()) throw linaccess::VbaRuntimeError(3251,"Unfiltered query write proof changed");
+                if(layout_.nativeQueryFullWrites && (!proof.predicate.isEmpty() || !proof.completeUnaliased)) throw linaccess::VbaRuntimeError(3251,"Unfiltered query write proof changed");
                 physicalFormTable_=proof.table;queryWriteSql_=proof.sql;queryWritePredicate_=proof.predicate;
-                queryWriteOrdering_=proof.ordering;queryWriteSchemaVersion_=proof.schemaVersion;directTable_=true;
+                queryWriteOrdering_=proof.ordering;queryWriteSchemaVersion_=proof.schemaVersion;queryWritePhysicalFields_=proof.physicalFields;queryWriteVisibleFields_=proof.visibleFields;directTable_=true;
             } else {
                 directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormWritableTable(db_,source) && layout_.recordsetType!=2;
                 if(directTable_) physicalFormTable_=source;
@@ -2398,16 +2398,27 @@ void AccessFormPreview::loadRecords() {
                 if(layout_.kind==linaccess::AccessDocumentKind::Report)loadedReportSourceSql_=loadedSource;
             } else {
                 checkPhysicalRecordSource();
-                dataTypes_ = linaccess::sqliteColumnTypes(db_,physicalFormTable_);
+                const auto physicalTypes=linaccess::sqliteColumnTypes(db_,physicalFormTable_);
+                if(layout_.nativeQueryUpdateOnly) {
+                    for(int i=0;i<queryWritePhysicalFields_.size();++i)
+                        dataTypes_.insert(queryWriteVisibleFields_[i].toCaseFolded(),physicalTypes.value(queryWritePhysicalFields_[i].toCaseFolded()));
+                } else dataTypes_=physicalTypes;
                 linaccess::SqliteExecutionBudget budget(db_);
                 QSqlQuery query(db_);
                 auto name=physicalFormTable_; name.replace(']',"]]");
                 recordIdentity_=physicalRowIdentity();QString identityAlias="__la_rowid";
                 QStringList sortColumns;const auto record=db_.record(physicalFormTable_);
                 for(int i=0;i<record.count();++i) sortColumns.append(record.fieldName(i));
-                while(sortColumns.contains(identityAlias,Qt::CaseInsensitive)) identityAlias+='_';
-                QStringList sourceColumns{'['+recordIdentity_+"] AS ["+identityAlias+']'};
-                for(const auto& field:sortColumns) sourceColumns.append('['+QString(field).replace(']',"]]")+']');
+                while(sortColumns.contains(identityAlias,Qt::CaseInsensitive) || queryWriteVisibleFields_.contains(identityAlias,Qt::CaseInsensitive)) identityAlias+='_';
+                const auto quotedField=[](QString field){return '['+field.replace(']',"]]")+']';};
+                QStringList sourceColumns{quotedField(recordIdentity_)+" AS "+quotedField(identityAlias)};
+                if(layout_.nativeQueryUpdateOnly) {
+                    for(int i=0;i<queryWritePhysicalFields_.size();++i) {
+                        auto field=quotedField(queryWritePhysicalFields_[i]);
+                        if(queryWriteVisibleFields_[i]!=queryWritePhysicalFields_[i])field+=" AS "+quotedField(queryWriteVisibleFields_[i]);
+                        sourceColumns.append(field);
+                    }
+                } else for(const auto& field:sortColumns) sourceColumns.append(quotedField(field));
                 auto plan=linaccess::compileAccessQuery("SELECT "+sourceColumns.join(',')+" FROM ["+name+"]");
                 if(filterOn_ && !filter_.trimmed().isEmpty()) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
                 const auto order=layout_.nativeQueryUpdateOnly ? queryWriteOrdering_ : orderByOn_ ? linaccess::accessOrderByClause(orderBy_,sortColumns,source) : QString{};
@@ -2430,6 +2441,7 @@ void AccessFormPreview::loadRecords() {
                     throw linaccess::VbaRuntimeError(code,"Record source query failed");
                 }
                 for (int i = 1; i < query.record().count(); ++i) dataColumns_ << query.record().fieldName(i);
+                if(layout_.nativeQueryUpdateOnly && dataColumns_!=queryWriteVisibleFields_) throw linaccess::VbaRuntimeError(3251,"Editable query output fields changed");
                 while (query.next()) {
                     if (recordRows_.size() >= 10000) { dataTruncated_ = true; break; }
                     QVariantList row;
@@ -2591,7 +2603,7 @@ void AccessFormPreview::setDataEntryState(bool enabled) {
     if(recordCommandRunning_ || changingRecordSource_ || changingDataEntry_ || changingFilter_ || changingOrder_)
         throw linaccess::VbaRuntimeError(3251,"Reentrant DataEntry transition unsupported");
     const bool bound=!layout_.recordSource.trimmed().isEmpty();
-    if(enabled && layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites) throw linaccess::VbaRuntimeError(3251,"Filtered query update form does not support DataEntry");
+    if(enabled && layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites) throw linaccess::VbaRuntimeError(3251,"Limited query update form does not support DataEntry");
     if(enabled && layout_.recordsetType==2) throw linaccess::VbaRuntimeError(3251,"Snapshot does not support DataEntry");
     if(enabled && layout_.allowAdditions && bound && !directTable_) throw linaccess::VbaRuntimeError(3251,"Native DataEntry requires a direct table source");
     if(layout_.dataEntry==enabled && (enabled || (!filterOn_ && !orderByOn_))) return;
@@ -2612,7 +2624,7 @@ void AccessFormPreview::setDataEntryState(bool enabled) {
 void AccessFormPreview::setAdditionPolicy(bool enabled) {
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"AllowAdditions requires a form");
     if(recordCommandRunning_ || changingDataEntry_) throw linaccess::VbaRuntimeError(3251,"Changing addition policy during record command unsupported");
-    if(enabled && layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites) throw linaccess::VbaRuntimeError(3251,"Filtered query update form does not support new records");
+    if(enabled && layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites) throw linaccess::VbaRuntimeError(3251,"Limited query update form does not support new records");
     if(layout_.allowAdditions==enabled) return;
     if(layout_.dataEntry && !layout_.recordSource.trimmed().isEmpty()) {
         if(enabled && !directTable_) throw linaccess::VbaRuntimeError(3251,"Native DataEntry requires a direct table source");
@@ -2829,7 +2841,7 @@ void AccessFormPreview::checkPhysicalRecordSource() const {
     const auto source=physicalFormTable_;QSqlQuery query(db_);
     if(layout_.nativeQueryUpdateOnly){
         const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed());
-        if(proof.table!=source || proof.sql!=queryWriteSql_ || proof.predicate!=queryWritePredicate_ || proof.ordering!=queryWriteOrdering_ || proof.schemaVersion!=queryWriteSchemaVersion_)
+        if(proof.table!=source || proof.sql!=queryWriteSql_ || proof.predicate!=queryWritePredicate_ || proof.ordering!=queryWriteOrdering_ || proof.physicalFields!=queryWritePhysicalFields_ || proof.visibleFields!=queryWriteVisibleFields_ || proof.schemaVersion!=queryWriteSchemaVersion_)
             throw linaccess::VbaRuntimeError(3420,"Form query write source changed; requery required");
     }
     if(!query.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view')")) throw linaccess::VbaRuntimeError(3146,"Form source scope cannot be checked");
@@ -2848,14 +2860,26 @@ QSet<QString> AccessFormPreview::protectedFormFields() const {
         if(index.count()==0) throw linaccess::VbaRuntimeError(3251,"Form query primary key unavailable");
         for(int i=0;i<index.count();++i)result.insert(index.fieldName(i).toCaseFolded());
     }
+    if(layout_.nativeQueryUpdateOnly) {
+        QSet<QString> visible;
+        for(int i=0;i<queryWritePhysicalFields_.size();++i)
+            if(result.contains(queryWritePhysicalFields_[i].toCaseFolded())) visible.insert(queryWriteVisibleFields_[i].toCaseFolded());
+        return visible;
+    }
     return result;
+}
+QString AccessFormPreview::physicalFormField(const QString& visible) const {
+    if(!layout_.nativeQueryUpdateOnly) return visible;
+    for(int i=0;i<queryWriteVisibleFields_.size();++i)
+        if(visible.compare(queryWriteVisibleFields_[i],Qt::CaseInsensitive)==0) return queryWritePhysicalFields_[i];
+    throw linaccess::VbaRuntimeError(3265,"Form query output field has no physical mapping");
 }
 QVariant AccessFormPreview::boundFieldSqlValue(const linaccess::VbaValue& value,const QString& field,const QString& type) const {
     if(type.compare("DECIMAL_EXACT",Qt::CaseInsensitive)!=0) return linaccess::sqlFieldValue(value,type);
     if(!directTable_ || columnIndex(field,dataColumns_)<0) throw linaccess::VbaRuntimeError(3251,"Decimal field has no physical write context");
     checkPhysicalRecordSource();
     const auto shapes=linaccess::nativeTableDecimalTypes(db_,physicalFormTable_);
-    const auto shape=shapes.constFind(field.toCaseFolded());
+    const auto shape=shapes.constFind(physicalFormField(field).toCaseFolded());
     if(shape==shapes.cend()) throw linaccess::VbaRuntimeError(3251,"Decimal field precision/scale is not proven");
     return linaccess::sqlDecimalFieldValue(value,shape->first,shape->second);
 }
@@ -2885,7 +2909,7 @@ bool AccessFormPreview::saveRecord() {
         if(control.type=="ListBox" && control.multiSelect) continue;
         auto* widget = controls_.value(control.name.toCaseFolded()).data();
         if (!widget || fieldIndex < 0) continue;
-        const auto column = sqlIdentifier(dataColumns_[fieldIndex]);
+        const auto column = sqlIdentifier(physicalFormField(dataColumns_[fieldIndex]));
         if (columns.contains(column)) continue;
         try {
             const auto value=getFieldValue(control.name.toUtf8().toStdString());
@@ -2904,7 +2928,7 @@ bool AccessFormPreview::saveRecord() {
     }
     for(auto it=recordFieldEdits_.cbegin();it!=recordFieldEdits_.cend();++it) {
         const int index=columnIndex(it.key(),dataColumns_);if(index<0 || generated.contains(it.key())) {status_->setText("Geändertes Datensatzfeld ist nicht verfügbar oder schreibgeschützt.");return false;}
-        const auto column=sqlIdentifier(dataColumns_[index]);if(columns.contains(column)) {status_->setText("Mehrdeutige Datensatzfeldänderung.");return false;}
+        const auto column=sqlIdentifier(physicalFormField(dataColumns_[index]));if(columns.contains(column)) {status_->setText("Mehrdeutige Datensatzfeldänderung.");return false;}
         columns.append(column);placeholders.append("?");values.append(it.value());
     }
     if(currentRecordIndex_==0) for(auto it=tableLiteralDefaults_.cbegin();it!=tableLiteralDefaults_.cend();++it) if(dataTypes_.value(it.key()).contains("DATE",Qt::CaseInsensitive)) {
@@ -2944,7 +2968,7 @@ bool AccessFormPreview::saveRecord() {
             // Protect against concurrent changes, including deletion/reuse of
             // the same identity, without overwriting a newly changed field.
             for(int i=0;i<dataColumns_.size();++i) {
-                criteria+=" AND "+sqlIdentifier(dataColumns_[i])+" COLLATE BINARY IS ?";
+                criteria+=" AND "+sqlIdentifier(physicalFormField(dataColumns_[i]))+" COLLATE BINARY IS ?";
                 values.append(recordRows_[row][i]);
             }
         }

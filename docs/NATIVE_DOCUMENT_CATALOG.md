@@ -120,8 +120,11 @@ versioned user-facing AllowEdits, AllowAdditions, AllowDeletions and DataEntry
 properties and supports undo/redo and reopening. Existing forms without these
 settings retain the previous defaults; saved query sources are read-only by default.
 An explicitly authored AllowEdits-only form may use a checked, single physical
-keyed-table SELECT-star query (including a supported WHERE and physical
-ORDER BY). The native query form updates only existing selected records:
+keyed-table query, including unique direct-field subsets, aliases and reordered
+projections, supported WHERE and physical ORDER BY. Every physical primary-key
+field must be included. Visible fields are mapped to their actual physical names
+and types for exact writes; alias and sort-field collisions cannot redirect an
+update. The native query form updates only existing selected records:
 primary/AutoNumber fields are locked, new/delete/DataEntry and additional
 form filters/sort or runtime RecordSource changes are refused. The raw saved
 query, table identity, schema generation and physical predicate are checked
@@ -129,16 +132,17 @@ again inside a savepoint. The UPDATE also matches the original field values
 and the selected physical predicate, refusing concurrent or stale records
 instead of overwriting them. A record that leaves the source predicate
 disappears on reload without presenting an editable new-row placeholder.
-Snapshot mode remains read-only. For a SELECT-star source without a WHERE clause, the native designer can
+Snapshot mode remains read-only. For a complete unaliased physical-order projection without a WHERE clause,
+the native designer can
 additionally opt into insertion/deletion and DataEntry. Existing primary
 keys remain protected, while new rows use the ordinary typed table default
 and AutoNumber handling. The checked physical query is revalidated within
 each mutation savepoint, and an existing row must still match its original
 field values before deletion. PasteAppend uses the same physical table and
 row identity (subject to the existing native clipboard and event limitations).
-A filtered query remains update-only. General projections, expressions,
-joins, parameters, insertion/deletion through filtered queries and full
-Access dynaset behavior remain open.
+A filtered or incomplete/reordered/aliased query projection remains update-only.
+Calculated projections, expressions, joins, parameters, insertion/deletion
+through limited queries and full Access dynaset behavior remain open.
 Physical ACE attachment parent snapshots are also read-only form sources;
 the designer defaults their edit/add/delete options to off and rejects
 explicit writable options. Runtime permissions cannot override the archive

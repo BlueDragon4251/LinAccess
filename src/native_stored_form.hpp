@@ -16,6 +16,7 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlRecord>
+#include <QSqlIndex>
 #include <array>
 #include <cmath>
 
@@ -80,9 +81,11 @@ inline bool nativeFormWritableTable(QSqlDatabase database,const QString& source)
 
 struct NativeFormQueryWriteProof {
     QString sql,table,predicate,ordering;
+    QStringList physicalFields,visibleFields;
+    bool completeUnaliased{};
     qint64 schemaVersion{};
 };
-// Reuse the checked DAO/datasheet single-source SELECT-star grammar. Do not
+// Reuse the checked DAO/datasheet single-source physical projection grammar. Do not
 // treat an arbitrary temp query view, joined projection or ACE archive as
 // an edit target. Only explicit native form authoring enables this proof.
 inline NativeFormQueryWriteProof nativeFormQueryWriteProof(QSqlDatabase db,const QString& source) {
@@ -90,12 +93,28 @@ inline NativeFormQueryWriteProof nativeFormQueryWriteProof(QSqlDatabase db,const
         throw VbaRuntimeError(3251,"Form query edit source must be a saved or inline selection");
     NativeFormQueryWriteProof proof;
     proof.sql=source.trimmed().startsWith("SELECT",Qt::CaseInsensitive)?source:accessQuerySource(db,source);
-    QVector<QPair<int,Qt::SortOrder>> order;
-    proof.table=editableAccessQueryTable(db,proof.sql,&proof.predicate,&order);
+    QVector<QPair<int,Qt::SortOrder>> order;QVector<AccessQueryColumn> projection;
+    proof.table=editableAccessQueryTable(db,proof.sql,&proof.predicate,&order,&projection);
     const auto columns=db.record(proof.table);QStringList clauses;
+    proof.completeUnaliased=projection.size()==columns.count();
+    QSet<QString> projectedPhysical;
+    for(int i=0;i<projection.size();++i) {
+        const auto& field=projection[i];const auto physical=columns.fieldName(field.column);
+        if(physical.isEmpty()) throw VbaRuntimeError(3251,"Form query field mapping is unavailable");
+        proof.physicalFields.append(physical);proof.visibleFields.append(field.alias.isEmpty()?physical:field.alias);
+        projectedPhysical.insert(physical.toCaseFolded());
+        proof.completeUnaliased &= field.column==i && field.alias.isEmpty();
+    }
+    const auto pk=db.primaryIndex(proof.table);
+    if(pk.count()==0) throw VbaRuntimeError(3251,"Form query primary key unavailable");
+    for(int i=0;i<pk.count();++i) if(!projectedPhysical.contains(pk.fieldName(i).toCaseFolded()))
+        throw VbaRuntimeError(3251,"Editable form projection must include every primary-key field");
+    const auto quote=[](QString name){name.replace('"',"\"\"");return '"'+name+'"';};
     for(const auto& item:order) {
-        auto field=columns.fieldName(item.first);field.replace('"',"\"\"");
-        clauses.append('"'+field+'"'+(item.second==Qt::DescendingOrder?" DESC":" ASC"));
+        // Partial/aliased projections may expose an output alias with the
+        // same name as a different physical sort column. Qualify it.
+        const auto field=(proof.completeUnaliased?QString{}:quote(proof.table)+'.')+quote(columns.fieldName(item.first));
+        clauses.append(field+(item.second==Qt::DescendingOrder?" DESC":" ASC"));
     }
     if(!clauses.isEmpty()) proof.ordering=" ORDER BY "+clauses.join(',');
     QSqlQuery generation(db);
@@ -108,7 +127,7 @@ inline bool nativeFormWritableQuery(QSqlDatabase db,const QString& source) {
     catch(const VbaRuntimeError&) {return false;}
 }
 inline bool nativeFormUnfilteredQuery(QSqlDatabase db,const QString& source) {
-    try {return nativeFormQueryWriteProof(db,source).predicate.isEmpty();}
+    try {const auto proof=nativeFormQueryWriteProof(db,source);return proof.predicate.isEmpty() && proof.completeUnaliased;}
     catch(const VbaRuntimeError&) {return false;}
 }
 // Runtime adapter for owned _la_objects definitions, not an Access export or

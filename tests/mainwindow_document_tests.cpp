@@ -3842,6 +3842,40 @@ End Sub)VBA");
     assert(check.exec("SELECT label FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.next() && check.value(0).toString()=="second" && check.next() && check.value(0).toString()=="changed in GUI" && !check.next());check.finish();
     assert(window.deleteDatabaseObject(2,"Native author unfiltered form").value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Native author unfiltered query").value("error").toInt()==0);
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-query-designer");
+        designer->findChild<QLineEdit*>("native-query-name")->setText("Native author alias query");
+        designer->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("SELECT label AS DisplayText,id AS RowKey FROM author_query_edit_probe ORDER BY id DESC");
+        designer->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native author alias form");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("Native author alias query");
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            dialog->findChild<QCheckBox*>("native-form-option-edits")->setChecked(true);
+            auto* adds=dialog->findChild<QCheckBox*>("native-form-option-additions");adds->setChecked(true);
+            auto* ok=dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok);ok->click();
+            assert(dialog->isVisible() && !dialog->findChild<QLabel*>("native-form-options-status")->text().isEmpty());adds->setChecked(false);ok->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    for(int reopen=0;reopen<2;++reopen) {
+        open("form","Native author alias form");auto preview=locate("Native author alias form");
+        auto* key=preview->findChild<QLineEdit*>("access-control-RowKey");auto* field=preview->findChild<QLineEdit*>("access-control-DisplayText");
+        assert(preview->hasDataSource() && key && key->text()=="3" && key->isReadOnly() && field && !field->isReadOnly() && field->text()==(reopen?"aliased GUI edit":"changed in GUI"));
+        if(!reopen) {
+            field->setFocus();field->selectAll();QTest::keyClicks(field,"aliased GUI edit");
+            QTest::mouseClick(preview->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+            assert(!preview->hasUnsavedChanges() && field->text()=="aliased GUI edit");
+        }
+        assert(preview->close());dispose();
+    }
+    assert(check.exec("SELECT label,active FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.value(1).toInt()==0 && check.next() && check.value(0).toString()=="second" && check.value(1).toInt()==1 && check.next() && check.value(0).toString()=="aliased GUI edit" && check.value(1).toInt()==1 && !check.next());check.finish();
+    assert(window.deleteDatabaseObject(2,"Native author alias form").value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(1,"Native author alias query").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_query_edit_probe"));check.finish();
 
     // Bound field properties are now actual designer controls, not only
