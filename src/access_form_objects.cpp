@@ -55,10 +55,12 @@
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QTabWidget>
+#include <QTabBar>
 #include <algorithm>
 #include <limits>
 
 std::shared_ptr<linaccess::VbaObject> makePreviewControlsObject(AccessFormPreview&);
+std::shared_ptr<linaccess::VbaObject> makePreviewScopedControlsObject(AccessFormPreview&,const QString&,bool);
 std::shared_ptr<linaccess::VbaObject> makePreviewControlObject(AccessFormPreview&,const QString&);
 
 std::shared_ptr<linaccess::VbaObject> makePreviewCommandBarObject(AccessFormPreview&,QWidget*);
@@ -316,6 +318,10 @@ public:
             return editor->hasSelectedText() ? linaccess::VbaValue::string(bytes(editor->selectedText())) : linaccess::VbaValue{};
         }
         if (key=="column" || key=="spalte") return preview.controlColumnValue(name_,args);
+        if(key=="pages" || (key=="controls" && nativeType_=="access.page")) {
+            if(key=="pages" && !qobject_cast<QTabWidget*>(widget))throw linaccess::VbaRuntimeError(438,"Pages requires a tab control");
+            auto collection=makePreviewScopedControlsObject(preview,name_,key=="pages");return args.empty()?linaccess::VbaValue::reference(collection):collection->member("Item",args);
+        }
         if (!args.empty() && key!="form" && key!="formular") throw linaccess::VbaRuntimeError(450,"Unexpected control arguments");
         if (key=="form" || key=="formular") {
             if (auto* child=preview.subforms_.value(name_.toCaseFolded()).data()) {
@@ -330,6 +336,11 @@ public:
         if (auto* calendar=qobject_cast<QCalendarWidget*>(widget);calendar && (key=="nextmonth" || key=="previousmonth")) {
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Calendar navigation takes no arguments");
             if (key=="nextmonth") calendar->showNextMonth(); else calendar->showPreviousMonth(); return {};
+        }
+        if(nativeType_=="access.page") {
+            if(key=="pageindex") {if(!args.empty())throw linaccess::VbaRuntimeError(450,"PageIndex takes no arguments");return linaccess::VbaValue::integer(pageTab()->indexOf(widget));}
+            if(key=="visible")return linaccess::VbaValue::logical(pageTab()->isTabVisible(pageTab()->indexOf(widget)));
+            if(key=="enabled")return linaccess::VbaValue::logical(pageTab()->isTabEnabled(pageTab()->indexOf(widget)));
         }
         if (key == "name") return linaccess::VbaValue::string(bytes(name_));
         if (key == "eventprocprefix") return linaccess::VbaValue::string(bytes(preview.controlEventPrefix(name_)));
@@ -405,7 +416,7 @@ public:
                     if (definition.type!="TextBox" && !dynamic_cast<AccessListBox*>(widget)) throw linaccess::VbaRuntimeError(3251,"Locked adapter is not implemented for this control");
                     return linaccess::VbaValue::logical(definition.locked);
                 }
-                if (qobject_cast<QLabel*>(widget)) throw linaccess::VbaRuntimeError(438,"Control has no tab properties");
+                if (qobject_cast<QLabel*>(widget) || definition.type=="Page") throw linaccess::VbaRuntimeError(438,"Control has no tab properties");
                 return key=="tabstop" ? linaccess::VbaValue::logical(definition.tabStop) : linaccess::VbaValue::numeric(definition.tabIndex);
             }
         }
@@ -423,7 +434,7 @@ public:
         if (key == "controltype") {
             static const QMap<QString,int> types{{"Label",100},{"Rectangle",101},{"Line",102},
                 {"OptionGroup",103},{"CommandButton",104},{"OptionButton",105},{"CheckBox",106},{"TextBox",109},
-                {"ListBox",110},{"ComboBox",111},{"Subform",112},{"ToggleButton",122}};
+                {"ListBox",110},{"ComboBox",111},{"Subform",112},{"ToggleButton",122},{"Tab",123},{"Page",124}};
             for (const auto& item : preview.layout_.controls)
                 if (item.name.compare(name_,Qt::CaseInsensitive)==0 && types.contains(item.type))
                     return linaccess::VbaValue::numeric(types.value(item.type));
@@ -647,11 +658,17 @@ public:
             control()->setProperty("la_access_tag",text(value.asText())); return;
         }
         if (key == "value") { requireValue(); preview.setFieldValue(bytes(name_),value); return; }
+        if(key=="pageindex") {
+            auto* tabs=pageTab();const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null PageIndex");
+            const int index=linaccess::sqlFieldValue(scalar,"INTEGER2").toInt();if(index<0 || index>=tabs->count())throw linaccess::VbaRuntimeError(5,"PageIndex is outside the collection");
+            const int old=tabs->indexOf(widget);if(index!=old)tabs->tabBar()->moveTab(old,index);return;
+        }
         if (key == "caption") {
             (void)caption();
             if (value.kind == linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null caption");
             const auto captionText = text(value.asText());
-            if (auto* label = qobject_cast<QLabel*>(widget)) label->setText(captionText);
+            if(nativeType_=="access.page") {auto* tabs=pageTab();tabs->setTabText(tabs->indexOf(widget),captionText);for(auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)definition.caption=captionText;}
+            else if (auto* label = qobject_cast<QLabel*>(widget)) label->setText(captionText);
             else qobject_cast<QAbstractButton*>(widget)->setText(captionText);
             return;
         }
@@ -661,7 +678,7 @@ public:
             const auto scalar=linaccess::scalarVbaValue(value);
             if (scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null control state");
             for (auto& definition:preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) {
-                if (key=="tabstop" && qobject_cast<QLabel*>(widget)) throw linaccess::VbaRuntimeError(438,"Control has no tab properties");
+                if (key=="tabstop" && (qobject_cast<QLabel*>(widget) || definition.type=="Page")) throw linaccess::VbaRuntimeError(438,"Control has no tab properties");
                 if (key=="locked" && definition.type!="TextBox" && !dynamic_cast<AccessListBox*>(widget)) throw linaccess::VbaRuntimeError(3251,"Locked adapter is not implemented for this control");
                 if (key=="visible") definition.visible=scalar.truthy();
                 if (key=="enabled") definition.enabled=scalar.truthy();
@@ -790,8 +807,14 @@ private:
         }
         throw linaccess::VbaRuntimeError(2465,"Control unavailable");
     }
+    QTabWidget* pageTab() const {
+        auto& preview=checked();for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0 && definition.type=="Page" && definition.tabOwnerIndex>=0) {
+            auto* tabs=qobject_cast<QTabWidget*>(preview.controls_.value(preview.layout_.controls[definition.tabOwnerIndex].name.toCaseFolded()).data());if(tabs && tabs->indexOf(control())>=0)return tabs;
+        }
+        throw linaccess::VbaRuntimeError(438,"Page control unavailable");
+    }
     QString caption() const {
-        auto* widget = control();
+        auto* widget = control();if(nativeType_=="access.page") {auto* tabs=pageTab();return tabs->tabText(tabs->indexOf(widget));}
         for (const auto& control : checked().layout_.controls) {
             if (control.name.compare(name_,Qt::CaseInsensitive)!=0) continue;
             if (control.type=="Label") return qobject_cast<QLabel*>(widget)->text();
@@ -818,11 +841,13 @@ private:
 };
 class PreviewControlsObject final : public linaccess::VbaObject, private PreviewObjectBase {
 public:
-    explicit PreviewControlsObject(AccessFormPreview& preview) : PreviewObjectBase(preview) {}
-    bool isNativeType(std::string_view type) const override { return type=="access.controls"; }
+    explicit PreviewControlsObject(AccessFormPreview& preview,QString owner={},bool pages=false) : PreviewObjectBase(preview),owner_(std::move(owner)),pages_(pages) {}
+    bool isNativeType(std::string_view type) const override { return type==(pages_?"access.pages":"access.controls"); }
     linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         auto& preview = checked(); const auto names = controlNames(); const auto key = text(name).toCaseFolded();
         if (key == "count" && args.empty()) return linaccess::VbaValue::numeric(names.size());
+        if(pages_ && (key=="add" || key=="remove"))throw linaccess::VbaRuntimeError(2046,"Page creation/removal requires design view");
+        if(key=="parent" && args.empty() && !owner_.isEmpty())return linaccess::VbaValue::reference(makePreviewControlObject(preview,owner_));
         QString target;
         if (key == "item" && args.size()==1) {
             target = args[0].kind == linaccess::VbaValue::Kind::Number
@@ -842,12 +867,19 @@ public:
     }
 private:
     QStringList controlNames() const {
-        const auto& preview = checked(); QStringList names;
-        for (const auto& control : preview.layout_.controls)
-            if (!control.name.isEmpty() && preview.controls_.value(control.name.toCaseFolded()) && !names.contains(control.name,Qt::CaseInsensitive))
-                names.append(control.name);
+        const auto& preview = checked(); QStringList names;int owner=-1;
+        if(!owner_.isEmpty()){for(int i=0;i<preview.layout_.controls.size();++i)if(preview.layout_.controls[i].name.compare(owner_,Qt::CaseInsensitive)==0){owner=i;break;}if(owner<0)throw linaccess::VbaRuntimeError(2465,"Container unavailable");}
+        if(pages_) {
+            auto* tabs=qobject_cast<QTabWidget*>(preview.controls_.value(owner_.toCaseFolded()).data());if(!tabs)throw linaccess::VbaRuntimeError(438,"Tab control unavailable");
+            for(int index=0;index<tabs->count();++index) {
+                QString name;for(const auto& control:preview.layout_.controls)if(control.type=="Page" && control.tabOwnerIndex==owner && preview.controls_.value(control.name.toCaseFolded()).data()==tabs->widget(index)){name=control.name;break;}
+                if(name.isEmpty())throw linaccess::VbaRuntimeError(3420,"Page collection changed");names.append(name);
+            }
+        } else for(const auto& control:preview.layout_.controls)
+            if((owner<0 || control.tabPageIndex==owner) && !control.name.isEmpty() && preview.controls_.value(control.name.toCaseFolded()) && !names.contains(control.name,Qt::CaseInsensitive))names.append(control.name);
         return names;
     }
+    QString owner_;bool pages_{};
 };
 class PreviewRecordsetObject final : public linaccess::VbaObject, private PreviewObjectBase {
     static void requireSnapshot(AccessFormPreview& preview,const std::shared_ptr<linaccess::VbaObject>& snapshot) {
@@ -2318,6 +2350,7 @@ std::shared_ptr<linaccess::VbaObject> makePreviewFormsObject(AccessFormPreview& 
     auto object = std::make_shared<PreviewFormsObject>(preview);
     preview.formsObject_ = object; return object;
 }
+std::shared_ptr<linaccess::VbaObject> makePreviewScopedControlsObject(AccessFormPreview& preview,const QString& owner,bool pages) {return std::make_shared<PreviewControlsObject>(preview,owner,pages);}
 std::shared_ptr<linaccess::VbaObject> makePreviewControlsObject(AccessFormPreview& preview) {
     if (auto object = preview.controlsObject_.lock()) return object;
     auto object = std::make_shared<PreviewControlsObject>(preview);

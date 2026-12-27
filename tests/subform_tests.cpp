@@ -562,10 +562,30 @@ End
 End)FORM";
     {
         const auto parsed=linaccess::parseAccessFormLayout(QString::fromUtf8(tabLayout));assert(parsed.controls.size()==6 && parsed.controls[1].tabOwnerIndex==0 && parsed.controls[2].tabPageIndex==1 && parsed.controls[4].tabPageIndex==3);
-        AccessFormPreview imported("tab example",tabLayout,{},db);imported.show();QApplication::processEvents();auto* tabs=imported.findChild<QTabWidget*>("access-control-DetailsTab");auto* first=imported.findChild<QLineEdit*>("access-control-TabName");auto* second=imported.findChild<QLineEdit*>("access-control-TabAmount");auto* selector=imported.findChild<QComboBox*>("access-record-selector");assert(tabs && first && second && selector && tabs->count()==3 && tabs->currentIndex()==0 && first->parentWidget()==tabs->widget(0) && second->parentWidget()==tabs->widget(1) && first->isVisible() && !second->isVisible() && !tabs->isTabVisible(2));
+        const QByteArray tabCode=R"VBA(Sub PageDemo()
+Dim p As Object
+Dim n As Long
+For Each p In Me.Controls("DetailsTab").Pages
+    n = n + 1
+Next
+If n <> 3 Then Err.Raise 5
+If Me.Controls("DetailsTab").ControlType <> acTabCtl Then Err.Raise 5
+If Me.Controls("DetailsTab").Pages("AmountPage").ControlType <> acPage Then Err.Raise 5
+If Me.Controls("DetailsTab").Pages("AmountPage").Controls.Count <> 1 Then Err.Raise 5
+If Me.Controls("DetailsTab").Pages("AmountPage").Controls("TabAmount").Value <> 3.5 Then Err.Raise 5
+Me.Controls("DetailsTab").Pages("AmountPage").Caption = "Renamed amount"
+Me.Controls("DetailsTab").Pages("AmountPage").PageIndex = 0
+Me.Controls("DetailsTab").Value = 0
+If Me.Controls("DetailsTab").Pages(0).Name <> "AmountPage" Then Err.Raise 5
+End Sub
+)VBA";
+        AccessFormPreview imported("tab example",tabLayout,tabCode,db);imported.show();QApplication::processEvents();auto* tabs=imported.findChild<QTabWidget*>("access-control-DetailsTab");auto* first=imported.findChild<QLineEdit*>("access-control-TabName");auto* second=imported.findChild<QLineEdit*>("access-control-TabAmount");auto* selector=imported.findChild<QComboBox*>("access-record-selector");assert(tabs && first && second && selector && tabs->count()==3 && tabs->currentIndex()==0 && first->parentWidget()==tabs->widget(0) && second->parentWidget()==tabs->widget(1) && first->isVisible() && !second->isVisible() && !tabs->isTabVisible(2));
         auto tab=makePreviewControlsObject(imported)->member("Item",{linaccess::VbaValue::string("DetailsTab")}).object;assert(tab && tab->member("Value",{}).asText()=="0" && !imported.hasUnsavedChanges());
         QTest::mouseClick(tabs->tabBar(),Qt::LeftButton,Qt::NoModifier,tabs->tabBar()->tabRect(1).center());assert(tabs->currentIndex()==1 && !first->isVisible() && second->isVisible() && tab->member("Value",{}).asText()=="1" && !imported.hasUnsavedChanges());
         selector->setCurrentIndex(2);assert(tabs->currentIndex()==1 && second->text()=="3.5" && first->text()=="second");tab->assign("Value",linaccess::VbaValue::integer(0));assert(tabs->currentIndex()==0 && first->isVisible() && !second->isVisible() && !imported.hasUnsavedChanges());int rejected=0;try{tab->assign("Value",linaccess::VbaValue::integer(2));}catch(const linaccess::VbaRuntimeError& error){rejected=error.number;}assert(rejected==5 && tabs->currentIndex()==0);
+        auto pages=tab->member("Pages",{}).object;assert(pages && pages->member("Count",{}).asText()=="3" && pages->enumerate().size()==3);auto amountPage=pages->member("Item",{linaccess::VbaValue::string("AmountPage")}).object;auto namePage=pages->member("Item",{linaccess::VbaValue::integer(0)}).object;assert(amountPage && namePage && amountPage->member("Visible",{}).truthy() && amountPage->member("PageIndex",{}).asText()=="1" && !second->isVisible());auto scoped=amountPage->member("Controls",{}).object;assert(scoped && scoped->member("Count",{}).asText()=="1");int outside=0;try{(void)scoped->member("Item",{linaccess::VbaValue::string("TabName")});}catch(const linaccess::VbaRuntimeError& error){outside=error.number;}assert(outside==2465);
+        std::vector<linaccess::VbaValue> pageArguments;const auto pageAction=imported.executeProcedure("PageDemo",pageArguments);if(pageAction.status!=linaccess::VbaExecutionStatus::Completed){std::cerr<<"Tab Pages VBA failure "<<pageAction.errorNumber<<" line "<<pageAction.line<<" "<<pageAction.explanation<<"\n";assert(false);}assert(tabs->currentIndex()==0 && tabs->widget(0)==second->parentWidget() && tabs->tabText(0)=="Renamed amount" && amountPage->member("PageIndex",{}).asText()=="0" && pages->enumerate()[0].object->member("Name",{}).asText()=="AmountPage" && !imported.hasUnsavedChanges());
+        namePage->assign("PageIndex",linaccess::VbaValue::integer(0));assert(tabs->widget(0)==first->parentWidget() && amountPage->member("PageIndex",{}).asText()=="1");amountPage->assign("Visible",linaccess::VbaValue::logical(false));assert(!amountPage->member("Visible",{}).truthy() && tabs->currentIndex()==0);amountPage->assign("Visible",linaccess::VbaValue::logical(true));tab->assign("Value",linaccess::VbaValue::integer(0));assert(first->isVisible() && !imported.hasUnsavedChanges());
         first->setFocus();first->selectAll();QTest::keyClicks(first,"tab edited");QTest::mouseClick(tabs->tabBar(),Qt::LeftButton,Qt::NoModifier,tabs->tabBar()->tabRect(1).center());assert(imported.hasUnsavedChanges());selector->setCurrentIndex(3);assert(!imported.hasUnsavedChanges() && query.exec("SELECT name FROM items WHERE id=2") && query.next() && query.value(0).toString()=="tab edited");query.finish();assert(imported.close());assert(query.exec("UPDATE items SET name='second' WHERE id=2"));query.finish();
     }
     auto unsupportedTab=tabLayout;unsupportedTab.replace("PageIndex =1","PageIndex =0");bool invalidPage=false;try{(void)linaccess::parseAccessFormLayout(QString::fromUtf8(unsupportedTab));}catch(const std::exception&){invalidPage=true;}assert(invalidPage);

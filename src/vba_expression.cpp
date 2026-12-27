@@ -1327,7 +1327,7 @@ private:
         static const std::unordered_map<std::string,int> controlTypes{
             {"aclabel",100},{"acrectangle",101},{"acline",102},{"acoptiongroup",103},{"accommandbutton",104},
             {"acoptionbutton",105},{"accheckbox",106},{"actextbox",109},{"aclistbox",110},
-            {"accombobox",111},{"acsubform",112},{"actogglebutton",122}};
+            {"accombobox",111},{"acsubform",112},{"actogglebutton",122},{"actabctl",123},{"acpage",124}};
         if (const auto type = controlTypes.find(word); type != controlTypes.end()) return VbaValue::numeric(type->second);
         static const std::unordered_map<std::string,int> daoTypes{
             {"dbboolean",1},{"dbbyte",2},{"dbinteger",3},{"dblong",4},{"dbcurrency",5},
