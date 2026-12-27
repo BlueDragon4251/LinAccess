@@ -231,6 +231,37 @@ End)BAND");
         const auto restoredSummary=makePreviewControlsObject(grouped)->member("Item",{linaccess::VbaValue::string("native_report_summary")}).object->member("Value",{});assert(restoredSummary.asText()=="REPORT:2.1024:8:ROW33:ROW11");assert(grouped.close());
         auto unsupportedGrouped=groupedPacket.layout;unsupportedGrouped.replace("GroupOn =0","GroupOn =1");AccessFormPreview intervalGroup("Unsupported group interval",unsupportedGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(intervalGroup.hasDataSource());assert(!intervalGroup.exportReportPdf(groupedPdf));assert(groupedBytes.open(QIODevice::ReadOnly) && groupedBytes.readAll()==previousGrouped);groupedBytes.close();assert(intervalGroup.close());
         auto unprovenGrouped=groupedPacket.layout;unprovenGrouped.replace("GroupOn =0\n","");AccessFormPreview unprovenGroup("Unproven group metadata",unprovenGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(unprovenGroup.hasDataSource());assert(!unprovenGroup.exportReportPdf(groupedPdf) && unprovenGroup.close());
+        // A genuine Report_Open may explicitly configure existing group levels.
+        // No guessed source defaults, and no mutations from later procedures.
+        auto runtimeGroupSource=unprovenGrouped;
+        runtimeGroupSource.replace("Begin Report\n","Begin Report\nOnOpen =\"[Event Procedure]\"\n");
+        const QByteArray runtimeGroupCode=R"VBA(Sub Report_Open(Cancel As Integer)
+Me.GroupLevel(0).ControlSource = "[outer_key]"
+Me.GroupLevel(0).SortOrder = False
+Me.GroupLevel(0).GroupOn = 1
+Me.GroupLevel(0).GroupInterval = 1
+Me.GroupLevel(0).KeepTogether = 2
+Me.GroupLevel(1).GroupOn = 0
+End Sub)VBA";
+        AccessFormPreview runtimeGroup("Runtime report groups",runtimeGroupSource,runtimeGroupCode,db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);
+        assert(runtimeGroup.eventResult("OnOpen") && runtimeGroup.eventResult("OnOpen")->status==linaccess::VbaExecutionStatus::Completed);
+        auto runtimeLevel=makePreviewFormObject(runtimeGroup)->member("GroupLevel",{linaccess::VbaValue::integer(0)}).object;
+        assert(runtimeLevel->member("ControlSource",{}).asText()=="[outer_key]" && !runtimeLevel->member("SortOrder",{}).truthy());
+        assert(runtimeLevel->member("GroupOn",{}).asNumber()==1 && runtimeLevel->member("GroupInterval",{}).asNumber()==1 && runtimeLevel->member("KeepTogether",{}).asNumber()==2);
+        int writeError=0;try{runtimeLevel->assign("SortOrder",linaccess::VbaValue::logical(true));}catch(const linaccess::VbaRuntimeError& error){writeError=error.number;}
+        assert(writeError==383 && !runtimeLevel->member("SortOrder",{}).truthy());
+        const auto runtimeGroupPdf=output.filePath("runtime-group-configuration.pdf");assert(runtimeGroup.exportReportPdf(runtimeGroupPdf));
+        if(!groupTextTool.isEmpty()) {QProcess reader;reader.start(groupTextTool,{"-layout",runtimeGroupPdf,"-"});assert(reader.waitForFinished(10000) && reader.exitCode()==0);
+            const auto text=QString::fromUtf8(reader.readAllStandardOutput()).normalized(QString::NormalizationForm_KC);
+            assert(text.contains("REPORT:2.1024:8:ROW12:ROW32"));
+            const QRegularExpression marker("ROW[0-9]+");auto matches=marker.globalMatch(text);QStringList rows;while(matches.hasNext()) rows.append(matches.next().captured());
+            assert(rows.mid(0,8)==QStringList({"ROW12","ROW11","ROW22","ROW21","ROW23","ROW31","ROW33","ROW32"}));
+        }
+        assert(runtimeGroup.close());
+        const auto unchangedRuntimeLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(runtimeGroupSource));assert(!unchangedRuntimeLayout.reportGroups[0].groupOn && unchangedRuntimeLayout.reportGroups[0].sortOrder.value());
+        auto invalidCode=runtimeGroupCode;invalidCode.replace("GroupInterval = 1","GroupInterval = 0");
+        AccessFormPreview invalidGroup("Runtime invalid group",runtimeGroupSource,invalidCode,db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);
+        assert(invalidGroup.eventResult("OnOpen") && invalidGroup.eventResult("OnOpen")->errorNumber==5 && !invalidGroup.exportReportPdf(runtimeGroupPdf) && invalidGroup.close());
         // A design-export sidecar may recover omitted properties only for the
         // exact original source and database identity. Exercise the real print
         // path, then prove conflicting evidence never partially changes it.

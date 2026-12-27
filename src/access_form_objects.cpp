@@ -1064,12 +1064,11 @@ private:
 
 class PreviewReportGroupObject final : public linaccess::VbaObject,private PreviewObjectBase {
 public:
-    using Reader=std::function<linaccess::AccessReportGroup(const AccessFormPreview&)>;
-    PreviewReportGroupObject(AccessFormPreview& preview,Reader reader):PreviewObjectBase(preview),reader_(std::move(reader)) {}
+    PreviewReportGroupObject(AccessFormPreview& preview,int index):PreviewObjectBase(preview),index_(index) {}
     std::string_view className() const override {return "GroupLevel";}
     bool isNativeType(std::string_view type) const override {return type=="access.grouplevel";}
     linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
-        const auto group=reader_(checked());if(!args.empty()) throw linaccess::VbaRuntimeError(450,"GroupLevel properties take no arguments");
+        const auto group=level(checked());if(!args.empty()) throw linaccess::VbaRuntimeError(450,"GroupLevel properties take no arguments");
         const auto key=text(name).toCaseFolded();
         if(key=="controlsource") {if(group.controlSource) return linaccess::VbaValue::string(bytes(*group.controlSource));}
         else if(key=="sortorder" || key=="groupheader" || key=="groupfooter") {const auto flag=key=="sortorder" ? group.sortOrder : key=="groupheader" ? group.groupHeader : group.groupFooter;if(flag) return linaccess::VbaValue::logical(*flag);}
@@ -1079,8 +1078,59 @@ public:
         else throw linaccess::VbaRuntimeError(438,"Unknown GroupLevel property");
         throw linaccess::VbaRuntimeError(3251,"GroupLevel property is absent from the source; no default is inferred");
     }
-    void assign(std::string_view name,const linaccess::VbaValue&) override {(void)member(name,{});throw linaccess::VbaRuntimeError(383,"Native GroupLevel metadata is read-only");}
-private: Reader reader_;
+    void assign(std::string_view name,const linaccess::VbaValue& value) override {
+        auto& preview=checked();const auto key=text(name).toCaseFolded();
+        if(!duringOpen(preview) || key=="groupheader" || key=="groupfooter") {
+            (void)member(name,{});throw linaccess::VbaRuntimeError(383,"GroupLevel property is read-only outside Report_Open or requires Design view");
+        }
+        if(key!="controlsource" && key!="sortorder" && key!="groupon" && key!="groupinterval" && key!="keeptogether")
+            throw linaccess::VbaRuntimeError(438,"Unknown GroupLevel property");
+        const auto scalar=linaccess::scalarVbaValue(value);
+        if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null GroupLevel property");
+        // A scalar default-property evaluation can reenter another event.
+        // Reacquire the live report and verify its own actual Open boundary.
+        auto& current=checked();if(!duringOpen(current)) throw linaccess::VbaRuntimeError(383,"Report_Open has ended");
+        auto candidate=level(current);
+        if(!candidate.controlSource || candidate.controlSource->trimmed().isEmpty())
+            throw linaccess::VbaRuntimeError(3251,"GroupLevel creation is not supported");
+        const bool hasBand=candidate.groupHeader.value_or(false) || candidate.groupFooter.value_or(false);
+        if(key=="controlsource") {
+            const auto source=text(linaccess::coerceVbaModuleValue(scalar,"string").asText());
+            if(source.trimmed().isEmpty() || source.size()>32768 || source.contains(QChar(0)) || source.contains('\n') || source.contains('\r'))
+                throw linaccess::VbaRuntimeError(5,"Invalid GroupLevel ControlSource");
+            candidate.controlSource=source;
+        } else if(key=="sortorder") candidate.sortOrder=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
+        else if(key=="groupon") {
+            const int mode=static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"integer").number);
+            if(mode<0 || mode>9) throw linaccess::VbaRuntimeError(5,"GroupOn is out of range");
+            if(mode && !hasBand) throw linaccess::VbaRuntimeError(3251,"GroupOn requires a proven group header or footer");
+            candidate.groupOn=mode;
+        } else if(key=="groupinterval") {
+            const int interval=static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"long").number);
+            if(interval<1) throw linaccess::VbaRuntimeError(5,"GroupInterval must be positive");
+            if(interval!=1 && !hasBand) throw linaccess::VbaRuntimeError(3251,"GroupInterval requires a proven group header or footer");
+            candidate.groupInterval=interval;
+        } else {
+            const int mode=static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"byte").asNumber());
+            if(mode>2) throw linaccess::VbaRuntimeError(5,"KeepTogether is out of range");
+            if(mode && !hasBand) throw linaccess::VbaRuntimeError(3251,"KeepTogether requires a proven group header or footer");
+            candidate.keepTogether=mode;
+        }
+        // Source columns are not loaded until after Report_Open. The renderer
+        // verifies the complete final grouping against actual typed rows (not
+        // transient intermediate settings while the handler is still running).
+        level(current)=std::move(candidate);
+    }
+private:
+    static bool duringOpen(const AccessFormPreview& preview) {
+        return preview.layout_.kind==linaccess::AccessDocumentKind::Report && !preview.opened_ &&
+            preview.property("la_bound_event_active").toBool() && preview.property("la_bound_event_name").toString().compare("report_open",Qt::CaseInsensitive)==0;
+    }
+    linaccess::AccessReportGroup& level(AccessFormPreview& preview) const {
+        if(index_<0 || index_>=preview.layout_.reportGroups.size()) throw linaccess::VbaRuntimeError(2450,"GroupLevel source is unavailable");
+        return preview.layout_.reportGroups[index_];
+    }
+    int index_{};
 };
 class PreviewFormObject final : public linaccess::VbaObject, private PreviewObjectBase {
 public:
@@ -1111,7 +1161,7 @@ public:
             const auto index=static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"long").number);auto& current=checked();
             if(index<0 || index>=current.layout_.reportGroups.size()) throw linaccess::VbaRuntimeError(5,"GroupLevel index is outside the actual source");
             auto& weak=current.reportGroupObjects_[index];auto object=weak.lock();
-            if(!object) {object=std::make_shared<PreviewReportGroupObject>(current,[index](const AccessFormPreview& source) {if(index>=source.layout_.reportGroups.size()) throw linaccess::VbaRuntimeError(2450,"GroupLevel source is unavailable");return source.layout_.reportGroups[index];});weak=object;}
+            if(!object) {object=std::make_shared<PreviewReportGroupObject>(current,index);weak=object;}
             return linaccess::VbaValue::reference(object);
         }
         if(key=="section") {

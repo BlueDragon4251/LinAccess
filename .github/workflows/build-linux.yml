@@ -44,10 +44,24 @@ jobs:
             "-DLINACCESS_COMPLEX_BRIDGE_DIR=$PWD/fixtures/unpacked/Kassa_CSE_V2.0-Bridge-2003-Retry"
       - name: Build
         run: cmake --build build --parallel 2
+      - name: Restore pinned Jackcess dependency
+        id: jackcess-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-cache/jackcess-5.0.4.jar
+          key: linaccess-jackcess-ubuntu24-19a7494a56f439a57fda85c059b019b665802085cec5ae8186d1e028cc1bdfbc
+      - name: Verify or fetch pinned Jackcess
+        run: ./scripts/fetch-jackcess.sh "$PWD/.ci-cache/jackcess-5.0.4.jar"
+      - name: Cache verified Jackcess dependency
+        if: steps.jackcess-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-cache/jackcess-5.0.4.jar
+          key: ${{ steps.jackcess-cache.outputs.cache-primary-key }}
       - name: Run tests
         run: |
           ./scripts/restore-fixtures.sh
-          CTEST_OUTPUT_ON_FAILURE=0 ./scripts/with-currency-fixtures.sh ctest --test-dir build --timeout 120
+          LINACCESS_JACKCESS_JAR="$PWD/.ci-cache/jackcess-5.0.4.jar" CTEST_OUTPUT_ON_FAILURE=0 ./scripts/with-currency-fixtures.sh ctest --test-dir build --timeout 120
       - name: Package DEB
         run: |
           cpack --config build/CPackConfig.cmake -G DEB
@@ -66,6 +80,7 @@ jobs:
   debian:
     runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
         include:
           - image: debian:bookworm
@@ -94,10 +109,24 @@ jobs:
             "-DLINACCESS_COMPLEX_BRIDGE_DIR=$PWD/fixtures/unpacked/Kassa_CSE_V2.0-Bridge-2003-Retry"
       - name: Build
         run: cmake --build build --parallel 2
+      - name: Restore pinned Jackcess dependency
+        id: jackcess-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-cache/jackcess-5.0.4.jar
+          key: linaccess-jackcess-${{ matrix.label }}-19a7494a56f439a57fda85c059b019b665802085cec5ae8186d1e028cc1bdfbc
+      - name: Verify or fetch pinned Jackcess
+        run: ./scripts/fetch-jackcess.sh "$PWD/.ci-cache/jackcess-5.0.4.jar"
+      - name: Cache verified Jackcess dependency
+        if: steps.jackcess-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-cache/jackcess-5.0.4.jar
+          key: ${{ steps.jackcess-cache.outputs.cache-primary-key }}
       - name: Run portable tests
         run: |
           ./scripts/restore-fixtures.sh
-          CTEST_OUTPUT_ON_FAILURE=0 ./scripts/with-currency-fixtures.sh ctest --test-dir build --timeout 120
+          LINACCESS_JACKCESS_JAR="$PWD/.ci-cache/jackcess-5.0.4.jar" CTEST_OUTPUT_ON_FAILURE=0 ./scripts/with-currency-fixtures.sh ctest --test-dir build --timeout 120
       - name: Build native Debian package
         run: |
           cpack --config build/CPackConfig.cmake -G DEB

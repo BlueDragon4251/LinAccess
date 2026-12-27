@@ -10,3 +10,6 @@
 /fixtures/fixtures.tar.xz
 
 /_CPack_Packages/
+
+# Verified public test dependency cache (not generated fixture data).
+/.ci-cache/

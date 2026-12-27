@@ -183,6 +183,7 @@ private:
     friend class PreviewObjectBase;
     friend class PreviewFormObject;
     friend class PreviewSectionObject;
+    friend class PreviewReportGroupObject;
     friend class PreviewRecordsetObject;
     friend class PreviewRecordFieldObject;
     friend class PreviewFormsObject;

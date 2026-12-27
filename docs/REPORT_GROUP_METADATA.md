@@ -19,9 +19,9 @@ KeepTogether Byte. Typed As Access.GroupLevel locals and function results and
 named Index bind actual objects. Repeated access retains identity while held.
 
 No property absent from the source is filled with a guessed default; it refuses
-3251. Metadata mutation refuses383, bad arity450, Null index94 and an index absent
+3251. Outside the actual bound Open event metadata mutation refuses383; bad arity450, Null index94 and an index absent
 from the actual source5. This does not implement group creation/deletion, every
-unused ten-slot/default-template rule, property mutation, advanced grouping outside the bounded native renderer,
+unused ten-slot/default-template rule, unrestricted property mutation, advanced grouping outside the bounded native renderer,
 GroupOn intervals, GroupLevel enumeration, Windows error precedence or full
 report grouping/pagination/events. It exposes actual source state and keeps
 unsupported output guarded. F050/F085/F087 remain broad open requirements.
@@ -76,3 +76,21 @@ reject the packet, and byte-identical repeats are idempotent. Explicit failed
 pairs are skipped and counted. This does not resolve absent or contradictory
 GroupLevel properties at runtime. The existing GUI import test exercises
 rollback, origin and type mismatch, ambiguity and repeat import.
+
+## Report_Open group configuration
+
+The existing GroupLevel object now accepts `ControlSource`, `SortOrder`,
+`GroupOn`, `GroupInterval` and `KeepTogether` assignments within the actual
+bound Open event of that report. Later procedures, an inactive source level,
+and GroupHeader/GroupFooter design changes remain guarded. The values use the
+corresponding native VBA String/Boolean/Integer/Long/Byte coercions, explicit
+range checks, and existing group-header/footer requirements. The handler may
+supply a missing property explicitly; nothing is inferred from absent data.
+Each successful assignment changes the live report's metadata only, not the
+preserved source. The complete final configuration is validated against typed
+source rows after Open; unsupported expression/grouping combinations still
+refuse output. The original source and the same report on a later open retain
+their saved settings. The existing native event test executes the actual VBA
+handler, exercises getters, a post-open write refusal, sorted grouped PDF
+content, and a bad interval preventing report output. These are native tests,
+not an independent Access 2003 output oracle. F050/F085/F087 remain open.
