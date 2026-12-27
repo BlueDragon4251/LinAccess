@@ -5,23 +5,26 @@
 #include <QSet>
 #include <QStringList>
 #include <QVector>
+#include <optional>
 namespace linaccess {
 // Shared by the designer, stored report encoder and import/render planner.
-inline bool nativeReportGroupModeSupported(QString type,int mode,int interval) {
+inline bool nativeReportGroupModeSupported(QString type,int mode,int interval,std::optional<int> dateGrouping={}) {
     type=type.trimmed().toUpper();
     if(mode==0) return interval==1;
     if(interval<1) return false;
     if(mode==1) return type.contains("CHAR") || type.contains("TEXT") || type=="MEMO" || type=="CLOB";
     if(!type.contains("DATE")) return false;
-    // Calendar boundaries are unambiguous. Week/biweekly origins and numeric
-    // interval boundaries need independent Access reference evidence.
+    // Access documents Sunday–Saturday weeks for explicit US DateGrouping.
+    // Locale-defined weeks, biweekly origins and numeric interval boundaries
+    // still require independent Access reference evidence.
+    if(mode==5) return dateGrouping==0 && interval==1;
     if(mode==2 || mode==3 || mode==4 || mode==6) return interval==1;
     if(mode==7) return interval<=24 && 24%interval==0;
     if(mode==8) return interval<=60 && 60%interval==0;
     return false;
 }
 struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1},keepTogether{};};
-inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue& value,const QStringList& columns,const QVector<QString>& types={}) {
+inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue& value,const QStringList& columns,const QVector<QString>& types={},std::optional<int> dateGrouping={}) {
     if(value.isUndefined()) return {};
     if(!value.isArray() || value.toArray().size()>10) throw VbaRuntimeError(3251,"Native report grouping requires at most ten levels");
     QVector<NativeReportGroupDefinition> groups;QSet<QString> fields;
@@ -43,7 +46,7 @@ inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue&
         if((!onValue.isUndefined() && (!onValue.isDouble() || onValue.toDouble()!=groupOn)) ||
             (!intervalValue.isUndefined() && (!intervalValue.isDouble() || intervalValue.toDouble()!=groupInterval)))
             throw VbaRuntimeError(5,"Invalid native report grouping mode or interval");
-        if(!nativeReportGroupModeSupported(type,groupOn,groupInterval)) throw VbaRuntimeError(3251,"Grouping mode or interval unsupported for this field type");
+        if(!nativeReportGroupModeSupported(type,groupOn,groupInterval,dateGrouping)) throw VbaRuntimeError(3251,"Grouping mode or interval unsupported for this field type");
         const auto keepValue=item.value("keep_together");
         const int keepTogether=keepValue.isUndefined()?0:keepValue.toInt(-1);
         if(!keepValue.isUndefined() && (!keepValue.isDouble() || keepValue.toDouble()!=keepTogether || keepTogether<0 || keepTogether>2))

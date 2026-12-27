@@ -1154,6 +1154,11 @@ public:
     }
     linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
+        if(report_ && key=="dategrouping") {
+            if(!args.empty()) throw linaccess::VbaRuntimeError(450,"DateGrouping takes no arguments");
+            if(!preview.layout_.reportDateGrouping) throw linaccess::VbaRuntimeError(3251,"DateGrouping absent from source; no locale inferred");
+            return linaccess::VbaValue::byte(static_cast<unsigned char>(*preview.layout_.reportDateGrouping));
+        }
         if(key=="grouplevel") {
             if(!report_) throw linaccess::VbaRuntimeError(438,"GroupLevel requires a report");
             if(args.size()!=1 || args[0].kind==linaccess::VbaValue::Kind::Missing) throw linaccess::VbaRuntimeError(450,"GroupLevel requires Index");
@@ -1315,7 +1320,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="recalc" || key=="repaint" || key=="undo" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="recalc" || key=="repaint" || key=="undo" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -1341,6 +1346,12 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
+        if(report_ && key=="dategrouping") {
+            if(preview.opened_ || !preview.property("la_bound_event_active").toBool() || preview.property("la_bound_event_name").toString().compare("report_open",Qt::CaseInsensitive)!=0) throw linaccess::VbaRuntimeError(383,"DateGrouping is read-only outside Report_Open");
+            const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Null DateGrouping");
+            const int mode=static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"byte").asNumber());if(mode>1) throw linaccess::VbaRuntimeError(5,"DateGrouping is out of range");
+            checked().layout_.reportDateGrouping=mode;return;
+        }
         if(key=="modal" || key=="popup") throw linaccess::VbaRuntimeError(3251,"Runtime Modal/PopUp mutation is not implemented");
         if(key=="visible") {
             const auto scalar=linaccess::scalarVbaValue(value);

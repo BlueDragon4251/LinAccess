@@ -240,6 +240,10 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             }
             continue;
         }
+        if(form.kind==AccessDocumentKind::Report && current.type.compare("Report",Qt::CaseInsensitive)==0 && key.compare("DateGrouping",Qt::CaseInsensitive)==0) {
+            bool valid=false;const int setting=value.toInt(&valid);if(!valid || setting<0 || setting>1) throw std::runtime_error("Invalid report DateGrouping setting");
+            form.reportDateGrouping=setting;continue;
+        }
         if(form.kind==AccessDocumentKind::Report && current.type.compare("Report",Qt::CaseInsensitive)==0
             && (key.compare("PageHeader",Qt::CaseInsensitive)==0 || key.compare("PageFooter",Qt::CaseInsensitive)==0)) {
             bool valid=false;const int setting=value.toInt(&valid);

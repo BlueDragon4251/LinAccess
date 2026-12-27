@@ -16,7 +16,7 @@
 #include <QHBoxLayout>
 namespace linaccess {
 std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase database,const QString& source,
-    const QJsonArray& initial,const std::function<void()>& guard) {
+    const QJsonArray& initial,const std::function<void()>& guard,std::optional<int> dateGrouping) {
     guard();const auto plan=compileAccessQuery(source);
     if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Report grouping requires a read-only SELECT source");
     if(installAccessQueryViews(database)<0) throw VbaRuntimeError(3251,"Report source views are busy");
@@ -46,7 +46,7 @@ std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase dat
         auto* repeat=new QCheckBox(table);repeat->setAccessibleName("Gruppenkopf auf Folgeseiten wiederholen");repeat->setToolTip("Bei mehrseitigen Gruppen den Gruppenkopf auf jeder Folgeseite erneut anzeigen.");repeat->setChecked(item.value("repeat_header").toBool());table->setCellWidget(row,4,repeat);
         auto* mode=new QComboBox(table);mode->setAccessibleName("Gruppenbildung");
         mode->addItem("Jeder Wert",0);mode->addItem("Textanfang",1);mode->addItem("Jahr",2);
-        mode->addItem("Quartal",3);mode->addItem("Monat",4);mode->addItem("Tag",6);
+        mode->addItem("Quartal",3);mode->addItem("Monat",4);mode->addItem("Woche (US)",5);mode->addItem("Tag",6);
         mode->addItem("Stunde",7);mode->addItem("Minute",8);
         const int storedMode=item.value("group_on").toInt(0);
         if(mode->findData(storedMode)<0) mode->addItem("Nicht unterstützt",storedMode);
@@ -67,7 +67,7 @@ std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase dat
     QObject::connect(up,&QPushButton::clicked,&dialog,[&] {move(-1);});QObject::connect(down,&QPushButton::clicked,&dialog,[&] {move(1);});
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);buttons->setObjectName("native-report-group-buttons");layout->addWidget(buttons);std::optional<QJsonArray> result;
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {guard();QJsonArray rows;for(int row=0;row<table->rowCount();++row) rows.append(rowData(row));(void)nativeReportGroups(rows,columns,groupTypes);guard();result=rows;dialog.accept();}catch(const std::exception& error) {status->setText(QString::fromUtf8(error.what()));}});
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {guard();QJsonArray rows;for(int row=0;row<table->rowCount();++row) rows.append(rowData(row));(void)nativeReportGroups(rows,columns,groupTypes,dateGrouping);guard();result=rows;dialog.accept();}catch(const std::exception& error) {status->setText(QString::fromUtf8(error.what()));}});
     dialog.exec();guard();return result;
 }
 }

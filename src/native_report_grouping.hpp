@@ -35,7 +35,7 @@ inline int nativeReportGroupCompare(const VbaValue& a,const VbaValue& b) {
     }
     throw VbaRuntimeError(3251,"Report group key type unsupported");
 }
-inline VbaValue nativeReportGroupKey(const VbaValue& value,int mode,int interval) {
+inline VbaValue nativeReportGroupKey(const VbaValue& value,int mode,int interval,std::optional<int> dateGrouping={}) {
     if(!mode || value.kind==VbaValue::Kind::Null) return value;
     if(interval<1) throw VbaRuntimeError(5,"Invalid report group interval");
     if(mode==1) {
@@ -61,6 +61,14 @@ inline VbaValue nativeReportGroupKey(const VbaValue& value,int mode,int interval
     case 2:return VbaValue::numeric(year);
     case 3:return VbaValue::numeric(year*4+(month-1)/3);
     case 4:return VbaValue::numeric(year*12+month-1);
+    case 5: {
+        if(dateGrouping!=0 || interval!=1) throw VbaRuntimeError(3251,"Week grouping requires explicit US DateGrouping and interval one");
+        const auto offset=std::chrono::weekday(civil).c_encoding();const auto sunday=civil-std::chrono::days(offset);
+        // The documented Sunday-Saturday rule fixes within-year boundaries.
+        // The first-week-of-year interaction across years needs a real oracle.
+        if(std::chrono::year_month_day(sunday).year()!=parts.year() || std::chrono::year_month_day(sunday+std::chrono::days(6)).year()!=parts.year()) throw VbaRuntimeError(3251,"Cross-year week grouping is not yet verified");
+        return VbaValue::numeric(day-static_cast<int>(offset));
+    }
     case 6:return VbaValue::numeric(day);
     case 7:return VbaValue::numeric(static_cast<double>(day)*24+seconds/3600/interval*interval);
     case 8:return VbaValue::numeric(static_cast<double>(day)*1440+seconds/60/interval*interval);
@@ -82,7 +90,7 @@ inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFor
         // The runtime type map intentionally carries only special conversion
         // types; prepared per-position metadata also proves ordinary Text.
         const auto type=columnTypes.value(column,types.value(columns[column].toCaseFolded())).toUpper();if(type=="BLOB" || type.contains("BINARY")) return {};
-        if(!nativeReportGroupModeSupported(type,*source.groupOn,*source.groupInterval) ||
+        if(!nativeReportGroupModeSupported(type,*source.groupOn,*source.groupInterval,layout.reportDateGrouping) ||
             ((*source.groupOn || *source.keepTogether) && !*source.groupHeader && !*source.groupFooter)) return {};
         NativeReportGroupPlan::Level level{column,*source.sortOrder,{},{},false,*source.groupOn,*source.groupInterval,*source.keepTogether};
         for(const auto& band:layout.reportGroupSections) if(band.level==index) {
@@ -113,7 +121,7 @@ inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFor
             if(level.column>=row.size() || row[level.column].metaType().id()==QMetaType::QByteArray) return {};
             auto value=qtFieldValue(row[level.column],types.value(columns[level.column].toCaseFolded()));
             if(value.kind==VbaValue::Kind::Text) {textBytes+=value.text.size();if(textBytes>16*1024*1024) throw VbaRuntimeError(3251,"Report group text bound exceeded");}
-            value=nativeReportGroupKey(value,level.groupOn,level.groupInterval);
+            value=nativeReportGroupKey(value,level.groupOn,level.groupInterval,layout.reportDateGrouping);
             (void)nativeReportGroupCompare(value,value);key.append(std::move(value));
         }
         keys.append(std::move(key));

@@ -36,7 +36,11 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         if (column.isEmpty() || used.contains(column.toCaseFolded())) throw VbaRuntimeError(3251,"Native report columns are empty or ambiguous");
         (void)quoted(column); used.insert(column.toCaseFolded());
     }
-    const auto groups=nativeReportGroups(definition.value("groups"),columns,columnTypes);
+    std::optional<int> dateGrouping;const auto dateGroupingValue=definition.value("date_grouping");
+    if(!dateGroupingValue.isUndefined()) {
+        const int mode=dateGroupingValue.toInt(-1);if(!dateGroupingValue.isDouble() || dateGroupingValue.toDouble()!=mode || mode<0 || mode>1) throw VbaRuntimeError(5,"Invalid native report DateGrouping setting");dateGrouping=mode;
+    }
+    const auto groups=nativeReportGroups(definition.value("groups"),columns,columnTypes,dateGrouping);
     const auto runningModeValue=definition.value("running_sum_mode");
     const int runningMode=runningModeValue.isUndefined() ? 2 : runningModeValue.toInt(-1);
     if(!runningModeValue.isUndefined() && (!runningModeValue.isDouble() || (runningMode!=1 && runningMode!=2) || runningModeValue.toDouble()!=runningMode))
@@ -89,6 +93,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     const int width=qMax(900,9000/int(columns.size())),reportWidth=width*columns.size();
     QStringList lines{"Begin Report","Caption ="+quoted(definition.value("title").toString(name)),"Width ="+QString::number(reportWidth)};
     lines<<"PageHeader ="+QString::number(pageHeader)<<"PageFooter ="+QString::number(pageFooter);
+    if(dateGrouping) lines<<"DateGrouping ="+QString::number(*dateGrouping);
     for (const auto& event:{QString("Open"),QString("Load"),QString("NoData"),QString("Close")})
         if (procedures.contains(("Report_"+event).toCaseFolded())) lines<<"On"+event+" =\"[Event Procedure]\"";
     for(const auto& group:groups) lines<<"Begin BreakLevel"<<"ControlSource ="+quoted("["+group.field+"]")

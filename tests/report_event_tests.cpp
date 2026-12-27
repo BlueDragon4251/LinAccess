@@ -377,6 +377,35 @@ End Sub)VBA";
             assert(!linaccess::nativeReportGroupModeSupported("DATETIME",mode.first,mode.second));
         }
         assert(!linaccess::nativeReportGroupModeSupported("INTEGER",1,2));
+        // Week grouping has an explicitly documented Sunday-Saturday origin
+        // only with US DateGrouping. Locale/unproven and multiweek cases do
+        // not become a guessed receipt layout.
+        assert(linaccess::nativeReportGroupModeSupported("DATETIME",5,1,0));
+        assert(!linaccess::nativeReportGroupModeSupported("DATETIME",5,1,1) && !linaccess::nativeReportGroupModeSupported("DATETIME",5,2,0));
+        assert(query.exec("CREATE TABLE native_week_rows(stamp DATETIME,id INTEGER)"));
+        assert(query.exec("INSERT INTO native_week_rows VALUES('2026-01-04 00:00:00',1),('2026-01-10 23:59:59',2),('2026-01-11 00:00:00',3),('2026-01-17 12:00:00',4),(NULL,5)"));query.finish();
+        QJsonObject weekDefinition{{"sql","SELECT stamp,id FROM native_week_rows ORDER BY id DESC"},{"date_grouping",0},
+            {"groups",QJsonArray{QJsonObject{{"field","stamp"},{"group_on",5},{"group_interval",1},{"footer_expression",R"EXPR(="WEEK:" & CStr(Sum([id])) & ":" & CStr(Count(*)))EXPR"}}}},
+            {"vba","Private Sub Report_Open(Cancel As Integer)\nMe.DateGrouping = 0\nIf VarType(Me.DateGrouping) <> vbByte Then Err.Raise 5\nEnd Sub\n"}};
+        QTimer::singleShot(0,[] {auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-report-group-designer");auto* table=dialog->findChild<QTableWidget*>("native-report-groups-list");auto* mode=qobject_cast<QComboBox*>(table->cellWidget(0,5));assert(mode->currentData().toInt()==5 && mode->currentText().contains("Woche"));dialog->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(QDialogButtonBox::Ok)->click();});
+        auto editedWeek=linaccess::editNativeReportGroups(nullptr,db,weekDefinition.value("sql").toString(),weekDefinition.value("groups").toArray(),[]{},0);assert(editedWeek && editedWeek->size()==1);weekDefinition.insert("groups",*editedWeek);
+        const auto weekPacket=linaccess::nativeStoredReport("Week groups",weekDefinition,db);const auto weekLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(weekPacket.layout));assert(weekLayout.reportDateGrouping==0 && weekLayout.reportGroups[0].groupOn==5);
+        auto runtimeWeekLayout=weekPacket.layout;runtimeWeekLayout.replace("DateGrouping =0\n","");
+        assert(!linaccess::parseAccessFormLayout(QString::fromUtf8(runtimeWeekLayout)).reportDateGrouping);
+        AccessFormPreview week("Week groups",runtimeWeekLayout,weekPacket.code,db,nullptr,false,{},std::nullopt,0,-1,weekPacket.recordSource);assert(week.hasDataSource());
+        if(!week.eventResult("OnOpen") || week.eventResult("OnOpen")->status!=linaccess::VbaExecutionStatus::Completed) {
+            if(const auto result=week.eventResult("OnOpen")) std::cerr<<"Synthetic Week Report_Open error "<<result->errorNumber<<" line "<<result->line<<": "<<result->explanation<<"\n";
+            else std::cerr<<"Synthetic Week Report_Open not bound\n";
+        }
+        assert(week.eventResult("OnOpen") && week.eventResult("OnOpen")->status==linaccess::VbaExecutionStatus::Completed);
+        auto weekObject=makePreviewFormObject(week);assert(weekObject->member("DateGrouping",{}).asNumber()==0 && weekObject->member("DateGrouping",{}).numericType==linaccess::VbaValue::NumericType::Byte);
+        int weekError=0;try {weekObject->assign("DateGrouping",linaccess::VbaValue::integer(1));}catch(const linaccess::VbaRuntimeError& error){weekError=error.number;}assert(weekError==383);
+        const auto weekPdf=output.filePath("week-groups.pdf");assert(week.exportReportPdf(weekPdf));
+        if(!textTool.isEmpty()) {QProcess reader;reader.start(textTool,{"-layout",weekPdf,"-"});assert(reader.waitForFinished(10000) && reader.exitCode()==0);const auto text=QString::fromUtf8(reader.readAllStandardOutput());for(const auto* total:{"WEEK:3:2","WEEK:7:2","WEEK:5:1"}) assert(text.contains(total));}
+        assert(week.close());
+        auto systemWeek=runtimeWeekLayout;systemWeek.replace("OnOpen =\"[Event Procedure]\"\n","");systemWeek.replace("Begin Report\n","Begin Report\nDateGrouping =1\n");
+        AccessFormPreview unverifiedWeek("Unverified locale week",systemWeek,{},db,nullptr,false,{},std::nullopt,0,-1,weekPacket.recordSource);assert(unverifiedWeek.hasDataSource());QFile previousWeek(weekPdf);assert(previousWeek.open(QIODevice::ReadOnly));const auto weekBytes=previousWeek.readAll();previousWeek.close();assert(!unverifiedWeek.exportReportPdf(weekPdf));assert(previousWeek.open(QIODevice::ReadOnly) && previousWeek.readAll()==weekBytes);previousWeek.close();assert(unverifiedWeek.close());
+        weekError=0;try {(void)linaccess::nativeReportGroupKey(date("2026-01-01"),5,1,0);}catch(const linaccess::VbaRuntimeError& error){weekError=error.number;}assert(weekError==3251);
         // Position a fixed-size group near a page boundary. Page dimensions
         // come from the same printer geometry as the renderer.
         QPrinter sizingPrinter(QPrinter::HighResolution);

@@ -57,3 +57,33 @@ Bounded native repeated group headers and live Section access are now documented
 Text-prefix and calendar grouping with actual designer/PDF evidence is covered in [REPORT_GROUP_INTERVALS.md](REPORT_GROUP_INTERVALS.md). The broader original-output and metadata limits remain.
 
 Native group KeepTogether pagination and its current bounds are documented in [REPORT_KEEP_TOGETHER.md](REPORT_KEEP_TOGETHER.md).
+
+## Explicit US weekly grouping
+
+The native report designer now offers DateGrouping separately from each
+GroupLevel. A native saved report may explicitly select the US setting (0),
+select system settings (1), or leave the setting unspecified. Imported
+DateGrouping is retained only if it is actually present in source. The
+actual Report.DateGrouping property exposes Byte metadata, and may be set
+only during the bound Report_Open procedure. Missing source metadata is
+not guessed as a particular locale.
+
+For a Date/Time source, GroupOn=5 with GroupInterval=1 and explicit
+DateGrouping=0 supports a Sunday-to-Saturday grouping scope within a calendar
+year. NULL keys remain separate. The native planner deliberately refuses
+weeks spanning adjacent calendar years, multiweek intervals, unspecified or
+system-locale grouping, and unproven field types. No existing imported report
+is upgraded to an inferred US setting. The boundary of a week across years
+and locale-defined week numbering still need an Access execution oracle.
+
+Property evidence: [Access 2003 GroupOn](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195916(v=office.11)),
+[Access 2003 GroupInterval](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195914(v=office.11)) and
+[Microsoft DateGrouping](https://learn.microsoft.com/en-us/office/vba/api/access.report.dategrouping).
+These specify the property contract, not an observed original-report output.
+
+Native report tests verify actual PDF group totals across two within-year
+weeks plus a NULL group, the real DateGrouping Byte property set from
+Report_Open, guarded mutation after Open, and refusal of system-locale and
+cross-year modes without replacing an earlier PDF. The actual group designer
+accepts the explicit mode. On this exact local build access_2003_layouts
+passed (22.69 seconds) and mainwindow_documents passed (29.94 seconds).

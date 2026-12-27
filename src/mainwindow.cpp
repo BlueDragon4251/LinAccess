@@ -3540,10 +3540,15 @@ void MainWindow::editReport(const QString& existingName) {
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     if(old.contains("groups") && !old.value("groups").isArray()) {messageError(this,"Die gespeicherte Gruppierung ist ungültig.");return;}
+    auto* dateGrouping=new QComboBox(&dialog);dateGrouping->setObjectName("native-report-date-grouping");
+    dateGrouping->addItem("Datumsgruppen: nicht festgelegt",-1);dateGrouping->addItem("Datumsgruppen: US (Sonntag–Samstag)",0);dateGrouping->addItem("Datumsgruppen: Systemeinstellung",1);
+    const auto previousDateGrouping=old.value("date_grouping");
+    if(!previousDateGrouping.isUndefined() && (!previousDateGrouping.isDouble() || (previousDateGrouping.toDouble()!=0 && previousDateGrouping.toDouble()!=1))) {messageError(this,"Ungültige Datumsgruppierung.");return;}
+    dateGrouping->setCurrentIndex(dateGrouping->findData(previousDateGrouping.toInt(-1)));dateGrouping->setToolTip("Wochen: nur ausdrücklich gewählte US-Einstellung, Intervall 1; Jahresgrenzen bleiben ungeprüft.");outer->addWidget(dateGrouping);
     auto groups=std::make_shared<QJsonArray>(old.value("groups").toArray());
     auto* groupButton=new QPushButton("Gruppieren und sortieren…",&dialog);groupButton->setObjectName("native-report-group-design");outer->addWidget(groupButton);
-    connect(groupButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,groups,checkProject] {
-        try {checkProject();const auto edited=linaccess::editNativeReportGroups(&dialog,db_,sql->toPlainText(),*groups,checkProject);checkProject();if(edited) *groups=*edited;}
+    connect(groupButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,groups,checkProject,dateGrouping] {
+        try {checkProject();const int mode=dateGrouping->currentData().toInt();const auto edited=linaccess::editNativeReportGroups(&dialog,db_,sql->toPlainText(),*groups,checkProject,mode>=0 ? std::optional<int>(mode) : std::nullopt);checkProject();if(edited) *groups=*edited;}
         catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     auto* canGrow=new QCheckBox("Text vertikal erweitern (CanGrow)",&dialog); canGrow->setObjectName("native-report-cangrow");
@@ -3590,7 +3595,7 @@ void MainWindow::editReport(const QString& existingName) {
     auto* row=new QHBoxLayout; auto* preview=addButton(row,"Vorschau"); preview->setObjectName("native-report-preview");
     auto* pdf=addButton(row,"PDF exportieren"); auto* save=addButton(row,"Speichern"); save->setObjectName("native-report-save"); outer->addLayout(row);
     installDesignerSaveShortcut(dialog,save);
-    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision] {
+    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping] {
         checkProject();auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool changedSource=content.value("sql").toString()!=sql->toPlainText();
         if(changedSource || !content.contains("field_captions") || !content.contains("field_formats")) {
@@ -3607,7 +3612,7 @@ void MainWindow::editReport(const QString& existingName) {
         if(visual->value("sql_sha256").toString()==hash(sql->toPlainText()))content.insert("visual_query",*visual);else content.remove("visual_query");
         content.insert("vba",vba->toPlainText()); content.insert("can_grow",canGrow->isChecked());
         content.insert("running_sum_field",runningField->text().trimmed());content.insert("running_sum_mode",runningMode->currentData().toInt());
-        content.insert("groups",*groups);
+        content.insert("groups",*groups);const int dateMode=dateGrouping->currentData().toInt();if(dateMode<0) content.remove("date_grouping");else content.insert("date_grouping",dateMode);
         content.insert("page_header",pageHeaderMode->currentIndex());content.insert("page_footer",pageFooterMode->currentIndex());
         content.insert("detail_force_new_page",pageBreak->currentIndex());
         content.insert("header_force_new_page",headerBreak->currentIndex());
