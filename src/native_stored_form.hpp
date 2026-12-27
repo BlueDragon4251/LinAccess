@@ -21,6 +21,32 @@
 namespace linaccess {
 struct NativeStoredForm { QString name; QByteArray layout,code; bool parameterized{}; };
 
+// Native designer metadata for automatically generated bound TextBoxes.
+// No access-right or encryption semantics are implied by input presentation.
+inline QJsonObject nativeBoundFieldOptions(const QJsonValue& value,const QStringList& fields) {
+    if(value.isUndefined()) return {};
+    if(!value.isObject() || value.toObject().size()>255) throw VbaRuntimeError(5,"Invalid bound field options");
+    QSet<QString> known;for(const auto& field:fields) known.insert(field.toCaseFolded());
+    QJsonObject result;const auto body=value.toObject();
+    for(auto it=body.begin();it!=body.end();++it) {
+        const auto key=it.key().toCaseFolded();
+        if(!known.contains(key) || result.contains(key) || !it.value().isObject()) throw VbaRuntimeError(5,"Unknown or duplicate bound field options");
+        const auto options=it.value().toObject();QJsonObject normalized;
+        for(auto property=options.begin();property!=options.end();++property) {
+            if(property.key()=="locked" || property.key()=="enabled" || property.key()=="tab_stop") {
+                if(!property.value().isBool()) throw VbaRuntimeError(13,"Bound field state requires a Boolean");
+            } else if(property.key()=="input_mask") {
+                if(!property.value().isString() || (!property.value().toString().isEmpty() && property.value().toString()!="Password"))
+                    throw VbaRuntimeError(3251,"Only native Password input masks are implemented");
+            } else throw VbaRuntimeError(5,"Unknown bound field property");
+            normalized.insert(property.key(),property.value());
+        }
+        result.insert(key,normalized);
+    }
+    return result;
+}
+
+
 // Prepare real field metadata only; SELECT expressions are never evaluated here.
 inline QStringList nativeFormSourceColumns(QSqlDatabase database,const QString& source,bool* parameterized=nullptr) {
     if(parameterized) *parameterized=false;
@@ -122,6 +148,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto captions=definition.value("field_captions").toObject();
     if(definition.contains("field_formats") && !definition.value("field_formats").isObject()) throw VbaRuntimeError(5,"Invalid native field Format catalog");
     const auto formats=definition.value("field_formats").toObject();
+    const auto boundOptions=nativeBoundFieldOptions(definition.value("field_options"),names);
     for(int index=0;index<names.size();++index) {
         const auto& field=names[index]; const auto eventPrefix=nativeFormEventPrefix(field);
         const auto& rectangle=geometry[index]; const int top=rectangle[1];
@@ -136,6 +163,15 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
              <<"            EventProcPrefix = "+quoted(eventPrefix)<<"            Left = "+QString::number(rectangle[0])<<"            Top = "+QString::number(top)
              <<"            Width = "+QString::number(rectangle[2])<<"            Height = "+QString::number(rectangle[3])<<"            TabIndex = "+QString::number(index);
         if(const auto format=formats.value(field.toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native form field Format");lines<<"            Format = "+quoted(format.toString());}
+        const auto properties=boundOptions.value(field.toCaseFolded()).toObject();
+        if(properties.contains("enabled")) lines<<"            Enabled ="+QString::number(properties.value("enabled").toBool()?-1:0);
+        if(properties.contains("locked")) lines<<"            Locked ="+QString::number(properties.value("locked").toBool()?-1:0);
+        if(properties.contains("tab_stop")) lines<<"            TabStop ="+QString::number(properties.value("tab_stop").toBool()?-1:0);
+        if(properties.contains("input_mask")) {
+            if(!properties.value("input_mask").toString().isEmpty() && !formats.value(field.toCaseFolded()).toString().isEmpty())
+                throw VbaRuntimeError(3251,"Password mask and a Format are not supported together");
+            lines<<"            InputMask = "+quoted(properties.value("input_mask").toString());
+        }
         const auto bindings=fieldEvents.value(field.toCaseFolded());
         for(const auto* event:{"OnClick","OnChange","BeforeUpdate","AfterUpdate","OnDblClick","OnKeyDown","OnKeyPress","OnKeyUp","OnMouseDown","OnMouseUp","OnMouseMove"}) {
             const QString property=QString::fromLatin1(event);

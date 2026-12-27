@@ -32,6 +32,7 @@
 #include "access_query.hpp"
 #include "native_datasheet_print.hpp"
 #include "access_table_import.hpp"
+#include "access_format.hpp"
 #include "access_autonumber.hpp"
 #include "dao_database.hpp"
 #include "native_relation_designer.hpp"
@@ -3679,6 +3680,65 @@ End
     }
     assert(check.exec("SELECT v FROM author_mode_probe ORDER BY rowid") && check.next() && check.value(0).toString()=="existing" && check.next() && check.value(0).toString()=="new session row" && !check.next());check.finish();
     assert(check.exec("DROP TABLE author_mode_probe"));check.finish();
+    // Bound field properties are now actual designer controls, not only
+    // inherited table metadata. The tests use existing author data unchanged.
+    const auto editFields=[&](QDialog* designer,bool form) {
+        QTimer::singleShot(0,designer,[form] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-document-field-dialog");
+            auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");assert(grid && grid->rowCount()>1);
+            const auto rowOf=[&](const QString& name){for(int row=0;row<grid->rowCount();++row)if(grid->item(row,0)->text()==name)return row;return -1;};
+            auto* ok=dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok);
+            const int amount=rowOf("amount"),noteRow=rowOf("note");assert(amount>=0 && noteRow>=0);
+            grid->item(amount,2)->setText("Visible amount");
+            if(form) {
+                grid->item(amount,3)->setText("[unsupported format]");
+                ok->click();assert(dialog->isVisible() && !dialog->findChild<QLabel*>("native-document-field-status")->text().isEmpty());
+                grid->item(noteRow,2)->setText("Private note");
+                qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,4))->setChecked(true);
+                qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,6))->setChecked(false);
+                qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,7))->setChecked(true);
+            }
+            grid->item(amount,3)->setText("0.00");ok->click();assert(!dialog->isVisible());
+        });
+        designer->findChild<QPushButton*>(form?"native-form-field-properties":"native-report-field-properties")->click();
+    };
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Styled field form");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_detail");
+        editFields(designer,true);
+        auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(undo->isEnabled());undo->click();assert(redo->isEnabled());redo->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    for(int reopen=0;reopen<2;++reopen) {
+        open("form","Styled field form");auto styled=locate("Styled field form");auto controls=makePreviewControlsObject(*styled);
+        auto formatted=controls->member("Item",{VbaValue::string("amount")}).object;
+        auto privateNote=controls->member("Item",{VbaValue::string("note")}).object;
+        assert(styled->hasDataSource() && formatted->member("Format",{}).asText()=="0.00" && formatted->scalarValue().currencyUnits==4004);
+        auto* noteLine=styled->findChild<QLineEdit*>("access-control-note");
+        assert(privateNote->member("Locked",{}).truthy() && !privateNote->member("TabStop",{}).truthy() && privateNote->member("InputMask",{}).asText()=="Password");
+        assert(noteLine && noteLine->isReadOnly() && noteLine->echoMode()==QLineEdit::Password && !(noteLine->focusPolicy()&Qt::TabFocus));
+        styled->findChild<QComboBox*>("access-record-selector")->setFocus();QApplication::processEvents();
+        auto* amountLine=styled->findChild<QLineEdit*>("access-control-amount");
+        assert(amountLine->text()==QString::fromStdString(linaccess::formatAccessValue(VbaValue::currency(4004),"0.00",true).asText()));
+        bool captionSeen=false;for(auto* label:styled->findChildren<QLabel*>())captionSeen|=label->text()=="Visible amount";assert(captionSeen);
+        assert(styled->close());dispose();
+    }
+    const auto styledDefinition=QJsonDocument::fromJson(definition("form","Styled field form")).object();
+    assert(styledDefinition.value("field_formats").toObject().value("amount").toString()=="0.00" && styledDefinition.value("field_options").toObject().value("note").toObject().value("locked").toBool());
+    assert(window.deleteDatabaseObject(2,"Styled field form").value("error").toInt()==0);
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-report-designer");
+        designer->findChild<QLineEdit*>("native-report-name")->setText("Styled field report");
+        designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT id,amount,note FROM author_detail ORDER BY id");
+        editFields(designer,false);designer->findChild<QPushButton*>("native-report-save")->click();
+    });action(window,"+ Bericht")->trigger();
+    open("report","Styled field report");auto styledReport=locate("Styled field report");assert(styledReport->hasDataSource());
+    auto reportAmount=makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("amount")}).object;
+    assert(reportAmount->member("Format",{}).asText()=="0.00" && reportAmount->scalarValue().currencyUnits==4004);
+    assert(styledReport->findChild<QLineEdit*>("access-control-amount")->text()==QString::fromStdString(linaccess::formatAccessValue(VbaValue::currency(4004),"0.00",true).asText()));
+    bool reportCaption=false;for(auto* label:styledReport->findChildren<QLabel*>())reportCaption|=label->text()=="Visible amount";assert(reportCaption);
+    assert(styledReport->close());dispose();
+    assert(window.deleteDatabaseObject(3,"Styled field report").value("error").toInt()==0);
     // Rename a configured startup form and preserve that exact setting in the
     // same mutation. A running form cannot be renamed or deleted.
     linaccess::saveNativeStartupForm(db,{},"Entry copy");

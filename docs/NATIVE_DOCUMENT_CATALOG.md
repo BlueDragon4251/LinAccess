@@ -153,3 +153,17 @@ and are reused for supported filters/sorting and Requery until close; a
 changed query source must be reopened. This does not implement implicit
 Access parameters, form-reference/undeclared prompts, programmatic or
 startup parameter dialogs, or editable parameterized forms.
+
+### Native bound field properties
+
+The form and report designers provide a field-properties editor for selected
+or projected fields: caption and display Format can be set independently of
+the source table. New nonempty formats are checked with synthetic values of the
+prepared field type, never by evaluating query data. Unknown types are not
+silently guessed. Clearing a saved mask removes the formatting of that field
+in the document without changing the table. Form bound TextBoxes additionally
+support Locked, Enabled, TabStop and the existing visual Password input mask.
+Password masking only hides typed characters; it is not encryption or database
+authorization. The form designer records these changes in its undo/redo history.
+Imported layouts remain unchanged. Other Access input masks, complete formatting
+locale behavior and full report formatting/authoring parity remain open.

@@ -68,6 +68,7 @@
 #include "access_table_delegate.hpp"
 #include "access_table_view.hpp"
 #include "access_format.hpp"
+#include "vba_decimal.hpp"
 #include "vba_source_codec.hpp"
 
 #include <cmath>
@@ -308,6 +309,72 @@ std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& pri
         const linaccess::NativeFormOptions candidate{edits->isChecked(),additions->isChecked(),deletions->isChecked(),entry->isChecked(),preview->isChecked(),cycle->currentIndex()};validate(candidate);
         const auto defaults=linaccess::nativeFormOptions(QJsonValue(QJsonValue::Undefined),writable);
         result=candidate.definition()==defaults.definition()?QJsonObject{}:candidate.definition();dialog.accept();
+    }catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));}});
+    dialog.exec();return result;
+}
+struct DocumentFieldShape {QString source;QStringList columns;QVector<QString> types;};
+DocumentFieldShape documentFieldShape(QSqlDatabase db,const QString& source) {
+    const auto plan=linaccess::nativeSourceViewPlan(db,source);
+    if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw linaccess::VbaRuntimeError(3251,"Feldeigenschaften benötigen eine Auswahlabfrage.");
+    DocumentFieldShape result;result.source=plan.source;result.columns=linaccess::accessQueryColumns(db,plan,&result.types);
+    QSet<QString> names;for(const auto& column:result.columns) {if(column.isEmpty() || names.contains(column.toCaseFolded())) throw linaccess::VbaRuntimeError(5,"Mehrdeutige Feldnamen.");names.insert(column.toCaseFolded());}
+    return result;
+}
+struct DocumentFieldRow {QString name,type,caption;std::optional<QString> format;QJsonObject options;};
+void checkNewDocumentFormat(const QString& mask,const QString& type) {
+    if(mask.isEmpty()) return;
+    if(mask.toUtf8().size()>1024 || !mask.isValidUtf16() || mask.contains(QChar::Null) || mask.contains('\n') || mask.contains('\r'))
+        throw linaccess::VbaRuntimeError(5,"Das Format muss einzeilig sein und darf höchstens 1024 UTF-8-Bytes umfassen.");
+    using linaccess::VbaValue;const auto declared=type.toUpper();std::vector<VbaValue> samples;
+    if(declared.contains("DATE")) samples={VbaValue::dateSerial(45658.5)};
+    else if(declared.startsWith("CURRENCY_")) samples={VbaValue::currency(123456),VbaValue::currency(-123456),VbaValue::currency(0)};
+    else if(declared=="DECIMAL_EXACT") samples={linaccess::decimalLiteral("12.3456"),linaccess::decimalLiteral("-12.3456"),linaccess::decimalLiteral("0")};
+    else if(declared.contains("BOOL") || declared=="BIT") samples={VbaValue::logical(true),VbaValue::logical(false)};
+    else if(declared.contains("INT") || declared.contains("REAL") || declared.contains("DOUB") || declared.contains("FLOA") || declared=="NUMERIC") samples={VbaValue::numeric(12.3456),VbaValue::numeric(-12.3456),VbaValue::numeric(0)};
+    else if(declared.contains("TEXT") || declared.contains("CHAR") || declared=="MEMO" || declared=="CLOB") samples={VbaValue::string("Ab12"),VbaValue::string("")};
+    else throw linaccess::VbaRuntimeError(3251,"Der Feldtyp reicht für eine neue geprüfte Formatmaske nicht aus.");
+    for(const auto& sample:samples) (void)linaccess::formatAccessValue(sample,mask.toUtf8().toStdString(),true);
+}
+std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const QList<DocumentFieldRow>& initial,bool form) {
+    if(initial.isEmpty() || initial.size()>255) throw linaccess::VbaRuntimeError(5,"Keine unterstützten Felder ausgewählt.");
+    QDialog dialog(owner);dialog.setObjectName("native-document-field-dialog");dialog.setWindowTitle("Feldeigenschaften");dialog.resize(form?900:640,440);
+    auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel(form?
+        "Beschriftung und Format ändern nur die Darstellung. Sperren und Tabstopp steuern die Bedienung; Passwortmaske verdeckt Zeichen, verschlüsselt aber keine Daten.":
+        "Beschriftung und Format gelten für den Bericht, nicht für die Quelldaten. Leeres Format zeigt den ursprünglichen Wert.",&dialog);
+    help->setWordWrap(true);layout->addWidget(help);
+    auto* grid=new QTableWidget(initial.size(),form?8:4,&dialog);grid->setObjectName("native-document-fields-grid");
+    QStringList headers{"Feld","Typ","Beschriftung","Format"};if(form) headers<< "Gesperrt"<<"Aktiviert"<<"Tabstopp"<<"Passwortmaske";grid->setHorizontalHeaderLabels(headers);
+    grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);grid->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);grid->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);
+    for(int row=0;row<initial.size();++row) {
+        const auto item=initial[row];for(int c=0;c<4;++c) {
+            const QStringList values{item.name,item.type.isEmpty()?QString("Unbekannt"):item.type,item.caption,item.format.value_or(QString{})};
+            auto* cell=new QTableWidgetItem(values[c]);if(c<2) cell->setFlags(cell->flags()&~Qt::ItemIsEditable);grid->setItem(row,c,cell);
+        }
+        if(form) {
+            const QList<bool> checked{item.options.value("locked").toBool(false),item.options.value("enabled").toBool(true),item.options.value("tab_stop").toBool(true),item.options.value("input_mask").toString()=="Password"};
+            for(int c=4;c<8;++c) {auto* box=new QCheckBox(grid);box->setAccessibleName(headers[c]);box->setChecked(checked[c-4]);grid->setCellWidget(row,c,box);}
+        }
+    }
+    layout->addWidget(grid,1);auto* status=new QLabel(&dialog);status->setObjectName("native-document-field-status");status->setWordWrap(true);layout->addWidget(status);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);buttons->setObjectName("native-document-field-buttons");layout->addWidget(buttons);
+    std::optional<QList<DocumentFieldRow>> result;
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {
+        QList<DocumentFieldRow> rows=initial;
+        for(int row=0;row<rows.size();++row) {
+            auto& field=rows[row];field.caption=grid->item(row,2)->text();
+            if(field.caption.size()>1024 || !field.caption.isValidUtf16() || field.caption.contains(QChar::Null) || field.caption.contains('\r') || field.caption.contains('\n'))
+                throw linaccess::VbaRuntimeError(5,"Ungültige Feldbeschriftung.");
+            const auto format=grid->item(row,3)->text();
+            if(format!=field.format.value_or(QString{})) {checkNewDocumentFormat(format,field.type);field.format=format;}
+            if(form) {
+                QJsonObject options;const auto checked=[&](int c){return qobject_cast<QCheckBox*>(grid->cellWidget(row,c))->isChecked();};
+                if(checked(4))options.insert("locked",true);if(!checked(5))options.insert("enabled",false);if(!checked(6))options.insert("tab_stop",false);
+                if(checked(7)) {if(!format.isEmpty()) throw linaccess::VbaRuntimeError(3251,"Passwortmaske und Format können nicht kombiniert werden.");options.insert("input_mask","Password");}
+                field.options=options;
+            }
+        }
+        result=std::move(rows);dialog.accept();
     }catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));}});
     dialog.exec();return result;
 }
@@ -3259,13 +3326,13 @@ void MainWindow::editForm(const QString& existingName) {
     auto formOptions=std::make_shared<QJsonObject>(old.value("form_options").toObject());
     try {(void)linaccess::nativeFormOptions(old.value("form_options"),false);}catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));return;}
     const auto hash=[](const QString& value){return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(),QCryptographicHash::Sha256).toHex());};
-    QJsonObject formEvents;QMap<QString,QMap<QString,QString>> priorFieldEvents;int formTimerInterval=0;
+    QJsonObject formEvents,priorFieldOptions;QMap<QString,QMap<QString,QString>> priorFieldEvents;int formTimerInterval=0;
     QPointer<linaccess::NativeDesignerHistory> history;
     QJsonArray extraControls=old.value("controls").toArray();
     if(old.contains("controls") && !old.value("controls").isArray()) {messageError(this,"Ungültiger Steuerelementkatalog.");return;}
     try {
         formEvents=linaccess::nativeEventObject(linaccess::nativeEventOverrides(old.value("events"),linaccess::nativeFormMacroEvents()));formTimerInterval=linaccess::nativeFormTimerInterval(old.value("timer_interval"));
-        QStringList names;for(const auto& value:old.value("fields").toArray()) names.append(value.toString());priorFieldEvents=linaccess::nativeFieldEventOverrides(old.value("field_events"),names);
+        QStringList names;for(const auto& value:old.value("fields").toArray()) names.append(value.toString());priorFieldEvents=linaccess::nativeFieldEventOverrides(old.value("field_events"),names);priorFieldOptions=linaccess::nativeBoundFieldOptions(old.value("field_options"),names);
     } catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));return;}
 
     NativeDesignerDialog dialog(this);
@@ -3327,7 +3394,7 @@ void MainWindow::editForm(const QString& existingName) {
     connect(fields,&QListWidget::currentItemChanged,&dialog,updateGeometry);
     connect(fields,&QListWidget::itemChanged,&dialog,updateGeometry);
     connect(fields->model(),&QAbstractItemModel::rowsMoved,&dialog,updateGeometry);
-    auto populate = [this, fields, source, old,sourceStatus,priorFieldEvents] {
+    auto populate = [this, fields, source, old,sourceStatus,priorFieldEvents,priorFieldOptions] {
         fields->clear(); sourceStatus->clear(); const auto table=source->currentText(); if(table.isEmpty()) {sourceStatus->setText("Ungebundenes Formular — eigene Steuerelemente und VBA verwenden.");return;}
         QStringList available;QMap<QString,linaccess::NativeFieldDisplayProperties> display;
         const bool physical=db_.tables(QSql::Tables).contains(table,Qt::CaseInsensitive);
@@ -3356,12 +3423,16 @@ void MainWindow::editForm(const QString& existingName) {
             item->setData(Qt::UserRole,field); item->setToolTip("Gebundenes Feld: "+field+(display.value(field.toCaseFolded()).description ? "\n"+*display.value(field.toCaseFolded()).description : QString{}));
             if(sameSource) item->setData(Qt::UserRole+1,old.value("field_layout").toObject().value(field).toObject());
             if(sameSource) item->setData(Qt::UserRole+2,linaccess::nativeEventObject(priorFieldEvents.value(field.toCaseFolded())));
+            const auto priorFormat=sameSource?old.value("field_formats").toObject().value(field.toCaseFolded()):QJsonValue(QJsonValue::Undefined);
+            if(priorFormat.isString()) item->setData(Qt::UserRole+3,priorFormat.toString());
+            else if(display.value(field.toCaseFolded()).format) item->setData(Qt::UserRole+3,*display.value(field.toCaseFolded()).format);
+            if(sameSource) item->setData(Qt::UserRole+4,priorFieldOptions.value(field.toCaseFolded()).toObject());
             item->setFlags(item->flags()|Qt::ItemIsUserCheckable|Qt::ItemIsEditable);
             const bool selected=sameSource && !previous.isEmpty() ? previous.contains(field) : field!=conventionalId;
             item->setCheckState(selected ? Qt::Checked : Qt::Unchecked);
         }
     };
-    auto* controlsEditor=new QPushButton("Steuerelemente...",&dialog);controlsEditor->setObjectName("native-form-controls");outer->addWidget(controlsEditor);
+    auto* controlsEditor=new QPushButton("Steuerelemente...",&dialog);controlsEditor->setObjectName("native-form-controls");auto* propertyButtons=new QHBoxLayout;propertyButtons->addWidget(controlsEditor);
     connect(controlsEditor,&QPushButton::clicked,&dialog,[&] {
         try {QStringList selected;for(int row=0;row<fields->count();++row) if(fields->item(row)->checkState()==Qt::Checked) selected.append(fields->item(row)->data(Qt::UserRole).toString());
             const auto schema=source->currentText().isEmpty() ? QStringList{} : linaccess::nativeFormSourceColumns(db_,source->currentText());
@@ -3369,7 +3440,8 @@ void MainWindow::editForm(const QString& existingName) {
             if(linaccess::editNativeFormControls(&dialog,extraControls,selected,schema) && extraControls!=before) {dialog.setWindowModified(true);if(history) history->record();}
         }catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));}
     });
-    auto* eventEditor=new QPushButton("Ereignisse zuordnen...",&dialog);eventEditor->setObjectName("native-form-event-bindings");outer->addWidget(eventEditor);
+    auto* eventEditor=new QPushButton("Ereignisse zuordnen...",&dialog);eventEditor->setObjectName("native-form-event-bindings");propertyButtons->addWidget(eventEditor);
+    auto* fieldEditor=new QPushButton("Feldeigenschaften…",&dialog);fieldEditor->setObjectName("native-form-field-properties");propertyButtons->addWidget(fieldEditor);outer->addLayout(propertyButtons);
     connect(eventEditor,&QPushButton::clicked,&dialog,[&] {
         QStringList chosen;QMap<QString,QJsonObject> bindings;
         for(int row=0;row<fields->count();++row) if(fields->item(row)->checkState()==Qt::Checked) {const auto field=fields->item(row)->data(Qt::UserRole).toString();chosen.append(field);const auto events=fields->item(row)->data(Qt::UserRole+2).toJsonObject();if(!events.isEmpty()) bindings.insert(field.toCaseFolded(),events);}
@@ -3457,20 +3529,22 @@ void MainWindow::editForm(const QString& existingName) {
     });
     connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,visual,hash,checkProject,revision,startView,formOptions] {
         try{checkProject();}catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));return;}
-        QJsonArray chosen; QJsonObject captions,positions,eventBindings;
+        QJsonArray chosen; QJsonObject captions,positions,eventBindings,fieldOptions,editedFormats;
         for(int index=0;index<fields->count();++index) if(fields->item(index)->checkState()==Qt::Checked) {
             const auto field=fields->item(index)->data(Qt::UserRole).toString(); chosen.append(field); captions.insert(field,fields->item(index)->text());
             const auto position=fields->item(index)->data(Qt::UserRole+1).toJsonObject();
             if(!position.isEmpty()) positions.insert(field,position);
             const auto events=fields->item(index)->data(Qt::UserRole+2).toJsonObject();if(!events.isEmpty()) eventBindings.insert(field.toCaseFolded(),events);
+            const auto format=fields->item(index)->data(Qt::UserRole+3);if(format.isValid()) editedFormats.insert(field.toCaseFolded(),format.toString());
+            const auto options=fields->item(index)->data(Qt::UserRole+4).toJsonObject();if(!options.isEmpty()) fieldOptions.insert(field.toCaseFolded(),options);
         }
         auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool sameFormatSource=content.value("table").toString()==source->currentText();
         const auto previousFormats=sameFormatSource ? content.value("field_formats").toObject() : QJsonObject{};
         QJsonObject formats;QMap<QString,linaccess::NativeFieldDisplayProperties> inherited;
         try {if(!source->currentText().isEmpty()) inherited=linaccess::nativeTableFieldDisplayProperties(db_,source->currentText());}catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));return;}
-        for(const auto& value:chosen) {const auto key=value.toString().toCaseFolded();if(previousFormats.contains(key)) formats.insert(key,previousFormats.value(key));else if(inherited.value(key).format) formats.insert(key,*inherited.value(key).format);}
-        content.insert("field_formats",formats);
+        for(const auto& value:chosen) {const auto key=value.toString().toCaseFolded();if(editedFormats.contains(key)) formats.insert(key,editedFormats.value(key));else if(previousFormats.contains(key)) formats.insert(key,previousFormats.value(key));else if(inherited.value(key).format) formats.insert(key,*inherited.value(key).format);}
+        content.insert("field_formats",formats);if(fieldOptions.isEmpty()) content.remove("field_options");else content.insert("field_options",fieldOptions);
         content.insert("table",source->currentText()); content.insert("fields",chosen);
         if(formOptions->isEmpty()) content.remove("form_options");else content.insert("form_options",*formOptions);
         if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);
@@ -3497,9 +3571,11 @@ void MainWindow::editForm(const QString& existingName) {
         QJsonArray items;
         for(int row=0;row<fields->count();++row) {
             const auto* item=fields->item(row);
-            items.append(QJsonObject{{"field",item->data(Qt::UserRole).toString()},{"caption",item->text()},
+            QJsonObject properties{{"field",item->data(Qt::UserRole).toString()},{"caption",item->text()},
                 {"checked",item->checkState()==Qt::Checked},{"layout",item->data(Qt::UserRole+1).toJsonObject()},
-                {"events",item->data(Qt::UserRole+2).toJsonObject()},{"tooltip",item->toolTip()}});
+                {"events",item->data(Qt::UserRole+2).toJsonObject()},{"options",item->data(Qt::UserRole+4).toJsonObject()},{"tooltip",item->toolTip()}};
+            if(const auto format=item->data(Qt::UserRole+3);format.isValid())properties.insert("format",format.toString());
+            items.append(properties);
         }
         return QJsonObject{{"name",name->text()},{"caption",caption->text()},{"source",source->currentText()},
             {"fields",items},{"vba",vba->toPlainText()},{"original_vba",QString::fromLatin1(importedBytes->toBase64())},
@@ -3516,6 +3592,8 @@ void MainWindow::editForm(const QString& existingName) {
             const auto item=value.toObject();auto* entry=new QListWidgetItem(item.value("caption").toString(),fields);
             entry->setData(Qt::UserRole,item.value("field").toString());entry->setData(Qt::UserRole+1,item.value("layout").toObject());
             entry->setData(Qt::UserRole+2,item.value("events").toObject());entry->setToolTip(item.value("tooltip").toString());
+            if(item.value("format").isString())entry->setData(Qt::UserRole+3,item.value("format").toString());
+            entry->setData(Qt::UserRole+4,item.value("options").toObject());
             entry->setFlags(entry->flags()|Qt::ItemIsUserCheckable|Qt::ItemIsEditable);entry->setCheckState(item.value("checked").toBool() ? Qt::Checked : Qt::Unchecked);
             if(item.value("field").toString()==current) selection=fields->row(entry);
         }
@@ -3537,6 +3615,34 @@ void MainWindow::editForm(const QString& existingName) {
                 linaccess::validateNativeFormOptions(settings,writable,view);
             });
             checkProject();if(result && *result!=*formOptions) {*formOptions=*result;dialog.setWindowModified(true);if(history) history->record();}
+        }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
+    });
+    connect(fieldEditor,&QPushButton::clicked,&dialog,[this,&dialog,source,fields,checkProject,history,updateGeometry] {
+        try {
+            checkProject();const auto captured=source->currentText();const auto shape=documentFieldShape(db_,captured);
+            QList<DocumentFieldRow> rows;
+            const auto selected=[&] {QStringList result;for(int i=0;i<fields->count();++i) if(fields->item(i)->checkState()==Qt::Checked) result.append(fields->item(i)->data(Qt::UserRole).toString());return result;};
+            const auto names=selected();
+            for(int i=0;i<fields->count();++i) if(fields->item(i)->checkState()==Qt::Checked) {
+                auto* item=fields->item(i);const auto name=item->data(Qt::UserRole).toString();const auto position=shape.columns.indexOf(name);
+                if(position<0) throw linaccess::VbaRuntimeError(3420,"Formularfeld wurde geändert.");
+                const auto format=item->data(Qt::UserRole+3);
+                rows.append({name,shape.types.value(position),item->text(),format.isValid()?std::optional<QString>(format.toString()):std::nullopt,item->data(Qt::UserRole+4).toJsonObject()});
+            }
+            const auto edited=editDocumentFields(&dialog,rows,true);if(!edited)return;
+            checkProject();const auto now=documentFieldShape(db_,captured);
+            if(captured!=source->currentText() || names!=selected() || now.source!=shape.source || now.columns!=shape.columns || now.types!=shape.types)
+                throw linaccess::VbaRuntimeError(3420,"Formulardatenquelle wurde geändert.");
+            bool changed=false;int index=0;
+            {const QSignalBlocker blockFields(fields),blockModel(fields->model());
+                for(int i=0;i<fields->count();++i) if(fields->item(i)->checkState()==Qt::Checked) {
+                    const auto& row=(*edited)[index];const auto& prior=rows[index++];auto* item=fields->item(i);
+                    if(row.caption!=prior.caption || row.format!=prior.format || row.options!=prior.options) {
+                        changed=true;item->setText(row.caption);item->setData(Qt::UserRole+3,row.format?QVariant(*row.format):QVariant{});item->setData(Qt::UserRole+4,row.options);
+                    }
+                }
+            }
+            if(changed) {updateGeometry();dialog.setWindowModified(true);if(history)history->record();}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     const auto record=[history] {if(history) history->record();};
@@ -3630,7 +3736,10 @@ void MainWindow::editReport(const QString& existingName) {
     dateGrouping->setCurrentIndex(dateGrouping->findData(previousDateGrouping.toInt(-1)));dateGrouping->setToolTip("Wochen: nur ausdrücklich gewählte US-Einstellung, Intervall 1; Jahresgrenzen bleiben ungeprüft.");outer->addWidget(dateGrouping);
     auto startView=std::make_shared<QJsonObject>(old.value("start_view").toObject());
     try {(void)linaccess::nativeSourceView(old.value("start_view"));}catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));return;}
-    auto* sourceViewButton=new QPushButton("Startfilter und Sortierung…",&dialog);sourceViewButton->setObjectName("native-report-source-view");outer->addWidget(sourceViewButton);
+    auto displayDraft=std::make_shared<QJsonObject>();
+    auto* sourceViewButton=new QPushButton("Startfilter und Sortierung…",&dialog);sourceViewButton->setObjectName("native-report-source-view");
+    auto* fieldEditor=new QPushButton("Feldeigenschaften…",&dialog);fieldEditor->setObjectName("native-report-field-properties");
+    auto* displayButtons=new QHBoxLayout;displayButtons->addWidget(sourceViewButton);displayButtons->addWidget(fieldEditor);outer->addLayout(displayButtons);
     connect(sourceViewButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,startView,checkProject] {
         try {checkProject();const auto captured=sql->toPlainText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(sql->toPlainText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings);});checkProject();if(result && *result!=*startView) {*startView=*result;dialog.setWindowModified(true);}}
         catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
@@ -3685,7 +3794,7 @@ void MainWindow::editReport(const QString& existingName) {
     auto* row=new QHBoxLayout; auto* preview=addButton(row,"Vorschau"); preview->setObjectName("native-report-preview");
     auto* pdf=addButton(row,"PDF exportieren"); auto* save=addButton(row,"Speichern"); save->setObjectName("native-report-save"); outer->addLayout(row);
     installDesignerSaveShortcut(dialog,save);
-    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView] {
+    const auto definition=[this,old,title,sql,vba,canGrow,runningField,runningMode,pageBreak,headerBreak,footerExpression,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft] {
         checkProject();auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool changedSource=content.value("sql").toString()!=sql->toPlainText();
         if(changedSource || !content.contains("field_captions") || !content.contains("field_formats")) {
@@ -3697,6 +3806,9 @@ void MainWindow::editReport(const QString& existingName) {
             }}
             if(changedSource || !content.contains("field_captions")) content.insert("field_captions",captions);
             content.insert("field_formats",formats);
+        }
+        if(displayDraft->value("source").toString()==sql->toPlainText() && displayDraft->contains("captions")) {
+            content.insert("field_captions",displayDraft->value("captions").toObject());content.insert("field_formats",displayDraft->value("formats").toObject());
         }
         content.insert("title",title->text()); content.insert("sql",sql->toPlainText());
         if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);
@@ -3711,6 +3823,27 @@ void MainWindow::editReport(const QString& existingName) {
         content.insert("footer_force_new_page",footerBreak->currentIndex());
         content.insert("language","vba_subset_experimental"); return content;
     };
+    connect(fieldEditor,&QPushButton::clicked,&dialog,[this,&dialog,sql,definition,displayDraft,checkProject] {
+        try {
+            checkProject();const auto captured=sql->toPlainText();const auto shape=documentFieldShape(db_,captured);const auto prior=definition();
+            const auto captions=prior.value("field_captions").toObject(),formats=prior.value("field_formats").toObject();
+            QList<DocumentFieldRow> rows;
+            for(int i=0;i<shape.columns.size();++i) {
+                const auto field=shape.columns[i],key=field.toCaseFolded();const auto format=formats.value(key);
+                rows.append({field,shape.types.value(i),captions.value(key).toString(field),format.isString()?std::optional<QString>(format.toString()):std::nullopt,{}});
+            }
+            const auto edited=editDocumentFields(&dialog,rows,false);if(!edited)return;
+            checkProject();const auto now=documentFieldShape(db_,captured);
+            if(sql->toPlainText()!=captured || now.source!=shape.source || now.columns!=shape.columns || now.types!=shape.types)
+                throw linaccess::VbaRuntimeError(3420,"Berichtsdatenquelle wurde geändert.");
+            QJsonObject newCaptions,newFormats;bool changed=false;
+            for(int i=0;i<edited->size();++i) {
+                const auto& field=(*edited)[i];newCaptions.insert(field.name.toCaseFolded(),field.caption);if(field.format)newFormats.insert(field.name.toCaseFolded(),*field.format);
+                changed|=field.caption!=rows[i].caption || field.format!=rows[i].format;
+            }
+            if(changed) {*displayDraft=QJsonObject{{"source",captured},{"captions",newCaptions},{"formats",newFormats}};dialog.setWindowModified(true);}
+        }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
+    });
     const auto packet=[this,name,definition,checkProject,revision] {
         checkProject();const auto requested=name->text().trimmed();const auto candidate=requested.isEmpty() ? QString("Berichtsvorschau") : requested;
         const auto current=linaccess::findNativeDocument(db_,"report",candidate);
