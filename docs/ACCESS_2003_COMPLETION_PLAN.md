@@ -1,0 +1,97 @@
+# Access 2003 / Jet 4 finish line
+
+**Scope decision (27 December 2026):** The target is a native Linux replacement
+for Microsoft Access 2003, including its Jet 4 `.mdb` data, objects and runtime.
+Do not expand the project to Access 2007–365 or new ACE/ACCDB-only features.
+Existing implemented support and regression tests remain intact. The working
+target is 3 January 2027, not a promise of complete compatibility by that date.
+
+## What counts as finished
+
+- Users can create new projects, define tables, field properties, indexes and
+  relations; import original Jet 4 data and source objects without altering the
+  original file; create and run queries and edit valid result sets.
+- Users can create, edit, save and reopen actual forms, linked subforms,
+  reports, macros, and VBA modules; their supported operations act on the real
+  project data, not a mock. Access/DAO behavior, errors, transactions, event
+  order and output have evidence for their claimed scope.
+- The original Kassa and Keksrezepte applications run their full available
+  workflows using genuine source definitions and rows. Missing tables,
+  queries, exported metadata, and the known Kassa source mismatch must not be
+  invented or bypassed merely to obtain a green test. Any required exact Access
+  11.0 source/reference or hardware verification is listed as an acceptance
+  dependency, not silently counted as implemented.
+- Native packages on all three supported Linux releases pass the original
+  regression fixtures and independently verified native project checks. The
+  actual user-facing GUI and output are exercised, with any remaining reference
+  comparison or original-source limitations explicit.
+
+## Fixed catalogue scope and work order
+
+`FIXED_WORK_CATALOG.md` remains the immutable set of 456 requirement IDs. Its
+386 checked entries are confirmed scoped implementations, not a percentage of
+Access compatibility. There were 70 broad open entries at the scope decision.
+F017 (ACE/ACCDB-only coverage) is deliberately deferred, not completed. F016
+retains Jet 4 OLE binary work; its newer ACE attachment portion is deferred.
+F092 retains genuine Access 11.0 Bridge verification, not Access 365 parity.
+The other open entries are reviewed against Access 2003 as work proceeds;
+mixed requirements are not checked off based on their deferred subset.
+
+Work in coherent, independently testable groups, not isolated single-line
+changes or repetitive full builds for every individual adjustment:
+
+1. **Jet 4 data and native authoring:** F014, F015, F016, F130, F171, F080.
+   Exact field/storage/default/index/relationship behavior and original import.
+2. **SQL and DAO execution:** F067, F068, F071, F075, F175, F178, F190,
+   F053, F054, F055, F121, F160, F373. Actual query results, updateability,
+   recordsets, metadata, transactions and native design/edit workflows.
+3. **VBA and macros:** F040, F041, F042, F043, F045, F051, F052, F088,
+   F105, F118, F122, F157, F164. Actual application execution and error paths.
+4. **Forms, controls and interaction:** F050, F056, F057, F058, F059, F079,
+   F081, F083, F104, F111, F114, F115, F135, F140, F144, F148, F149,
+   F155, F162, F166, F168, F173, F181, F184, F188, F340, F368.
+   Native authoring, real interaction, event/data behavior, focus/navigation.
+5. **Reports and original applications:** F085, F087, F098, F107, F129.
+   Actual original workflows and independently checked report output.
+6. **Reference, integration and delivery:** F013, F091, F092, F095, F096.
+   Resolve historical failures, Access 11.0 reference comparisons, native Linux
+   desktop/package acceptance and review. No automatic main-branch merge or
+   public release just because a development test passed.
+
+These groups cover all 69 remaining potentially Access-2003-relevant broad
+entries, with F017 intentionally outside the current goal. They are an order
+of work, not an estimate that every item is equally difficult or complete.
+Continue independent groups when an original fixture or oracle is unavailable.
+
+## Speed and verification
+
+Use the existing public-repository runners and local disposable build/test
+copies, without paid resources or credits. Use measured compiler-cache and
+parallel-test improvements only where inputs/outputs are independent and every
+original test remains executed. Group related behavior into one verified
+commit and one full Linux matrix. Run targeted local tests for the changed
+behavior; preserve full CI, exact fixture hashes, independent authored project
+inspection, failure diagnostics and truthful limitations. A failed or
+interrupted test is not a pass. Never replace an original source object or
+change a test's expected data merely to accelerate completion.
+
+### Measured original-corpus overlap
+
+On the existing disposable Linux build on 27 December, the complete original
+Kassa database copy, query inventory and DAO/layout corpus passed with two
+parallel processes: 152.81 s, 105.84 s and 272.24 s individually, versus
+272.24 s elapsed for the group. Their individual elapsed sum was 530.89 s;
+the measured overlap saves 258.65 s relative to that sum. This is not a
+separate controlled serial-run comparison, nor a prediction of GitHub runner
+speed. Each uses an independent temporary SQLite project; only the query
+inventory writes its unique build output. The portable runner checks that the
+three exact parallel tests and the remaining serial tests partition the full
+CTest catalogue without overlap or omissions. GitHub matrix timings and
+original fixture integrity remain the acceptance check.
+
+The existing pinned technical fixture generator now also makes real Jet 4
+binary and OLE Package fixtures for the normal CI runs, so the existing
+import, native round-trip and GUI extraction checks are exercised rather than
+left optional. This adds verification of Access 2003-relevant behavior, without
+adding Java to the installed application or extending the project to new ACE
+features.
