@@ -246,14 +246,16 @@ End)BAND");
             assert(qobject_cast<QComboBox*>(table->cellWidget(1,5))->currentData().toInt()==4);
             auto* ok=dialog->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(QDialogButtonBox::Ok);
             field->setCurrentText("id");ok->click();assert(dialog->isVisible());
-            field->setCurrentText("label");ok->click();
+            field->setCurrentText("label");
+            auto* keep=qobject_cast<QComboBox*>(table->cellWidget(0,7));assert(keep && keep->currentData().toInt()==0);
+            keep->setCurrentIndex(keep->findData(2));ok->click();
         });
         auto editedGroups=linaccess::editNativeReportGroups(nullptr,db,intervalDefinition.value("sql").toString(),intervalDefinition.value("groups").toArray(),[]{});
-        assert(editedGroups && (*editedGroups)[0].toObject().value("group_interval").toInt()==2);
+        assert(editedGroups && (*editedGroups)[0].toObject().value("group_interval").toInt()==2 && (*editedGroups)[0].toObject().value("keep_together").toInt()==2);
         intervalDefinition.insert("groups",*editedGroups);
         const auto intervalPacket=linaccess::nativeStoredReport("Interval groups",intervalDefinition,db);
         const auto intervalLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(intervalPacket.layout));
-        assert(intervalLayout.reportGroups[0].groupOn==1 && intervalLayout.reportGroups[0].groupInterval==2 && intervalLayout.reportGroups[1].groupOn==4);
+        assert(intervalLayout.reportGroups[0].groupOn==1 && intervalLayout.reportGroups[0].groupInterval==2 && intervalLayout.reportGroups[0].keepTogether==2 && intervalLayout.reportGroups[1].groupOn==4);
         AccessFormPreview bucketed("Interval groups",intervalPacket.layout,{},db,nullptr,false,{},std::nullopt,0,-1,intervalPacket.recordSource);
         const auto bucketPdf=output.filePath("interval-groups.pdf");
         assert(bucketed.hasDataSource());
@@ -282,6 +284,67 @@ End)BAND");
             assert(!linaccess::nativeReportGroupModeSupported("DATETIME",mode.first,mode.second));
         }
         assert(!linaccess::nativeReportGroupModeSupported("INTEGER",1,2));
+        // Position a fixed-size group near a page boundary. Page dimensions
+        // come from the same printer geometry as the renderer.
+        QPrinter sizingPrinter(QPrinter::HighResolution);
+        sizingPrinter.setOutputFormat(QPrinter::PdfFormat);
+        const int pagePixels=qFloor(sizingPrinter.pageRect(QPrinter::DevicePixel).height()/(sizingPrinter.logicalDpiY()/96.0));
+        assert(pagePixels>650);
+        assert(query.exec("CREATE TABLE native_keep_group(id INTEGER,grp TEXT)"));
+        assert(query.exec("INSERT INTO native_keep_group VALUES(1,'KEEP'),(2,'KEEP'),(3,'KEEP'),(4,'KEEP'),(5,'KEEP'),(6,'KEEP'),(7,'KEEP')"));query.finish();
+        const auto groupPages=[&](int keep,int remaining,int records) {
+            const QJsonObject definition{{"sql",QString("SELECT grp,'KEEP_ROW' & id AS row_marker FROM native_keep_group WHERE id<=%1 ORDER BY id").arg(records)},
+                {"groups",QJsonArray{QJsonObject{{"field","grp"},{"keep_together",keep},{"footer_expression",R"EXPR(="KEEP_END:" & CStr(Count(*)))EXPR"}}}}};
+            auto packet=linaccess::nativeStoredReport("Keep group",definition,db);
+            packet.layout.replace("Begin FormHeader\nHeight =600","Begin FormHeader\nHeight ="+QByteArray::number((pagePixels-30-24-remaining)*15));
+            packet.layout.replace("Begin Section\nHeight =360","Begin Section\nHeight =3000");
+            packet.layout.replace("Name =\"native_group_header_0\"\nControlSource =\"[grp]\"","Name =\"native_group_header_0\"\nControlSource =\"=\"\"KEEP_HEAD\"\"\"");
+            const auto groupLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(packet.layout));
+            assert(groupLayout.reportGroups[0].keepTogether==keep);
+            AccessFormPreview preview("Keep group",packet.layout,{},db,nullptr,false,{},std::nullopt,0,-1,packet.recordSource);
+            const auto pdf=output.filePath("keep-group.pdf");assert(preview.hasDataSource() && preview.exportReportPdf(pdf));
+            assert(preview.findChild<QLineEdit*>("access-control-row_marker")->text()=="KEEP_ROW1");
+            assert(preview.close());
+            QStringList result;
+            if(!textTool.isEmpty()) {QProcess reader;reader.start(textTool,{"-layout",pdf,"-"});assert(reader.waitForFinished(10000) && reader.exitCode()==0);
+                for(const auto& page:QString::fromUtf8(reader.readAllStandardOutput()).normalized(QString::NormalizationForm_KC).split(QChar(12)))
+                    if(!page.trimmed().isEmpty()) result.append(page);
+                assert(result.size()>=2);
+                for(int id=1;id<=records;++id) assert(result.join(' ').count(QString("KEEP_ROW%1").arg(id))==1);
+                assert(result.join(' ').count("KEEP_HEAD")==1 && result.join(' ').count("KEEP_END:")==1);
+            }
+            return result;
+        };
+        const auto loosePages=groupPages(0,100,2),firstPages=groupPages(2,100,2);
+        const auto splitPages=groupPages(0,350,2),wholePages=groupPages(1,350,2);
+        const auto oversizedPages=groupPages(1,350,7);
+        if(!textTool.isEmpty()) {
+            assert(loosePages[0].contains("KEEP_HEAD") && !loosePages[0].contains("KEEP_ROW1"));
+            assert(!firstPages[0].contains("KEEP_HEAD") && firstPages[1].contains("KEEP_HEAD") && firstPages[1].contains("KEEP_ROW1"));
+            assert(splitPages[0].contains("KEEP_ROW1") && !splitPages[0].contains("KEEP_ROW2"));
+            assert(!wholePages[0].contains("KEEP_HEAD") && wholePages[1].contains("KEEP_ROW1") && wholePages[1].contains("KEEP_ROW2") && wholePages[1].contains("KEEP_END:2"));
+            assert(oversizedPages[0].contains("KEEP_ROW1") && oversizedPages.join(' ').contains("KEEP_END:7"));
+        }
+        const QJsonObject nestedKeep{{"sql","SELECT grp,grp & ' INNER' AS nested,'KEEP_ROW' & id AS row_marker FROM native_keep_group WHERE id<=2 ORDER BY id"},
+            {"groups",QJsonArray{QJsonObject{{"field","grp"}},QJsonObject{{"field","nested"},{"keep_together",2}}}}};
+        auto nestedKeepPacket=linaccess::nativeStoredReport("Nested keep",nestedKeep,db);
+        nestedKeepPacket.layout.replace("Begin FormHeader\nHeight =600","Begin FormHeader\nHeight ="+QByteArray::number((pagePixels-30-24-100)*15));
+        nestedKeepPacket.layout.replace("Begin Section\nHeight =360","Begin Section\nHeight =3000");
+        nestedKeepPacket.layout.replace("Name =\"native_group_header_0\"\nControlSource =\"[grp]\"","Name =\"native_group_header_0\"\nControlSource =\"=\"\"OUTER_HEAD\"\"\"");
+        nestedKeepPacket.layout.replace("Name =\"native_group_header_1\"\nControlSource =\"[nested]\"","Name =\"native_group_header_1\"\nControlSource =\"=\"\"INNER_HEAD\"\"\"");
+        AccessFormPreview nestedKeepPreview("Nested keep",nestedKeepPacket.layout,{},db,nullptr,false,{},std::nullopt,0,-1,nestedKeepPacket.recordSource);
+        const auto nestedKeepPdf=output.filePath("nested-keep.pdf");assert(nestedKeepPreview.hasDataSource() && nestedKeepPreview.exportReportPdf(nestedKeepPdf));
+        if(!textTool.isEmpty()) {QProcess reader;reader.start(textTool,{"-layout",nestedKeepPdf,"-"});assert(reader.waitForFinished(10000) && reader.exitCode()==0);
+            const auto pages=QString::fromUtf8(reader.readAllStandardOutput()).normalized(QString::NormalizationForm_KC).split(QChar(12));
+            assert(pages.size()>=2 && !pages[0].contains("OUTER_HEAD") && !pages[0].contains("INNER_HEAD"));
+            assert(pages[1].contains("OUTER_HEAD") && pages[1].contains("INNER_HEAD") && pages[1].contains("KEEP_ROW1"));
+        }
+        assert(nestedKeepPreview.close());
+        // Conflicting detail-level page-break precedence remains guarded.
+        auto explicitBreak=nestedKeep;explicitBreak.insert("detail_force_new_page",2);
+        const auto explicitPacket=linaccess::nativeStoredReport("Break and keep",explicitBreak,db);
+        AccessFormPreview explicitPreview("Break and keep",explicitPacket.layout,{},db,nullptr,false,{},std::nullopt,0,-1,explicitPacket.recordSource);
+        assert(explicitPreview.hasDataSource() && !explicitPreview.exportReportPdf(output.filePath("unproven-break.pdf")) && explicitPreview.close());
         const QByteArray repeatCode=R"VBA(Public Sub ToggleHeader()
 If acGroupLevel1Header<>5 Or acGroupLevel1Footer<>6 Or acGroupLevel2Header<>7 Or acGroupLevel2Footer<>8 Then Err.Raise 5
 Dim section As Access.Section

@@ -597,6 +597,58 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         }
         bodyTop=y;return true;
     };
+    // Precalculate actual detail and nested band sizes. Whole groups need
+    // both headers and footers; first-detail groups need every header that
+    // opens at this row before the first detail can be printed.
+    const bool keepGroups=std::any_of(grouping->levels.cbegin(),grouping->levels.cend(),[](const auto& level){return level.keepTogether!=0;});
+    QVector<qint64> detailPrefix;
+    QVector<QVector<qint64>> groupBandPrefixes;
+    if(keepGroups) {
+        // Explicit detail breaks and group keep rules need an independent
+        // precedence oracle rather than silently ignoring either setting.
+        if(layout_.detailForceNewPage) return false;
+        detailPrefix.resize(recordRows_.size()+1);
+        for(int row=0;row<recordRows_.size();++row) detailPrefix[row+1]=detailPrefix[row]+detailHeights[row];
+        groupBandPrefixes.resize(grouping->levels.size());
+        for(int level=0;level<grouping->levels.size();++level) {
+            auto& prefix=groupBandPrefixes[level];prefix.resize(recordRows_.size()+1);
+            const auto& group=grouping->levels[level];
+            for(int row=0;row<recordRows_.size();++row) {
+                const auto scope=grouping->ranges[level][row];
+                prefix[row+1]=prefix[row]+(scope.first==row?height(group.header):0)+(scope.second==row+1?height(group.footer):0);
+            }
+        }
+    }
+    const auto keepAtGroupStart=[&](int row)->bool {
+        if(!keepGroups) return true;
+        qint64 newPageCapacity=pageHeight-pageBandHeight("PageHeader",layout_.reportPageHeader,false,false)
+            -pageBandHeight("PageFooter",layout_.reportPageFooter,false,false);
+        for(int level=0;level<grouping->levels.size();++level) {
+            const auto& group=grouping->levels[level];const auto scope=activeHeaders[level];
+            if(group.repeatHeader && scope && row>=scope->first && row<scope->second) newPageCapacity-=height(group.header);
+        }
+        // Keep requirements are considered independently: an oversized
+        // outer group must not suppress a smaller nested group's rule.
+        qint64 openHeaders=0;
+        for(int level=0;level<grouping->levels.size();++level)
+            if(grouping->ranges[level][row].first==row) openHeaders+=height(grouping->levels[level].header);
+        qint64 ancestorHeaders=0;bool move=false;
+        for(int level=0;level<grouping->levels.size();++level) {
+            const auto& group=grouping->levels[level];const auto scope=grouping->ranges[level][row];
+            if(scope.first!=row) continue;
+            qint64 needed=0;
+            if(group.keepTogether==1) {
+                needed=ancestorHeaders+detailPrefix[scope.second]-detailPrefix[row];
+                for(int child=level;child<grouping->levels.size();++child)
+                    needed+=groupBandPrefixes[child][scope.second]-groupBandPrefixes[child][row];
+            } else if(group.keepTogether==2 && !group.header.isEmpty())
+                needed=openHeaders+detailHeights[row];
+            if(needed>pageHeight-footer-y && needed<=newPageCapacity && y>bodyTop) move=true;
+            ancestorHeaders+=height(group.header);
+        }
+        if(move) {finishPage();return startPage(row+1);}
+        return true;
+    };
     bool pendingBodyBreak=(layout_.reportHeaderForceNewPage&2)!=0;
     const auto appendGroup=[&](const QString& section,int row,QPair<int,int> scope) {
         const int size=height(section);if(section.isEmpty() || size==0) return true;
@@ -615,6 +667,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     };
     for (int row=0;row<recordRows_.size();++row) {
         if(pendingBodyBreak && y>bodyTop) {finishPage();if(!startPage(row+1)) return false;}pendingBodyBreak=false;
+        if(!keepAtGroupStart(row)) return false;
         for(int level=0;level<grouping->levels.size();++level) if(grouping->ranges[level][row].first==row) {
             if(!appendGroup(grouping->levels[level].header,row+1,grouping->ranges[level][row])) return false;
             if(!grouping->levels[level].header.isEmpty()) activeHeaders[level]=grouping->ranges[level][row];

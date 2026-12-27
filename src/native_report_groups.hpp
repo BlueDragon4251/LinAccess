@@ -20,7 +20,7 @@ inline bool nativeReportGroupModeSupported(QString type,int mode,int interval) {
     if(mode==8) return interval<=60 && 60%interval==0;
     return false;
 }
-struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1};};
+struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1},keepTogether{};};
 inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue& value,const QStringList& columns,const QVector<QString>& types={}) {
     if(value.isUndefined()) return {};
     if(!value.isArray() || value.toArray().size()>10) throw VbaRuntimeError(3251,"Native report grouping requires at most ten levels");
@@ -44,8 +44,12 @@ inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue&
             (!intervalValue.isUndefined() && (!intervalValue.isDouble() || intervalValue.toDouble()!=groupInterval)))
             throw VbaRuntimeError(5,"Invalid native report grouping mode or interval");
         if(!nativeReportGroupModeSupported(type,groupOn,groupInterval)) throw VbaRuntimeError(3251,"Grouping mode or interval unsupported for this field type");
-        if(groupOn && !item.value("header").toBool(true) && expression.isEmpty()) throw VbaRuntimeError(5,"Grouping mode requires a group header or footer");
-        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat,groupOn,groupInterval});
+        const auto keepValue=item.value("keep_together");
+        const int keepTogether=keepValue.isUndefined()?0:keepValue.toInt(-1);
+        if(!keepValue.isUndefined() && (!keepValue.isDouble() || keepValue.toDouble()!=keepTogether || keepTogether<0 || keepTogether>2))
+            throw VbaRuntimeError(5,"Invalid report group KeepTogether setting");
+        if((groupOn || keepTogether) && !item.value("header").toBool(true) && expression.isEmpty()) throw VbaRuntimeError(5,"Grouping mode or KeepTogether requires a group header or footer");
+        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat,groupOn,groupInterval,keepTogether});
     }
     return groups;
 }

@@ -13,7 +13,7 @@
 #include <optional>
 namespace linaccess {
 struct NativeReportGroupPlan {
-    struct Level {int column{};bool descending{};QString header,footer;bool repeatHeader{};int groupOn{},groupInterval{1};};
+    struct Level {int column{};bool descending{};QString header,footer;bool repeatHeader{};int groupOn{},groupInterval{1},keepTogether{};};
     QVector<Level> levels;
     QVector<int> order;
     QVector<QVector<QPair<int,int>>> ranges; // Sorted row, half-open scope per level.
@@ -75,7 +75,7 @@ inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFor
         if(expression.isEmpty()) {if(source.groupHeader.value_or(false) || source.groupFooter.value_or(false)) return {};inactive=true;continue;}
         // No missing source properties are replaced with guessed Access defaults.
         if(inactive || !source.sortOrder || !source.groupHeader || !source.groupFooter || !source.groupOn || !source.groupInterval || !source.keepTogether
-            || *source.keepTogether!=0) return {};
+            || *source.keepTogether<0 || *source.keepTogether>2) return {};
         auto field=expression;if(field.startsWith('[') && field.endsWith(']')) {field=field.mid(1,field.size()-2);field.replace("]]","]");}
         int column=-1;for(int i=0;i<columns.size();++i) if(columns[i].compare(field,Qt::CaseInsensitive)==0) {if(column>=0) return {};column=i;}
         if(column<0) return {};
@@ -83,8 +83,8 @@ inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFor
         // types; prepared per-position metadata also proves ordinary Text.
         const auto type=columnTypes.value(column,types.value(columns[column].toCaseFolded())).toUpper();if(type=="BLOB" || type.contains("BINARY")) return {};
         if(!nativeReportGroupModeSupported(type,*source.groupOn,*source.groupInterval) ||
-            (*source.groupOn && !*source.groupHeader && !*source.groupFooter)) return {};
-        NativeReportGroupPlan::Level level{column,*source.sortOrder,{},{},false,*source.groupOn,*source.groupInterval};
+            ((*source.groupOn || *source.keepTogether) && !*source.groupHeader && !*source.groupFooter)) return {};
+        NativeReportGroupPlan::Level level{column,*source.sortOrder,{},{},false,*source.groupOn,*source.groupInterval,*source.keepTogether};
         for(const auto& band:layout.reportGroupSections) if(band.level==index) {
             if(!band.levelProven) return {};
             auto& target=band.header ? level.header : level.footer;

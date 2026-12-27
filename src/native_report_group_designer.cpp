@@ -23,9 +23,9 @@ std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase dat
     QVector<QString> types;const auto sourceColumns=accessQueryColumns(database,plan,&types);QStringList columns;QVector<QString> groupTypes;
     for(int column=0;column<sourceColumns.size();++column) if(types.value(column).compare("BLOB",Qt::CaseInsensitive)!=0 && !types.value(column).contains("BINARY",Qt::CaseInsensitive)) {columns.append(sourceColumns[column]);groupTypes.append(types.value(column));}guard();
     if(columns.isEmpty() || columns.size()>32 || initial.size()>10) throw VbaRuntimeError(3251,"Report grouping source/level bound exceeded");
-    QDialog dialog(owner);dialog.setObjectName("native-report-group-designer");dialog.setWindowTitle("Bericht gruppieren und sortieren");dialog.resize(1120,440);
+    QDialog dialog(owner);dialog.setObjectName("native-report-group-designer");dialog.setWindowTitle("Bericht gruppieren und sortieren");dialog.resize(1280,440);
     auto* layout=new QVBoxLayout(&dialog);layout->addWidget(new QLabel("Die Reihenfolge der Zeilen bestimmt die Gruppenstufen. Berechnungen im Gruppenfuß gelten jeweils für diese Gruppe.",&dialog));
-    auto* table=new QTableWidget(0,7,&dialog);table->setObjectName("native-report-groups-list");table->setHorizontalHeaderLabels({"Feld","Sortierung","Gruppenkopf","Berechnung im Gruppenfuß (optional)","Kopf auf Folgeseiten","Gruppierung","Intervall"});table->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);table->horizontalHeader()->setSectionResizeMode(4,QHeaderView::ResizeToContents);table->horizontalHeader()->setSectionResizeMode(5,QHeaderView::ResizeToContents);table->horizontalHeader()->setSectionResizeMode(6,QHeaderView::ResizeToContents);table->setSelectionBehavior(QAbstractItemView::SelectRows);layout->addWidget(table,1);
+    auto* table=new QTableWidget(0,8,&dialog);table->setObjectName("native-report-groups-list");table->setHorizontalHeaderLabels({"Feld","Sortierung","Gruppenkopf","Berechnung im Gruppenfuß (optional)","Kopf auf Folgeseiten","Gruppierung","Intervall","Zusammenhalten"});table->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);table->horizontalHeader()->setSectionResizeMode(4,QHeaderView::ResizeToContents);table->horizontalHeader()->setSectionResizeMode(5,QHeaderView::ResizeToContents);table->horizontalHeader()->setSectionResizeMode(6,QHeaderView::ResizeToContents);table->horizontalHeader()->setSectionResizeMode(7,QHeaderView::ResizeToContents);table->setSelectionBehavior(QAbstractItemView::SelectRows);layout->addWidget(table,1);
     auto* actions=new QHBoxLayout;
     auto button=[&](const QString& title,const QString& name) {auto* item=new QPushButton(title,&dialog);item->setObjectName(name);actions->addWidget(item);return item;};
     auto* add=button("Hinzufügen","native-report-group-add");auto* remove=button("Entfernen","native-report-group-remove");auto* up=button("Nach oben","native-report-group-up");auto* down=button("Nach unten","native-report-group-down");actions->addStretch();layout->addLayout(actions);
@@ -36,7 +36,8 @@ std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase dat
         {"footer_expression",qobject_cast<QLineEdit*>(table->cellWidget(row,3))->text().trimmed()},
         {"repeat_header",qobject_cast<QCheckBox*>(table->cellWidget(row,4))->isChecked()},
         {"group_on",qobject_cast<QComboBox*>(table->cellWidget(row,5))->currentData().toInt()},
-        {"group_interval",qobject_cast<QSpinBox*>(table->cellWidget(row,6))->value()}};};
+        {"group_interval",qobject_cast<QSpinBox*>(table->cellWidget(row,6))->value()},
+        {"keep_together",qobject_cast<QComboBox*>(table->cellWidget(row,7))->currentData().toInt()}};};
     const auto fill=[&](int row,const QJsonObject& item) {
         auto* field=new QComboBox(table);field->addItems(columns);const auto wanted=item.value("field").toString();int selected=-1;for(int index=0;index<columns.size();++index) if(columns[index].compare(wanted,Qt::CaseInsensitive)==0) selected=index;field->setCurrentIndex(wanted.isEmpty() ? 0 : selected);table->setCellWidget(row,0,field);
         auto* sort=new QComboBox(table);sort->addItems({"Aufsteigend","Absteigend"});sort->setCurrentIndex(item.value("descending").toBool() ? 1 : 0);table->setCellWidget(row,1,sort);
@@ -53,6 +54,11 @@ std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase dat
         auto* interval=new QSpinBox(table);interval->setAccessibleName("Gruppenintervall");interval->setRange(1,std::numeric_limits<int>::max());
         interval->setValue(item.value("group_interval").toInt(1));interval->setToolTip("Text: Zeichenanzahl. Stunden/Minuten: Teiler von 24 bzw. 60. Sonst 1.");
         table->setCellWidget(row,6,interval);
+        auto* keep=new QComboBox(table);keep->setAccessibleName("Gruppe zusammenhalten");
+        keep->addItem("Nein",0);keep->addItem("Ganze Gruppe",1);keep->addItem("Mit erstem Detail",2);
+        const int storedKeep=item.value("keep_together").toInt(0);
+        if(keep->findData(storedKeep)<0) keep->addItem("Nicht unterstützt",storedKeep);
+        keep->setCurrentIndex(keep->findData(storedKeep));table->setCellWidget(row,7,keep);
     };
     for(const auto& value:initial) {if(!value.isObject()) throw VbaRuntimeError(5,"Invalid stored report group");const int row=table->rowCount();table->insertRow(row);fill(row,value.toObject());}
     QObject::connect(add,&QPushButton::clicked,&dialog,[&] {if(table->rowCount()>=10) {status->setText("Höchstens zehn Gruppenstufen sind möglich.");return;}const int row=table->rowCount();table->insertRow(row);fill(row,{});table->setCurrentCell(row,0);});
