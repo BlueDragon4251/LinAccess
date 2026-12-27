@@ -40,7 +40,7 @@ void verifyJetCounterStateReference(const QString& path) {
     using namespace linaccess;
     const auto digest=[&] { QFile source(path); assert(source.open(QIODevice::ReadOnly)); return QCryptographicHash::hash(source.readAll(),QCryptographicHash::Sha256); };
     const auto before=digest();
-    auto db=QSqlDatabase::addDatabase("QSQLITE","jet-counter-state"); db.setDatabaseName(":memory:"); assert(db.open());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","counter-state-"+QFileInfo(path).suffix()); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db); assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)")); query.finish();
     assert(importAccessDatabase(db,path)==2);
     for(const auto& table:{QString("native_counter"),QString("managed_counter")}) {
@@ -87,6 +87,18 @@ void verifyJetCounterStateReference(const QString& path) {
     try { importAccessTable(db,path,"invalid_counter",schema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits); }
     catch(const std::exception&) { rejected=true; }
     assert(rejected && !db.tables().contains("invalid_counter"));
+    // A forged higher allocator is not detected by a MAX(row) check.
+    root.insert("counter_columns",QJsonArray{QJsonObject{{"name","id"},{"last_value",30}}});
+    schema.sourceIndexMetadata=QJsonDocument(root).toJson(QJsonDocument::Compact);
+    rejected=false;
+    try { importAccessTable(db,path,"forged_high_counter",schema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits); }
+    catch(const std::exception&) { rejected=true; }
+    assert(rejected && !db.tables().contains("forged_high_counter"));
+    schema=parseMdbSchema(catalog.tableSchema("native_counter"));schema.columns[0].autoNumber=false;
+    rejected=false;
+    try { importAccessTable(db,path,"omitted_counter",schema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits); }
+    catch(const std::exception&) { rejected=true; }
+    assert(rejected && !db.tables().contains("omitted_counter"));
     assert(query.exec("SELECT value FROM _la_counter32_sequences WHERE table_name='native_counter'") && query.next() && query.value(0).toInt()==8); query.finish();
     const auto database=makeDaoDatabase(db);
     const auto engine=makeDaoEngine(db);
@@ -199,6 +211,34 @@ void verifyJetCounterStateReference(const QString& path) {
     assert(query.exec("SELECT COUNT(*) FROM _la_counter32_steps WHERE table_name='seed_without_pk'") && query.next() && query.value(0).toInt()==0);query.finish();
     assert(digest()==before);
     std::cout<<"Actual Jet stored counters: deleted-highest native/deleted-all managed next4, AddNew timing, signed32 wrap, consumed cancellation/rollback IDs, protected DDL, contradictory state atomic rollback and original hash verified\n";
+}
+
+// Optional public Jackcess ACE2010 technical fixture; Table3 contains a
+// scalar Long AutoNumber primary key and no source rows.
+void verifyPublicAceCounterReference(const QString& path) {
+    using namespace linaccess;
+    const auto before=accessSourceDigest(path);
+    auto db=QSqlDatabase::addDatabase("QSQLITE","public-ace-counter");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));
+    const AccessCatalog catalog(path);const auto schema=parseMdbSchema(catalog.tableSchema("Table3"));
+    assert(schema.columns.size()==2 && schema.columns.front().name=="a" && schema.columns.front().autoNumber);
+    const auto source=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
+    const auto state=source.value("counter_columns").toArray();
+    assert(source.value("source_format").toString()=="ACE2010" && state.size()==1 &&
+           state[0].toObject().value("last_value").toInt(-1)==0);
+    const auto rows=parseCsvDetailed(AccessCatalog::exportTable(path,"Table3",true).toStdString());assert(rows.size()==1);
+    auto forged=schema;auto altered=source;altered.insert("counter_columns",QJsonArray{QJsonObject{{"name","a"},{"last_value",12}}});
+    forged.sourceIndexMetadata=QJsonDocument(altered).toJson(QJsonDocument::Compact);
+    bool refused=false;try {importAccessTable(db,path,"forged_public",forged,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);}
+    catch(const std::exception& error) {refused=QString::fromUtf8(error.what()).contains("AutoWert-Quellstand widerspricht");}
+    assert(refused && !db.tables().contains("forged_public"));
+    importAccessTable(db,path,"Table3",schema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);
+    const auto cursor=makeDaoDatabase(db)->member("OpenRecordset",{VbaValue::string("Table3")}).object;
+    cursor->member("AddNew",{});assert(cursor->item("a").asNumber()==1);cursor->member("CancelUpdate",{});
+    assert(query.exec("INSERT INTO [Table3] DEFAULT VALUES"));
+    assert(query.exec("SELECT a FROM [Table3]") && query.next() && query.value(0).toInt()==2 && !query.next());query.finish();
+    assert(accessSourceDigest(path)==before);
+    std::cout<<"Public ACE2010 scalar counter: real empty source, DAO cancellation and native SQL next value; forged allocator refused\n";
 }
 
 void verifyJetBinaryReference(const QString& path) {
@@ -1278,6 +1318,8 @@ CREATE INDEX `label` ON `source` (`a``b`);
     const auto fieldConstraintReference=qEnvironmentVariable("LINACCESS_JET_FIELD_CONSTRAINT_REFERENCE");if(!fieldConstraintReference.isEmpty()) verifyJetFieldConstraintReference(fieldConstraintReference);
     const auto fieldDisplayReference=qEnvironmentVariable("LINACCESS_JET_FIELD_DISPLAY_REFERENCE");if(!fieldDisplayReference.isEmpty()) verifyJetFieldDisplayReference(fieldDisplayReference);
     const auto counterReference=qEnvironmentVariable("LINACCESS_JET_COUNTER_STATE_REFERENCE"); if(!counterReference.isEmpty()) verifyJetCounterStateReference(counterReference);
+    const auto aceCounterReference=qEnvironmentVariable("LINACCESS_ACE_COUNTER_STATE_REFERENCE"); if(!aceCounterReference.isEmpty()) verifyJetCounterStateReference(aceCounterReference);
+    const auto publicAceCounter=qEnvironmentVariable("LINACCESS_ACE_PUBLIC_COUNTER_REFERENCE"); if(!publicAceCounter.isEmpty()) verifyPublicAceCounterReference(publicAceCounter);
     const auto doubleReference=qEnvironmentVariable("LINACCESS_JET_DOUBLE_PRECISION_REFERENCE"); if(!doubleReference.isEmpty()) verifyJetDoublePrecisionReference(doubleReference);
     const auto precisionReference=qEnvironmentVariable("LINACCESS_JET_SINGLE_PRECISION_REFERENCE"); if(!precisionReference.isEmpty()) verifyJetSinglePrecisionReference(precisionReference);
     const auto catalogReference=qEnvironmentVariable("LINACCESS_JET_INDEX_CATALOG_REFERENCE"); if(!catalogReference.isEmpty()) verifyJetIndexCatalogReference(catalogReference);

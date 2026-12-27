@@ -8,9 +8,9 @@ native tables exercise the same implementation.
 ## Current implementation
 
 New native MDB imports preserve the separate AutoNumber flag and original values.
-The readonly helper reads the Jet3/4 table-definition last-allocated Long at
-offset16/20, checks source SHA256 before/after, and reports exact counter-column
-identities. Restoration uses the verified source state, not MAX(remaining rows).
+The read-only helper reads the Jet3/4 table-definition last-allocated Long at
+offset 16/20 and the ACE2010 scalar Long allocator at offset 20. It checks the
+source SHA-256 before/after and reports exact counter-column identities. Restoration uses the verified source state, not MAX(remaining rows).
 Empty tables and deleted highest IDs retain their last allocation. Source state,
 active values and hashes must agree; an import failure rolls back atomically.
 Caller-owned CSV does not inspect its diagnostic source filename or infer seeds.
@@ -117,8 +117,9 @@ is included. The reference shows:
 - After explicit2147483646, allocation produces2147483647, -2147483648,
   -2147483647.
 
-The reference is not an implementation verdict. Optional Jackcess-generated actual
-Jet4 files independently cover deleted-highest/empty-table stored state. Regression
+The reference is not an implementation verdict. Jackcess-generated actual Jet4 and ACE2010 files independently cover
+deleted-highest/empty-table stored state using a disposable copy. The CI
+reference generator now exercises both formats in the regular test run. Regression
 checks exercise new native tables, source imports, immediate AddNew values,
 cancellation/failure/rollback, positive/negative wrap, NULL/update errors, persistent
 reopen, typed query projection and atomic lifecycle behavior in existing targets.
@@ -145,3 +146,32 @@ SQL. Exact Jet behavior under concurrent applications, crashes and all event/
 reentrant paths still requires independent proof.
 
 The fixed456/384/72 catalog is unchanged. No full AutoNumber or Access parity claim.
+
+
+## ACE2010 scalar counters and source-state verification
+
+ACE2010 uses the inherited Jet4 scalar allocator at offset 20, independently
+of its complex-value allocator at offset 28. Only a verified scalar Long
+AutoNumber with the existing supported property/state restrictions is accepted.
+An attachment/other complex AutoNumber is not reinterpreted as a Long generator.
+Source reference: [Jackcess JetFormat](https://github.com/jahlborn/jackcess/blob/master/src/main/java/com/healthmarketscience/jackcess/impl/JetFormat.java).
+The same managed native generator is installed for supported ACE2010 scalar
+counters; no direct ACCDB writes, Java runtime or ACE-specific fake keys.
+
+The native importer now rereads the physical source allocator and compares the
+format, table, source SHA-256 and exact counter entries before accepting the
+claimed state. A source hash alone does not authenticate metadata supplied by
+a caller. Both a forged higher last value and a missing AutoNumber flag with
+remaining counter metadata are refused without creating a destination table.
+
+Local verification used the public Jackcess technical `testV2010.accdb`
+(Git blob `179486a9b67eb920efcf87bee1978f5ed7880172`), whose empty Table3
+contains a scalar Long AutoNumber primary key. The native reader recovered
+state 0; a DAO reservation/cancellation consumed 1 and native SQL allocated 2.
+A forged state 12 was refused; the original source hash was unchanged.
+The optional local test is enabled by `LINACCESS_ACE_PUBLIC_COUNTER_REFERENCE`.
+The actual newly generated Jet4/ACE2010 deleted-highest and deleted-all
+reference oracle and full native counter contract are now wired into CI; their
+new CI outcome is still pending. This does not claim Microsoft Access 2010
+runtime parity, arbitrary ACE versions, custom/random generation or native
+complex field editing. F171 and related broader work remain open.

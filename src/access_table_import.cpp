@@ -439,14 +439,23 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
     if(floatingSource==AccessFloatingSource::NativeMdbBits) {
         QStringList counterNames;
         for(const auto& column:columns) if(column.autoNumber) counterNames.append(column.name);
-        if(!counterNames.isEmpty()) {
-            const auto root=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
-            const auto states=root.value("counter_columns");
+        const auto root=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
+        const auto states=root.value("counter_columns");
+        if(!counterNames.isEmpty() || (states.isArray() && !states.toArray().isEmpty())) {
             counterDigest=root.value("source_sha256").toString().toLatin1();
+            const auto sourceTable=root.value("source_table").toString();
             if(!states.isArray() || states.toArray().size()!=counterNames.size() || counterDigest.size()!=64
-                || root.value("source_table").toString().isEmpty()
-                || accessSourceDigest(floatingReadPath)!=counterDigest)
+                || sourceTable.isEmpty() || accessSourceDigest(floatingReadPath)!=counterDigest)
                 throw fail("Gespeicherter AutoWert-Quellstand fehlt oder wurde verändert");
+            // A hash identifies the database, not the caller's claimed
+            // counter value. Re-read the stored allocator (including deleted
+            // high-water IDs) from the exact source before installing it.
+            const auto original=QJsonDocument::fromJson(AccessCatalog::tool("linaccess-mdb-metadata",{floatingReadPath,sourceTable})).object();
+            if(original.value("source_sha256").toString().toLatin1()!=counterDigest ||
+               original.value("source_table").toString()!=sourceTable ||
+               original.value("source_format")!=root.value("source_format") ||
+               original.value("counter_columns")!=states)
+                throw fail("AutoWert-Quellstand widerspricht der Originaldatei");
             for(const auto& state:states.toArray()) {
                 if(!state.isObject()) throw fail("Ungültiger AutoWert-Quellstand");
                 const auto object=state.toObject(); const auto name=object.value("name").toString();

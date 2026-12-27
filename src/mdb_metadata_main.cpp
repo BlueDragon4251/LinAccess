@@ -162,7 +162,7 @@ int main(int argc,char** argv) {
             output(result,16*1024*1024);
             return 0;
         }
-        // Jet3/4 table-definition state stores the last allocated Long,
+        // Jet3/4 and ACE2010 table-definition state stores the last allocated Long,
         // including IDs no longer represented by rows. Never infer it from MAX.
         bool hasLongCounter=false;
         for(unsigned i=0;i<table->columns->len;++i) {
@@ -170,13 +170,16 @@ int main(int argc,char** argv) {
             if(column->is_uuid_auto) throw 1; // GUID generation is not a Long sequence.
             if(!column->is_long_auto) continue;
             if(hasLongCounter || column->col_type!=MDB_LONGINT
-                || (mdb->f->jet_version!=MDB_VER_JET3 && mdb->f->jet_version!=MDB_VER_JET4)
+                || (mdb->f->jet_version!=MDB_VER_JET3 && mdb->f->jet_version!=MDB_VER_JET4 && mdb->f->jet_version!=MDB_VER_ACCDB_2010)
                 || mdb_col_get_prop(const_cast<MdbColumn*>(column),"NewValues")
                 || mdb_col_get_prop(const_cast<MdbColumn*>(column),"Increment")
                 || mdb_col_get_prop(const_cast<MdbColumn*>(column),"Seed")) throw 1;
             hasLongCounter=true;
             if(mdb_read_pg(mdb.get(),table->entry->table_pg)<=0) throw 1;
-            const auto last=static_cast<qint32>(mdb_get_int32(mdb->pg_buf,mdb->f->jet_version==MDB_VER_JET4 ? 20 : 16));
+            // ACE2010 inherits the scalar Long allocator at offset 20 from
+            // Jet4; its separate complex allocator is at 28, never used here.
+            const auto offset=mdb->f->jet_version==MDB_VER_JET3 ? 16 : 20;
+            const auto last=static_cast<qint32>(mdb_get_int32(mdb->pg_buf,offset));
             if(last<0) throw 1; // Random/negative counter state remains unsupported.
             counterColumns.append(QJsonObject{{"name",checkedName(column->name,sizeof(column->name))},{"last_value",last}});
         }
