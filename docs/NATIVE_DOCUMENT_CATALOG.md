@@ -140,7 +140,9 @@ not support additional form filters; DataEntry also refuses extra sorting. The r
 query, table identity, schema generation and physical predicate are checked
 again inside a savepoint. The UPDATE also matches the original field values
 and the selected physical predicate, refusing concurrent or stale records
-instead of overwriting them. A record that leaves the source predicate
+instead of overwriting them. Only changed bound fields are written; an unchanged
+Boolean represented physically as 1, for example, is not normalized to -1
+while saving an unrelated Text field. A record that leaves the source predicate
 disappears on reload without presenting an editable new-row placeholder.
 Snapshot mode remains read-only. For a complete unaliased physical-order projection without a WHERE clause,
 the native designer can
@@ -155,9 +157,14 @@ Manually opened native update-only forms also accept declared ordinary
 integer parameters (Long/Integer/Short/Byte) in direct conjunctive
 comparisons to integral physical fields, and declared Text/VarChar/Char
 parameters in equality/inequality comparisons to proven physical text
-fields. The designer prepares only a typed placeholder proof; actual
+fields. Declared Date/DateTime parameters also accept direct comparisons
+to physical Date fields, and Boolean/YesNo parameters equality/inequality
+to physical Boolean fields. Those comparisons use the existing typed
+Date/Boolean SQL adapters, rather than comparing raw SQLite storage;
+logical True represented as either 1 or -1 is decoded before comparison.
+The designer prepares only a typed placeholder proof; actual
 values come from the existing manual parameter dialog. The runtime binds
-and checks integer ranges and bounded text, substitutes only verified
+and checks integer ranges, bounded text, canonical dates and Boolean values, substitutes only verified
 predicate parameter tokens as integer, quoted text or NULL literals, and
 checks the exact query source and same values before writing. Apostrophes
 and SQL-looking characters remain literal text, and empty text is distinct

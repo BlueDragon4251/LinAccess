@@ -97,7 +97,11 @@ inline NativeFormQueryWriteProof nativeFormQueryWriteProof(QSqlDatabase db,const
     const auto plan=compileAccessQuery(proof.sql);proof.parameterized=!plan.parameters.isEmpty();proof.parameterSource=plan.source;
     QMap<QString,QVariant> prepareOnly;
     if(proof.parameterized && !parameterValues) {
-        for(const auto& item:plan.parameters)prepareOnly.insert(item.name.toCaseFolded(),QSet<QString>{"text","varchar","char"}.contains(item.type)?QVariant(QStringLiteral("")):QVariant(0));
+        for(const auto& item:plan.parameters) {
+            const auto value=QSet<QString>{"text","varchar","char"}.contains(item.type)?QVariant(QStringLiteral("")):
+               QSet<QString>{"date","datetime"}.contains(item.type)?QVariant(QStringLiteral("2000-01-01")):QVariant(0);
+            prepareOnly.insert(item.name.toCaseFolded(),value);
+        }
         parameterValues=&prepareOnly;
     }
     QVector<QPair<int,Qt::SortOrder>> order;QVector<AccessQueryColumn> projection;

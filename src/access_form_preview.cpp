@@ -2936,6 +2936,19 @@ bool AccessFormPreview::saveRecord() {
         if (columns.contains(column)) continue;
         try {
             const auto value=getFieldValue(control.name.toUtf8().toStdString());
+            if(layout_.nativeQueryUpdateOnly && currentRecordIndex_>0) {
+                if(currentRecordIndex_>recordRows_.size()) {status_->setText("Der Datensatz ist nicht mehr verfügbar.");return false;}
+                const auto type=widget->property("la_sql_type").toString();
+                const auto field=dataColumns_[fieldIndex];
+                const auto converted=boundFieldSqlValue(value,field,type);
+                const auto old=boundFieldSqlValue(linaccess::qtFieldValue(recordRows_[currentRecordIndex_-1][fieldIndex],type),field,type);
+                // Only write a genuinely changed bound value. A Boolean
+                // stored as 1, for example, displays as True (-1) without
+                // authorizing an unrelated rewrite to its raw storage.
+                if(converted==old || (converted.isNull() && old.isNull()))continue;
+                if(generated.contains(field.toCaseFolded())) {status_->setText("AutoWert/Schlüsselfeld ist schreibgeschützt.");return false;}
+                columns<<column;placeholders<<"?";values<<converted;continue;
+            }
             if(generated.contains(dataColumns_[fieldIndex].toCaseFolded())) {
                 if(currentRecordIndex_>0) {
                     if(currentRecordIndex_>recordRows_.size()) {status_->setText("Der Datensatz ist nicht mehr verfügbar.");return false;}
@@ -2957,7 +2970,10 @@ bool AccessFormPreview::saveRecord() {
     if(currentRecordIndex_==0) for(auto it=tableLiteralDefaults_.cbegin();it!=tableLiteralDefaults_.cend();++it) if(dataTypes_.value(it.key()).contains("DATE",Qt::CaseInsensitive)) {
         const int index=columnIndex(it.key(),dataColumns_);if(index<0) continue;const auto column=sqlIdentifier(dataColumns_[index]);if(columns.contains(column)) continue;columns.append(column);placeholders.append("?");values.append(it.value());
     }
-    if (columns.empty() && currentRecordIndex_>0) return false;
+    if(columns.empty() && currentRecordIndex_>0) {
+        if(layout_.nativeQueryUpdateOnly){loadRecord();return true;}
+        return false;
+    }
     linaccess::AccessCounterSqlScope counterScope(db_);
     static quint64 querySaveSequence=0;
     const auto point="linaccess_query_form_"+QString::number(++querySaveSequence);

@@ -3989,9 +3989,11 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
         for(const auto& parameter:plan.parameters) {
             const bool integral=QSet<QString>{"long","integer","short","byte"}.contains(parameter.type);
             const bool textual=QSet<QString>{"text","varchar","char"}.contains(parameter.type);
-            if((!integral && !textual) || !parameter.direct || parameter.likePattern || parameter.currencyTicks)
-                throw VbaRuntimeError(3251,"Editable form parameters require declared ordinary integer or text values");
-            parameterKinds.insert(parameter.binding,integral?"integer":"text");
+            const bool logical=QSet<QString>{"boolean","yesno"}.contains(parameter.type);
+            const bool date=QSet<QString>{"date","datetime"}.contains(parameter.type);
+            if((!integral && !textual && !logical && !date) || !parameter.direct || parameter.likePattern || parameter.currencyTicks)
+                throw VbaRuntimeError(3251,"Editable form parameters require declared integer, text, Boolean or Date values");
+            parameterKinds.insert(parameter.binding,integral?"integer":textual?"text":logical?"boolean":"date");
             if(textual) {
                 const auto raw=formParameters->constFind(parameter.name.toCaseFolded());
                 if(raw!=formParameters->cend() && !raw->isNull() && raw->metaType().id()!=QMetaType::QString)
@@ -4171,6 +4173,8 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
             for(int i=0;i<schema.count();++i) if(nativeName(schema.fieldName(i))==nativeName(requestedField)) {
                 const auto type=types.value(schema.fieldName(i).toCaseFolded()).trimmed().toUpper();
                 if(parameterKinds.value(binding)=="integer") return QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","BIGINT"}.contains(type);
+                if(parameterKinds.value(binding)=="date") return QSet<QString>{"DATE","DATETIME"}.contains(type);
+                if(parameterKinds.value(binding)=="boolean") return QSet<QString>{"BOOL","BOOLEAN","BIT"}.contains(type) && QSet<QString>{"=","<>","!="}.contains(op);
                 static const QRegularExpression textShape("^(TEXT|(?:VAR)?CHAR(?:\\s*\\(\\s*[0-9]+\\s*\\))?)$");
                 return parameterKinds.value(binding)=="text" && QSet<QString>{"=","<>","!="}.contains(op) && textShape.match(type).hasMatch();
             }
@@ -4181,6 +4185,7 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
             if(part.size()==1 && part[0].kind==Token::Other && formBindings.contains(part[0].value))return part[0].value;
             return QString{};
         };
+        QVector<Token> checkedPredicate;
         for(const auto& term:terms) {
             int comparison=-1,depth=0;
             for(int i=0;i<term.size();++i) {
@@ -4194,15 +4199,34 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
             if(comparison<=0 || comparison>=term.size()-1)throw VbaRuntimeError(3251,"Editable parameter form requires a direct field comparison");
             const auto left=term.mid(0,comparison),right=term.mid(comparison+1);
             const auto a=parameter(left),b=parameter(right);
-            if(!a.isEmpty() && b.isEmpty() && field(right,a,term[comparison].value))seen.insert(a);
-            else if(a.isEmpty() && !b.isEmpty() && field(left,b,term[comparison].value))seen.insert(b);
+            QString binding;
+            if(!a.isEmpty() && b.isEmpty() && field(right,a,term[comparison].value))binding=a;
+            else if(a.isEmpty() && !b.isEmpty() && field(left,b,term[comparison].value))binding=b;
             else throw VbaRuntimeError(3251,"Editable parameter must compare to a matching physical field and supported operator");
+            seen.insert(binding);
+            if(!checkedPredicate.isEmpty())checkedPredicate.append({Token::Word,"AND"});
+            checkedPredicate.append({Token::Other,"("});
+            const auto kind=parameterKinds.value(binding);
+            if(kind=="date" || kind=="boolean") {
+                // Equality/order of a native Date or Boolean must decode
+                // the physical value (e.g. True stored as either 1 or -1),
+                // not compare the underlying SQLite representation.
+                static const QMap<QString,QString> operations{{"=","equal"},{"<>","not_equal"},{"!=","not_equal"},{"<","less"},{"<=","less_equal"},{">","greater"},{">=","greater_equal"}};
+                const auto function=QString("linaccess_jet_")+(kind=="date"?"date_":"bool_")+operations.value(term[comparison].value);
+                checkedPredicate.append({Token::Word,function});checkedPredicate.append({Token::Other,"("});
+                checkedPredicate.append({Token::String,kind=="date"?"DATETIME,DATETIME":"BOOLEAN,BOOLEAN"});
+                checkedPredicate.append({Token::Other,","});checkedPredicate+=left;
+                checkedPredicate.append({Token::Other,","});checkedPredicate+=right;checkedPredicate.append({Token::Other,")"});
+            } else checkedPredicate+=term;
+            checkedPredicate.append({Token::Other,")"});
         }
         if(seen.size()!=formBindings.size())throw VbaRuntimeError(3251,"Every editable form parameter must be used in a checked predicate");
+        predicateTokens=std::move(checkedPredicate);
+        installJetSqlFunctions(db);
         for(auto& token:predicateTokens) if(token.kind==Token::Other && formBindings.contains(token.value)) {
             const auto bound=formBindings.value(token.value);
             if(bound.isNull())token={Token::Word,"NULL"};
-            else if(parameterKinds.value(token.value)=="text") {
+            else if(parameterKinds.value(token.value)=="text" || parameterKinds.value(token.value)=="date") {
                 const auto value=bound.toString();
                 if(value.contains(QChar::Null) || value.size()>32768)throw VbaRuntimeError(3251,"Editable text parameter exceeds the checked literal boundary");
                 // renderJetTokens quotes this token as a single string,
@@ -4210,6 +4234,7 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
                 token={Token::String,value};
             } else {
                 bool exact=false;const auto value=bound.toLongLong(&exact);
+                if(parameterKinds.value(token.value)=="boolean" && (!exact || (value!=0 && value!=-1)))throw VbaRuntimeError(13,"Editable Boolean parameter invalid");
                 if(!exact || value<std::numeric_limits<qint32>::min() || value>std::numeric_limits<qint32>::max())throw VbaRuntimeError(6,"Editable integer parameter overflow");
                 token={Token::Other,QString::number(value)};
             }

@@ -521,6 +521,47 @@ End Sub
         }
         fail([&]{edit(QString("bad")+QChar::Null+"suffix",0,{});},3251);
     }
+    // Date and Yes/No parameters compare typed physical values, not the
+    // raw SQLite encoding of dates or True (1 versus -1).
+    {
+        auto typedDb=QSqlDatabase::addDatabase("QSQLITE","native-date-bool-param-edit");typedDb.setDatabaseName(":memory:");assert(typedDb.open());
+        QSqlQuery check(typedDb);
+        assert(check.exec("CREATE TABLE date_bool_probe(id INTEGER PRIMARY KEY,stamp DATETIME,enabled BOOLEAN,note TEXT)"));
+        assert(check.exec("INSERT INTO date_bool_probe VALUES(1,'2026-12-25 12:00:00',-1,'old'),(2,'2026-12-26 10:00:00',1,'true one'),(3,'2026-12-27 11:00:00',-1,'true minus'),(4,'2026-12-28 12:00:00',0,'false'),(5,NULL,-1,'null date'),(6,'2026-12-29 12:00:00',NULL,'null bool')"));check.finish();
+        const QString sql="PARAMETERS afterDate DateTime, want YesNo; SELECT * FROM date_bool_probe WHERE afterDate<=stamp AND enabled=want ORDER BY id DESC";
+        QJsonObject definition{{"table",sql},{"fields",QJsonArray{"id","stamp","enabled","note"}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}};
+        const auto packet=nativeStoredForm("Date Boolean parameter form",definition,typedDb);
+        assert(packet.parameterized && parseAccessFormLayout(QString::fromUtf8(packet.layout)).nativeQueryUpdateOnly);
+        const auto plan=compileAccessQuery(sql);NativeDocumentParameters params{plan.source,{{"afterdate",QStringLiteral("2026-12-26")},{"want",QStringLiteral("true")}}};
+        {
+            AccessFormPreview preview(packet.name,packet.layout,packet.code,typedDb,nullptr,false,{}, {},0,-1,{},params);
+            auto root=makePreviewFormObject(preview);auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+            auto* id=preview.findChild<QLineEdit*>("access-control-id");auto* note=preview.findChild<QLineEdit*>("access-control-note");
+            assert(preview.hasDataSource() && selector->count()==3 && id->text()=="3" && note->text()=="true minus");
+            makePreviewControlsObject(preview)->member("Item",{VbaValue::string("note")}).object->assign("Value",VbaValue::string("date bool edited"));
+            root->assign("Dirty",VbaValue::logical(false));root->member("Requery",{});assert(selector->count()==3 && note->text()=="date bool edited");
+            selector->setCurrentIndex(2);assert(id->text()=="2" && note->text()=="true one");
+            makePreviewControlsObject(preview)->member("Item",{VbaValue::string("note")}).object->assign("Value",VbaValue::string("true one edited"));
+            root->assign("Dirty",VbaValue::logical(false));assert(preview.close());
+        }
+        assert(check.exec("SELECT note,enabled,stamp FROM date_bool_probe WHERE id=3") && check.next() && check.value(0).toString()=="date bool edited" && check.value(1).toInt()==-1 && check.value(2).toString()=="2026-12-27 11:00:00");check.finish();
+        assert(check.exec("SELECT note,enabled FROM date_bool_probe WHERE id=2") && check.next() && check.value(0).toString()=="true one edited" && check.value(1).toInt()==1);check.finish();
+        {
+            auto negative=params;negative.values["want"]="false";
+            AccessFormPreview preview(packet.name,packet.layout,packet.code,typedDb,nullptr,false,{}, {},0,-1,{},negative);
+            assert(preview.hasDataSource() && preview.findChild<QComboBox*>("access-record-selector")->count()==2 && preview.findChild<QLineEdit*>("access-control-id")->text()=="4");assert(preview.close());
+        }
+        {
+            auto null=params;null.values["afterdate"]=QVariant{};
+            AccessFormPreview preview(packet.name,packet.layout,packet.code,typedDb,nullptr,false,{}, {},0,-1,{},null);
+            assert(preview.hasDataSource() && preview.findChild<QComboBox*>("access-record-selector")->count()==1 && !makePreviewFormObject(preview)->member("NewRecord",{}).truthy());assert(preview.close());
+        }
+        for(const auto& bad:{QString("PARAMETERS wanted YesNo; SELECT * FROM date_bool_probe WHERE id=wanted"),
+                             QString("PARAMETERS wanted YesNo; SELECT * FROM date_bool_probe WHERE enabled>wanted"),
+                             QString("PARAMETERS wanted DateTime; SELECT * FROM date_bool_probe WHERE note=wanted")}) {
+            auto invalid=definition;invalid.insert("table",bad);int error=0;try{(void)nativeStoredForm("Invalid typed form",invalid,typedDb);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+        }
+    }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"
 BeforeUpdate ="[Event Procedure]"
