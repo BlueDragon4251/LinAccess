@@ -1041,7 +1041,7 @@ private:
             if (member.type != Token::Type::Word && member.type != Token::Type::Bracket)
                 throw error("Objektmitglied erwartet");
             const auto memberKey=lower(member.value);
-            const bool missingDefaults=memberKey=="add" || memberKey=="opentable" || memberKey=="openquery" || memberKey=="rename" || memberKey=="copyobject" || memberKey=="deleteobject" || memberKey=="findrecord" || memberKey=="raise";
+            const bool missingDefaults=memberKey=="add" || memberKey=="openrecordset" || memberKey=="opentable" || memberKey=="openquery" || memberKey=="rename" || memberKey=="copyobject" || memberKey=="deleteobject" || memberKey=="findrecord" || memberKey=="raise";
             std::vector<VbaValue> args;
             std::vector<std::string> argumentNames;
             std::vector<bool> omittedArguments;
@@ -1372,6 +1372,8 @@ private:
         if (word == "dbopentable") return VbaValue::longInteger(1);
         if (word == "dbopendynaset") return VbaValue::numeric(2);
         if (word == "dbopensnapshot") return VbaValue::numeric(4);
+        if (word == "dbopenforwardonly") return VbaValue::longInteger(8);
+        if (word == "dbreadonly") return VbaValue::longInteger(4);
         if (word == "acquitprompt") return VbaValue::integer(0);
         if (word == "acquitsaveall") return VbaValue::integer(1);
         if (word == "acquitsavenone") return VbaValue::integer(2);

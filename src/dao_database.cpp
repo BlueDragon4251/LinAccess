@@ -88,8 +88,23 @@ VbaValue fixedDaoFieldSize(int type) {
 int nativeRecordsetMode(const std::vector<VbaValue>& args,std::size_t index,int fallback=2) {
     if(index>=args.size() || args[index].kind==VbaValue::Kind::Missing) return fallback;
     const auto mode=static_cast<int>(coerceVbaModuleValue(scalarVbaValue(args[index]),"long").number);
-    if(mode!=1 && mode!=2 && mode!=4) throw VbaRuntimeError(3251,"DAO: Native Recordset mode is not supported");
+    if(mode!=1 && mode!=2 && mode!=4 && mode!=8) throw VbaRuntimeError(3251,"DAO: Native Recordset mode is not supported");
     return mode;
+}
+bool nativeRecordsetReadOnly(const std::vector<VbaValue>& args,std::size_t optionsIndex) {
+    const auto supplied=[&](std::size_t i){return i<args.size()&&args[i].kind!=VbaValue::Kind::Missing;};
+    bool readOnly=false;
+    if(supplied(optionsIndex)){
+        const auto option=coerceVbaModuleValue(scalarVbaValue(args[optionsIndex]),"long").number;
+        if(option!=0&&option!=4)throw VbaRuntimeError(3251,"DAO: Unsupported native OpenRecordset Options");
+        readOnly=option==4;
+    }
+    if(supplied(optionsIndex+1)){
+        const auto lock=coerceVbaModuleValue(scalarVbaValue(args[optionsIndex+1]),"long").number;
+        if(readOnly||lock!=4)throw VbaRuntimeError(3251,"DAO: Unsupported or duplicate native OpenRecordset LockEdit");
+        readOnly=true;
+    }
+    return readOnly;
 }
 void require(bool valid, const char* message) { if (!valid) throw std::runtime_error(message); }
 void exec(QSqlQuery& query, const QString& sql) {
@@ -307,6 +322,7 @@ QVariant toSql(const VbaValue& value) {
     default: throw std::runtime_error("DAO: Object cannot be stored in a field");
     }
 }
+class Recordset;
 struct WorkspaceState {
     QPointer<QSqlDriver> driver;
     sqlite3* connection{};
@@ -321,6 +337,7 @@ struct WorkspaceState {
     QMap<QString,AccessCounterReservation> counterReservations;
     QString prefix=QString("la_dao_")+QUuid::createUuid().toString(QUuid::Id128);
     std::weak_ptr<VbaObject> engine,workspace,database;
+    std::vector<std::weak_ptr<Recordset>> nativeRecordsets;
     void check() const {
         if (!alive || !driver || !driver->isOpen() || !connection) throw VbaRuntimeError(3420,"DAO: Workspace connection unavailable");
         if(driver->property("la_schema_restore_failed").toBool()) throw VbaRuntimeError(3251,"DAO: Schema connection settings failed; reopen the project");
@@ -709,8 +726,8 @@ public:
         if (key=="fields") return VbaArgumentSignature{{"Index"},0};
         return {};
     }
-    Recordset(QSqlDatabase db, QString source, bool snapshot, QMap<QString,QVariant> bindings = {},AccessQueryPlan plan={},int cursorKind=0)
-        : db_(std::move(db)), source_(std::move(source)), bindings_(std::move(bindings)), readOnly_(snapshot), recordsetType_(cursorKind ? cursorKind : snapshot ? 4 : 2),queryPlan_(std::move(plan)) {
+    Recordset(QSqlDatabase db, QString source, bool snapshot, QMap<QString,QVariant> bindings = {},AccessQueryPlan plan={},int cursorKind=0,bool requestedReadOnly=false)
+        : db_(std::move(db)), source_(std::move(source)), bindings_(std::move(bindings)), readOnly_(snapshot || cursorKind==8 || requestedReadOnly),strictReadOnly_(cursorKind==8 || requestedReadOnly), recordsetType_(cursorKind ? cursorKind : snapshot ? 4 : 2),queryPlan_(std::move(plan)) {
         data_->workspace=workspaceState(db_); data_->rollbackRevision=data_->workspace->rollbackRevision;
         openingName_=queryPlan_.source.isEmpty() ? source_ : queryPlan_.source.left(256);
         table_ = db_.tables().contains(source_, Qt::CaseInsensitive);
@@ -736,6 +753,17 @@ public:
         data_->columns=std::move(columns); data_->types=std::move(types); data_->rows=std::move(rows); data_->ids=std::move(ids);
         for (qsizetype i=0;i<data_->rows.size();++i) data_->bookmarks.append(data_->nextBookmark++);
         data_->cursors.insert(this);
+    }
+    bool catalogOpen() const {return catalogued_&&!closed_;}
+    const std::optional<QString>& catalogName() const {return openingName_;}
+    VbaValue registerNativeCursor() {
+        data_->workspace->check();
+        if(!catalogued_) {
+            auto& registry=data_->workspace->nativeRecordsets;
+            std::erase_if(registry,[](const auto& weak){const auto row=weak.lock();return !row||!row->catalogOpen();});
+            catalogued_=true;registry.emplace_back(shared_from_this());
+        }
+        return VbaValue::reference(shared_from_this());
     }
     void retainOpeningName(std::optional<QString> name) {openingName_=std::move(name);}
     void retainQueryDefinition(const QString& source) { queryDefinitionSource_=source; }
@@ -796,6 +824,7 @@ public:
     }
     VbaValue bookmarkAt(qsizetype position) const {
         checkTransaction();
+        if(recordsetType_==8)throw VbaRuntimeError(3251,"DAO: Forward-only Recordset does not support bookmarks");
         if (closed_ || position<0 || position>=data_->rows.size()) throw VbaRuntimeError(3021,"DAO: No current record");
         std::vector<unsigned char> bytes(data_->family.begin(),data_->family.end());
         const auto id=data_->bookmarks[position];
@@ -804,6 +833,7 @@ public:
     }
     qsizetype bookmarkPosition(const VbaValue& value) const {
         checkTransaction();
+        if(recordsetType_==8)throw VbaRuntimeError(3251,"DAO: Forward-only Recordset does not support bookmarks");
         if (value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Invalid Null bookmark");
         if (value.kind!=VbaValue::Kind::ByteArray) throw VbaRuntimeError(13,"DAO: Bookmark requires a byte array");
         if (value.bytes.size()!=24 || !std::equal(data_->family.begin(),data_->family.end(),value.bytes.begin(),
@@ -837,10 +867,22 @@ public:
             return VbaValue::logical(!frozen_ && recordsetType_ && (*recordsetType_==2 || *recordsetType_==4));
         }
         if (key!="close" && key!="requery") checkTransaction();
+        if(recordsetType_==8) {
+            // Access forward-only mode is a single pass, not an editable or
+            // scrollable snapshot. Never expose the backing vector as one.
+            if(key=="movefirst"||key=="movelast"||key=="moveprevious"||key=="bookmark"||
+               key=="absoluteposition"||key=="findfirst"||key=="findlast"||key=="findnext"||
+               key=="findprevious"||key=="clone"||key=="requery"||key=="copyquerydef")
+                throw VbaRuntimeError(3251,"DAO: Operation unavailable for native forward-only Recordset");
+            if(key=="movenext" && (data_->rows.isEmpty()||position_>=data_->rows.size()))
+                throw VbaRuntimeError(3021,"DAO: No current record");
+        }
         if((key=="edit" || key=="addnew" || key=="update" || key=="delete") && !connectionUpdatable(db_)) throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
         if(key=="name") {if(!args.empty()) throw VbaRuntimeError(450,"DAO: Name takes no arguments");if(!openingName_) throw VbaRuntimeError(3251,"DAO: Recordset opening name is not proven");return VbaValue::string(openingName_->toStdString());}
         if (key=="transactions" && args.empty()) return VbaValue::logical(true);
         if(key=="index") {if(!args.empty()) throw VbaRuntimeError(450,"DAO: Index property takes no arguments");if(!table_ || recordsetType_!=1) throw VbaRuntimeError(3251,"DAO: Index requires a table-type Recordset");if(!indexName_.isEmpty() && (!data_->selectedIndex || checkedRecordsetIndex(db_,source_,indexName_)!=*data_->selectedIndex)) throw VbaRuntimeError(3251,"DAO: Index changed; Requery is required");return VbaValue::string(indexName_.toStdString());}
+        if(strictReadOnly_ && (key=="edit"||key=="addnew"||key=="update"||key=="delete"||key=="cancelupdate"))
+            throw VbaRuntimeError(3027,"DAO: Recordset explicitly opened read-only");
         if(key=="seek") {seek(args);return {};}
         if(key=="getrows") {
             if(!data_->attachmentOrigins.isEmpty()) throw VbaRuntimeError(3251,"DAO: GetRows cannot expose attachment storage keys as scalar cells");
@@ -872,6 +914,8 @@ public:
             const auto pendingMode=mode_;const auto revision=data_->revision;
             if (args[0].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Invalid Null movement");
             const auto distance=sqlFieldValue(args[0],"INTEGER4").toLongLong();
+            if(recordsetType_==8 && (distance<=0 || args.size()!=1))
+                throw VbaRuntimeError(3251,"DAO: Forward-only Move requires positive Rows without Start");
             const auto origin=args.size()==2 ? bookmarkPosition(args[1]) : position_;
             checkTransaction();if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset closed during movement evaluation");
             if(mode_!=pendingMode || data_->revision!=revision) throw VbaRuntimeError(3219,"DAO: Recordset changed during movement evaluation");
@@ -902,7 +946,7 @@ public:
             const auto filtered=filterAccessQueryPlan(db_,queryPlan_,filter_);
             const auto sorted=sortAccessQueryPlan(db_,filtered,sort_);
             auto derived=std::make_shared<Recordset>(db_,sorted.sql,true,bindings_,sorted,4);
-            derived->retainOpeningName(std::nullopt);return VbaValue::reference(std::move(derived));
+            derived->retainOpeningName(std::nullopt);return derived->registerNativeCursor();
         }
         if (key=="copyquerydef") {
             if(!args.empty()) throw VbaRuntimeError(450,"DAO: CopyQueryDef takes no arguments");
@@ -914,7 +958,8 @@ public:
             if (!data_->workspace->savepoints.isEmpty()) throw VbaRuntimeError(3251,"DAO: Clone inside transaction unsupported");
             if (!args.empty()) throw VbaRuntimeError(450,"DAO: Clone takes no arguments");
             if (mode_!=Mode::Browse) throw VbaRuntimeError(3219,"DAO: Pending edit");
-            return VbaValue::reference(std::shared_ptr<Recordset>(new Recordset(*this,CloneTag{})));
+            auto clone=std::shared_ptr<Recordset>(new Recordset(*this,CloneTag{}));
+            return catalogued_ ? clone->registerNativeCursor() : VbaValue::reference(clone);
         }
         if (key == "fields") {
             if (args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)) {
@@ -956,13 +1001,14 @@ public:
             if(!lastModified_) throw VbaRuntimeError(3021,"DAO: No record modified by this cursor");
             (void)bookmarkPosition(*lastModified_); return *lastModified_;
         }
-        if (key=="bookmarkable") return VbaValue::logical(true);
+        if (key=="bookmarkable") return VbaValue::logical(recordsetType_!=8);
         if (key=="updatable") return VbaValue::logical(!readOnly_ && connectionUpdatable(db_));
         if (key=="editmode") return VbaValue::integer(mode_==Mode::Browse ? 0 : mode_==Mode::Edit ? 1 : 2);
         if (key=="nomatch") return VbaValue::logical(noMatch_);
         if (key == "eof") return VbaValue::logical(!deleted_ && (data_->rows.empty() ? emptyBoundary_>=0 : position_>=data_->rows.size()));
         if (key == "bof") return VbaValue::logical(!deleted_ && (data_->rows.empty() ? emptyBoundary_<=0 : position_<0));
-        if (key == "recordcount") return longCount(data_->rows.size());
+        if (key == "recordcount") return longCount(recordsetType_==8
+            ? std::clamp<qsizetype>(position_+1,0,data_->rows.size()) : data_->rows.size());
         if (key=="absoluteposition") return longCount(deleted_ || position_<0 || position_>=data_->rows.size() ? -1 : position_);
         if(key=="percentposition") {
             if(!recordsetType_ || (*recordsetType_!=1 && *recordsetType_!=2 && *recordsetType_!=4))throw VbaRuntimeError(3251,"DAO: PercentPosition requires a populated native table, dynaset or snapshot");
@@ -1075,6 +1121,7 @@ public:
         }
         if(lower(name)=="absoluteposition") {
             checkTransaction();
+            if(recordsetType_==8)throw VbaRuntimeError(3251,"DAO: Forward-only Recordset has no AbsolutePosition");
             if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
             const auto pendingMode=mode_;const auto revision=data_->revision;
             const auto scalar=scalarVbaValue(value);
@@ -1239,6 +1286,7 @@ public:
     }
     void set(const QString& name, const VbaValue& value) {
         checkTransaction();
+        if(strictReadOnly_)throw VbaRuntimeError(3027,"DAO: Recordset explicitly opened read-only");
         if(!connectionUpdatable(db_)) throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
         if (closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
         require(mode_ != Mode::Browse, "DAO: Edit or AddNew required");
@@ -1277,7 +1325,7 @@ private:
     struct CloneTag {};
     Recordset(const Recordset& source,CloneTag)
         : data_(source.data_),db_(source.db_),source_(source.source_),openingName_(source.openingName_),bindings_(source.bindings_),
-          table_(source.table_),readOnly_(source.readOnly_),frozen_(source.frozen_),queryBased_(source.queryBased_),recordsetType_(source.recordsetType_),tableGeneration_(source.tableGeneration_),indexName_(source.indexName_),position_(-1),queryPlan_(source.queryPlan_),queryDefinitionSource_(source.queryDefinitionSource_),filter_(source.filter_),sort_(source.sort_),queryWhere_(source.queryWhere_),queryOrdering_(source.queryOrdering_),queryProjection_(source.queryProjection_),queryOutputNames_(source.queryOutputNames_) {
+          table_(source.table_),readOnly_(source.readOnly_),strictReadOnly_(source.strictReadOnly_),frozen_(source.frozen_),queryBased_(source.queryBased_),recordsetType_(source.recordsetType_),tableGeneration_(source.tableGeneration_),indexName_(source.indexName_),position_(-1),queryPlan_(source.queryPlan_),queryDefinitionSource_(source.queryDefinitionSource_),filter_(source.filter_),sort_(source.sort_),queryWhere_(source.queryWhere_),queryOrdering_(source.queryOrdering_),queryProjection_(source.queryProjection_),queryOutputNames_(source.queryOutputNames_) {
         cloneCounted_=true; ++data_->workspace->clones;
         data_->cursors.insert(this);
     }
@@ -1595,7 +1643,7 @@ private:
     QString source_,indexName_;
     std::optional<QString> openingName_;
     QMap<QString,QVariant> bindings_;
-    bool table_{}, readOnly_{}, closed_{}, frozen_{},noMatch_{},cloneCounted_{},queryBased_{};
+    bool table_{}, readOnly_{}, strictReadOnly_{}, closed_{}, frozen_{},noMatch_{},cloneCounted_{},queryBased_{},catalogued_{};
     std::optional<int> recordsetType_; // Opening kind, independent of write capability; unknown for host-only frozen adapters.
     std::optional<quint64> tableGeneration_;
     std::optional<VbaValue> lastModified_;
@@ -1780,7 +1828,7 @@ public:
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
         const auto key=lower(name);
         if (key=="fields" || key=="parameters") return VbaArgumentSignature{{"Index"},0};
-        if (key=="openrecordset") return VbaArgumentSignature{{"Type"},0};
+        if (key=="openrecordset") return VbaArgumentSignature{{"Type","Options","LockEdit"},0};
         if (key=="execute") return VbaArgumentSignature{{"Options"},0};
         return {};
     }
@@ -1803,14 +1851,14 @@ public:
         }
         if (key == "openrecordset") {
             if(plan_.sql.isEmpty()) throw VbaRuntimeError(3251,"DAO: QueryDef SQL is not set");
-            if(args.size()>1) throw VbaRuntimeError(450,"DAO: QueryDef OpenRecordset accepts one mode");
-            const int mode=nativeRecordsetMode(args,0);
+            if(args.size()>3) throw VbaRuntimeError(450,"DAO: Too many QueryDef OpenRecordset arguments");
+            const int mode=nativeRecordsetMode(args,0);const bool readOnly=nativeRecordsetReadOnly(args,1);
             require(plan_.sql.trimmed().startsWith("SELECT ",Qt::CaseInsensitive),"DAO: SELECT QueryDef required");
             if(mode==1) throw VbaRuntimeError(3251,"DAO: QueryDef cannot open a table-type Recordset");
-            auto cursor=std::make_shared<Recordset>(db_,plan_.sql,mode==4,bindAccessQueryParameters(plan_,values_),plan_,mode);
+            auto cursor=std::make_shared<Recordset>(db_,plan_.sql,mode==4,bindAccessQueryParameters(plan_,values_),plan_,mode,readOnly);
             cursor->retainQueryDefinition(source_);
             cursor->retainOpeningName(name_.isEmpty() ? source_.left(256) : name_);
-            return VbaValue::reference(std::move(cursor));
+            return cursor->registerNativeCursor();
         }
         if (key == "execute") {
             if(plan_.sql.isEmpty()) throw VbaRuntimeError(3251,"DAO: QueryDef SQL is not set");
@@ -1829,6 +1877,11 @@ public:
         if (key == "recordsaffected") return longCount(affected_);
         if (key == "close") { closed_ = true; return {}; }
         throw VbaRuntimeError(438,"DAO: QueryDef member unsupported");
+    }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="parameters")throw VbaRuntimeError(438,"DAO: Indexed QueryDef assignment unsupported");
+        if(args.size()!=1||args[0].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"DAO: Parameter assignment requires one index");
+        member("Parameters",args).object->assign("Value",value);
     }
     void assign(std::string_view name, const VbaValue& value) override {
         refresh();
@@ -2024,6 +2077,17 @@ public:
         return VbaValue::reference(parameter);
     }
     VbaValue item(std::string_view name) override { return member("Item",{VbaValue::string(std::string(name))}); }
+    void assignDefaultMember(const std::vector<VbaValue>& args,const VbaValue& value) override {
+        assignIndexedMember("Item",args,value);
+    }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="item")throw VbaRuntimeError(438,"DAO: Indexed Parameters assignment unsupported");
+        if(args.size()!=1||args[0].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"DAO: Parameter assignment requires one index");
+        member("Item",args).object->assign("Value",value);
+    }
+    void assignItem(std::string_view name,const VbaValue& value) override {
+        assignIndexedMember("Item",{VbaValue::string(std::string(name))},value);
+    }
     std::vector<VbaValue> enumerate() override {
         query_->refresh();
         std::vector<VbaValue> result;
@@ -2662,7 +2726,7 @@ public:
         if(key=="createfield") return VbaArgumentSignature{{"Name","Type","Size"},0};
         if(key=="createindex") return VbaArgumentSignature{{"Name"},0};
         if (key=="fields" || key=="indexes") return VbaArgumentSignature{{"Index"},0};
-        if (key=="openrecordset") return VbaArgumentSignature{{"Type"},0};
+        if (key=="openrecordset") return VbaArgumentSignature{{"Type","Options","LockEdit"},0};
         return {};
     }
     TableDefinition(QSqlDatabase db,QString name) : db_(std::move(db)),name_(std::move(name)),workspace_(workspaceState(db_)),generation_(workspace_->tableGenerations.value(name_.toCaseFolded())) {}
@@ -2741,9 +2805,9 @@ public:
             return args.empty() || args[0].kind==VbaValue::Kind::Missing ? VbaValue::reference(fields) : fields->member("Item",args);
         }
         if (key=="openrecordset") {
-            if (args.size()>1) throw VbaRuntimeError(450,"DAO: TableDef OpenRecordset arguments unsupported");
-            const int mode=nativeRecordsetMode(args,0,1);
-            return VbaValue::reference(std::make_shared<Recordset>(db_,name_,mode==4,QMap<QString,QVariant>{},AccessQueryPlan{},mode));
+            if (args.size()>3) throw VbaRuntimeError(450,"DAO: Too many TableDef OpenRecordset arguments");
+            const int mode=nativeRecordsetMode(args,0,1);const bool readOnly=nativeRecordsetReadOnly(args,1);
+            return std::make_shared<Recordset>(db_,name_,mode==4,QMap<QString,QVariant>{},AccessQueryPlan{},mode,readOnly)->registerNativeCursor();
         }
         throw VbaRuntimeError(438,"DAO: TableDef member unsupported");
     }
@@ -4093,6 +4157,55 @@ private:
     std::shared_ptr<NativeRelationCatalog> catalog_; QMap<QString,std::weak_ptr<NativeRelation>> objects_;
 };
 
+// Live open-cursor catalogue for the native physical project connection.
+class NativeRecordsets final:public VbaObject {
+public:
+    explicit NativeRecordsets(std::shared_ptr<WorkspaceState> workspace):workspace_(std::move(workspace)){}
+    std::string_view className() const override{return "Recordsets";}
+    bool isNativeType(std::string_view type) const override{return type=="dao.recordsets";}
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        if(lower(name)=="item")return VbaArgumentSignature{{"Index"},1};return {};
+    }
+    VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
+        const auto key=lower(name);
+        if(key=="count"||key=="refresh"){
+            if(!args.empty())throw VbaRuntimeError(450,"DAO: Recordsets property takes no arguments");
+            const auto open=read();return key=="count"?integerCount(open.size()):VbaValue{};
+        }
+        if(key=="item"){
+            if(args.size()!=1||args[0].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"DAO: Recordsets.Item requires an index");
+            const auto value=scalarVbaValue(args[0]);const auto open=read();
+            if(value.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"DAO: Invalid Null Recordset index");
+            if(value.kind==VbaValue::Kind::Text){
+                const auto requested=text(value.asText());std::shared_ptr<Recordset> match;
+                for(const auto& row:open)if(row->catalogName()&&row->catalogName()->compare(requested,Qt::CaseInsensitive)==0){
+                    if(match)throw VbaRuntimeError(3251,"DAO: Duplicate open Recordset names; use an ordinal or object reference");
+                    match=row;
+                }
+                if(match)return VbaValue::reference(match);
+            } else {
+                const auto index=coerceVbaModuleValue(value,"long").number;
+                if(index>=0&&index<static_cast<double>(open.size()))return VbaValue::reference(open[static_cast<std::size_t>(index)]);
+            }
+            throw VbaRuntimeError(3265,"DAO: Recordset not found");
+        }
+        throw VbaRuntimeError(438,"DAO: Recordsets member unsupported");
+    }
+    VbaValue defaultMember(const std::vector<VbaValue>& args,bool) override{return member("Item",args);}
+    VbaValue item(std::string_view name) override{return member("Item",{VbaValue::string(std::string(name))});}
+    std::vector<VbaValue> enumerate() override {
+        std::vector<VbaValue> result;for(const auto& row:read())result.push_back(VbaValue::reference(row));return result;
+    }
+private:
+    std::vector<std::shared_ptr<Recordset>> read() {
+        workspace_->check();std::vector<std::shared_ptr<Recordset>> open;
+        auto& registry=workspace_->nativeRecordsets;
+        std::erase_if(registry,[&](const auto& weak){auto row=weak.lock();if(!row||!row->catalogOpen())return true;open.emplace_back(std::move(row));return false;});
+        return open;
+    }
+    std::shared_ptr<WorkspaceState> workspace_;
+};
+
 class Database final : public VbaObject {
 public:
     std::string_view className() const override { return "Database"; }
@@ -4100,12 +4213,12 @@ public:
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
         const auto key=lower(name);
         if (key=="createproperty") return VbaArgumentSignature{{"Name","Type","Value","DDL"},3};
-        if (key=="openrecordset") return VbaArgumentSignature{{"Name","Type"},1};
+        if (key=="openrecordset") return VbaArgumentSignature{{"Name","Type","Options","LockEdit"},1};
         if (key=="execute") return VbaArgumentSignature{{"Query","Options"},1};
         if (key=="createquerydef") return VbaArgumentSignature{{"Name","SQLText"},1};
         if(key=="createrelation") return VbaArgumentSignature{{"Name","Table","ForeignTable","Attributes"},0};
         if(key=="createtabledef") return VbaArgumentSignature{{"Name","Attributes","SourceTableName","Connect"},0};
-        if (key=="tabledefs" || key=="relations") return VbaArgumentSignature{{"Index"},0};
+        if (key=="tabledefs" || key=="relations" || key=="recordsets") return VbaArgumentSignature{{"Index"},0};
         if (key=="querydefs") return VbaArgumentSignature{{"Index"},0};
         return {};
     }
@@ -4116,6 +4229,10 @@ public:
         if(key=="updatable") {if(!args.empty()) throw VbaRuntimeError(450,"DAO: Database.Updatable takes no arguments");return VbaValue::logical(connectionUpdatable(db_));}
         if (key=="transactions" && args.empty()) return VbaValue::logical(true);
         if (key=="name" && args.empty()) return VbaValue::string(db_.databaseName().toUtf8().toStdString());
+        if(key=="recordsets") {
+            auto collection=recordsets_.lock();if(!collection){collection=std::make_shared<NativeRecordsets>(workspace_);recordsets_=collection;}
+            return args.empty()||(args.size()==1&&args[0].kind==VbaValue::Kind::Missing)?VbaValue::reference(collection):collection->member("Item",args);
+        }
         if(key=="relations") {
             auto collection=relations_.lock(); if(!collection) { collection=std::make_shared<NativeRelations>(db_); relations_=collection; }
             return args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing) ? VbaValue::reference(collection) : collection->member("Item",args);
@@ -4188,17 +4305,17 @@ public:
             completed=true; return VbaValue::reference(std::move(object));
         }
         if (key == "openrecordset") {
-            if(args.empty() || args.size()>2) throw VbaRuntimeError(450,"DAO: Database OpenRecordset accepts Name and optional Type");
-            const auto source = text(args[0].asText());
+            if(args.empty() || args.size()>4) throw VbaRuntimeError(450,"DAO: Database OpenRecordset requires Name and at most three optional arguments");
+            const auto source = text(args[0].asText());const bool readOnly=nativeRecordsetReadOnly(args,2);
             const bool physical=nativeTableNames(db_).contains(source,Qt::CaseInsensitive);const int mode=nativeRecordsetMode(args,1,physical ? 1 : 2);
-            if (db_.tables().contains(source,Qt::CaseInsensitive)) {if(mode==1 && !physical) throw VbaRuntimeError(3251,"DAO: Table-type Recordset requires a physical main user table");return VbaValue::reference(std::make_shared<Recordset>(db_,source,mode == 4,QMap<QString,QVariant>{},AccessQueryPlan{},mode));}
+            if (db_.tables().contains(source,Qt::CaseInsensitive)) {if(mode==1 && !physical) throw VbaRuntimeError(3251,"DAO: Table-type Recordset requires a physical main user table");return std::make_shared<Recordset>(db_,source,mode==4,QMap<QString,QVariant>{},AccessQueryPlan{},mode,readOnly)->registerNativeCursor();}
             if(mode==1) throw VbaRuntimeError(3251,"DAO: Table-type Recordset requires a physical table");
             const auto sql = (source.trimmed().startsWith("SELECT ",Qt::CaseInsensitive) || source.trimmed().startsWith("TRANSFORM ",Qt::CaseInsensitive)) ? source : accessQuerySource(db_,source);
             const auto plan = compileAccessQuery(sql);
             require(plan.sql.trimmed().startsWith("SELECT ",Qt::CaseInsensitive),"DAO: SELECT required");
-            auto cursor=std::make_shared<Recordset>(db_,plan.sql,mode==4,bindAccessQueryParameters(plan,{}),plan,mode);
+            auto cursor=std::make_shared<Recordset>(db_,plan.sql,mode==4,bindAccessQueryParameters(plan,{}),plan,mode,readOnly);
             cursor->retainOpeningName(source==sql ? source.left(256) : source);
-            return VbaValue::reference(std::move(cursor));
+            return cursor->registerNativeCursor();
         }
         if (key == "execute") {
             require(args.size() == 1 || (args.size() == 2 && args[1].asNumber() == 128), "DAO: Execute arguments unsupported");
@@ -4213,7 +4330,7 @@ public:
 private:
     QSqlDatabase db_;
     std::weak_ptr<TableDefinitions> tableDefinitions_;
-    std::weak_ptr<VbaObject> relations_;
+    std::weak_ptr<VbaObject> relations_,recordsets_;
     std::shared_ptr<VbaObject> queryDefinitions_;
     std::shared_ptr<WorkspaceState> workspace_;
     qlonglong affected_{};

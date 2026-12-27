@@ -1605,6 +1605,191 @@ void testOwnedQueryRename() {
     assert(sql.exec("INSERT INTO _la_datasheet_page_setup VALUES('table','values_table','old table page')"));sql.finish();database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("values_table")});assert(!db.tables().contains("values_table"));assert(sql.exec("SELECT COUNT(*) FROM _la_datasheet_page_setup WHERE kind='table' AND name='values_table'") && sql.next() && sql.value(0).toInt()==0);sql.finish();
 }
 
+void testForwardOnlyDao() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-forward-only");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE forward_values(id INTEGER PRIMARY KEY, label TEXT, amount CURRENCY_TICKS)"));
+    assert(sql.exec("INSERT INTO forward_values VALUES(1,'first',9223372036854775806),(2,NULL,-1),(3,'third',25000),(4,'fourth',0)"));sql.finish();
+    Host host(db);
+    const auto result=executeVbaProcedure(R"VBA(Sub ReadForward()
+Dim rows As DAO.Recordset
+Dim def As DAO.QueryDef
+Dim params As DAO.Parameters
+Dim batch As Variant
+Set rows=CurrentDb.OpenRecordset("SELECT id,label,amount FROM forward_values ORDER BY id",dbOpenForwardOnly)
+Me!ForwardInitial=CStr(rows.Type) & ":" & CStr(rows.RecordCount) & ":" & CStr(rows.BOF) & ":" & CStr(rows.EOF)
+Me!ForwardCapabilities=CStr(rows.Updatable) & ":" & CStr(rows.Bookmarkable) & ":" & CStr(rows.Restartable)
+Me!ForwardMoney=CStr(rows!amount)
+rows.MoveNext
+Me!ForwardSecond=CStr(rows!id) & ":" & CStr(rows.RecordCount) & ":" & CStr(IsNull(rows!label))
+batch=rows.GetRows(1)
+Me!ForwardBatch=CStr(batch(0,0)) & ":" & CStr(batch(2,0)) & ":" & CStr(rows!id) & ":" & CStr(rows.RecordCount)
+rows.Move 2
+Me!ForwardEnd=CStr(rows.EOF) & ":" & CStr(rows.RecordCount)
+rows.Close
+Set def=CurrentDb.CreateQueryDef("", "PARAMETERS p LONG; SELECT id FROM forward_values WHERE id>=p ORDER BY id")
+def.Parameters("p")=1
+Set params=def.Parameters
+params.Item("p")=2
+params(0)=3
+Me!ForwardParamDefault=CStr(def.Parameters("p").Value)
+Set rows=def.OpenRecordset(dbOpenForwardOnly)
+Me!ForwardParameter=CStr(rows!id) & ":" & CStr(rows.RecordCount)
+rows.MoveNext
+Me!ForwardLast=CStr(rows!id) & ":" & CStr(rows.RecordCount)
+rows.Close
+End Sub
+)VBA","ReadForward",host);
+    if(result.status!=VbaExecutionStatus::Completed)std::cerr<<"Forward-only runtime error="<<result.errorNumber<<" line="<<result.line<<"\n";
+    assert(result.status==VbaExecutionStatus::Completed);
+    assert(host.fields["ForwardInitial"]=="8:1:False:False");
+    assert(host.fields["ForwardCapabilities"]=="False:False:False");
+    assert(host.fields["ForwardMoney"]=="922337203685477.5806");
+    assert(host.fields["ForwardSecond"]=="2:2:True");
+    assert(host.fields["ForwardBatch"]=="2:-0.0001:3:3");
+    assert(host.fields["ForwardEnd"]=="True:4");
+    assert(host.fields["ForwardParamDefault"]=="3"&&host.fields["ForwardParameter"]=="3:1"&&host.fields["ForwardLast"]=="4:2");
+
+    const auto expect=[](int code,const std::function<void()>& action){int actual=0;try{action();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual==code);};
+    auto database=makeDaoDatabase(db);
+    auto table=database->member("TableDefs",{VbaValue::string("forward_values")}).object;
+    auto rows=table->member("OpenRecordset",{VbaValue::longInteger(8)}).object;
+    assert(rows->member("Type",{}).asNumber()==8&&rows->member("RecordCount",{}).asNumber()==1);
+    const auto first=rows->item("id").asNumber();
+    for(const auto* method:{"MoveFirst","MoveLast","MovePrevious","Bookmark","AbsolutePosition","PercentPosition","Clone","Requery","CopyQueryDef"})
+        expect(3251,[&]{rows->member(method,{});});
+    expect(3251,[&]{rows->member("FindNext",{VbaValue::string("id=3")});});
+    expect(3251,[&]{rows->member("Move",{VbaValue::longInteger(0)});});
+    expect(3251,[&]{rows->member("Move",{VbaValue::longInteger(-1)});});
+    expect(3251,[&]{rows->assign("AbsolutePosition",VbaValue::longInteger(2));});
+    expect(3251,[&]{rows->assign("Bookmark",VbaValue::byteArray({1,2}));});
+    for(const auto* method:{"Edit","AddNew","Update","Delete","CancelUpdate"})expect(3027,[&]{rows->member(method,{});});
+    expect(3027,[&]{rows->assignItem("id",VbaValue::longInteger(77));});
+    assert(rows->item("id").asNumber()==first&&rows->member("RecordCount",{}).asNumber()==1);
+    // Materialized native cursor remains independent of subsequent INSERTs.
+    assert(sql.exec("INSERT INTO forward_values VALUES(5,'later',1)"));sql.finish();
+    rows->member("Move",{VbaValue::longInteger(99)});
+    assert(rows->member("EOF",{}).truthy() && rows->member("RecordCount",{}).asNumber()==4);
+    expect(3021,[&]{rows->member("MoveNext",{});});rows->member("Close",{});
+    auto empty=database->member("OpenRecordset",{VbaValue::string("SELECT id FROM forward_values WHERE id=99"),VbaValue::longInteger(8)}).object;
+    assert(empty->member("BOF",{}).truthy()&&empty->member("EOF",{}).truthy()&&empty->member("RecordCount",{}).asNumber()==0);
+    expect(3021,[&]{empty->member("MoveNext",{});});empty->member("Close",{});
+    const auto readOnlyResult=executeVbaProcedure(R"VBA(Sub ReadOptions()
+Dim rows As DAO.Recordset
+Dim copy As DAO.Recordset
+Dim def As DAO.QueryDef
+Dim tbl As DAO.TableDef
+Set rows=CurrentDb.OpenRecordset(Name:="forward_values",Options:=dbReadOnly)
+Me!ReadOnlyTable=CStr(rows.Type) & ":" & CStr(rows.Updatable) & ":" & CStr(rows.Fields("id").DataUpdatable)
+Set copy=rows.Clone
+copy.MoveFirst
+Me!ReadOnlyClone=CStr(copy.Updatable) & ":" & CStr(copy!id)
+On Error Resume Next
+copy.Edit
+Me!ReadOnlyEditError=CStr(Err.Number)
+Err.Clear
+rows.Delete
+Me!ReadOnlyDeleteError=CStr(Err.Number)
+On Error GoTo 0
+copy.Close
+rows.Close
+Set tbl=CurrentDb.TableDefs("forward_values")
+Set rows=tbl.OpenRecordset(Type:=dbOpenTable,LockEdit:=dbReadOnly)
+Me!ReadOnlyLock=CStr(rows.Type) & ":" & CStr(rows.Updatable)
+rows.Close
+Set def=CurrentDb.CreateQueryDef("", "SELECT id,label FROM forward_values ORDER BY id")
+Set rows=def.OpenRecordset(Type:=dbOpenDynaset,Options:=dbReadOnly)
+rows.MoveLast
+Me!ReadOnlyQuery=CStr(rows.Type) & ":" & CStr(rows.Updatable) & ":" & CStr(rows!id)
+rows.Close
+End Sub
+)VBA","ReadOptions",host);
+    if(readOnlyResult.status!=VbaExecutionStatus::Completed)std::cerr<<"Read-only options runtime error="<<readOnlyResult.errorNumber<<" line="<<readOnlyResult.line<<" "<<readOnlyResult.explanation<<"\n";
+    assert(readOnlyResult.status==VbaExecutionStatus::Completed);
+    assert(host.fields["ReadOnlyTable"]=="1:False:False"&&host.fields["ReadOnlyClone"]=="False:1");
+    assert(host.fields["ReadOnlyEditError"]=="3027"&&host.fields["ReadOnlyDeleteError"]=="3027");
+    assert(host.fields["ReadOnlyLock"]=="1:False"&&host.fields["ReadOnlyQuery"]=="2:False:5");
+    expect(3251,[&]{database->member("OpenRecordset",{VbaValue::string("forward_values"),VbaValue::integer(2),VbaValue::integer(1)});});
+    expect(3251,[&]{database->member("OpenRecordset",{VbaValue::string("forward_values"),VbaValue::integer(2),VbaValue::integer(4),VbaValue::integer(4)});});
+    expect(3251,[&]{table->member("OpenRecordset",{VbaValue::integer(1),VbaValue::integer(0),VbaValue::integer(2)});});
+    auto ordinary=database->member("OpenRecordset",{VbaValue::string("forward_values"),VbaValue::integer(2),VbaValue::integer(0)}).object;
+    assert(ordinary->member("Updatable",{}).truthy());ordinary->member("Close",{});
+    assert(sql.exec("SELECT count(*),sum(id) FROM forward_values")&&sql.next()&&sql.value(0).toInt()==5&&sql.value(1).toInt()==15);sql.finish();
+}
+
+void testNativeRecordsetsCollection() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-recordset-catalog");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE catalogue_rows(id INTEGER PRIMARY KEY, label TEXT)"));
+    assert(sql.exec("INSERT INTO catalogue_rows VALUES(1,'first'),(2,'second')"));sql.finish();
+    Host host(db);
+    const auto result=executeVbaProcedure(R"VBA(Sub ReadCatalogue()
+Dim database As DAO.Database
+Dim items As DAO.Recordsets
+Dim rows As DAO.Recordset
+Dim copy As DAO.Recordset
+Dim same As DAO.Recordset
+Dim query As DAO.QueryDef
+Dim found As DAO.Recordset
+Dim names As String
+Set database=CurrentDb
+Set items=database.Recordsets
+Me!CatalogueInitial=CStr(items.Count)
+Set rows=database.OpenRecordset("catalogue_rows")
+Set same=database.Recordsets(0)
+Me!CatalogueIdentity=CStr(same Is rows)
+Set same=items.Item("CATALOGUE_ROWS")
+Me!CatalogueNamed=CStr(same Is rows)
+Set copy=rows.Clone
+copy.MoveLast
+Me!CatalogueClone=CStr(items.Count) & ":" & CStr(copy!id) & ":" & CStr(rows!id)
+On Error Resume Next
+Set same=items.Item("catalogue_rows")
+Me!CatalogueDuplicate=CStr(Err.Number)
+On Error GoTo 0
+Set query=database.CreateQueryDef("", "SELECT id FROM catalogue_rows ORDER BY id")
+Set found=query.OpenRecordset(dbOpenForwardOnly)
+For Each same In items
+    names=names & CStr(same.Type) & ","
+Next
+Me!CatalogueEnumerated=names
+rows.Close
+Me!CatalogueAfterClose=CStr(items.Count)
+Set same=items(0)
+Me!CatalogueSurvivor=CStr(same Is copy)
+copy.Close
+found.Close
+Me!CatalogueEmpty=CStr(items.Count)
+End Sub
+)VBA","ReadCatalogue",host);
+    if(result.status!=VbaExecutionStatus::Completed)std::cerr<<"Recordsets collection runtime error="<<result.errorNumber<<" line="<<result.line<<" "<<result.explanation<<"\n";
+    assert(result.status==VbaExecutionStatus::Completed);
+    assert(host.fields["CatalogueInitial"]=="0"&&host.fields["CatalogueIdentity"]=="True"&&host.fields["CatalogueNamed"]=="True");
+    assert(host.fields["CatalogueClone"]=="2:2:1"&&host.fields["CatalogueDuplicate"]=="3251");
+    assert(host.fields["CatalogueEnumerated"]=="1,1,8,"&&host.fields["CatalogueAfterClose"]=="2"&&host.fields["CatalogueSurvivor"]=="True"&&host.fields["CatalogueEmpty"]=="0");
+
+    auto database=makeDaoDatabase(db),catalog=database->member("Recordsets",{}).object;
+    assert(catalog->member("Count",{}).asNumber()==0);
+    auto table=database->member("TableDefs",{VbaValue::string("catalogue_rows")}).object;
+    auto rows=table->member("OpenRecordset",{}).object;
+    assert(catalog->member("Count",{}).asNumber()==1&&catalog->member("Item",{VbaValue::integer(0)}).object==rows);
+    // The existing native project connection shares one live catalogue;
+    // a separate physical connection, and internal frozen form rows, do not.
+    auto otherDatabase=makeDaoDatabase(db);
+    assert(otherDatabase->member("Recordsets",{VbaValue::string("catalogue_rows")}).object==rows);
+    auto frozen=makeDaoSnapshot(db,{"x"},{{"x","INTEGER4"}},{QVariantList{1}},{QVariant(1)});
+    assert(catalog->member("Count",{}).asNumber()==1);
+    auto other=QSqlDatabase::addDatabase("QSQLITE","dao-catalogue-independent");other.setDatabaseName(":memory:");assert(other.open());
+    auto independent=makeDaoDatabase(other)->member("Recordsets",{}).object;
+    assert(independent->member("Count",{}).asNumber()==0);
+    rows.reset();
+    assert(catalog->member("Count",{}).asNumber()==0);
+    int number=0;try{catalog->member("Item",{VbaValue::integer(0)});}catch(const VbaRuntimeError& error){number=error.number;}assert(number==3265);
+    other.close();number=0;try{independent->member("Count",{});}catch(const VbaRuntimeError& error){number=error.number;}assert(number==3420);
+    assert(sql.exec("SELECT count(*) FROM catalogue_rows")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+}
+
 void testDaoGetRows() {
     using linaccess::VbaValue;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-getrows"); db.setDatabaseName(":memory:"); assert(db.open());
@@ -3767,6 +3952,8 @@ int main(int argc, char** argv) {
     testAccessEvalNumericOracle();
     testOwnedQueryRename();
     testDaoGetRows();
+    testForwardOnlyDao();
+    testNativeRecordsetsCollection();
     testOwnedQueryDefs();
     testSqlVbaFunctions();
     testDdlRecordsAffected();

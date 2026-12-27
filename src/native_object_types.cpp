@@ -50,7 +50,7 @@ std::string_view nativeObjectType(std::string_view type) {
     if(type=="collection" || type=="vba.collection") return "vba.collection";
     if(type=="errobject" || type=="vba.errobject") return "vba.errobject";
     static constexpr std::string_view types[]{"object",
-        "dao.database","dao.databases","dao.workspace","dao.workspaces","dao.dbengine","dao.recordset","dao.recordset2",
+        "dao.database","dao.databases","dao.workspace","dao.workspaces","dao.dbengine","dao.recordset","dao.recordset2","dao.recordsets",
         "dao.field","dao.field2","dao.fields","dao.querydef","dao.querydefs","dao.parameter","dao.parameters","dao.tabledef","dao.tabledefs","dao.relation","dao.relations","dao.index","dao.indexes","dao.property","dao.properties"};
     for(const auto name:types) if(type==name) return name;
     return {};

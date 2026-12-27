@@ -8570,3 +8570,11 @@ close behavior, and editor-authored persistent settings. The implementation
 does not claim full lazy callback scheduling, arbitrary formatting,
 linked-subform or forced teardown compatibility. See
 [list control scope](COMBO_LIST_PROPERTIES_RUNTIME.md).
+
+Native DAO now supports a bounded single-pass dbOpenForwardOnly cursor,
+explicit dbReadOnly opening options, typed default Parameter assignment
+and a live native Database.Recordsets collection. Real VBA and SQL tests
+exercise source values, object identity, navigation, read-only rejection,
+clones and cursor cleanup. Exact Access 11.0 cursor scheduling and
+collection ownership remain reference-test work. See
+[DAO cursor and catalogue scope](DAO_FORWARD_READONLY_RECORDSETS.md).
