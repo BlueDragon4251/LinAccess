@@ -8,6 +8,7 @@
 #include "native_source_view.hpp"
 #include "native_form_options.hpp"
 #include "vba_runtime.hpp"
+#include "vba_qt_value.hpp"
 #include <QByteArray>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -23,8 +24,14 @@
 #include <functional>
 
 namespace linaccess {
-struct NativeStoredForm { QString name; QByteArray layout,code; bool parameterized{}; };
+struct NativeStoredForm { QString name; QByteArray layout,code; bool parameterized{},authoredActions{}; };
 
+inline bool nativeFormHasAuthoredActions(const QJsonObject& definition) {
+    if(!definition.value("vba").toString().trimmed().isEmpty() || !definition.value("original_vba_base64").toString().isEmpty() ||
+       !definition.value("events").toObject().isEmpty() || !definition.value("field_events").toObject().isEmpty() || definition.value("timer_interval").toInt()>0)return true;
+    for(const auto& item:definition.value("controls").toArray())if(!item.toObject().value("onclick").toString().trimmed().isEmpty())return true;
+    return false;
+}
 // Native designer metadata for automatically generated bound TextBoxes.
 // No access-right or encryption semantics are implied by input presentation.
 inline QJsonObject nativeBoundFieldOptions(const QJsonValue& value,const QStringList& fields) {
@@ -149,6 +156,20 @@ inline bool nativeFormUnfilteredQuery(QSqlDatabase db,const QString& source) {
 }
 // Runtime adapter for owned _la_objects definitions, not an Access export or
 // an alteration of imported SaveAsText/VBA bytes.
+// Initial linked subform contract: a distinct physical child table and a
+// single ordinary integer master primary key. Field names are simple native
+// identifiers and raw values are later restricted to signed Long.
+inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,const QString& master,const QString& masterField,const QString& child,const QString& childField) {
+    if(!nativeLinkedSubformField(masterField) || !nativeLinkedSubformField(childField) || master.compare(child,Qt::CaseInsensitive)==0 || !nativeFormWritableTable(database,master) || !nativeFormWritableTable(database,child))
+        throw VbaRuntimeError(3251,"Linked subform requires distinct direct physical tables");
+    const auto pk=database.primaryIndex(master);if(pk.count()!=1 || pk.fieldName(0).compare(masterField,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3251,"Linked master requires a single primary-key field");
+    static const QSet<QString> integer{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","SMALLINT","TINYINT"};
+    const auto verify=[&](const QString& table,const QString& field){
+        QSqlQuery check(database);check.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE");check.addBindValue(table);if(!check.exec() || check.next())throw VbaRuntimeError(3251,"Linked table must not be shadowed");check.finish();
+        check.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");check.addBindValue(table);if(!check.exec() || !check.next())throw VbaRuntimeError(3251,"Linked table unavailable");check.finish();
+        if(!integer.contains(sqliteColumnTypes(database,table).value(field.toCaseFolded()).toUpper()))throw VbaRuntimeError(3251,"Linked fields must be ordinary integers");
+    };verify(master,masterField);verify(child,childField);return {master,masterField,child,childField};
+}
 // Author only existing native subform sources. Inspect their saved
 // definitions without instantiating any form, running VBA or opening rows.
 // A parent currently being edited is the root of the candidate graph.
@@ -177,6 +198,12 @@ inline void validateNativeSubformGraph(QSqlDatabase database,const QString& root
             const auto candidate=saved.object();bool parameterized=false;const auto source=candidate.value("table").toString();
             if(!source.isEmpty())(void)nativeFormSourceColumns(database,source,&parameterized);
             if(parameterized)throw VbaRuntimeError(3061,"Parameterized subform requires manual opening");
+            const auto masterField=body.value("link_master_field").toString(),childField=body.value("link_child_field").toString();
+            if(!masterField.isEmpty() || !childField.isEmpty()) {
+                (void)checkedNativeLinkedSubform(database,object.value("table").toString(),masterField,source,childField);
+                if(nativeFormHasAuthoredActions(candidate) || hasChild(candidate) || candidate.value("form_options").toObject().value("data_entry").toBool())throw VbaRuntimeError(3251,"Linked child must be a flat event-free browsing form");
+                const auto view=nativeSourceView(candidate.value("start_view"));if(view.filterOn || view.orderOn)throw VbaRuntimeError(3251,"Linked child start filters and sorting are not supported");
+            }
             active.insert(key);visit(candidate,depth+1);active.remove(key);
         }
     };visit(definition,0);
@@ -319,7 +346,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     }
     button("btnAktion","Aktion",3640,{});
     lines<<"    End"<<"End";
-    return {std::move(name),lines.join('\n').toUtf8(),code.toUtf8(),parameterized};
+    return {std::move(name),lines.join('\n').toUtf8(),code.toUtf8(),parameterized,nativeFormHasAuthoredActions(definition)};
 }
 
 inline std::optional<NativeStoredForm> loadNativeStoredForm(QSqlDatabase database,const QString& name) {

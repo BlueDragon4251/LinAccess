@@ -3,6 +3,7 @@
 #include "access_form_import.hpp"
 #include "vba_runtime.hpp"
 #include "vba_expression.hpp"
+#include "native_form_controls.hpp"
 
 #include <QDialog>
 #include <QMap>
@@ -47,7 +48,7 @@ class AccessFormPreview final : public QDialog {
 public:
     AccessFormPreview(QString formName, const QByteArray& source,
                       const QByteArray& vbaSource, QSqlDatabase database,
-                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={},std::function<void()> reportParameterPromptGuard={});
+                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={},std::function<void()> reportParameterPromptGuard={},std::optional<linaccess::NativeLinkedSubform> linkedSubform={});
 
     linaccess::VbaExecutionResult executeProcedure(const QString& name,std::vector<linaccess::VbaValue>& arguments);
     bool exportLayoutPdf(const QString& path);
@@ -225,6 +226,8 @@ private:
     linaccess::AccessFormLayout layout_;
     QSqlDatabase db_;
     std::optional<linaccess::NativeDocumentParameters> recordParameters_;
+    std::optional<linaccess::NativeLinkedSubform> linkedSubform_;
+    std::optional<qint32> linkedValue_;
     bool reportManualParameters_{};
     QString loadedReportSourceSql_;
     quint64 windowSequence_{};

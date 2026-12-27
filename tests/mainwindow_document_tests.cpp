@@ -4193,6 +4193,31 @@ End Sub)VBA");
     assert(check.exec("SELECT note FROM author_subform_probe WHERE id=1") && check.next() && check.value(0).toString()=="embedded saved");check.finish();
     assert(parent->close());dispose();open("form","Native author parent");parent=locate("Native author parent");child=dynamic_cast<AccessFormPreview*>(parent->findChild<QWidget*>("access-control-EmbeddedChild"));assert(child && child->findChild<QLineEdit*>("access-control-note")->text()=="embedded saved");assert(parent->close());dispose();
     assert(window.deleteDatabaseObject(2,"Native author parent").value("error").toInt()==0);assert(window.deleteDatabaseObject(2,"Native author child").value("error").toInt()==0);assert(check.exec("DROP TABLE author_subform_probe"));check.finish();
+    // Real linked native browsing: never load all child rows on construction,
+    // and follow the current persisted master primary key on navigation.
+    assert(check.exec("CREATE TABLE author_link_master(id INTEGER PRIMARY KEY,caption TEXT)"));assert(check.exec("INSERT INTO author_link_master VALUES(1,'A'),(2,'B'),(3,'empty')"));
+    assert(check.exec("CREATE TABLE author_link_child(id INTEGER PRIMARY KEY,parent_id INTEGER,note TEXT)"));assert(check.exec("INSERT INTO author_link_child VALUES(1,1,'A1'),(2,1,'A2'),(3,2,'B1'),(4,NULL,'unlinked'),(5,99,'other')"));check.finish();
+    QTimer::singleShot(0,&window,[&] {auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native linked child");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_link_child");designer->findChild<QPushButton*>("native-form-save")->click();});action(window,"+ Formular")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native linked parent");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_link_master");
+        QTimer::singleShot(0,designer,[&] {
+            auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-form-controls-editor");auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");editor->findChild<QPushButton*>("native-form-controls-add")->click();
+            qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("Subform");grid->item(0,1)->setText("LinkedChild");grid->item(0,6)->setText("12000");grid->item(0,7)->setText("9000");grid->item(0,17)->setText("Native linked child");grid->item(0,18)->setText("id");grid->item(0,19)->setText("parent_id");editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-form-controls")->click();designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    const auto linkedDesign=QJsonDocument::fromJson(definition("form","Native linked parent")).object();assert(linkedDesign.value("controls").toArray()[0].toObject().value("link_child_field").toString()=="parent_id");
+    auto wrong=linkedDesign;auto members=wrong.value("controls").toArray();auto member=members[0].toObject();member["link_master_field"]="caption";members[0]=member;wrong["controls"]=members;int rejectedLink=0;try{(void)linaccess::nativeStoredForm("Native linked parent",wrong,db);}catch(const VbaRuntimeError& error){rejectedLink=error.number;}assert(rejectedLink==3251);
+    open("form","Native linked parent");auto linkedParent=locate("Native linked parent");auto* linkedChild=dynamic_cast<AccessFormPreview*>(linkedParent->findChild<QWidget*>("access-control-LinkedChild"));
+    if(!linkedChild || !linkedChild->hasDataSource()) {auto* label=linkedParent->findChild<QLabel*>("access-control-LinkedChild");std::cerr<<"Linked child diagnostic: "<<(linkedChild?linkedChild->dataSourceErrorNumber():-1)<<" "<<(label?label->text().toStdString():std::string{})<<"\n";assert(false);}
+    auto* masterSelector=linkedParent->findChild<QComboBox*>("access-record-selector");auto* childSelector=linkedChild->findChild<QComboBox*>("access-record-selector");auto* childNote=linkedChild->findChild<QLineEdit*>("access-control-note");
+    assert(masterSelector && childSelector && childNote && childNote->isReadOnly() && childSelector->count()==3 && childNote->text()=="A1" && !linkedChild->findChild<QCheckBox*>("access-filter-on")->isEnabled());
+    childSelector->setCurrentIndex(2);assert(childNote->text()=="A2");masterSelector->setCurrentIndex(2);assert(childSelector->count()==2 && childNote->text()=="B1");
+    masterSelector->setCurrentIndex(3);assert(childSelector->count()==1 && childNote->text().isEmpty());masterSelector->setCurrentIndex(0);assert(childSelector->count()==1 && childNote->text().isEmpty());masterSelector->setCurrentIndex(1);assert(childSelector->count()==3 && childNote->text()=="A1");
+    auto linkedRoot=makePreviewFormObject(*linkedChild);for(const auto& prop:{"AllowEdits","FilterOn","AllowAdditions","AllowDeletions"}) {int err=0;try{linkedRoot->assign(prop,VbaValue::logical(true));}catch(const VbaRuntimeError& error){err=error.number;}assert(err==3251);}
+    assert(linkedChild->hasDataSource() && childSelector->count()==3 && childNote->isReadOnly());assert(linkedParent->close());dispose();
+    assert(window.deleteDatabaseObject(2,"Native linked parent").value("error").toInt()==0);assert(window.deleteDatabaseObject(2,"Native linked child").value("error").toInt()==0);
+    assert(check.exec("SELECT count(*) FROM author_link_child") && check.next() && check.value(0).toInt()==5);check.finish();assert(check.exec("DROP TABLE author_link_child"));assert(check.exec("DROP TABLE author_link_master"));check.finish();
+
 
 
 

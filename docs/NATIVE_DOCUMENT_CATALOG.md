@@ -306,3 +306,14 @@ normal update path. Changed-value event order is checked in the actual GUI
 against the Access 2003 update/click contract (Microsoft documentation:
 https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211264(v=office.11)
 and https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211343(v=office.11)).
+
+The linked browsing subset also supports a single ordinary integer master
+primary-key field and a child integer field on distinct direct physical
+tables. The native child must be a flat event-free form, without saved
+filter/sort or manual parameters, and is opened as a read-only Snapshot.
+The mandatory predicate is not the editable Filter property. Missing/new
+master values produce an empty child; navigation updates the child for the
+current persisted signed Long master key. User edits, source/mode changes
+and independent child overlays are refused in this subset. This does not
+yet implement linked inserts/edits, composite links or the imported Access
+linked-form event/order contract.

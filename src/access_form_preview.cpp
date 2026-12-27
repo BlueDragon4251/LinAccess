@@ -1382,14 +1382,18 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
 
 AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                                      const QByteArray& vbaSource, QSqlDatabase database,
-                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard)
+                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard,std::optional<linaccess::NativeLinkedSubform> linkedSubform)
     : QDialog(parent), formName_(std::move(formName)),openArgs_(std::move(openArgs)),
       vba_(linaccess::decodeVbaSource(vbaSource)),
       layout_(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source))),
-      db_(std::move(database)),recordParameters_(std::move(recordParameters)),reportManualParameters_(bool(reportParameterPromptGuard)) {
+      db_(std::move(database)),recordParameters_(std::move(recordParameters)),linkedSubform_(std::move(linkedSubform)),reportManualParameters_(bool(reportParameterPromptGuard)) {
     linaccess::VbaExecutionScope executionScope;
     if (!recordSourceOverride) (void)linaccess::recoverReportGroupMetadata(layout_,db_,formName_,source);
     if (recordSourceOverride) layout_.recordSource=std::move(*recordSourceOverride);
+    if(linkedSubform_) {
+        if(!embedded || dataMode!=2 || layout_.kind!=linaccess::AccessDocumentKind::Form || layout_.recordSource.trimmed()!=linkedSubform_->childTable || recordParameters_ || layout_.nativeQueryUpdateOnly)throw linaccess::VbaRuntimeError(3251,"Invalid linked browsing subform");
+        layout_.recordsetType=2;layout_.dataEntry=false;
+    }
     if(reportParameterPromptGuard && (layout_.kind!=linaccess::AccessDocumentKind::Report || recordParameters_))
         throw linaccess::VbaRuntimeError(3251,"Deferred manual parameters require an unbound report prompt");
     const auto stopped=[&] {
@@ -1460,6 +1464,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     filters->addWidget(filterEditor_,1);
     filterToggle_=new QCheckBox("Filter aktiv",this); filterToggle_->setObjectName("access-filter-on"); filterToggle_->setChecked(filterOn_);
     filters->addWidget(filterToggle_);
+    if(linkedSubform_) {filterEditor_->setEnabled(false);filterToggle_->setEnabled(false);filterEditor_->setToolTip("Verknüpftes Unterformular: Hauptdatensatz bestimmt die Auswahl.");}
     auto* save = new QPushButton("Datensatz speichern", this);
     save->setObjectName("access-save-record");
     controls->addWidget(save);
@@ -1996,16 +2001,16 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
             });
         } else if (control.type == "Subform") {
             try {
-                if (!control.linkMasterFields.isEmpty() || !control.linkChildFields.isEmpty())
-                    throw linaccess::VbaRuntimeError(3251,"Linked subform binding is not implemented");
+                const bool linked=!control.linkMasterFields.isEmpty() || !control.linkChildFields.isEmpty();
                 auto name=control.sourceObject;
                 if (name.startsWith("Form.",Qt::CaseInsensitive)) name=name.mid(5);
                 if (name.isEmpty()) throw linaccess::VbaRuntimeError(2455,"Subform source unavailable");
                 int depth=0;for(QWidget* ancestor=this;ancestor;ancestor=ancestor->parentWidget())if(auto* form=dynamic_cast<AccessFormPreview*>(ancestor)) {
                     if(++depth>8 || form->documentName().compare(name,Qt::CaseInsensitive)==0)throw linaccess::VbaRuntimeError(2455,"Recursive or excessively nested subform");
                 }
-                QByteArray definition,code;
+                QByteArray definition,code;bool nativeChild=false,childActions=false;
                 if(const auto owned=linaccess::loadNativeStoredForm(db_,name)) {
+                    nativeChild=true;childActions=owned->authoredActions;
                     if(owned->parameterized) throw linaccess::VbaRuntimeError(3061,"Parameterized subform requires manual opening");
                     name=owned->name; definition=owned->layout; code=owned->code;
                 } else {
@@ -2018,9 +2023,15 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                     source.addBindValue("Form_"+name);
                     if(source.exec() && source.next()) code=source.value(0).toByteArray();
                 }
-                if (linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(definition)).kind!=linaccess::AccessDocumentKind::Form)
-                    throw linaccess::VbaRuntimeError(2455,"Subform source is not a form");
-                auto* child=new AccessFormPreview(name,definition,code,db_,canvas,true);
+                const auto childLayout=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(definition));
+                if(childLayout.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(2455,"Subform source is not a form");
+                std::optional<linaccess::NativeLinkedSubform> link;
+                if(linked) {
+                    if(!nativeChild || childActions || childLayout.nativeQueryUpdateOnly || childLayout.dataEntry || childLayout.filterOnLoad || childLayout.orderByOnLoad ||
+                        !childLayout.events.isEmpty() || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat native browsing form");
+                    link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields);
+                }
+                auto* child=new AccessFormPreview(name,definition,code,db_,canvas,true,{}, {},0,linked?2:-1,{}, {},{},link);
                 if (child->cancelledByOpen()) { delete child; throw linaccess::VbaRuntimeError(2501,"Subform opening cancelled"); }
                 subforms_.insert(control.name.toCaseFolded(),child); widget=child;
             } catch (const std::exception& error) {
@@ -2301,12 +2312,12 @@ void AccessFormPreview::applyControlStates() {
     for (int index=0;index<layout_.controls.size();++index) {
         const auto& control=layout_.controls[index]; auto* widget=controls_.value(control.name.toCaseFolded()).data();
         if (!widget) continue;
-        widget->setVisible(control.visible); widget->setEnabled(control.enabled);
+        widget->setVisible(control.visible); widget->setEnabled(control.enabled && !(linkedSubform_ && (control.type=="CommandButton" || control.type=="ToggleButton")));
         const bool bound=!control.controlSource.isEmpty();
         const auto boundColumn=columnIndex(control.controlSource,dataColumns_);
         const bool generated=boundColumn>=0 && generators.contains(dataColumns_[boundColumn].toCaseFolded());
         const bool parentReadOnly=control.optionGroupIndex>=0 && controls_.value(layout_.controls[control.optionGroupIndex].name.toCaseFolded()) && controls_.value(layout_.controls[control.optionGroupIndex].name.toCaseFolded())->property("la_access_input_readonly").toBool();
-        const bool readOnly=parentReadOnly || generated || (bound && generatorMetadataFailed) || layout_.kind==linaccess::AccessDocumentKind::Report || control.locked || control.controlSource.startsWith('=') || (bound && (!directTable_ || (currentRecordIndex_==0 && !layout_.allowAdditions) || (currentRecordIndex_>0 && !layout_.allowEdits && !dirty_)));
+        const bool readOnly=linkedSubform_.has_value() || parentReadOnly || generated || (bound && generatorMetadataFailed) || layout_.kind==linaccess::AccessDocumentKind::Report || control.locked || control.controlSource.startsWith('=') || (bound && (!directTable_ || (currentRecordIndex_==0 && !layout_.allowAdditions) || (currentRecordIndex_>0 && !layout_.allowEdits && !dirty_)));
         widget->setProperty("la_access_input_readonly",readOnly);
         if (auto* line=qobject_cast<QLineEdit*>(widget)) {
             const bool password=control.inputMask.compare("Password",Qt::CaseInsensitive)==0;
@@ -2447,13 +2458,22 @@ void AccessFormPreview::loadRecords() {
                 physicalFormTable_=proof.table;queryWriteSql_=proof.sql;queryWritePredicate_=proof.predicate;
                 queryWriteOrdering_=proof.ordering;queryWriteSchemaVersion_=proof.schemaVersion;queryWritePhysicalFields_=proof.physicalFields;queryWriteVisibleFields_=proof.visibleFields;directTable_=layout_.recordsetType!=2;
             } else {
-                directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormWritableTable(db_,source) && layout_.recordsetType!=2;
+                directTable_ = !linkedSubform_ && layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormWritableTable(db_,source) && layout_.recordsetType!=2;
                 if(directTable_) physicalFormTable_=source;
             }
             if(recordParameters_ && directTable_ && !layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
             if (!directTable_ && !layout_.nativeQueryUpdateOnly) {
                 auto plan=controlSourcePlan(db_,source);const auto loadedSource=plan.source;
                 if(recordParameters_ && plan.source!=recordParameters_->source) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
+                if(linkedSubform_) {
+                    const auto& link=*linkedSubform_;
+                    if(source!=link.childTable || filterOn_ || orderByOn_)throw linaccess::VbaRuntimeError(3251,"Linked source or overlay changed");
+                    (void)linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField);
+                    // Mandatory predicate is not the editable Filter property.
+                    // An unknown/new master may never expose unfiltered rows.
+                    const auto condition=linkedValue_?"["+link.childField+"]="+QString::number(*linkedValue_):QString("False");
+                    plan=linaccess::filterAccessQueryPlan(db_,plan,condition);
+                }
                 if (filterOn_) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
                 if(orderByOn_) plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_);
                 auto result = linaccess::executeAccessQueryPlan(db_,plan,linaccess::bindAccessQueryParameters(plan,recordParameters_?recordParameters_->values:QMap<QString,QVariant>{}));
@@ -2579,6 +2599,7 @@ void AccessFormPreview::verifyPreparedReportSource() const {
 }
 
 void AccessFormPreview::setRecordSourceState(const QString& requested) {
+    if(linkedSubform_)throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3251,"Changing an update-only query source is unsupported");
     using linaccess::VbaRuntimeError;
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw VbaRuntimeError(438,"Form RecordSource requires a form");
@@ -2656,6 +2677,7 @@ void AccessFormPreview::setRecordSourceState(const QString& requested) {
 }
 
 void AccessFormPreview::setRecordsetTypeState(int mode) {
+    if(linkedSubform_ && (mode!=2))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     using linaccess::VbaRuntimeError;
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw VbaRuntimeError(438,"RecordsetType requires a form");
     if(mode!=0 && mode!=2) throw VbaRuntimeError(3251,"Only Dynaset and Snapshot transitions are supported");
@@ -2682,6 +2704,7 @@ void AccessFormPreview::setRecordsetTypeState(int mode) {
 }
 
 void AccessFormPreview::setDataEntryState(bool enabled) {
+    if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"DataEntry requires a form");
     if(recordCommandRunning_ || changingRecordSource_ || changingDataEntry_ || changingFilter_ || changingOrder_)
         throw linaccess::VbaRuntimeError(3251,"Reentrant DataEntry transition unsupported");
@@ -2705,6 +2728,7 @@ void AccessFormPreview::setDataEntryState(bool enabled) {
 }
 
 void AccessFormPreview::setAdditionPolicy(bool enabled) {
+    if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"AllowAdditions requires a form");
     if(recordCommandRunning_ || changingDataEntry_) throw linaccess::VbaRuntimeError(3251,"Changing addition policy during record command unsupported");
     if(enabled && layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites) throw linaccess::VbaRuntimeError(3251,"Limited query update form does not support new records");
@@ -2727,6 +2751,7 @@ void AccessFormPreview::setAdditionPolicy(bool enabled) {
 }
 
 void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
+    if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(enabled && layout_.nativeQueryUpdateOnly && layout_.dataEntry) throw linaccess::VbaRuntimeError(3251,"Query DataEntry does not support additional sorting");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"OrderBy requires a form");
     if(recordCommandRunning_ || (changingRecordSource_ && loading_) || changingOrder_ || changingFilter_) throw linaccess::VbaRuntimeError(3251,"Reentrant record sorting unsupported");
@@ -2752,6 +2777,7 @@ void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
 }
 
 void AccessFormPreview::setFilterState(const QString& filter,bool enabled) {
+    if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(enabled && layout_.nativeQueryUpdateOnly && (layout_.dataEntry || !linaccess::nativeFormCompleteProjection(db_,layout_.recordSource.trimmed()))) throw linaccess::VbaRuntimeError(3251,"Additional query-form filters require the complete physical projection outside DataEntry");
     if (recordCommandRunning_ || (changingRecordSource_ && loading_) || changingOrder_) throw linaccess::VbaRuntimeError(3251,"Filter change during record/sort command unsupported");
     const bool reload=filterOn_!=enabled || (enabled && filter_!=filter);
@@ -2823,7 +2849,17 @@ void AccessFormPreview::loadRecord() {
     }
     dirty_ = false; insertionStarted_=false; pendingControls_.clear(); editOriginals_.clear();
     initializeControlDefaults(false);
-    applyControlStates(); refreshCalculatedControls();
+    applyControlStates();
+    for(auto child:subforms_)if(child && child->linkedSubform_) {
+        const auto& link=*child->linkedSubform_;std::optional<qint32> master;
+        const int row=currentRecordIndex_-1,field=columnIndex(link.masterField,dataColumns_);
+        if(dataSourceAvailable_ && layout_.recordSource.trimmed()==link.masterTable && row>=0 && row<recordRows_.size() && field>=0) {
+            const auto cell=recordRows_[row].value(field);const auto kind=cell.metaType().id();bool valid=false;const auto value=cell.toLongLong(&valid);
+            if(!cell.isNull() && (kind==QMetaType::Int || kind==QMetaType::LongLong) && valid && value>=std::numeric_limits<qint32>::min() && value<=std::numeric_limits<qint32>::max())master=static_cast<qint32>(value);
+        }
+        if(child->linkedValue_!=master) {child->linkedValue_=master;child->loadRecords();}
+    }
+    refreshCalculatedControls();
     rememberControlEdit(QApplication::focusWidget());
 }
 
