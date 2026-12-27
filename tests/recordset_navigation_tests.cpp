@@ -468,10 +468,30 @@ End Sub
             fail([&]{root->assign("Dirty",VbaValue::logical(false));},2501);assert(value("integer_form_probe",3)=="selected" && value("other_integer_probe",3)=="other");
             root->member("Undo",{});saveQuery(sql);assert(preview.close());
         }
+        // Logical combinations remain a checked physical predicate: every
+        // leaf must compare a correctly typed parameter with its field.
+        const QString logicalSql="PARAMETERS minimum Long, maximum Byte; SELECT * FROM integer_form_probe WHERE (id>=minimum AND NOT (active>maximum)) OR id=maximum ORDER BY id";
+        auto logicalDefinition=definition;logicalDefinition["table"]=logicalSql;const auto logicalPacket=nativeStoredForm("Combined editable parameter",logicalDefinition,paramDb);
+        NativeDocumentParameters logicalParams{compileAccessQuery(logicalSql).source,{{"minimum",3},{"maximum",1}}};
+        {
+            AccessFormPreview preview(logicalPacket.name,logicalPacket.layout,logicalPacket.code,paramDb,nullptr,false,{}, {},0,-1,{},logicalParams);
+            auto root=makePreviewFormObject(preview);auto* selector=preview.findChild<QComboBox*>("access-record-selector");auto* label=preview.findChild<QLineEdit*>("access-control-label");
+            assert(preview.hasDataSource() && selector->count()==3 && label->text()=="hidden");
+            makePreviewControlsObject(preview)->member("Item",{VbaValue::string("label")}).object->assign("Value",VbaValue::string("logical edit"));
+            root->assign("Dirty",VbaValue::logical(false));root->member("Requery",{});assert(label->text()=="logical edit" && selector->count()==3);assert(preview.close());
+        }
+        assert(value("integer_form_probe",1)=="logical edit" && value("integer_form_probe",3)=="selected");
+        {
+            auto null=logicalParams;null.values["maximum"]=QVariant{};
+            AccessFormPreview preview(logicalPacket.name,logicalPacket.layout,logicalPacket.code,paramDb,nullptr,false,{}, {},0,-1,{},null);
+            assert(preview.hasDataSource() && preview.findChild<QComboBox*>("access-record-selector")->count()==1);assert(preview.close());
+        }
         for(const auto& bad:{QString("PARAMETERS minimum Text; SELECT * FROM integer_form_probe WHERE id>=minimum"),
                              QString("PARAMETERS minimum Long; SELECT * FROM integer_form_probe WHERE label=minimum"),
                              QString("PARAMETERS minimum Long; SELECT * FROM integer_form_probe WHERE id>=minimum+1"),
-                             QString("PARAMETERS minimum Long; SELECT * FROM integer_form_probe WHERE id>=minimum OR active=minimum")}) {
+                             QString("PARAMETERS minimum Long; SELECT * FROM integer_form_probe WHERE id>=minimum OR active=1"),
+                             QString("PARAMETERS minimum Long, unused Long; SELECT * FROM integer_form_probe WHERE NOT(id>=minimum)"),
+                             QString("PARAMETERS minimum Long; SELECT * FROM integer_form_probe WHERE id>=minimum OR NOT (label=minimum)")}) {
             auto invalid=definition;invalid.insert("table",bad);
             fail([&]{(void)nativeStoredForm("Invalid editable parameter",invalid,paramDb);},3251);
         }

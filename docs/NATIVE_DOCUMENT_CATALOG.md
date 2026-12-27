@@ -154,7 +154,7 @@ field values before deletion. PasteAppend uses the same physical table and
 row identity (subject to the existing native clipboard and event limitations).
 A filtered or incomplete/reordered/aliased query projection remains update-only.
 Manually opened native update-only forms also accept declared ordinary
-integer parameters (Long/Integer/Short/Byte) in direct conjunctive
+integer parameters (Long/Integer/Short/Byte) in direct
 comparisons to integral physical fields, and declared Text/VarChar/Char
 parameters in equality/inequality comparisons to proven physical text
 fields. Declared Date/DateTime parameters also accept direct comparisons
@@ -176,8 +176,14 @@ predicate parameter tokens as integer, quoted text or NULL literals, and
 checks the exact query source and same values before writing. Apostrophes
 and SQL-looking characters remain literal text, and empty text is distinct
 from NULL. Text comparison follows the existing native collation, not an
-independent Jet locale oracle. Text ordering comparisons, LIKE, other
-types, OR and calculated predicates remain refused. No auto-binding is
+independent Jet locale oracle. Checked comparisons can be combined with bounded explicit AND, OR and NOT
+expressions, including parentheses; each leaf must still prove a typed field
+and parameter comparison. Text ordering comparisons, LIKE, arbitrary
+constants and calculated parameter predicates remain refused. The manual
+German document dialog also accepts unambiguous DD.MM.YYYY dates (optional
+24-hour time) and Ja/Nein, in addition to the existing ISO and Boolean
+spellings. It identifies invalid fields without clearing other input; DAO
+parameter conversions and SQL date literal rules are unchanged. No auto-binding is
 enabled for programmatic opens or the existing DAO/datasheet proof. Calculated
 projections, joins, general parameters, insertion/deletion through limited
 queries and full Access dynaset behavior remain open.

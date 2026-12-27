@@ -4145,7 +4145,7 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
         predicateTokens[i].value=table;predicateTokens[i].kind=Token::Identifier;i+=2;
     }
     if(!formBindings.isEmpty()) {
-        // Only direct conjunctive type-proven field comparisons may use the
+        // Only logical combinations of direct type-proven field comparisons may use the
         // form-local parameter adapter. Do not interpret a parameter as
         // an identifier, function, Currency/Date unit, or arbitrary SQL.
         const auto strip=[](QVector<Token> value) {
@@ -4162,16 +4162,6 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
                 value=value.mid(1,value.size()-2);
             }
         };
-        const auto all=strip(predicateTokens);QVector<QVector<Token>> terms;
-        int depth=0,begin=0;
-        for(int i=0;i<all.size();++i) {
-            if(symbol(all[i],"("))++depth;
-            else if(symbol(all[i],")"))--depth;
-            else if(!depth && all[i].kind==Token::Word && all[i].value.compare("AND",Qt::CaseInsensitive)==0) {
-                terms.append(strip(all.mid(begin,i-begin)));begin=i+1;
-            }
-        }
-        terms.append(strip(all.mid(begin)));
         const auto types=sqliteColumnTypes(db,table);QSet<QString> seen;
         const auto field=[&](QVector<Token> part,const QString& binding,const QString& op,QString& matchedType) {
             part=strip(part);
@@ -4196,8 +4186,36 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
             if(part.size()==1 && part[0].kind==Token::Other && formBindings.contains(part[0].value))return part[0].value;
             return QString{};
         };
-        QVector<Token> checkedPredicate;
-        for(const auto& term:terms) {
+        if(predicateTokens.size()>4096)throw VbaRuntimeError(3251,"Editable parameter predicate exceeds the checked size");
+        int nodes=0;
+        std::function<QVector<Token>(QVector<Token>,int)> prove;
+        prove=[&](QVector<Token> term,int level)->QVector<Token> {
+            if(level>64 || ++nodes>256)throw VbaRuntimeError(3251,"Editable parameter predicate exceeds the checked nesting");
+            term=strip(std::move(term));
+            if(term.isEmpty())throw VbaRuntimeError(3251,"Empty editable parameter predicate");
+            const auto isWord=[](const Token& token,const QString& word){return token.kind==Token::Word && token.value.compare(word,Qt::CaseInsensitive)==0;};
+            // Split OR before AND, then prefix NOT, preserving comparison
+            // precedence and NULL semantics in the rendered physical SQL.
+            for(const QString op:{QString("OR"),QString("AND")}) {
+                int depth=0,begin=0;QVector<QVector<Token>> pieces;
+                for(int i=0;i<term.size();++i) {
+                    if(symbol(term[i],"("))++depth;
+                    else if(symbol(term[i],")"))--depth;
+                    else if(!depth && isWord(term[i],op)) {pieces.append(term.mid(begin,i-begin));begin=i+1;}
+                    if(depth<0)throw VbaRuntimeError(3251,"Unbalanced editable form predicate");
+                }
+                if(depth)throw VbaRuntimeError(3251,"Unbalanced editable form predicate");
+                if(!pieces.isEmpty()) {
+                    pieces.append(term.mid(begin));QVector<Token> result{{Token::Other,"("}};
+                    for(int i=0;i<pieces.size();++i) {if(i)result.append({Token::Word,op});result+=prove(pieces[i],level+1);}
+                    result.append({Token::Other,")"});return result;
+                }
+            }
+            if(isWord(term.front(),"NOT")) {
+                QVector<Token> result{{Token::Other,"("},{Token::Word,"NOT"}};
+                result+=prove(term.mid(1),level+1);result.append({Token::Other,")"});return result;
+            }
+            QVector<Token> checkedPredicate;
             int comparison=-1,depth=0;
             for(int i=0;i<term.size();++i) {
                 if(symbol(term[i],"("))++depth;
@@ -4216,7 +4234,6 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
             else if(!parameterLeft && !b.isEmpty() && field(left,b,term[comparison].value,matchedType))binding=b;
             else throw VbaRuntimeError(3251,"Editable parameter must compare to a matching physical field and supported operator");
             seen.insert(binding);
-            if(!checkedPredicate.isEmpty())checkedPredicate.append({Token::Word,"AND"});
             checkedPredicate.append({Token::Other,"("});
             const auto kind=parameterKinds.value(binding);
             if(kind=="date" || kind=="boolean" || kind=="currency") {
@@ -4232,8 +4249,9 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
                 checkedPredicate.append({Token::Other,","});checkedPredicate+=left;
                 checkedPredicate.append({Token::Other,","});checkedPredicate+=right;checkedPredicate.append({Token::Other,")"});
             } else checkedPredicate+=term;
-            checkedPredicate.append({Token::Other,")"});
-        }
+            checkedPredicate.append({Token::Other,")"});return checkedPredicate;
+        };
+        auto checkedPredicate=prove(predicateTokens,0);
         if(seen.size()!=formBindings.size())throw VbaRuntimeError(3251,"Every editable form parameter must be used in a checked predicate");
         predicateTokens=std::move(checkedPredicate);
         installJetSqlFunctions(db);

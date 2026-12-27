@@ -506,22 +506,58 @@ std::optional<QMap<QString,QVariant>> promptDocumentParameters(QWidget* parent,c
     auto* layout=new QVBoxLayout(&dialog);
     auto* description=new QLabel("Die Werte gelten für dieses geöffnete Dokument. NULL wird nur über die entsprechende Checkbox gewählt.",&dialog);description->setWordWrap(true);layout->addWidget(description);
     auto* scroll=new QScrollArea(&dialog);scroll->setWidgetResizable(true);auto* body=new QWidget(scroll);auto* rows=new QFormLayout(body);scroll->setWidget(body);layout->addWidget(scroll);
-    struct Input {QString key;QLineEdit* text;QCheckBox* null;};QList<Input> inputs;
+    struct Input {QString key,name,type;QLineEdit* text;QCheckBox* null;};QList<Input> inputs;
+    const auto normalize=[](QString text,const QString& type) {
+        if(type=="date" || type=="datetime") {
+            static const QRegularExpression german(R"(^([0-9]{2})\.([0-9]{2})\.([0-9]{4})(?: ([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?)?$)");
+            const auto match=german.match(text.trimmed());
+            if(match.hasMatch()) {
+                const QDate date(match.captured(3).toInt(),match.captured(2).toInt(),match.captured(1).toInt());
+                const QTime time(match.captured(4).toInt(),match.captured(5).toInt(),match.captured(6).toInt());
+                if(date.isValid() && time.isValid())return date.toString("yyyy-MM-dd")+" "+time.toString("HH:mm:ss");
+            }
+        } else if(type=="boolean" || type=="yesno") {
+            const auto spelling=text.trimmed().toCaseFolded();
+            if(spelling=="ja")return QString("true");if(spelling=="nein")return QString("false");
+        }
+        return text;
+    };
     for(const auto& parameter:plan.parameters) {
         auto* row=new QWidget(body);auto* line=new QHBoxLayout(row);line->setContentsMargins(0,0,0,0);
         auto* edit=new QLineEdit(row);edit->setObjectName("native-document-parameter-value");edit->setProperty("parameter_name",parameter.name);edit->setMaxLength(32768);line->addWidget(edit,1);
         auto* null=new QCheckBox("NULL",row);null->setObjectName("native-document-parameter-null");line->addWidget(null);
         QObject::connect(null,&QCheckBox::toggled,edit,&QLineEdit::setDisabled);
         auto* label=new QLabel(parameter.name+" ("+parameter.type+")",body);label->setTextFormat(Qt::PlainText);label->setWordWrap(true);label->setBuddy(edit);rows->addRow(label,row);
-        inputs.append({parameter.name.toCaseFolded(),edit,null});
+        QString hint;
+        if(parameter.type=="date" || parameter.type=="datetime")hint="TT.MM.JJJJ [HH:MM:SS] oder JJJJ-MM-TT";
+        else if(parameter.type=="boolean" || parameter.type=="yesno")hint="Ja / Nein, true / false oder 0 / -1";
+        else if(parameter.type=="currency")hint="Währungsbetrag, z. B. 12.3456";
+        if(!hint.isEmpty()) {edit->setPlaceholderText(hint);edit->setToolTip(hint);}
+        inputs.append({parameter.name.toCaseFolded(),parameter.name,parameter.type,edit,null});
     }
     auto* status=new QLabel(&dialog);status->setObjectName("native-document-parameter-status");status->setWordWrap(true);layout->addWidget(status);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);buttons->setObjectName("native-document-parameter-buttons");layout->addWidget(buttons);
     std::optional<QMap<QString,QVariant>> result;QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {
-        QMap<QString,QVariant> values;for(const auto& input:inputs) values.insert(input.key,input.null->isChecked()?QVariant{}:QVariant(input.text->text().isNull()?QStringLiteral(""):input.text->text()));
-        if(validate)validate(values);else (void)linaccess::bindAccessQueryParameters(plan,values);result=std::move(values);dialog.accept();
-    }catch(const std::exception&){status->setText("Mindestens ein Wert passt nicht zum deklarierten Parametertyp.");}});
+    const auto check=[&](const QMap<QString,QVariant>& values){if(validate)validate(values);else (void)linaccess::bindAccessQueryParameters(plan,values);};
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
+        QMap<QString,QVariant> values;for(const auto& input:inputs) values.insert(input.key,input.null->isChecked()?QVariant{}:QVariant(normalize(input.text->text().isNull()?QStringLiteral(""):input.text->text(),input.type)));
+        try {check(values);result=std::move(values);dialog.accept();}
+        catch(const std::exception&) {
+            // Identify the first independently invalid input without
+            // clearing any values or changing the explicit NULL choices.
+            QMap<QString,QVariant> isolated;for(const auto& input:inputs)isolated.insert(input.key,QVariant{});
+            for(const auto& input:inputs) {
+                if(input.null->isChecked())continue;
+                isolated[input.key]=values.value(input.key);
+                try {check(isolated);}catch(const std::exception&) {
+                    status->setText("Ungültiger Wert für „"+input.name+"“ ("+input.type+"). "+input.text->placeholderText());
+                    input.text->setFocus();input.text->selectAll();return;
+                }
+                isolated[input.key]=QVariant{};
+            }
+            status->setText("Mindestens ein Wert passt nicht zum deklarierten Parametertyp.");
+        }
+    });
     if(!inputs.isEmpty()) inputs.front().text->setFocus();dialog.exec();return result;
 }
 

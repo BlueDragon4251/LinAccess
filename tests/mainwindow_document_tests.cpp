@@ -4009,7 +4009,7 @@ End Sub)VBA");
     QTimer::singleShot(0,&window,[&] {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-query-designer");
         designer->findChild<QLineEdit*>("native-query-name")->setText("Native author typed parameter query");
-        designer->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("PARAMETERS firstDate DateTime, wanted YesNo; SELECT * FROM author_typed_parameter_probe WHERE firstDate<=stamp AND enabled=wanted ORDER BY id");
+        designer->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("PARAMETERS firstDate DateTime, wanted YesNo; SELECT * FROM author_typed_parameter_probe WHERE firstDate<=stamp AND (enabled=wanted OR NOT (enabled<>wanted)) ORDER BY id");
         designer->findChild<QPushButton*>("native-query-save")->click();
     });action(window,"+ Abfrage")->trigger();
     QTimer::singleShot(0,&window,[&] {
@@ -4034,9 +4034,15 @@ End Sub)VBA");
             }
             assert(date && wanted);
             auto* ok=dialog->findChild<QDialogButtonBox*>("native-document-parameter-buttons")->button(QDialogButtonBox::Ok);
-            date->setText("invalid-date");wanted->setText(reopen?"false":"true");ok->click();
-            assert(dialog->isVisible() && !dialog->findChild<QLabel*>("native-document-parameter-status")->text().isEmpty());
-            date->setText("2026-12-26");ok->click();
+            assert(date->placeholderText().contains("TT.MM.JJJJ") && wanted->placeholderText().contains("Ja / Nein"));
+            auto* status=dialog->findChild<QLabel*>("native-document-parameter-status");
+            date->setText("31.02.2026");wanted->setText(reopen?"Nein":"Ja");ok->click();
+            assert(dialog->isVisible() && status->text().contains("firstDate") && wanted->text()==(reopen?"Nein":"Ja"));
+            assert(dialog->focusWidget()==date && date->selectedText()==date->text());
+            date->setText(reopen?"2026-12-26":"26.12.2026 10:00:00");wanted->setText("invalid-boolean");ok->click();
+            assert(dialog->isVisible() && status->text().contains("wanted"));
+            assert(dialog->focusWidget()==wanted && wanted->selectedText()==wanted->text());
+            wanted->setText(reopen?"false":"Ja");ok->click();assert(!dialog->isVisible());
         });open("form","Native author typed parameter form");
         auto preview=locate("Native author typed parameter form");
         auto* note=preview->findChild<QLineEdit*>("access-control-note");auto* selector=preview->findChild<QComboBox*>("access-record-selector");
