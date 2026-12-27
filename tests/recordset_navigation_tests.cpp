@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QJsonDocument>
 #include <QMap>
 #include <QRegularExpression>
 #include <QComboBox>
@@ -170,17 +171,92 @@ End Sub
         assert(preview.executeProcedure("DeleteRow",args).errorNumber==2046);
         assert(preview.executeProcedure("EnableDynaset",args).status==VbaExecutionStatus::Completed);
         assert(root->member("RecordsetType",{}).asNumber()==0 && !editor->isReadOnly() && model->item(0)->isEnabled());
+        auto oldClone=root->member("RecordsetClone",{}).object;
+        oldClone->member("FindFirst",{VbaValue::string("id=2")});const auto secondBookmark=oldClone->member("Bookmark",{});
+        root->assign("RecordsetType",VbaValue::numeric(0));root->assign("Bookmark",secondBookmark);assert(editor->text()=="second");
+        oldClone->member("FindFirst",{VbaValue::string("id=1")});root->assign("Bookmark",oldClone->member("Bookmark",{}));
         label->assign("Value",VbaValue::string("blocked"));
         assert(preview.executeProcedure("EnableSnapshot",args).errorNumber==2501 && editor->text()=="blocked" && !editor->isReadOnly());
         label->assign("Value",VbaValue::string("saved"));
         assert(preview.executeProcedure("EnableSnapshot",args).status==VbaExecutionStatus::Completed);
         assert(root->member("RecordsetType",{}).asNumber()==2 && editor->isReadOnly() && editor->text()=="saved");
+        error=0;try {root->assign("Bookmark",secondBookmark);}catch(const VbaRuntimeError& e){error=e.number;}assert(error!=0 && editor->text()=="saved");
+        auto freshClone=root->member("RecordsetClone",{}).object;freshClone->member("FindFirst",{VbaValue::string("id=2")});
+        root->assign("Bookmark",freshClone->member("Bookmark",{}));assert(editor->text()=="second");
+
         assert(query.exec("SELECT label FROM snapshot_probe WHERE id=1") && query.next() && query.value(0).toString()=="saved");query.finish();
         assert(preview.close());
         AccessFormPreview reopened(packet.name,packet.layout,packet.code,db);
         assert(reopened.hasDataSource() && makePreviewFormObject(reopened)->member("RecordsetType",{}).asNumber()==2);
         assert(reopened.close());
         assert(query.exec("DROP TABLE snapshot_probe"));query.finish();
+    }
+    // Explicit native SELECT-star form editing: only the current physical
+    // record in the exact checked query, never append/delete/re-target.
+    {
+        assert(query.exec("CREATE TABLE query_form_probe(id INTEGER PRIMARY KEY,active INTEGER,label TEXT)"));
+        assert(query.exec("CREATE TABLE other_query_form_probe(id INTEGER PRIMARY KEY,active INTEGER,label TEXT)"));
+        assert(query.exec("INSERT INTO query_form_probe VALUES(1,0,'hidden'),(2,1,'second'),(3,1,'third')"));
+        assert(query.exec("INSERT INTO other_query_form_probe VALUES(2,1,'untouched')"));
+        assert(query.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));
+        const auto definitionSql=[&](QString text){
+            assert(query.prepare("INSERT OR REPLACE INTO _la_objects VALUES('query','Editable choice',?)"));
+            query.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql",text}}).toJson(QJsonDocument::Compact)));
+            assert(query.exec());query.finish();
+        };
+        const QString source="SELECT * FROM query_form_probe WHERE active=1 ORDER BY id DESC";
+        definitionSql(source);
+        const auto data=[&](const QString& name,int id) {
+            assert(query.prepare("SELECT label FROM "+name+" WHERE id=?"));query.addBindValue(id);assert(query.exec() && query.next());const auto value=query.value(0).toString();query.finish();return value;
+        };
+        QJsonObject definition{{"table","Editable choice"},{"fields",QJsonArray{"id","active","label"}},
+            {"form_options",NativeFormOptions{true,false,false,false}.definition()}};
+        auto packet=nativeStoredForm("Editable query form",definition,db);
+        assert(parseAccessFormLayout(QString::fromUtf8(packet.layout)).nativeQueryUpdateOnly);
+        AccessFormPreview preview(packet.name,packet.layout,packet.code,db);preview.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);
+        auto controls=makePreviewControlsObject(preview);
+        const auto label=controls->member("Item",{VbaValue::string("label")}).object;
+        const auto active=controls->member("Item",{VbaValue::string("active")}).object;
+        auto* editor=preview.findChild<QLineEdit*>("access-control-label");auto* idEditor=preview.findChild<QLineEdit*>("access-control-id");
+        auto* selector=preview.findChild<QComboBox*>("access-record-selector");auto* items=qobject_cast<QStandardItemModel*>(selector->model());
+        assert(preview.hasDataSource() && selector->count()==3 && editor->text()=="third" && !editor->isReadOnly() && idEditor->isReadOnly() && !items->item(0)->isEnabled());
+        const auto fails=[&](const std::function<void()>& f,int expected){int error=0;try{f();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+        fails([&]{root->assign("AllowAdditions",VbaValue::logical(true));},3251);
+        fails([&]{root->assign("AllowDeletions",VbaValue::logical(true));},3251);
+        fails([&]{root->assign("DataEntry",VbaValue::logical(true));},3251);
+        fails([&]{root->assign("FilterOn",VbaValue::logical(true));},3251);
+        fails([&]{root->assign("OrderByOn",VbaValue::logical(true));},3251);
+        fails([&]{root->assign("RecordSource",VbaValue::string("other_query_form_probe"));},3251);
+        fails([&]{controls->member("Item",{VbaValue::string("id")}).object->assign("Value",VbaValue::numeric(88));},2448);
+        label->assign("Value",VbaValue::string("saved-third"));root->assign("Dirty",VbaValue::logical(false));
+        assert(data("query_form_probe",3)=="saved-third" && data("query_form_probe",1)=="hidden");
+        active->assign("Value",VbaValue::numeric(0));root->assign("Dirty",VbaValue::logical(false));
+        assert(selector->count()==2 && idEditor->text()=="2" && editor->text()=="second");
+        assert(query.exec("UPDATE query_form_probe SET label='external' WHERE id=2"));query.finish();
+        label->assign("Value",VbaValue::string("stale edit"));
+        fails([&]{root->assign("Dirty",VbaValue::logical(false));},2501);assert(data("query_form_probe",2)=="external");
+        root->member("Undo",{});root->member("Requery",{});assert(editor->text()=="external");
+        label->assign("Value",VbaValue::string("fresh edit"));root->assign("Dirty",VbaValue::logical(false));assert(data("query_form_probe",2)=="fresh edit");
+        label->assign("Value",VbaValue::string("wrong source"));
+        definitionSql("SELECT * FROM other_query_form_probe WHERE active=1 ORDER BY id DESC");
+        fails([&]{root->assign("Dirty",VbaValue::logical(false));},2501);
+        assert(data("query_form_probe",2)=="fresh edit" && data("other_query_form_probe",2)=="untouched");
+        root->member("Undo",{});definitionSql(source);root->member("Requery",{});
+        label->assign("Value",VbaValue::string("stale schema"));
+        assert(query.exec("CREATE TABLE query_form_schema_marker(v INTEGER)"));query.finish();
+        fails([&]{root->assign("Dirty",VbaValue::logical(false));},2501);assert(data("query_form_probe",2)=="fresh edit");
+        root->member("Undo",{});assert(query.exec("DROP TABLE query_form_schema_marker"));query.finish();root->member("Requery",{});
+        root->assign("RecordsetType",VbaValue::numeric(2));assert(editor->isReadOnly());
+        root->assign("RecordsetType",VbaValue::numeric(0));assert(!editor->isReadOnly());
+        assert(preview.close());
+        auto readonly=definition;readonly.remove("form_options");
+        assert(!parseAccessFormLayout(QString::fromUtf8(nativeStoredForm("Default query read only",readonly,db).layout)).nativeQueryUpdateOnly);
+        auto subset=definition;subset.insert("table","SELECT id,active,label FROM query_form_probe");
+        fails([&]{(void)nativeStoredForm("Unsupported query projection",subset,db);},3251);
+        assert(query.exec("DROP TABLE _la_objects"));query.finish();
+        assert(query.exec("DROP TABLE query_form_probe"));query.finish();
+        assert(query.exec("DROP TABLE other_query_form_probe"));query.finish();
     }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"

@@ -110,6 +110,7 @@ private:
     bool saveRecord();
     void checkPhysicalRecordSource() const;
     QString physicalRowIdentity() const;
+    QSet<QString> protectedFormFields() const;
     QVariant boundFieldSqlValue(const linaccess::VbaValue& value,const QString& field,const QString& type) const;
     void setTimerInterval(int interval);
     void navigateFormRecord(int action,int offset);
@@ -265,7 +266,8 @@ private:
     int renderedControls_{};
     bool dataSourceAvailable_{};
     bool directTable_{};
-    QString recordIdentity_;
+    QString recordIdentity_,physicalFormTable_,queryWriteSql_,queryWritePredicate_,queryWriteOrdering_;
+    qint64 queryWriteSchemaVersion_{};
     bool openCancelled_{};
     bool opened_{};
     bool hasActivated_{};

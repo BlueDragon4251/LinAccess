@@ -3760,6 +3760,51 @@ End Sub)VBA");
     assert(window.deleteDatabaseObject(2,"Native author snapshot").value("error").toInt()==0);
     assert(check.exec("SELECT v FROM author_mode_probe ORDER BY rowid") && check.next() && check.value(0).toString()=="existing" && check.next() && check.value(0).toString()=="new session row" && !check.next());check.finish();
     assert(check.exec("DROP TABLE author_mode_probe"));check.finish();
+    assert(check.exec("CREATE TABLE author_query_edit_probe(id INTEGER PRIMARY KEY,active INTEGER,label TEXT)"));
+    assert(check.exec("INSERT INTO author_query_edit_probe VALUES(1,0,'hidden'),(2,1,'second'),(3,1,'third')"));check.finish();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-query-designer");
+        designer->findChild<QLineEdit*>("native-query-name")->setText("Native author editable query");
+        designer->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("SELECT * FROM author_query_edit_probe WHERE active=1 ORDER BY id DESC");
+        designer->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native author editable query form");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("Native author editable query");
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            auto* edits=dialog->findChild<QCheckBox*>("native-form-option-edits");
+            auto* additions=dialog->findChild<QCheckBox*>("native-form-option-additions");
+            auto* deletions=dialog->findChild<QCheckBox*>("native-form-option-deletions");
+            assert(edits && additions && deletions && !edits->isChecked() && !additions->isChecked() && !deletions->isChecked());
+            edits->setChecked(true);additions->setChecked(true);
+            auto* ok=dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok);ok->click();
+            assert(dialog->isVisible() && !dialog->findChild<QLabel*>("native-form-options-status")->text().isEmpty());
+            additions->setChecked(false);ok->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    for(int reopen=0;reopen<2;++reopen) {
+        open("form","Native author editable query form");auto preview=locate("Native author editable query form");auto root=makePreviewFormObject(*preview);
+        auto* field=preview->findChild<QLineEdit*>("access-control-label");auto* selector=preview->findChild<QComboBox*>("access-record-selector");
+        assert(preview->hasDataSource() && field && selector && !field->isReadOnly() && selector->count()==3 && field->text()==(reopen?"changed in GUI":"third"));
+        assert(root->member("AllowEdits",{}).truthy() && !root->member("AllowAdditions",{}).truthy() && !root->member("AllowDeletions",{}).truthy());
+        int error=0;try{makePreviewApplicationObject(*preview)->member("DoCmd",{}).object->member("RunCommand",{VbaValue::integer(223)});}catch(const VbaRuntimeError& e){error=e.number;}assert(error==2046);
+        error=0;try{makePreviewApplicationObject(*preview)->member("DoCmd",{}).object->member("RunCommand",{VbaValue::integer(28)});}catch(const VbaRuntimeError& e){error=e.number;}assert(error==2046);
+        if(!reopen) {
+            field->setFocus();field->selectAll();QTest::keyClicks(field,"changed in GUI");
+            QTest::mouseClick(preview->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+            assert(!preview->hasUnsavedChanges() && field->text()=="changed in GUI");
+        }
+        assert(preview->close());dispose();
+    }
+    assert(check.exec("SELECT label FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.next() && check.value(0).toString()=="second" && check.next() && check.value(0).toString()=="changed in GUI" && !check.next());check.finish();
+    assert(window.deleteDatabaseObject(2,"Native author editable query form").value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(1,"Native author editable query").value("error").toInt()==0);
+    assert(check.exec("DROP TABLE author_query_edit_probe"));check.finish();
+
     // Bound field properties are now actual designer controls, not only
     // inherited table metadata. The tests use existing author data unchanged.
     const auto editFields=[&](QDialog* designer,bool form) {

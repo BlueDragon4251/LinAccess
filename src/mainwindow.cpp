@@ -288,13 +288,15 @@ std::optional<QJsonObject> editSourceView(QWidget* owner,const QJsonObject& prio
     }catch(const std::exception& error) {status->setText(QString::fromUtf8(error.what()));}});
     dialog.exec();return result;
 }
-std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& prior,bool writable,const std::function<void(const linaccess::NativeFormOptions&)>& validate) {
+std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& prior,bool writable,bool writableQuery,const std::function<void(const linaccess::NativeFormOptions&)>& validate) {
     const auto initial=linaccess::nativeFormOptions(prior.isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(prior),writable);
     QDialog dialog(owner);dialog.setObjectName("native-form-options-dialog");dialog.setWindowTitle("Formular: Dateneingabe und Bearbeitung");dialog.resize(540,405);
-    auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Diese Einstellungen gelten beim Öffnen des Formulars. Sie sind keine Datenbank-Zugriffsrechte: VBA kann Felder bearbeiten und OpenForm kann den Eingabemodus überschreiben. Abfrageformulare unterstützen hier nur Lesen.",&dialog);help->setWordWrap(true);layout->addWidget(help);
+    auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Diese Einstellungen gelten beim Öffnen des Formulars. Sie sind keine Datenbank-Zugriffsrechte: VBA kann Felder bearbeiten und OpenForm kann den Eingabemodus überschreiben. Eine geprüfte Einzeltabellen-Abfrage erlaubt ausdrücklich vorhandene Datensätze zu ändern, aber keine neuen oder gelöschten Datensätze.",&dialog);help->setWordWrap(true);layout->addWidget(help);
     const auto checkbox=[&](const QString& name,const QString& label,bool checked) {
         auto* box=new QCheckBox(label,&dialog);box->setObjectName(name);box->setChecked(checked);layout->addWidget(box);return box;
     };
+    if(!writable && !writableQuery) help->setText("Diese Datenquelle kann im Formular nur gelesen werden.");
+    if(writableQuery) help->setText("Geprüfte Einzeltabellen-Abfrage: vorhandene Datensätze können bearbeitet werden. Neue und gelöschte Datensätze sowie zusätzliche Formularfilter/Sortierung werden noch nicht unterstützt.");
     auto* edits=checkbox("native-form-option-edits","Vorhandene Datensätze bearbeiten",initial.edits);
     auto* additions=checkbox("native-form-option-additions","Neue Datensätze hinzufügen",initial.additions);
     auto* deletions=checkbox("native-form-option-deletions","Bestehende Datensätze löschen (auch Bearbeiten erforderlich)",initial.deletions);
@@ -3611,10 +3613,11 @@ void MainWindow::editForm(const QString& existingName) {
     connect(formOptionsButton,&QPushButton::clicked,&dialog,[this,&dialog,source,startView,formOptions,checkProject,history] {
         try {
             checkProject();const auto captured=source->currentText();const bool writable=linaccess::nativeFormWritableTable(db_,captured);
-            const auto result=editFormOptions(&dialog,*formOptions,writable,[&](const auto& settings) {
+            const bool writableQuery=!writable && linaccess::nativeFormWritableQuery(db_,captured);
+            const auto result=editFormOptions(&dialog,*formOptions,writable,writableQuery,[&](const auto& settings) {
                 checkProject();if(source->currentText()!=captured || linaccess::nativeFormWritableTable(db_,captured)!=writable) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");
                 const auto view=linaccess::nativeSourceView(startView->isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(*startView));
-                linaccess::validateNativeFormOptions(settings,writable,view);
+                linaccess::validateNativeFormOptions(settings,writable,view,writableQuery && linaccess::nativeFormWritableQuery(db_,captured));
             });
             checkProject();if(result && *result!=*formOptions) {*formOptions=*result;dialog.setWindowModified(true);if(history) history->record();}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}

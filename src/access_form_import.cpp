@@ -392,6 +392,10 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "Filter") form.filter = value;
             else if (key == "OrderBy") form.orderBy = value;
             else if (key == "OrderByOn" || key == "OrderByOnLoad") form.orderByOnLoad = accessBoolean(value,false);
+            else if (key == "LinAccessQueryUpdateOnly" && current.type=="Form") {
+                if(value!="1") throw std::runtime_error("Invalid native query update option");
+                form.nativeQueryUpdateOnly=true;
+            }
             else if (key == "RecordsetType" && current.type=="Form") {
                 bool valid=false;const auto mode=value.toInt(&valid);
                 if(!valid || mode<0 || mode>2) throw std::runtime_error("Invalid imported RecordsetType");

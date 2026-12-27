@@ -118,7 +118,20 @@ The exact-commit Linux matrix is still the acceptance gate.
 The native form designer's **Dateneingabe und Bearbeitung** editor stores
 versioned user-facing AllowEdits, AllowAdditions, AllowDeletions and DataEntry
 properties and supports undo/redo and reopening. Existing forms without these
-settings retain the previous defaults; saved query sources remain read-only.
+settings retain the previous defaults; saved query sources are read-only by default.
+An explicitly authored AllowEdits-only form may use a checked, single physical
+keyed-table SELECT-star query (including a supported WHERE and physical
+ORDER BY). The native query form updates only existing selected records:
+primary/AutoNumber fields are locked, new/delete/DataEntry and additional
+form filters/sort or runtime RecordSource changes are refused. The raw saved
+query, table identity, schema generation and physical predicate are checked
+again inside a savepoint. The UPDATE also matches the original field values
+and the selected physical predicate, refusing concurrent or stale records
+instead of overwriting them. A record that leaves the source predicate
+disappears on reload without presenting an editable new-row placeholder.
+Snapshot mode remains read-only. General projections, expressions, joins,
+parameters, editable query insertion/deletion and full Access dynaset
+behavior remain open.
 Physical ACE attachment parent snapshots are also read-only form sources;
 the designer defaults their edit/add/delete options to off and rejects
 explicit writable options. Runtime permissions cannot override the archive
@@ -163,8 +176,8 @@ recreates the recordset, starting at its first available record. The selected
 mode is not persisted by VBA. ACE snapshots and read-only query sources do
 not become editable merely by selecting Dynaset. Imported mode 1 retains
 the existing bounded table/query behavior; inconsistent-update semantics,
-snapshot/dynaset query updateability and Windows event/position parity
-remain unimplemented. This is based on the [Access 2003 RecordsetType
+general snapshot/dynaset query updateability and Windows event/position parity
+remain unimplemented (the explicit native SELECT-star update-only scope is described above). This is based on the [Access 2003 RecordsetType
 reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173230(v=office.11)),
 not a Windows execution oracle.
 
