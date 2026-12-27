@@ -78,7 +78,7 @@ End Sub
 void testCustomListCallbacks(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery sql(db);assert(sql.exec("CREATE TABLE list_callback_events(control TEXT,code INTEGER,r INTEGER,c INTEGER)"));
-    assert(sql.exec("CREATE TABLE callback_records(id INTEGER PRIMARY KEY,choice INTEGER)"));assert(sql.exec("INSERT INTO callback_records VALUES(1,100)"));
+    assert(sql.exec("CREATE TABLE callback_records(id INTEGER PRIMARY KEY,choice INTEGER)"));assert(sql.exec("INSERT INTO callback_records VALUES(1,100),(2,200)"));
     assert(sql.exec("CREATE TABLE IF NOT EXISTS main._la_objects(kind TEXT,name TEXT,definition TEXT,UNIQUE(kind,name))"));sql.finish();
     const QString code=R"VBA(Public Function NativeChoiceCallback(fld As Control, id As Variant, row As Variant, col As Variant, code As Variant) As Variant
 Static serial As Long
@@ -96,6 +96,7 @@ Case acLBGetColumnCount
 Case acLBGetColumnWidth
     If col=1 Then NativeChoiceCallback=1440 Else NativeChoiceCallback=0
 Case acLBGetValue
+    If fld.Parent.Tag="fail-refresh" Then Err.Raise 5
     Select Case col
     Case 0
         NativeChoiceCallback=CLng(row+100)
@@ -142,6 +143,23 @@ Case acLBEnd
     CurrentDb.Execute "INSERT INTO list_callback_events VALUES ('recursive',9,0,0)"
 End Select
 End Function
+Public Function MovingChoiceCallback(fld As Control, id As Variant, row As Variant, col As Variant, code As Variant) As Variant
+Select Case code
+Case acLBInitialize
+    MovingChoiceCallback=True
+Case acLBOpen
+    MovingChoiceCallback=1
+Case acLBGetRowCount, acLBGetColumnCount
+    MovingChoiceCallback=1
+Case acLBGetColumnWidth
+    MovingChoiceCallback=-1
+Case acLBGetValue
+    DoCmd.GoToRecord , , acNext
+    MovingChoiceCallback=999
+Case acLBEnd
+    CurrentDb.Execute "INSERT INTO list_callback_events VALUES ('moving',9,0,0)"
+End Select
+End Function
 )VBA";
     sql.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES('module','CustomListFixture',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba",code}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
     const auto count=[&](const QString& name,int code,int total){sql.prepare("SELECT count(*) FROM list_callback_events WHERE control=? AND code=?");sql.addBindValue(name);sql.addBindValue(code);assert(sql.exec()&&sql.next()&&sql.value(0).toInt()==total);sql.finish();};
@@ -183,6 +201,14 @@ Top =2300
 Width =3000
 Height =300
 End
+Begin ComboBox
+Name ="MovingCombo"
+RowSourceType ="MovingChoiceCallback"
+ColumnCount =1
+Top =2700
+Width =3000
+Height =300
+End
 End
 End
 )FORM";
@@ -209,10 +235,30 @@ End
     combo->member("Dropdown",{});QApplication::processEvents();auto* view=qobject_cast<QTreeView*>(comboWidget->view());assert(view&&view->isVisible());
     QTest::qWait(QApplication::doubleClickInterval()+20);QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,view->visualRect(view->model()->index(1,1)).center());QApplication::processEvents();
     assert(combo->member("Value",{}).asNumber()==101&&preview.hasUnsavedChanges());root->assign("Dirty",VbaValue::logical(false));
-    assert(sql.exec("SELECT choice FROM callback_records")&&sql.next()&&sql.value(0).toInt()==101);sql.finish();
-    root->assign("Tag",VbaValue::string("hold"));assert(!preview.close());count("DynamicList",9,1);count("DynamicCombo",9,0);
+    assert(sql.exec("SELECT choice FROM callback_records WHERE id=1")&&sql.next()&&sql.value(0).toInt()==101);sql.finish();
+    // A real selected caption differs from its stored numeric key. Requery
+    // must keep the actual key, not try to convert that caption to a number.
+    combo->member("Requery",{});
+    assert(combo->member("Value",{}).asNumber()==101&&!preview.hasUnsavedChanges());
+    count("DynamicCombo",0,2);count("DynamicCombo",9,1);
+    root->assign("Tag",VbaValue::string("fail-refresh"));number=0;
+    try{list->member("Requery",{});}catch(const VbaRuntimeError& error){number=error.number;}
+    assert(number==5&&listWidget->model()->rowCount()==0&&!preview.hasUnsavedChanges());
+    count("DynamicList",9,3);number=0;
+    try{combo->member("Requery",{});}catch(const VbaRuntimeError& error){number=error.number;}
+    assert(number==5&&comboWidget->count()==0&&combo->member("Value",{}).asNumber()==101&&!preview.hasUnsavedChanges());
+    count("DynamicCombo",9,3);
+    root->assign("Tag",VbaValue::string("release"));
+    list->member("Requery",{});combo->member("Requery",{});
+    assert(list->member("ListCount",{}).asNumber()==2&&combo->member("Value",{}).asNumber()==101&&!preview.hasUnsavedChanges());
+    auto moving=root->objectMember("MovingCombo",{}).object;number=0;
+    try{moving->member("ListCount",{});}catch(const VbaRuntimeError& error){number=error.number;}
+    assert(number==3420);count("moving",9,1);
+    assert(root->member("CurrentRecord",{}).asNumber()==2);
+    assert(sql.exec("SELECT choice FROM callback_records WHERE id=2")&&sql.next()&&sql.value(0).toInt()==200);sql.finish();
+    root->assign("Tag",VbaValue::string("hold"));assert(!preview.close());count("DynamicList",9,3);count("DynamicCombo",9,3);
     root->assign("Tag",VbaValue::string("release"));assert(!preview.hasUnsavedChanges()&&preview.close());
-    count("DynamicList",9,2);count("DynamicCombo",9,1);count("fail",9,1);count("recursive",9,1);
+    count("DynamicList",9,4);count("DynamicCombo",9,4);count("fail",9,1);count("recursive",9,1);
     assert(sql.exec("DELETE FROM main._la_objects WHERE kind='module' AND name='CustomListFixture'"));sql.finish();
 }
 

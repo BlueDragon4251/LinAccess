@@ -108,3 +108,13 @@ changes neither runner class nor build/test targets, compiler cache policy,
 fixtures, package checks or the CTest partition. It is an acceleration
 candidate; actual CI wall-time comparisons remain necessary before claiming
 a measured saving. See [standard public runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+
+In the subsequent full Linux matrix run 52183808080, all three runners
+logged four available CPU cores, at least 14.10 GiB of memory headroom,
+and four compiler workers. Build steps took 298 s (Ubuntu), 357 s
+(Debian 12), and 322 s (Debian 13), versus 526/457/373 s in the preceding
+matrix. These are observed build-step reductions of approximately
+43%/22%/14%, not a controlled single-variable comparison; source changes,
+runner conditions and cache hits differ. The complete 3-test and 46-test
+partitions, native package and installed-backend checks passed on all
+three runners. [Verified matrix](https://github.com/BlueDragon4251/LinAccess/actions/runs/52183808080).

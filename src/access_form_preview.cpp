@@ -3922,7 +3922,26 @@ void AccessFormPreview::requeryControl(std::string_view name) {
     if(list && list->multiSelectMode()==1 && !list->selectedRows().isEmpty()) throw linaccess::VbaRuntimeError(3251,"Simple-mode selection preservation on Requery is not implemented");
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     const auto key=target.toCaseFolded();
-    if(rowSourceCallbackEnds_.contains(key)){widget->setProperty("la_rows_loaded",false);endRowSourceCallback(key);}
+    const bool replacingCallback=rowSourceCallbackEnds_.contains(key);
+    bool replacementPublished=false;
+    const auto invalidateEndedModel=qScopeGuard([&]{
+        if(!replacingCallback||replacementPublished)return;
+        // The old VBA session can no longer back selectable rows. Capture the
+        // actual bound value (not its displayed caption) before dropping it.
+        const QSignalBlocker blocked(widget);
+        const auto value=textOf(widget);const bool null=widget->property("la_null").toBool();
+        const bool modified=combo&&combo->isEditable()&&combo->lineEdit()->isModified();
+        auto* empty=new QStandardItemModel(widget);
+        if(list)list->setModel(empty);else combo->setModel(empty);
+        widget->setProperty("la_rows_loaded",false);
+        widget->setProperty("la_row_columns",QStringList{});
+        widget->setProperty("la_row_types",QStringList{});
+        widget->setProperty("la_row_bound_type",QString{});
+        widget->setProperty("la_header_rows",0);
+        setText(widget,value,null);widget->setProperty("la_null",null);
+        if(combo&&combo->isEditable())combo->lineEdit()->setModified(modified);
+    });
+    if(replacingCallback)endRowSourceCallback(key);
     for (const auto& control : layout_.controls) {
         if (control.name.compare(target,Qt::CaseInsensitive)!=0) continue;
         const auto source = control.rowSource.trimmed();
@@ -4053,6 +4072,7 @@ void AccessFormPreview::requeryControl(std::string_view name) {
         applyForeColor(widget,control);
         if(list && list->multiSelectMode()) { pendingControls_.remove(target); editOriginals_.remove(target); }
         if(finish){rowSourceCallbackEnds_.insert(key,std::move(finish));finish={};}
+        replacementPublished=true;
         return;
     }
 }

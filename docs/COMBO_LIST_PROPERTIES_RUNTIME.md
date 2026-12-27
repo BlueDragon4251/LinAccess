@@ -169,3 +169,13 @@ Linked subforms, callback-driven headings, nondefault per-cell formatting,
 mixed column types, exact Windows lazy callback scheduling and forced
 teardown behavior are not implemented or claimed.
 See [Access 2003 callback function](https://learn.microsoft.com/en-us/previous-versions/office/aa196557(v=office.11)).
+
+Replacement Requery keeps the actual bound key rather than confusing it
+with the selected display caption. If a replacement fails after ending the
+old callback session, the old choices cease to be selectable: the model is
+cleared without marking the record dirty, and the bound value or editable
+draft remains available for recovery. Actual ComboBox/ListBox failure and
+recovery tests assert exact End counts. A callback that navigates to another
+physical record while supplying a value is rejected; its navigation is not
+pretended to have rolled back, and the new record is not silently assigned
+the rejected callback value.
