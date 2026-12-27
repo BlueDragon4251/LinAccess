@@ -16,7 +16,7 @@ export XDG_CACHE_HOME="$scratch/cache" QT_QPA_PLATFORM=xcb
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 project="$scratch/Project # check.linaccess"
 # An independent SQLite writer creates an ordinary on-disk native project.
-# A startup macro has an unmistakable write effect if run, which the
+# A startup macro and configured native form have unmistakable write effects if run, which the
 # desktop-file launch must bypass; no test corpus or personal data.
 python3 - "$project" <<'PY'
 import json, sqlite3, sys
@@ -30,6 +30,9 @@ with sqlite3.connect(sys.argv[1]) as db:
     """)
     macro = {"version":1,"actions":[{"action":"RunSQL","arguments":["INSERT INTO launch_probe VALUES(2,'unexpected startup')"]}]}
     db.execute("INSERT INTO _la_objects VALUES('macro','AutoExec',?)", (json.dumps(macro),))
+    form = {"table":"","fields":[],"vba":"Private Sub Form_Load()\nCurrentDb.Execute \"INSERT INTO launch_probe VALUES(3,'unexpected startup form')\"\nEnd Sub\n"}
+    db.execute("INSERT INTO _la_objects VALUES('form','Launch probe form',?)",(json.dumps(form),))
+    db.execute("INSERT INTO _la_objects VALUES('project_settings','startup',?)",(json.dumps({"version":1,"form":"Launch probe form"}),))
 PY
 check_mapped_project() {
 local project=$1 before after opened tree wid props info attempt
@@ -111,4 +114,4 @@ printf 'Not a project' > "$scratch/invalid.linaccess"
 invalid=$(sha256sum "$scratch/invalid.linaccess")
 if "$binary" --check-project "$scratch/invalid.linaccess"; then exit 1;fi
 [[ "$invalid" == "$(sha256sum "$scratch/invalid.linaccess")" ]]
-echo 'Packaged native project GUI opened the exact existing file without running AutoExec.'
+echo 'Packaged native project GUI opened the exact existing file without running AutoExec or the configured start form.'

@@ -1331,6 +1331,20 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
     }
     {
         assert(query.exec("SAVEPOINT original_login_boundary"));
+        // The archived MDB and this Access 11.0 bridge are separate source
+        // snapshots. Do not copy any login row between them.
+        QFile loginSource(mdb);assert(loginSource.open(QIODevice::ReadOnly));
+        QCryptographicHash sourceHash(QCryptographicHash::Sha256);assert(sourceHash.addData(&loginSource));loginSource.close();
+        const auto mdbFingerprint=sourceHash.result().toHex();
+        QFile manifest(directory.filePath("manifest.json"));assert(manifest.open(QIODevice::ReadOnly));
+        const auto declared=QJsonDocument::fromJson(manifest.readAll()).object().value("source").toObject().value("sha256").toString().toLatin1().toLower();
+        assert(declared=="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102");
+        const auto countLogin=[&](const QString& table,const QString& where=QString{}) {
+            QSqlQuery rows(db);assert(rows.exec("SELECT COUNT(*) FROM "+table+where) && rows.next());return rows.value(0).toInt();
+        };
+        const int loginBefore=countLogin("tblAnmeldung"),positiveBefore=countLogin("tblAnmeldung"," WHERE AnmeldeID>0"),journalBefore=countLogin("tblAnmeldejournal");
+        if(mdbFingerprint=="fd3cc0c4613348152d6d8f694bcd51f0fe941129180dbbcffcb42fda4f2a3f5b") assert(loginBefore==1);
+        else if(mdbFingerprint==declared) assert(loginBefore==0);
         QByteArray loginCode,loginLayout; QString loginName;
         for (const auto& entry:objects) {
             const auto artifact=entry.toObject();
@@ -1351,6 +1365,12 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
         projectWindow.menuBar()->addMenu("Project")->addAction(toolbar->actions().first());
         AccessFormPreview login(loginName,loginLayout,loginCode,db,&projectWindow); login.show();
         QApplication::setActiveWindow(&login); QApplication::processEvents();
+        const auto opened=login.eventResult("OnOpen");
+        assert(opened && opened->status==linaccess::VbaExecutionStatus::Completed);
+        const int afterOpen=countLogin("tblAnmeldung");
+        std::cout<<"Original login Form_Open status="<<static_cast<int>(opened->status)<<", error="<<opened->errorNumber<<", line="<<opened->line
+                 <<", prior rows="<<loginBefore<<", after open="<<afterOpen<<", matching positive ids="<<positiveBefore<<'\n';
+        assert(afterOpen==loginBefore-positiveBefore && countLogin("tblAnmeldejournal")==journalBefore);
         auto loginObject=makePreviewFormObject(login);
         auto user=loginObject->member("Controls",{linaccess::VbaValue::string("user")}).object;
         user->member("Requery",{});
@@ -1372,9 +1392,13 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
         std::cerr<<"Original login source-column boundary: status="<<static_cast<int>(outcome.status)<<", error="<<outcome.errorNumber<<", line="<<outcome.line<<", dialogs="<<unexpected<<'\n';
         assert(outcome.status==linaccess::VbaExecutionStatus::Error && outcome.errorNumber==5 && outcome.line==34);
         assert(login.isVisible() && unexpected==0);
+        // The source-column error must precede both login writes. Do not
+        // execute the valid-input branch by altering the original layout.
+        assert(countLogin("tblAnmeldung")==afterOpen && countLogin("tblAnmeldejournal")==journalBefore);
         dismiss.stop();
         assert(AccessFormPreview::closeProjectDocuments(db));
         assert(query.exec("ROLLBACK TO original_login_boundary")); assert(query.exec("RELEASE original_login_boundary"));
+        assert(countLogin("tblAnmeldung")==loginBefore && countLogin("tblAnmeldejournal")==journalBefore);
     }
     testOriginalKeyboardEvents(directory,objects,db);
     testOriginalTabOrder(directory,objects,db);

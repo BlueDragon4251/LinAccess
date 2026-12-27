@@ -11,6 +11,7 @@
 #include "native_field_defaults.hpp"
 #include "mainwindow.hpp"
 #include "native_project_file.hpp"
+#include "native_project_startup.hpp"
 #include "native_designer_dialog.hpp"
 #include "native_macro.hpp"
 #include "native_module_debugger.hpp"
@@ -535,6 +536,38 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     });
     auto* toolsMenu=menuBar()->addMenu("E&xtras");
     auto* capabilities=toolsMenu->addAction("Kompatibilität und Ausführungsbeobachtungen…");capabilities->setObjectName("project-capabilities");connect(capabilities,&QAction::triggered,this,[this] {if(hasProject()) showNativeCapabilityReport(this,db_);});
+    auto* startupOptions=toolsMenu->addAction("Projekt-Startoptionen...");startupOptions->setObjectName("native-project-startup");
+    startupOptions->setEnabled(false);
+    connect(toolsMenu,&QMenu::aboutToShow,this,[this,startupOptions] {startupOptions->setEnabled(hasProject() && !QApplication::activeModalWidget());});
+    connect(startupOptions,&QAction::triggered,this,[this] {
+        if(!hasProject() || QApplication::activeModalWidget() || queryExecutionDepth_ || macroExecutionDepth_) return;
+        const QPointer<MainWindow> owner=this;const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
+        const auto guard=[owner,identity,generation] {if(!owner || !owner->db_.isOpen() || owner->db_.databaseName()!=identity || owner->property("la_project_generation")!=generation) throw linaccess::VbaRuntimeError(3420,"Das Projekt hat sich geändert");};
+        try {
+            const auto prior=linaccess::readNativeStartupForm(db_,true);
+            QDialog dialog(this);dialog.setObjectName("native-project-startup-dialog");dialog.setWindowTitle("Projekt-Startoptionen");dialog.resize(510,180);
+            auto* layout=new QVBoxLayout(&dialog);
+            auto* description=new QLabel("Beim bewussten Öffnen im Programm wird dieses eigene Formular nach einem erfolgreich beendeten AutoExec geöffnet. Externer Dateistart und Umschalttaste überspringen beide Startautomatiken.",&dialog);
+            description->setWordWrap(true);layout->addWidget(description);
+            if(!prior.valid) {auto* warning=new QLabel("Die gespeicherten Startoptionen sind ungültig. Speichern ersetzt sie durch die hier gewählte Option; Abbrechen lässt sie unverändert.",&dialog);warning->setWordWrap(true);layout->addWidget(warning);}
+            auto* form=new QComboBox(&dialog);form->setObjectName("native-project-startup-form");form->setAccessibleName("Startformular");
+            form->addItem("Kein Startformular",QString{});
+            for(const auto& name:objectNames("form")) form->addItem(name,name);
+            if(!prior.form.isEmpty()) {
+                const auto index=form->findData(prior.form);
+                if(index>=0) form->setCurrentIndex(index);
+                else {form->addItem("Fehlendes Startformular: "+prior.form,prior.form);form->setCurrentIndex(form->count()-1);}
+            }
+            layout->addWidget(form);
+            auto* buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel,&dialog);layout->addWidget(buttons);
+            connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+            connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
+                try {guard();linaccess::saveNativeStartupForm(db_,prior,form->currentData().toString());dialog.accept();}
+                catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));}
+            });
+            dialog.exec();
+        }catch(const std::exception& error) {if(owner) messageError(this,QString::fromUtf8(error.what()));}
+    });
     auto* options=toolsMenu->addAction("&Optionen..."); options->setObjectName("application-options");
     connect(options,&QAction::triggered,this,[this,classicStyle] { linaccess::showNativeOptions(this,classicStyle); });
     auto* windowMenu=menuBar()->addMenu("&Fenster");
@@ -1691,6 +1724,7 @@ bool MainWindow::openDatabase(const QString& path,ProjectOpen mode) {
     setProperty("la_native_file_dialog",QVariant{});
     setProperty("la_native_module_applications",QVariant{});
     setProperty("la_startup_macro_status","none");
+    setProperty("la_startup_form_status","none");
     while (tabs_->count()) {
         auto* widget = tabs_->widget(0);
         tabs_->removeTab(0);
@@ -1741,6 +1775,22 @@ bool MainWindow::openDatabase(const QString& path,ProjectOpen mode) {
     statusBar()->showMessage(projectPath);
     refreshExplorer();
     if(explorer_->hasFocus()) AccessFormPreview::activateDatabaseWindow(db_,this);
+    const QPointer<MainWindow> startupOwner=this;
+    const auto startupGeneration=property("la_project_generation");
+    const auto stillOpening=[startupOwner,projectPath,startupGeneration] {
+        return startupOwner && startupOwner->db_.isOpen() && startupOwner->db_.databaseName()==projectPath &&
+            startupOwner->property("la_project_generation")==startupGeneration;
+    };
+    linaccess::NativeStartupFormSetting startupForm;
+    if(bypassStartup) setProperty("la_startup_form_status","bypassed");
+    else {
+        try {startupForm=linaccess::readNativeStartupForm(db_);}
+        catch(const std::exception& error) {
+            setProperty("la_startup_form_status","failed");messageError(this,QString("Startoptionen: ")+QString::fromUtf8(error.what()));
+            return true;
+        }
+    }
+    bool macroCompleted=true;
     try {
         const auto startup=linaccess::nativeMacroCatalogName(db_,"AutoExec");
         if(!startup.isEmpty()) {
@@ -1753,11 +1803,36 @@ bool MainWindow::openDatabase(const QString& path,ProjectOpen mode) {
                 driver->setProperty("la_native_autoexec_active",true);
                 const auto restore=qScopeGuard([&] {if(driver) driver->setProperty("la_native_autoexec_active",previous);});
                 const auto outcome=runProjectMacro(startup);
+                if(!stillOpening()) return true;
                 if(const int error=outcome.value("error").toInt()) throw linaccess::VbaRuntimeError(error,outcome.value("description").toString().toStdString());
-                const bool stopped=outcome.value("stopped").toBool();setProperty("la_startup_macro_status",stopped ? "stopped" : "completed");statusBar()->showMessage(stopped ? "AutoExec beendet." : "AutoExec ausgeführt.");
+                const bool stopped=outcome.value("stopped").toBool();macroCompleted=!stopped;setProperty("la_startup_macro_status",stopped ? "stopped" : "completed");statusBar()->showMessage(stopped ? "AutoExec beendet." : "AutoExec ausgeführt.");
             }
         }
-    }catch(const linaccess::VbaRuntimeError& error) {setProperty("la_startup_macro_status","failed");statusBar()->showMessage(QString("AutoExec fehlgeschlagen: Fehler %1").arg(error.number));messageError(this,QString("AutoExec: Fehler %1: %2").arg(error.number).arg(QString::fromUtf8(error.what())));}
+    }catch(const linaccess::VbaRuntimeError& error) {if(!stillOpening()) return true;macroCompleted=false;setProperty("la_startup_macro_status","failed");statusBar()->showMessage(QString("AutoExec fehlgeschlagen: Fehler %1").arg(error.number));messageError(this,QString("AutoExec: Fehler %1: %2").arg(error.number).arg(QString::fromUtf8(error.what())));}
+    if(!stillOpening()) return true;
+    if(bypassStartup) {
+        statusBar()->showMessage(launch ? "Startautomatiken beim Dateistart übersprungen." : "Startautomatiken mit Umschalttaste übersprungen.");
+        return true;
+    }
+    if(startupForm.form.isEmpty()) return true;
+    if(!macroCompleted) {setProperty("la_startup_form_status","not-run");return true;}
+    try {
+        // Do not silently use a new selection made by startup code, or a
+        // same-name imported artifact. Resolve the saved native definition
+        // only after successful native AutoExec initialized its dependencies.
+        if(linaccess::readNativeStartupForm(db_).revision!=startupForm.revision) throw linaccess::VbaRuntimeError(3420,"Startoptionen wurden beim Öffnen geändert");
+        const auto form=linaccess::loadNativeStoredForm(db_,startupForm.form);
+        if(!form) throw linaccess::VbaRuntimeError(2102,"Das gespeicherte Startformular fehlt");
+        const QPointer<AccessFormPreview> document=AccessFormPreview::showDocument(linaccess::AccessDocumentKind::Form,form->name,form->layout,form->code,db_,this);
+        if(!stillOpening()) return true;
+        if(!document) {setProperty("la_startup_form_status","cancelled");statusBar()->showMessage("Startformular nicht geöffnet.");return true;}
+        for(const auto* event:{"OnOpen","OnLoad","OnResize","OnActivate","OnCurrent"})
+            if(const auto outcome=document->eventResult(event);outcome && outcome->status!=linaccess::VbaExecutionStatus::Completed)
+                throw linaccess::VbaRuntimeError(outcome->errorNumber,"Ein Ereignis des Startformulars ist fehlgeschlagen");
+        setProperty("la_startup_form_status","opened");statusBar()->showMessage("Startformular geöffnet: "+form->name);
+    }catch(const std::exception& error) {
+        if(stillOpening()) {setProperty("la_startup_form_status","failed");messageError(this,QString("Startformular: ")+QString::fromUtf8(error.what()));}
+    }
     return true;
 }
 

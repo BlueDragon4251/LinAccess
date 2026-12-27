@@ -78,6 +78,20 @@ limits the zero-based index to ColumnCount-1; an actual Access 2003 comparison i
 still needed to classify the supplied original application's behavior. Neither
 layout/source bytes nor column limits are silently altered to make this pass.
 
+The original PSW Form_Open was separately executed on the imported,
+disposable earlier MDB snapshot paired with the newer verified Bridge
+source (see [fingerprints](CURRENCY_AND_JET_MACROS.md)). The actual event
+completed without error; one positive-ID session row was deleted
+(1 → 0) as the unchanged source specifies, and the journal count did
+not change. The subsequent original login event still returned error 5,
+line 34, with neither session nor journal rows added. The encompassing
+savepoint restored both original row counts. This verifies login startup
+state handling and the pre-authentication failure boundary, not a valid
+login, configured MDB startup form, matching-source later snapshot or
+successful Access 2003 oracle. No password value or earlier login row
+was copied into the test.
+
+
 Validation: Release build, 18/18 CTests (49.12 s), GUI-disabled Release core 1/1
 (0.37 s), fresh .deb executable Build ID/payload/permissions, and four unchanged
 original fixture SHA-256 checks passed. Remote distribution CI and Access 2003

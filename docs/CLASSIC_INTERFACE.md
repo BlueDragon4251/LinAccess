@@ -100,9 +100,12 @@ installed project's mapped window using the legacy X11 title search.
 The smoke now reads the UTF-8 EWMH title and matches the launching process
 PID, still requiring an independently observed IsViewable map state; on
 failure it prints only the isolated synthetic X11 window diagnostics.
-The updated installed-X11 result awaits CI. A real desktop file-manager
-click, default-association selection and Windows file-format parity
-are still separate acceptance cases.
+The corrected check passed in CI run 52086077488 on Ubuntu 24.04,
+Debian 12 and Debian 13, with all 49 CTests on each distribution. Both
+synthetic projects had their actual installed process's visible window
+verified and remained byte-identical. A real desktop file-manager click,
+default-association selection and Windows file-format parity are still
+separate acceptance cases.
 
 ## Authoring a native multi-object project
 
@@ -142,3 +145,40 @@ script checks its project window and SHA-256, then independently verifies
 the rows and relationships. Only the DEB is uploaded; the authored test
 project stays in the build workspace. This is a bounded native authoring
 workflow, not complete Access object authoring, layout, or format parity.
+
+## Native project startup form
+
+**Extras → Projekt-Startoptionen...** permits a project owner to select an
+existing native form or clear the setting. The choice is stored as a
+versioned, reserved project catalog entry, independently of global
+application settings and imported Jet startup properties. Saving validates
+the native form and its unambiguous identity; the settings dialog guards
+the current project generation and stored revision. Cancel never changes
+the choice. Invalid single-entry settings can be explicitly replaced or
+removed in this dialog, while ambiguous metadata is refused.
+
+For trusted in-application Open, the defined native sequence is:
+validate the startup selection metadata, execute native AutoExec, then
+open the chosen native form only if AutoExec completed successfully and
+the project and setting are still the same. A malformed setting suppresses
+automatic startup and leaves the project open for repair. AutoExec failure
+or stop does not proceed to the start form; an invalid, missing, ambiguous
+or changed form selection is reported, not silently redirected. Form event
+failure is reported separately from opening, and already executed code
+is not rolled back or replayed. A normal cancelled form open does not
+cause another start attempt. This is a declared native sequence, not a
+claim that Access 2003 orders its StartupForm property and AutoExec
+identically; original MDB startup configuration is not inferred.
+
+External file launch and Shift bypass still skip both startup lanes.
+The package smoke's synthetic fixture now has two distinct would-write
+actions, one in AutoExec and one in the configured form's Form_Load.
+The actual MainWindow tests author a form, set and cancel preferences,
+reopen the project, prove AutoExec then Form_Load through independent
+stored row order, verify both bypass paths, refuse a follow-on open after
+a failed macro, clear the choice, explicitly repair invalid metadata,
+and refuse a stale selection changed by startup code. Locally
+mainwindow_documents (27.91 s) and access_2003_layouts (23.36 s) passed.
+The rebuilt DEB also passed Build-ID and SQLite backend checks, and its
+extracted offscreen startup left both would-write actions unexecuted and
+the file unchanged. The updated visible installed-X11 case awaits CI.

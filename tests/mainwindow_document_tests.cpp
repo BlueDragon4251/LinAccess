@@ -72,6 +72,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QMenu>
+#include <QMenuBar>
 #include <QPushButton>
 #include <QSqlQuery>
 #include <QSqlDriver>
@@ -3282,6 +3283,89 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
     }
 }
 
+void testNativeStartupForm(MainWindow& window,QSqlDatabase db) {
+    using linaccess::AccessDocumentKind;
+    const auto original=db.databaseName();QTemporaryDir temporary;assert(temporary.isValid());
+    const auto path=temporary.filePath("native-startup-form.linaccess");
+    QTimer::singleShot(0,&window,[&] {auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);picker->selectFile(path);static_cast<QDialog*>(picker)->accept();});
+    action(window,"Neu")->trigger();assert(db.databaseName()==path);
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE startup_trace(n INTEGER)"));
+    QTimer::singleShot(0,&window,[&] {
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-form-designer");
+        editor->findChild<QLineEdit*>("native-form-name")->setText("Native start");
+        editor->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText("Private Sub Form_Load()\nCurrentDb.Execute \"INSERT INTO startup_trace VALUES(2)\"\nEnd Sub\n");
+        editor->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    const auto options=[&](const QString& wanted,bool save,const QString& previous=QString{}) {
+        auto* option=window.findChild<QAction*>("native-project-startup");assert(option);
+        // Exercise the real Tools menu update, not an always-enabled command.
+        for(auto* menu:window.menuBar()->findChildren<QMenu*>()) if(menu->actions().contains(option)) QMetaObject::invokeMethod(menu,"aboutToShow",Qt::DirectConnection);
+        assert(option->isEnabled());
+        QTimer::singleShot(0,&window,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-project-startup-dialog");
+            auto* form=dialog->findChild<QComboBox*>("native-project-startup-form");assert(form && form->currentData().toString()==previous);
+            assert(form->findData(wanted)>=0);form->setCurrentIndex(form->findData(wanted));
+            dialog->findChild<QDialogButtonBox*>()->button(save?QDialogButtonBox::Save:QDialogButtonBox::Cancel)->click();
+        });
+        option->trigger();
+    };
+    options("Native start",true);
+    options("",false,"Native start");
+    const auto setMacro=[&](const QJsonArray& actions) {
+        QSqlQuery q(db);assert(q.prepare("INSERT INTO main._la_objects VALUES('macro','AutoExec',?) ON CONFLICT(kind,name) DO UPDATE SET definition=excluded.definition"));
+        q.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"actions",actions}}).toJson(QJsonDocument::Compact));assert(q.exec());
+    };
+    setMacro({QJsonObject{{"action","RunSQL"},{"arguments",QJsonArray{"INSERT INTO startup_trace VALUES(1)"}}}});
+    const auto sequence=[&] {
+        QSqlQuery q(db);assert(q.exec("SELECT n FROM startup_trace ORDER BY rowid"));QList<int> values;while(q.next()) values.append(q.value(0).toInt());return values;
+    };
+    openProject(window,path);
+    assert(window.property("la_startup_macro_status").toString()=="completed" && window.property("la_startup_form_status").toString()=="opened");
+    assert(sequence()==QList<int>({1,2}) && AccessFormPreview::projectObjectLoaded(db,AccessDocumentKind::Form,"Native start"));
+    assert(window.openNativeProjectFile(path) && window.property("la_startup_form_status").toString()=="bypassed" && sequence()==QList<int>({1,2}));
+    assert(!AccessFormPreview::projectObjectLoaded(db,AccessDocumentKind::Form,"Native start"));
+    openProject(window,path,nullptr,true);QTest::keyRelease(&window,Qt::Key_Shift);
+    assert(window.property("la_startup_form_status").toString()=="bypassed" && sequence()==QList<int>({1,2}));
+    setMacro({QJsonObject{{"action","RunSQL"},{"arguments",QJsonArray{"INSERT INTO startup_trace VALUES(3)"}}},
+              QJsonObject{{"action","RunCode"},{"arguments",QJsonArray{"MissingStartupFunction()"}}}});
+    bool error=false;QTimer dismiss;dismiss.setInterval(1);QObject::connect(&dismiss,&QTimer::timeout,&window,[&] {
+        if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {assert(box->text().contains("AutoExec"));error=true;box->accept();}
+    });
+    dismiss.start();openProject(window,path);dismiss.stop();
+    assert(error && window.property("la_startup_macro_status").toString()=="failed" && window.property("la_startup_form_status").toString()=="not-run" && sequence()==QList<int>({1,2,3}));
+    // A configured form can run without AutoExec. Explicitly clearing the
+    // option is durable; cancelling the configuration earlier was not.
+    assert(sql.exec("DELETE FROM main._la_objects WHERE kind='macro' AND name='AutoExec'"));
+    openProject(window,path);assert(window.property("la_startup_form_status").toString()=="opened" && sequence()==QList<int>({1,2,3,2}));
+    options("",true,"Native start");openProject(window,path);
+    assert(window.property("la_startup_form_status").toString()=="none" && sequence()==QList<int>({1,2,3,2}));
+    // Bad metadata must not trigger either startup lane on a trusted open;
+    // an external file launch still bypasses both, without a modal error.
+    assert(sql.exec(R"SQL(INSERT INTO main._la_objects VALUES('project_settings','startup','{"version":2,"form":"Native start"}'))SQL"));
+    setMacro({QJsonObject{{"action","RunSQL"},{"arguments",QJsonArray{"INSERT INTO startup_trace VALUES(4)"}}}});
+    assert(window.openNativeProjectFile(path) && window.property("la_startup_form_status").toString()=="bypassed" && sequence()==QList<int>({1,2,3,2}));
+    bool badSetting=false;QTimer bad;bad.setInterval(1);QObject::connect(&bad,&QTimer::timeout,&window,[&] {
+        if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {assert(box->text().contains("Startoptionen"));badSetting=true;box->accept();}
+    });
+    bad.start();openProject(window,path);bad.stop();
+    assert(badSetting && window.property("la_startup_form_status").toString()=="failed" && sequence()==QList<int>({1,2,3,2}));
+    options("",false); // Invalid setting is retained unless explicitly repaired.
+    assert(sql.exec("SELECT definition FROM main._la_objects WHERE kind='project_settings'") && sql.next());sql.finish();
+    options("",true);openProject(window,path);
+    assert(window.property("la_startup_form_status").toString()=="none" && sequence()==QList<int>({1,2,3,2,4}));
+    // Startup code that removes the configured selector cannot silently
+    // cause a different startup form to be opened halfway through.
+    options("Native start",true);
+    setMacro({QJsonObject{{"action","RunSQL"},{"arguments",QJsonArray{"DELETE FROM _la_objects WHERE kind='project_settings' AND name='startup'"}}}});
+    bool stale=false;QTimer mismatch;mismatch.setInterval(1);QObject::connect(&mismatch,&QTimer::timeout,&window,[&] {
+        if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {assert(box->text().contains("Startoptionen wurden beim Öffnen geändert"));stale=true;box->accept();}
+    });
+    mismatch.start();openProject(window,path);mismatch.stop();
+    assert(stale && window.property("la_startup_macro_status").toString()=="completed" && window.property("la_startup_form_status").toString()=="failed" &&
+        sequence()==QList<int>({1,2,3,2,4}));
+    openProject(window,original);
+}
+
 void testNativeAutoExec(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;const auto original=db.databaseName();assert(original!=":memory:");QTemporaryDir temporary;assert(temporary.isValid());const auto path=temporary.filePath("startup.linaccess");
     {
@@ -4828,6 +4912,7 @@ End Sub
     testNativeMacroSetValue(window,db);phase("testNativeMacroSetValue");
     testNativeProjectGuiExtensions(window,db,phase);phase("testNativeProjectGuiExtensions");
     testNativeAutoExec(window,db);phase("testNativeAutoExec");
+    testNativeStartupForm(window,db);phase("testNativeStartupForm");
     {
         const auto ace=qEnvironmentVariable("LINACCESS_ACE_ATTACHMENT_REFERENCE"),publicAce=qEnvironmentVariable("LINACCESS_ACE_PUBLIC_REFERENCE");
         if(!ace.isEmpty() || !publicAce.isEmpty()) {

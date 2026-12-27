@@ -267,6 +267,9 @@ keine nachgewiesene pixelgenaue Access-2003-Oberfläche. Details: [Darstellung](
   Der Formulardesigner unterstützt außerdem gespeicherte Abfragen und einzeilige,
   parameterfreie SELECT-Datenquellen als schreibgeschützte Formulare; Feldlisten
   stammen aus vorbereiteten Abfragen. [Umfang](docs/NATIVE_QUERY_FORM_DESIGN.md).
+  Eigene Startformulare sind über **Extras → Projekt-Startoptionen**
+  konfigurierbar; beim externen Dateistart werden AutoExec und das
+  Startformular nicht ausgeführt. [Native Startoptionen](docs/CLASSIC_INTERFACE.md#native-project-startup-form).
 - **Freie Formularerstellung:** Ungebundene und leere Formulare sowie eigene
   Textfelder, Labels, Schaltflächen, Checkboxen, Kombinations- und Listenfelder
   mit tatsächlicher VBA-/SQL-Laufzeit und Designer-Undo.
