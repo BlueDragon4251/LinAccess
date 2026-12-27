@@ -95,3 +95,16 @@ import, native round-trip and GUI extraction checks are exercised rather than
 left optional. This adds verification of Access 2003-relevant behavior, without
 adding Java to the installed application or extending the project to new ACE
 features.
+
+### Adaptive compile concurrency
+
+The existing standard public GitHub Linux runners are specified as four CPU
+cores and 16 GB RAM. Both Linux build lanes now size CMake compiler
+parallelism using available CPU affinity/quota and memory/cgroup headroom,
+capped at four workers with a 1 GiB reserve and a conservative 2.5 GiB per
+worker budget, falling back to two workers when memory is unknown. The
+workflow logs the observed resource budget and selected worker count. This
+changes neither runner class nor build/test targets, compiler cache policy,
+fixtures, package checks or the CTest partition. It is an acceleration
+candidate; actual CI wall-time comparisons remain necessary before claiming
+a measured saving. See [standard public runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).

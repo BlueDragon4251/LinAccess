@@ -2252,8 +2252,8 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
             });
         } else if (auto* combo = dynamic_cast<AccessComboBox*>(widget)) {
             if (auto* editor=combo->lineEdit()) {
-                connect(editor,&QLineEdit::textEdited,this,[this,name] {
-                    if (!loading_) { bufferedTextControls_.insert(name); pendingControls_.insert(name); }
+                connect(editor,&QLineEdit::textEdited,this,[this,name,combo] {
+                    if (!loading_) { combo->setProperty("la_not_in_list_attempt",QVariant{});bufferedTextControls_.insert(name); pendingControls_.insert(name); }
                 });
                 connect(editor,&QLineEdit::editingFinished,this,[this,name] { if (!loading_) (void)commitControl(name); });
             }
@@ -2894,6 +2894,7 @@ void AccessFormPreview::setFilterState(const QString& filter,bool enabled) {
 
 void AccessFormPreview::loadRecord() {
     clearRecordSelection(); bufferedTextControls_.clear(); recordFieldEdits_.clear();
+    for(const auto& widget:controls_)if(qobject_cast<QComboBox*>(widget.data()))widget->setProperty("la_not_in_list_attempt",QVariant{});
     if(currentRecordIndex_==0 && directTable_ && dataSourceAvailable_ && layout_.allowAdditions) {
         try {const auto dates=linaccess::nativeTableDateDefaults(db_,physicalFormTable_);for(auto it=dates.cbegin();it!=dates.cend();++it) tableLiteralDefaults_.insert(it.key(),it.value());}
         catch(const linaccess::VbaRuntimeError& error) {dataSourceAvailable_=false;dataSourceErrorNumber_=error.number;tableLiteralDefaults_.clear();if(status_) status_->setText("Tabellenstandardwerte nicht verfügbar ("+QString::number(error.number)+")");}
@@ -3014,6 +3015,7 @@ void AccessFormPreview::markDirty(const QString& name,bool userEdit) {
 }
 
 bool AccessFormPreview::commitControl(const QString& name) {
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     if (!pendingControls_.contains(name)) return true;
     if (!updatingControl_.isEmpty() && updatingControl_.compare(name,Qt::CaseInsensitive)==0) return false;
     for (const auto& control : layout_.controls) {
@@ -3038,13 +3040,56 @@ bool AccessFormPreview::commitControl(const QString& name) {
                             QScopedValueRollback<bool> loading(loading_,true);QSignalBlocker blocked(combo);
                             combo->setCurrentIndex(match);combo->setProperty("la_null",combo->currentData().isNull());
                         } else {
-                            if(status_)status_->setText(control.onNotInList.trimmed().isEmpty() ?
-                                "Wählen Sie einen eindeutigen Wert aus der Liste oder korrigieren Sie den Eintrag." :
-                                "Wert nicht in Liste. NotInList-Ereignisse werden noch nicht unterstützt.");
-                            combo->setFocus();return false;
+                            const auto binding=control.onNotInList.trimmed();
+                            const auto attempted=combo->property("la_not_in_list_attempt");
+                            if(matches==0 && eventProcedure(binding) &&
+                                (!attempted.isValid()||attempted.toString()!=draft)) {
+                                // A handler may already have written to its
+                                // source. Never replay it automatically just
+                                // because focus validation and Save both fire.
+                                combo->setProperty("la_not_in_list_attempt",draft);
+                                std::vector<linaccess::VbaValue> args{linaccess::VbaValue::string(draft.toUtf8().toStdString()),linaccess::VbaValue::integer(1)};
+                                const auto result=executeProcedure(controlEventPrefix(control.name)+"_NotInList",args);
+                                eventResults_.insert(("control:"+control.name+":NotInList").toCaseFolded(),result);
+                                if(closed_||openCancelled_)return false;
+                                if(result.status!=linaccess::VbaExecutionStatus::Completed) {
+                                    if(status_)status_->setText("NotInList-Ereignis nicht abgeschlossen: "+QString::fromStdString(result.explanation));
+                                    combo->setFocus();return false;
+                                }
+                                const auto response=linaccess::sqlFieldValue(args[1],"INTEGER").toLongLong();
+                                if(!pendingControls_.contains(name))return true; // Handler actually undid the edit.
+                                if(response==2) {
+                                    // Access re-queries after acDataErrAdded;
+                                    // success needs a real unambiguous entry,
+                                    // not merely the handler's response flag.
+                                    if(combo->currentText()!=draft){if(status_)status_->setText("NotInList hat den Eingabetext geändert. Bitte prüfen.");return false;}
+                                    combo->lineEdit()->setModified(true); // retain the original user draft across Requery
+                                    requeryControl(control.name.toStdString());
+                                    match=-1;matches=0;
+                                    for(int row=0;row<combo->count();++row)if(combo->itemText(row).compare(draft,Qt::CaseInsensitive)==0){match=row;++matches;}
+                                    if(matches==1&&combo->currentText()==draft) {
+                                        QScopedValueRollback<bool> loading(loading_,true);QSignalBlocker blocked(combo);
+                                        combo->setCurrentIndex(match);combo->setProperty("la_null",combo->currentData().isNull());
+                                    } else {
+                                        if(status_)status_->setText("Der hinzugefügte Listeneintrag konnte nicht eindeutig bestätigt werden.");
+                                        combo->setFocus();return false;
+                                    }
+                                } else {
+                                    if(status_&&response!=0)status_->setText(response==1 ?
+                                        "Wählen Sie einen Wert aus der Liste oder korrigieren Sie den Eintrag." : "Ungültige NotInList-Antwort.");
+                                    combo->setFocus();return false;
+                                }
+                            } else {
+                                if(status_ && (!attempted.isValid()||attempted.toString()!=draft))
+                                    status_->setText(binding.isEmpty()||matches>1 ?
+                                        "Wählen Sie einen eindeutigen Wert aus der Liste oder korrigieren Sie den Eintrag." :
+                                        "Wert nicht in Liste. Nur VBA-NotInList-Ereignisprozeduren werden unterstützt.");
+                                combo->setFocus();return false;
+                            }
                         }
                     }
                 }
+                combo->setProperty("la_not_in_list_attempt",QVariant{});
             }catch(const std::exception& error){if(status_)status_->setText(QString::fromUtf8(error.what()));combo->setFocus();return false;}
         }
         if (!control.beforeUpdate.trimmed().isEmpty()) {
@@ -3068,6 +3113,7 @@ bool AccessFormPreview::commitControl(const QString& name) {
     return true;
 }
 bool AccessFormPreview::commitControls() {
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     const auto pending = pendingControls_;
     for (const auto& control : layout_.controls)
         if (pending.contains(control.name) && !commitControl(control.name)) return false;
@@ -3160,6 +3206,7 @@ QVariant AccessFormPreview::boundFieldSqlValue(const linaccess::VbaValue& value,
     return linaccess::sqlDecimalFieldValue(value,shape->first,shape->second);
 }
 bool AccessFormPreview::saveRecord() {
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     if (saving_ || recordCommandRunning_ || insertionEventRunning_) return false;
     QScopedValueRollback<bool> saving(saving_,true);
     // Child saves have their own checked SQL boundary; do not claim a

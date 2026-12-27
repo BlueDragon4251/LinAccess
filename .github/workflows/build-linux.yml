@@ -58,7 +58,7 @@ jobs:
       - name: Build
         run: |
           ccache --zero-stats
-          cmake --build build --parallel 2
+          bash ./scripts/build-portable.sh build
           ccache --show-stats
       - name: Seed bounded compiler cache
         if: steps.compiler-cache.outputs.cache-hit != 'true'
@@ -149,7 +149,7 @@ jobs:
       - name: Build
         run: |
           ccache --zero-stats
-          cmake --build build --parallel 2
+          bash ./scripts/build-portable.sh build
           ccache --show-stats
       - name: Seed bounded compiler cache
         if: steps.compiler-cache.outputs.cache-hit != 'true'

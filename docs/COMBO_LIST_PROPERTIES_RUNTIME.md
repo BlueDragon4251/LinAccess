@@ -96,10 +96,10 @@ Editable combo boxes no longer let Qt insert arbitrary typed text into the
 choice model. With LimitToList false, free text can still update the bound field
 without modifying the row source.
 
-Imported NotInList bindings are recognized but not executed; an invalid entry
-shows a specific unsupported-event message. Full Access NotInList callback,
-AutoExpand/prefix, duplicate/locale, programmatic-Value and exact event/error
-parity remain open. Real native controls and actual SQL tests verify invalid
+Imported NotInList VBA event procedures now have the bounded native behavior
+described below. Macro/expression NotInList bindings remain explicitly
+unsupported. AutoExpand/prefix, duplicate/locale, programmatic-Value and exact
+event/error parity remain open. Real native controls and actual SQL tests verify invalid
 typed data does not commit or fire control update handlers, valid selected data
 and Null do, and a free-text field can retain an unlisted value without adding
 a list item.
@@ -117,3 +117,29 @@ editor and non-list settings remain in the same design workflow.
 References: [Access 2003 LimitToList](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196277(v=office.11)),
 [Change event](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211341(v=office.11)),
 [NotInList](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211431(v=office.11)).
+
+
+## NotInList VBA event
+
+For an unmatched user-entered nonempty value in a limited ComboBox,
+`[Event Procedure]` runs with actual String NewData and ByRef Integer Response.
+The default display response retains the rejected draft; Continue suppresses
+the default warning and honors an actual control Undo. Added requeries the
+real row source and accepts only a confirmed unique matching entry. A handler
+can therefore add the actual source record, and the bound field receives the
+real selected key instead of the editor text. No record update events run
+for rejected data. Repeated focus/save validation of the same unchanged
+rejected draft does not replay a possibly already side-effecting VBA handler;
+a new real text edit resets the attempt. Handler errors and an Added response
+without a real matching source row fail closed. Already completed source
+writes are not falsely presented as rolled back; explicit Requery and selection
+can recover a verified new row.
+
+Actual native tests cover added, continue, missing addition, Undo and
+partial-error branches with real SQL rows/events. Native designer-authored
+ComboBox procedures emit OnNotInList, and a real authored form adds a lookup
+row, persists its bound key and reopens it. Authored extended ListBox selection
+also exercises the saved list policy without editing a record.
+Exact Access 11.0 duplicate/locale, AutoExpand, error-message and repeat-event
+timing, callback-modified NewData, and macro/expression NotInList remain open.
+See [Access 2003 NotInList](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211431(v=office.11)).

@@ -8537,9 +8537,9 @@ correction/Undo, rejected before the control's update events, and not stored
 in the real bound record. Valid selected or uniquely matching labels resolve
 to actual bound values, Null remains supported, and NoInsert prevents Qt
 from silently changing the list. When unrestricted, typed values still
-save in the bound field, not the list source. Programmatic assignment,
-NotInList callback handling, AutoExpand and exact locale/event comparison
-remain outside this native scope.
+save in the bound field, not the list source. Programmatic assignment, AutoExpand and exact locale/event comparison
+remain outside this native scope. The native NotInList VBA callback
+is supported in the bounded way described below.
 
 The existing native additional-control designer can now save list policy
 for bound or unbound ComboBox/ListBox controls: popup size, column headings,
@@ -8548,3 +8548,16 @@ creates a bound ComboBox and ListBox, verifies settings survive reopening
 and a cancelled edit, selects and saves real bound row values, and reopens
 the persisted form. This uses the ordinary existing designer and native
 database, not a mock. See [list control scope](COMBO_LIST_PROPERTIES_RUNTIME.md).
+
+
+A genuine Access 2003 NotInList event procedure can now receive NewData
+and set ByRef Response to Display, Continue or Added. Added is rechecked
+against the actual requeried list before the bound value can be stored;
+handler errors or absent/ambiguous newly added values preserve the draft.
+Actual SQL regression checks source writes, no automatic duplicate callback
+on rejected unchanged text, correct bound keys, and no control update events
+for rejected data. The native form authoring path recognizes NotInList
+procedures, and an authored ComboBox adds a physical lookup value and stores
+its bound key. A persisted extended ListBox also exercises real multi-selection.
+NotInList macros, expression bindings, full Access event/error timing and
+locale/AutoExpand semantics remain open.

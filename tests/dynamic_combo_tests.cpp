@@ -29,6 +29,7 @@ void testMultiSelectListBox();
 void testComboListRows();
 void testComboListWidth();
 void testComboLimitToList();
+void testComboNotInList();
 
 void testDynamicCombos() {
     using linaccess::VbaValue;
@@ -95,6 +96,7 @@ End Sub
     testComboListRows();
     testComboListWidth();
     testComboLimitToList();
+    testComboNotInList();
 }
 
 void testComboListRows() {
@@ -228,6 +230,57 @@ End Sub
     assert(sql.exec("SELECT word FROM records WHERE id=1")&&sql.next()&&sql.value(0).toString()=="new value");sql.finish();
     assert(freePick->member("ListCount",{}).asNumber()==2);assert(sql.exec("SELECT count(*) FROM choices")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
     freePick->assign("LimitToList",VbaValue::logical(true));assert(freePick->member("LimitToList",{}).truthy());assert(freeForm.close());
+}
+
+void testComboNotInList() {
+    using linaccess::VbaValue;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-not-in-list");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE choices(id INTEGER PRIMARY KEY,label TEXT)"));assert(sql.exec("INSERT INTO choices VALUES(1,'first'),(2,'second')"));
+    assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,choice INTEGER)"));assert(sql.exec("INSERT INTO records VALUES(1,1)"));
+    assert(sql.exec("CREATE TABLE list_events(event TEXT,new_data TEXT)"));sql.finish();
+    const QByteArray source="Begin Form\nRecordSource =\"records\"\nBegin Section\nBegin ComboBox\nName =\"pick\"\nControlSource =\"choice\"\nRowSource =\"SELECT id,label FROM choices ORDER BY id\"\nColumnCount =2\nColumnWidths =\"0;1440\"\nLimitToList =-1\nOnNotInList =\"[Event Procedure]\"\nBeforeUpdate =\"[Event Procedure]\"\nAfterUpdate =\"[Event Procedure]\"\nWidth =3000\nHeight =300\nEnd\nEnd\nEnd";
+    const QByteArray code=R"VBA(Private Sub pick_NotInList(NewData As String, Response As Integer)
+CurrentDb.Execute "INSERT INTO list_events VALUES ('notinlist','" & NewData & "')"
+Select Case Me.Tag
+Case "continue"
+    Response=acDataErrContinue
+Case "undo"
+    Response=acDataErrContinue
+    Me.pick.Undo
+Case "missing"
+    Response=acDataErrAdded
+Case "partial"
+    CurrentDb.Execute "INSERT INTO choices VALUES(4,'" & NewData & "')"
+    Err.Raise 5
+Case Else
+    CurrentDb.Execute "INSERT INTO choices VALUES(3,'" & NewData & "')"
+    Response=acDataErrAdded
+End Select
+End Sub
+Private Sub pick_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO list_events VALUES ('before','')"
+End Sub
+Private Sub pick_AfterUpdate()
+CurrentDb.Execute "INSERT INTO list_events VALUES ('after','')"
+End Sub
+)VBA";
+    AccessFormPreview form("not in list",source,code,db);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto root=makePreviewFormObject(form),pick=root->objectMember("pick",{}).object;auto* combo=form.findChild<QComboBox*>("access-control-pick");assert(combo&&pick->member("ListCount",{}).asNumber()==2);
+    const auto type=[&](const QString& value){combo->lineEdit()->setFocus();combo->lineEdit()->selectAll();QTest::keyClicks(combo->lineEdit(),value);QApplication::processEvents();};
+    const auto count=[&](const QString& event,int expected){sql.prepare("SELECT count(*) FROM list_events WHERE event=?");sql.addBindValue(event);assert(sql.exec()&&sql.next()&&sql.value(0).toInt()==expected);sql.finish();};
+    const auto stored=[&](int value){assert(sql.exec("SELECT choice FROM records WHERE id=1")&&sql.next()&&sql.value(0).toInt()==value);sql.finish();};
+    const auto reject=[&]{int error=0;try{root->assign("Dirty",VbaValue::logical(false));}catch(const linaccess::VbaRuntimeError& failure){error=failure.number;}assert(error==2501&&form.hasUnsavedChanges());};
+    type("third");QTest::keyClick(combo->lineEdit(),Qt::Key_Return);QApplication::processEvents();root->assign("Dirty",VbaValue::logical(false));
+    stored(3);count("notinlist",1);count("before",1);count("after",1);assert(pick->member("ListCount",{}).asNumber()==3);
+    const auto completed=form.eventResult("control:pick:NotInList");assert(completed&&completed->status==linaccess::VbaExecutionStatus::Completed);
+    assert(sql.exec("SELECT new_data FROM list_events ORDER BY rowid LIMIT 1")&&sql.next()&&sql.value(0).toString()=="third");sql.finish();
+    root->assign("Tag",VbaValue::string("continue"));type("denied");QTest::keyClick(combo->lineEdit(),Qt::Key_Return);QApplication::processEvents();reject();reject();count("notinlist",2);count("before",1);count("after",1);stored(3);root->member("Undo",{});
+    root->assign("Tag",VbaValue::string("missing"));type("absent");reject();reject();count("notinlist",3);count("before",1);stored(3);root->member("Undo",{});
+    root->assign("Tag",VbaValue::string("undo"));type("discarded");root->assign("Dirty",VbaValue::logical(false));count("notinlist",4);count("before",1);count("after",1);stored(3);assert(!form.hasUnsavedChanges());
+    root->assign("Tag",VbaValue::string("partial"));type("partial");reject();reject();count("notinlist",5);count("before",1);count("after",1);stored(3);
+    assert(sql.exec("SELECT count(*) FROM choices WHERE id=4 AND label='partial'")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    const auto failure=form.eventResult("control:pick:NotInList");assert(failure&&failure->status==linaccess::VbaExecutionStatus::Error&&failure->errorNumber==5);
+    root->member("Undo",{});pick->member("Requery",{});type("partial");root->assign("Dirty",VbaValue::logical(false));stored(4);count("notinlist",5);count("before",2);count("after",2);assert(form.close());
 }
 
 void testMultiSelectListBox() {
