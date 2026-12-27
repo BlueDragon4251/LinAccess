@@ -55,6 +55,9 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         if (column.isEmpty() || used.contains(column.toCaseFolded())) throw VbaRuntimeError(3251,"Native report columns are empty or ambiguous");
         (void)quoted(column); used.insert(column.toCaseFolded());
     }
+    if(definition.contains("field_hide_duplicates")&&!definition.value("field_hide_duplicates").isObject())throw VbaRuntimeError(5,"Invalid native HideDuplicates catalog");const auto duplicateFields=definition.value("field_hide_duplicates").toObject();
+    for(auto it=duplicateFields.begin();it!=duplicateFields.end();++it)if(!used.contains(it.key())||!it.value().isBool())throw VbaRuntimeError(5,"Invalid native HideDuplicates field");
+    if(std::any_of(duplicateFields.begin(),duplicateFields.end(),[](const auto& value){return value.toBool();})&&(definition.value("can_grow").toBool()||definition.value("can_shrink").toBool()||definition.value("running_sum_can_grow").toBool()))throw VbaRuntimeError(3251,"HideDuplicates combined with dynamic text flow is not implemented");
     std::optional<int> dateGrouping;const auto dateGroupingValue=definition.value("date_grouping");
     if(!dateGroupingValue.isUndefined()) {
         const int mode=dateGroupingValue.toInt(-1);if(!dateGroupingValue.isDouble() || dateGroupingValue.toDouble()!=mode || mode<0 || mode>1) throw VbaRuntimeError(5,"Invalid native report DateGrouping setting");dateGrouping=mode;
@@ -69,7 +72,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         throw VbaRuntimeError(5,"Invalid native running sum mode");
     const auto runningValue=definition.value("running_sum_field");
     if(!runningValue.isUndefined() && !runningValue.isString()) throw VbaRuntimeError(5,"Invalid running sum field");
-    const auto runningField=runningValue.toString().trimmed();
+    const auto runningField=runningValue.toString().trimmed();if(!runningField.isEmpty()&&duplicateFields.value(runningField.toCaseFolded()).toBool())throw VbaRuntimeError(3251,"HideDuplicates on a running sum is not implemented");
     const auto runningGrowValue=definition.value("running_sum_can_grow");
     if(!runningGrowValue.isUndefined() && !runningGrowValue.isBool())throw VbaRuntimeError(5,"Invalid running sum growth setting");
     const bool runningGrow=runningGrowValue.toBool();
@@ -165,6 +168,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         if(running) {lines<<"RunningSum ="+QString::number(runningMode);if(runningGrow)lines<<"CanGrow =-1";}
         else if(definition.value("can_grow").toBool()) lines<<"CanGrow =-1";
         if(!shrinkValue.isUndefined())lines<<"CanShrink ="+QString::number(shrink?-1:0);
+        if(duplicateFields.value(columns[i].toCaseFolded()).toBool())lines<<"HideDuplicates =-1";
         lines<<"Left ="+QString::number(detailGeometry.fields[i].x())<<"Top ="+QString::number(detailGeometry.fields[i].y())<<"Width ="+QString::number(detailGeometry.fields[i].width())<<"Height ="+QString::number(detailGeometry.fields[i].height())<<"End";
     }
     lines<<"End";

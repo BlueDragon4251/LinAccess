@@ -126,7 +126,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,qint32> templateForeColors;
     QHash<QString,qint32> templateBackColors;
     QHash<QString,int> templateBackStyles;
-    QHash<QString,bool> templateCanGrow,templateCanShrink;
+    QHash<QString,bool> templateCanGrow,templateCanShrink,templateHideDuplicates;
     QHash<QString,int> templateRunningSum;
     QHash<QString,int> templateMultiSelect;
     QHash<QString,bool> templateColumnHeads;
@@ -186,6 +186,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 item.backStyle=templateBackStyles.value(type,type=="OptionGroup" ? 0 : 1);
                 item.canGrow=templateCanGrow.value(type,false);
                 item.canShrink=templateCanShrink.value(type,false);
+                item.hideDuplicates=templateHideDuplicates.value(type,false);
                 item.runningSum=templateRunningSum.value(type,0);
                 for (auto it=stack.crbegin();it!=stack.crend();++it)
                     if (it->type=="OptionGroup" && it->control>=0) { item.optionGroupIndex=it->control; break; }
@@ -216,7 +217,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             if(current.type.compare("BreakLevel",Qt::CaseInsensitive)==0 && key=="ControlSource" && !value.trimmed().isEmpty())
                 form.reportPrintLimitations.append("BreakLevel");
             if ((((key=="CanShrink" && current.type!="Section" && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0))) || (key=="RepeatSection" && !(current.breakSection>=0 && current.type=="BreakHeader"))
-                  || key=="HideDuplicates" || key=="Vertical") && accessBoolean(value,false))
+                  || (key=="HideDuplicates" && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0))) || key=="Vertical") && accessBoolean(value,false))
                 || (key=="CanGrow" && accessBoolean(value,false) && current.type!="Section"
                     && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0)))
                 || ((key=="RunningSum" && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0))) && value!="0")
@@ -282,6 +283,12 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             const bool enabled=accessBoolean(value,false);
             if(current.controlTemplate) templateCanShrink[current.type]=enabled;
             else form.controls[current.control].canShrink=enabled;
+            continue;
+        }
+        if(key=="HideDuplicates" && (current.controlTemplate || current.control>=0)) {
+            const bool enabled=accessBoolean(value,false);
+            if(current.controlTemplate) templateHideDuplicates[current.type]=enabled;
+            else form.controls[current.control].hideDuplicates=enabled;
             continue;
         }
         if(key=="Cancel" && (current.controlTemplate || current.control>=0)) {

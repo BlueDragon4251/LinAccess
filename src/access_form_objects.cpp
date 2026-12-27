@@ -352,6 +352,10 @@ public:
                     return linaccess::VbaValue::byte(static_cast<unsigned char>(control.runningSum));
             throw linaccess::VbaRuntimeError(438,"RunningSum requires a report textbox");
         }
+        if(key=="hideduplicates") {
+            for(const auto& control:preview.layout_.controls)if(control.name.compare(name_,Qt::CaseInsensitive)==0&&control.type=="TextBox"&&preview.layout_.kind==linaccess::AccessDocumentKind::Report)return linaccess::VbaValue::logical(control.hideDuplicates);
+            throw linaccess::VbaRuntimeError(438,"HideDuplicates requires a report textbox");
+        }
         if (key=="cangrow" || key=="canshrink") {
             for (const auto& control:preview.layout_.controls)
                 if(control.name.compare(name_,Qt::CaseInsensitive)==0 && control.type=="TextBox")
@@ -654,6 +658,7 @@ public:
             }
         }
         if(key=="runningsum") throw linaccess::VbaRuntimeError(3251,"RunningSum mutation during runtime is unsupported");
+        if(key=="hideduplicates")throw linaccess::VbaRuntimeError(3251,"HideDuplicates can only be changed in report design view");
         if (key=="cangrow"||key=="canshrink") throw linaccess::VbaRuntimeError(3251,"CanGrow/CanShrink can only be changed in design view");
         if (key=="tag") {
             if (value.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null Tag");

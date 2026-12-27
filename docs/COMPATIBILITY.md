@@ -8384,3 +8384,25 @@ General section-only blank-space removal, header/footer shrinking,
 unsupported overlapping layouts/events and independent Access 11.0
 pagination/layout comparisons are not claimed. The native designer requires
 supported shrinking text controls before enabling a shrinking detail band.
+
+### Access 2003 report printing: HideDuplicates
+
+Bound detail text boxes can retain the design-time `HideDuplicates` property
+from imported SaveAsText, or be set per field in the native report properties
+dialog. Report VBA can read the stored property; runtime changes are refused.
+For supported fixed-height, directly bound detail text, the native renderer
+suppresses an equal consecutive raw typed value without deleting the record
+or reducing its detail height. Nonconsecutive equal labels are still printed.
+The first record of each printed page and group remains visible in this
+native implementation. The actual PDF tests independently count the visible
+labels and all row markers, include separate-page and separate-group cases,
+and exercise the persisted native field option. Existing report control state
+is restored after printing.
+
+The [Access 2003 HideDuplicates reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195925(v=office.11))
+describes hiding a control when its value matches the previous record and
+setting it at design time. Exact Access 11.0 collation and page/group restart
+behavior still require reference tests. Other control types, calculated or
+running controls, split detail records, and combined CanGrow/CanShrink flow
+are deliberately outside this implementation and refused rather than silently
+approximated. No actual source data is deleted or modified by this option.

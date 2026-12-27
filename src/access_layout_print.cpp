@@ -2,6 +2,7 @@
 #include <QLineEdit>
 #include "access_format.hpp"
 #include "native_report_text_layout.hpp"
+#include "native_find_value.hpp"
 #include "native_report_aggregate.hpp"
 #include "native_report_running.hpp"
 #include "native_report_grouping.hpp"
@@ -361,7 +362,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     for(int level=0;level<grouping->levels.size();++level)
         if(!grouping->levels[level].header.isEmpty() || !grouping->levels[level].footer.isEmpty()) runningGroup=level;
     QMap<QString,QStringList> calculated;
-    QStringList growers,shrinkers;
+    QStringList growers,shrinkers;QMap<QString,int> hideDupColumns;
     QMap<QString,QPair<int,int>> runningFooters; // control -> group level, physical source column
     auto runningColumnTypes=dataColumnTypes_;runningColumnTypes.resize(dataColumns_.size());
     for(int i=0;i<dataColumns_.size();++i)if(runningColumnTypes[i].isEmpty())runningColumnTypes[i]=dataTypes_.value(dataColumns_[i].toCaseFolded());
@@ -377,6 +378,12 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                 if(level<0 || control.runningSum!=2 || column<0 || control.canGrow || control.canShrink)return false;
                 runningFooters.insert(control.name.toCaseFolded(),{level,column});
             }
+        }
+        if(control.hideDuplicates){
+            if(control.type!="TextBox"||control.section!="Section"||control.runningSum||control.canGrow||control.canShrink)return false;
+            auto field=control.controlSource.trimmed();if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2);
+            int column=-1;for(int i=0;i<dataColumns_.size();++i)if(dataColumns_[i].compare(field,Qt::CaseInsensitive)==0){if(column>=0)return false;column=i;}if(column<0)return false;
+            hideDupColumns.insert(control.name.toCaseFolded(),column);
         }
         if (control.canGrow || control.canShrink) {
             // Running prefixes are completed before height planning. Unlike
@@ -427,7 +434,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         || (layout_.reportFooterForceNewPage && height("FormFooter")==0)) return false;
     if (!growers.isEmpty() && layout_.sectionCanGrow.contains("Section") && !layout_.sectionCanGrow.value("Section")) return false;
     const bool sectionShrink=layout_.sectionCanShrink.value("Section");
-    if(sectionShrink && shrinkers.isEmpty())return false; // Independent empty-section collapse is not yet supported.
+    if(sectionShrink && shrinkers.isEmpty())return false;
+    if(!hideDupColumns.isEmpty()&&(!growers.isEmpty()||!shrinkers.isEmpty()))return false; // Combined duplicate hiding/dynamic flow needs separate Access reference. // Independent empty-section collapse is not yet supported.
     struct SavedControl { QPointer<QWidget> widget; QRect geometry; bool hidden; };
     QMap<QString,SavedControl> saved;
     for (const auto& control:layout_.controls) {
@@ -764,6 +772,16 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     if(pageHeight<=header+footer || y+height("FormFooter")>pageHeight-footer) return false;
     append("FormFooter",y,record);finishPage();
     if (pageNumber>32767) return false;
+    QVector<QSet<QString>> hiddenDuplicates(recordRows_.size());
+    if(!hideDupColumns.isEmpty()){
+        QVector<int> rowPages(recordRows_.size());for(const auto& band:bands)if(band.section=="Section"&&band.record>0){if(band.slice||rowPages[band.record-1])return false;rowPages[band.record-1]=band.page;}
+        try{for(int row=1;row<recordRows_.size();++row){
+            if(!rowPages[row]||rowPages[row]!=rowPages[row-1])continue;
+            bool groupStart=false;for(const auto& ranges:grouping->ranges)if(ranges[row].first==row){groupStart=true;break;}if(groupStart)continue;
+            for(auto item=hideDupColumns.cbegin();item!=hideDupColumns.cend();++item){const int column=item.value();const auto type=runningColumnTypes.value(column);const auto previous=linaccess::qtFieldValue(recordRows_[row-1][column],type),current=linaccess::qtFieldValue(recordRows_[row][column],type);bool same=false;
+                if(previous.kind==current.kind){if(current.kind==linaccess::VbaValue::Kind::Null)same=true;else if(current.kind==linaccess::VbaValue::Kind::Text)same=current.text==previous.text;else same=linaccess::nativeFindEqual(previous,current);}if(same)hiddenDuplicates[row].insert(item.key());}
+        }}catch(const std::exception&){return false;}
+    }
     reportPrintPages_=pageNumber;
     for (auto& band:bands) {
         resetControls();
@@ -781,7 +799,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         const auto clearClips=qScopeGuard([&] { for(auto* text:clipped) text->setReportTextClip({}); });
         for (const auto& control:layout_.controls) {
             const auto state=saved.value(control.name.toCaseFolded());
-            const bool visible=!state.hidden && control.section==band.section && state.widget->geometry().intersects(fragment);
+            const bool duplicate=band.section=="Section"&&band.record>0&&hiddenDuplicates[band.record-1].contains(control.name.toCaseFolded());
+            const bool visible=!state.hidden && !duplicate && control.section==band.section && state.widget->geometry().intersects(fragment);
             state.widget->setVisible(visible);
             if(visible) if(auto* text=dynamic_cast<NativeReportTextLayout*>(state.widget.data())) {
                 text->setReportTextClip(fragment.translated(-state.widget->pos())); clipped.append(text);

@@ -4437,7 +4437,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,4))->setChecked(true);
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,6))->setChecked(false);
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,7))->setChecked(true);
-            }
+            }else qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,4))->setChecked(true);
             grid->item(amount,3)->setText("0.00");ok->click();assert(!dialog->isVisible());
         });
         designer->findChild<QPushButton*>(form?"native-form-field-properties":"native-report-field-properties")->click();
@@ -4474,7 +4474,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     });action(window,"+ Bericht")->trigger();
     open("report","Styled field report");auto styledReport=locate("Styled field report");assert(styledReport->hasDataSource());
     auto reportAmount=makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("amount")}).object;
-    assert(reportAmount->member("Format",{}).asText()=="0.00" && reportAmount->scalarValue().currencyUnits==4004);
+    assert(reportAmount->member("Format",{}).asText()=="0.00" && reportAmount->scalarValue().currencyUnits==4004);auto reportNote=makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("note")}).object;assert(reportNote->member("HideDuplicates",{}).truthy());const auto hidePdf=directory.filePath("styled-hidedup.pdf");assert(styledReport->exportReportPdf(hidePdf));
     assert(styledReport->findChild<QLineEdit*>("access-control-amount")->text()==QString::fromStdString(linaccess::formatAccessValue(VbaValue::currency(4004),"0.00",true).asText()));
     bool reportCaption=false;for(auto* label:styledReport->findChildren<QLabel*>())reportCaption|=label->text()=="Visible amount";assert(reportCaption);
     assert(styledReport->close());dispose();

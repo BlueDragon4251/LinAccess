@@ -91,6 +91,7 @@ struct AccessVisualControl {
     bool cancelButton{};
     bool canGrow{};
     bool canShrink{};
+    bool hideDuplicates{};
     int runningSum{};
     bool tabStop{true};
     int tabIndex{};
