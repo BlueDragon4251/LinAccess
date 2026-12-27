@@ -3447,6 +3447,51 @@ End
     commands->member("RunMacro",{VbaValue::string("Copy report macro")});
     assert(definition("report","Macro report copy")==reportDef);
     assert(window.deleteDatabaseObject(4,"Copy report macro").value("error").toInt()==0);
+    // Whole native macro groups can now be administered without running a
+    // submacro. Both named runtime calls and the actual Navigator preserve
+    // the original ordered definition; only an explicit RunMacro writes.
+    assert(check.exec("CREATE TABLE macro_admin_rows(n INTEGER)"));check.finish();
+    const auto macroAction=[](const QString& sql) {return QJsonObject{{"action","RunSQL"},{"arguments",QJsonArray{sql}}};};
+    const QJsonObject group{{"version",2},{"groups",QJsonArray{
+        QJsonObject{{"name","First"},{"actions",QJsonArray{macroAction("INSERT INTO macro_admin_rows VALUES(1)")}}},
+        QJsonObject{{"name","Second"},{"actions",QJsonArray{macroAction("INSERT INTO macro_admin_rows VALUES(2)")}}}}}};
+    linaccess::storeNativeMacro(db,"Author group",group);
+    // Rebuild the displayed catalog via the normal refresh action.
+    action(window,"Aktualisieren")->trigger();
+    const auto macroDefinition=definition("macro","Author group");assert(!macroDefinition.isEmpty());
+    auto* macroItem=find("macro","Author group");assert(copyAction->isEnabled());explorer->scrollToItem(macroItem);
+    QTimer::singleShot(0,&window,[&] {
+        auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());assert(menu && menu->objectName()=="native-explorer-context");
+        auto* copy=menu->findChild<QAction*>("navigator-native-document-copy");assert(copy);
+        QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-document-copy-dialog");input->setTextValue("Group copy");input->accept();});
+        menu->setActiveAction(copy);QTest::keyClick(menu,Qt::Key_Return);
+    });
+    assert(QMetaObject::invokeMethod(explorer,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,explorer->visualItemRect(macroItem).center())));
+    assert(definition("macro","Group copy")==macroDefinition && definition("macro","Author group")==macroDefinition);
+    find("macro","Group copy");explorer->setFocus();
+    QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-document-rename-dialog");input->setTextValue("Group renamed");input->accept();});
+    QTest::keyClick(explorer,Qt::Key_F2);
+    assert(definition("macro","Group copy").isEmpty() && definition("macro","Group renamed")==macroDefinition);
+    assert(check.exec("SELECT COUNT(*) FROM macro_admin_rows") && check.next() && check.value(0).toInt()==0);check.finish();
+    commands->member("RunMacro",{VbaValue::string("Group renamed.Second")});
+    assert(check.exec("SELECT n FROM macro_admin_rows") && check.next() && check.value(0).toInt()==2 && !check.next());check.finish();
+    invokeCopy(VbaValue::missing(),"Runtime group",4,"author GROUP");assert(definition("macro","Runtime group")==macroDefinition);
+    commands->member("Rename",{VbaValue::string("RUNTIME group"),VbaValue::integer(4),VbaValue::string("Runtime group")});assert(definition("macro","Runtime group").isEmpty() && definition("macro","RUNTIME group")==macroDefinition);
+    assert(window.copyDatabaseObject("AUTHOR GROUP",4,"Group renamed").value("error").toInt()==3010);
+    const auto archivedMacro=artifact(db,"macro","Archive macro collision","Version = 1");
+    assert(window.copyDatabaseObject("Archive macro collision",4,"Group renamed").value("error").toInt()==3251);
+    assert(window.copyDatabaseObject("Never imported",4,"Archive macro collision").value("error").toInt()==3251);
+    linaccess::storeNativeMacro(db,"Macro administrator",{{"version",1},{"actions",QJsonArray{
+        QJsonObject{{"action","CopyObject"},{"arguments",QJsonArray{QJsonValue::Null,"Macro action copy",4,"Author group"}}},
+        QJsonObject{{"action","Rename"},{"arguments",QJsonArray{"Macro action renamed",4,"Macro action copy"}}}}}});
+    commands->member("RunMacro",{VbaValue::string("Macro administrator")});assert(definition("macro","Macro action renamed")==macroDefinition && definition("macro","Macro action copy").isEmpty());
+    linaccess::storeNativeMacro(db,"Active macro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","Rename"},{"arguments",QJsonArray{"Never active",4,"Active macro"}}}}}});
+    code=0;try {commands->member("RunMacro",{VbaValue::string("Active macro")});}catch(const VbaRuntimeError& error) {code=error.number;}
+    assert(code==3251 && definition("macro","Never active").isEmpty() && !definition("macro","Active macro").isEmpty());
+    assert(check.exec("SELECT COUNT(*) FROM macro_admin_rows") && check.next() && check.value(0).toInt()==1);check.finish();
+    for(const auto& name:{"Author group","Group renamed","RUNTIME group","Macro administrator","Macro action renamed","Active macro"}) assert(window.deleteDatabaseObject(4,name).value("error").toInt()==0);
+    assert(check.prepare("DELETE FROM main._la_access_artifacts WHERE id=?"));check.addBindValue(archivedMacro);assert(check.exec());check.finish();
+    assert(check.exec("DROP TABLE macro_admin_rows"));check.finish();
     // Rename a configured startup form and preserve that exact setting in the
     // same mutation. A running form cannot be renamed or deleted.
     linaccess::saveNativeStartupForm(db,{},"Entry copy");

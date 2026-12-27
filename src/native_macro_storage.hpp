@@ -44,6 +44,34 @@ inline NativeMacroRevision storeNativeMacro(QSqlDatabase db,const QString& name,
         if(!query.exec()) nativeMacroStorageError(query);if(query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"Makro wurde zwischenzeitlich geändert. Neu öffnen.");return NativeMacroRevision{name,encoded};
     });
 }
+// Whole saved native macro objects, including ordered submacros, are copied
+// without running or rewriting any action. Renaming is the same exact-row
+// mutation; references and the special AutoExec name are not retargeted.
+inline QString changeNativeMacro(QSqlDatabase db,const NativeMacroRevision& source,const QString& destination,bool copy) {
+    if(!nativeMacroNameValid(destination) || destination!=destination.trimmed() || destination.contains('\n') || destination.contains('\r'))
+        throw VbaRuntimeError(5,"Ungültiger Makro-Objektname.");
+    return nativeMacroWrite(db,[&] {
+        if(nativeMacroObjectActive(db,source.name) || nativeMacroObjectActive(db,destination)) throw VbaRuntimeError(3251,"Ein laufendes Makro kann nicht kopiert oder umbenannt werden.");
+        const auto current=readNativeMacroRevision(db,source.name);const auto canonical=nativeMacroCatalogName(db,source.name);
+        if(!current || canonical!=source.name || current->definition!=source.definition) throw VbaRuntimeError(3420,"Makroobjekt wurde zwischenzeitlich geändert. Neu auswählen.");
+        if(importedMacroNameExists(db,source.name) || importedMacroNameExists(db,destination)) throw VbaRuntimeError(3251,"Importierte Makronamen können nicht ersetzt werden.");
+        const auto other=nativeMacroCatalogName(db,destination);
+        if(!other.isEmpty() && (copy || other!=source.name)) throw VbaRuntimeError(3010,"Makroname ist bereits vorhanden.");
+        QJsonParseError error;const auto document=QJsonDocument::fromJson(source.definition.toByteArray(),&error);
+        if(error.error!=QJsonParseError::NoError || !document.isObject()) throw VbaRuntimeError(13,"Ungültige native Makrodefinition.");
+        (void)parseNativeMacro(document.object());
+        if(!copy && destination==source.name) return destination;
+        QSqlQuery query(db);
+        if(copy) query.prepare("INSERT INTO main._la_objects(kind,name,definition) SELECT 'macro',?,definition FROM main._la_objects WHERE kind='macro' AND name=? COLLATE BINARY AND definition COLLATE BINARY IS ?");
+        else query.prepare("UPDATE main._la_objects SET name=? WHERE kind='macro' AND name=? COLLATE BINARY AND definition COLLATE BINARY IS ?");
+        query.addBindValue(destination);query.addBindValue(source.name);query.addBindValue(source.definition);
+        if(!query.exec()) nativeMacroStorageError(query);
+        if(query.numRowsAffected()!=1) throw VbaRuntimeError(3420,"Makroobjekt wurde zwischenzeitlich geändert. Neu auswählen.");
+        query.finish();const auto stored=readNativeMacroRevision(db,destination);
+        if(!stored || stored->definition!=source.definition || nativeMacroCatalogName(db,destination)!=destination) throw VbaRuntimeError(3146,"Makroobjektänderung nicht vollständig gespeichert.");
+        return destination;
+    });
+}
 inline void deleteNativeMacro(QSqlDatabase db,const NativeMacroRevision& revision) {
     (void)nativeMacroWrite(db,[&] {if(nativeMacroObjectActive(db,revision.name)) throw VbaRuntimeError(3251,"Ein laufendes Makro kann nicht gelöscht werden.");QSqlQuery query(db);query.prepare("DELETE FROM main._la_objects WHERE kind='macro' AND name=? COLLATE BINARY AND definition COLLATE BINARY IS ?");query.addBindValue(revision.name);query.addBindValue(revision.definition);if(!query.exec()) nativeMacroStorageError(query);if(query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"Makro wurde zwischenzeitlich geändert. Neu öffnen.");return true;});
 }

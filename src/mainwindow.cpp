@@ -463,7 +463,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if(copy && kind=="table") try {
             const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,item->text(0));return !fields.isEmpty() && std::all_of(fields.cbegin(),fields.cend(),[](const auto& field) {return field.nativeOwned;});
         }catch(const std::exception&) {return false;}
-        return kind=="form" || kind=="report" || (copy && kind=="query");
+        return kind=="form" || kind=="report" || kind=="macro" || (copy && kind=="query");
     };
     const auto documentOperation=[this,documentSelection](linaccess::NativeDocumentMutation mutation) {
         const bool copy=mutation==linaccess::NativeDocumentMutation::Copy,remove=mutation==linaccess::NativeDocumentMutation::Delete;
@@ -472,6 +472,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
         const auto loaded=[&] {return !copy && AccessFormPreview::projectObjectLoaded(db_,kind=="form" ? linaccess::AccessDocumentKind::Form : linaccess::AccessDocumentKind::Report,name);};
         try {
+            if(kind=="macro") {
+                if(remove) return; // Macro deletion has its own confirmation below.
+                const auto revision=linaccess::readNativeMacroRevision(db_,name);
+                if(!revision) throw linaccess::VbaRuntimeError(2485,"Eigenes Makro ist nicht verfügbar.");
+                QInputDialog input(this);input.setObjectName(copy ? "native-document-copy-dialog" : "native-document-rename-dialog");
+                input.setWindowTitle(copy ? "Makroobjekt kopieren" : "Makroobjekt umbenennen");
+                input.setLabelText("Neuer Name für das vollständige Makro mit allen Teilmakros. Verweise bleiben unverändert. AutoExec wird beim vertrauenswürdigen Projektstart automatisch ausgeführt.");
+                input.setTextValue(copy ? name.left(58)+" Kopie" : name);if(auto* editor=input.findChild<QLineEdit*>()) editor->setMaxLength(64);
+                if(input.exec()!=QDialog::Accepted) return;
+                if(!db_.isOpen() || db_.databaseName()!=identity || property("la_project_generation")!=generation) throw linaccess::VbaRuntimeError(3420,"Das Projekt hat sich geändert.");
+                const auto target=linaccess::changeNativeMacro(db_,*revision,input.textValue(),copy);refreshExplorer();
+                for(auto* item:explorer_->findItems(target,Qt::MatchExactly|Qt::MatchRecursive,0)) if(item->data(0,Qt::UserRole).toString()==kind) {explorer_->setCurrentItem(item);break;}
+                statusBar()->showMessage(copy ? "Makro kopiert: "+target : "Makro umbenannt: "+target);return;
+            }
             if(copy && kind=="table") {
                 const auto held=linaccess::makeDaoDatabase(db_)->member("TableDefs",{linaccess::VbaValue::string(name.toStdString())}).object;
                 QInputDialog input(this);input.setObjectName("native-document-copy-dialog");input.setWindowTitle("Native Tabelle kopieren");
@@ -502,10 +516,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             statusBar()->showMessage(remove ? "Objekt gelöscht: "+name : copy ? "Objekt kopiert: "+target : "Objekt umbenannt: "+target);
         }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
     };
-    auto* copyDocument=viewMenu->addAction("Tabelle/Abfrage/Formular/Bericht kopieren...");copyDocument->setObjectName("native-document-copy");
-    auto* renameDocument=viewMenu->addAction("Formular/Bericht umbenennen...");renameDocument->setObjectName("native-document-rename");
+    auto* copyDocument=viewMenu->addAction("Tabelle/Abfrage/Formular/Bericht/Makro kopieren...");copyDocument->setObjectName("native-document-copy");
+    auto* renameDocument=viewMenu->addAction("Formular/Bericht/Makro umbenennen...");renameDocument->setObjectName("native-document-rename");
     auto* deleteDocument=viewMenu->addAction("Formular/Bericht löschen...");deleteDocument->setObjectName("native-document-delete");
-    const auto available=[documentSelection,copyDocument,renameDocument,deleteDocument] {copyDocument->setEnabled(documentSelection(true));renameDocument->setEnabled(documentSelection(false));deleteDocument->setEnabled(documentSelection(false));};
+    const auto available=[this,documentSelection,copyDocument,renameDocument,deleteDocument] {copyDocument->setEnabled(documentSelection(true));renameDocument->setEnabled(documentSelection(false));const auto* item=explorer_->currentItem();deleteDocument->setEnabled(documentSelection(false) && item && item->data(0,Qt::UserRole).toString()!="macro");};
     available();connect(explorer_,&QTreeWidget::currentItemChanged,this,available);connect(viewMenu,&QMenu::aboutToShow,this,available);
     connect(copyDocument,&QAction::triggered,this,[documentOperation] {documentOperation(linaccess::NativeDocumentMutation::Copy);});
     connect(renameDocument,&QAction::triggered,this,[documentOperation] {documentOperation(linaccess::NativeDocumentMutation::Rename);});
@@ -797,8 +811,16 @@ QVariantMap MainWindow::runProjectMacro(const QString& name) {
 QVariantMap MainWindow::renameDatabaseObject(const QString& newName,int objectType,const QString& oldName) {
     if(!db_.isOpen()) return tableCommandFailure(3420,"Das Projekt ist geschlossen.");
     if(QApplication::activeModalWidget() || queryExecutionDepth_>0) return tableCommandFailure(2046,"Umbenennen ist in diesem Kontext nicht verfügbar.");
-    if(objectType<0 || objectType>3) return tableCommandFailure(3251,"DoCmd.Rename unterstützt hier eigene Tabellen, Abfragen, Formulare und Berichte mit ausdrücklichem Objekttyp und Namen.");
+    if(objectType<0 || objectType>4) return tableCommandFailure(3251,"DoCmd.Rename unterstützt hier eigene Tabellen, Abfragen, Formulare, Berichte und Makros mit ausdrücklichem Objekttyp und Namen.");
     try {
+        if(objectType==4) {
+            const auto canonical=linaccess::nativeMacroCatalogName(db_,oldName);
+            if(canonical.isEmpty()) return tableCommandFailure(linaccess::importedMacroNameExists(db_,oldName) ? 3251 : 2485,"Eigenes Makroobjekt nicht gefunden.");
+            const auto revision=linaccess::readNativeMacroRevision(db_,canonical);if(!revision) return tableCommandFailure(3420,"Makroobjekt wurde geändert.");
+            const auto target=linaccess::changeNativeMacro(db_,*revision,newName,false);refreshExplorer();
+            for(auto* item:explorer_->findItems(target,Qt::MatchExactly|Qt::MatchRecursive,0)) if(item->data(0,Qt::UserRole).toString()=="macro") {explorer_->setCurrentItem(item);break;}
+            return {{"handled",true},{"error",0}};
+        }
         if(objectType==2 || objectType==3) {
             const auto kind=linaccess::nativeDocumentKind(objectType);
             if(AccessFormPreview::projectObjectLoaded(db_,objectType==2 ? linaccess::AccessDocumentKind::Form : linaccess::AccessDocumentKind::Report,oldName))
@@ -849,6 +871,14 @@ QVariantMap MainWindow::copyDatabaseObject(const QString& newName,int objectType
     if(!db_.isOpen()) return tableCommandFailure(3420,"Das Projekt ist geschlossen.");
     if(QApplication::activeModalWidget() || queryExecutionDepth_>0) return tableCommandFailure(2046,"Kopieren ist in diesem Kontext nicht verfügbar.");
     try {
+        if(objectType==4) {
+            const auto canonical=linaccess::nativeMacroCatalogName(db_,oldName);
+            if(canonical.isEmpty()) return tableCommandFailure(linaccess::importedMacroNameExists(db_,oldName) ? 3251 : 2485,"Eigenes Makroobjekt nicht gefunden.");
+            const auto revision=linaccess::readNativeMacroRevision(db_,canonical);if(!revision) return tableCommandFailure(3420,"Makroobjekt wurde geändert.");
+            const auto target=linaccess::changeNativeMacro(db_,*revision,newName,true);refreshExplorer();
+            for(auto* item:explorer_->findItems(target,Qt::MatchExactly|Qt::MatchRecursive,0)) if(item->data(0,Qt::UserRole).toString()=="macro") {explorer_->setCurrentItem(item);break;}
+            return {{"handled",true},{"error",0}};
+        }
         if(objectType==0) {
             for(auto* model:findChildren<linaccess::AccessTableModel*>()) if(model->tableName().compare(oldName,Qt::CaseInsensitive)==0)
                 return tableCommandFailure(3251,"Quelldatenblatt vor der Tabellenkopie schließen.");
@@ -857,7 +887,7 @@ QVariantMap MainWindow::copyDatabaseObject(const QString& newName,int objectType
             return {{"handled",true},{"error",0}};
         }
         const auto kind=linaccess::nativeDocumentKind(objectType);
-        if(kind.isEmpty()) return tableCommandFailure(3251,"CopyObject unterstützt hier eigene Tabellen, Abfragen, Formulare und Berichte im aktuellen Projekt.");
+        if(kind.isEmpty()) return tableCommandFailure(3251,"CopyObject unterstützt hier eigene Tabellen, Abfragen, Formulare, Berichte und Makros im aktuellen Projekt.");
         const auto revision=linaccess::findNativeDocument(db_,kind,oldName);
         if(!revision) return tableCommandFailure(7874,"Eigenes Objekt wurde nicht gefunden.");
         const auto canonical=linaccess::changeNativeDocument(db_,*revision,linaccess::NativeDocumentMutation::Copy,newName);refreshExplorer();
@@ -1710,7 +1740,7 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
         if(item && modifiers==Qt::NoModifier) {
             const auto kind=item->data(0,Qt::UserRole).toString();
             if(!kind.isEmpty() && (key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter)) {openExplorerItem(item,0);return true;}
-            if(key->key()==Qt::Key_F2 && (kind=="table" || kind=="query" || kind=="form" || kind=="report")) {
+            if(key->key()==Qt::Key_F2 && (kind=="table" || kind=="query" || kind=="form" || kind=="report" || kind=="macro")) {
                 triggerExplorerAction(kind=="table" ? "native-table-rename" : kind=="query" ? "native-query-rename" : "native-document-rename");return true;
             }
         }
@@ -2115,7 +2145,8 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
     QMap<QAction*,QString> operations;
     const auto append=[&](const QString& label,const QString& id) {auto* entry=menu.addAction(label);entry->setObjectName("navigator-"+id);operations.insert(entry,id);};
     if(kind=="table") {append("Felder bearbeiten...","native-table-fields-edit");append("Indizes bearbeiten...","native-table-indexes");}
-    if(kind=="table" || kind=="query" || kind=="form" || kind=="report") {
+    if(kind=="macro") append("Makro ausführen","native-macro-run");
+    if(kind=="table" || kind=="query" || kind=="form" || kind=="report" || kind=="macro") {
         menu.addSeparator();append("Kopieren...","native-document-copy");
         append("Umbenennen...",kind=="table" ? "native-table-rename" : kind=="query" ? "native-query-rename" : "native-document-rename");
         append("Löschen...",kind=="form" || kind=="report" ? "native-document-delete" : "native-object-delete");

@@ -1,7 +1,7 @@
 # Native document copies, rename and deletion
 
-The actual project Navigator supports **Ansicht → Tabelle/Abfrage/Formular/Bericht
-kopieren**, **Formular/Bericht umbenennen**, and **Formular/Bericht löschen**.
+The actual project Navigator supports **Ansicht → Tabelle/Abfrage/Formular/Bericht/Makro
+kopieren**, **Formular/Bericht/Makro umbenennen**, and **Formular/Bericht löschen**.
 These are native project operations, not writes to an original MDB
 or ACCDB. A query/form/report copy is a separate saved definition, not an
 alias or a copy of the underlying table rows. A supported standalone
@@ -15,8 +15,8 @@ The same-project subset of
 [Access 2003 CopyObject](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa212269(v=office.11))
 is wired through actual VBA/DoCmd, the standard-module object and supported
 native macros. It requires the destination database argument to be omitted
-or empty, an explicit new name, source object type (acTable, acQuery, acForm or
-acReport) and source name. For example, in a native project:
+or empty, an explicit new name, source object type (acTable, acQuery, acForm,
+acReport or acMacro) and source name. For example, in a native project:
 
 ```vb
 DoCmd.CopyObject , "Edited invoice form", acForm, "Invoice form"
@@ -26,7 +26,9 @@ DoCmd.DeleteObject acForm, "Renamed invoice form"
 
 [Access 2003 Rename](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220691(v=office.11))
 and native DeleteObject now support owned form/report designs as well as
-their existing table/query paths. The implementation is bounded: no
+their existing table/query paths. Native macro objects, including complete ordered
+groups, also support copy, rename and deletion via their separate
+[guarded storage](NATIVE_MACRO_STORAGE.md). The implementation is bounded: no
 cross-database CopyObject, implicit selected-object method, imported
 design rewriting, Access Name AutoCorrect, class/module copying or
 original-format writeback. Other saved SQL, VBA, subform links and document

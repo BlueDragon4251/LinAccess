@@ -2,8 +2,9 @@
 
 Stored native macros now expose Close (optional type/name/save), DeleteObject
 (explicit numeric type/name) and Rename (new name/type/old name). They call real
-existing document/catalog operations. Rename supports owned closed tables/queries;
-DeleteObject supports owned tables/queries/macros, with existing open-source,
+existing document/catalog operations. Rename and DeleteObject support owned closed
+tables, queries, forms, reports and macros. CopyObject supports the same explicit
+object types in the current project, with existing open-source,
 revision and running-macro guards. Imported archives remain outside write/delete
 ownership. No automatic caller/reference rewrite or implicit delete target is added.
 

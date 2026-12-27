@@ -2,8 +2,8 @@
 
 A new macro cannot replace an existing native/imported macro name, including a
 case variant: it fails3010. Open the existing native object to edit it. Object
-names become readonly after save, as in the native module editor; full rename/
-reference refactoring remains open. Group labels remain editable with the
+names become readonly after save, as in the native module editor; rename is a
+separate Navigator operation and automatic reference refactoring remains open. Group labels remain editable with the
 previously documented caller-reference limits.
 
 Save/Delete operate only on physical `main._la_objects(kind='macro')` and preserve
@@ -26,6 +26,19 @@ named submacro calls, from replacement/deletion until the invocation unwinds.
 The frame state is shared by the real form and standalone project hosts. Existing
 project/query/modal guards still apply; this is not a global lock against arbitrary
 external/raw SQLite writes or complete Access object lifetime parity.
+
+The Navigator now exposes whole-object copy, rename, delete and explicit Run
+for native macros. `DoCmd.CopyObject , "New group", acMacro, "Old group"`
+and `DoCmd.Rename "New name", acMacro, "Old name"` use the same exact
+stored-revision and transaction checks. A copy retains the complete ordered
+submacro definition and raw JSON bytes without executing actions. Named source
+lookup is case-insensitive, while the actual saved spelling and storage revision
+are checked, and case-only rename is supported. Import collisions, active macro
+frames, changed revisions and implicit/cross-file targets are refused. Renaming
+a macro does not change call sites. Copying or renaming to the explicit name
+AutoExec affects the existing trusted-start policy; no macro executes during
+copy or rename. This does not implement group-member copying or full Access
+reference rewrites.
 
 Validation: existing layout1/1 passed (11.74s); after removing an old duplicate
 case-only UI guard, existing GUI1/1 passed (7.41s), matching app build. Actual
