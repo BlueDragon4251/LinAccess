@@ -162,6 +162,13 @@ to physical Date fields, and Boolean/YesNo parameters equality/inequality
 to physical Boolean fields. Those comparisons use the existing typed
 Date/Boolean SQL adapters, rather than comparing raw SQLite storage;
 logical True represented as either 1 or -1 is decoded before comparison.
+Declared Currency parameters in these checked forms are converted to
+signed ticks, comparing actual physical CURRENCY_TICKS or losslessly
+encoded CURRENCY_REAL fields via the typed Currency operators. The manual
+dialog validates the complete Currency domain for this proven context;
+unrelated generic scalar/parameter REAL paths are unchanged. Recreating
+the same checked query as a read-only Snapshot retains the exact physical
+predicate and parameter values rather than using a lossy generic query.
 The designer prepares only a typed placeholder proof; actual
 values come from the existing manual parameter dialog. The runtime binds
 and checks integer ranges, bounded text, canonical dates and Boolean values, substitutes only verified

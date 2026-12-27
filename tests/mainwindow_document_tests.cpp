@@ -4052,6 +4052,44 @@ End Sub)VBA");
     assert(window.deleteDatabaseObject(2,"Native author typed parameter form").value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Native author typed parameter query").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_typed_parameter_probe"));check.finish();
+    // Author a checked Currency predicate and enter an amount beyond the
+    // exact Double range through the actual manual parameter dialog.
+    assert(check.exec("CREATE TABLE author_currency_parameter_probe(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS,note TEXT)"));
+    assert(check.exec("INSERT INTO author_currency_parameter_probe VALUES(1,9007199254740993,'high'),(2,9007199254740992,'neighbor'),(3,9223372036854775807,'max')"));check.finish();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-query-designer");
+        designer->findChild<QLineEdit*>("native-query-name")->setText("Native author currency parameter query");
+        designer->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("PARAMETERS minimum Currency; SELECT * FROM author_currency_parameter_probe WHERE amount>=minimum ORDER BY id");
+        designer->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native author currency parameter form");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("Native author currency parameter query");
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            dialog->findChild<QCheckBox*>("native-form-option-edits")->setChecked(true);
+            dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    for(int reopen=0;reopen<2;++reopen) {
+        answerParameter("minimum",reopen?"922337203685477.5807":"900719925474.0993");open("form","Native author currency parameter form");
+        auto preview=locate("Native author currency parameter form");auto* note=preview->findChild<QLineEdit*>("access-control-note");auto* selector=preview->findChild<QComboBox*>("access-record-selector");
+        assert(preview->hasDataSource() && note && !note->isReadOnly() && selector->count()==(reopen?2:3) && note->text()==(reopen?"max":"high"));
+        if(!reopen) {
+            note->setFocus();note->selectAll();QTest::keyClicks(note,"exact currency GUI");
+            QTest::mouseClick(preview->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+            assert(!preview->hasUnsavedChanges() && note->text()=="exact currency GUI");
+        }
+        assert(preview->close());dispose();
+    }
+    assert(check.exec("SELECT amount,note FROM author_currency_parameter_probe ORDER BY id") && check.next() && check.value(0).toLongLong()==9007199254740993LL && check.value(1).toString()=="exact currency GUI" && check.next() && check.value(0).toLongLong()==9007199254740992LL && check.value(1).toString()=="neighbor" && check.next() && check.value(0).toLongLong()==9223372036854775807LL && check.value(1).toString()=="max" && !check.next());check.finish();
+    assert(window.deleteDatabaseObject(2,"Native author currency parameter form").value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(1,"Native author currency parameter query").value("error").toInt()==0);
+    assert(check.exec("DROP TABLE author_currency_parameter_probe"));check.finish();
+
 
 
     // Bound field properties are now actual designer controls, not only

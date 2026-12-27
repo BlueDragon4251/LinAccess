@@ -500,7 +500,7 @@ linaccess::AccessQueryPlan controlSourcePlan(QSqlDatabase db,const QString& sour
     return linaccess::compileAccessQuery(sql);
 }
 
-std::optional<QMap<QString,QVariant>> promptDocumentParameters(QWidget* parent,const linaccess::AccessQueryPlan& plan) {
+std::optional<QMap<QString,QVariant>> promptDocumentParameters(QWidget* parent,const linaccess::AccessQueryPlan& plan,const std::function<void(const QMap<QString,QVariant>&)>& validate={}) {
     if(plan.parameters.size()>32) throw linaccess::VbaRuntimeError(3251,"Zu viele Dokumentparameter.");
     QDialog dialog(parent);dialog.setObjectName("native-document-parameter-dialog");dialog.setWindowTitle("Dokumentparameter");dialog.resize(560,qMin(500,150+45*static_cast<int>(plan.parameters.size())));
     auto* layout=new QVBoxLayout(&dialog);
@@ -520,7 +520,7 @@ std::optional<QMap<QString,QVariant>> promptDocumentParameters(QWidget* parent,c
     std::optional<QMap<QString,QVariant>> result;QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {
         QMap<QString,QVariant> values;for(const auto& input:inputs) values.insert(input.key,input.null->isChecked()?QVariant{}:QVariant(input.text->text().isNull()?QStringLiteral(""):input.text->text()));
-        (void)linaccess::bindAccessQueryParameters(plan,values);result=std::move(values);dialog.accept();
+        if(validate)validate(values);else (void)linaccess::bindAccessQueryParameters(plan,values);result=std::move(values);dialog.accept();
     }catch(const std::exception&){status->setText("Mindestens ein Wert passt nicht zum deklarierten Parametertyp.");}});
     if(!inputs.isEmpty()) inputs.front().text->setFocus();dialog.exec();return result;
 }
@@ -582,21 +582,41 @@ int columnIndex(QString source, const QStringList& columns) {
 }
 }
 
-linaccess::NativeDocumentParameterPrompt linaccess::promptNativeDocumentParameters(QSqlDatabase database,const QString& source,QWidget* owner,const std::function<void()>& guard) {
+linaccess::NativeDocumentParameterPrompt linaccess::promptNativeDocumentParameters(QSqlDatabase database,const QString& source,QWidget* owner,const std::function<void()>& guard,bool nativeEditableQuery) {
     guard();const auto plan=controlSourcePlan(database,source);
     if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
         throw VbaRuntimeError(3251,"Dokumentparameter benötigen eine Auswahlabfrage.");
     if(plan.parameters.isEmpty()) return {};
-    auto values=promptDocumentParameters(owner,plan);if(!values)return {true,{}};
+    if(nativeEditableQuery) {
+        const auto proof=nativeFormQueryWriteProof(database,source);
+        if(!proof.parameterized || proof.parameterSource!=plan.source) throw VbaRuntimeError(3420,"Editable parameter source changed");
+    }
+    const auto validate=[&](const QMap<QString,QVariant>& supplied) {
+        // Validate only typed input inside the modal dialog. Source changes
+        // must be reported by the guard after it closes, not as bad input.
+        if(!nativeEditableQuery) {(void)bindAccessQueryParameters(plan,supplied);return;}
+        auto inputPlan=plan;inputPlan.parameters.clear();
+        for(const auto& parameter:plan.parameters) {
+            if(parameter.type!="currency") {inputPlan.parameters.append(parameter);continue;}
+            const auto raw=supplied.constFind(parameter.name.toCaseFolded());
+            if(raw==supplied.cend())throw VbaRuntimeError(3061,"DAO: required query parameter is unset");
+            if(!raw->isNull())(void)convertCurrency(qtFieldValue(*raw,{}));
+        }
+        (void)bindAccessQueryParameters(inputPlan,supplied);
+    };
+    auto values=promptDocumentParameters(owner,plan,validate);if(!values)return {true,{}};
     guard();NativeDocumentParameterPrompt result{false,NativeDocumentParameters{plan.source,std::move(*values)}};
-    verifyNativeDocumentParameters(database,source,result.parameters);
+    verifyNativeDocumentParameters(database,source,result.parameters,nativeEditableQuery);
     return result;
 }
-void linaccess::verifyNativeDocumentParameters(QSqlDatabase database,const QString& source,const std::optional<NativeDocumentParameters>& parameters) {
+void linaccess::verifyNativeDocumentParameters(QSqlDatabase database,const QString& source,const std::optional<NativeDocumentParameters>& parameters,bool nativeEditableQuery) {
     const auto plan=controlSourcePlan(database,source);
     if((!parameters && !plan.parameters.isEmpty()) || (parameters && (plan.source!=parameters->source || plan.parameters.isEmpty())))
         throw VbaRuntimeError(3420,"Dokument oder Datenquelle wurde während der Parametereingabe geändert.");
-    if(parameters) (void)bindAccessQueryParameters(plan,parameters->values);
+    if(parameters && nativeEditableQuery) {
+        const auto proof=nativeFormQueryWriteProof(database,source,&parameters->values);
+        if(!proof.parameterized || proof.parameterSource!=parameters->source)throw VbaRuntimeError(3420,"Editable parameter source changed");
+    } else if(parameters) (void)bindAccessQueryParameters(plan,parameters->values);
 }
 
 QString AccessFormPreview::controlEventPrefix(const QString& name) const {
@@ -1545,7 +1565,7 @@ AccessFormPreview* AccessFormPreview::showDocument(linaccess::AccessDocumentKind
         parameterPromptGuard();
         const auto recordSource=recordSourceOverride.value_or(parsed.recordSource).trimmed();
         if(!recordSource.isEmpty() && (kind==linaccess::AccessDocumentKind::Report || !database.tables(QSql::Tables).contains(recordSource,Qt::CaseInsensitive))) {
-            const auto result=linaccess::promptNativeDocumentParameters(database,recordSource,owner,parameterPromptGuard);
+            const auto result=linaccess::promptNativeDocumentParameters(database,recordSource,owner,parameterPromptGuard,parsed.nativeQueryUpdateOnly);
             if(result.cancelled)return nullptr;
             if(result.parameters && projectObjectLoaded(database,kind,name)) throw linaccess::VbaRuntimeError(3420,"Dokument wurde während der Parametereingabe geöffnet.");
             parameters=result.parameters;
@@ -2365,7 +2385,7 @@ void AccessFormPreview::loadRecords() {
     if (auto* model=qobject_cast<QStandardItemModel*>(recordSelector_->model());model && model->item(0)) model->item(0)->setEnabled(layout_.kind==linaccess::AccessDocumentKind::Form && layout_.allowAdditions && !source.isEmpty());
     if (!source.isEmpty() && db_.isOpen()) {
         try {
-            if(layout_.nativeQueryUpdateOnly && layout_.recordsetType!=2) {
+            if(layout_.nativeQueryUpdateOnly) {
                 if(!subforms_.isEmpty() || (layout_.dataEntry && (filterOn_ || orderByOn_)))
                     throw linaccess::VbaRuntimeError(3251,"Native query update form requires its original flat query without extra filters");
                 const auto proof=linaccess::nativeFormQueryWriteProof(db_,source,recordParameters_?&recordParameters_->values:nullptr);
@@ -2374,13 +2394,13 @@ void AccessFormPreview::loadRecords() {
                 if(filterOn_ && !proof.completeUnaliased) throw linaccess::VbaRuntimeError(3251,"Additional query-form filters require the complete physical projection");
                 if(layout_.nativeQueryFullWrites && (!proof.predicate.isEmpty() || !proof.completeUnaliased)) throw linaccess::VbaRuntimeError(3251,"Unfiltered query write proof changed");
                 physicalFormTable_=proof.table;queryWriteSql_=proof.sql;queryWritePredicate_=proof.predicate;
-                queryWriteOrdering_=proof.ordering;queryWriteSchemaVersion_=proof.schemaVersion;queryWritePhysicalFields_=proof.physicalFields;queryWriteVisibleFields_=proof.visibleFields;directTable_=true;
+                queryWriteOrdering_=proof.ordering;queryWriteSchemaVersion_=proof.schemaVersion;queryWritePhysicalFields_=proof.physicalFields;queryWriteVisibleFields_=proof.visibleFields;directTable_=layout_.recordsetType!=2;
             } else {
                 directTable_ = layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormWritableTable(db_,source) && layout_.recordsetType!=2;
                 if(directTable_) physicalFormTable_=source;
             }
             if(recordParameters_ && directTable_ && !layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
-            if (!directTable_) {
+            if (!directTable_ && !layout_.nativeQueryUpdateOnly) {
                 auto plan=controlSourcePlan(db_,source);const auto loadedSource=plan.source;
                 if(recordParameters_ && plan.source!=recordParameters_->source) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
                 if (filterOn_) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
@@ -2465,7 +2485,7 @@ void AccessFormPreview::loadRecords() {
                 if (query.lastError().isValid()) throw std::runtime_error("Record source read interrupted");
                 query.finish();
                 if(layout_.nativeQueryUpdateOnly && dataTruncated_) throw linaccess::VbaRuntimeError(3035,"Incomplete editable form query");
-                if(!layout_.nativeQueryUpdateOnly || layout_.nativeQueryFullWrites) tableLiteralDefaults_=linaccess::nativeTableLiteralDefaults(db_,physicalFormTable_);
+                if(directTable_ && (!layout_.nativeQueryUpdateOnly || layout_.nativeQueryFullWrites)) tableLiteralDefaults_=linaccess::nativeTableLiteralDefaults(db_,physicalFormTable_);
                 dataSourceAvailable_ = true;
             }
         } catch (const std::exception& error) {

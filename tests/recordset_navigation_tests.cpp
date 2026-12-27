@@ -562,6 +562,46 @@ End Sub
             auto invalid=definition;invalid.insert("table",bad);int error=0;try{(void)nativeStoredForm("Invalid typed form",invalid,typedDb);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
         }
     }
+    // Explicit Currency parameters keep full signed ticks through the
+    // manually bound query and Snapshot recreation, including neighboring
+    // amounts above the Double precision boundary.
+    {
+        auto moneyDb=QSqlDatabase::addDatabase("QSQLITE","native-money-param-edit");moneyDb.setDatabaseName(":memory:");assert(moneyDb.open());
+        QSqlQuery check(moneyDb);
+        assert(check.exec("CREATE TABLE money_param_probe(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS,note TEXT)"));
+        assert(check.exec("INSERT INTO money_param_probe VALUES(1,9007199254740993,'one'),(2,9007199254740992,'neighbor'),(3,9223372036854775807,'max'),(4,-9223372036854775808,'min'),(5,NULL,'null')"));check.finish();
+        const QString sql="PARAMETERS minimum Currency; SELECT * FROM money_param_probe WHERE amount>=minimum ORDER BY id";
+        QJsonObject definition{{"table",sql},{"fields",QJsonArray{"id","amount","note"}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}};
+        const auto packet=nativeStoredForm("Currency parameter edit",definition,moneyDb);
+        assert(packet.parameterized && parseAccessFormLayout(QString::fromUtf8(packet.layout)).nativeQueryUpdateOnly);
+        const auto plan=compileAccessQuery(sql);NativeDocumentParameters params{plan.source,{{"minimum",QStringLiteral("900719925474.0993")}}};
+        {
+            AccessFormPreview preview(packet.name,packet.layout,packet.code,moneyDb,nullptr,false,{}, {},0,-1,{},params);
+            auto root=makePreviewFormObject(preview);auto controls=makePreviewControlsObject(preview);
+            auto* selector=preview.findChild<QComboBox*>("access-record-selector");auto* note=preview.findChild<QLineEdit*>("access-control-note");
+            auto amount=controls->member("Item",{VbaValue::string("amount")}).object;
+            assert(preview.hasDataSource() && selector->count()==3 && note->text()=="one" && amount->member("Value",{}).currencyUnits==9007199254740993LL);
+            controls->member("Item",{VbaValue::string("note")}).object->assign("Value",VbaValue::string("money edit"));
+            root->assign("Dirty",VbaValue::logical(false));root->member("Requery",{});assert(note->text()=="money edit" && selector->count()==3);
+            root->assign("RecordsetType",VbaValue::numeric(2));assert(preview.hasDataSource() && selector->count()==3 && note->isReadOnly());
+            root->assign("RecordsetType",VbaValue::numeric(0));assert(preview.hasDataSource() && selector->count()==3 && !note->isReadOnly());
+            assert(preview.close());
+        }
+        assert(check.exec("SELECT amount,note FROM money_param_probe ORDER BY id") && check.next() && check.value(0).toLongLong()==9007199254740993LL && check.value(1).toString()=="money edit" && check.next() && check.value(0).toLongLong()==9007199254740992LL && check.value(1).toString()=="neighbor");check.finish();
+        assert(check.exec("CREATE TABLE real_money_param_probe(id INTEGER PRIMARY KEY,amount CURRENCY_REAL,note TEXT)"));
+        assert(check.exec("INSERT INTO real_money_param_probe VALUES(1,1.2345,'one'),(2,2.0,'two')"));check.finish();
+        const QString realSql="PARAMETERS minimum Currency; SELECT * FROM real_money_param_probe WHERE amount>=minimum ORDER BY id";
+        auto realDefinition=definition;realDefinition["table"]=realSql;const auto realPacket=nativeStoredForm("Real money parameter edit",realDefinition,moneyDb);
+        for(const auto& item:std::vector<std::pair<QString,int>>{{"900719925474.0993",1},{"1.2345",3}}) {
+            NativeDocumentParameters realParams{compileAccessQuery(realSql).source,{{"minimum",item.first}}};
+            AccessFormPreview preview(realPacket.name,realPacket.layout,realPacket.code,moneyDb,nullptr,false,{}, {},0,-1,{},realParams);
+            assert(preview.hasDataSource() && preview.findChild<QComboBox*>("access-record-selector")->count()==item.second);assert(preview.close());
+        }
+        for(const auto& bad:{QString("PARAMETERS minimum Currency; SELECT * FROM money_param_probe WHERE id>=minimum"),
+                             QString("PARAMETERS minimum Currency; SELECT * FROM money_param_probe WHERE amount>=minimum+1")}) {
+            auto invalid=definition;invalid["table"]=bad;int error=0;try{(void)nativeStoredForm("Invalid money parameter",invalid,moneyDb);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+        }
+    }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"
 BeforeUpdate ="[Event Procedure]"
