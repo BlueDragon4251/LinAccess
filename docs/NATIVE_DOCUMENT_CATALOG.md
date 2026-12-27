@@ -381,5 +381,16 @@ belong to the complete, non-Null primary key and match the corresponding
 physical child field type. All comparisons are conjunctive; the same complete
 tuple guards existing-row writes, inserts and confirmed deletion. Text
 components use the exact BINARY subset described above; a missing/invalid
-component supplies no records. Composite query-derived links, nullable master
+component supplies no records. Composite query-derived writes, nullable write-master
 keys and arbitrary control/expression links remain unsupported.
+
+Event-free imported direct-table children and bounded parameter-free inline
+SELECT children can also be browsed with a physical master. Read-only links
+may use nonunique or nullable master fields; a Null or invalid component yields
+no related records, rather than a partial or unfiltered selection. Multiple
+proven integer query-output components can be linked conjunctively. The
+complete primary-key requirement remains in force for all linked writes.
+Text projection collation, unsupported events and unresolved source metadata
+are not inferred. In the archived original Kassa database, for example,
+`tblAnmeldeJournal` and `qry_tblAbmeldeJournal` lack the `AnmeldeID` used by
+its exported link; this compatibility support does not recreate that field.

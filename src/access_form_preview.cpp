@@ -2049,7 +2049,6 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                         for(const auto& procedure:analysis.procedures){const auto name=QString::fromStdString(procedure.name).toCaseFolded();if(!name.endsWith("_afterupdate") && !name.endsWith("_beforeupdate"))throw linaccess::VbaRuntimeError(3251,"Imported linked child procedure is outside browsing scope");}
                     }
                     link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting,control.nativeLinkedAddNew,control.nativeLinkedDeleteExisting);
-                    if(!nativeChild && link->querySource.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked direct-table form is outside this scope");
                     link->currentEvent=childCurrent;
                 }
                 auto* child=new AccessFormPreview(name,definition,code,db_,canvas,true,{}, {},0,linked?2:-1,{}, {},{},link);

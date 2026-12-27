@@ -463,6 +463,33 @@ End)FORM";
         AccessFormPreview imported("linked imported query",linkedImport,{},db);auto* child=dynamic_cast<AccessFormPreview*>(imported.findChild<QWidget*>("access-control-query child"));assert(child && child->hasDataSource());auto* childNote=child->findChild<QLineEdit*>("access-control-note");auto* parentSelector=imported.findChild<QComboBox*>("access-record-selector");assert(childNote && parentSelector && childNote->isReadOnly() && childNote->text()=="A1");parentSelector->setCurrentIndex(2);assert(childNote->text()=="B1" && child->findChild<QComboBox*>("access-record-selector")->count()==2);assert(imported.close());
     }
 
+    // The imported inline RecordSource shape is common in Access SaveAsText.
+    // Nonunique and nullable master keys are browse-only; every component must
+    // match, and a Null component must never reveal unrelated rows.
+    assert(query.exec("CREATE TABLE link_browse_master(id INTEGER PRIMARY KEY,group_id INTEGER,channel INTEGER)"));assert(query.exec("INSERT INTO link_browse_master VALUES(1,10,1),(2,10,2),(3,10,1),(4,NULL,1),(5,10,NULL),(6,20,1)"));assert(query.exec("CREATE TABLE link_browse_detail(id INTEGER PRIMARY KEY,owner_id INTEGER,channel_id INTEGER,note TEXT)"));assert(query.exec("INSERT INTO link_browse_detail VALUES(1,10,1,'10-1'),(2,10,2,'10-2'),(3,20,1,'20-1'),(4,NULL,1,'no owner'),(5,10,NULL,'no channel')"));query.finish();
+    const QByteArray browseChild=R"FORM(Begin Form
+RecordSource ="link_browse_detail"
+Begin Section
+Height =1800
+Begin TextBox
+Name ="note"
+ControlSource ="note"
+Width =1800
+Height =300
+End
+End
+End)FORM";
+    int sequence=0;
+    for(bool inlineQuery:{false,true}) {
+        QByteArray childSource=browseChild;
+        if(inlineQuery)childSource.replace("RecordSource =\"link_browse_detail\"","RecordSource =\"SELECT id,owner_id,channel_id,note FROM link_browse_detail ORDER BY id\"");
+        const auto childName=QString("linked_browse_child_%1").arg(++sequence);artifact("form",childName.toUtf8().constData(),childSource);
+        auto layout=linkedImport;layout.replace("RecordSource =\"link_master\"","RecordSource =\"link_browse_master\"");layout.replace("Form.linked_import_child",("Form."+childName).toUtf8());layout.replace("LinkMasterFields =\"id\"","LinkMasterFields =\"group_id;channel\"");layout.replace("LinkChildFields =\"link_id\"","LinkChildFields =\"owner_id;channel_id\"");
+        AccessFormPreview imported(QString("linked browse %1").arg(sequence),layout,{},db);auto* child=dynamic_cast<AccessFormPreview*>(imported.findChild<QWidget*>("access-control-query child"));assert(child && child->hasDataSource());auto* childNote=child->findChild<QLineEdit*>("access-control-note");auto* parentSelector=imported.findChild<QComboBox*>("access-record-selector");auto* childSelector=child->findChild<QComboBox*>("access-record-selector");assert(childNote && parentSelector && childSelector && childNote->isReadOnly());
+        const QStringList expected{"10-1","10-2","10-1","","","20-1"};for(int i=0;i<expected.size();++i) {parentSelector->setCurrentIndex(i+1);assert(child->hasDataSource() && childSelector->count()==(expected[i].isEmpty()?1:2) && childNote->text()==expected[i]);}
+        parentSelector->setCurrentIndex(0);assert(childSelector->count()==1 && childNote->text().isEmpty());assert(imported.close());
+    }
+
     auto cycle=parentSource; cycle.replace("Form.child","Form.cycle"); artifact("form","cycle",cycle);
     AccessFormPreview recursive("cycle",cycle,parentCode,db);
     const auto recursion=recursive.executeProcedure("Refresh",arguments);
