@@ -93,7 +93,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         if (procedures.contains(("Report_"+event).toCaseFolded())) lines<<"On"+event+" =\"[Event Procedure]\"";
     for(const auto& group:groups) lines<<"Begin BreakLevel"<<"ControlSource ="+quoted("["+group.field+"]")
         <<"SortOrder ="+QString::number(group.descending ? -1 : 0)<<"GroupHeader ="+QString::number(group.header ? -1 : 0)
-        <<"GroupFooter ="+QString::number(group.footer.isEmpty() ? 0 : -1)<<"GroupOn =0"<<"GroupInterval =1"<<"KeepTogether =0"<<"End";
+        <<"GroupFooter ="+QString::number(group.footer.isEmpty() ? 0 : -1)<<"GroupOn ="+QString::number(group.groupOn)<<"GroupInterval ="+QString::number(group.groupInterval)<<"KeepTogether =0"<<"End";
     lines<<"Begin FormHeader"<<"Height =600";
     if(!headerForceValue.isUndefined()) lines<<"ForceNewPage ="+QString::number(headerForce);
     lines<<"Begin Label"<<"Name ="+quoted(unique("native_report_title"))

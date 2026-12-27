@@ -1,6 +1,8 @@
 #include "access_form_preview.hpp"
 #include "native_stored_report.hpp"
 #include "native_report_grouping.hpp"
+#include "native_report_group_designer.hpp"
+#include <QTableWidget>
 #include "vba_calendar.hpp"
 #include "original_bound_value.hpp"
 #include "access_form_objects.hpp"
@@ -227,6 +229,59 @@ End)BAND");
         const auto restoredSummary=makePreviewControlsObject(grouped)->member("Item",{linaccess::VbaValue::string("native_report_summary")}).object->member("Value",{});assert(restoredSummary.asText()=="REPORT:2.1024:8:ROW33:ROW11");assert(grouped.close());
         auto unsupportedGrouped=groupedPacket.layout;unsupportedGrouped.replace("GroupOn =0","GroupOn =1");AccessFormPreview intervalGroup("Unsupported group interval",unsupportedGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(intervalGroup.hasDataSource());assert(!intervalGroup.exportReportPdf(groupedPdf));assert(groupedBytes.open(QIODevice::ReadOnly) && groupedBytes.readAll()==previousGrouped);groupedBytes.close();assert(intervalGroup.close());
         auto unprovenGrouped=groupedPacket.layout;unprovenGrouped.replace("GroupOn =0\n","");AccessFormPreview unprovenGroup("Unproven group metadata",unprovenGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(unprovenGroup.hasDataSource());assert(!unprovenGroup.exportReportPdf(groupedPdf) && unprovenGroup.close());
+        // Group keys are bucketed independently of the raw display values.
+        // Verify both the real renderer/PDF and the sorted nested scopes.
+        assert(query.exec("CREATE TABLE native_interval_rows(label TEXT,stamp DATETIME,id INTEGER)"));
+        assert(query.exec("INSERT INTO native_interval_rows VALUES('Alpha','2025-01-31 23:59:59',1),('alpine','2025-01-01 00:00:00',2),('Albatross','2026-01-01 12:00:00',3),('Beta','1899-12-29 06:00:00',4),('beacon','1899-12-29 18:00:00',5),(NULL,NULL,6)"));query.finish();
+        QJsonObject intervalDefinition{{"sql","SELECT label,stamp,id FROM native_interval_rows ORDER BY id DESC"},
+            {"groups",QJsonArray{QJsonObject{{"field","label"},{"group_on",1},{"group_interval",2},{"footer_expression",R"EXPR(="PREFIX:" & CStr(Sum([id])) & ":" & CStr(Count(*)))EXPR"}},
+                QJsonObject{{"field","stamp"},{"group_on",4},{"footer_expression",R"EXPR(="MONTH:" & CStr(Sum([id])) & ":" & CStr(Count(*)))EXPR"}}}}};
+        // Open the same modal designer used by the desktop and verify a
+        // persisted advanced group can be edited. Invalid mode/type must not save.
+        QTimer::singleShot(0,[] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-report-group-designer");
+            auto* table=dialog->findChild<QTableWidget*>("native-report-groups-list");assert(table && table->rowCount()==2);
+            auto* field=qobject_cast<QComboBox*>(table->cellWidget(0,0));auto* mode=qobject_cast<QComboBox*>(table->cellWidget(0,5));auto* interval=qobject_cast<QSpinBox*>(table->cellWidget(0,6));
+            assert(field->currentText()=="label" && mode->currentData().toInt()==1 && interval->value()==2);
+            assert(qobject_cast<QComboBox*>(table->cellWidget(1,5))->currentData().toInt()==4);
+            auto* ok=dialog->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(QDialogButtonBox::Ok);
+            field->setCurrentText("id");ok->click();assert(dialog->isVisible());
+            field->setCurrentText("label");ok->click();
+        });
+        auto editedGroups=linaccess::editNativeReportGroups(nullptr,db,intervalDefinition.value("sql").toString(),intervalDefinition.value("groups").toArray(),[]{});
+        assert(editedGroups && (*editedGroups)[0].toObject().value("group_interval").toInt()==2);
+        intervalDefinition.insert("groups",*editedGroups);
+        const auto intervalPacket=linaccess::nativeStoredReport("Interval groups",intervalDefinition,db);
+        const auto intervalLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(intervalPacket.layout));
+        assert(intervalLayout.reportGroups[0].groupOn==1 && intervalLayout.reportGroups[0].groupInterval==2 && intervalLayout.reportGroups[1].groupOn==4);
+        AccessFormPreview bucketed("Interval groups",intervalPacket.layout,{},db,nullptr,false,{},std::nullopt,0,-1,intervalPacket.recordSource);
+        const auto bucketPdf=output.filePath("interval-groups.pdf");
+        assert(bucketed.hasDataSource());
+        const auto groupData=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(intervalPacket.recordSource),{});
+        const auto groupPlan=linaccess::nativeReportGrouping(intervalLayout,groupData.columns,groupData.types,groupData.rows,groupData.columnTypes);
+        assert(groupPlan && groupPlan->order==QVector<int>({0,4,5,3,1,2}));
+        assert(bucketed.exportReportPdf(bucketPdf));
+        const auto textTool=QStandardPaths::findExecutable("pdftotext");
+        if(!textTool.isEmpty()) {QProcess reader;reader.start(textTool,{"-layout",bucketPdf,"-"});assert(reader.waitForFinished(10000) && reader.exitCode()==0);
+            const auto text=QString::fromUtf8(reader.readAllStandardOutput()).normalized(QString::NormalizationForm_KC);
+            for(const auto* total:{"PREFIX:6:1","PREFIX:6:3","PREFIX:9:2","MONTH:3:2","MONTH:3:1","MONTH:9:2","MONTH:6:1"}) assert(text.contains(total));
+        }
+        assert(bucketed.findChild<QLineEdit*>("access-control-id")->text()=="6" && bucketed.close());
+        const auto date=[](std::string value){return linaccess::vbaDateValue(linaccess::VbaValue::string(value));};
+        const auto key=[](const linaccess::VbaValue& value,int mode,int interval){return linaccess::nativeReportGroupKey(value,mode,interval);};
+        const auto same=[&](const std::string& a,const std::string& b,int mode,int interval){return linaccess::nativeReportGroupCompare(key(date(a),mode,interval),key(date(b),mode,interval))==0;};
+        assert(same("2025-01-01","2025-12-31",2,1) && !same("2025-01-01","2026-01-01",2,1));
+        assert(same("2025-01-01","2025-03-31",3,1) && !same("2025-03-31","2025-04-01",3,1));
+        assert(same("1899-12-29 06:00:00","1899-12-29 18:00:00",6,1));
+        assert(same("1899-12-29 06:00:00","1899-12-29 11:59:59",7,12) && !same("1899-12-29 11:59:59","1899-12-29 12:00:00",7,12));
+        assert(same("1899-12-30 00:00:00","1899-12-30 00:14:59",8,15) && !same("1899-12-30 00:14:59","1899-12-30 00:15:00",8,15));
+        assert(linaccess::nativeReportGroupCompare(key(date("1899-12-29 18:00:00"),7,1),key(date("1899-12-30 00:00:00"),7,1))<0);
+        assert(key(linaccess::VbaValue{},1,2).kind==linaccess::VbaValue::Kind::Null);
+        assert(key(linaccess::VbaValue::string("Ärger"),1,2).asText()=="Är");
+        for(const auto& mode:std::vector<std::pair<int,int>>{{7,5},{8,7},{5,1},{9,2},{1,0},{4,2}}) {
+            assert(!linaccess::nativeReportGroupModeSupported("DATETIME",mode.first,mode.second));
+        }
+        assert(!linaccess::nativeReportGroupModeSupported("INTEGER",1,2));
         const QByteArray repeatCode=R"VBA(Public Sub ToggleHeader()
 If acGroupLevel1Header<>5 Or acGroupLevel1Footer<>6 Or acGroupLevel2Header<>7 Or acGroupLevel2Footer<>8 Then Err.Raise 5
 Dim section As Access.Section

@@ -247,6 +247,7 @@ private:
     int dataSourceErrorNumber_{};
     QStringList dataColumns_;
     QMap<QString,QString> dataTypes_;
+    QVector<QString> dataColumnTypes_; // Prepared source metadata, separate from runtime coercion types.
     QMap<QString,QVariant> tableLiteralDefaults_;
     QMap<QString,QVariant> recordFieldEdits_;
     QVector<QVariantList> recordRows_;

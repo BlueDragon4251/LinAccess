@@ -10,6 +10,8 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QTableWidget>
+#include <QSpinBox>
+#include <limits>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 namespace linaccess {
@@ -18,12 +20,12 @@ std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase dat
     guard();const auto plan=compileAccessQuery(source);
     if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Report grouping requires a read-only SELECT source");
     if(installAccessQueryViews(database)<0) throw VbaRuntimeError(3251,"Report source views are busy");
-    QVector<QString> types;const auto sourceColumns=accessQueryColumns(database,plan,&types);QStringList columns;
-    for(int column=0;column<sourceColumns.size();++column) if(types.value(column).compare("BLOB",Qt::CaseInsensitive)!=0 && !types.value(column).contains("BINARY",Qt::CaseInsensitive)) columns.append(sourceColumns[column]);guard();
+    QVector<QString> types;const auto sourceColumns=accessQueryColumns(database,plan,&types);QStringList columns;QVector<QString> groupTypes;
+    for(int column=0;column<sourceColumns.size();++column) if(types.value(column).compare("BLOB",Qt::CaseInsensitive)!=0 && !types.value(column).contains("BINARY",Qt::CaseInsensitive)) {columns.append(sourceColumns[column]);groupTypes.append(types.value(column));}guard();
     if(columns.isEmpty() || columns.size()>32 || initial.size()>10) throw VbaRuntimeError(3251,"Report grouping source/level bound exceeded");
-    QDialog dialog(owner);dialog.setObjectName("native-report-group-designer");dialog.setWindowTitle("Bericht gruppieren und sortieren");dialog.resize(900,420);
+    QDialog dialog(owner);dialog.setObjectName("native-report-group-designer");dialog.setWindowTitle("Bericht gruppieren und sortieren");dialog.resize(1120,440);
     auto* layout=new QVBoxLayout(&dialog);layout->addWidget(new QLabel("Die Reihenfolge der Zeilen bestimmt die Gruppenstufen. Berechnungen im Gruppenfuß gelten jeweils für diese Gruppe.",&dialog));
-    auto* table=new QTableWidget(0,5,&dialog);table->setObjectName("native-report-groups-list");table->setHorizontalHeaderLabels({"Feld","Sortierung","Gruppenkopf","Berechnung im Gruppenfuß (optional)","Kopf auf Folgeseiten"});table->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);table->horizontalHeader()->setSectionResizeMode(4,QHeaderView::ResizeToContents);table->setSelectionBehavior(QAbstractItemView::SelectRows);layout->addWidget(table,1);
+    auto* table=new QTableWidget(0,7,&dialog);table->setObjectName("native-report-groups-list");table->setHorizontalHeaderLabels({"Feld","Sortierung","Gruppenkopf","Berechnung im Gruppenfuß (optional)","Kopf auf Folgeseiten","Gruppierung","Intervall"});table->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);table->horizontalHeader()->setSectionResizeMode(4,QHeaderView::ResizeToContents);table->horizontalHeader()->setSectionResizeMode(5,QHeaderView::ResizeToContents);table->horizontalHeader()->setSectionResizeMode(6,QHeaderView::ResizeToContents);table->setSelectionBehavior(QAbstractItemView::SelectRows);layout->addWidget(table,1);
     auto* actions=new QHBoxLayout;
     auto button=[&](const QString& title,const QString& name) {auto* item=new QPushButton(title,&dialog);item->setObjectName(name);actions->addWidget(item);return item;};
     auto* add=button("Hinzufügen","native-report-group-add");auto* remove=button("Entfernen","native-report-group-remove");auto* up=button("Nach oben","native-report-group-up");auto* down=button("Nach unten","native-report-group-down");actions->addStretch();layout->addLayout(actions);
@@ -32,14 +34,25 @@ std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase dat
         {"descending",qobject_cast<QComboBox*>(table->cellWidget(row,1))->currentIndex()==1},
         {"header",qobject_cast<QCheckBox*>(table->cellWidget(row,2))->isChecked()},
         {"footer_expression",qobject_cast<QLineEdit*>(table->cellWidget(row,3))->text().trimmed()},
-        {"repeat_header",qobject_cast<QCheckBox*>(table->cellWidget(row,4))->isChecked()}};};
+        {"repeat_header",qobject_cast<QCheckBox*>(table->cellWidget(row,4))->isChecked()},
+        {"group_on",qobject_cast<QComboBox*>(table->cellWidget(row,5))->currentData().toInt()},
+        {"group_interval",qobject_cast<QSpinBox*>(table->cellWidget(row,6))->value()}};};
     const auto fill=[&](int row,const QJsonObject& item) {
         auto* field=new QComboBox(table);field->addItems(columns);const auto wanted=item.value("field").toString();int selected=-1;for(int index=0;index<columns.size();++index) if(columns[index].compare(wanted,Qt::CaseInsensitive)==0) selected=index;field->setCurrentIndex(wanted.isEmpty() ? 0 : selected);table->setCellWidget(row,0,field);
         auto* sort=new QComboBox(table);sort->addItems({"Aufsteigend","Absteigend"});sort->setCurrentIndex(item.value("descending").toBool() ? 1 : 0);table->setCellWidget(row,1,sort);
         auto* header=new QCheckBox(table);header->setAccessibleName("Gruppenkopf");header->setChecked(item.value("header").toBool(true));table->setCellWidget(row,2,header);
         auto* footer=new QLineEdit(item.value("footer_expression").toString(),table);footer->setPlaceholderText("=Count(*) oder =Sum([Feld])");table->setCellWidget(row,3,footer);
         auto* repeat=new QCheckBox(table);repeat->setAccessibleName("Gruppenkopf auf Folgeseiten wiederholen");repeat->setToolTip("Bei mehrseitigen Gruppen den Gruppenkopf auf jeder Folgeseite erneut anzeigen.");repeat->setChecked(item.value("repeat_header").toBool());table->setCellWidget(row,4,repeat);
-
+        auto* mode=new QComboBox(table);mode->setAccessibleName("Gruppenbildung");
+        mode->addItem("Jeder Wert",0);mode->addItem("Textanfang",1);mode->addItem("Jahr",2);
+        mode->addItem("Quartal",3);mode->addItem("Monat",4);mode->addItem("Tag",6);
+        mode->addItem("Stunde",7);mode->addItem("Minute",8);
+        const int storedMode=item.value("group_on").toInt(0);
+        if(mode->findData(storedMode)<0) mode->addItem("Nicht unterstützt",storedMode);
+        mode->setCurrentIndex(mode->findData(storedMode));table->setCellWidget(row,5,mode);
+        auto* interval=new QSpinBox(table);interval->setAccessibleName("Gruppenintervall");interval->setRange(1,std::numeric_limits<int>::max());
+        interval->setValue(item.value("group_interval").toInt(1));interval->setToolTip("Text: Zeichenanzahl. Stunden/Minuten: Teiler von 24 bzw. 60. Sonst 1.");
+        table->setCellWidget(row,6,interval);
     };
     for(const auto& value:initial) {if(!value.isObject()) throw VbaRuntimeError(5,"Invalid stored report group");const int row=table->rowCount();table->insertRow(row);fill(row,value.toObject());}
     QObject::connect(add,&QPushButton::clicked,&dialog,[&] {if(table->rowCount()>=10) {status->setText("Höchstens zehn Gruppenstufen sind möglich.");return;}const int row=table->rowCount();table->insertRow(row);fill(row,{});table->setCurrentCell(row,0);});
@@ -48,7 +61,7 @@ std::optional<QJsonArray> editNativeReportGroups(QWidget* owner,QSqlDatabase dat
     QObject::connect(up,&QPushButton::clicked,&dialog,[&] {move(-1);});QObject::connect(down,&QPushButton::clicked,&dialog,[&] {move(1);});
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);buttons->setObjectName("native-report-group-buttons");layout->addWidget(buttons);std::optional<QJsonArray> result;
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {guard();QJsonArray rows;for(int row=0;row<table->rowCount();++row) rows.append(rowData(row));(void)nativeReportGroups(rows,columns);guard();result=rows;dialog.accept();}catch(const std::exception& error) {status->setText(QString::fromUtf8(error.what()));}});
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {guard();QJsonArray rows;for(int row=0;row<table->rowCount();++row) rows.append(rowData(row));(void)nativeReportGroups(rows,columns,groupTypes);guard();result=rows;dialog.accept();}catch(const std::exception& error) {status->setText(QString::fromUtf8(error.what()));}});
     dialog.exec();guard();return result;
 }
 }

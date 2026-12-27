@@ -6,7 +6,21 @@
 #include <QStringList>
 #include <QVector>
 namespace linaccess {
-struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};};
+// Shared by the designer, stored report encoder and import/render planner.
+inline bool nativeReportGroupModeSupported(QString type,int mode,int interval) {
+    type=type.trimmed().toUpper();
+    if(mode==0) return interval==1;
+    if(interval<1) return false;
+    if(mode==1) return type.contains("CHAR") || type.contains("TEXT") || type=="MEMO" || type=="CLOB";
+    if(!type.contains("DATE")) return false;
+    // Calendar boundaries are unambiguous. Week/biweekly origins and numeric
+    // interval boundaries need independent Access reference evidence.
+    if(mode==2 || mode==3 || mode==4 || mode==6) return interval==1;
+    if(mode==7) return interval<=24 && 24%interval==0;
+    if(mode==8) return interval<=60 && 60%interval==0;
+    return false;
+}
+struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1};};
 inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue& value,const QStringList& columns,const QVector<QString>& types={}) {
     if(value.isUndefined()) return {};
     if(!value.isArray() || value.toArray().size()>10) throw VbaRuntimeError(3251,"Native report grouping requires at most ten levels");
@@ -23,7 +37,15 @@ inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue&
         const auto expression=item.value("footer_expression").toString().trimmed();
         if((!expression.isEmpty() && !expression.startsWith('=')) || expression.size()>32768 || expression.contains('\n') || expression.contains('\r') || expression.contains(QChar(0))) throw VbaRuntimeError(5,"Group footer calculation must be a single expression starting with equals");
         const bool repeat=item.value("repeat_header").toBool();if(repeat && !item.value("header").toBool(true)) throw VbaRuntimeError(5,"Repeating group header requires a header");
-        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat});
+        const auto onValue=item.value("group_on"),intervalValue=item.value("group_interval");
+        const int groupOn=onValue.isUndefined()?0:onValue.toInt(-1);
+        const int groupInterval=intervalValue.isUndefined()?1:intervalValue.toInt(-1);
+        if((!onValue.isUndefined() && (!onValue.isDouble() || onValue.toDouble()!=groupOn)) ||
+            (!intervalValue.isUndefined() && (!intervalValue.isDouble() || intervalValue.toDouble()!=groupInterval)))
+            throw VbaRuntimeError(5,"Invalid native report grouping mode or interval");
+        if(!nativeReportGroupModeSupported(type,groupOn,groupInterval)) throw VbaRuntimeError(3251,"Grouping mode or interval unsupported for this field type");
+        if(groupOn && !item.value("header").toBool(true) && expression.isEmpty()) throw VbaRuntimeError(5,"Grouping mode requires a group header or footer");
+        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat,groupOn,groupInterval});
     }
     return groups;
 }

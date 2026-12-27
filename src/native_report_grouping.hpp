@@ -3,6 +3,9 @@
 #include "vba_qt_value.hpp"
 #include "vba_decimal.hpp"
 #include "vba_calendar.hpp"
+#include "native_report_groups.hpp"
+#include "native_utf.hpp"
+#include <chrono>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -10,7 +13,7 @@
 #include <optional>
 namespace linaccess {
 struct NativeReportGroupPlan {
-    struct Level {int column{};bool descending{};QString header,footer;bool repeatHeader{};};
+    struct Level {int column{};bool descending{};QString header,footer;bool repeatHeader{};int groupOn{},groupInterval{1};};
     QVector<Level> levels;
     QVector<int> order;
     QVector<QVector<QPair<int,int>>> ranges; // Sorted row, half-open scope per level.
@@ -32,20 +35,56 @@ inline int nativeReportGroupCompare(const VbaValue& a,const VbaValue& b) {
     }
     throw VbaRuntimeError(3251,"Report group key type unsupported");
 }
+inline VbaValue nativeReportGroupKey(const VbaValue& value,int mode,int interval) {
+    if(!mode || value.kind==VbaValue::Kind::Null) return value;
+    if(interval<1) throw VbaRuntimeError(5,"Invalid report group interval");
+    if(mode==1) {
+        if(value.kind!=VbaValue::Kind::Text) throw VbaRuntimeError(3251,"Prefix grouping requires text values");
+        auto prefix=nativeUtf16(value.text);
+        if(prefix.size()>static_cast<std::size_t>(interval)) prefix.resize(interval);
+        // Reject an unrepresentable split surrogate rather than silently
+        // generating the same replacement character for different keys.
+        return VbaValue::string(nativeUtf8(prefix));
+    }
+    if(value.kind!=VbaValue::Kind::Date) throw VbaRuntimeError(3251,"Calendar grouping requires Date values");
+    (void)VbaValue::dateSerial(value.number);
+    // Automation Date's negative fractional part is a positive time of day.
+    const auto whole=std::trunc(value.number);
+    const auto day=static_cast<int>(whole);
+    const auto civil=std::chrono::sys_days(std::chrono::year(1899)/12/30)+std::chrono::days(day);
+    const auto parts=std::chrono::year_month_day(civil);
+    const int year=int(parts.year()),month=int(unsigned(parts.month()));
+    // qtFieldValue accepts whole-second dates; use the same second boundary
+    // as vbaDateText to suppress floating-point errors at exact minutes.
+    const int seconds=std::min(86399,static_cast<int>(std::floor(std::abs(value.number-whole)*86400.0+0.00005)));
+    switch(mode) {
+    case 2:return VbaValue::numeric(year);
+    case 3:return VbaValue::numeric(year*4+(month-1)/3);
+    case 4:return VbaValue::numeric(year*12+month-1);
+    case 6:return VbaValue::numeric(day);
+    case 7:return VbaValue::numeric(static_cast<double>(day)*24+seconds/3600/interval*interval);
+    case 8:return VbaValue::numeric(static_cast<double>(day)*1440+seconds/60/interval*interval);
+    default:throw VbaRuntimeError(3251,"Unsupported report grouping mode");
+    }
+}
 inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFormLayout& layout,const QStringList& columns,
-    const QMap<QString,QString>& types,const QVector<QVariantList>& rows) {
+    const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QString>& columnTypes={}) {
     NativeReportGroupPlan plan;bool inactive=false;QSet<QString> sections;
     for(int index=0;index<layout.reportGroups.size();++index) {
         const auto& source=layout.reportGroups[index];const auto expression=source.controlSource.value_or(QString()).trimmed();
         if(expression.isEmpty()) {if(source.groupHeader.value_or(false) || source.groupFooter.value_or(false)) return {};inactive=true;continue;}
         // No missing source properties are replaced with guessed Access defaults.
         if(inactive || !source.sortOrder || !source.groupHeader || !source.groupFooter || !source.groupOn || !source.groupInterval || !source.keepTogether
-            || *source.groupOn!=0 || *source.groupInterval!=1 || *source.keepTogether!=0) return {};
+            || *source.keepTogether!=0) return {};
         auto field=expression;if(field.startsWith('[') && field.endsWith(']')) {field=field.mid(1,field.size()-2);field.replace("]]","]");}
         int column=-1;for(int i=0;i<columns.size();++i) if(columns[i].compare(field,Qt::CaseInsensitive)==0) {if(column>=0) return {};column=i;}
         if(column<0) return {};
-        const auto type=types.value(columns[column].toCaseFolded()).toUpper();if(type=="BLOB" || type.contains("BINARY")) return {};
-        NativeReportGroupPlan::Level level{column,*source.sortOrder,{},{}};
+        // The runtime type map intentionally carries only special conversion
+        // types; prepared per-position metadata also proves ordinary Text.
+        const auto type=columnTypes.value(column,types.value(columns[column].toCaseFolded())).toUpper();if(type=="BLOB" || type.contains("BINARY")) return {};
+        if(!nativeReportGroupModeSupported(type,*source.groupOn,*source.groupInterval) ||
+            (*source.groupOn && !*source.groupHeader && !*source.groupFooter)) return {};
+        NativeReportGroupPlan::Level level{column,*source.sortOrder,{},{},false,*source.groupOn,*source.groupInterval};
         for(const auto& band:layout.reportGroupSections) if(band.level==index) {
             if(!band.levelProven) return {};
             auto& target=band.header ? level.header : level.footer;
@@ -74,6 +113,7 @@ inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFor
             if(level.column>=row.size() || row[level.column].metaType().id()==QMetaType::QByteArray) return {};
             auto value=qtFieldValue(row[level.column],types.value(columns[level.column].toCaseFolded()));
             if(value.kind==VbaValue::Kind::Text) {textBytes+=value.text.size();if(textBytes>16*1024*1024) throw VbaRuntimeError(3251,"Report group text bound exceeded");}
+            value=nativeReportGroupKey(value,level.groupOn,level.groupInterval);
             (void)nativeReportGroupCompare(value,value);key.append(std::move(value));
         }
         keys.append(std::move(key));

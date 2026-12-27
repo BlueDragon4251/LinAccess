@@ -378,7 +378,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     if (reportAggregateCaching_ || layout_.kind!=linaccess::AccessDocumentKind::Report || !dataSourceAvailable_
         || dataTruncated_) return false;
     std::optional<linaccess::NativeReportGroupPlan> grouping;
-    try {grouping=linaccess::nativeReportGrouping(layout_,dataColumns_,dataTypes_,recordRows_);}catch(const std::exception&) {return false;}
+    try {grouping=linaccess::nativeReportGrouping(layout_,dataColumns_,dataTypes_,recordRows_,dataColumnTypes_);}catch(const std::exception&) {return false;}
     if(!grouping) return false;
     for(const auto& limitation:layout_.reportPrintLimitations)
         if(grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection")) return false;

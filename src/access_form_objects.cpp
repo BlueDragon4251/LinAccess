@@ -1000,7 +1000,7 @@ public:
             if(enabled) {
                 auto candidate=preview.layout_;
                 for(auto& band:candidate.reportGroupSections) if(band.section==section_) band.repeatHeader=true;
-                if(!linaccess::nativeReportGrouping(candidate,preview.dataColumns_,preview.dataTypes_,{}))
+                if(!linaccess::nativeReportGrouping(candidate,preview.dataColumns_,preview.dataTypes_,{},preview.dataColumnTypes_))
                     throw linaccess::VbaRuntimeError(3251,"Repeating header context is unsupported");
             }
             section.repeatHeader=enabled;refresh(preview);return;

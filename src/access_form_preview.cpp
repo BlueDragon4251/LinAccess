@@ -2259,7 +2259,7 @@ void AccessFormPreview::loadRecords() {
         ? rowIds_[currentRecordIndex_-1] : QVariant{};
     const int oldIndex = currentRecordIndex_;
     recordSelector_->blockSignals(true);
-    recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); recordIdentity_.clear(); tableLiteralDefaults_.clear();
+    recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); dataColumnTypes_.clear(); recordIdentity_.clear(); tableLiteralDefaults_.clear();
     dataSourceAvailable_ = false; directTable_ = false; dataTruncated_ = false;
     dataSourceErrorNumber_=0;
     const auto source = layout_.recordSource.trimmed();
@@ -2279,7 +2279,7 @@ void AccessFormPreview::loadRecords() {
                        && result.types.value(result.columns[column].toCaseFolded())!=type)
                         throw linaccess::VbaRuntimeError(3251,"Ambiguous exact field in control source");
                 }
-                dataColumns_ = result.columns; dataTypes_=result.types;
+                dataColumns_ = result.columns; dataTypes_=result.types; dataColumnTypes_=result.columnTypes;
                 dataTruncated_ = result.rows.size() > 10000;
                 recordRows_ = result.rows.mid(0,10000);
                 for (int i = 0; i < recordRows_.size(); ++i)

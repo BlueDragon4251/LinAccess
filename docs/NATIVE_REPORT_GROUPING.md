@@ -53,3 +53,5 @@ remain broad requirements. Latest checked DEB/Original/inventory is code299b946f
 before StrConv/RNG/page-band/group changes. No new Windows parity assertion.
 
 Bounded native repeated group headers and live Section access are now documented in [NATIVE_REPORT_REPEAT_HEADER.md](NATIVE_REPORT_REPEAT_HEADER.md); broader grouping/Windows bounds remain.
+
+Text-prefix and calendar grouping with actual designer/PDF evidence is covered in [REPORT_GROUP_INTERVALS.md](REPORT_GROUP_INTERVALS.md). The broader original-output and metadata limits remain.
