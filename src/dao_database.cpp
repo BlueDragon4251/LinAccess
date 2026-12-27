@@ -4504,6 +4504,25 @@ VbaValue transferImportValue(const CsvField& cell,const TableSchemaColumn& field
     throw VbaRuntimeError(3251,"TransferText: target field type unsupported");
 }
 }
+qlonglong nativeTransferDatabase(QSqlDatabase db,const std::vector<VbaValue>& arguments) {
+    if(arguments.size()<6 || arguments.size()>8)throw VbaRuntimeError(450,"TransferDatabase requires database, source and destination names");
+    const auto arg=[&](size_t i){return i<arguments.size()?scalarVbaValue(arguments[i]):VbaValue::missing();};
+    const auto str=[&](size_t i){const auto value=arg(i);if(value.kind==VbaValue::Kind::Missing||value.kind==VbaValue::Kind::Empty)return QString{};if(value.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null TransferDatabase argument");if(value.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"TransferDatabase requires text arguments");const auto valueText=QString::fromUtf8(value.text);if(valueText.toUtf8().toStdString()!=value.text||valueText.contains(QChar(0)))throw VbaRuntimeError(13,"Invalid TransferDatabase text");return valueText;};
+    const auto number=[&](size_t i,int fallback){const auto value=arg(i);if(value.kind==VbaValue::Kind::Missing)return fallback;if(value.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null TransferDatabase argument");return sqlFieldValue(value,"INTEGER4").toInt();};
+    const auto boolean=[&](size_t i){const auto value=arg(i);if(value.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null TransferDatabase argument");return value.kind!=VbaValue::Kind::Missing&&coerceVbaModuleValue(value,"boolean").boolean;};
+    const auto type=str(1),path=str(2),source=str(4),destination=str(5);
+    const int mode=number(0,0),object=number(3,0);
+    const bool structureOnly=boolean(6),storeLogin=boolean(7);
+    if(mode!=0 || object!=0 || storeLogin || (!type.isEmpty()&&type.compare("Microsoft Access",Qt::CaseInsensitive)!=0))
+        throw VbaRuntimeError(3251,"TransferDatabase supports importing a local Jet 4 table only");
+    if(path.isEmpty()||source.isEmpty()||destination.isEmpty())throw VbaRuntimeError(5,"TransferDatabase requires explicit source and destination names");
+    if(!QFileInfo::exists(path))throw VbaRuntimeError(53,"TransferDatabase source file not found");
+    workspaceState(db)->check();if(!connectionUpdatable(db))throw VbaRuntimeError(3027,"Database is read-only");
+    try{return importJet4Table(db,path,source,destination,structureOnly);}
+    catch(const VbaRuntimeError&){throw;}
+    catch(const std::exception& error){throw VbaRuntimeError(3251,error.what());}
+}
+
 qlonglong nativeTransferText(QSqlDatabase db,const std::vector<VbaValue>& arguments) {
     if(arguments.size()<4 || arguments.size()>7)throw VbaRuntimeError(450,"TransferText requires table/query and file name");
     const auto arg=[&](size_t i){return i<arguments.size()?scalarVbaValue(arguments[i]):VbaValue::missing();};

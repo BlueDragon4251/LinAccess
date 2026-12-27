@@ -15,6 +15,7 @@ QMap<QString,QVariant> nativeTableLiteralDefaults(QSqlDatabase database,const QS
 QString copyNativeTable(QSqlDatabase database,const QString& source,const QString& destination);
 // Bounded Access 2003 delimited text transfer, shared by VBA/macro/GUI.
 qlonglong nativeTransferText(QSqlDatabase database,const std::vector<VbaValue>& arguments);
+qlonglong nativeTransferDatabase(QSqlDatabase database,const std::vector<VbaValue>& arguments);
 std::shared_ptr<VbaObject> makeDaoDatabase(QSqlDatabase database);
 std::shared_ptr<VbaObject> makeDaoEngine(QSqlDatabase database);
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,

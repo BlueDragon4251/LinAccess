@@ -1840,6 +1840,7 @@ public:
         if(key=="gotorecord") return Signature{{"ObjectType","ObjectName","Record","Offset"},0};
         if(key=="quit") return Signature{{"Options"},0};
         if(key=="transfertext") return Signature{{"TransferType","SpecificationName","TableName","FileName","HasFieldNames","HTMLTableName","CodePage"},0};
+        if(key=="transferdatabase") return Signature{{"TransferType","DatabaseType","DatabaseName","ObjectType","Source","Destination","StructureOnly","StoreLogin"},0};
         if(key=="runsql") return Signature{{"SQLStatement","UseTransaction"},1};
         if(key=="runcommand") return Signature{{"Command"},1};
         if(key=="printout") return Signature{{"PrintRange","PageFrom","PageTo","PrintQuality","Copies","CollateCopies"},0};
@@ -1877,6 +1878,7 @@ public:
             active->showDocumentPrintDialog(true,&options);
             (void)checked();return {};
         }
+        if(key=="transferdatabase"){std::vector<linaccess::VbaValue> values;for(const auto& argument:args){values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}(void)linaccess::nativeTransferDatabase(preview.db_,values);(void)checked();return {};}
         if(key=="transfertext"){std::vector<linaccess::VbaValue> values;for(const auto& argument:args){values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}(void)linaccess::nativeTransferText(preview.db_,values);(void)checked();return {};}
         if(key=="applyfilter" || key=="showallrecords") {std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}return nativeProjectApplyFilter(preview.db_,&preview,values,key=="showallrecords",&preview);}
         if(key=="repaintobject") {std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}return nativeProjectRepaintObject(preview.db_,&preview,values,&preview);}

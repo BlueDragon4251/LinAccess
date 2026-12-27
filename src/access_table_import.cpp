@@ -7,6 +7,8 @@
 #include "jet_sql_functions.hpp"
 #include <QMap>
 #include <QFile>
+#include <QFileInfo>
+#include <filesystem>
 #include <QTemporaryDir>
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -890,6 +892,91 @@ qint64 importAceAttachmentTable(QSqlDatabase db,const QString& sourceFile,const 
             throw fail("ACE-Tabellenarchiv oder Originalquelle konnte nicht abschließend verifiziert werden");
         require(q.exec("RELEASE linaccess_ace_table"));return id;
     } catch(...) {q.finish();q.exec("ROLLBACK TO linaccess_ace_table");q.exec("RELEASE linaccess_ace_table");throw;}
+}
+
+qint64 importJet4Table(QSqlDatabase db,const QString& sourceFile,const QString& sourceTable,
+                       const QString& destination,bool structureOnly,const QByteArray& expectedHash) {
+    const auto validName=[](const QString& name){
+        return !name.isEmpty() && name==name.trimmed() && name.size()<=64 && name.isValidUtf16() &&
+            !name.contains(QRegularExpression(R"([\x00-\x1f\x7f.![\]`])")) &&
+            !name.startsWith("_la_",Qt::CaseInsensitive) && !name.startsWith("sqlite_",Qt::CaseInsensitive) &&
+            !name.startsWith("MSys",Qt::CaseInsensitive) && !name.startsWith('~');
+    };
+    if(!db.isOpen() || !validName(sourceTable) || !validName(destination))throw fail("TransferDatabase benötigt gültige Tabellennamen");
+    const QFileInfo file(sourceFile),project(db.databaseName());
+    if(!file.isAbsolute() || file.isSymLink() || !file.isFile() || file.suffix().compare("mdb",Qt::CaseInsensitive)!=0 ||
+        file.size()<1 || file.size()>2147483648LL)throw fail("TransferDatabase benötigt eine lokale gewöhnliche Jet-4-MDB-Datei");
+    if(project.exists()) {
+        std::error_code error;
+        if(std::filesystem::equivalent(QFile::encodeName(file.absoluteFilePath()).constData(),QFile::encodeName(project.absoluteFilePath()).constData(),error) || error)
+            throw fail("TransferDatabase darf nicht dieselbe Datenbank als Quelle verwenden");
+    }
+    const auto checkDestination=[&] {
+        QSqlQuery check(db);bool log=false,objects=false,artifacts=false;
+        for(const auto& schema:{QString("main"),QString("temp")}) {
+            if(!check.exec("SELECT type,name FROM "+schema+".sqlite_schema"))throw fail(check.lastError().text());
+            while(check.next()) {
+                const auto type=check.value(0).toString(),name=check.value(1).toString();
+                if(name.compare(destination,Qt::CaseInsensitive)==0 ||
+                   (schema=="temp" && name.startsWith("_la_",Qt::CaseInsensitive)))
+                    throw fail("Zielname existiert bereits oder der Projektkatalog ist überschattet");
+                if(schema=="main" && type=="table"){
+                    log|=name=="_la_import_log";objects|=name=="_la_objects";artifacts|=name=="_la_access_artifacts";
+                }
+            }
+            if(check.lastError().isValid())throw fail(check.lastError().text());
+            check.finish();
+        }
+        if(!log)throw fail("TransferDatabase benötigt ein geöffnetes LinAccess-Projekt");
+        for(const auto& catalog:{QString("_la_objects"),QString("_la_access_artifacts")}){
+            if((catalog=="_la_objects"&&!objects)||(catalog=="_la_access_artifacts"&&!artifacts))continue;
+            if(!check.exec("SELECT name FROM main."+catalog+" WHERE kind='query'"))throw fail(check.lastError().text());
+            while(check.next())if(check.value(0).toString().compare(destination,Qt::CaseInsensitive)==0)throw fail("Zielname wird bereits von einer Abfrage verwendet");
+            if(check.lastError().isValid())throw fail(check.lastError().text());
+            check.finish();
+        }
+    };
+    checkDestination();
+    const auto hash=accessSourceDigest(file.absoluteFilePath());
+    if(!expectedHash.isEmpty() && expectedHash!=hash)throw fail("Die MDB-Quelle wurde seit der Vorschau verändert");
+    QTemporaryDir snapshot;if(!snapshot.isValid())throw fail("Temporäre MDB-Kopie kann nicht angelegt werden");
+    const auto readPath=snapshot.filePath("source.mdb");
+    if(!QFile::copy(file.absoluteFilePath(),readPath) || accessSourceDigest(readPath)!=hash ||
+        accessSourceDigest(file.absoluteFilePath())!=hash)throw fail("Die MDB-Quelle wurde während der Kopie verändert");
+    AccessCatalog catalog(readPath);
+    if(catalog.formatVersion()!="JET4")throw fail("TransferDatabase unterstützt nur Jet 4 (Access 2000–2003)");
+    QString canonical;
+    for(const auto& object:catalog.objects())if(object.kind=="table"&&!object.internal && object.name.compare(sourceTable,Qt::CaseInsensitive)==0) {
+        if(!canonical.isEmpty())throw fail("Mehrdeutige MDB-Quelltabelle");canonical=object.name;
+    }
+    if(canonical.isEmpty())throw fail("Lokale MDB-Quelltabelle nicht gefunden (verknüpfte Tabellen werden nicht importiert)");
+    const auto schema=parseMdbSchema(catalog.tableSchema(canonical));
+    const auto evidence=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
+    if(schema.columns.isEmpty() || evidence.value("source_sha256").toString().toLatin1()!=hash ||
+        evidence.value("source_format").toString()!="JET4" || evidence.value("source_table").toString()!=canonical)
+        throw fail("Die Quelltabellenstruktur konnte nicht eindeutig verifiziert werden");
+    std::vector<std::vector<CsvField>> rows;
+    if(structureOnly) {
+        // A new empty Access table's AutoNumber allocation is not the same
+        // question as preserving the allocator in a full data+schema copy.
+        if(std::any_of(schema.columns.cbegin(),schema.columns.cend(),[](const auto& c){return c.autoNumber;}))
+            throw fail("Strukturimport mit AutoWert benötigt eine bestätigte Access-2003-Zählerregel");
+        std::vector<CsvField> header;for(const auto& column:schema.columns)header.push_back({column.name.toUtf8().toStdString(),true});
+        rows.push_back(std::move(header));
+    } else {
+        const auto csv=AccessCatalog::exportTable(readPath,canonical,true);
+        rows=parseCsvDetailed(std::string_view(csv.constData(),csv.size()));
+    }
+    checkDestination();
+    QSqlQuery scope(db);if(!scope.exec("SAVEPOINT la_jet4_single_transfer"))throw fail(scope.lastError().text());
+    try {
+        importAccessTablePhase(db,file.absoluteFilePath(),destination,schema,rows,ImportPhase::Complete,
+            AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits,readPath);
+        if(accessSourceDigest(readPath)!=hash || accessSourceDigest(file.absoluteFilePath())!=hash)
+            throw fail("Die MDB-Quelle wurde während des Imports verändert");
+        if(!scope.exec("RELEASE la_jet4_single_transfer"))throw fail(scope.lastError().text());
+    } catch(...) {scope.exec("ROLLBACK TO la_jet4_single_transfer");scope.exec("RELEASE la_jet4_single_transfer");throw;}
+    return static_cast<qint64>(rows.size()-1);
 }
 
 int importAccessDatabase(QSqlDatabase db, const QString& sourceFile) {

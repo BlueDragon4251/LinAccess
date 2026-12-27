@@ -8457,3 +8457,29 @@ covers the newly supported default/No section KeepTogether policy. Explicit
 Yes can still produce intact details and supported duplicate hiding. The
 combined split case preserves existing PDF output and source data; neither
 property is rewritten. Access 11 continuation-page behavior remains unverified.
+
+
+### Access 2003: single-table TransferDatabase from genuine Jet 4 MDB
+
+The native VBA and macro path supports `acImport`, Microsoft Access,
+`acTable`, an existing local absolute ordinary `.mdb` path and explicit
+source/new destination table names. It verifies that the named table is a
+local Jet 4 table, copies from one hash-verified disposable database snapshot,
+preserves supported physical types, values, keys, indexes and source
+provenance under the destination name, and keeps the original unmodified.
+The destination must not already exist or be shadowed; name-conflict
+auto-renaming is not implemented. Unsupported cases roll back rather than
+overwriting an existing table. No foreign links/relationships, export,
+ODBC, stored credentials or non-table objects are transferred. StructureOnly
+copies a supported non-AutoNumber table without rows; AutoNumber-only
+structure copy still needs the actual Access 11.0 allocator comparison.
+The Jet 4 table inspector also binds import to the earlier preview digest;
+a changed original is refused, not silently re-read into a different copy.
+The existing other-format import paths remain unchanged.
+
+Actual regression sources are the original Keks recipe and ingredient
+tables (four and 35 rows), with real VBA and classic macro imports, source
+hash comparisons, preserved renamed AutoNumber allocation and late-index
+failure rollback; the original Kassa item table
+provides the empty structure-only check. See the [Access 2003
+TransferDatabase method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220761(v=office.11)).

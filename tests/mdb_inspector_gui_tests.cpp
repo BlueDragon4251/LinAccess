@@ -5,6 +5,8 @@
 #include "access_autonumber.hpp"
 #include "dao_database.hpp"
 #include "native_stored_form.hpp"
+#include "native_standard_module_host.hpp"
+#include "native_macro.hpp"
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include <QComboBox>
@@ -505,6 +507,87 @@ int main(int argc, char** argv) {
                       "WHERE type='table' AND name IN ('3_tbl_Rezepte','33_tbl_ZutatenRezept')"));
     assert(check.next() && check.value(0).toInt() == 2);
     check.finish();
+    // Actual Jet 4 DoCmd.TransferDatabase from both VBA and a classic
+    // SaveAsText macro, with different destination names and no source writes.
+    using linaccess::VbaValue;
+    const auto path=QFileInfo(QString::fromLocal8Bit(argv[1])).absoluteFilePath();
+    const auto originalHash=QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256);
+    linaccess::NativeStandardModuleHost transferHost(&dialog,db,[]{});
+    const auto program=QString("Public Sub TransferOriginal()\nDoCmd.TransferDatabase acImport, \"Microsoft Access\", \"%1\", acTable, \"3_tbl_Rezepte\", \"TransferredRecipes\", False\nEnd Sub").arg(QString(path).replace("\"","\"\""));
+    const auto transfer=linaccess::executeVbaProcedure(program.toStdString(),"TransferOriginal",transferHost);
+    if(transfer.status!=linaccess::VbaExecutionStatus::Completed)std::cerr<<"TransferDatabase actual procedure: "<<transfer.explanation<<"\n";
+    assert(transfer.status==linaccess::VbaExecutionStatus::Completed);
+    assert(check.exec("SELECT count(*) FROM TransferredRecipes")&&check.next()&&check.value(0).toInt()==4);check.finish();
+    assert(check.exec("SELECT count(*) FROM (SELECT * FROM TransferredRecipes EXCEPT SELECT * FROM [3_tbl_Rezepte])")&&check.next()&&check.value(0).toInt()==0);check.finish();
+    assert(check.exec("SELECT definition FROM _la_access_indexes WHERE table_name='TransferredRecipes'")&&check.next());const auto transferMetadata=QJsonDocument::fromJson(check.value(0).toByteArray()).object();check.finish();
+    assert(transferMetadata.value("source_table").toString()=="3_tbl_Rezepte"&&transferMetadata.value("source_sha256").toString().toLatin1()==originalHash.toHex());
+    const auto macroSource=QByteArray("Version =131074\nColumnsShown =0\nBegin\nAction =\"TransferDatabase\"\nArgument =\"0\"\nArgument =\"Microsoft Access\"\nArgument =\"")+path.toUtf8()+"\"\nArgument =\"0\"\nArgument =\"33_tbl_ZutatenRezept\"\nArgument =\"TransferredIngredients\"\nArgument =\"0\"\nArgument =\"0\"\nEnd\n";
+    assert(check.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,detail,source_bytes) VALUES(?,'fixture','macro','ClassicTransferDatabase','source_only','access-saveastext','synthetic',?)"));check.addBindValue(originalHash.toHex());check.addBindValue(macroSource);assert(check.exec());check.finish();
+    auto commands=transferHost.applicationObject()->member("DoCmd",{}).object;
+    commands->member("RunMacro",{VbaValue::string("ClassicTransferDatabase")});
+    assert(check.exec("SELECT count(*) FROM TransferredIngredients")&&check.next()&&check.value(0).toInt()==35);check.finish();
+    assert(check.exec("SELECT count(*) FROM (SELECT * FROM TransferredIngredients EXCEPT SELECT * FROM [33_tbl_ZutatenRezept])")&&check.next()&&check.value(0).toInt()==0);check.finish();
+    const auto args=[&](int mode,const std::string& dest,bool structureOnly=false){return std::vector<VbaValue>{VbaValue::integer(mode),VbaValue::string("Microsoft Access"),VbaValue::string(path.toStdString()),VbaValue::integer(0),VbaValue::string("3_tbl_Rezepte"),VbaValue::string(dest),VbaValue::logical(structureOnly)};};
+    for(const auto& failure:{args(0,"transferredrecipes"),args(2,"NoLink"),args(0,"CounterStructure",true)}) {
+        int error=0;try{commands->member("TransferDatabase",failure);}catch(const linaccess::VbaRuntimeError& failed){error=failed.number;}assert(error==3251);
+    }
+    bool stale=false;try{(void)linaccess::importJet4Table(db,path,"3_tbl_Rezepte","StaleImport",false,QByteArray(64,'0'));}catch(const std::exception&){stale=true;}assert(stale);
+    assert(check.exec("CREATE TEMP TABLE ShadowTransfer(x)"));check.finish();int shadow=0;try{commands->member("TransferDatabase",args(0,"ShadowTransfer"));}catch(const linaccess::VbaRuntimeError& error){shadow=error.number;}assert(shadow==3251);
+    assert(check.exec("SELECT count(*) FROM main.sqlite_schema WHERE name IN ('NoLink','CounterStructure','StaleImport','ShadowTransfer')")&&check.next()&&check.value(0).toInt()==0);check.finish();assert(check.exec("DROP TABLE temp.ShadowTransfer"));check.finish();
+    assert(check.exec("SELECT count(*) FROM TransferredRecipes")&&check.next()&&check.value(0).toInt()==4);check.finish();
+    assert(QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256)==originalHash);
+    auto loginArgs=args(0,"NoStoreLogin");loginArgs.push_back(VbaValue::logical(true));int loginError=0;
+    try{commands->member("TransferDatabase",loginArgs);}catch(const linaccess::VbaRuntimeError& error){loginError=error.number;}assert(loginError==3251);
+    auto tooMany=macroSource;tooMany.replace("End\n","Argument =\"0\"\nEnd\n");int argumentError=0;
+    try{(void)linaccess::decodeAccessMacroSource(tooMany);}catch(const linaccess::VbaRuntimeError& error){argumentError=error.number;}assert(argumentError==450);
+    // A renamed full copy must keep the actual stored allocator. A late
+    // physical-index failure must leave neither schema nor partial data.
+    assert(check.exec("INSERT INTO TransferredRecipes(Rezeptname) VALUES('Transfer probe')"));check.finish();
+    assert(check.exec("SELECT RezeptNr FROM TransferredRecipes WHERE Rezeptname='Transfer probe'")&&check.next()&&check.value(0).toInt()==5);check.finish();
+    assert(check.exec("SELECT count(*) FROM [3_tbl_Rezepte]")&&check.next()&&check.value(0).toInt()==4);check.finish();
+    assert(check.exec("CREATE INDEX Collision_Rezeptname ON TransferredRecipes(Rezeptname)"));check.finish();
+    int lateError=0;try{commands->member("TransferDatabase",args(0,"Collision"));}catch(const linaccess::VbaRuntimeError& error){lateError=error.number;}assert(lateError==3251);
+    for(const auto& statement:{"SELECT count(*) FROM main.sqlite_schema WHERE name='Collision'",
+        "SELECT count(*) FROM _la_table_schema WHERE table_name='Collision'",
+        "SELECT count(*) FROM _la_access_indexes WHERE table_name='Collision'",
+        "SELECT count(*) FROM _la_import_log WHERE name='Collision'",
+        "SELECT count(*) FROM sqlite_sequence WHERE name='Collision'"}){
+        assert(check.exec(statement)&&check.next()&&check.value(0).toInt()==0);check.finish();
+    }
+    assert(check.exec("SELECT count(*) FROM main.sqlite_schema WHERE type='index' AND name='Collision_Rezeptname' AND tbl_name='TransferredRecipes'")&&check.next()&&check.value(0).toInt()==1);check.finish();
+    // The Inspector uses the same immutable import path. A stale disposable
+    // file after preview is refused, while the first imported table survives.
+    const auto disposable=temp.filePath("inspector-source.mdb");assert(QFile::copy(path,disposable));
+    auto singleDb=QSqlDatabase::addDatabase("QSQLITE","single-jet4-inspector-test");singleDb.setDatabaseName(temp.filePath("single-jet4.linaccess"));assert(singleDb.open());QSqlQuery singleQuery(singleDb);
+    assert(singleQuery.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));singleQuery.finish();
+    {AccessInspector single(disposable,singleDb);single.show();QApplication::processEvents();
+        QPushButton *preview=nullptr,*copy=nullptr;
+        for(auto* button:single.findChildren<QPushButton*>()){
+            if(button->text()=="Tabelle ansehen")preview=button;
+            if(button->text()=="Typisierte Kopie ins Projekt importieren")copy=button;
+        }assert(preview&&copy);
+        const auto choose=[&](const QString& name){
+            bool selected=false;for(auto* list:single.findChildren<QListWidget*>()){const auto matches=list->findItems(name,Qt::MatchExactly);if(!matches.isEmpty()){list->setCurrentItem(matches.front());selected=true;}}
+            assert(selected);preview->click();assert(copy->isEnabled());
+        };
+        choose("3_tbl_Rezepte");copy->click();
+        assert(singleQuery.exec("SELECT count(*) FROM [3_tbl_Rezepte]")&&singleQuery.next()&&singleQuery.value(0).toInt()==4);singleQuery.finish();
+        choose("33_tbl_ZutatenRezept");
+        QFile changed(disposable);assert(changed.open(QIODevice::Append)&&changed.write("stale-preview-probe")==19);changed.close();
+        respond.stop();bool staleWarning=false;
+        QTimer confirm;QObject::connect(&confirm,&QTimer::timeout,&single,[&]{
+            for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<QMessageBox*>(widget);message&&message->isVisible()){
+                if(message->standardButtons()&QMessageBox::Yes)message->button(QMessageBox::Yes)->click();
+                else {staleWarning|=message->text().contains("seit der Vorschau verändert");message->accept();}
+            }
+        });confirm.start(20);copy->click();confirm.stop();respond.start(20);
+        assert(staleWarning);
+        assert(singleQuery.exec("SELECT count(*) FROM main.sqlite_schema WHERE name='33_tbl_ZutatenRezept'")&&singleQuery.next()&&singleQuery.value(0).toInt()==0);singleQuery.finish();
+        assert(singleQuery.exec("SELECT count(*) FROM [3_tbl_Rezepte]")&&singleQuery.next()&&singleQuery.value(0).toInt()==4);singleQuery.finish();
+        assert(single.close());
+    }
+    singleDb.close();
+    assert(QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256)==originalHash);
     const auto reference=qEnvironmentVariable("LINACCESS_JET_BINARY_REFERENCE");
     if(!reference.isEmpty()) {
         const auto digest=[&] { QFile source(reference); assert(source.open(QIODevice::ReadOnly)); return QCryptographicHash::hash(source.readAll(),QCryptographicHash::Sha256); };

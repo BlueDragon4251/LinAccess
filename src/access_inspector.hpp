@@ -38,6 +38,7 @@ private:
     QPushButton* aceRowAttachmentsButton_{};
     QPushButton* catalogImportButton_{};
     QString selectedTable_;
+    QByteArray jet4PreviewDigest_;
     std::vector<std::vector<linaccess::CsvField>> csvRows_;
     QVector<linaccess::AccessCatalogEntry> catalog_;
     std::optional<linaccess::AccessOlePackage> selectedPackage_;

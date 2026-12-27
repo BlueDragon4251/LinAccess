@@ -3,6 +3,7 @@
 
 #include "csv.hpp"
 #include "access_table_import.hpp"
+#include "access_floating_metadata.hpp"
 
 #include <QApplication>
 #include <QCryptographicHash>
@@ -162,7 +163,7 @@ void AccessInspector::loadTables() {
 }
 
 void AccessInspector::clearTablePreview() {
-    acePreview_.reset();csvRows_.clear();selectedTable_.clear();preview_->setRowCount(0);preview_->setColumnCount(0);
+    acePreview_.reset();csvRows_.clear();selectedTable_.clear();jet4PreviewDigest_.clear();preview_->setRowCount(0);preview_->setColumnCount(0);
     importButton_->setText("Typisierte Kopie ins Projekt importieren");importButton_->setEnabled(false);updatePackageSelection();
 }
 
@@ -174,10 +175,14 @@ void AccessInspector::previewTable() {
         QVector<linaccess::AccessColumn> columns;
         try {
             linaccess::AccessCatalog catalog(sourceFile_);
+            if(QFileInfo(sourceFile_).suffix().compare("mdb",Qt::CaseInsensitive)==0 && catalog.formatVersion()=="JET4")
+                jet4PreviewDigest_=linaccess::accessSourceDigest(sourceFile_);
             columns=linaccess::parseMdbSchema(catalog.tableSchema(selectedTable_)).columns;
             if(columns.isEmpty()) throw std::runtime_error("Nicht unterstütztes Tabellenschema");
             const auto typedOutput=linaccess::AccessCatalog::exportTable(sourceFile_,selectedTable_,true);
             csvRows_=linaccess::parseCsvDetailed(std::string_view(typedOutput.constData(),typedOutput.size()));
+            if(!jet4PreviewDigest_.isEmpty() && linaccess::accessSourceDigest(sourceFile_)!=jet4PreviewDigest_)
+                throw std::runtime_error("MDB-Quelle wurde während der Vorschau verändert");
         } catch(const std::exception&) {
             // An attachment-bearing ACE table has a separate, read-only path.
             // Never make unknown complex types ordinary editable integers.
@@ -323,9 +328,15 @@ void AccessInspector::importTable() {
             "Die Access-Quelldatei bleibt erhalten. Fortfahren?",
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     try {
-        linaccess::AccessCatalog catalog(sourceFile_);
-        const auto columns = linaccess::parseMdbSchema(catalog.tableSchema(selectedTable_));
-        linaccess::importAccessTable(projectDb_, sourceFile_, selectedTable_, columns, csvRows_,linaccess::AccessBinaryEncoding::MdbToolsHex,linaccess::AccessFloatingSource::NativeMdbBits);
+        if(!jet4PreviewDigest_.isEmpty()) {
+            (void)linaccess::importJet4Table(projectDb_,QFileInfo(sourceFile_).absoluteFilePath(),selectedTable_,selectedTable_,false,jet4PreviewDigest_);
+        } else {
+            // Preserve the established path for already implemented older/ACE
+            // formats; the new TransferDatabase contract concerns Jet 4 only.
+            linaccess::AccessCatalog catalog(sourceFile_);
+            const auto columns = linaccess::parseMdbSchema(catalog.tableSchema(selectedTable_));
+            linaccess::importAccessTable(projectDb_, sourceFile_, selectedTable_, columns, csvRows_,linaccess::AccessBinaryEncoding::MdbToolsHex,linaccess::AccessFloatingSource::NativeMdbBits);
+        }
         importButton_->setEnabled(false);
         QMessageBox::information(this, "Importiert", "Tabelle mit Datentypen und NULLs kopiert. "
             "Primärschlüssel und Indizes erhalten. Beziehungen nur beim Gesamtimport. Original unverändert.");

@@ -73,6 +73,12 @@ QByteArray aceAttachmentProtectedSchema(QSqlDatabase db);
 // Atomic full-database copy, including enforced relationships between copied tables.
 // Existing tables are not overwritten; any failure rolls back the complete copy.
 int importAccessDatabase(QSqlDatabase db, const QString& sourceFile);
+// An immutable, verified Jet 4 source snapshot imported as one NEW table.
+// No relationships or links are created; source table name is retained in
+// provenance even when the new physical table has a different name.
+qint64 importJet4Table(QSqlDatabase db,const QString& sourceFile,const QString& sourceTable,
+                       const QString& destination,bool structureOnly=false,const QByteArray& expectedHash={});
+
 AccessTableSchema parseMdbSchema(const QString& schema);
 void importAccessTable(QSqlDatabase db, const QString& sourceFile,
                        const QString& tableName, const AccessTableSchema& schema,

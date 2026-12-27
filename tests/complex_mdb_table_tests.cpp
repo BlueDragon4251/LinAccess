@@ -499,6 +499,13 @@ End Function
     }
     assert(nativeRelations->member("Count",{}).asNumber()==names.size());
     std::cout<<"Verified original DAO relation definitions: "<<names.size()<<", field pairs: "<<sourceRelations.size()<<'\n';
+    // Actual non-Counter Jet 4 table structure copy, with its source key
+    // but no original rows or relationship links applied to the new table.
+    using linaccess::VbaValue;
+    assert(linaccess::nativeTransferDatabase(full,{VbaValue::integer(0),VbaValue::string("Microsoft Access"),VbaValue::string(source.toStdString()),VbaValue::integer(0),VbaValue::string("tblArtikel"),VbaValue::string("ArticleTemplate"),VbaValue::logical(true)})==0);
+    assert(fullQuery.exec("SELECT count(*) FROM ArticleTemplate")&&fullQuery.next()&&fullQuery.value(0).toInt()==0);fullQuery.finish();
+    assert(fullQuery.exec("SELECT count(*) FROM pragma_table_info('ArticleTemplate') WHERE pk=1 AND name='ArtikelNr'")&&fullQuery.next()&&fullQuery.value(0).toInt()==1);fullQuery.finish();
+    assert(fullQuery.exec("SELECT count(*) FROM pragma_foreign_key_list('ArticleTemplate')")&&fullQuery.next()&&fullQuery.value(0).toInt()==0);fullQuery.finish();
     original.close();
     assert(original.open(QIODevice::ReadOnly));
     assert(QCryptographicHash::hash(original.readAll(),QCryptographicHash::Sha256)==before);
