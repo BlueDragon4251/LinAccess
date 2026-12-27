@@ -129,7 +129,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,bool> templateCanGrow,templateCanShrink,templateHideDuplicates;
     QHash<QString,int> templateRunningSum;
     QHash<QString,int> templateMultiSelect;
-    QHash<QString,bool> templateColumnHeads;
+    QHash<QString,bool> templateColumnHeads,templateLimitToList;
     QHash<QString,int> templateListRows,templateListWidths;
     QHash<QString,bool> templateDefaultButtons;
     QHash<QString,bool> templateCancelButtons;
@@ -180,6 +180,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 item.textAlign = templateAlignments.value(type);
                 item.multiSelect = templateMultiSelect.value(type);
                 item.columnHeads = templateColumnHeads.value(type);
+                item.limitToList = templateLimitToList.value(type);
                 item.listRows = templateListRows.value(type,16);
                 item.listWidthTwips = templateListWidths.value(type);
                 if (templateForeColors.contains(type)) item.foreColor=templateForeColors.value(type);
@@ -304,6 +305,12 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else form.controls[current.control].defaultButton=setting;
             continue;
         }
+        if(key=="LimitToList" && (current.controlTemplate || current.control>=0)) {
+            const auto setting=accessBoolean(value,false);
+            if(current.controlTemplate)templateLimitToList[current.type]=setting;
+            else form.controls[current.control].limitToList=setting;
+            continue;
+        }
         if(key=="ListWidth" && (current.controlTemplate || current.control>=0)) {
             bool valid=false;const auto width=value.compare("Auto",Qt::CaseInsensitive)==0 ? 0 : value.toInt(&valid);
             if(value.compare("Auto",Qt::CaseInsensitive)==0)valid=true;
@@ -389,6 +396,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "OnKeyDown") control.onKeyDown = value;
             else if (key == "OnKeyPress") control.onKeyPress = value;
             else if (key == "OnChange") control.onChange = value;
+            else if (key == "OnNotInList") control.onNotInList = value;
             else if (key == "OnKeyUp") control.onKeyUp = value;
             else if (key == "OnMouseDown") control.onMouseDown = value;
             else if (key == "OnMouseUp") control.onMouseUp = value;

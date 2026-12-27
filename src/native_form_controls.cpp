@@ -32,6 +32,7 @@ namespace {
 const QStringList types{"TextBox","Label","CommandButton","CheckBox","ComboBox","ListBox","OptionGroup","Subform","Tab","Page"};
 const QStringList keys{"type","name","caption","control_source","left","top","width","height","row_source_type","row_source","onclick","column_count","bound_column","column_widths","default_value","format","input_mask","source_object","link_master_field","link_child_field","link_edit_existing","link_add_new","link_delete_existing","container","tab_style"};
 const QStringList stateKeys{"visible","enabled","locked","tab_stop","tab_index","tag"};
+const QStringList listPolicyKeys{"list_rows","list_width_twips","column_heads","limit_to_list","multi_select"};
 const QStringList styleKeys{"font","fore_color","back_color","back_style","text_align"};
 class ControlPropertyDelegate final:public QStyledItemDelegate {
 public:
@@ -81,7 +82,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
     int ordinal=fields.size();
     for(const auto& value:definition.toArray()) {
         if(!value.isObject()) throw VbaRuntimeError(5,"Native control requires an object");const auto object=value.toObject();
-        for(auto entry=object.begin();entry!=object.end();++entry) if(!keys.contains(entry.key()) && !stateKeys.contains(entry.key()) && !styleKeys.contains(entry.key()) && entry.key()!="options") throw VbaRuntimeError(3251,"Unsupported native control property");
+        for(auto entry=object.begin();entry!=object.end();++entry) if(!keys.contains(entry.key()) && !stateKeys.contains(entry.key()) && !styleKeys.contains(entry.key()) && !listPolicyKeys.contains(entry.key()) && entry.key()!="options") throw VbaRuntimeError(3251,"Unsupported native control property");
         const auto string=[&](const QString& key,const QString& fallback=QString{}) {
             const auto value=object.value(key);if(!value.isUndefined() && !value.isString()) throw VbaRuntimeError(13,"Native control property requires text");
             const auto text=value.isUndefined() ? fallback : value.toString();(void)quoted(text);return text;
@@ -137,17 +138,23 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(!inputMask.isEmpty() && inputMask.compare("Password",Qt::CaseInsensitive)!=0) throw VbaRuntimeError(3251,"Only native Password input masks are implemented");
         const auto integer=[&](const QString& key,int fallback,int minimum) {
             const auto value=object.value(key);if(value.isUndefined()) return fallback;const auto number=value.toDouble(-1);
-            if(!value.isDouble() || !std::isfinite(number) || number!=std::floor(number) || number<minimum || number>(key=="tab_index" ? 32767 : 30000)) throw VbaRuntimeError(5,"Invalid native control integer property");return static_cast<int>(number);
+            if(!value.isDouble() || !std::isfinite(number) || number!=std::floor(number) || number<minimum || number>((key=="tab_index"||key=="list_width_twips") ? 32767 : 30000)) throw VbaRuntimeError(5,"Invalid native control integer property");return static_cast<int>(number);
         };
         const auto flag=[&](const QString& key,bool fallback) {const auto value=object.value(key);if(value.isUndefined()) return fallback;if(!value.isBool()) throw VbaRuntimeError(13,"Native control state requires a Boolean");return value.toBool();};
         const bool visible=flag("visible",true),enabled=flag("enabled",true),locked=flag("locked",false),tabStop=flag("tab_stop",type!="Label" && !page);
         const int tabIndex=integer("tab_index",type=="Label" || page ? 0 : ordinal,0);
         if(tabIndex>32767 || ((type=="Label" || page) && (tabStop || tabIndex!=0))) throw VbaRuntimeError(5,"Invalid native tab configuration");
-        if(locked && type!="TextBox" && type!="ListBox") throw VbaRuntimeError(3251,"Locked authoring requires a TextBox or ListBox");
+        if(locked && type!="TextBox" && type!="ListBox" && type!="ComboBox") throw VbaRuntimeError(3251,"Locked authoring requires a text or list control");
         const int tabStyle=integer("tab_style",0,0);if(tabStyle>2 || (!tab && object.contains("tab_style")))throw VbaRuntimeError(5,"Tab Style requires a Tab and value 0, 1 or 2");
         const int columns=integer("column_count",1,1),bound=integer("bound_column",1,0);const auto columnWidths=string("column_widths");
         if(columns>255 || bound>columns) throw VbaRuntimeError(5,"Invalid native list column configuration");
         if(!list && (columns!=1 || bound!=1 || !columnWidths.isEmpty())) throw VbaRuntimeError(5,"Only list controls have column properties");
+        const int listRows=integer("list_rows",16,1),listWidth=integer("list_width_twips",0,0),multiSelect=integer("multi_select",0,0);
+        const bool columnHeads=flag("column_heads",false),limitToList=flag("limit_to_list",false);
+        if(listRows>255||multiSelect>2)throw VbaRuntimeError(5,"Invalid list settings");
+        if(type!="ComboBox"&&(object.contains("list_rows")||object.contains("list_width_twips")||object.contains("limit_to_list")))throw VbaRuntimeError(5,"Popup settings require a ComboBox");
+        if(type!="ListBox"&&object.contains("multi_select"))throw VbaRuntimeError(5,"Multiple selection requires a ListBox");
+        if(!list&&object.contains("column_heads"))throw VbaRuntimeError(5,"Column headings require a list control");
         const auto widths=nativeColumnWidths(columnWidths);
         if(widths.size()>columns) throw VbaRuntimeError(5,"Column widths exceed the configured column count");
         const int left=integer("left",240,0),top=integer("top",240+ordinal*420,0),width=integer("width",2200,1),height=integer("height",300,1);
@@ -158,7 +165,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         QStringList lines;lines<<"        Begin "+type<<"            Name = "+quoted(name)<<"            EventProcPrefix = "+quoted(name)
             <<"            Left = "+QString::number(left)<<"            Top = "+QString::number(top)<<"            Width = "+QString::number(width)<<"            Height = "+QString::number(height)<<"            Visible = "+QString::number(visible ? -1 : 0)<<"            Enabled = "+QString::number(enabled ? -1 : 0);
         if(type!="Label" && !page) lines<<"            TabIndex = "+QString::number(tabIndex)<<"            TabStop = "+QString::number(tabStop ? -1 : 0);
-        if(type=="TextBox" || type=="ListBox") lines<<"            Locked = "+QString::number(locked ? -1 : 0);
+        if(type=="TextBox" || type=="ListBox" || type=="ComboBox") lines<<"            Locked = "+QString::number(locked ? -1 : 0);
         if(tab)lines<<"            Style = "+QString::number(tabStyle);
         ++ordinal;
         if(!caption.isEmpty()) lines<<"            Caption = "+quoted(caption);
@@ -174,6 +181,13 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(!inputMask.isEmpty()) lines<<"            InputMask = "+quoted(inputMask);
         if(list) lines<<"            RowSourceType = "+quoted(rowType)<<"            RowSource = "+quoted(rows)
             <<"            ColumnCount = "+QString::number(columns)<<"            BoundColumn = "+QString::number(bound)<<"            ColumnWidths = "+quoted(columnWidths);
+        if(list&&object.contains("column_heads"))lines<<"            ColumnHeads = "+QString::number(columnHeads?-1:0);
+        if(type=="ComboBox") {
+            if(object.contains("list_rows"))lines<<"            ListRows = "+QString::number(listRows);
+            if(object.contains("list_width_twips"))lines<<"            ListWidth = "+QString::number(listWidth);
+            if(object.contains("limit_to_list"))lines<<"            LimitToList = "+QString::number(limitToList?-1:0);
+        }
+        if(type=="ListBox"&&object.contains("multi_select"))lines<<"            MultiSelect = "+QString::number(multiSelect);
         const auto font=object.value("font");
         if(!font.isUndefined()) {
             if(!font.isObject()) throw VbaRuntimeError(13,"Native font requires an object");const auto properties=font.toObject();
@@ -260,6 +274,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
         QJsonObject state;for(const auto& key:stateKeys) if(object.contains(key)) state.insert(key,object.value(key));grid->item(row,1)->setData(Qt::UserRole,state);
         QJsonObject style;for(const auto& key:styleKeys) if(object.contains(key)) style.insert(key,object.value(key));grid->item(row,1)->setData(Qt::UserRole+1,style);
         grid->item(row,1)->setData(Qt::UserRole+2,object.value("options").toArray());
+        QJsonObject policy;for(const auto& key:listPolicyKeys)if(object.contains(key))policy.insert(key,object.value(key));grid->item(row,1)->setData(Qt::UserRole+3,policy);
     };
     for(const auto& value:controls) append(value.toObject());
     auto* states=new QGroupBox("Ausgewähltes Steuerelement",&dialog);auto* stateLayout=new QHBoxLayout(states);layout->addWidget(states);
@@ -275,7 +290,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
         const auto type=typeEditor->currentText();const auto data=item->data(Qt::UserRole).toJsonObject();
         const QSignalBlocker a(visible),b(enabled),c(locked),d(tabStop),e(tabIndex),f(tag);tag->setText(data.value("tag").toString());
         visible->setChecked(data.value("visible").toBool(true));enabled->setChecked(data.value("enabled").toBool(true));
-        const bool canLock=type=="TextBox" || type=="ListBox";locked->setEnabled(canLock);locked->setChecked(canLock && data.value("locked").toBool());
+        const bool canLock=type=="TextBox" || type=="ListBox" || type=="ComboBox";locked->setEnabled(canLock);locked->setChecked(canLock && data.value("locked").toBool());
         tabStop->setEnabled(type!="Label" && type!="Page");tabStop->setChecked(type!="Label" && type!="Page" && data.value("tab_stop").toBool(true));
         tabIndex->setEnabled(type!="Label" && type!="Page");tabIndex->setValue(type=="Label" || type=="Page" ? 0 : data.value("tab_index").toInt(fieldCount+grid->currentRow()));
     };
@@ -287,10 +302,29 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
     QObject::connect(tabIndex,&QSpinBox::valueChanged,&stateConnections,storeStates);
     QObject::connect(tag,&QLineEdit::textChanged,&stateConnections,storeStates);
     if(grid->rowCount()) grid->setCurrentCell(0,1);(*refreshStates)();
-    auto* buttons=new QHBoxLayout;auto* add=new QPushButton("Steuerelement hinzufügen",&dialog);add->setObjectName("native-form-controls-add");buttons->addWidget(add);auto* remove=new QPushButton("Ausgewähltes entfernen",&dialog);remove->setObjectName("native-form-controls-remove");buttons->addWidget(remove);layout->addLayout(buttons);
+    auto* buttons=new QHBoxLayout;auto* add=new QPushButton("Steuerelement hinzufügen",&dialog);add->setObjectName("native-form-controls-add");buttons->addWidget(add);auto* remove=new QPushButton("Ausgewähltes entfernen",&dialog);remove->setObjectName("native-form-controls-remove");buttons->addWidget(remove);auto* listOptions=new QPushButton("Listeneigenschaften…",&dialog);listOptions->setObjectName("native-form-list-options");buttons->addWidget(listOptions);layout->addLayout(buttons);
     QObject::connect(add,&QPushButton::clicked,&dialog,[&] {if(grid->rowCount()>=128) return;int ordinal=1;QString name;bool used;do {name="Control"+QString::number(ordinal++);used=fields.contains(name,Qt::CaseInsensitive);for(int row=0;row<grid->rowCount();++row) used|=grid->item(row,1)->text().compare(name,Qt::CaseInsensitive)==0;}while(used);append(QJsonObject{{"type","TextBox"},{"name",name},{"left",240},{"top",240+(fields.size()+grid->rowCount())*420},{"width",2200},{"height",300}});grid->setCurrentCell(grid->rowCount()-1,1);});
     QObject::connect(remove,&QPushButton::clicked,&dialog,[&] {if(grid->currentRow()>=0) grid->removeRow(grid->currentRow());});
     auto* status=new QLabel(&dialog);status->setObjectName("native-form-controls-status");status->setWordWrap(true);layout->addWidget(status);
+    QObject::connect(listOptions,&QPushButton::clicked,&dialog,[&]{
+        const int row=grid->currentRow();auto* type=qobject_cast<QComboBox*>(grid->cellWidget(row,0));auto* item=grid->item(row,1);
+        if(!item||!type||(type->currentText()!="ComboBox"&&type->currentText()!="ListBox")){status->setText("Wähle zuerst ein Kombinations- oder Listenfeld aus.");return;}
+        const bool combo=type->currentText()=="ComboBox";const auto initial=item->data(Qt::UserRole+3).toJsonObject();
+        QDialog options(&dialog);options.setObjectName("native-form-list-options-dialog");options.setWindowTitle("Listeneigenschaften");auto* body=new QVBoxLayout(&options);
+        auto* heads=new QCheckBox("Spaltenüberschriften", &options);heads->setObjectName("native-form-list-headings");heads->setChecked(initial.value("column_heads").toBool());body->addWidget(heads);
+        auto* limit=new QCheckBox("Nur Werte aus der Liste zulassen",&options);limit->setObjectName("native-form-list-limit");limit->setChecked(initial.value("limit_to_list").toBool());limit->setEnabled(combo);limit->setVisible(combo);body->addWidget(limit);
+        auto* rowLabel=new QLabel("Sichtbare Listeneinträge (Kombinationsfeld)",&options);auto* rows=new QSpinBox(&options);rows->setObjectName("native-form-list-rows");rows->setRange(1,255);rows->setValue(initial.value("list_rows").toInt(16));rowLabel->setVisible(combo);rows->setVisible(combo);body->addWidget(rowLabel);body->addWidget(rows);
+        auto* widthLabel=new QLabel("Popup-Breite in Twips (0 = Auto)",&options);auto* width=new QSpinBox(&options);width->setObjectName("native-form-list-width");width->setRange(0,32767);width->setSpecialValueText("Auto");width->setValue(initial.value("list_width_twips").toInt());widthLabel->setVisible(combo);width->setVisible(combo);body->addWidget(widthLabel);body->addWidget(width);
+        auto* multiLabel=new QLabel("Mehrfachauswahl (Listenfeld)",&options);auto* multi=new QComboBox(&options);multi->setObjectName("native-form-list-multi");multi->addItems({"Keine","Einfach","Erweitert"});multi->setCurrentIndex(initial.value("multi_select").toInt());multiLabel->setVisible(!combo);multi->setVisible(!combo);body->addWidget(multiLabel);body->addWidget(multi);
+        auto* hint=new QLabel(combo?"Bei abweichender gebundener/angezeigter Spalte ist die Beschränkung automatisch aktiv.":"Mehrfachauswahl speichert keine einzelne Auswahl im gebundenen Feld.",&options);hint->setWordWrap(true);body->addWidget(hint);
+        auto* done=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&options);done->setObjectName("native-form-list-options-buttons");body->addWidget(done);
+        QObject::connect(done,&QDialogButtonBox::rejected,&options,&QDialog::reject);QObject::connect(done,&QDialogButtonBox::accepted,&options,&QDialog::accept);
+        if(options.exec()!=QDialog::Accepted)return;
+        QJsonObject changed{{"column_heads",heads->isChecked()}};
+        if(combo){changed.insert("limit_to_list",limit->isChecked());changed.insert("list_rows",rows->value());changed.insert("list_width_twips",width->value());}
+        else changed.insert("multi_select",multi->currentIndex());
+        item->setData(Qt::UserRole+3,changed);
+    });
     auto* optionButton=new QPushButton("Auswahloptionen…",&dialog);optionButton->setObjectName("native-form-control-options");layout->addWidget(optionButton);
     QObject::connect(optionButton,&QPushButton::clicked,&dialog,[&] {
         const int row=grid->currentRow();auto* type=qobject_cast<QComboBox*>(grid->cellWidget(row,0));auto* name=grid->item(row,1);
@@ -355,11 +389,16 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
                 }
                 const auto state=grid->item(row,1)->data(Qt::UserRole).toJsonObject();const auto type=object.value("type").toString();
                 object.insert("visible",state.value("visible").toBool(true));object.insert("enabled",state.value("enabled").toBool(true));
-                object.insert("locked",(type=="TextBox" || type=="ListBox") && state.value("locked").toBool());
+                object.insert("locked",(type=="TextBox" || type=="ListBox" || type=="ComboBox") && state.value("locked").toBool());
                 object.insert("tab_stop",type!="Label" && type!="Page" && state.value("tab_stop").toBool(true));
                 object.insert("tab_index",type=="Label" || type=="Page" ? 0 : state.value("tab_index").toInt(fieldCount+row));
                 object.insert("tag",state.value("tag").toString());
                 if(type=="OptionGroup")object.insert("options",grid->item(row,1)->data(Qt::UserRole+2).toJsonArray());
+                if(type=="ComboBox"||type=="ListBox"){
+                    const auto policy=grid->item(row,1)->data(Qt::UserRole+3).toJsonObject();
+                    for(auto it=policy.begin();it!=policy.end();++it)if(it.key()=="column_heads"||
+                        (type=="ComboBox"&&it.key()!="multi_select")||(type=="ListBox"&&it.key()=="multi_select"))object.insert(it.key(),it.value());
+                }
                 const auto style=grid->item(row,1)->data(Qt::UserRole+1).toJsonObject();
                 for(auto it=style.begin();it!=style.end();++it) if(type=="TextBox" || type=="Label" || (it.key()!="back_color" && it.key()!="back_style" && it.key()!="text_align")) object.insert(it.key(),it.value());
                 next.append(object);

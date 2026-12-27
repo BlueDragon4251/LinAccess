@@ -13,6 +13,7 @@
 #include "native_field_defaults.hpp"
 #include "native_stored_form.hpp"
 #include "native_column_widths.hpp"
+#include "native_combo_policy.hpp"
 #include "native_control_default.hpp"
 #include "native_stored_report.hpp"
 #include "native_report_metadata.hpp"
@@ -2034,6 +2035,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         } else if (control.type == "ComboBox") {
             auto* combo = new AccessComboBox(canvas);
             combo->setEditable(true);
+            combo->setInsertPolicy(QComboBox::NoInsert);
             combo->setMaxVisibleItems(control.listRows);
             combo->setProperty("la_access_list_width_twips",control.listWidthTwips);
             combo->preparePopup=[this,combo,name=control.name] {
@@ -3017,6 +3019,34 @@ bool AccessFormPreview::commitControl(const QString& name) {
     for (const auto& control : layout_.controls) {
         if (control.name.compare(name,Qt::CaseInsensitive) != 0) continue;
         QScopedValueRollback<QString> updating(updatingControl_,control.name);
+        // Reject unlisted user input before BeforeUpdate/AfterUpdate. Native
+        // Qt must never insert arbitrary editor text into the source model.
+        if(auto* combo=qobject_cast<QComboBox*>(controls_.value(control.name.toCaseFolded()).data())) {
+            try {
+                if(linaccess::nativeComboLimitToList(control)&&!combo->property("la_null").toBool()) {
+                    if(!combo->property("la_rows_loaded").toBool())requeryControl(control.name.toStdString());
+                    const auto draft=combo->currentText();
+                    if(combo->currentIndex()<0||draft!=combo->itemText(combo->currentIndex())) {
+                        int match=-1,matches=0;
+                        for(int row=0;row<combo->count();++row)if(combo->itemText(row).compare(draft,Qt::CaseInsensitive)==0){match=row;++matches;}
+                        // Null is valid even if absent from the source; an
+                        // actual empty-text item remains distinct from Null.
+                        if(matches==0&&draft.isEmpty()) {
+                            QScopedValueRollback<bool> loading(loading_,true);QSignalBlocker blocked(combo);
+                            combo->setCurrentIndex(-1);combo->clearEditText();combo->setProperty("la_null",true);
+                        } else if(matches==1) {
+                            QScopedValueRollback<bool> loading(loading_,true);QSignalBlocker blocked(combo);
+                            combo->setCurrentIndex(match);combo->setProperty("la_null",combo->currentData().isNull());
+                        } else {
+                            if(status_)status_->setText(control.onNotInList.trimmed().isEmpty() ?
+                                "Wählen Sie einen eindeutigen Wert aus der Liste oder korrigieren Sie den Eintrag." :
+                                "Wert nicht in Liste. NotInList-Ereignisse werden noch nicht unterstützt.");
+                            combo->setFocus();return false;
+                        }
+                    }
+                }
+            }catch(const std::exception& error){if(status_)status_->setText(QString::fromUtf8(error.what()));combo->setFocus();return false;}
+        }
         if (!control.beforeUpdate.trimmed().isEmpty()) {
             QScopedValueRollback<QString> validating(validatingControl_,control.name);
             const auto result = runControlBinding(control.name,"BeforeUpdate",control.beforeUpdate);

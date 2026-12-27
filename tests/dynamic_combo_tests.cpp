@@ -28,6 +28,7 @@ void testColumnHeads();
 void testMultiSelectListBox();
 void testComboListRows();
 void testComboListWidth();
+void testComboLimitToList();
 
 void testDynamicCombos() {
     using linaccess::VbaValue;
@@ -93,6 +94,7 @@ End Sub
     testMultiSelectListBox();
     testComboListRows();
     testComboListWidth();
+    testComboLimitToList();
 }
 
 void testComboListRows() {
@@ -183,6 +185,49 @@ void testComboListWidth() {
     }
     QTest::keyClick(combo->lineEdit(),Qt::Key_Escape);assert(!form.hasUnsavedChanges());
     assert(sql.exec("SELECT choice FROM records WHERE id=1")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();assert(form.close());
+}
+
+void testComboLimitToList() {
+    using linaccess::VbaValue;
+    const auto parsed=linaccess::parseAccessFormLayout(QStringLiteral("Begin Form\nBegin ComboBox\nLimitToList =NotDefault\nEnd\nBegin Section\nBegin ComboBox\nName =\"Inherited\"\nEnd\nBegin ComboBox\nName =\"Override\"\nLimitToList =0\nEnd\nEnd\nEnd"));
+    assert(parsed.controls.size()==2&&parsed.controls[0].limitToList&&!parsed.controls[1].limitToList);
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-limit-to-list");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE choices(id INTEGER,label TEXT)"));assert(sql.exec("INSERT INTO choices VALUES(1,'first'),(2,'second')"));
+    assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,choice INTEGER,word TEXT)"));assert(sql.exec("INSERT INTO records VALUES(1,1,'first')"));
+    assert(sql.exec("CREATE TABLE combo_limit_events(event TEXT)"));sql.finish();
+    const QByteArray source="Begin Form\nRecordSource =\"records\"\nBegin Section\nBegin ComboBox\nName =\"pick\"\nControlSource =\"choice\"\nRowSource =\"SELECT id,label FROM choices ORDER BY id\"\nColumnCount =2\nColumnWidths =\"0;1440\"\nBeforeUpdate =\"[Event Procedure]\"\nAfterUpdate =\"[Event Procedure]\"\nWidth =3000\nHeight =300\nEnd\nEnd\nEnd";
+    const QByteArray code=R"VBA(Private Sub pick_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO combo_limit_events VALUES('before')"
+End Sub
+Private Sub pick_AfterUpdate()
+CurrentDb.Execute "INSERT INTO combo_limit_events VALUES('after')"
+End Sub
+)VBA";
+    AccessFormPreview form("required choice",source,code,db);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto root=makePreviewFormObject(form),pick=root->objectMember("pick",{}).object;auto* combo=form.findChild<QComboBox*>("access-control-pick");assert(combo);
+    // Hidden bound column forces LimitToList without an explicit setting.
+    assert(pick->member("LimitToList",{}).truthy());pick->assign("LimitToList",VbaValue::logical(false));assert(pick->member("LimitToList",{}).truthy());
+    const auto type=[&](const QString& value){combo->lineEdit()->setFocus();combo->lineEdit()->selectAll();if(value.isEmpty())QTest::keyClick(combo->lineEdit(),Qt::Key_Backspace);else QTest::keyClicks(combo->lineEdit(),value);QApplication::processEvents();};
+    const auto eventCount=[&](int count){assert(sql.exec("SELECT count(*) FROM combo_limit_events")&&sql.next()&&sql.value(0).toInt()==count);sql.finish();};
+    type("999");QTest::keyClick(combo->lineEdit(),Qt::Key_Return);QApplication::processEvents();
+    assert(pick->member("ListCount",{}).asNumber()==2);
+    int refused=0;try{root->assign("Dirty",VbaValue::logical(false));}catch(const linaccess::VbaRuntimeError& error){refused=error.number;}assert(refused==2501&&form.hasUnsavedChanges()&&combo->currentText()=="999");
+    eventCount(0);assert(sql.exec("SELECT choice FROM records WHERE id=1")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    root->member("Undo",{});assert(!form.hasUnsavedChanges());
+    type("second");root->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT choice FROM records WHERE id=1")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();eventCount(2);
+    type("");root->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT choice FROM records WHERE id=1")&&sql.next()&&sql.value(0).isNull());sql.finish();eventCount(4);assert(pick->member("ListCount",{}).asNumber()==2);assert(form.close());
+
+    auto freeSource=source;freeSource.replace("ControlSource =\"choice\"","ControlSource =\"word\"");freeSource.replace("SELECT id,label FROM choices ORDER BY id","SELECT label FROM choices ORDER BY id");freeSource.replace("ColumnCount =2","ColumnCount =1");freeSource.replace("ColumnWidths =\"0;1440\"","ColumnWidths =\"1440\"");
+    AccessFormPreview freeForm("free choice",freeSource,code,db);freeForm.show();QApplication::setActiveWindow(&freeForm);QApplication::processEvents();
+    auto freeRoot=makePreviewFormObject(freeForm),freePick=freeRoot->objectMember("pick",{}).object;
+    auto* freeCombo=freeForm.findChild<QComboBox*>("access-control-pick");assert(freeCombo&&!freePick->member("LimitToList",{}).truthy());
+    freeCombo->lineEdit()->setFocus();freeCombo->lineEdit()->selectAll();QTest::keyClicks(freeCombo->lineEdit(),"new value");QTest::keyClick(freeCombo->lineEdit(),Qt::Key_Return);QApplication::processEvents();
+    freeRoot->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT word FROM records WHERE id=1")&&sql.next()&&sql.value(0).toString()=="new value");sql.finish();
+    assert(freePick->member("ListCount",{}).asNumber()==2);assert(sql.exec("SELECT count(*) FROM choices")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+    freePick->assign("LimitToList",VbaValue::logical(true));assert(freePick->member("LimitToList",{}).truthy());assert(freeForm.close());
 }
 
 void testMultiSelectListBox() {

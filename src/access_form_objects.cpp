@@ -17,6 +17,7 @@
 #include <QScopeGuard>
 #include "access_list_box.hpp"
 #include "access_value_list.hpp"
+#include "native_combo_policy.hpp"
 #include "jet_sql_functions.hpp"
 #include "dao_database.hpp"
 #include <QThread>
@@ -167,6 +168,12 @@ public:
         auto& preview = checked();
         auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="limittolist") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"LimitToList takes no arguments");
+            (void)listCombo();for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)
+                return linaccess::VbaValue::logical(linaccess::nativeComboLimitToList(definition));
+            throw linaccess::VbaRuntimeError(2465,"ComboBox definition unavailable");
+        }
         if(key=="listwidth") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"ListWidth takes no arguments");
             const auto* combo=listCombo();
@@ -549,6 +556,15 @@ public:
             }
             if(key=="default") button->setDefault(enabled);
             return;
+        }
+        if(key=="limittolist") {
+            (void)listCombo();
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(3251,"Runtime LimitToList requires native Form view");
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null LimitToList");
+            const bool enabled=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
+            for(auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0){definition.limitToList=enabled;return;}
+            throw linaccess::VbaRuntimeError(2465,"ComboBox definition unavailable");
         }
         if(key=="listwidth") {
             auto* combo=listCombo();

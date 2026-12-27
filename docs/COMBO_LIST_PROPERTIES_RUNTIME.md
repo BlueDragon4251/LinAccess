@@ -81,3 +81,39 @@ and runtime report assignment are explicitly unsupported; precise localized
 Access string formatting remains unverified. Actual popup windows are tested
 for wider, clamped and Auto widths.
 See the [Access 2003 ListWidth reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196345(v=office.11)).
+
+## LimitToList and authored list settings
+
+ComboBox LimitToList inherits imported template properties. As documented for
+Access 2003, the effective setting also becomes true when BoundColumn is zero
+or is not the first visible column. A nonmatching typed entry in this mode is
+retained for correction or Undo and rejected before the control's BeforeUpdate
+and AfterUpdate handlers. Exact loaded display-label matches use the real
+bound value, including cases with a hidden bound key; unambiguous case-insensitive
+matching is bounded to the native model rather than an Access locale oracle.
+Null is accepted; a selected actual empty-text item remains distinct from Null.
+Editable combo boxes no longer let Qt insert arbitrary typed text into the
+choice model. With LimitToList false, free text can still update the bound field
+without modifying the row source.
+
+Imported NotInList bindings are recognized but not executed; an invalid entry
+shows a specific unsupported-event message. Full Access NotInList callback,
+AutoExpand/prefix, duplicate/locale, programmatic-Value and exact event/error
+parity remain open. Real native controls and actual SQL tests verify invalid
+typed data does not commit or fire control update handlers, valid selected data
+and Null do, and a free-text field can retain an unlisted value without adding
+a list item.
+
+The native additional-control designer now exposes a dedicated list-settings
+dialog. ComboBox ListRows, ListWidth and LimitToList; both controls'
+ColumnHeads; and ListBox MultiSelect persist as typed metadata and generate
+the matching classic layout. Bound ComboBox and ListBox controls can be
+authored with their existing ControlSource and RowSource settings. Actual
+designer interaction checks accepted/reopened and cancelled settings, persists
+the selected key and text through real popup/list clicks, then reopens the
+stored form and verifies its physical values. The existing extra-control
+editor and non-list settings remain in the same design workflow.
+
+References: [Access 2003 LimitToList](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196277(v=office.11)),
+[Change event](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211341(v=office.11)),
+[NotInList](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211431(v=office.11)).

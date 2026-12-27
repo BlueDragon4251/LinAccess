@@ -8527,3 +8527,24 @@ an uncommitted draft are tested. Report runtime assignment, changing width
 while the popup is open, and exact localized Access display strings remain
 outside the supported scope. Eight restored original form layouts contain
 explicit ListWidth properties (three Keksrezepte and five Kassa).
+
+### Access 2003: authored list control policy and LimitToList
+
+Native editable ComboBoxes now recognize imported LimitToList (including
+templates and Access's forced true for an ordinal or hidden/non-first-visible
+bound column). Actual user input outside the loaded list is retained for
+correction/Undo, rejected before the control's update events, and not stored
+in the real bound record. Valid selected or uniquely matching labels resolve
+to actual bound values, Null remains supported, and NoInsert prevents Qt
+from silently changing the list. When unrestricted, typed values still
+save in the bound field, not the list source. Programmatic assignment,
+NotInList callback handling, AutoExpand and exact locale/event comparison
+remain outside this native scope.
+
+The existing native additional-control designer can now save list policy
+for bound or unbound ComboBox/ListBox controls: popup size, column headings,
+LimitToList and multiple-selection settings. Actual native GUI authoring
+creates a bound ComboBox and ListBox, verifies settings survive reopening
+and a cancelled edit, selects and saves real bound row values, and reopens
+the persisted form. This uses the ordinary existing designer and native
+database, not a mock. See [list control scope](COMBO_LIST_PROPERTIES_RUNTIME.md).
