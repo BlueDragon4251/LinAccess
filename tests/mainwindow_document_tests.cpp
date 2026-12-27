@@ -23,6 +23,7 @@
 #include <QInputDialog>
 #include "mainwindow.hpp"
 #include "native_project_file.hpp"
+#include "native_project_startup.hpp"
 #include "access_catalog.hpp"
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
@@ -3273,6 +3274,79 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
     open("form","Author entry");form=locate("Author entry");assert(form->hasDataSource());
     assert(form->findChild<QLineEdit*>("access-control-amount")->text()=="0.4004");
     assert(form->close());dispose();
+    // Manage the actual saved native objects without ever copying rows or
+    // changing their definitions: GUI, VBA and native macros share the path.
+    const auto definition=[&](const QString& kind,const QString& name) {
+        QSqlQuery q(db);assert(q.prepare("SELECT definition FROM main._la_objects WHERE kind=? AND name=?"));q.addBindValue(kind);q.addBindValue(name);assert(q.exec());return q.next()?q.value(0).toByteArray():QByteArray{};
+    };
+    const auto formDef=definition("form","Author entry"),reportDef=definition("report","Author report"),queryDef=definition("query","Author amounts");assert(!formDef.isEmpty() && !reportDef.isEmpty() && !queryDef.isEmpty());
+    auto* copyAction=window.findChild<QAction*>("native-document-copy");
+    find("form","Author entry");assert(copyAction && copyAction->isEnabled());
+    QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-document-copy-dialog");input->setTextValue("Entry copy");input->reject();});
+    copyAction->trigger();assert(definition("form","Entry copy").isEmpty());
+    QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-document-copy-dialog");input->setTextValue("Entry copy");input->accept();});
+    copyAction->trigger();assert(definition("form","Entry copy")==formDef);
+    linaccess::NativeStandardModuleHost host(&window,db,[]{});
+    auto commands=host.applicationObject()->member("DoCmd",{}).object;
+    const auto invokeCopy=[&](const VbaValue& dest,const QString& target,int kind,const QString& source) {
+        commands->member("CopyObject",{dest,VbaValue::string(target.toStdString()),VbaValue::integer(kind),VbaValue::string(source.toStdString())});
+    };
+    invokeCopy(VbaValue::missing(),"Report copy",3,"Author report");
+    assert(definition("report","Report copy")==reportDef);
+    auto queryPage=linaccess::datasheet_page_store::defaults();queryPage.setOrientation(QPageLayout::Landscape);
+    linaccess::datasheet_page_store::save(db,"query","Author amounts",linaccess::datasheet_page_store::read(db,"query","Author amounts"),queryPage);
+    const auto queryPageRaw=linaccess::datasheet_page_store::read(db,"query","Author amounts").raw;
+    // Actual VBA method with omitted DestinationDatabase and named arguments.
+    AccessFormPreview copier("Native copy caller",R"FORM(Begin Form
+End
+)FORM",R"VBA(Sub CopySaved()
+DoCmd.CopyObject NewName:="Query copy", SourceObjectType:=acQuery, SourceObjectName:="Author amounts"
+End Sub
+)VBA",db,&window);
+    std::vector<VbaValue> none;assert(copier.executeProcedure("CopySaved",none).status==VbaExecutionStatus::Completed);
+    assert(definition("query","Query copy")==queryDef && linaccess::datasheet_page_store::read(db,"query","Query copy").raw==queryPageRaw && copier.close());dispose();
+    const auto outside=directory.filePath("must-not-copy.linaccess");int code=0;
+    try {invokeCopy(VbaValue::string(outside.toStdString()),"Outside copy",2,"Author entry");}catch(const VbaRuntimeError& error) {code=error.number;}
+    assert(code==3251 && !QFileInfo::exists(outside) && definition("form","Outside copy").isEmpty());
+    code=0;try {invokeCopy(VbaValue::missing(),"ENTRY COPY",2,"Author entry");}catch(const VbaRuntimeError& error) {code=error.number;}
+    assert(code==3012 && definition("form","Entry copy")==formDef);
+    const auto archived=artifact(db,"form","Archived collision",R"FORM(Begin Form
+End
+)FORM");
+    code=0;try {invokeCopy(VbaValue::missing(),"Archived collision",2,"Author entry");}catch(const VbaRuntimeError& error) {code=error.number;}
+    assert(code==3251 && definition("form","Archived collision").isEmpty());
+    // A native macro copies the report without executing its events or query.
+    linaccess::storeNativeMacro(db,"Copy report macro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","CopyObject"},{"arguments",QJsonArray{QJsonValue::Null,"Macro report copy",3,"Author report"}}}}}});
+    commands->member("RunMacro",{VbaValue::string("Copy report macro")});
+    assert(definition("report","Macro report copy")==reportDef);
+    assert(window.deleteDatabaseObject(4,"Copy report macro").value("error").toInt()==0);
+    // Rename a configured startup form and preserve that exact setting in the
+    // same mutation. A running form cannot be renamed or deleted.
+    linaccess::saveNativeStartupForm(db,{},"Entry copy");
+    commands->member("Rename",{VbaValue::string("Entry renamed"),VbaValue::integer(2),VbaValue::string("Entry copy")});
+    assert(definition("form","Entry copy").isEmpty() && definition("form","Entry renamed")==formDef && linaccess::readNativeStartupForm(db).form=="Entry renamed");
+    open("form","Entry renamed");auto live=locate("Entry renamed");
+    assert(window.renameDatabaseObject("Blocked",2,"Entry renamed").value("error").toInt()==3251);
+    assert(window.deleteDatabaseObject(2,"Entry renamed").value("error").toInt()==3251);
+    assert(live->close());dispose();
+    find("form","Entry renamed");auto* deleteAction=window.findChild<QAction*>("native-document-delete");assert(deleteAction && deleteAction->isEnabled());
+    QTimer::singleShot(0,&window,[&] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box && box->objectName()=="native-document-delete-confirm");box->button(QMessageBox::No)->click();});
+    deleteAction->trigger();assert(definition("form","Entry renamed")==formDef && linaccess::readNativeStartupForm(db).form=="Entry renamed");
+    QTimer::singleShot(0,&window,[&] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box && box->objectName()=="native-document-delete-confirm");box->button(QMessageBox::Yes)->click();});
+    deleteAction->trigger();assert(definition("form","Entry renamed").isEmpty() && linaccess::readNativeStartupForm(db).form.isEmpty());
+    find("report","Report copy");auto* renameAction=window.findChild<QAction*>("native-document-rename");assert(renameAction && renameAction->isEnabled());
+    QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-document-rename-dialog");input->setTextValue("Report renamed");input->accept();});
+    renameAction->trigger();assert(definition("report","Report copy").isEmpty() && definition("report","Report renamed")==reportDef);
+    open("report","Report renamed");auto copiedReport=locate("Report renamed");
+    assert(makePreviewControlsObject(*copiedReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asText()=="TOTAL:0.9009:4");
+    assert(copiedReport->close());dispose();commands->member("DeleteObject",{VbaValue::integer(3),VbaValue::string("Report renamed")});
+    commands->member("DeleteObject",{VbaValue::integer(3),VbaValue::string("Macro report copy")});
+    commands->member("DeleteObject",{VbaValue::integer(1),VbaValue::string("Query copy")});
+    assert(definition("report","Report renamed").isEmpty() && definition("report","Macro report copy").isEmpty() && definition("query","Query copy").isEmpty());
+    assert(!linaccess::datasheet_page_store::read(db,"query","Query copy").present && linaccess::datasheet_page_store::read(db,"query","Author amounts").raw==queryPageRaw);
+    check.prepare("DELETE FROM main._la_access_artifacts WHERE id=?");check.addBindValue(archived);assert(check.exec());check.finish();
+    assert(definition("form","Author entry")==formDef && definition("report","Author report")==reportDef && definition("query","Author amounts")==queryDef);
+    assert(check.exec("SELECT COUNT(*) FROM author_detail") && check.next() && check.value(0).toInt()==4);check.finish();
     action(window,"Alle schließen")->trigger();dispose();
     openProject(window,oldProject);
     const auto exported=qEnvironmentVariable("LINACCESS_AUTHORED_PROJECT_OUTPUT");
@@ -4747,7 +4821,7 @@ Sub RenameTable()
 DoCmd.Rename "renamed_command_table", acTable, "rename_command_table"
 End Sub
 Sub WrongType()
-DoCmd.Rename "blocked", acForm, "Caption form"
+DoCmd.Rename "blocked", acModule, "Caption form"
 End Sub
 Sub MissingType()
 DoCmd.Rename NewName:="blocked", OldName:="Command query"

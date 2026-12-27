@@ -182,3 +182,11 @@ mainwindow_documents (27.91 s) and access_2003_layouts (23.36 s) passed.
 The rebuilt DEB also passed Build-ID and SQLite backend checks, and its
 extracted offscreen startup left both would-write actions unexecuted and
 the file unchanged. The updated visible installed-X11 case awaits CI.
+
+## Editing the saved project object catalog
+
+The Navigator can copy own query/form/report designs and rename or delete
+own form/report designs, with the same guarded native VBA/DoCmd and macro
+operations. See [native object catalog](NATIVE_DOCUMENT_CATALOG.md) for
+the bounded same-project scope, query print setup and startup-reference
+handling. This does not copy table data or rewrite unrelated references.

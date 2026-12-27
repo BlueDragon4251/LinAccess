@@ -270,6 +270,10 @@ keine nachgewiesene pixelgenaue Access-2003-Oberfläche. Details: [Darstellung](
   Eigene Startformulare sind über **Extras → Projekt-Startoptionen**
   konfigurierbar; beim externen Dateistart werden AutoExec und das
   Startformular nicht ausgeführt. [Native Startoptionen](docs/CLASSIC_INTERFACE.md#native-project-startup-form).
+- Eigene Abfragen/Formulare/Berichte lassen sich im aktuellen Projekt
+  kopieren; Formulare und Berichte auch umbenennen/löschen. Native
+  DoCmd-/Makro-Befehle verwenden dieselben geprüften Katalogoperationen.
+  [Umfang](docs/NATIVE_DOCUMENT_CATALOG.md).
 - **Freie Formularerstellung:** Ungebundene und leere Formulare sowie eigene
   Textfelder, Labels, Schaltflächen, Checkboxen, Kombinations- und Listenfelder
   mit tatsächlicher VBA-/SQL-Laufzeit und Designer-Undo.

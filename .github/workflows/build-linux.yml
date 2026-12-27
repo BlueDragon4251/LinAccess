@@ -30,20 +30,45 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=4 update
           sudo apt-get -o Acquire::Retries=4 install -y fonts-dejavu-core fonts-dejavu-extra poppler-utils \
-            build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless zlib1g-dev xvfb xauth x11-utils python3 shared-mime-info
+            build-essential libboost-dev cmake ccache qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless zlib1g-dev xvfb xauth x11-utils python3 shared-mime-info
       - name: Record MDBTools CLI and library metadata
         run: ./scripts/mdbtools-diagnostics.sh
       - name: Restore private regression fixtures
         run: ./scripts/restore-fixtures.sh
+      - name: Configure bounded compiler cache
+        run: |
+          echo "CCACHE_DIR=$PWD/.ci-cache/compiler" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=300M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+      - name: Restore compiler outputs
+        id: compiler-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-cache/compiler
+          key: linaccess-ccache-v1-${{ runner.arch }}-ubuntu24
       - name: Configure
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             "-DLINACCESS_REAL_MDB_FILE=$PWD/fixtures/raw/Keksrezepte.mdb" \
             "-DLINACCESS_COMPLEX_MDB_FILE=$PWD/fixtures/raw/Kassa_CSE_V2.0.mdb" \
             "-DLINACCESS_REAL_BRIDGE_DIR=$PWD/fixtures/unpacked/Keksrezepte-Bridge" \
             "-DLINACCESS_COMPLEX_BRIDGE_DIR=$PWD/fixtures/unpacked/Kassa_CSE_V2.0-Bridge-2003-Retry"
       - name: Build
-        run: cmake --build build --parallel 2
+        run: |
+          ccache --zero-stats
+          cmake --build build --parallel 2
+          ccache --show-stats
+      - name: Seed bounded compiler cache
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-cache/compiler
+          # Stable per-distro key avoids one new archive per commit. Ccache
+          # itself checks the compiler contents, flags and source inputs.
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
       - name: Restore pinned Jackcess dependency
         id: jackcess-cache
         uses: actions/cache/restore@v4
@@ -95,21 +120,46 @@ jobs:
           apt-get -o Acquire::Retries=4 update
           # Exercise real font metrics, bold italic controls and PDF text extraction.
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=4 install -y git ca-certificates fonts-dejavu-core fonts-dejavu-extra poppler-utils \
-            build-essential libboost-dev cmake qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless zlib1g-dev xvfb xauth x11-utils python3 shared-mime-info
+            build-essential libboost-dev cmake ccache qt6-base-dev libqt6sql6-sqlite mdbtools mdbtools-dev pkg-config dpkg-dev file xz-utils unzip curl default-jdk-headless zlib1g-dev xvfb xauth x11-utils python3 shared-mime-info
       - uses: actions/checkout@v4
       - name: Record MDBTools CLI and library metadata
         run: ./scripts/mdbtools-diagnostics.sh
       - name: Restore private regression fixtures
         run: ./scripts/restore-fixtures.sh
+      - name: Configure bounded compiler cache
+        run: |
+          echo "CCACHE_DIR=$PWD/.ci-cache/compiler" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=300M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+      - name: Restore compiler outputs
+        id: compiler-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-cache/compiler
+          key: linaccess-ccache-v1-${{ runner.arch }}-${{ matrix.label }}
       - name: Configure native Qt application
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             "-DLINACCESS_REAL_MDB_FILE=$PWD/fixtures/raw/Keksrezepte.mdb" \
             "-DLINACCESS_COMPLEX_MDB_FILE=$PWD/fixtures/raw/Kassa_CSE_V2.0.mdb" \
             "-DLINACCESS_REAL_BRIDGE_DIR=$PWD/fixtures/unpacked/Keksrezepte-Bridge" \
             "-DLINACCESS_COMPLEX_BRIDGE_DIR=$PWD/fixtures/unpacked/Kassa_CSE_V2.0-Bridge-2003-Retry"
       - name: Build
-        run: cmake --build build --parallel 2
+        run: |
+          ccache --zero-stats
+          cmake --build build --parallel 2
+          ccache --show-stats
+      - name: Seed bounded compiler cache
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-cache/compiler
+          # Stable per-distro key avoids one new archive per commit. Ccache
+          # itself checks the compiler contents, flags and source inputs.
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
       - name: Restore pinned Jackcess dependency
         id: jackcess-cache
         uses: actions/cache/restore@v4

@@ -8648,3 +8648,20 @@ Ausführung oderneueKatalogpunkte. F014/F017/F055/F067/F068 offen,456/386/70fest
 Vorstand93592236/Baum0a86830d516404a90a935cf5f2403f55f9967654 privat/exakt
 veröffentlicht; dessenGesamtpaket-/Originalbeleg183,40s liegt vordieserErweiterung.
 Direkt weiterentwickeln, keinZwischen-/Gesamtabschluss.
+
+### CI build-cache measurement (bounded experiment)
+
+The measured stage 17 Ubuntu and Debian 12 runs spent about 7:42 and 8:10
+in clean compilation and 9:29 and 10:33 in CTest, respectively. The
+three original Kassa corpus tests accounted for roughly 88% of CTest.
+The new matrix uses a compiler launcher following the
+[ccache manual](https://ccache.dev/manual/4.7.5.html). Only compiler cache
+outputs under .ci-cache/compiler are restored; each of the three distro/
+architecture lanes has one fixed key and a 300 MB local size cap. The
+compiler-content check and normal ccache input/flag checks remain active.
+Each build resets and prints its own cache statistics. Cache service
+failure is nonfatal, while compilation and all existing CTest, original
+hash, backend and installed/package checks still must pass. No whole
+build tree, database, test result or fixture is cached. The first run
+seeds a cold cache; a measured warm run is required before claiming a
+speed improvement. Test parallelism is a separate future experiment.

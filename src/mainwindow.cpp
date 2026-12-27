@@ -12,6 +12,7 @@
 #include "mainwindow.hpp"
 #include "native_project_file.hpp"
 #include "native_project_startup.hpp"
+#include "native_document_catalog.hpp"
 #include "native_designer_dialog.hpp"
 #include "native_macro.hpp"
 #include "native_module_debugger.hpp"
@@ -438,6 +439,46 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
     });
     connect(viewMenu,&QMenu::aboutToShow,this,[this,renameQuery] {const auto* item=explorer_->currentItem();bool owned=false;if(db_.isOpen() && item && item->data(0,Qt::UserRole).toString()=="query" && !QApplication::activeModalWidget()) try {(void)linaccess::accessQuerySource(db_,item->text(0),nullptr,&owned,true);}catch(const std::exception&) {}renameQuery->setEnabled(owned);});
+    const auto documentSelection=[this](bool copy) {
+        const auto* item=explorer_->currentItem();
+        if(!db_.isOpen() || !item || QApplication::activeModalWidget() || queryExecutionDepth_>0) return false;
+        const auto kind=item->data(0,Qt::UserRole).toString();
+        return kind=="form" || kind=="report" || (copy && kind=="query");
+    };
+    const auto documentOperation=[this,documentSelection](linaccess::NativeDocumentMutation mutation) {
+        const bool copy=mutation==linaccess::NativeDocumentMutation::Copy,remove=mutation==linaccess::NativeDocumentMutation::Delete;
+        if(!documentSelection(copy)) return;
+        const auto* item=explorer_->currentItem();const auto kind=item->data(0,Qt::UserRole).toString(),name=item->text(0);
+        const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
+        const auto loaded=[&] {return !copy && AccessFormPreview::projectObjectLoaded(db_,kind=="form" ? linaccess::AccessDocumentKind::Form : linaccess::AccessDocumentKind::Report,name);};
+        try {
+            const auto revision=linaccess::findNativeDocument(db_,kind,name);if(!revision) throw linaccess::VbaRuntimeError(7874,"Eigenes Objekt wurde nicht gefunden.");
+            if(loaded()) throw linaccess::VbaRuntimeError(3251,"Formular oder Bericht zuerst schließen.");
+            QString destination;
+            if(remove) {
+                QMessageBox confirm(QMessageBox::Question,"Formular/Bericht löschen","Objekt „"+name+"“ löschen? Tabellen bleiben erhalten; Verweise werden nicht automatisch angepasst. Ein gelöschtes Startformular wird aus den Startoptionen entfernt.",QMessageBox::Yes|QMessageBox::No,this);
+                confirm.setObjectName("native-document-delete-confirm");confirm.setDefaultButton(QMessageBox::No);
+                if(confirm.exec()!=QMessageBox::Yes) return;
+            } else {
+                QInputDialog input(this);input.setObjectName(copy ? "native-document-copy-dialog" : "native-document-rename-dialog");input.setWindowTitle(copy ? "Objekt kopieren" : "Objekt umbenennen");
+                input.setLabelText(copy ? "Name der eigenständigen Entwurfskopie (Daten bleiben unverändert)." : "Neuer Name. VBA-, SQL- und Formularverweise werden nicht automatisch angepasst.");
+                input.setTextValue(copy ? name.left(58)+" Kopie" : name);if(auto* editor=input.findChild<QLineEdit*>()) editor->setMaxLength(64);
+                if(input.exec()!=QDialog::Accepted) return;destination=input.textValue();
+            }
+            if(!db_.isOpen() || db_.databaseName()!=identity || property("la_project_generation")!=generation || loaded()) throw linaccess::VbaRuntimeError(3420,"Objekt oder Projekt hat sich geändert.");
+            const auto target=linaccess::changeNativeDocument(db_,*revision,mutation,destination);refreshExplorer();
+            if(!target.isEmpty()) for(auto* current:explorer_->findItems(target,Qt::MatchExactly|Qt::MatchRecursive,0)) if(current->data(0,Qt::UserRole).toString()==kind) {explorer_->setCurrentItem(current);break;}
+            statusBar()->showMessage(remove ? "Objekt gelöscht: "+name : copy ? "Objekt kopiert: "+target : "Objekt umbenannt: "+target);
+        }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
+    };
+    auto* copyDocument=viewMenu->addAction("Abfrage/Formular/Bericht kopieren...");copyDocument->setObjectName("native-document-copy");
+    auto* renameDocument=viewMenu->addAction("Formular/Bericht umbenennen...");renameDocument->setObjectName("native-document-rename");
+    auto* deleteDocument=viewMenu->addAction("Formular/Bericht löschen...");deleteDocument->setObjectName("native-document-delete");
+    const auto available=[documentSelection,copyDocument,renameDocument,deleteDocument] {copyDocument->setEnabled(documentSelection(true));renameDocument->setEnabled(documentSelection(false));deleteDocument->setEnabled(documentSelection(false));};
+    available();connect(explorer_,&QTreeWidget::currentItemChanged,this,available);connect(viewMenu,&QMenu::aboutToShow,this,available);
+    connect(copyDocument,&QAction::triggered,this,[documentOperation] {documentOperation(linaccess::NativeDocumentMutation::Copy);});
+    connect(renameDocument,&QAction::triggered,this,[documentOperation] {documentOperation(linaccess::NativeDocumentMutation::Rename);});
+    connect(deleteDocument,&QAction::triggered,this,[documentOperation] {documentOperation(linaccess::NativeDocumentMutation::Delete);});
     auto* deleteObject=viewMenu->addAction("Ausgewähltes Objekt löschen...");deleteObject->setObjectName("native-object-delete");
     const auto selectedOwned=[this] {const auto* item=explorer_->currentItem();if(!db_.isOpen() || !item || QApplication::activeModalWidget()) return false;const auto kind=item->data(0,Qt::UserRole).toString();try {if(kind=="macro") return linaccess::readNativeMacroRevision(db_,item->text(0)).has_value();if(kind=="query") {bool owned=false;(void)linaccess::accessQuerySource(db_,item->text(0),nullptr,&owned,true);return owned;}if(kind=="table") {const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,item->text(0));return !fields.isEmpty() && std::all_of(fields.cbegin(),fields.cend(),[](const auto& field) {return field.nativeOwned;});}}catch(const std::exception&) {}return false;};
     connect(deleteObject,&QAction::triggered,this,[this,selectedOwned] {
@@ -725,8 +766,18 @@ QVariantMap MainWindow::runProjectMacro(const QString& name) {
 QVariantMap MainWindow::renameDatabaseObject(const QString& newName,int objectType,const QString& oldName) {
     if(!db_.isOpen()) return tableCommandFailure(3420,"Das Projekt ist geschlossen.");
     if(QApplication::activeModalWidget() || queryExecutionDepth_>0) return tableCommandFailure(2046,"Umbenennen ist in diesem Kontext nicht verfügbar.");
-    if(objectType!=0 && objectType!=1) return tableCommandFailure(3251,"DoCmd.Rename unterstützt hier eigene Tabellen und Abfragen mit ausdrücklichem Objekttyp und Namen.");
+    if(objectType<0 || objectType>3) return tableCommandFailure(3251,"DoCmd.Rename unterstützt hier eigene Tabellen, Abfragen, Formulare und Berichte mit ausdrücklichem Objekttyp und Namen.");
     try {
+        if(objectType==2 || objectType==3) {
+            const auto kind=linaccess::nativeDocumentKind(objectType);
+            if(AccessFormPreview::projectObjectLoaded(db_,objectType==2 ? linaccess::AccessDocumentKind::Form : linaccess::AccessDocumentKind::Report,oldName))
+                return tableCommandFailure(3251,"Formular oder Bericht vor dem Umbenennen schließen.");
+            const auto revision=linaccess::findNativeDocument(db_,kind,oldName);
+            if(!revision) return tableCommandFailure(7874,"Eigenes Objekt wurde nicht gefunden.");
+            const auto canonical=linaccess::changeNativeDocument(db_,*revision,linaccess::NativeDocumentMutation::Rename,newName);refreshExplorer();
+            for(auto* item:explorer_->findItems(canonical,Qt::MatchExactly|Qt::MatchRecursive,0)) if(item->data(0,Qt::UserRole).toString()==kind) {explorer_->setCurrentItem(item);break;}
+            return {{"handled",true},{"error",0}};
+        }
         const auto kind=objectType==0 ? QString("table") : QString("query");
         if(objectType==0) {for(auto* model:findChildren<linaccess::AccessTableModel*>()) if(model->tableName().compare(oldName,Qt::CaseInsensitive)==0) return tableCommandFailure(3251,"Tabelle und zugehörige bearbeitbare Abfragen vor dem Umbenennen schließen.");}
         else if(findOpenQuery(oldName)) return tableCommandFailure(3251,"Abfrage vor dem Umbenennen schließen.");
@@ -742,14 +793,38 @@ QVariantMap MainWindow::renameDatabaseObject(const QString& newName,int objectTy
 QVariantMap MainWindow::deleteDatabaseObject(int objectType,const QString& name) {
     if(!db_.isOpen()) return tableCommandFailure(3420,"Das Projekt ist geschlossen.");
     if(QApplication::activeModalWidget() || queryExecutionDepth_>0) return tableCommandFailure(2046,"Löschen ist in diesem Kontext nicht verfügbar.");
-    if(objectType!=0 && objectType!=1 && objectType!=4) return tableCommandFailure(3251,"DeleteObject unterstützt hier eigene Tabellen, Abfragen und Makros mit ausdrücklichem Objekttyp und Namen.");
+    if(objectType<0 || objectType>4) return tableCommandFailure(3251,"DeleteObject unterstützt hier eigene Tabellen, Abfragen, Formulare, Berichte und Makros mit ausdrücklichem Objekttyp und Namen.");
     try {
+        if(objectType==2 || objectType==3) {
+            const auto kind=linaccess::nativeDocumentKind(objectType);
+            if(AccessFormPreview::projectObjectLoaded(db_,objectType==2 ? linaccess::AccessDocumentKind::Form : linaccess::AccessDocumentKind::Report,name))
+                return tableCommandFailure(3251,"Formular oder Bericht vor dem Löschen schließen.");
+            const auto revision=linaccess::findNativeDocument(db_,kind,name);
+            if(!revision) return tableCommandFailure(7874,"Eigenes Objekt wurde nicht gefunden.");
+            (void)linaccess::changeNativeDocument(db_,*revision,linaccess::NativeDocumentMutation::Delete);refreshExplorer();
+            return {{"handled",true},{"error",0}};
+        }
         if(objectType==4) {const auto revision=linaccess::readNativeMacroRevision(db_,name);if(!revision) throw linaccess::VbaRuntimeError(linaccess::importedMacroNameExists(db_,name) ? 3251 : 2485,"Kein eigenes gespeichertes Makroobjekt verfügbar.");linaccess::deleteNativeMacro(db_,*revision);refreshExplorer();return {{"handled",true},{"error",0}};}
         if(objectType==0) {
             const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,name);if(fields.isEmpty() || std::any_of(fields.cbegin(),fields.cend(),[](const auto& field) {return !field.nativeOwned;})) return tableCommandFailure(3251,"DeleteObject benötigt hier eine selbst angelegte native Tabelle.");
             for(auto* model:findChildren<linaccess::AccessTableModel*>()) if(model->tableName().compare(name,Qt::CaseInsensitive)==0) return tableCommandFailure(3251,"Tabelle und zugehörige bearbeitbare Abfragen vor dem Löschen schließen.");
         }else if(findOpenQuery(name)) return tableCommandFailure(3251,"Abfrage vor dem Löschen schließen.");
         linaccess::makeDaoDatabase(db_)->member(objectType==0 ? "TableDefs" : "QueryDefs",{}).object->member("Delete",{linaccess::VbaValue::string(name.toStdString())});refreshExplorer();return {{"handled",true},{"error",0}};
+    }catch(const linaccess::VbaRuntimeError& error) {return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}
+    catch(const std::exception& error) {return tableCommandFailure(3146,QString::fromUtf8(error.what()));}
+}
+
+QVariantMap MainWindow::copyDatabaseObject(const QString& newName,int objectType,const QString& oldName) {
+    if(!db_.isOpen()) return tableCommandFailure(3420,"Das Projekt ist geschlossen.");
+    if(QApplication::activeModalWidget() || queryExecutionDepth_>0) return tableCommandFailure(2046,"Kopieren ist in diesem Kontext nicht verfügbar.");
+    try {
+        const auto kind=linaccess::nativeDocumentKind(objectType);
+        if(kind.isEmpty()) return tableCommandFailure(3251,"CopyObject unterstützt hier eigene Abfragen, Formulare und Berichte im aktuellen Projekt.");
+        const auto revision=linaccess::findNativeDocument(db_,kind,oldName);
+        if(!revision) return tableCommandFailure(7874,"Eigenes Objekt wurde nicht gefunden.");
+        const auto canonical=linaccess::changeNativeDocument(db_,*revision,linaccess::NativeDocumentMutation::Copy,newName);refreshExplorer();
+        for(auto* item:explorer_->findItems(canonical,Qt::MatchExactly|Qt::MatchRecursive,0)) if(item->data(0,Qt::UserRole).toString()==kind) {explorer_->setCurrentItem(item);break;}
+        return {{"handled",true},{"error",0}};
     }catch(const linaccess::VbaRuntimeError& error) {return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}
     catch(const std::exception& error) {return tableCommandFailure(3146,QString::fromUtf8(error.what()));}
 }

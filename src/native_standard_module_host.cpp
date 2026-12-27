@@ -105,6 +105,7 @@ public:
         if(key=="selectobject") return VbaArgumentSignature{{"ObjectType","ObjectName","InDatabaseWindow"},1};
         if(key=="close") return VbaArgumentSignature{{"ObjectType","ObjectName","Save"},0};
         if(key=="rename") return VbaArgumentSignature{{"NewName","ObjectType","OldName"},1};
+        if(key=="copyobject") return VbaArgumentSignature{{"DestinationDatabase","NewName","SourceObjectType","SourceObjectName"},0};
         if(key=="deleteobject") return VbaArgumentSignature{{"ObjectType","ObjectName"},0};
         if(key=="runmacro") return VbaArgumentSignature{{"MacroName","RepeatCount","RepeatExpression"},1};
         if(key=="runsql") return VbaArgumentSignature{{"SQLStatement","UseTransaction"},1};
@@ -186,6 +187,16 @@ public:
             if(type==0 || type==1 || type==5) {int error=0;const auto* method=type==0 ? "activateOpenTable" : type==1 ? "activateOpenQuery" : "activateOpenModule";if(!QMetaObject::invokeMethod(owner_,method,Qt::DirectConnection,Q_RETURN_ARG(int,error),Q_ARG(QString,object))) throw VbaRuntimeError(3251,"Open data document selection is unavailable");if(error) throw VbaRuntimeError(error,"Data document selection failed");host.check();return VbaValue::empty();}
             QPointer<AccessFormPreview> selected;for(const auto& document:AccessFormPreview::projectDocuments(db_)) if(document && type==(document->documentKind()==AccessDocumentKind::Form ? 2 : 3) && document->documentName().compare(object,Qt::CaseInsensitive)==0) {if(selected) throw VbaRuntimeError(5,"SelectObject target is ambiguous");selected=document;}
             if(!selected) throw VbaRuntimeError(type==3 ? 2451 : 2450,"SelectObject target is not open");auto forwarded=values;for(auto& value:forwarded) if(value.kind==VbaValue::Kind::Missing) value=VbaValue::empty();return invokeNativePreviewCommand(*selected,"SelectObject",forwarded);
+        }
+        if(key=="copyobject") {
+            if(values.size()!=4 || values[1].kind==VbaValue::Kind::Missing || values[2].kind==VbaValue::Kind::Missing || values[3].kind==VbaValue::Kind::Missing)
+                throw VbaRuntimeError(3251,"CopyObject requires an explicit new name, source type and source name");
+            if(values[0].kind!=VbaValue::Kind::Missing && !coerceVbaModuleValue(values[0],"string").asText().empty())
+                throw VbaRuntimeError(3251,"CopyObject into another database is not implemented");
+            const auto newName=QString::fromStdString(coerceVbaModuleValue(values[1],"string").asText());
+            const auto oldName=QString::fromStdString(coerceVbaModuleValue(values[3],"string").asText());const int type=number(2,-1);QVariantMap result;
+            if(!QMetaObject::invokeMethod(owner_,"copyDatabaseObject",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QString,newName),Q_ARG(int,type),Q_ARG(QString,oldName))) throw VbaRuntimeError(3251,"Native object copy is unavailable");
+            resultError(result);host.check();return VbaValue::empty();
         }
         if(key=="rename") {
             if(values.size()!=3 || values[0].kind==VbaValue::Kind::Missing || values[1].kind==VbaValue::Kind::Missing || values[2].kind==VbaValue::Kind::Missing) throw VbaRuntimeError(3251,"Rename requires explicit new name, type and old name");
