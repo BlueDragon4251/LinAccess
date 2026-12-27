@@ -3,6 +3,7 @@
 #include "jet_macro_source.hpp"
 #include "vba_analyzer.hpp"
 #include "vba_source_codec.hpp"
+#include "access_form_import.hpp"
 
 #include <QDir>
 #include <QCryptographicHash>
@@ -36,6 +37,7 @@ struct Record {
     QByteArray bytes;
     std::optional<qint64> placeholder;
     bool unchanged = false;
+    bool skipped = false;
 };
 
 void requireSql(bool success, const QSqlQuery& query) {
@@ -100,6 +102,81 @@ void checkMacroSupplement(QSqlDatabase project, const QString& sourceHash, std::
     }
     requireSql(!catalog.lastError().isValid(), catalog);
 }
+
+// A report-only packet is a supplement: its original text is evidence, not
+// replacement content. Validate the entire packet inside the write transaction.
+void checkReportSupplement(QSqlDatabase project, const QString& sourceHash, std::vector<Record>& records) {
+    QMap<QString,Record*> sources,metadata;
+    for(auto& record:records) {
+        if(record.name.trimmed().isEmpty() || record.name.contains(QChar::Null))
+            throw std::runtime_error("Ungültiger Berichtsname im Metadatenpaket.");
+        auto* map=record.kind=="report" ? &sources : record.kind=="report_metadata" ? &metadata : nullptr;
+        if(!map || map->contains(record.name.toCaseFolded()))
+            throw std::runtime_error("Unerwartetes oder doppeltes Objekt im Berichtsmetadatenpaket.");
+        map->insert(record.name.toCaseFolded(),&record);
+    }
+    if(sources.size()!=metadata.size() || sources.isEmpty()) throw std::runtime_error("Berichtsquelle und Metadaten müssen paarweise vorliegen.");
+    int valid=0;
+    for(auto source=sources.cbegin();source!=sources.cend();++source) {
+        auto& report=*source.value();auto* receipt=metadata.value(source.key());
+        if(!receipt || receipt->name!=report.name || report.format!="access-saveastext" || receipt->format!="access-report-design-metadata")
+            throw std::runtime_error("Berichtsmetadaten passen nicht zur mitgelieferten Quelle.");
+        if(receipt->status=="failed" && receipt->bytes.isEmpty() &&
+           ((report.status=="failed" && report.bytes.isEmpty()) || (report.status=="source_only" && !report.bytes.isEmpty()))) {
+            report.skipped=receipt->skipped=true;continue;
+        }
+        if(report.status!="source_only" || report.bytes.isEmpty() || receipt->status!="metadata_only" || receipt->bytes.isEmpty() || receipt->bytes.size()>65536)
+            throw std::runtime_error("Unvollständige Berichtsmetadaten.");
+        if(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(report.bytes)).kind!=linaccess::AccessDocumentKind::Report)
+            throw std::runtime_error("Berichtsquelle hat einen falschen Dokumenttyp.");
+        QJsonParseError error;const auto json=QJsonDocument::fromJson(receipt->bytes,&error);const auto payload=json.object();
+        const auto reportHash=QString::fromLatin1(QCryptographicHash::hash(report.bytes,QCryptographicHash::Sha256).toHex());
+        if(error.error!=QJsonParseError::NoError || !json.isObject() || payload.value("format").toString()!="linaccess-access-report-groups-v1" ||
+           payload.value("report_name").toString()!=report.name || payload.value("report_sha256").toString()!=reportHash ||
+           payload.value("source_sha256").toString()!=sourceHash.toLower() || payload.value("view").toString()!="design" ||
+           !payload.value("levels").isArray() || payload.value("levels").toArray().size()!=10)
+            throw std::runtime_error("Berichtsmetadaten haben keinen passenden Herkunftsnachweis.");
+        const auto levels=payload.value("levels").toArray();
+        bool anyRead=false;
+        for(int i=0;i<levels.size();++i) {
+            const auto level=levels[i].toObject();const auto mode=level.value("status").toString();
+            if(!levels[i].isObject() || !level.value("index").isDouble() || level.value("index").toDouble()!=i || (mode!="read" && mode!="unavailable"))
+                throw std::runtime_error("Ungültige Gruppenstufe im Berichtsmetadatenpaket.");
+            if(mode=="read") {
+                auto integer=[&](const QString& prop,int low,int high) {const auto v=level.value(prop);const auto n=v.toInt(low);return v.isDouble() && v.toDouble()==n && n>=low && n<=high;};
+                if(!level.value("control_source").isString() || !level.value("sort_order").isBool() || !level.value("group_header").isBool() || !level.value("group_footer").isBool() ||
+                   !integer("group_on",0,9) || !integer("group_interval",1,2147483647) || !integer("keep_together",0,2))
+                    throw std::runtime_error("Ungültige Gruppenmerkmale im Berichtsmetadatenpaket.");
+                anyRead |= !level.value("control_source").toString().trimmed().isEmpty();
+            }
+        }
+        // A report with no successfully inspected active group has nothing
+        // to supplement. Do not create an immutable empty metadata slot.
+        if(!anyRead) {report.skipped=receipt->skipped=true;continue;}
+        QSqlQuery query(project);
+        requireSql(query.prepare("SELECT source_sha256,status,format FROM main._la_access_artifacts WHERE kind='report' AND name=? AND source_bytes=? LIMIT 2"),query);
+        query.addBindValue(report.name);query.addBindValue(report.bytes);requireSql(query.exec(),query);
+        if(!query.next() || query.value(0).toString().compare(sourceHash,Qt::CaseInsensitive)!=0 ||
+           query.value(1).toString()!="source_only" || query.value(2).toString()!=report.format || query.next())
+            throw std::runtime_error("Originalbericht fehlt, weicht ab oder ist mehrdeutig. Kein vorhandener Bericht wird ersetzt.");
+        requireSql(!query.lastError().isValid(),query);query.finish();
+        report.unchanged=true;
+        requireSql(query.prepare("SELECT id,status,format,source_bytes FROM main._la_access_artifacts WHERE kind='report_metadata' AND name=? AND source_sha256=? COLLATE NOCASE LIMIT 2"),query);
+        query.addBindValue(report.name);query.addBindValue(sourceHash);requireSql(query.exec(),query);
+        if(query.next()) {
+            const auto id=query.value(0).toLongLong();
+            const auto status=query.value(1).toString(),format=query.value(2).toString();
+            const auto bytes=query.value(3).toByteArray();
+            if(query.next() || format!=receipt->format) throw std::runtime_error("Mehrdeutige vorhandene Berichtsmetadaten.");
+            if(status==receipt->status && bytes==receipt->bytes) receipt->unchanged=true;
+            else if(status=="failed" && bytes.isEmpty()) receipt->placeholder=id;
+            else throw std::runtime_error("Vorhandene Berichtsmetadaten werden nicht überschrieben.");
+        }
+        requireSql(!query.lastError().isValid(),query);query.finish();++valid;
+    }
+    if(!valid) throw std::runtime_error("Keine erfolgreichen Berichtsmetadaten im Paket.");
+}
+
 }
 
 BridgeImporter::BridgeImporter(QString directory, QSqlDatabase project, QWidget* parent)
@@ -269,6 +346,7 @@ void BridgeImporter::importAll() {
     std::vector<Record> ready;
     qint64 total = 0;
     bool macroSupplement = false;
+    const bool reportSupplement = manifest_.value("scope").toString()=="report_metadata_only";
     bool hasQueries = false;
     try {
         for (const auto& value : objects_) {
@@ -305,11 +383,11 @@ void BridgeImporter::importAll() {
 
         // Older -MacrosOnly exporters have no scope field. The optional DAO
         // metadata is a sidecar, never a replacement for existing query SQL.
-        macroSupplement = manifest_.value("scope").toString() == "macros_only" ||
+        macroSupplement = !reportSupplement && (manifest_.value("scope").toString() == "macros_only" ||
             (std::any_of(ready.begin(), ready.end(), [](const Record& r) { return r.kind == "macro"; }) &&
              std::all_of(ready.begin(), ready.end(), [](const Record& r) {
                  return r.kind == "macro" || r.kind == "query_metadata";
-             }));
+             })));
         if (macroSupplement) {
             bool hasMacros = false;
             for (const auto& record : ready) {
@@ -343,7 +421,9 @@ void BridgeImporter::importAll() {
     }
 
     if (QMessageBox::question(this, "Bridge-Import",
-            macroSupplement
+            reportSupplement
+                ? "Berichtsmetadaten ausschließlich zu identischen vorhandenen Originalberichten ergänzen?"
+                : macroSupplement
                 ? "Makroquellen und mitgelieferte Abfragemetadaten ergänzen? Bestehende Formulare und Abfragen bleiben unverändert."
                 : "Originaldefinitionen und Quellartefakte ohne Ausführung ins SQLite-Projekt kopieren?",
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
@@ -351,19 +431,24 @@ void BridgeImporter::importAll() {
         QMessageBox::critical(this, "Transaktion", project_.lastError().text());
         return;
     }
-    int unchanged = 0;
+    int unchanged = 0, skipped = 0;
     try {
         if (macroSupplement) checkMacroSupplement(project_, sourceHash, ready);
+        if (reportSupplement) checkReportSupplement(project_, sourceHash, ready);
         QSqlQuery insert(project_), upgrade(project_);
         requireSql(insert.prepare(
             "INSERT INTO main._la_access_artifacts "
             "(source_sha256, source_filename, kind, name, status, format, detail, source_bytes) "
             "VALUES (?,?,?,?,?,?,?,?)"), insert);
-        if (macroSupplement) requireSql(upgrade.prepare(
+        if (macroSupplement || reportSupplement) requireSql(upgrade.prepare(
             "UPDATE main._la_access_artifacts SET source_sha256=?,source_filename=?,kind=?,name=?,"
-            "status=?,format=?,detail=?,source_bytes=? WHERE id=? AND kind IN ('macro','query_metadata') "
+            "status=?,format=?,detail=?,source_bytes=? WHERE id=? AND kind IN ('macro','query_metadata','report_metadata') "
             "AND coalesce(length(source_bytes),0)=0"), upgrade);
         for (const auto& record : ready) {
+            if (record.skipped) {
+                ++skipped;
+                continue;
+            }
             if (record.unchanged) {
                 ++unchanged;
                 continue;
@@ -407,8 +492,9 @@ void BridgeImporter::importAll() {
         for (const auto& item : report.compatibilityFlags)
             dependencies[QString::fromStdString(item)]++;
     }
-    QString summary = QString::number(ready.size() - unchanged) + " geprüfte Quellobjekte gespeichert. "
+    QString summary = QString::number(ready.size() - unchanged - skipped) + " geprüfte Quellobjekte gespeichert. "
         "Beim Import wurde kein Code ausgeführt.";
+    if (skipped) summary += "\nNicht verfügbar, nicht übernommen: " + QString::number(skipped);
     if (unchanged) summary += "\nBereits identisch vorhanden: " + QString::number(unchanged);
     if (!queryViewsReady) summary += "\nAbfrageansichten konnten nicht aktualisiert werden. Projekt erneut öffnen.";
     if (vbaFiles) {

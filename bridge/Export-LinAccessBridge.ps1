@@ -20,12 +20,15 @@ param(
     [ValidateRange(0, 99)][int]$RequiredAccessMajorVersion = 0,
     [switch]$MacrosOnly,
     [switch]$IncludeQueryMetadata,
-    [switch]$IncludeReportMetadata
+    [switch]$IncludeReportMetadata,
+    [switch]$ReportMetadataOnly
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($MacrosOnly -and $IncludeReportMetadata) { throw 'Report metadata requires the corresponding report source export.' }
+if ($MacrosOnly -and ($IncludeReportMetadata -or $ReportMetadataOnly)) { throw 'Report metadata requires the corresponding report source export.' }
+if ($ReportMetadataOnly -and $IncludeQueryMetadata) { throw 'Report-only metadata cannot include query metadata.' }
+if ($ReportMetadataOnly) { $IncludeReportMetadata = $true }
 $access = $null
 $accessVersion = ''
 $database = $null
@@ -305,8 +308,10 @@ try {
     $database = $access.CurrentDb()
 
     if (-not $MacrosOnly) {
-    foreach ($form in $access.CurrentProject.AllForms) {
-        Export-SaveAsText 'form' 2 ([string]$form.Name)
+    if (-not $ReportMetadataOnly) {
+        foreach ($form in $access.CurrentProject.AllForms) {
+            Export-SaveAsText 'form' 2 ([string]$form.Name)
+        }
     }
     $reportNames = @(foreach ($report in $access.CurrentProject.AllReports) { [string]$report.Name })
     foreach ($reportName in $reportNames) {
@@ -320,6 +325,7 @@ try {
             }
         }
     }
+    if (-not $ReportMetadataOnly) {
     foreach ($module in $access.CurrentProject.AllModules) {
         Export-SaveAsText 'module' 5 ([string]$module.Name)
     }
@@ -328,6 +334,8 @@ try {
     }
 
     }
+    }
+    if (-not $ReportMetadataOnly) {
     foreach ($macro in $access.CurrentProject.AllMacros) {
         Export-SaveAsText 'macro' 4 ([string]$macro.Name)
     }
@@ -338,7 +346,8 @@ try {
         }
     }
 
-    if (-not $MacrosOnly) {
+    }
+    if (-not $MacrosOnly -and -not $ReportMetadataOnly) {
     # VBProject access may be disabled by Office Trust Center. Explicitly record
     # that failure; never change security settings automatically.
     try {
@@ -416,6 +425,7 @@ $manifest = [ordered]@{
     objects = @($script:entries.ToArray())
 }
 if ($MacrosOnly) { $manifest['scope'] = 'macros_only' }
+if ($ReportMetadataOnly) { $manifest['scope'] = 'report_metadata_only' }
 $json = ConvertTo-Json -InputObject $manifest -Depth 8
 [IO.File]::WriteAllText((Join-Path $destination 'manifest.json'),
     $json, (New-Object System.Text.UTF8Encoding($false)))

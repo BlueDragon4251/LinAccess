@@ -121,8 +121,14 @@ server, and real Access 2003 operation still needs verification.
 
 The manifest hashes the metadata JSON just like other artifacts. The JSON is
 also bound to the exact original MDB/ACCDB SHA-256, report name and SaveAsText
-bytes. Import the whole export into a fresh native project; this is not yet a
-metadata-only update workflow for an existing imported project. LinAccess can
+bytes. Import the whole export into a fresh native project. Alternatively, for an
+existing project, use `-ReportMetadataOnly` instead: report text is included
+only as matching evidence, not reimported. LinAccess checks every successful
+pair against the existing original bytes and database fingerprint, refuses
+conflicts and ambiguous sources, and updates only empty failed metadata slots
+or adds previously absent metadata. Reimport of identical evidence is a no-op;
+failed pairs are reported and skipped. A changed SaveAsText export is not a
+match, even if it is from the same MDB. LinAccess can
 recover missing properties on matching existing BreakLevel records at runtime.
 It rejects contradictory, missing, ambiguous or mismatched evidence without
 changing the preserved original source. Existing section-link, type, grouping

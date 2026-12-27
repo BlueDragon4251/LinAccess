@@ -1,4 +1,5 @@
 #include "bridge_importer.hpp"
+#include "native_report_metadata.hpp"
 #include "vba_runtime.hpp"
 #include "vba_source_codec.hpp"
 
@@ -162,6 +163,62 @@ void testMacroSupplement(QSqlDatabase& db, const QString& directory) {
     assert(query.exec("SELECT * FROM saved EXCEPT SELECT * FROM _la_access_artifacts"));
     assert(!query.next() && !query.lastError().isValid());
 }
+
+void testReportSupplement(const QString& directory) {
+    auto db=QSqlDatabase::addDatabase("QSQLITE","report-supplement");db.setDatabaseName(":memory:");assert(db.open() && makeCatalog(db));
+    const QString origin(64,'a');const QByteArray text="Begin Report\nBegin BreakLevel\nControlSource =\"id\"\nEnd\nEnd\n";
+    QSqlQuery query(db);
+    auto insert=[&](QString kind,QString name,QString status,QString format,QByteArray bytes,QString hash) {
+        assert(query.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,detail,source_bytes) VALUES(?,'original.mdb',?,?,?,?,'',?)"));
+        query.addBindValue(hash);query.addBindValue(kind);query.addBindValue(name);query.addBindValue(status);query.addBindValue(format);query.addBindValue(bytes);assert(query.exec());query.finish();
+    };
+    insert("report","A","source_only","access-saveastext",text,origin);
+    insert("report","B","source_only","access-saveastext",text,origin);
+    insert("report_metadata","A","failed","access-report-design-metadata",{},origin);
+    assert(query.exec("CREATE TEMP TABLE saved_reports AS SELECT * FROM _la_access_artifacts WHERE kind='report'"));query.finish();
+    auto write=[&](QString file,QByteArray bytes) {QFile out(QDir(directory).filePath(file));assert(out.open(QIODevice::WriteOnly|QIODevice::Truncate));assert(out.write(bytes)==bytes.size());return QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());};
+    QJsonArray levels;levels.append(QJsonObject{{"index",0},{"status","read"},{"control_source","id"},
+        {"sort_order",false},{"group_header",false},{"group_footer",false},{"group_on",0},{"group_interval",1},{"keep_together",0}});
+    for(int i=1;i<10;++i) levels.append(QJsonObject{{"index",i},{"status","unavailable"}});
+    const auto reportHash=write("report.txt",text);
+    const auto packet=[&](QString name,QString hash,QString sourceDigest) {
+        QJsonObject data{{"format","linaccess-access-report-groups-v1"},{"source_sha256",sourceDigest},{"report_sha256",hash},{"report_name",name},{"view","design"},{"levels",levels}};
+        const auto file=name+".json";return QJsonObject{{"kind","report_metadata"},{"name",name},{"status","metadata_only"},{"format","access-report-design-metadata"},{"file",file},{"detail",""},{"sha256",write(file,QJsonDocument(data).toJson())}};
+    };
+    const auto report=[&](QString name) {return QJsonObject{{"kind","report"},{"name",name},{"status","source_only"},{"format","access-saveastext"},{"file","report.txt"},{"detail",""},{"sha256",reportHash}};};
+    const auto run=[&](QJsonArray objects,QString hash) {
+        const QJsonObject manifest{{"format","linaccess-bridge-v1"},{"scope","report_metadata_only"},{"source",QJsonObject{{"filename","original.mdb"},{"sha256",hash}}},{"objects",objects}};
+        write("manifest.json",QJsonDocument(manifest).toJson());BridgeImporter dialog(directory,db);return importWithAutomaticMessageAnswers(dialog,1500);
+    };
+    auto a=packet("A",reportHash,origin),b=packet("B",reportHash,origin);
+    assert(run({report("A"),a,report("B"),packet("B",QString(64,'b'),origin)},origin)==QDialog::Rejected);
+    assert(count(db)==3);assert(query.exec("SELECT status FROM _la_access_artifacts WHERE kind='report_metadata'"));assert(query.next() && query.value(0).toString()=="failed");query.finish();
+    b=packet("B",reportHash,origin);
+    auto failedReport=report("C");failedReport["status"]="failed";failedReport["file"]="";failedReport["sha256"]="";
+    auto failedMetadata=failedReport;failedMetadata["kind"]="report_metadata";failedMetadata["format"]="access-report-design-metadata";
+    auto injected=report("Injected");injected["kind"]="query";
+    assert(run({report("A"),a,injected},origin)==QDialog::Rejected);
+    assert(run({report("A"),a},QString(64,'b'))==QDialog::Rejected);
+    assert(query.exec("CREATE TRIGGER reject_report_metadata BEFORE INSERT ON _la_access_artifacts WHEN NEW.kind='report_metadata' BEGIN SELECT RAISE(ABORT,'test rollback'); END"));
+    assert(run({report("A"),a,report("B"),b},origin)==QDialog::Rejected);
+    assert(query.exec("SELECT status FROM _la_access_artifacts WHERE kind='report_metadata'"));assert(query.next() && query.value(0).toString()=="failed");query.finish();
+    assert(query.exec("DROP TRIGGER reject_report_metadata"));
+    assert(run({report("A"),a,report("B"),b,failedReport,failedMetadata},origin)==QDialog::Accepted);
+    assert(count(db)==4);
+    assert(run({report("A"),a,report("B"),b},origin)==QDialog::Accepted);assert(count(db)==4);
+    auto recovered=linaccess::parseAccessFormLayout(QString::fromUtf8(text));
+    assert(!recovered.reportGroups[0].groupOn && linaccess::recoverReportGroupMetadata(recovered,db,"A",text) && recovered.reportGroups[0].groupOn==0);
+    auto changed=levels[0].toObject();changed.insert("sort_order",true);levels[0]=changed;
+    auto conflict=packet("A",reportHash,origin);
+    assert(run({report("A"),conflict},origin)==QDialog::Rejected);assert(count(db)==4);
+    changed.insert("sort_order",false);levels[0]=changed;a=packet("A",reportHash,origin);
+    assert(query.exec("SELECT * FROM saved_reports EXCEPT SELECT * FROM _la_access_artifacts"));assert(!query.next() && !query.lastError().isValid());query.finish();
+    assert(query.exec("SELECT COUNT(*) FROM _la_access_artifacts WHERE kind='report_metadata' AND status='metadata_only'"));assert(query.next() && query.value(0).toInt()==2);query.finish();
+    insert("report","A","source_only","access-saveastext",text,QString(64,'c'));
+    assert(run({report("A"),a},origin)==QDialog::Rejected);assert(count(db)==5);
+    db.close();
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -208,6 +265,7 @@ int main(int argc, char** argv) {
         assert(count(db) == 2);
     }
     testMacroSupplement(db, temp.path());
+    QTemporaryDir reportTemp;assert(reportTemp.isValid());testReportSupplement(reportTemp.path());
     db.close();
     std::cout << "Bridge GUI integration tests passed\n";
 }

@@ -67,3 +67,12 @@ and source-dependent section checks remain authoritative. The existing native
 report-event harness exercises synthetic matching evidence through actual PDF
 output, mismatch and contradictory-second-level refusal, and prior-file
 preservation. This is not a real Access COM or original-receipt comparison.
+
+Existing imported projects can now use `-ReportMetadataOnly` and the normal
+Bridge import dialog. Matching saved report text is evidence only; no existing
+report or non-report object is replaced. Successful pairs are applied in one
+transaction, missing/conflicting origins or existing incompatible metadata
+reject the packet, and byte-identical repeats are idempotent. Explicit failed
+pairs are skipped and counted. This does not resolve absent or contradictory
+GroupLevel properties at runtime. The existing GUI import test exercises
+rollback, origin and type mismatch, ambiguity and repeat import.
