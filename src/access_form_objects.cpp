@@ -1426,7 +1426,7 @@ public:
             const auto scalar=linaccess::scalarVbaValue(value);
             if (scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null AllowEdits");
             const auto enabled=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
-            if(preview.linkedSubform_ && enabled)throw linaccess::VbaRuntimeError(3251,"Linked browsing subform is read-only");
+            if(preview.linkedSubform_ && !preview.linkedSubform_->editExisting && enabled)throw linaccess::VbaRuntimeError(3251,"Linked browsing subform is read-only");
             preview.layout_.allowEdits=enabled; preview.applyControlStates(); return;
         }
         if(key=="dataentry" || key=="allowadditions") {

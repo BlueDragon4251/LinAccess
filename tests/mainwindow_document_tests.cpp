@@ -4197,7 +4197,7 @@ End Sub)VBA");
     // and follow the current persisted master primary key on navigation.
     assert(check.exec("CREATE TABLE author_link_master(id INTEGER PRIMARY KEY,caption TEXT)"));assert(check.exec("INSERT INTO author_link_master VALUES(1,'A'),(2,'B'),(3,'empty')"));
     assert(check.exec("CREATE TABLE author_link_child(id INTEGER PRIMARY KEY,parent_id INTEGER,note TEXT)"));assert(check.exec("INSERT INTO author_link_child VALUES(1,1,'A1'),(2,1,'A2'),(3,2,'B1'),(4,NULL,'unlinked'),(5,99,'other')"));check.finish();
-    QTimer::singleShot(0,&window,[&] {auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native linked child");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_link_child");designer->findChild<QPushButton*>("native-form-save")->click();});action(window,"+ Formular")->trigger();
+    QTimer::singleShot(0,&window,[&] {auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native linked child");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_link_child");auto* fields=designer->findChild<QListWidget*>("native-form-fields");for(int i=0;i<fields->count();++i)fields->item(i)->setCheckState(Qt::Checked);designer->findChild<QPushButton*>("native-form-save")->click();});action(window,"+ Formular")->trigger();
     QTimer::singleShot(0,&window,[&] {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native linked parent");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_link_master");
         QTimer::singleShot(0,designer,[&] {
@@ -4215,7 +4215,34 @@ End Sub)VBA");
     masterSelector->setCurrentIndex(3);assert(childSelector->count()==1 && childNote->text().isEmpty());masterSelector->setCurrentIndex(0);assert(childSelector->count()==1 && childNote->text().isEmpty());masterSelector->setCurrentIndex(1);assert(childSelector->count()==3 && childNote->text()=="A1");
     auto linkedRoot=makePreviewFormObject(*linkedChild);for(const auto& prop:{"AllowEdits","FilterOn","AllowAdditions","AllowDeletions"}) {int err=0;try{linkedRoot->assign(prop,VbaValue::logical(true));}catch(const VbaRuntimeError& error){err=error.number;}assert(err==3251);}
     assert(linkedChild->hasDataSource() && childSelector->count()==3 && childNote->isReadOnly());assert(linkedParent->close());dispose();
-    assert(window.deleteDatabaseObject(2,"Native linked parent").value("error").toInt()==0);assert(window.deleteDatabaseObject(2,"Native linked child").value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(2,"Native linked parent").value("error").toInt()==0);
+    // Explicit existing-row opt-in uses the same native authoring surface;
+    // navigation saves a child draft while the original master is current.
+
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native linked editable parent");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_link_master");
+        QTimer::singleShot(0,designer,[&] {
+            auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-form-controls-editor");auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");editor->findChild<QPushButton*>("native-form-controls-add")->click();
+            qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("Subform");grid->item(0,1)->setText("LinkedEditable");grid->item(0,6)->setText("12000");grid->item(0,7)->setText("9000");grid->item(0,17)->setText("Native linked child");grid->item(0,18)->setText("id");grid->item(0,19)->setText("parent_id");auto* edit=qobject_cast<QCheckBox*>(grid->cellWidget(0,20));assert(edit && !edit->isChecked());edit->setChecked(true);editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-form-controls")->click();designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    assert(QJsonDocument::fromJson(definition("form","Native linked editable parent")).object().value("controls").toArray()[0].toObject().value("link_edit_existing").toBool());
+    open("form","Native linked editable parent");auto editableParent=locate("Native linked editable parent");assert(editableParent);auto* editableChild=dynamic_cast<AccessFormPreview*>(editableParent->findChild<QWidget*>("access-control-LinkedEditable"));if(!editableChild || !editableChild->hasDataSource()){auto* label=editableParent->findChild<QLabel*>("access-control-LinkedEditable");std::cerr<<"linked edit child data "<<(editableChild?editableChild->dataSourceErrorNumber():-1)<<" "<<(label?label->text().toStdString():std::string{})<<"\n";assert(false);}
+    auto* editableSelector=editableParent->findChild<QComboBox*>("access-record-selector");auto* linkedNote=editableChild->findChild<QLineEdit*>("access-control-note");auto* linkedKey=editableChild->findChild<QLineEdit*>("access-control-parent_id");auto* childKey=editableChild->findChild<QLineEdit*>("access-control-id");
+    assert(linkedNote && linkedKey && childKey && !linkedNote->isReadOnly() && linkedNote->text()=="A1" && linkedKey->isReadOnly() && childKey->isReadOnly());
+    linkedNote->setFocus();linkedNote->selectAll();QTest::keyClicks(linkedNote,"A1 linked edit");editableSelector->setCurrentIndex(2);
+    assert(editableSelector->currentIndex()==2 && linkedNote->text()=="B1" && !editableChild->hasUnsavedChanges());
+    assert(check.exec("SELECT note,parent_id FROM author_link_child WHERE id=1") && check.next() && check.value(0).toString()=="A1 linked edit" && check.value(1).toInt()==1);check.finish();
+    linkedNote->setFocus();linkedNote->selectAll();QTest::keyClicks(linkedNote,"local unsaved");assert(check.exec("UPDATE author_link_child SET note='external' WHERE id=3"));check.finish();
+    editableSelector->setCurrentIndex(1);assert(editableSelector->currentIndex()==2 && editableChild->hasUnsavedChanges());assert(check.exec("SELECT note,parent_id FROM author_link_child WHERE id=3") && check.next() && check.value(0).toString()=="external" && check.value(1).toInt()==2);check.finish();
+    makePreviewFormObject(*editableChild)->member("Undo",{});editableSelector->setCurrentIndex(1);assert(editableSelector->currentIndex()==1 && linkedNote->text()=="A1 linked edit");
+
+    // An externally removed master cannot authorize a stale write.
+    linkedNote->setFocus();linkedNote->selectAll();QTest::keyClicks(linkedNote,"stale master edit");assert(check.exec("DELETE FROM author_link_master WHERE id=1"));check.finish();QTest::mouseClick(editableChild->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+    assert(editableChild->hasUnsavedChanges() && check.exec("SELECT note FROM author_link_child WHERE id=1") && check.next() && check.value(0).toString()=="A1 linked edit");check.finish();
+    assert(check.exec("INSERT INTO author_link_master VALUES(1,'A')"));check.finish();makePreviewFormObject(*editableChild)->member("Undo",{});
+    assert(editableParent->close());dispose();assert(window.deleteDatabaseObject(2,"Native linked editable parent").value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(2,"Native linked child").value("error").toInt()==0);
     assert(check.exec("SELECT count(*) FROM author_link_child") && check.next() && check.value(0).toInt()==5);check.finish();assert(check.exec("DROP TABLE author_link_child"));assert(check.exec("DROP TABLE author_link_master"));check.finish();
 
 

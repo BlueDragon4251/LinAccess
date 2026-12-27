@@ -317,3 +317,13 @@ current persisted signed Long master key. User edits, source/mode changes
 and independent child overlays are refused in this subset. This does not
 yet implement linked inserts/edits, composite links or the imported Access
 linked-form event/order contract.
+
+The optional linked existing-row edit setting uses an internal declared Long
+parameter query with the existing checked physical update path for that
+child. The master must remain the current persisted key and exist physically
+through the mutation savepoint. Both primary key and linking child field
+are protected; filter membership and all original physical values guard
+the write against concurrent modifications. Parent navigation must first
+save the child's pending edits; a failed child save prevents the parent
+from advancing. Child insertion, deletion and arbitrary source/overlay
+changes remain refused. The existing read-only default is unchanged.

@@ -352,6 +352,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "SourceObject") control.sourceObject = value;
             else if (key == "LinkMasterFields") control.linkMasterFields = value;
             else if (key == "LinkChildFields") control.linkChildFields = value;
+            else if (key == "LinAccessLinkEditExisting" && control.type=="Subform") control.nativeLinkedEditExisting=integer()!=0;
             else if (key == "OnClick") control.onClick = value;
             else if (key == "OnDblClick") control.onDblClick = value;
             else if (key == "OnKeyDown") control.onKeyDown = value;

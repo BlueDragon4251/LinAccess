@@ -159,7 +159,7 @@ inline bool nativeFormUnfilteredQuery(QSqlDatabase db,const QString& source) {
 // Initial linked subform contract: a distinct physical child table and a
 // single ordinary integer master primary key. Field names are simple native
 // identifiers and raw values are later restricted to signed Long.
-inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,const QString& master,const QString& masterField,const QString& child,const QString& childField) {
+inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,const QString& master,const QString& masterField,const QString& child,const QString& childField,bool editExisting=false) {
     if(!nativeLinkedSubformField(masterField) || !nativeLinkedSubformField(childField) || master.compare(child,Qt::CaseInsensitive)==0 || !nativeFormWritableTable(database,master) || !nativeFormWritableTable(database,child))
         throw VbaRuntimeError(3251,"Linked subform requires distinct direct physical tables");
     const auto pk=database.primaryIndex(master);if(pk.count()!=1 || pk.fieldName(0).compare(masterField,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3251,"Linked master requires a single primary-key field");
@@ -168,7 +168,17 @@ inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,cons
         QSqlQuery check(database);check.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE");check.addBindValue(table);if(!check.exec() || check.next())throw VbaRuntimeError(3251,"Linked table must not be shadowed");check.finish();
         check.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");check.addBindValue(table);if(!check.exec() || !check.next())throw VbaRuntimeError(3251,"Linked table unavailable");check.finish();
         if(!integer.contains(sqliteColumnTypes(database,table).value(field.toCaseFolded()).toUpper()))throw VbaRuntimeError(3251,"Linked fields must be ordinary integers");
-    };verify(master,masterField);verify(child,childField);return {master,masterField,child,childField};
+    };verify(master,masterField);verify(child,childField);
+    NativeLinkedSubform result{master,masterField,child,childField,editExisting,{},{}};
+    if(editExisting) {
+        const auto fields=database.record(child);QSet<QString> used;for(int i=0;i<fields.count();++i)used.insert(fields.fieldName(i).toCaseFolded());
+        QString parameter="LinkedMasterValue";int suffix=0;while(used.contains(parameter.toCaseFolded()))parameter="LinkedMasterValue"+QString::number(++suffix);
+        auto table=child;table.replace(']',"]]");
+        result.parameterName=parameter.toCaseFolded();result.querySource="PARAMETERS "+parameter+" Long; SELECT * FROM ["+table+"] WHERE ["+childField+"]="+parameter;
+        const auto proof=nativeFormQueryWriteProof(database,result.querySource);
+        if(!proof.parameterized || !proof.completeUnaliased || proof.table.compare(child,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3251,"Linked child write proof unavailable");
+    }
+    return result;
 }
 // Author only existing native subform sources. Inspect their saved
 // definitions without instantiating any form, running VBA or opening rows.
@@ -200,7 +210,9 @@ inline void validateNativeSubformGraph(QSqlDatabase database,const QString& root
             if(parameterized)throw VbaRuntimeError(3061,"Parameterized subform requires manual opening");
             const auto masterField=body.value("link_master_field").toString(),childField=body.value("link_child_field").toString();
             if(!masterField.isEmpty() || !childField.isEmpty()) {
-                (void)checkedNativeLinkedSubform(database,object.value("table").toString(),masterField,source,childField);
+                const bool editExisting=body.value("link_edit_existing").toBool();
+                (void)checkedNativeLinkedSubform(database,object.value("table").toString(),masterField,source,childField,editExisting);
+                if(editExisting) {const auto options=nativeFormOptions(candidate.value("form_options"),true);if(!options.edits || options.recordsetType!=0)throw VbaRuntimeError(3251,"Linked child must permit existing-row editing");}
                 if(nativeFormHasAuthoredActions(candidate) || hasChild(candidate) || candidate.value("form_options").toObject().value("data_entry").toBool())throw VbaRuntimeError(3251,"Linked child must be a flat event-free browsing form");
                 const auto view=nativeSourceView(candidate.value("start_view"));if(view.filterOn || view.orderOn)throw VbaRuntimeError(3251,"Linked child start filters and sorting are not supported");
             }
