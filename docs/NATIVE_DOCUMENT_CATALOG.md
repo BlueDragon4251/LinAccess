@@ -298,3 +298,11 @@ refused. The embedded runtime also guards ancestor names and depth, including
 imported layouts. The existing nested form's own physical data, controls and
 save path remain active. This does not yet support authoring linked
 master/child fields or arbitrary imported/source-object types.
+
+Activating an already accepted non-Null option does not change a clean
+record or repeat control BeforeUpdate/AfterUpdate. Click is handled separately;
+a still-pending candidate after canceled control validation retries the
+normal update path. Changed-value event order is checked in the actual GUI
+against the Access 2003 update/click contract (Microsoft documentation:
+https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211264(v=office.11)
+and https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211343(v=office.11)).

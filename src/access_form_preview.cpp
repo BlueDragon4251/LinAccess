@@ -2103,11 +2103,22 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                         if (closed_ || openCancelled_ || loading_ || layout_.kind!=linaccess::AccessDocumentKind::Form) return;
                         ++nativeExecutionDepth(); const auto executing=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
                         if (!group->property("la_access_input_readonly").toBool()) {
-                            clearDefaultError(group); group->setProperty("la_option_value",button->property("la_option_value"));
-                            group->setProperty("la_null",false); group->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Number));
-                            markDirty(parent.name,true); if (closed_ || openCancelled_ || group->property("la_insert_rejected").toBool()) return;
-                            refreshCalculatedControls(); pendingControls_.insert(parent.name);
-                            if (!commitControl(parent.name)) return;
+                            bool validBefore=false,validAfter=false;
+                            const auto before=group->property("la_option_value").toLongLong(&validBefore);
+                            const auto after=button->property("la_option_value").toLongLong(&validAfter);
+                            const bool acceptedSame=validBefore && validAfter && before==after && !group->property("la_null").toBool() &&
+                                !group->property("la_default_error").toInt() && !pendingControls_.contains(parent.name);
+                            // Access update events describe changed data, not
+                            // a second activation of an accepted choice. A
+                            // pending candidate after canceled validation must
+                            // still run the ordinary validation/commit path.
+                            if(!acceptedSame) {
+                                clearDefaultError(group); group->setProperty("la_option_value",button->property("la_option_value"));
+                                group->setProperty("la_null",false); group->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Number));
+                                markDirty(parent.name,true); if (closed_ || openCancelled_ || group->property("la_insert_rejected").toBool()) return;
+                                refreshCalculatedControls(); pendingControls_.insert(parent.name);
+                                if (!commitControl(parent.name)) return;
+                            }
                         }
                         // Access dispatches Click to the option group, not its members.
                         if (!closed_ && !openCancelled_) (void)runControlBinding(parent.name,"Click",parent.onClick);

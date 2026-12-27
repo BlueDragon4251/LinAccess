@@ -4122,12 +4122,24 @@ End Sub)VBA");
     // Native authoring of a bound option group with independently named,
     // signed values. The user need not handwrite imported layout syntax.
     assert(check.exec("CREATE TABLE author_option_probe(id INTEGER PRIMARY KEY,choice INTEGER)"));assert(check.exec("INSERT INTO author_option_probe VALUES(1,1)"));check.finish();
+    assert(check.exec("CREATE TABLE author_option_trace(mark TEXT)"));assert(check.exec("CREATE TRIGGER author_option_update AFTER UPDATE ON author_option_probe BEGIN INSERT INTO author_option_trace VALUES('W'); END"));check.finish();
+    const auto optionTrace=[&] {assert(check.exec("SELECT mark FROM author_option_trace ORDER BY rowid"));QString result;while(check.next())result+=check.value(0).toString();check.finish();return result;};
     QTimer::singleShot(0,&window,[&] {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
         designer->findChild<QLineEdit*>("native-form-name")->setText("Native author options form");
         designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_option_probe");
         auto* fields=designer->findChild<QListWidget*>("native-form-fields");for(int i=0;i<fields->count();++i)fields->item(i)->setCheckState(fields->item(i)->data(Qt::UserRole).toString()=="choice"?Qt::Unchecked:Qt::Checked);
-        designer->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText("Sub Selection_Click()\nMe.Tag=CStr(Me.Selection)\nEnd Sub");
+        designer->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText(R"VBA(Sub Selection_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO author_option_trace VALUES('B')"
+If Me.Tag="block" Then Cancel=True
+End Sub
+Sub Selection_AfterUpdate()
+CurrentDb.Execute "INSERT INTO author_option_trace VALUES('A')"
+End Sub
+Sub Selection_Click()
+CurrentDb.Execute "INSERT INTO author_option_trace VALUES('C')"
+Me.Tag=CStr(Me.Selection)
+End Sub)VBA");
         QTimer::singleShot(0,designer,[&] {
             auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-form-controls-editor");
             auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");editor->findChild<QPushButton*>("native-form-controls-add")->click();
@@ -4146,14 +4158,20 @@ End Sub)VBA");
     open("form","Native author options form");auto optionForm=locate("Native author options form");auto optionRoot=makePreviewFormObject(*optionForm);
     auto* one=optionForm->findChild<QAbstractButton*>("access-control-ChoiceOne");auto* two=optionForm->findChild<QAbstractButton*>("access-control-ChoiceTwo");auto* negative=optionForm->findChild<QAbstractButton*>("access-control-ChoiceNegative");assert(optionForm->hasDataSource() && one && two && negative && one->isChecked() && !two->isChecked());
     two->setFocus();QTest::keyClick(two,Qt::Key_Space);assert(two->isChecked() && !one->isChecked() && optionRoot->member("Tag",{}).asText()=="2");
+    assert(optionTrace()=="BAC" && optionForm->hasUnsavedChanges());
+    assert(check.exec("SELECT choice FROM author_option_probe WHERE id=1") && check.next() && check.value(0).toInt()==1);check.finish();
     QTest::mouseClick(optionForm->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
     assert(check.exec("SELECT choice FROM author_option_probe WHERE id=1") && check.next() && check.value(0).toInt()==2);check.finish();
+    assert(optionTrace()=="BACW" && !optionForm->hasUnsavedChanges());
+    two->setFocus();QTest::keyClick(two,Qt::Key_Space);assert(two->isChecked() && optionTrace()=="BACWC" && !optionForm->hasUnsavedChanges());
+    assert(check.exec("SELECT choice FROM author_option_probe WHERE id=1") && check.next() && check.value(0).toInt()==2);check.finish();
     auto* optionsSelector=optionForm->findChild<QComboBox*>("access-record-selector");optionsSelector->setCurrentIndex(0);assert(two->isChecked() && !one->isChecked());
-    negative->setFocus();QTest::keyClick(negative,Qt::Key_Space);assert(negative->isChecked() && !two->isChecked());
+    optionRoot->assign("Tag",VbaValue::string("block"));negative->setFocus();QTest::keyClick(negative,Qt::Key_Space);assert(negative->isChecked() && !two->isChecked() && optionTrace()=="BACWCB" && optionForm->hasUnsavedChanges());
+    optionRoot->assign("Tag",VbaValue::string("allow"));negative->setFocus();QTest::keyClick(negative,Qt::Key_Space);assert(negative->isChecked() && !two->isChecked() && optionTrace()=="BACWCBBAC");
     QTest::mouseClick(optionForm->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
     assert(check.exec("SELECT id,choice FROM author_option_probe ORDER BY id") && check.next() && check.value(0).toInt()==1 && check.value(1).toInt()==2 && check.next() && check.value(0).toInt()==2 && check.value(1).toInt()==-3 && !check.next());check.finish();
     assert(optionForm->close());dispose();open("form","Native author options form");optionForm=locate("Native author options form");assert(optionForm->findChild<QAbstractButton*>("access-control-ChoiceTwo")->isChecked());assert(optionForm->close());dispose();
-    assert(window.deleteDatabaseObject(2,"Native author options form").value("error").toInt()==0);assert(check.exec("DROP TABLE author_option_probe"));check.finish();
+    assert(window.deleteDatabaseObject(2,"Native author options form").value("error").toInt()==0);assert(check.exec("DROP TABLE author_option_probe"));assert(check.exec("DROP TABLE author_option_trace"));check.finish();
     // Build an actual native child and embed it by name in a newly authored
     // parent. Source validation never opens a form or runs its VBA.
     assert(check.exec("CREATE TABLE author_subform_probe(id INTEGER PRIMARY KEY,note TEXT)"));assert(check.exec("INSERT INTO author_subform_probe VALUES(1,'embedded original')"));check.finish();
