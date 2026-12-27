@@ -60,6 +60,7 @@ std::vector<std::vector<CsvField>> parseDelimited(std::string_view input,char de
 }
 }
 std::vector<std::vector<CsvField>> parseCsvDetailed(std::string_view input) { return parseDelimited(input,',',false); }
+std::vector<std::vector<CsvField>> parseTransferCsv(std::string_view input) { return parseDelimited(input,',',true,1000000); }
 std::vector<std::vector<CsvField>> parseTsvDetailed(std::string_view input) { return parseDelimited(input,'\t',true,1000000); }
 
 std::vector<std::vector<std::string>> parseCsv(std::string_view input) {

@@ -13,6 +13,8 @@ namespace linaccess {
 QMap<QString,QVariant> nativeTableLiteralDefaults(QSqlDatabase database,const QString& table);
 // Bounded standalone native physical table clone, including stored values and allocator.
 QString copyNativeTable(QSqlDatabase database,const QString& source,const QString& destination);
+// Bounded Access 2003 delimited text transfer, shared by VBA/macro/GUI.
+qlonglong nativeTransferText(QSqlDatabase database,const std::vector<VbaValue>& arguments);
 std::shared_ptr<VbaObject> makeDaoDatabase(QSqlDatabase database);
 std::shared_ptr<VbaObject> makeDaoEngine(QSqlDatabase database);
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,

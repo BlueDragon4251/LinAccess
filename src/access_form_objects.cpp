@@ -1830,6 +1830,7 @@ public:
         if(key=="showallrecords") return Signature{{},0};
         if(key=="gotorecord") return Signature{{"ObjectType","ObjectName","Record","Offset"},0};
         if(key=="quit") return Signature{{"Options"},0};
+        if(key=="transfertext") return Signature{{"TransferType","SpecificationName","TableName","FileName","HasFieldNames","HTMLTableName","CodePage"},0};
         if(key=="runsql") return Signature{{"SQLStatement","UseTransaction"},1};
         if(key=="runcommand") return Signature{{"Command"},1};
         if(key=="runmacro") return Signature{{"MacroName","RepeatCount","RepeatExpression"},1};
@@ -1851,6 +1852,7 @@ public:
             if(!preview.property("la_bound_event_can_cancel").toBool()) throw linaccess::VbaRuntimeError(3251,"CancelEvent requires a supported cancellable event");
             preview.setProperty("la_bound_event_cancelled",true);return {};
         }
+        if(key=="transfertext"){std::vector<linaccess::VbaValue> values;for(const auto& argument:args){values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}(void)linaccess::nativeTransferText(preview.db_,values);(void)checked();return {};}
         if(key=="applyfilter" || key=="showallrecords") {std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}return nativeProjectApplyFilter(preview.db_,&preview,values,key=="showallrecords",&preview);}
         if(key=="repaintobject") {std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}return nativeProjectRepaintObject(preview.db_,&preview,values,&preview);}
         if(key=="runmacro") {

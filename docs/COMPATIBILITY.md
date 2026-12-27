@@ -8254,3 +8254,26 @@ Baumdb870b2d11863291148a895e3c9f9a5a8771ea7f privat/exaktveröffentlicht.
 GemeinsamerPaket-/Originalbeleg nachdieserEtappe; letzterdbd87ce/184,50s liegt
 vorDecimal-Defaults/Schlüsselwahl/Ganzzahloperanden/Bedingungen/UNION.
 Direktweiterarbeiten, keinevollständigeParität.
+
+### Access 2003: delimited text transfer (TransferText)
+
+`DoCmd.TransferText` supports `acImportDelim` (0) into an existing, owned native
+table, and `acExportDelim` (2) from a physical table or named non-parameter
+SELECT. The same operation is available in the standard-module and form VBA
+hosts, native macros, and the File menu/navigator CSV actions. The GUI asks
+for a file, encoding (UTF-8 or Windows-1252) and field headers; import requires
+closed data sheets/forms and no pending editor changes. It never writes an
+original MDB. Import appends records, validates the selected native field
+declarations, uses bound values and a savepoint, and rolls back inserted rows
+if any row fails (native AutoNumber gaps can still remain). Generated fields
+are omitted from positional import and cannot be supplied in the header.
+Quoted empty text is distinct from an unquoted empty Null; escaping, commas,
+embedded newlines, Currency values, Boolean, integral, finite floating point,
+Short Text/Memo and ISO Date/Time are supported in the corresponding types.
+Export encodes before atomic replacement; invalid text or unrepresentable
+characters leave the former destination intact. Limits are 16 MiB per file,
+one million cells, and the normal query row limit. Unsupported encodings,
+fixed-width/HTML/link modes, saved transfer specifications, creating a new
+table by inference, binary/OLE and exact Decimal CSV are explicitly not
+implemented. Locale-specific parsing and Access text-driver equivalence are
+not claimed. Existing ACE code is unchanged; this is a scoped Jet-era feature.

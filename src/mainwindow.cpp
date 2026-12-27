@@ -456,6 +456,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         dialog.exec();
         refreshExplorer();
     });
+    auto* importCsv=fileMenu->addAction("CSV in ausgewählte Tabelle importieren...");importCsv->setObjectName("native-csv-import");
+    auto* exportCsv=fileMenu->addAction("Ausgewählte Tabelle/Abfrage als CSV exportieren...");exportCsv->setObjectName("native-csv-export");
+    connect(importCsv,&QAction::triggered,this,[this]{transferSelectedText(true);});connect(exportCsv,&QAction::triggered,this,[this]{transferSelectedText(false);});
+    connect(fileMenu,&QMenu::aboutToShow,this,[this,importCsv,exportCsv]{const auto* item=explorer_->currentItem();const auto kind=item?item->data(0,Qt::UserRole).toString():QString{};importCsv->setEnabled(db_.isOpen()&&kind=="table");exportCsv->setEnabled(db_.isOpen()&&(kind=="table"||kind=="query"));});
     fileMenu->addSeparator();
     auto* printData=fileMenu->addAction("Datenblatt &drucken...\tStrg+P"); printData->setObjectName("datasheet-print");
     auto* pdfData=fileMenu->addAction("Datenblatt als PDF..."); pdfData->setObjectName("datasheet-pdf");
@@ -2272,6 +2276,29 @@ void MainWindow::openNavigatorQuery(const QString& name) {
     }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
 }
 
+void MainWindow::transferSelectedText(bool importing) {
+    if(!hasProject() || QApplication::activeModalWidget()) return;
+    const auto* item=explorer_->currentItem();const auto kind=item?item->data(0,Qt::UserRole).toString():QString{};
+    if(kind!="table" && (importing || kind!="query")){statusBar()->showMessage("Zuerst eine geeignete Tabelle oder Abfrage auswählen.",10000);return;}
+    const auto name=item->text(0),identity=db_.databaseName();const auto generation=property("la_project_generation");
+    const auto check=[&]{if(!db_.isOpen()||db_.databaseName()!=identity||property("la_project_generation")!=generation)throw linaccess::VbaRuntimeError(3420,"Das Projekt hat sich geändert.");};
+    const auto ready=[&]{if(!allowProjectClose(db_.connectionName()))return false;if(importing){if(!AccessFormPreview::projectDocuments(db_).isEmpty()){statusBar()->showMessage("Vor dem CSV-Import alle Formulare und Berichte schließen.",10000);return false;}for(int i=0;i<tabs_->count();++i)if(tabs_->widget(i)->findChild<QTableView*>()){statusBar()->showMessage("Vor dem CSV-Import alle Datenblätter schließen.",10000);return false;}}return true;};
+    if(!ready())return;
+    try {
+        if(importing){const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,name);if(fields.isEmpty()||!std::all_of(fields.cbegin(),fields.cend(),[](const auto& field){return field.nativeOwned;}))throw linaccess::VbaRuntimeError(3251,"CSV-Import benötigt eine vorhandene eigene Tabelle.");}
+        QDialog options(this);options.setObjectName("native-csv-options");options.setWindowTitle(importing?"CSV importieren":"CSV exportieren");auto* form=new QFormLayout(&options);
+        auto* description=new QLabel((importing?QString("Zeilen an vorhandene Tabelle anhängen: "):QString("Gespeicherte Daten exportieren: "))+name,&options);description->setTextFormat(Qt::PlainText);description->setWordWrap(true);form->addRow(description);
+        auto* encoding=new QComboBox(&options);encoding->setObjectName("native-csv-encoding");encoding->addItem("UTF-8",65001);encoding->addItem("Windows-1252",1252);form->addRow("Zeichensatz",encoding);
+        auto* header=new QCheckBox("Erste Zeile enthält Feldnamen",&options);header->setObjectName("native-csv-headers");header->setChecked(true);form->addRow(header);
+        auto* info=new QLabel("Komma als Trennzeichen. Leere unquotierte Werte sind Null; Text in Anführungszeichen bleibt Text. Nur unterstützte Feldtypen.",&options);info->setWordWrap(true);form->addRow(info);
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&options);form->addRow(buttons);connect(buttons,&QDialogButtonBox::accepted,&options,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&options,&QDialog::reject);if(options.exec()!=QDialog::Accepted)return;check();
+        QFileDialog chooser(this,importing?"CSV-Datei auswählen":"CSV-Datei speichern");chooser.setObjectName("native-csv-file");chooser.setOption(QFileDialog::DontUseNativeDialog);chooser.setNameFilter("Textdateien (*.csv *.txt)");chooser.setAcceptMode(importing?QFileDialog::AcceptOpen:QFileDialog::AcceptSave);chooser.setFileMode(importing?QFileDialog::ExistingFile:QFileDialog::AnyFile);if(!importing){chooser.setDefaultSuffix("csv");chooser.selectFile("daten.csv");}
+        if(chooser.exec()!=QDialog::Accepted || chooser.selectedFiles().size()!=1)return;check();if(!ready())return;
+        using linaccess::VbaValue;const auto count=linaccess::nativeTransferText(db_,{VbaValue::integer(importing?0:2),VbaValue::string(""),VbaValue::string(name.toStdString()),VbaValue::string(chooser.selectedFiles().front().toStdString()),VbaValue::logical(header->isChecked()),VbaValue::missing(),VbaValue::longInteger(encoding->currentData().toInt())});
+        statusBar()->showMessage(QString(importing?"%1 Zeilen importiert.":"%1 Zeilen exportiert.").arg(count),10000);
+    }catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));}
+}
+
 void MainWindow::showExplorerContextMenu(const QPoint& position) {
     if(!hasProject() || QApplication::activeModalWidget()) return;
     auto* item=explorer_->itemAt(position);if(!item) return;
@@ -2296,6 +2323,8 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
     if(kind=="table") {append("Felder bearbeiten...","native-table-fields-edit");append("Indizes bearbeiten...","native-table-indexes");}
     if(QSet<QString>{"table","query","form","report"}.contains(kind)) append("Objektabhängigkeiten anzeigen...","native-object-dependencies");
     if(kind=="query") append("Umbenennen + direkte Datenquellen korrigieren...","native-query-rename-repair");
+    if(kind=="table") append("CSV importieren...","native-csv-import");
+    if(kind=="table" || kind=="query") append("Als CSV exportieren...","native-csv-export");
     if(kind=="macro") append("Makro ausführen","native-macro-run");
     if(kind=="table" || kind=="query" || kind=="form" || kind=="report" || kind=="macro") {
         menu.addSeparator();append("Kopieren...","native-document-copy");
@@ -2329,6 +2358,7 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
             }
         }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
     }
+    else if(operations.value(chosen)=="native-csv-import" || operations.value(chosen)=="native-csv-export") transferSelectedText(operations.value(chosen)=="native-csv-import");
     else if(operations.contains(chosen)) triggerExplorerAction(operations.value(chosen));
 }
 

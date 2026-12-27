@@ -3543,6 +3543,29 @@ void testNativeDateIndexSeek() {
     Host host(db);const auto result=linaccess::executeVbaProcedure("Sub Run()\nDim rows As DAO.Recordset\nSet rows=CurrentDb.OpenRecordset(\"SeekDates\")\nrows.Index=\"ByDate\"\nrows.Seek \"=\",#2026-11-09 12:00:00#,2\nIf rows.NoMatch Or rows!OrderValue<>2 Then Err.Raise 5\nrows.Close\nEnd Sub","Run",host);assert(result.status==linaccess::VbaExecutionStatus::Completed);
 }
 
+void testNativeTransferText() {
+    using linaccess::VbaValue;QTemporaryDir tmp;assert(tmp.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","dao-transfer-text");db.setDatabaseName(tmp.filePath("project.linaccess"));assert(db.open());auto database=linaccess::makeDaoDatabase(db);
+    for(const char* tableName:{"SourceRows","TargetRows","OtherRows"}) {
+        auto table=database->member("CreateTableDef",{VbaValue::string(tableName)}).object;
+        for(const auto& [name,type]:std::vector<std::pair<const char*,int>>{{"Label",10},{"Qty",4},{"Active",1},{"Amount",5},{"WhenAt",8}}) {
+            auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::integer(type==10?100:0)}).object;if(type==10)field->assign("AllowZeroLength",VbaValue::logical(true));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+        }
+        database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    }
+    const auto path=tmp.filePath("source.csv"), exported=tmp.filePath("export.csv"), legacy=tmp.filePath("legacy.csv");
+    const auto transfer=[&](int mode,const char* name,const QString& file,int codePage=65001){return linaccess::nativeTransferText(db,{VbaValue::integer(mode),VbaValue::string(""),VbaValue::string(name),VbaValue::string(file.toStdString()),VbaValue::logical(true),VbaValue::missing(),VbaValue::longInteger(codePage)});};
+    const auto write=[&](const QString& name,const QByteArray& content){QFile file(name);assert(file.open(QIODevice::WriteOnly|QIODevice::Truncate));assert(file.write(content)==content.size());};
+    const auto read=[&](const QString& name){QFile file(name);assert(file.open(QIODevice::ReadOnly));return file.readAll();};
+    const auto input=QByteArray("Label,Qty,Active,Amount,WhenAt\r\n\"O'Brien, é €\nline\",3,True,12.3400,2026-12-27 21:30:00\r\n\"\",0,False,-1.0001,2026-01-02\r\n,,,0.0000,\r\n");write(path,input);
+    assert(transfer(0,"SourceRows",path)==3);assert(transfer(2,"SourceRows",exported)==3);assert(transfer(0,"TargetRows",exported)==3);assert(transfer(2,"TargetRows",legacy,1252)==3);assert(read(legacy).contains(char(0x80)));assert(transfer(0,"OtherRows",legacy,1252)==3);
+    QSqlQuery sql(db);for(const char* name:{"TargetRows","OtherRows"}){assert(sql.exec(QString("SELECT Label,Qty,Active,Amount,WhenAt FROM %1 ORDER BY rowid").arg(name)));assert(sql.next() && sql.value(0).toString()==QString("O'Brien, é €\nline") && sql.value(1).toInt()==3 && sql.value(2).toInt()!=0 && linaccess::qtFieldValue(sql.value(3),"CURRENCY_REAL").currencyUnits==123400 && sql.value(4).toString()=="2026-12-27 21:30:00");assert(sql.next() && !sql.value(0).isNull() && sql.value(0).toString().isEmpty() && linaccess::qtFieldValue(sql.value(3),"CURRENCY_REAL").currencyUnits==-10001 && sql.value(4).toString()=="2026-01-02 00:00:00");assert(sql.next() && sql.value(0).isNull() && sql.value(1).isNull() && sql.value(4).isNull() && !sql.next());sql.finish();}
+    auto query=database->member("CreateQueryDef",{VbaValue::string("OnlyLabels"),VbaValue::string("SELECT Label FROM SourceRows WHERE Qty=3")});assert(transfer(2,"OnlyLabels",exported)==1);assert(read(exported).contains("O'Brien"));
+    const auto refuses=[&](const auto& action){bool failed=false;try{action();}catch(const linaccess::VbaRuntimeError&){failed=true;}assert(failed);};
+    write(path,"Label,Qty\nfirst,1\nbad,not-a-number\n");refuses([&]{(void)transfer(0,"TargetRows",path);});assert(sql.exec("SELECT count(*) FROM TargetRows") && sql.next() && sql.value(0).toInt()==3);sql.finish();
+    write(path,"Label,Label\nfirst,second\n");refuses([&]{(void)transfer(0,"TargetRows",path);});write(path,"Label\n\"broken\n");refuses([&]{(void)transfer(0,"TargetRows",path);});
+    write(path,"Label\n\"😀\"\n");assert(transfer(0,"SourceRows",path)==1);const auto previous=read(legacy);refuses([&]{(void)transfer(2,"SourceRows",legacy,1252);});assert(read(legacy)==previous);
+    database.reset();db.close();
+}
 void testNativePercentPosition() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-percent-position");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("CREATE TABLE ProgressRows(id INTEGER PRIMARY KEY,note TEXT)"));assert(sql.exec("INSERT INTO ProgressRows VALUES(1,'one'),(2,'two'),(3,'three'),(4,'four'),(5,'five')"));sql.finish();auto dao=linaccess::makeDaoDatabase(db);
     const auto error=[](const std::function<void()>& operation,int expected){int number=0;try{operation();}catch(const linaccess::VbaRuntimeError& failure){number=failure.number;}assert(number==expected);};
@@ -3720,6 +3743,7 @@ int main(int argc, char** argv) {
     testNativeTableIndexSeek();
     testNativeTextIndexSeek();
     testNativePercentPosition();
+    testNativeTransferText();
     testNativeNumericTypeChanges();
     testNativeDateValidation();
     testNativeFieldOrder();
