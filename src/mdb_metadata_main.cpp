@@ -11,6 +11,7 @@
 #include <memory>
 #include <cstring>
 #include <mdbtools.h>
+#include "mdb_attachment_reader.hpp"
 
 namespace {
 QString checkedName(const char* name,std::size_t bound) {
@@ -69,7 +70,8 @@ int main(int argc,char** argv) {
     const bool doubles=argc==4 && app.arguments()[1]=="--double-values";
     const bool decimals=argc==4 && app.arguments()[1]=="--decimal-values";
     const bool currency=argc==4 && app.arguments()[1]=="--currency-values";
-    const bool readValues=singles || doubles || decimals || currency;
+    const bool attachments=argc==4 && app.arguments()[1]=="--attachment-data";
+    const bool readValues=singles || doubles || decimals || currency || attachments;
     if(argc!=3 && !readValues) return 2;
     try {
         const auto args=app.arguments(); const int filePosition=readValues ? 2 : 1,tablePosition=readValues ? 3 : 2;
@@ -78,6 +80,11 @@ int main(int argc,char** argv) {
         const auto before=digest(args[filePosition]);
         std::unique_ptr<MdbHandle,decltype(&mdb_close)> mdb(mdb_open(file.constData(),MDB_NOFLAGS),&mdb_close);
         if(!mdb) throw 1;
+        if(attachments) {
+            auto result=linaccess::readAceAttachmentData(mdb.get(),args[tablePosition]);
+            if(digest(args[filePosition])!=before) throw 1;
+            result.insert("source_sha256",QString::fromLatin1(before));output(result,16*1024*1024);return 0;
+        }
         std::unique_ptr<MdbTableDef,decltype(&mdb_free_tabledef)> table(mdb_read_table_by_name(mdb.get(),requested.data(),MDB_TABLE),&mdb_free_tabledef);
         if(!table || !mdb_read_columns(table.get()) || !table->columns || table->num_cols!=table->columns->len
             || table->num_cols>32767 || table->num_idxs>4096) throw 1;

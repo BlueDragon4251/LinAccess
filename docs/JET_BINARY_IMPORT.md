@@ -151,3 +151,43 @@ are already implemented. Those remain open in F016/F017.
 Format evidence: [MDBTools developer documentation](https://github.com/mdbtools/mdbtools/blob/dev/HACKING.md),
 [Jackcess attachment implementation](https://github.com/jahlborn/jackcess/blob/master/src/main/java/com/healthmarketscience/jackcess/impl/complex/AttachmentColumnInfoImpl.java),
 and [Jackcess complex value API](https://jackcess.sourceforge.io/apidocs/com/healthmarketscience/jackcess/complex/ComplexValueForeignKey.html).
+
+## Read-only ACE2010 attachment access from the original database
+
+The MDB metadata helper now resolves actual complex-column attachments through
+physical table IDs in `MSysObjects`, `MSysComplexColumns`, the reserved
+attachment type-table shape and the flat table's proven single AutoNumber
+primary index plus its distinct Long foreign-key field. Only those verified
+attachment columns are read. It validates complete row counts, distinct parent
+keys/attachment IDs, ownership, schema shape and source SHA-256. The bounded
+long-value reader checks inline, single-page and chained data against the
+stored length, page/row bounds and cycle limits before returning raw FileData.
+Other complex types are listed as uninspected, not treated as attachments.
+The parent row number is physical source order, not an inferred durable key.
+The native API cross-checks the output and decodes each wrapper, preserving
+encoded bytes and payload plus filename/type, flags, raw timestamp bits and
+whether an external URL is present. It never follows that URL. Bounds are
+10,000 rows per inspected table, eight complex columns, 8 MiB per encoded
+attachment, 10 MiB aggregate encoded and 16 MiB aggregate decoded content.
+
+The Access Inspector has a separate ACE attachment viewer. It opens only
+read-only evidence from the selected physical table, even when the general
+complex table import is not supported. The user selects an attachment and
+chooses a new local destination; the embedded filename is never suggested as
+a path, existing files cannot be overwritten, and no embedded content is run.
+No database or native project rows are changed.
+
+Local verification used the public technical `complexDataTestV2010.accdb`
+from the Jackcess test suite (Git blob `7df4baad2993e404218a9322a96162696bd97767`),
+whose published `ComplexColumnTest` independently specifies two attachments
+for parent key 2, one for key 4 and none for keys 1/3. All three raw wrapper and
+payload hashes matched those independent constants. The actual native OLE/
+ACE test and Qt Inspector test passed, including extraction and overwrite
+refusal. The build also linked the native app. The generated CI reference
+now checks original ACE source-row associations, wrapper bytes, metadata and
+multi-page FileData, including an independently verified larger raw payload;
+this expanded fixture path awaits CI. The external sample is not copied into
+the project repository. Optional local public reference test uses
+`LINACCESS_ACE_PUBLIC_REFERENCE`. The complete ACE attachment import, durable
+native project attachment field editing and original-format writing remain
+open under F016/F017; no generic complex-field import is claimed.

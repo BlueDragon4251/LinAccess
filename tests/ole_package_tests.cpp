@@ -1,5 +1,6 @@
 #include "access_ole_package.hpp"
 #include "access_attachment.hpp"
+#include "access_catalog.hpp"
 #include "access_table_import.hpp"
 #include "access_table_view.hpp"
 #include <QApplication>
@@ -171,14 +172,51 @@ void verifyAceAttachmentWrappers() {
     if(!reference.isEmpty()) {
         const QDir directory(reference);
         assert(QFileInfo(directory.filePath("attachment-probe.accdb")).isFile());
-        for(const auto& name:{QString("raw.png"),QString("compressed.txt"),QString("empty.txt")}) {
+        for(const auto& name:{QString("raw.png"),QString("compressed.txt"),QString("empty.txt"),QString("large.png")}) {
             const auto wrapper=readFile(directory.filePath(name+".encoded"));
             const auto expected=readFile(directory.filePath(name+".payload"));
             const auto decoded=decodeAccessAttachment(wrapper);
-            assert(decoded && decoded->payload==expected && decoded->fileExtension==name.section('.',-1) && decoded->compressed==(name!="raw.png"));
+            assert(decoded && decoded->payload==expected && decoded->fileExtension==name.section('.',-1) && decoded->compressed==(!name.endsWith(".png")));
         }
-        std::cout<<"ACE attachment wrapper bytes from independently reopened V2010 database matched native decoder\n";
+        const auto source=directory.filePath("attachment-probe.accdb");const auto digest=QCryptographicHash::hash(readFile(source),QCryptographicHash::Sha256);
+        const auto catalog=AccessCatalog(source).attachments("attachment_probe");
+        assert(catalog.sourceSha256==QString::fromLatin1(digest.toHex()) && catalog.columns.size()==1 && catalog.unsupportedColumns.isEmpty());
+        const auto& column=catalog.columns.front();assert(column.name=="files" && column.parents.size()==3 && column.attachments.size()==4);
+        QMap<int,int> expectedParents;for(const auto& line:readFile(directory.filePath("parents.tsv")).split('\n')) {
+            if(line.isEmpty()) continue;const auto values=line.split('\t');assert(values.size()==2);expectedParents.insert(values[0].toInt(),values[1].toInt());
+        }
+        for(const auto& parent:column.parents) assert(expectedParents.value(parent.row)==parent.key);
+        QMap<QString,QPair<int,int>> expectedAttachments;for(const auto& line:readFile(directory.filePath("attachment-keys.tsv")).split('\n')) {
+            if(line.isEmpty()) continue;const auto values=line.split('\t');assert(values.size()==4);assert(expectedParents.value(values[0].toInt())==values[1].toInt());
+            expectedAttachments.insert(QString::fromUtf8(values[3]),{values[1].toInt(),values[2].toInt()});
+        }
+        for(const auto& attachment:column.attachments) {
+            assert(expectedAttachments.contains(attachment.name) && expectedAttachments.value(attachment.name)==qMakePair(attachment.parentKey,attachment.id));
+            assert(attachment.encoded==readFile(directory.filePath(attachment.name+".encoded")) && attachment.data.payload==readFile(directory.filePath(attachment.name+".payload")));
+            assert(attachment.flags==0 && attachment.timestampBits.size()==8 && !attachment.externalUrlPresent);
+        }
+        bool refused=false;try {(void)AccessCatalog(source).attachments("not an actual table");}catch(const std::exception&) {refused=true;}assert(refused);
+        assert(QCryptographicHash::hash(readFile(source),QCryptographicHash::Sha256)==digest);
+        std::cout<<"ACE attachment wrapper and parent-row association from independently reopened V2010 database matched native reader\n";
     }
+}
+
+void verifyPublicAceAttachmentFixture() {
+    const auto path=qEnvironmentVariable("LINACCESS_ACE_PUBLIC_REFERENCE");if(path.isEmpty()) return;
+    const auto hash=QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256);
+    const auto result=linaccess::AccessCatalog(path).attachments("Table1");
+    assert(result.columns.size()==1 && result.unsupportedColumns.size()==2);
+    const auto& column=result.columns.front();assert(column.name=="attach-data" && column.parents.size()==4 && column.attachments.size()==3);
+    // Independent published Jackcess ComplexColumnTest assertions; only the
+    // expected payload/wrapper hashes are retained, not third-party fixture data.
+    QMap<QString,QPair<QByteArray,QByteArray>> expected{
+        {"test_data.txt",{"9f4bcdcc3535882deb26ec702bcef6a9af6f54ded8ba73b91b69d97230cec87a","c9ebf61b9960f16069a79915efd87a507d21d9144bcc317687f9323f1fc055b2"}},
+        {"test_data2.txt",{"fde8bf5a17e3122df0bcfe2fe9d2617dd087e401d3e8a9eed33c1cb2ddfebf15","1d83095a80dc9910a6bdf99e6cbae4e392066a91f3a8089975d5957250079b0a"}}};
+    QMap<int,int> count;for(const auto& attachment:column.attachments) {++count[attachment.parentKey];assert(expected.contains(attachment.name) && !attachment.data.payload.isNull());
+        const auto hashes=expected.value(attachment.name);assert(QCryptographicHash::hash(attachment.encoded,QCryptographicHash::Sha256).toHex()==hashes.first && QCryptographicHash::hash(attachment.data.payload,QCryptographicHash::Sha256).toHex()==hashes.second);}
+    assert(count.value(1)==0 && count.value(2)==2 && count.value(3)==0 && count.value(4)==1);
+    assert(QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256)==hash);
+    std::cout<<"Independent public ACE technical complex-column fixture verified\n";
 }
 
 void verifyImportedFixture(const QString& path) {
@@ -220,7 +258,7 @@ void verifyImportedFixture(const QString& path) {
 int main(int argc, char** argv) {
     if(qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY") && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) qputenv("QT_QPA_PLATFORM","offscreen");
     QApplication app(argc, argv);
-    verifyParser();verifyNativeOleCell();verifyAceAttachmentWrappers();
+    verifyParser();verifyNativeOleCell();verifyAceAttachmentWrappers();verifyPublicAceAttachmentFixture();
     const auto fixture = qEnvironmentVariable("LINACCESS_JET_OLE_PACKAGE_REFERENCE");
     if (!fixture.isEmpty()) {
         verifyImportedFixture(fixture);

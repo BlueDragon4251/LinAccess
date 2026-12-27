@@ -21,6 +21,8 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QHeaderView>
+#include <QPointer>
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
@@ -58,15 +60,18 @@ AccessInspector::AccessInspector(QString sourceFile, QSqlDatabase projectDb, QWi
     extractPackageButton_ = new QPushButton("OLE-Paket speichern …", tableTab);
     extractPackageButton_->setEnabled(false);
     extractPackageButton_->setToolTip("Wählen Sie eine Binärzelle mit einem eingebetteten OLE-Paket aus.");
+    aceAttachmentsButton_ = new QPushButton("ACE-Anhänge ansehen …",tableTab);
+    aceAttachmentsButton_->setObjectName("ace-attachment-inspect");
+    aceAttachmentsButton_->setEnabled(false);
     importButton_ = new QPushButton("Typisierte Kopie ins Projekt importieren", tableTab);
     auto* importAllButton = new QPushButton("Alle Tabellen in Projektkopie übernehmen", tableTab);
     importButton_->setEnabled(false);
     importAllButton->setEnabled(projectDb_.isOpen());
     buttons->addWidget(previewButton);
-    buttons->addWidget(extractPackageButton_);
     buttons->addWidget(importButton_);
     buttons->addWidget(importAllButton);
     tableLayout->addLayout(buttons);
+    auto* extraction=new QHBoxLayout;extraction->addWidget(extractPackageButton_);extraction->addWidget(aceAttachmentsButton_);extraction->addStretch();tableLayout->addLayout(extraction);
     tabs->addTab(tableTab, "Tabellen / Daten");
 
     auto* catalogTab = new QWidget(tabs);
@@ -88,7 +93,7 @@ AccessInspector::AccessInspector(QString sourceFile, QSqlDatabase projectDb, QWi
     status_->setMaximumHeight(150);
     status_->setHtml(
         "<b>Kompatibilität:</b> Datentypen und NULLs werden beim Tabellenimport nach Möglichkeit erhalten. "
-        "Primärschlüssel, exportierte Indizes, literale Tabellen-Standardwerte und bestätigte Textlängen werden übernommen; der Gesamtimport erhält auch Beziehungen. Rohbinärbytes können begrenzt kopiert werden. Aus unterstützten eingebetteten OLE-Paketen lassen sich Dateien speichern. Vollständige Standardausdrücke, OLE-Anzeige und Originalformat-Schreiben fehlen. "
+        "Primärschlüssel, exportierte Indizes, literale Tabellen-Standardwerte und bestätigte Textlängen werden übernommen; der Gesamtimport erhält auch Beziehungen. Rohbinärbytes können begrenzt kopiert werden. Aus unterstützten eingebetteten OLE-Paketen und ACE2010-Anhängen lassen sich Dateien speichern. Vollständige Standardausdrücke, OLE-Anzeige und Originalformat-Schreiben fehlen. "
         "Der Katalog zeigt Objektnamen und SQL, <b>nicht</b> VBA-Code oder GUI-Layouts. "
         "Importierte Katalogeinträge sind <b>metadata_only</b> und nicht ausführbar. "
         "Die Access-Originaldatei bleibt unverändert.");
@@ -99,6 +104,10 @@ AccessInspector::AccessInspector(QString sourceFile, QSqlDatabase projectDb, QWi
     connect(preview_, &QTableWidget::currentItemChanged, this, &AccessInspector::updatePackageSelection);
     connect(preview_, &QTableWidget::itemSelectionChanged, this, &AccessInspector::updatePackageSelection);
     connect(extractPackageButton_, &QPushButton::clicked, this, &AccessInspector::extractPackage);
+    connect(aceAttachmentsButton_,&QPushButton::clicked,this,&AccessInspector::showAceAttachments);
+    connect(tables_,&QListWidget::currentItemChanged,this,[this] {
+        aceAttachmentsButton_->setEnabled(tables_->currentItem() && QFileInfo(sourceFile_).suffix().compare("accdb",Qt::CaseInsensitive)==0);
+    });
     connect(importButton_, &QPushButton::clicked, this, &AccessInspector::importTable);
     connect(importAllButton, &QPushButton::clicked, this, &AccessInspector::importAllTables);
     connect(objects_, &QListWidget::currentRowChanged, this, [this] { previewObject(); });
@@ -231,6 +240,55 @@ void AccessInspector::extractPackage() {
     }
     file.close();
     status_->append("OLE-Paket gespeichert: " + destination.toHtmlEscaped());
+}
+
+void AccessInspector::showAceAttachments() {
+    if(!tables_->currentItem()) return;
+    try {
+        const auto name=tables_->currentItem()->text();const auto evidence=linaccess::AccessCatalog(sourceFile_).attachments(name);
+        QDialog dialog(this);dialog.setObjectName("ace-attachment-viewer");dialog.setWindowTitle("ACE2010-Anhänge — nur lesen");dialog.resize(830,460);
+        auto* layout=new QVBoxLayout(&dialog);
+        auto* explanation=new QLabel(&dialog);explanation->setTextFormat(Qt::PlainText);explanation->setWordWrap(true);
+        explanation->setText("Tabelle: "+name+". Quelle bleibt unverändert. Zeilenpositionen sind die ursprüngliche Lesereihenfolge, keine dauerhaften Datensatzschlüssel.");layout->addWidget(explanation);
+        auto* grid=new QTableWidget(&dialog);grid->setObjectName("ace-attachment-grid");grid->setColumnCount(7);
+        grid->setHorizontalHeaderLabels({"Feld","Quellzeile","Komplexschlüssel","Anhang-ID","Dateiname","Dateityp","Bytes"});
+        grid->setSelectionBehavior(QAbstractItemView::SelectRows);grid->setSelectionMode(QAbstractItemView::SingleSelection);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        grid->horizontalHeader()->setSectionResizeMode(4,QHeaderView::Stretch);layout->addWidget(grid,1);
+        QVector<const linaccess::AccessAttachmentRecord*> records;
+        qsizetype parents=0;for(const auto& column:evidence.columns) {
+            QMap<int,int> rowForKey;for(const auto& parent:column.parents) rowForKey.insert(parent.key,parent.row);
+            parents+=column.parents.size();
+            for(const auto& entry:column.attachments) {
+                const int row=grid->rowCount();grid->insertRow(row);records.append(&entry);
+                const QStringList values{column.name,QString::number(rowForKey.value(entry.parentKey)),QString::number(entry.parentKey),QString::number(entry.id),entry.name,entry.fileType,QString::number(entry.data.payload.size())};
+                for(int c=0;c<values.size();++c) grid->setItem(row,c,new QTableWidgetItem(values[c]));
+            }
+        }
+        auto* summary=new QLabel(&dialog);summary->setObjectName("ace-attachment-summary");summary->setTextFormat(Qt::PlainText);summary->setWordWrap(true);
+        const auto overview=QString("%1 Anhang/Anhänge in %2 Anhangsfeld(ern), %3 Feld-/Datensatz-Zuordnungen.").arg(records.size()).arg(evidence.columns.size()).arg(parents)+
+            (evidence.unsupportedColumns.isEmpty()?QString{}:" Nicht ausgewertet: "+evidence.unsupportedColumns.join(", "));
+        summary->setText(overview);layout->addWidget(summary);
+        auto* buttons=new QHBoxLayout;auto* save=new QPushButton("Anhang als neue Datei speichern …",&dialog);save->setObjectName("ace-attachment-save");save->setEnabled(false);
+        auto* close=new QPushButton("Schließen",&dialog);buttons->addWidget(save);buttons->addStretch();buttons->addWidget(close);layout->addLayout(buttons);
+        connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);
+        connect(grid,&QTableWidget::itemSelectionChanged,&dialog,[=] {save->setEnabled(grid->selectionModel()->hasSelection() && grid->currentRow()>=0 && grid->currentRow()<records.size());});
+        connect(save,&QPushButton::clicked,&dialog,[&] {
+            const int row=grid->currentRow();if(!grid->selectionModel()->hasSelection() || row<0 || row>=records.size()) return;
+            const QByteArray payload=records[row]->data.payload;
+            // Names/URLs from the input are never a path suggestion or opened.
+            const auto destination=QFileDialog::getSaveFileName(&dialog,"ACE-Anhang als neue Datei speichern",{},"Alle Dateien (*)",nullptr,QFileDialog::DontConfirmOverwrite);
+            if(destination.isEmpty()) return;
+            QFile file(destination);if(!file.open(QIODevice::WriteOnly|QIODevice::NewOnly)) {QMessageBox::warning(&dialog,"Anhang konnte nicht gespeichert werden",file.errorString());return;}
+            if(file.write(payload)!=payload.size() || !file.flush()) {
+                auto error=file.errorString();if(!file.remove()) error+="\nDie unvollständige Datei konnte nicht entfernt werden.";
+                QMessageBox::warning(&dialog,"Anhang konnte nicht gespeichert werden",error);return;
+            }
+            file.close();summary->setText(overview+" Gespeichert: "+destination);
+        });
+        dialog.exec();
+    } catch(const std::exception& error) {
+        QMessageBox::warning(this,"ACE-Anhänge nicht verfügbar",QString::fromUtf8(error.what()));
+    }
 }
 
 void AccessInspector::importTable() {

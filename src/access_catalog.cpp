@@ -13,6 +13,9 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSet>
+#include <QFile>
+#include <QCryptographicHash>
+#include <limits>
 
 #include <stdexcept>
 
@@ -261,4 +264,58 @@ QString AccessCatalog::tableSchema(const QString& name) const {
     if(!catalog.value("currency_columns").isArray()) throw std::runtime_error("Currency-Quellmetadaten sind nicht verfügbar");
     return schema;
 }
+AccessAttachmentCatalog AccessCatalog::attachments(const QString& name) const {
+    const auto fail=[] {return std::runtime_error("ACE-Anhangsdaten konnten nicht eindeutig verifiziert werden.");};
+    const auto hash=[&] {
+        QFile file(file_);if(!file.open(QIODevice::ReadOnly)) throw fail();
+        QCryptographicHash digest(QCryptographicHash::Sha256);if(!digest.addData(&file)) throw fail();return QString::fromLatin1(digest.result().toHex());
+    };
+    const auto before=hash();const auto bytes=tool("linaccess-mdb-metadata",{"--attachment-data",file_,name});
+    QJsonParseError error;const auto json=QJsonDocument::fromJson(bytes,&error);const auto root=json.object();
+    if(error.error!=QJsonParseError::NoError || !json.isObject() || root.value("format").toString()!="linaccess-ace-attachments-v1" ||
+       root.value("source_table").toString()!=name || root.value("source_sha256").toString()!=before || hash()!=before ||
+       !root.value("columns").isArray() || !root.value("unsupported_columns").isArray()) throw fail();
+    const auto groups=root.value("columns").toArray(),unsupported=root.value("unsupported_columns").toArray();
+    if(groups.size()+unsupported.size()>8) throw fail();
+    const auto integer=[&](const QJsonValue& value,int min,int max) {
+        const auto n=value.toInt(min);if(!value.isDouble() || value.toDouble()!=n || n<min || n>max) throw fail();return n;
+    };
+    const auto text=[&](const QJsonValue& value,bool allowEmpty=false) {
+        if(!value.isString()) throw fail();const auto s=value.toString();if((!allowEmpty && s.isEmpty()) || s.size()>32767 || !s.isValidUtf16() || s.contains(QChar(0))) throw fail();
+        for(auto ch:s) if(ch.category()==QChar::Other_Control) throw fail();return s;
+    };
+    AccessAttachmentCatalog result;result.sourceSha256=before;QSet<QString> fields;qsizetype encodedTotal=0,payloadTotal=0;
+    for(const auto& item:unsupported) {const auto field=text(item);if(fields.contains(field.toCaseFolded())) throw fail();fields.insert(field.toCaseFolded());result.unsupportedColumns.append(field);}
+    for(const auto& item:groups) {
+        if(!item.isObject()) throw fail();const auto object=item.toObject();AccessAttachmentColumn column;column.name=text(object.value("column"));
+        if(fields.contains(column.name.toCaseFolded()) || !object.value("parents").isArray() || !object.value("attachments").isArray()) throw fail();
+        fields.insert(column.name.toCaseFolded());const auto parents=object.value("parents").toArray(),attachments=object.value("attachments").toArray();
+        if(parents.size()>10000 || attachments.size()>10000) throw fail();QSet<int> keys,ids;
+        for(const auto& parent:parents) {
+            if(!parent.isObject()) throw fail();const auto row=parent.toObject();const int ordinal=integer(row.value("row"),1,10000),key=integer(row.value("key"),1,std::numeric_limits<int>::max());
+            if(ordinal!=column.parents.size()+1 || keys.contains(key)) throw fail();keys.insert(key);column.parents.append({ordinal,key});
+        }
+        for(const auto& entry:attachments) {
+            if(!entry.isObject()) throw fail();const auto item=entry.toObject();AccessAttachmentRecord record;
+            record.id=integer(item.value("id"),1,std::numeric_limits<int>::max());record.parentKey=integer(item.value("key"),1,std::numeric_limits<int>::max());
+            if(ids.contains(record.id) || !keys.contains(record.parentKey)) throw fail();ids.insert(record.id);
+            record.name=text(item.value("name"));record.fileType=text(item.value("type"),true);
+            const auto v=item.value("encoded");if(!v.isString() || v.toString().size()>12*1024*1024) throw fail();
+            const auto encoded=v.toString().toLatin1();const auto decoded=QByteArray::fromBase64Encoding(encoded,QByteArray::AbortOnBase64DecodingErrors);
+            if(!decoded || decoded.decoded.toBase64()!=encoded || decoded.decoded.size()>8*1024*1024 || decoded.decoded.size()>10*1024*1024-encodedTotal) throw fail();
+            record.encoded=decoded.decoded;encodedTotal+=record.encoded.size();const auto data=decodeAccessAttachment(record.encoded);
+            if(!data || data->payload.size()>16*1024*1024-payloadTotal) throw fail();record.data=*data;payloadTotal+=record.data.payload.size();
+            if(!item.value("flags").isNull()) record.flags=integer(item.value("flags"),std::numeric_limits<int>::min(),std::numeric_limits<int>::max());
+            if(!item.value("timestamp_bits").isNull()) {
+                const auto stamp=text(item.value("timestamp_bits")).toLatin1();record.timestampBits=QByteArray::fromHex(stamp);
+                if(stamp.size()!=16 || record.timestampBits.size()!=8 || record.timestampBits.toHex()!=stamp) throw fail();
+            }
+            if(!item.value("external_url_present").isBool()) throw fail();record.externalUrlPresent=item.value("external_url_present").toBool();
+            column.attachments.append(std::move(record));
+        }
+        result.columns.append(std::move(column));
+    }
+    return result;
+}
+
 }

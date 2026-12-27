@@ -34,6 +34,7 @@ private:
     QTextBrowser* status_{};
     QPushButton* importButton_{};
     QPushButton* extractPackageButton_{};
+    QPushButton* aceAttachmentsButton_{};
     QPushButton* catalogImportButton_{};
     QString selectedTable_;
     std::vector<std::vector<linaccess::CsvField>> csvRows_;
@@ -44,6 +45,7 @@ private:
     void previewTable();
     void updatePackageSelection();
     void extractPackage();
+    void showAceAttachments();
     void importTable();
     void importAllTables();
     void loadCatalog();

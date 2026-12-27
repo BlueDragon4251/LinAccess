@@ -123,6 +123,32 @@ void verifyOlePackageExtraction(const QString& reference, const QString& outputD
     std::cout << "Jet4 OLE inspector verified selection, cancel, exact bytes and overwrite refusal\n";
 }
 
+
+void verifyAceInspector(const QString& path,const QString& table,const QString& outputDirectory,const QString& independentDirectory) {
+    const auto sourceHash=QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256);
+    const auto evidence=linaccess::AccessCatalog(path).attachments(table);assert(evidence.columns.size()==1 && evidence.columns.front().attachments.size()==(independentDirectory.isEmpty()?3:4));
+    AccessInspector inspector(path,{});inspector.show();QApplication::processEvents();
+    auto* launch=inspector.findChild<QPushButton*>("ace-attachment-inspect");assert(launch);
+    for(auto* list:inspector.findChildren<QListWidget*>()) {const auto matches=list->findItems(table,Qt::MatchExactly);if(!matches.isEmpty()) list->setCurrentItem(matches.front());}
+    assert(launch->isEnabled());
+    const auto destination=QDir(outputDirectory).filePath("ace-chosen.bin");bool checked=false;
+    QTimer::singleShot(0,&inspector,[&] {
+        auto* viewer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(viewer && viewer->objectName()=="ace-attachment-viewer");
+        auto* grid=viewer->findChild<QTableWidget*>("ace-attachment-grid");auto* save=viewer->findChild<QPushButton*>("ace-attachment-save");assert(grid && grid->rowCount()==(independentDirectory.isEmpty()?3:4) && save && !save->isEnabled());
+        grid->setCurrentCell(0,4);grid->selectRow(0);assert(save->isEnabled());
+        const auto& attachment=evidence.columns.front().attachments.front();
+        assert(grid->item(0,4)->text()==attachment.name && grid->item(0,6)->text().toLongLong()==attachment.data.payload.size());
+        const auto expected=independentDirectory.isEmpty()?attachment.data.payload:readFile(QDir(independentDirectory).filePath(attachment.name+".payload"));
+        QTimer::singleShot(0,viewer,[&] {auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);const auto* edit=picker->findChild<QLineEdit*>("fileNameEdit");assert(edit && edit->text().isEmpty());picker->selectFile(destination);static_cast<QDialog*>(picker)->accept();});
+        save->click();assert(readFile(destination)==expected);
+        QTimer::singleShot(0,viewer,[&] {auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);picker->selectFile(destination);static_cast<QDialog*>(picker)->accept();
+            QTimer::singleShot(0,viewer,[&] {auto* warning=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(warning && warning->icon()==QMessageBox::Warning);warning->accept();});});
+        save->click();assert(readFile(destination)==expected);checked=true;viewer->accept();
+    });
+    launch->click();assert(checked && QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256)==sourceHash);
+    std::cout<<"ACE attachment Inspector verified selected file export, independent payload and overwrite protection\n";
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -232,4 +258,8 @@ int main(int argc, char** argv) {
     const auto oleReference = qEnvironmentVariable("LINACCESS_JET_OLE_PACKAGE_REFERENCE");
     if (!oleReference.isEmpty()) verifyOlePackageExtraction(oleReference, temp.path(), db);
     std::cout << "Real MDB inspector GUI test passed (11 catalog objects)\n";
+    const auto ace=qEnvironmentVariable("LINACCESS_ACE_ATTACHMENT_REFERENCE"),publicAce=qEnvironmentVariable("LINACCESS_ACE_PUBLIC_REFERENCE");
+    if(!ace.isEmpty()) {QTemporaryDir output;assert(output.isValid());verifyAceInspector(QDir(ace).filePath("attachment-probe.accdb"),"attachment_probe",output.path(),ace);}
+    if(!publicAce.isEmpty()) {QTemporaryDir output;assert(output.isValid());verifyAceInspector(publicAce,"Table1",output.path(),{});}
+
 }

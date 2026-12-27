@@ -30,7 +30,8 @@ public final class JetAttachmentReference {
         Path target=directory.resolve("attachment-probe.accdb");
         byte[] raw={0,(byte)255,1,13,10};
         byte[] compressed=new byte[4097];for(int i=0;i<compressed.length;++i) compressed[i]=(byte)(i%17);
-        Map<String,byte[]> expected=new HashMap<>();expected.put("raw.png",raw);expected.put("compressed.txt",compressed);expected.put("empty.txt",new byte[0]);
+        byte[] large=new byte[16391];for(int i=0;i<large.length;++i) large[i]=(byte)(i*31+17);
+        Map<String,byte[]> expected=new HashMap<>();expected.put("raw.png",raw);expected.put("compressed.txt",compressed);expected.put("empty.txt",new byte[0]);expected.put("large.png",large);
         LocalDateTime stamp=LocalDateTime.of(2024,2,29,12,34,56);
         try(Database db=DatabaseBuilder.create(Database.FileFormat.V2010,target.toFile())) {
             Table table=new TableBuilder("attachment_probe").addColumn(new ColumnBuilder("id",DataType.LONG))
@@ -42,7 +43,7 @@ public final class JetAttachmentReference {
                 if(id==1) {
                     key.addAttachment(null,"raw.png","png",raw,stamp,0);
                     key.addAttachment(null,"compressed.txt","txt",compressed,stamp,0);
-                } else if(id==2) key.addAttachment(null,"empty.txt","txt",new byte[0],stamp,0);
+                } else if(id==2) {key.addAttachment(null,"empty.txt","txt",new byte[0],stamp,0);key.addAttachment(null,"large.png","png",large,stamp,0);}
             }
         }
         int count=0;
@@ -55,11 +56,11 @@ public final class JetAttachmentReference {
                 int id=row.getInt("id");ComplexValueForeignKey key=(ComplexValueForeignKey)row.get("files");
                 require(id>=1 && id<=3 && rows.add(id) && foreignKeys.add(key.intValue()),"distinct parent rows and complex keys");
                 parents.append(id).append('\t').append(key.intValue()).append('\n');
-                var attachments=key.getAttachments();require(attachments.size()==(id==1?2:id==2?1:0),"row attachment count");
+                var attachments=key.getAttachments();require(attachments.size()==(id==1||id==2?2:0),"row attachment count");
                 for(Attachment attachment:attachments) {
                     String name=attachment.getFileName();byte[] known=expected.remove(name);
                     require(known!=null && Arrays.equals(known,attachment.getFileData()),"reopened attachment payload");
-                    require((id==1&&(name.equals("raw.png")||name.equals("compressed.txt")))||(id==2&&name.equals("empty.txt")),"row association");
+                    require((id==1&&(name.equals("raw.png")||name.equals("compressed.txt")))||(id==2&&(name.equals("empty.txt")||name.equals("large.png"))),"row association");
                     Files.write(directory.resolve(name+".encoded"),attachment.getEncodedFileData(),StandardOpenOption.CREATE_NEW);
                     Files.write(directory.resolve(name+".payload"),known,StandardOpenOption.CREATE_NEW);
                     require(attachment.getComplexValueForeignKey().intValue()==key.intValue(),"attachment foreign key");
@@ -68,9 +69,9 @@ public final class JetAttachmentReference {
                 }
             }
         }
-        require(count==3 && expected.isEmpty() && rows.size()==3,"all expected attachments checked");
+        require(count==4 && expected.isEmpty() && rows.size()==3,"all expected attachments checked");
         Files.writeString(directory.resolve("parents.tsv"),parents.toString(),StandardOpenOption.CREATE_NEW);
         Files.writeString(directory.resolve("attachment-keys.tsv"),records.toString(),StandardOpenOption.CREATE_NEW);
-        System.out.println("Verified independent ACE2010 attachment wrappers (raw, deflated, empty)");
+        System.out.println("Verified independent ACE2010 attachment wrappers (raw, deflated, empty, multi-page)");
     }
 }
