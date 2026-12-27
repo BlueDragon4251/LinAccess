@@ -2001,6 +2001,9 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 auto name=control.sourceObject;
                 if (name.startsWith("Form.",Qt::CaseInsensitive)) name=name.mid(5);
                 if (name.isEmpty()) throw linaccess::VbaRuntimeError(2455,"Subform source unavailable");
+                int depth=0;for(QWidget* ancestor=this;ancestor;ancestor=ancestor->parentWidget())if(auto* form=dynamic_cast<AccessFormPreview*>(ancestor)) {
+                    if(++depth>8 || form->documentName().compare(name,Qt::CaseInsensitive)==0)throw linaccess::VbaRuntimeError(2455,"Recursive or excessively nested subform");
+                }
                 QByteArray definition,code;
                 if(const auto owned=linaccess::loadNativeStoredForm(db_,name)) {
                     if(owned->parameterized) throw linaccess::VbaRuntimeError(3061,"Parameterized subform requires manual opening");

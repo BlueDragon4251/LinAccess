@@ -28,8 +28,8 @@
 #include <limits>
 namespace linaccess {
 namespace {
-const QStringList types{"TextBox","Label","CommandButton","CheckBox","ComboBox","ListBox","OptionGroup"};
-const QStringList keys{"type","name","caption","control_source","left","top","width","height","row_source_type","row_source","onclick","column_count","bound_column","column_widths","default_value","format","input_mask"};
+const QStringList types{"TextBox","Label","CommandButton","CheckBox","ComboBox","ListBox","OptionGroup","Subform"};
+const QStringList keys{"type","name","caption","control_source","left","top","width","height","row_source_type","row_source","onclick","column_count","bound_column","column_widths","default_value","format","input_mask","source_object"};
 const QStringList stateKeys{"visible","enabled","locked","tab_stop","tab_index","tag"};
 const QStringList styleKeys{"font","fore_color","back_color","back_style","text_align"};
 class ControlPropertyDelegate final:public QStyledItemDelegate {
@@ -50,6 +50,11 @@ QString nativeFormEventPrefix(QString name) {
     for(auto& character:name) if(!character.isLetterOrNumber() && character!='_') character='_';
     if(name.isEmpty() || name.front().isDigit()) name.prepend('_');
     return name;
+}
+QString nativeSubformName(QString source) {
+    source=source.trimmed();if(source.startsWith("Form.",Qt::CaseInsensitive))source=source.mid(5).trimmed();
+    if(source.isEmpty() || source.size()>255 || !source.isValidUtf16() || source.contains(QChar::Null) || source.contains('\n') || source.contains('\r'))throw VbaRuntimeError(5,"Invalid native subform source");
+    return source;
 }
 NativeFormControls nativeFormControls(const QJsonValue& definition,const QStringList& fields,const QStringList& schema,const QSet<QString>& procedures) {
     NativeFormControls result;
@@ -80,6 +85,9 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         used.insert(name.toCaseFolded());prefixes.insert(prefix);result.names.append(name);
         const auto source=string("control_source"),caption=string("caption"),rows=string("row_source"),rowType=string("row_source_type","Table/Query");
         const bool list=type=="ComboBox" || type=="ListBox",optionGroup=type=="OptionGroup";
+        const auto sourceObject=string("source_object");const bool subform=type=="Subform";
+        if(subform) {if(!source.isEmpty() || !caption.isEmpty())throw VbaRuntimeError(5,"Subform requires SourceObject, not ControlSource or Caption");(void)nativeSubformName(sourceObject);}
+        else if(!sourceObject.isEmpty())throw VbaRuntimeError(5,"Only subforms have SourceObject");
         const auto optionValue=object.value("options");QJsonArray options;
         if(optionGroup) {
             if(!optionValue.isArray() || optionValue.toArray().size()<2 || optionValue.toArray().size()>16)throw VbaRuntimeError(5,"OptionGroup requires two to sixteen options");
@@ -98,7 +106,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         const auto tag=string("tag");if(tag.size()>2048) throw VbaRuntimeError(5,"Native Tag exceeds 2048 characters");
         if(defaultValue.size()>255 || format.size()>1024) throw VbaRuntimeError(5,"Native default/format property exceeds its limit");
         if(!defaultValue.isEmpty()) {
-            if(type=="Label" || type=="CommandButton" || source.startsWith('=')) throw VbaRuntimeError(5,"This control has no editable default value");
+            if(type=="Label" || type=="CommandButton" || subform || source.startsWith('=')) throw VbaRuntimeError(5,"This control has no editable default value");
             (void)nativeControlDefaultLiteral(defaultValue);
         }
         if((!format.isEmpty() || !inputMask.isEmpty()) && type!="TextBox") throw VbaRuntimeError(5,"Format and InputMask require a TextBox");
@@ -119,6 +127,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(widths.size()>columns) throw VbaRuntimeError(5,"Column widths exceed the configured column count");
         const int left=integer("left",240,0),top=integer("top",240+ordinal*420,0),width=integer("width",2200,1),height=integer("height",300,1);
         if(left+width>30000 || top+height>30000) throw VbaRuntimeError(5,"Native control extends beyond supported geometry");
+        if(subform && (width<900 || height<900))throw VbaRuntimeError(5,"Subform geometry is too small");
         if(optionGroup && (width<600 || height<240+360*options.size()))throw VbaRuntimeError(5,"OptionGroup is too small for its options");
         result.width=qMax(result.width,left+width+240);result.bottom=qMax(result.bottom,top+height+240);
         auto& lines=result.lines;lines<<"        Begin "+type<<"            Name = "+quoted(name)<<"            EventProcPrefix = "+quoted(name)
@@ -129,6 +138,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(!caption.isEmpty()) lines<<"            Caption = "+quoted(caption);
         if(!tag.isEmpty()) lines<<"            Tag = "+quoted(tag);
         if(!source.isEmpty()) lines<<"            ControlSource = "+quoted(source);
+        if(subform)lines<<"            SourceObject = "+quoted("Form."+nativeSubformName(sourceObject));
         if(!defaultValue.isEmpty()) lines<<"            DefaultValue = "+quoted(defaultValue);
         if(!format.isEmpty()) lines<<"            Format = "+quoted(format);
         if(!inputMask.isEmpty()) lines<<"            InputMask = "+quoted(inputMask);
@@ -190,7 +200,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
     QObject stateConnections; // Disconnect before stack callbacks and child widgets are destroyed.
     auto refreshStates=std::make_shared<std::function<void()>>();
     auto refreshStyle=std::make_shared<std::function<void()>>();
-    auto* grid=new QTableWidget(0,keys.size(),&dialog);grid->setObjectName("native-form-controls-grid");grid->setItemDelegate(new ControlPropertyDelegate(grid));grid->setHorizontalHeaderLabels({"Typ","Name","Beschriftung","Steuerelementinhalt","Links","Oben","Breite","Höhe","Herkunftsart","Datensatzherkunft","Beim Klicken","Spaltenanzahl","Gebundene Spalte","Spaltenbreiten","Standardwert","Format","Eingabemaske"});grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);layout->addWidget(grid);
+    auto* grid=new QTableWidget(0,keys.size(),&dialog);grid->setObjectName("native-form-controls-grid");grid->setItemDelegate(new ControlPropertyDelegate(grid));grid->setHorizontalHeaderLabels({"Typ","Name","Beschriftung","Steuerelementinhalt","Links","Oben","Breite","Höhe","Herkunftsart","Datensatzherkunft","Beim Klicken","Spaltenanzahl","Gebundene Spalte","Spaltenbreiten","Standardwert","Format","Eingabemaske","Unterformular (Formularname)"});grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);layout->addWidget(grid);
     const auto append=[&](const QJsonObject& object) {
         const int row=grid->rowCount();grid->insertRow(row);
         for(int column=0;column<keys.size();++column) {
@@ -291,7 +301,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
                 for(int column=0;column<keys.size();++column) {
                     if(column==0 || column==8) object.insert(keys[column],qobject_cast<QComboBox*>(grid->cellWidget(row,column))->currentText());
                     else if((column>=4 && column<=7) || column==11 || column==12) {bool valid=false;const auto number=grid->item(row,column)->text().toInt(&valid);if(!valid) throw VbaRuntimeError(5,"Position, Größe und Spaltenangaben müssen ganze Werte sein.");object.insert(keys[column],number);}
-                    else object.insert(keys[column],grid->item(row,column)->text());
+                    else if(column!=17 || !grid->item(row,column)->text().isEmpty())object.insert(keys[column],grid->item(row,column)->text());
                 }
                 const auto state=grid->item(row,1)->data(Qt::UserRole).toJsonObject();const auto type=object.value("type").toString();
                 object.insert("visible",state.value("visible").toBool(true));object.insert("enabled",state.value("enabled").toBool(true));

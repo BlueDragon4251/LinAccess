@@ -15,10 +15,12 @@
 #include <QSet>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QSqlError>
 #include <QSqlRecord>
 #include <QSqlIndex>
 #include <array>
 #include <cmath>
+#include <functional>
 
 namespace linaccess {
 struct NativeStoredForm { QString name; QByteArray layout,code; bool parameterized{}; };
@@ -147,6 +149,38 @@ inline bool nativeFormUnfilteredQuery(QSqlDatabase db,const QString& source) {
 }
 // Runtime adapter for owned _la_objects definitions, not an Access export or
 // an alteration of imported SaveAsText/VBA bytes.
+// Author only existing native subform sources. Inspect their saved
+// definitions without instantiating any form, running VBA or opening rows.
+// A parent currently being edited is the root of the candidate graph.
+inline void validateNativeSubformGraph(QSqlDatabase database,const QString& root,const QJsonObject& definition) {
+    const auto hasChild=[](const QJsonObject& object){for(const auto& item:object.value("controls").toArray())if(item.toObject().value("type")=="Subform")return true;return false;};
+    if(!hasChild(definition))return;
+    if(!database.tables(QSql::Tables).contains("_la_objects",Qt::CaseInsensitive))throw VbaRuntimeError(3265,"Native subform catalog unavailable");
+    QMap<QString,QString> names;QSet<QString> imported;QSqlQuery catalog(database);
+    if(!catalog.exec("SELECT name FROM main._la_objects WHERE kind='form'"))throw VbaRuntimeError(3146,"Native subform catalog unavailable");
+    int count=0;while(catalog.next()){if(++count>1000000)throw VbaRuntimeError(3251,"Native subform catalog bound exceeded");const auto name=catalog.value(0).toString(),key=name.toCaseFolded();if(names.contains(key))throw VbaRuntimeError(5,"Ambiguous native subform name");names.insert(key,name);}if(catalog.lastError().isValid())throw VbaRuntimeError(3146,"Native subform catalog read failed");catalog.finish();
+    if(database.tables(QSql::Tables).contains("_la_access_artifacts",Qt::CaseInsensitive)) {
+        if(!catalog.exec("SELECT name FROM main._la_access_artifacts WHERE kind='form'"))throw VbaRuntimeError(3146,"Imported form catalog unavailable");
+        while(catalog.next()){if(++count>1000000)throw VbaRuntimeError(3251,"Native subform catalog bound exceeded");imported.insert(catalog.value(0).toString().toCaseFolded());}if(catalog.lastError().isValid())throw VbaRuntimeError(3146,"Imported form catalog read failed");catalog.finish();
+    }
+    QSet<QString> active{root.toCaseFolded()};int nodes=0;
+    std::function<void(const QJsonObject&,int)> visit=[&](const QJsonObject& object,int depth){
+        for(const auto& item:object.value("controls").toArray()) {
+            const auto body=item.toObject();if(body.value("type")!="Subform")continue;
+            const auto key=nativeSubformName(body.value("source_object").toString()).toCaseFolded();
+            if(depth>=8 || ++nodes>64 || active.contains(key))throw VbaRuntimeError(3251,"Recursive or excessively nested native subform");
+            if(!names.contains(key))throw VbaRuntimeError(3265,"Native subform source does not exist");
+            if(imported.contains(key))throw VbaRuntimeError(5,"Native and imported subform names conflict");
+            QSqlQuery query(database);query.prepare("SELECT definition FROM main._la_objects WHERE kind='form' AND name=?");query.addBindValue(names.value(key));
+            if(!query.exec() || !query.next())throw VbaRuntimeError(3146,"Native subform definition unavailable");
+            QJsonParseError err;const auto saved=QJsonDocument::fromJson(query.value(0).toByteArray(),&err);if(query.next() || query.lastError().isValid() || err.error!=QJsonParseError::NoError || !saved.isObject())throw VbaRuntimeError(3251,"Native subform definition invalid");query.finish();
+            const auto candidate=saved.object();bool parameterized=false;const auto source=candidate.value("table").toString();
+            if(!source.isEmpty())(void)nativeFormSourceColumns(database,source,&parameterized);
+            if(parameterized)throw VbaRuntimeError(3061,"Parameterized subform requires manual opening");
+            active.insert(key);visit(candidate,depth+1);active.remove(key);
+        }
+    };visit(definition,0);
+}
 inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definition,QSqlDatabase database) {
     const auto quoted=[](QString value) {
         if(value.contains('\n') || value.contains('\r') || value.contains(QChar::Null))
@@ -186,6 +220,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto utf8=code.toUtf8(); const auto analysis=analyzeVba(preprocessVbaConditional(std::string_view(utf8.constData(),static_cast<std::size_t>(utf8.size()))));
     for(const auto& procedure:analysis.procedures) procedures.insert(QString::fromStdString(procedure.name).toCaseFolded());
     const auto extra=nativeFormControls(definition.value("controls"),names,schema,procedures);
+    validateNativeSubformGraph(database,name,definition);
     for(const auto& name:extra.names) used.insert(name.toCaseFolded());
     const auto positions=definition.value("field_layout").toObject();
     QList<std::array<int,4>> geometry;

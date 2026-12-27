@@ -287,3 +287,14 @@ separate group-level bound value and events and actual table writes. The
 option editor assigns bounded vertical geometry; use a separate Label for
 a group caption. This is native authoring support, not all Access option
 group styles, runtime child mutations or legacy event parity.
+
+## Native unlinked subform authoring
+
+The additional form-control designer offers `Subform` with an existing
+native form name as SourceObject. Saved native subform graphs are checked
+without instantiating forms or executing VBA: missing/ambiguous targets,
+manual-parameter children and recursive or excessively nested graphs are
+refused. The embedded runtime also guards ancestor names and depth, including
+imported layouts. The existing nested form's own physical data, controls and
+save path remain active. This does not yet support authoring linked
+master/child fields or arbitrary imported/source-object types.

@@ -4154,6 +4154,28 @@ End Sub)VBA");
     assert(check.exec("SELECT id,choice FROM author_option_probe ORDER BY id") && check.next() && check.value(0).toInt()==1 && check.value(1).toInt()==2 && check.next() && check.value(0).toInt()==2 && check.value(1).toInt()==-3 && !check.next());check.finish();
     assert(optionForm->close());dispose();open("form","Native author options form");optionForm=locate("Native author options form");assert(optionForm->findChild<QAbstractButton*>("access-control-ChoiceTwo")->isChecked());assert(optionForm->close());dispose();
     assert(window.deleteDatabaseObject(2,"Native author options form").value("error").toInt()==0);assert(check.exec("DROP TABLE author_option_probe"));check.finish();
+    // Build an actual native child and embed it by name in a newly authored
+    // parent. Source validation never opens a form or runs its VBA.
+    assert(check.exec("CREATE TABLE author_subform_probe(id INTEGER PRIMARY KEY,note TEXT)"));assert(check.exec("INSERT INTO author_subform_probe VALUES(1,'embedded original')"));check.finish();
+    QTimer::singleShot(0,&window,[&] {auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native author child");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_subform_probe");designer->findChild<QPushButton*>("native-form-save")->click();});action(window,"+ Formular")->trigger();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText("Native author parent");
+        QTimer::singleShot(0,designer,[&] {
+            auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-form-controls-editor");auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");editor->findChild<QPushButton*>("native-form-controls-add")->click();
+            qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("Subform");grid->item(0,1)->setText("EmbeddedChild");grid->item(0,6)->setText("12000");grid->item(0,7)->setText("9000");grid->item(0,17)->setText("Native author child");editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-form-controls")->click();designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    const auto parentDesign=QJsonDocument::fromJson(definition("form","Native author parent")).object();assert(parentDesign.value("controls").toArray()[0].toObject().value("source_object").toString()=="Native author child");
+    int selfError=0;try {(void)linaccess::nativeStoredForm("Native author child",parentDesign,db);}catch(const VbaRuntimeError& error){selfError=error.number;}assert(selfError==3251);
+    auto cycle=parentDesign;auto controls=cycle.value("controls").toArray();auto embedded=controls[0].toObject();embedded["source_object"]="Native author parent";controls[0]=embedded;cycle["controls"]=controls;
+    int indirectError=0;try {(void)linaccess::nativeStoredForm("Native author child",cycle,db);}catch(const VbaRuntimeError& error){indirectError=error.number;}assert(indirectError==3251);
+    embedded["source_object"]="Missing native child";controls[0]=embedded;cycle["controls"]=controls;int missingError=0;try{(void)linaccess::nativeStoredForm("Native author parent",cycle,db);}catch(const VbaRuntimeError& error){missingError=error.number;}assert(missingError==3265);
+    open("form","Native author parent");auto parent=locate("Native author parent");auto* child=dynamic_cast<AccessFormPreview*>(parent->findChild<QWidget*>("access-control-EmbeddedChild"));assert(child && child->hasDataSource());
+    auto* childEntry=child->findChild<QLineEdit*>("access-control-note");assert(childEntry && !childEntry->isReadOnly() && childEntry->text()=="embedded original");childEntry->setFocus();childEntry->selectAll();QTest::keyClicks(childEntry,"embedded saved");QTest::mouseClick(child->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+    assert(check.exec("SELECT note FROM author_subform_probe WHERE id=1") && check.next() && check.value(0).toString()=="embedded saved");check.finish();
+    assert(parent->close());dispose();open("form","Native author parent");parent=locate("Native author parent");child=dynamic_cast<AccessFormPreview*>(parent->findChild<QWidget*>("access-control-EmbeddedChild"));assert(child && child->findChild<QLineEdit*>("access-control-note")->text()=="embedded saved");assert(parent->close());dispose();
+    assert(window.deleteDatabaseObject(2,"Native author parent").value("error").toInt()==0);assert(window.deleteDatabaseObject(2,"Native author child").value("error").toInt()==0);assert(check.exec("DROP TABLE author_subform_probe"));check.finish();
+
 
 
 
