@@ -41,6 +41,7 @@
 #include <QScopedValueRollback>
 
 #include "access_inspector.hpp"
+#include "ace_attachment_viewer.hpp"
 #include "access_table_import.hpp"
 #include "access_autonumber.hpp"
 #include "access_form_import.hpp"
@@ -1782,7 +1783,7 @@ void MainWindow::refreshExplorer() {
             const auto kind=artifacts.value(1).toString();
             const bool selectable=kind=="form" || kind=="report" || kind=="query" || kind=="macro";
             auto* item = new QTreeWidgetItem(selectable ? groups.value(kind) : accessGroup, {
-                artifacts.value(1).toString() + ": " + artifacts.value(2).toString()
+                (kind=="ace_attachments" ? QString("ACE-Anhangsarchiv") : artifacts.value(1).toString()) + ": " + artifacts.value(2).toString()
                 + " [" + artifacts.value(3).toString() + "]"});
             item->setData(0, Qt::UserRole, "access_artifact");
             item->setData(0, Qt::UserRole + 1, artifacts.value(0).toInt());
@@ -1837,11 +1838,15 @@ void MainWindow::inspectBridgeExport() {
 
 void MainWindow::showAccessArtifact(int id) {
     QSqlQuery query(db_);
-    query.prepare("SELECT kind,name,status,format,detail,source_bytes FROM _la_access_artifacts WHERE id=?");
+    query.prepare("SELECT kind,name,status,format,detail,CASE WHEN kind='ace_attachments' THEN NULL ELSE source_bytes END FROM _la_access_artifacts WHERE id=?");
     query.addBindValue(id);
     if (!query.exec() || !query.next()) {
         messageError(this, "Quellobjekt nicht gefunden");
         return;
+    }
+    if(query.value(0).toString()=="ace_attachments") {
+        query.finish();try {linaccess::showAceAttachmentViewer(this,linaccess::loadAceAttachmentArchive(db_,id));}
+        catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}return;
     }
     QDialog dialog(this);
     dialog.setObjectName("access-artifact-details");

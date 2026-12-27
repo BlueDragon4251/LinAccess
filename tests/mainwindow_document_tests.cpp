@@ -22,6 +22,7 @@
 #include "native_datasheet_page_store.hpp"
 #include <QInputDialog>
 #include "mainwindow.hpp"
+#include "access_catalog.hpp"
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_table_view.hpp"
@@ -4627,6 +4628,28 @@ End Sub
     testNativeMacroSetValue(window,db);phase("testNativeMacroSetValue");
     testNativeProjectGuiExtensions(window,db,phase);phase("testNativeProjectGuiExtensions");
     testNativeAutoExec(window,db);phase("testNativeAutoExec");
+    {
+        const auto ace=qEnvironmentVariable("LINACCESS_ACE_ATTACHMENT_REFERENCE"),publicAce=qEnvironmentVariable("LINACCESS_ACE_PUBLIC_REFERENCE");
+        if(!ace.isEmpty() || !publicAce.isEmpty()) {
+            QTemporaryDir archiveTest;assert(archiveTest.isValid());
+            const auto source=ace.isEmpty()?publicAce:QDir(ace).filePath("attachment-probe.accdb");const auto table=ace.isEmpty()?QString("Table1"):QString("attachment_probe");
+            const auto copy=archiveTest.filePath("source.accdb"),destination=archiveTest.filePath("offline.bin");assert(QFile::copy(source,copy));
+            const auto evidence=linaccess::AccessCatalog(copy).attachments(table);assert(!evidence.columns.isEmpty() && !evidence.columns.front().attachments.isEmpty());
+            auto project=QSqlDatabase::database("linaccess-main");assert(project.isOpen());
+            const auto archive=linaccess::storeAceAttachmentArchive(project,copy,table,evidence.sourceSha256);assert(archive>0 && QFile::remove(copy));
+            action(window,"Aktualisieren")->trigger();auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);QTreeWidgetItem* item=nullptr;
+            for(QTreeWidgetItemIterator it(explorer);*it;++it) if((*it)->data(0,Qt::UserRole).toString()=="access_artifact" && (*it)->data(0,Qt::UserRole+1).toLongLong()==archive) {item=*it;break;}
+            assert(item && item->text(0).startsWith("ACE-Anhangsarchiv:"));bool opened=false;
+            QTimer::singleShot(0,&window,[&] {auto* viewer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(viewer && viewer->objectName()=="ace-attachment-viewer" && !viewer->findChild<QPushButton*>("ace-attachment-archive"));
+                auto* grid=viewer->findChild<QTableWidget*>("ace-attachment-grid");auto* save=viewer->findChild<QPushButton*>("ace-attachment-save");assert(grid && grid->rowCount()>0 && save);grid->setCurrentCell(0,4);grid->selectRow(0);
+                QTimer::singleShot(0,viewer,[&] {auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);picker->selectFile(destination);static_cast<QDialog*>(picker)->accept();});
+                save->click();opened=true;viewer->accept();});
+            assert(QMetaObject::invokeMethod(explorer,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,item),Q_ARG(int,0)) && opened);
+            QFile output(destination);assert(output.open(QIODevice::ReadOnly) && output.readAll()==evidence.columns.front().attachments.front().data.payload);
+            phase("ACE attachment archive reopened in the actual Explorer after source removal");
+        }
+    }
+
     assert(window.close()); dispose();phase("finished"); watchdog.stop();
     std::cout<<"Main window: native project/explorer opening, independent nonmodal form/report lifetime, deduplication, modal metadata, cancellation, SQL save and retained close/MsgBox passed\n";
 }

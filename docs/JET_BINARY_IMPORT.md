@@ -191,3 +191,23 @@ the project repository. Optional local public reference test uses
 `LINACCESS_ACE_PUBLIC_REFERENCE`. The complete ACE attachment import, durable
 native project attachment field editing and original-format writing remain
 open under F016/F017; no generic complex-field import is claimed.
+
+## Persistent read-only ACE attachment archives
+
+The Inspector can optionally archive the verified attachment catalog inside the
+open project. It rechecks the exact source SHA-256 at the time of saving and
+stores one versioned evidence object in a transaction, including parent/complex
+keys, attachment IDs, encoded payloads and available metadata. Identical repeat
+imports are idempotent and a conflicting existing archive is refused. The
+stored evidence is SHA-256 checked again on opening, and the same structural,
+size and association checks are applied; corrupted data is refused. No raw
+source path is embedded in the archive and no `FileURL` is followed.
+
+The project Explorer lists the archive separately from executable Access
+objects. It opens the same read-only viewer without the original ACCDB, with
+explicit Save-as-new-file and overwrite protection. The archive is not a native
+editable attachment field or imported parent table; it is a durable source
+snapshot with verified original row associations. Local Inspector and Explorer
+checks save, repeat, remove a disposable source copy, reopen offline, extract
+exact bytes and reject a corrupt digest. Full native attachment field import,
+editing, relationship propagation and original-format writing remain open.

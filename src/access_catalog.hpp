@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QVector>
 #include <QMap>
+#include <QSqlDatabase>
 #include <optional>
 #include "access_attachment.hpp"
 
@@ -45,9 +46,16 @@ struct AccessAttachmentColumn {
 };
 struct AccessAttachmentCatalog {
     QString sourceSha256;
+    QString sourceTable;
+    QByteArray sourceEvidence;
     QVector<AccessAttachmentColumn> columns;
     QStringList unsupportedColumns;
 };
+
+// Reopens stored read-only evidence without requiring the original database.
+AccessAttachmentCatalog decodeStoredAceAttachmentCatalog(const QByteArray& evidence,const QString& sourceHash,const QString& table);
+qint64 storeAceAttachmentArchive(QSqlDatabase project,const QString& sourceFile,const QString& table,const QString& expectedHash);
+AccessAttachmentCatalog loadAceAttachmentArchive(QSqlDatabase project,qint64 artifactId);
 
 // Only reads the Access file. No VBA is loaded or executed, and no file is altered.
 class AccessCatalog {

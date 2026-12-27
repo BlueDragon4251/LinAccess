@@ -15,6 +15,8 @@
 #include <QSet>
 #include <QFile>
 #include <QCryptographicHash>
+#include <QSqlQuery>
+#include <QSqlError>
 #include <limits>
 
 #include <stdexcept>
@@ -271,9 +273,16 @@ AccessAttachmentCatalog AccessCatalog::attachments(const QString& name) const {
         QCryptographicHash digest(QCryptographicHash::Sha256);if(!digest.addData(&file)) throw fail();return QString::fromLatin1(digest.result().toHex());
     };
     const auto before=hash();const auto bytes=tool("linaccess-mdb-metadata",{"--attachment-data",file_,name});
+    if(hash()!=before) throw fail();
+    return decodeStoredAceAttachmentCatalog(bytes,before,name);
+}
+AccessAttachmentCatalog decodeStoredAceAttachmentCatalog(const QByteArray& bytes,const QString& before,const QString& name) {
+    const auto fail=[] {return std::runtime_error("ACE-Anhangsdaten konnten nicht eindeutig verifiziert werden.");};
+    static const QRegularExpression sourceHash("^[0-9a-f]{64}$");
+    if(!sourceHash.match(before).hasMatch() || name.trimmed().isEmpty() || name.contains(QChar(0)) || bytes.size()>16*1024*1024) throw fail();
     QJsonParseError error;const auto json=QJsonDocument::fromJson(bytes,&error);const auto root=json.object();
     if(error.error!=QJsonParseError::NoError || !json.isObject() || root.value("format").toString()!="linaccess-ace-attachments-v1" ||
-       root.value("source_table").toString()!=name || root.value("source_sha256").toString()!=before || hash()!=before ||
+       root.value("source_table").toString()!=name || root.value("source_sha256").toString()!=before ||
        !root.value("columns").isArray() || !root.value("unsupported_columns").isArray()) throw fail();
     const auto groups=root.value("columns").toArray(),unsupported=root.value("unsupported_columns").toArray();
     if(groups.size()+unsupported.size()>8) throw fail();
@@ -284,7 +293,7 @@ AccessAttachmentCatalog AccessCatalog::attachments(const QString& name) const {
         if(!value.isString()) throw fail();const auto s=value.toString();if((!allowEmpty && s.isEmpty()) || s.size()>32767 || !s.isValidUtf16() || s.contains(QChar(0))) throw fail();
         for(auto ch:s) if(ch.category()==QChar::Other_Control) throw fail();return s;
     };
-    AccessAttachmentCatalog result;result.sourceSha256=before;QSet<QString> fields;qsizetype encodedTotal=0,payloadTotal=0;
+    AccessAttachmentCatalog result;result.sourceSha256=before;result.sourceTable=name;result.sourceEvidence=bytes;QSet<QString> fields;qsizetype encodedTotal=0,payloadTotal=0;
     for(const auto& item:unsupported) {const auto field=text(item);if(fields.contains(field.toCaseFolded())) throw fail();fields.insert(field.toCaseFolded());result.unsupportedColumns.append(field);}
     for(const auto& item:groups) {
         if(!item.isObject()) throw fail();const auto object=item.toObject();AccessAttachmentColumn column;column.name=text(object.value("column"));
@@ -316,6 +325,42 @@ AccessAttachmentCatalog AccessCatalog::attachments(const QString& name) const {
         result.columns.append(std::move(column));
     }
     return result;
+}
+
+qint64 storeAceAttachmentArchive(QSqlDatabase project,const QString& sourceFile,const QString& table,const QString& expectedHash) {
+    if(!project.isOpen()) throw std::runtime_error("Kein geöffnetes LinAccess-Projekt.");
+    const auto evidence=AccessCatalog(sourceFile).attachments(table);
+    if(evidence.sourceSha256!=expectedHash || evidence.columns.isEmpty()) throw std::runtime_error("Quelle oder Anhangsfelder haben sich geändert bzw. fehlen.");
+    const auto evidenceDigest=QStringLiteral("sha256:")+QString::fromLatin1(QCryptographicHash::hash(evidence.sourceEvidence,QCryptographicHash::Sha256).toHex());
+    QSqlQuery query(project);const auto require=[&](bool ok) {if(!ok) throw std::runtime_error(query.lastError().text().toStdString());};
+    require(query.exec("SAVEPOINT linaccess_ace_archive"));
+    try {
+        require(query.prepare("SELECT id,status,source_bytes,detail FROM main._la_access_artifacts WHERE source_sha256=? COLLATE NOCASE AND kind='ace_attachments' AND name=? AND format='linaccess-ace-attachments-v1' LIMIT 2"));
+        query.addBindValue(expectedHash);query.addBindValue(table);require(query.exec());qint64 id=0;
+        if(query.next()) {
+            id=query.value(0).toLongLong();const auto same=query.value(1).toString()=="read_only_archive" && query.value(2).toByteArray()==evidence.sourceEvidence && query.value(3).toString()==evidenceDigest;
+            if(!same || query.next()) throw std::runtime_error("Ein abweichendes oder mehrdeutiges Anhangsarchiv existiert bereits.");
+            require(!query.lastError().isValid());query.finish();
+        } else {
+            require(!query.lastError().isValid());query.finish();
+            require(query.prepare("INSERT INTO main._la_access_artifacts(source_sha256,source_filename,kind,name,status,format,detail,source_bytes) VALUES(?,?,'ace_attachments',?,'read_only_archive','linaccess-ace-attachments-v1',?,?)"));
+            query.addBindValue(expectedHash);query.addBindValue(QFileInfo(sourceFile).fileName());query.addBindValue(table);query.addBindValue(evidenceDigest);query.addBindValue(evidence.sourceEvidence);require(query.exec());id=query.lastInsertId().toLongLong();query.finish();
+        }
+        if(id<=0) throw std::runtime_error("Archiv-ID konnte nicht verifiziert werden.");
+        require(query.exec("RELEASE linaccess_ace_archive"));return id;
+    } catch(...) {
+        query.finish();query.exec("ROLLBACK TO linaccess_ace_archive");query.exec("RELEASE linaccess_ace_archive");throw;
+    }
+}
+AccessAttachmentCatalog loadAceAttachmentArchive(QSqlDatabase project,qint64 artifactId) {
+    QSqlQuery query(project);
+    if(!query.prepare("SELECT source_sha256,name,source_bytes,detail FROM main._la_access_artifacts WHERE id=? AND kind='ace_attachments' AND status='read_only_archive' AND format='linaccess-ace-attachments-v1' AND length(source_bytes)<=16777216"))
+        throw std::runtime_error("Anhangsarchiv nicht lesbar.");
+    query.addBindValue(artifactId);
+    if(!query.exec() || !query.next()) throw std::runtime_error("Anhangsarchiv nicht gefunden.");
+    const auto source=query.value(0).toString(),table=query.value(1).toString();const auto evidence=query.value(2).toByteArray(),digest=query.value(3).toString().toLatin1();query.finish();
+    if(digest!=QByteArray("sha256:")+QCryptographicHash::hash(evidence,QCryptographicHash::Sha256).toHex()) throw std::runtime_error("Anhangsarchiv-Prüfsumme stimmt nicht überein.");
+    return decodeStoredAceAttachmentCatalog(evidence,source,table);
 }
 
 }

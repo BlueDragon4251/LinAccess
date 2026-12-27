@@ -1,4 +1,5 @@
 #include "access_inspector.hpp"
+#include "ace_attachment_viewer.hpp"
 
 #include <QApplication>
 #include <QListWidget>
@@ -127,11 +128,14 @@ void verifyOlePackageExtraction(const QString& reference, const QString& outputD
 void verifyAceInspector(const QString& path,const QString& table,const QString& outputDirectory,const QString& independentDirectory) {
     const auto sourceHash=QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256);
     const auto evidence=linaccess::AccessCatalog(path).attachments(table);assert(evidence.columns.size()==1 && evidence.columns.front().attachments.size()==(independentDirectory.isEmpty()?3:4));
-    AccessInspector inspector(path,{});inspector.show();QApplication::processEvents();
+    const auto copy=QDir(outputDirectory).filePath("inspected.accdb");assert(QFile::copy(path,copy));
+    auto project=QSqlDatabase::addDatabase("QSQLITE",outputDirectory);project.setDatabaseName(":memory:");assert(project.open());
+    QSqlQuery sql(project);assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha256 TEXT NOT NULL,source_filename TEXT NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,format TEXT NOT NULL,detail TEXT NOT NULL,source_bytes BLOB,UNIQUE(source_sha256,kind,name,format))"));sql.finish();
+    AccessInspector inspector(copy,project);inspector.show();QApplication::processEvents();
     auto* launch=inspector.findChild<QPushButton*>("ace-attachment-inspect");assert(launch);
     for(auto* list:inspector.findChildren<QListWidget*>()) {const auto matches=list->findItems(table,Qt::MatchExactly);if(!matches.isEmpty()) list->setCurrentItem(matches.front());}
     assert(launch->isEnabled());
-    const auto destination=QDir(outputDirectory).filePath("ace-chosen.bin");bool checked=false;
+    const auto destination=QDir(outputDirectory).filePath("ace-chosen.bin");bool checked=false;qint64 archiveId=0;
     QTimer::singleShot(0,&inspector,[&] {
         auto* viewer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(viewer && viewer->objectName()=="ace-attachment-viewer");
         auto* grid=viewer->findChild<QTableWidget*>("ace-attachment-grid");auto* save=viewer->findChild<QPushButton*>("ace-attachment-save");assert(grid && grid->rowCount()==(independentDirectory.isEmpty()?3:4) && save && !save->isEnabled());
@@ -143,10 +147,23 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
         save->click();assert(readFile(destination)==expected);
         QTimer::singleShot(0,viewer,[&] {auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);picker->selectFile(destination);static_cast<QDialog*>(picker)->accept();
             QTimer::singleShot(0,viewer,[&] {auto* warning=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(warning && warning->icon()==QMessageBox::Warning);warning->accept();});});
-        save->click();assert(readFile(destination)==expected);checked=true;viewer->accept();
+                save->click();assert(readFile(destination)==expected);
+        auto* archive=viewer->findChild<QPushButton*>("ace-attachment-archive");assert(archive && archive->isEnabled());archive->click();archive->click();
+        assert(sql.exec("SELECT id,source_sha256 FROM _la_access_artifacts WHERE kind='ace_attachments'") && sql.next());archiveId=sql.value(0).toLongLong();
+        assert(archiveId>0 && sql.value(1).toString()==QString::fromLatin1(sourceHash.toHex()) && !sql.next());sql.finish();checked=true;viewer->accept();
     });
     launch->click();assert(checked && QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256)==sourceHash);
-    std::cout<<"ACE attachment Inspector verified selected file export, independent payload and overwrite protection\n";
+    inspector.close();assert(QFile::remove(copy)); // Only the disposable test copy is deleted.
+    const auto archived=linaccess::loadAceAttachmentArchive(project,archiveId);assert(archived.sourceEvidence==evidence.sourceEvidence && archived.columns.front().attachments.front().data.payload==evidence.columns.front().attachments.front().data.payload);
+    const auto offlinePath=QDir(outputDirectory).filePath("ace-offline.bin");
+    QTimer::singleShot(0,[&] {auto* viewer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(viewer && viewer->objectName()=="ace-attachment-viewer");
+        assert(!viewer->findChild<QPushButton*>("ace-attachment-archive"));auto* grid=viewer->findChild<QTableWidget*>("ace-attachment-grid");auto* save=viewer->findChild<QPushButton*>("ace-attachment-save");assert(grid && save);grid->setCurrentCell(0,4);grid->selectRow(0);
+        QTimer::singleShot(0,viewer,[&] {auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);picker->selectFile(offlinePath);static_cast<QDialog*>(picker)->accept();});
+        save->click();viewer->accept();});
+    linaccess::showAceAttachmentViewer(nullptr,archived);assert(readFile(offlinePath)==readFile(destination));
+    assert(sql.exec("UPDATE _la_access_artifacts SET detail='invalid digest' WHERE kind='ace_attachments'"));
+    bool refused=false;try {(void)linaccess::loadAceAttachmentArchive(project,archiveId);}catch(const std::exception&) {refused=true;}assert(refused);
+    project.close();std::cout<<"ACE Inspector and offline project archive verified exact payload, overwrite and checksum guards\n";
 }
 
 }
