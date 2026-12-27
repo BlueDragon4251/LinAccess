@@ -33,6 +33,87 @@ void testRecordsetNavigation() {
     auto db=QSqlDatabase::addDatabase("QSQLITE","recordset-navigation"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db); assert(query.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,label TEXT)"));
     assert(query.exec("INSERT INTO records VALUES(1,'first'),(2,'second'),(3,'third')"));
+    // A real source change commits only the old form's validated record,
+    // brings up the first record of the new source, and restores the previous
+    // source on a preparation or execution failure.
+    {
+        assert(query.exec("CREATE TABLE source_first(id INTEGER PRIMARY KEY,label TEXT)"));
+        assert(query.exec("INSERT INTO source_first VALUES(1,'first-a'),(2,'first-b')"));
+        assert(query.exec("CREATE TABLE source_second(id INTEGER PRIMARY KEY,label TEXT)"));
+        assert(query.exec("INSERT INTO source_second VALUES(1,'second-a'),(2,'second-b')"));query.finish();
+        const QByteArray sourceLayout=R"FORM(Begin Form
+RecordSource ="source_first"
+BeforeUpdate ="[Event Procedure]"
+OnCurrent="[Event Procedure]"
+Begin Section
+Height =900
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Locked =-1
+End
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+Top =400
+End
+End
+End
+)FORM";
+        const QByteArray sourceCode=R"VBA(Sub Form_BeforeUpdate(Cancel As Integer)
+If Me!label="blocked" Then Cancel=True
+If Me!label="schema-change" Then CurrentDb.Execute "CREATE TABLE source_generation_marker(v INTEGER)"
+End Sub
+Sub Form_Current()
+Me.Tag=Me.RecordSource
+End Sub
+Sub ChooseQuery()
+Me.RecordSource="SELECT id,label FROM source_first WHERE id=2"
+End Sub
+Sub ChooseSecond()
+RecordSource="source_second"
+End Sub
+Sub ShadowRecordSource()
+Dim RecordSource As String
+RecordSource="local-only"
+Me.Tag=RecordSource
+End Sub
+)VBA";
+        AccessFormPreview switching("source-changing form",sourceLayout,sourceCode,db);switching.show();switching.activateWindow();QApplication::processEvents();
+        auto root=makePreviewFormObject(switching);auto controls=makePreviewControlsObject(switching);
+        auto label=controls->member("Item",{VbaValue::string("label")}).object;
+        auto* editor=switching.findChild<QLineEdit*>("access-control-label");auto* selector=switching.findChild<QComboBox*>("access-record-selector");
+        assert(switching.hasDataSource() && editor && selector && editor->text()=="first-a");
+        const auto get=[&](const QString& table,int id){assert(query.prepare("SELECT label FROM "+table+" WHERE id=?"));query.addBindValue(id);assert(query.exec() && query.next());const auto value=query.value(0).toString();query.finish();return value;};
+        auto held=root->member("Recordset",{}).object->member("Fields",{VbaValue::string("label")}).object;
+        label->assign("Value",VbaValue::string("pending"));
+        int error=0;try {root->assign("RecordSource",VbaValue::string("SELECT id FROM source_first"));}catch(const VbaRuntimeError& err){error=err.number;}
+        assert(error==3265 && get("source_first",1)=="first-a" && root->member("RecordSource",{}).asText()=="source_first" && editor->text()=="pending");
+        label->assign("Value",VbaValue::string("blocked"));error=0;
+        try {root->assign("RecordSource",VbaValue::string("source_second"));}catch(const VbaRuntimeError& err){error=err.number;}
+        assert(error==2501 && editor->text()=="blocked" && get("source_first",1)=="first-a");
+        label->assign("Value",VbaValue::string("schema-change"));error=0;
+        try {root->assign("RecordSource",VbaValue::string("source_second"));}catch(const VbaRuntimeError& err){error=err.number;}
+        assert(error==3420 && root->member("RecordSource",{}).asText()=="source_first" && get("source_first",1)=="schema-change");
+        label->assign("Value",VbaValue::string("saved-first"));std::vector<VbaValue> args;
+        assert(switching.executeProcedure("ChooseQuery",args).status==VbaExecutionStatus::Completed);
+        assert(get("source_first",1)=="saved-first" && editor->text()=="first-b" && editor->isReadOnly() && selector->currentIndex()==1);
+        assert(root->member("Tag",{}).asText()=="SELECT id,label FROM source_first WHERE id=2");
+        selector->setCurrentIndex(0);assert(selector->currentIndex()==1);
+        error=0;try {(void)held->scalarValue();}catch(const VbaRuntimeError& err){error=err.number;}assert(error==3420);
+        assert(switching.executeProcedure("ShadowRecordSource",args).status==VbaExecutionStatus::Completed);
+        assert(root->member("RecordSource",{}).asText()=="SELECT id,label FROM source_first WHERE id=2" && root->member("Tag",{}).asText()=="local-only");
+        assert(switching.executeProcedure("ChooseSecond",args).status==VbaExecutionStatus::Completed);
+        if(editor->isReadOnly() || editor->text()!="second-a" || root->member("Tag",{}).asText()!="source_second")
+            std::cerr<<"Synthetic source switch: readonly="<<editor->isReadOnly()<<" text="<<editor->text().toStdString()<<" source="<<root->member("RecordSource",{}).asText()<<" tag="<<root->member("Tag",{}).asText()<<"\n";
+        assert(!editor->isReadOnly() && editor->text()=="second-a" && root->member("Tag",{}).asText()=="source_second");
+        label->assign("Value",VbaValue::string("saved-second"));root->assign("Dirty",VbaValue::logical(false));
+        assert(get("source_second",1)=="saved-second" && get("source_first",2)=="first-b");
+        selector->setCurrentIndex(2);assert(editor->text()=="second-b");
+        error=0;try {root->assign("RecordSource",VbaValue::string("SELECT id,CInt(label) AS label FROM source_first"));}catch(const VbaRuntimeError& err){error=err.number;}
+        assert(error!=0 && switching.hasDataSource() && root->member("RecordSource",{}).asText()=="source_second" && editor->text()=="second-b" && selector->currentIndex()==2);
+        assert(get("source_first",1)=="saved-first" && get("source_second",1)=="saved-second" && switching.close());
+    }
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"
 BeforeUpdate ="[Event Procedure]"

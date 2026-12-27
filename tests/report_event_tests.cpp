@@ -130,10 +130,10 @@ End
 End
 )REPORT";
         const QByteArray dynamicCode=R"VBA(Sub Report_Open(Cancel As Integer)
-RecordSource = "records"
-If Me.RecordSource <> "records" Then Err.Raise 5
-Me.RecordSource = "ranked"
+RecordSource = "ranked"
 If Me.RecordSource <> "ranked" Then Err.Raise 5
+Me.RecordSource = "records"
+If Me.RecordSource <> "records" Then Err.Raise 5
 Me.RecordSource = "SELECT id,name FROM records WHERE id=2"
 Dim missingError As Long, actionError As Long
 On Error Resume Next

@@ -100,3 +100,19 @@ Modeless increment validation: Release build, all 18 CTests passed (75.58 s),
 fresh .deb payload and executable Build ID checked, four original SHA-256 checks
 passed. GUI-disabled runtime code is unchanged from the preceding verified core
 build. Debian 12/Ubuntu remote CI results remain unverified here.
+
+### Runtime form RecordSource changes (bounded)
+
+VBA can set a flat form's RecordSource to another physical user table or a
+read-only SELECT/saved query. The candidate's fields, current filter/sort,
+scope and physical row identity (for direct tables) are checked before
+committing the old record. Cancelled or invalid old-record validation leaves
+the source unchanged. The source and main schema generation are rechecked
+after validation. A successful old-record save is not undone by a later
+source-generation refusal. The first record of a successful new source is selected, and the previous
+source/position are reloaded on candidate execution failure. Query-backed
+sources are read-only and cannot select a virtual new-record row. Previously
+held direct recordset fields remain stale after requery. This does not grant
+write support to editable query projections, internal/shadowed tables or ACE
+attachment archives, nor cover linked subforms, DataEntry sessions, new
+parameter prompts from VBA, unbound source clearing or arbitrary reentrancy.

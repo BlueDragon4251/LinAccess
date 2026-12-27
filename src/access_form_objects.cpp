@@ -1386,6 +1386,12 @@ public:
             auto& finalDocument=checked();if(!duringOpen(finalDocument) || finalDocument.recordParameters_) throw linaccess::VbaRuntimeError(3420,"Report source context changed");
             finalDocument.layout_.recordSource=candidate;return;
         }
+        if(!report_ && key=="recordsource") {
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null RecordSource");
+            const auto candidate=text(linaccess::coerceVbaModuleValue(scalar,"string").asText());
+            checked().setRecordSourceState(candidate);return;
+        }
         if(key=="modal" || key=="popup") throw linaccess::VbaRuntimeError(3251,"Runtime Modal/PopUp mutation is not implemented");
         if(key=="visible") {
             const auto scalar=linaccess::scalarVbaValue(value);

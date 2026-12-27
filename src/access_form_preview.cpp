@@ -47,6 +47,7 @@
 #include "vba_qt_value.hpp"
 #include "native_schema_editor.hpp"
 #include "access_query.hpp"
+#include "access_table_import.hpp"
 #include "access_value_list.hpp"
 #include "access_autonumber.hpp"
 #include "access_format.hpp"
@@ -813,7 +814,7 @@ public:
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dirty")
             throw linaccess::VbaRuntimeError(438,"Report member unsupported");
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") {makePreviewFormObject(preview_)->assign("DateGrouping",value);return;}
-        if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="recordsource") {makePreviewFormObject(preview_)->assign("RecordSource",value);return;}
+        if (key=="recordsource") {makePreviewFormObject(preview_)->assign("RecordSource",value);return;}
         if (key == "dataentry" || key == "modal" || key == "popup" || key == "orderby" || key == "orderbyon" || key == "visible" || key == "caption" || key=="tag" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") { makePreviewFormObject(preview_)->assign(key.toUtf8().toStdString(),value); return; }
         if (key == "selheight" || key == "name" || key == "recordsource" || key == "newrecord" || key == "currentrecord" || key=="openargs")
             throw linaccess::VbaRuntimeError(438,"Form property is read-only");
@@ -823,6 +824,7 @@ public:
     }
     void setField(std::string_view name, std::optional<std::string> value) override {
         const auto key = QString::fromUtf8(name.data(),name.size()).toCaseFolded();
+        if(key=="recordsource") {makePreviewFormObject(preview_)->assign("RecordSource",value?linaccess::VbaValue::string(*value):linaccess::VbaValue{});return;}
         if(key=="dataentry" || key=="modal" || key=="popup") throw linaccess::VbaRuntimeError(3251,"Runtime Modal/PopUp mutation is not implemented");
         if(key=="currentrecord" || key=="openargs") throw linaccess::VbaRuntimeError(438,"Form property is read-only");
         if (key == "dirty") {
@@ -1188,7 +1190,7 @@ private:
     std::vector<bool> moduleScopes_;
     static bool recordProperty(std::string_view name) {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
-        return key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
+        return key=="recordsource" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
     }
     bool instanceScope() const { return moduleScopes_.empty() || moduleScopes_.back(); }
     void requireInstance() const { if (!instanceScope()) throw linaccess::VbaRuntimeError(438,"Me is unavailable in a standard module"); }
@@ -2435,6 +2437,11 @@ void AccessFormPreview::loadRecords() {
     int selected = wasNew ? 0 : !oldId.isNull() ? rowIds_.indexOf(oldId)+1
         : oldIndex > 0 ? qMin(oldIndex,recordSelector_->count()-1) : recordSelector_->count() > 1 ? 1 : 0;
     if (selected <= 0 && !wasNew && recordSelector_->count() > 1) selected = 1;
+    if(auto* model=qobject_cast<QStandardItemModel*>(recordSelector_->model());model && model->item(0)) {
+        const bool available=layout_.kind==linaccess::AccessDocumentKind::Form && dataSourceAvailable_ && directTable_ && layout_.allowAdditions;
+        model->item(0)->setEnabled(available);
+        if(!source.isEmpty() && !available) model->item(0)->setText("(Kein Datensatz)");
+    }
     recordSelector_->setCurrentIndex(selected);
     currentRecordIndex_ = selected; initialized_ = true;
     recordSelector_->blockSignals(false);
@@ -2459,9 +2466,85 @@ void AccessFormPreview::verifyPreparedReportSource() const {
     linaccess::verifyNativeDocumentParameters(db_,source,recordParameters_);
 }
 
+void AccessFormPreview::setRecordSourceState(const QString& requested) {
+    using linaccess::VbaRuntimeError;
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw VbaRuntimeError(438,"Form RecordSource requires a form");
+    if(closed_ || openCancelled_ || !db_.isOpen()) throw VbaRuntimeError(3420,"Form source is unavailable");
+    if(changingRecordSource_ || changingOrder_ || changingFilter_ || changingDataEntry_ || recordCommandRunning_ || saving_ || loading_ || navigating_ || closing_ || insertionEventRunning_ || !validatingControl_.isEmpty())
+        throw VbaRuntimeError(3251,"Reentrant form RecordSource changes are unsupported");
+    if(layout_.dataEntry || !subforms_.isEmpty()) throw VbaRuntimeError(3251,"RecordSource changes require a flat form outside DataEntry mode");
+    const auto candidate=requested.trimmed();
+    if(candidate.isEmpty() || candidate.size()>32768 || !candidate.isValidUtf16() || candidate.contains(QChar::Null))
+        throw VbaRuntimeError(3251,"Native form RecordSource requires a bounded bound selection source");
+    if(recordParameters_ && candidate!=layout_.recordSource.trimmed())
+        throw VbaRuntimeError(3251,"Cannot change a form source with active parameter bindings");
+    struct Prepared {QString sql,identity;QStringList columns;QVector<QString> types;qlonglong schemaVersion{};};
+    const auto prepare=[&] {
+        Prepared result;
+        if(db_.tables(QSql::Tables).contains(candidate,Qt::CaseInsensitive)) {
+            if(candidate.startsWith("_la_",Qt::CaseInsensitive) || candidate.startsWith("sqlite_",Qt::CaseInsensitive))
+                throw VbaRuntimeError(3251,"Internal table is not a form record target");
+            QSqlQuery check(db_);
+            if(!check.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE")) throw VbaRuntimeError(3146,"Form source scope unavailable");
+            check.addBindValue(candidate);if(!check.exec()) throw VbaRuntimeError(3146,"Form source scope unavailable");
+            if(check.next()) throw VbaRuntimeError(3251,"Shadowed form source unsupported");check.finish();
+            if(!check.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE")) throw VbaRuntimeError(3146,"Form table scope unavailable");
+            check.addBindValue(candidate);if(!check.exec() || !check.next()) throw VbaRuntimeError(3251,"Physical form table unavailable");check.finish();
+            try {if(linaccess::aceAttachmentTableArchive(db_,candidate)) throw VbaRuntimeError(3251,"ACE attachment snapshot is read-only");}
+            catch(const VbaRuntimeError&) {throw;}catch(const std::exception&) {throw VbaRuntimeError(3251,"ACE snapshot protection could not be verified");}
+            const auto schema=db_.record(candidate);
+            for(const auto* name:{"rowid","_rowid_","oid"}) {
+                bool shadowed=false;for(int i=0;i<schema.count();++i) if(schema.fieldName(i).compare(name,Qt::CaseInsensitive)==0) shadowed=true;
+                if(shadowed) continue;
+                if(check.prepare("SELECT "+sqlIdentifier(candidate)+'.'+sqlIdentifier(name)+" FROM main."+sqlIdentifier(candidate)+" LIMIT 0")) {result.identity=name;break;}
+            }
+            if(result.identity.isEmpty()) throw VbaRuntimeError(3251,"Candidate form has no supported physical row identity");
+        }
+        auto plan=controlSourcePlan(db_,candidate);
+        if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Form RecordSource requires a read-only selection");
+        if(recordParameters_ && plan.source!=recordParameters_->source) throw VbaRuntimeError(3420,"Parameterized record source changed");
+        if(!recordParameters_ && !plan.parameters.isEmpty()) throw VbaRuntimeError(3061,"New form source requires unsupplied parameters");
+        result.sql=plan.source;
+        if(filterOn_ && !filter_.trimmed().isEmpty())plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
+        if(orderByOn_ && !orderBy_.trimmed().isEmpty())plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_);
+        result.columns=linaccess::accessQueryColumns(db_,plan,&result.types);
+        if(result.columns.isEmpty() || result.columns.size()>2000) throw VbaRuntimeError(3251,"Candidate form fields unavailable");
+        QSet<QString> keys;for(const auto& column:result.columns){if(column.isEmpty() || keys.contains(column.toCaseFolded()))throw VbaRuntimeError(3251,"Ambiguous candidate form fields");keys.insert(column.toCaseFolded());}
+        for(const auto& control:layout_.controls) {
+            const auto source=control.controlSource.trimmed();if(source.isEmpty() || source.startsWith('='))continue;
+            if(columnIndex(source,result.columns)<0)throw VbaRuntimeError(3265,"Direct form bound field unavailable in candidate source");
+        }
+        QSqlQuery generation(db_);
+        if(!generation.exec("PRAGMA main.schema_version") || !generation.next())throw VbaRuntimeError(3146,"Form source schema generation unavailable");
+        result.schemaVersion=generation.value(0).toLongLong();generation.finish();
+        return result;
+    };
+    const auto original=layout_.recordSource;const auto project=db_.databaseName();
+    const auto before=prepare();QScopedValueRollback<bool> changing(changingRecordSource_,true);
+    if(!saveRecord())throw VbaRuntimeError(2501,"RecordSource change cancelled by record validation");
+    if(closed_ || openCancelled_ || !db_.isOpen() || db_.databaseName()!=project || layout_.recordSource!=original)throw VbaRuntimeError(3420,"Form source context changed");
+    const auto current=prepare();
+    if(current.sql!=before.sql || current.identity!=before.identity || current.columns!=before.columns || current.types!=before.types || current.schemaVersion!=before.schemaVersion)throw VbaRuntimeError(3420,"Candidate source changed during record validation");
+    const auto oldIndex=currentRecordIndex_;const auto oldId=oldIndex>0 && oldIndex<=rowIds_.size()?rowIds_[oldIndex-1]:QVariant{};
+    layout_.recordSource=candidate;currentRecordIndex_=-1;loadRecords();
+    if(!dataSourceAvailable_) {
+        const auto failure=dataSourceErrorNumber_?dataSourceErrorNumber_:3146;
+        layout_.recordSource=original;currentRecordIndex_=-1;loadRecords();
+        if(!dataSourceAvailable_ && !original.trimmed().isEmpty())throw VbaRuntimeError(3420,"Candidate source failed and previous source could not be reloaded");
+        if(dataSourceAvailable_) {
+            const auto restoreIndex=oldIndex==0 && directTable_ && layout_.allowAdditions ? 0 : !oldId.isNull()?rowIds_.indexOf(oldId)+1:qMin(oldIndex,recordSelector_->count()-1);
+            if(restoreIndex>=0 && restoreIndex<recordSelector_->count() && (restoreIndex>0 || oldIndex==0)) {
+                const QSignalBlocker block(recordSelector_);recordSelector_->setCurrentIndex(restoreIndex);currentRecordIndex_=restoreIndex;loadRecord();
+            }
+        }
+        throw VbaRuntimeError(failure,"Candidate RecordSource failed; previous source restored");
+    }
+    if(opened_ && initialCurrentDispatched_)(void)formEvent("OnCurrent","Form_Current");
+}
+
 void AccessFormPreview::setDataEntryState(bool enabled) {
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"DataEntry requires a form");
-    if(recordCommandRunning_ || changingDataEntry_ || changingFilter_ || changingOrder_)
+    if(recordCommandRunning_ || changingRecordSource_ || changingDataEntry_ || changingFilter_ || changingOrder_)
         throw linaccess::VbaRuntimeError(3251,"Reentrant DataEntry transition unsupported");
     const bool bound=!layout_.recordSource.trimmed().isEmpty();
     if(enabled && layout_.allowAdditions && bound && !directTable_) throw linaccess::VbaRuntimeError(3251,"Native DataEntry requires a direct table source");
@@ -2503,7 +2586,7 @@ void AccessFormPreview::setAdditionPolicy(bool enabled) {
 
 void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"OrderBy requires a form");
-    if(recordCommandRunning_ || changingOrder_ || changingFilter_) throw linaccess::VbaRuntimeError(3251,"Reentrant record sorting unsupported");
+    if(recordCommandRunning_ || (changingRecordSource_ && loading_) || changingOrder_ || changingFilter_) throw linaccess::VbaRuntimeError(3251,"Reentrant record sorting unsupported");
     const bool reload=orderByOn_!=enabled || (enabled && orderBy_!=orderBy);
     if(!reload || (!enabled && layout_.recordSource.trimmed().isEmpty())) { orderBy_=orderBy; orderByOn_=enabled; return; }
     if(layout_.recordSource.trimmed().isEmpty() || !dataSourceAvailable_) throw linaccess::VbaRuntimeError(3251,"Sort source unavailable");
@@ -2526,7 +2609,7 @@ void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
 }
 
 void AccessFormPreview::setFilterState(const QString& filter,bool enabled) {
-    if (recordCommandRunning_ || changingOrder_) throw linaccess::VbaRuntimeError(3251,"Filter change during record/sort command unsupported");
+    if (recordCommandRunning_ || (changingRecordSource_ && loading_) || changingOrder_) throw linaccess::VbaRuntimeError(3251,"Filter change during record/sort command unsupported");
     const bool reload=filterOn_!=enabled || (enabled && filter_!=filter);
     if (reload && changingFilter_) throw linaccess::VbaRuntimeError(3251,"Reentrant filter change unsupported");
     if (reload && !enabled && layout_.recordSource.trimmed().isEmpty()) {
@@ -2817,7 +2900,7 @@ bool AccessFormPreview::saveRecord() {
 }
 
 void AccessFormPreview::selectRecord(int target) {
-    if (recordCommandRunning_ || (target==0 && !layout_.allowAdditions)) {
+    if (recordCommandRunning_ || (target==0 && (!layout_.allowAdditions || (layout_.kind==linaccess::AccessDocumentKind::Form && !layout_.recordSource.trimmed().isEmpty() && !directTable_)))) {
         const QSignalBlocker blocked(recordSelector_); recordSelector_->setCurrentIndex(currentRecordIndex_); return;
     }
     if (navigating_ || loading_ || target == currentRecordIndex_) return;
