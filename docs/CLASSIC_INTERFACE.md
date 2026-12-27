@@ -93,6 +93,52 @@ launch held the original file unchanged, with bad/missing paths refused.
 The local execution environment could not establish an X11 listening
 socket; the existing CI package workflow adds a disposable Xvfb check
 of the actual installed executable's mapped project window and unchanged
-synthetic source file (with a deliberate would-write AutoExec). This
-installed visible-window case awaits CI. Full blank-project multi-object
-authoring and Windows file-format parity remain separate open scopes.
+synthetic source file (with a deliberate would-write AutoExec).
+The first CI run (52082815105) passed all 49 existing tests on each
+Linux distribution and the package/backend checks, but did not find the
+installed project's mapped window using the legacy X11 title search.
+The smoke now reads the UTF-8 EWMH title and matches the launching process
+PID, still requiring an independently observed IsViewable map state; on
+failure it prints only the isolated synthetic X11 window diagnostics.
+The updated installed-X11 result awaits CI. A real desktop file-manager
+click, default-association selection and Windows file-format parity
+are still separate acceptance cases.
+
+## Authoring a native multi-object project
+
+A physical conventional `id` field is now offered in the Formulardesigner
+instead of being excluded from its field list. For a new form it is
+initially unchecked, so existing defaults are unchanged. Authors can
+select it and save that selection; real AutoNumber fields remain
+read-only in the bound runtime. The normal design, caption and geometry
+undo/redo tests still exercise the actual designer.
+
+With a saved native query selected, **Ansicht → Abfrage als
+schreibgeschütztes Datenblatt öffnen** opens its data in a separate
+document using the existing read-only query-object path. It requests
+declared parameters, does not create a result tab on cancelled input,
+and rejects action/make-table queries before execution. Double-clicking
+the query still opens the design editor. Read-only result viewing is
+not general updatable-query compatibility.
+
+The extended existing mainwindow_documents test creates a brand-new
+project through File → New and the real native designers, creates two
+tables with an enforced foreign key, stores a parameterized joined
+query, edits a Currency field through a bound form (including a
+cancelled negative update), and saves a grouped report. It closes the
+project, reopens it from disk, checks the exact 4004, 2002 and 3003
+ten-thousandth units plus the Null and text distinctions, executes the
+stored query with its actual parameter dialog, and verifies the
+rendered group totals 0.6006 and 0.3003 and report total 0.9009 over
+four rows. The automatically allocated ID is visible and read-only.
+No imported fixture or direct catalog insertion provides these objects.
+The existing mainwindow_documents (23.84 s) and access_2003_layouts
+(19.50 s) passed locally. An independent SQLite reader confirmed the
+persisted source rows, foreign key and object catalog.
+
+CI additionally supplies that closed synthetic project to the installed
+GUI smoke, after the separate would-write AutoExec bypass fixture. The
+script checks its project window and SHA-256, then independently verifies
+the rows and relationships. Only the DEB is uploaded; the authored test
+project stays in the build workspace. This is a bounded native authoring
+workflow, not complete Access object authoring, layout, or format parity.

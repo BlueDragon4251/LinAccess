@@ -3120,6 +3120,168 @@ End Function)VBA"}});
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='module' AND name='RepeatPredicates'"));
 }
 
+// Author one independent native application through the real MainWindow
+// dialogs, not by inserting object definitions directly into the catalog.
+void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());
+    const auto project=directory.filePath("Authored application.linaccess");
+    const auto oldProject=db.databaseName();
+    action(window,"Alle schließen")->trigger();dispose();
+    QTimer::singleShot(0,&window,[&] {auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(picker);picker->selectFile(project);static_cast<QDialog*>(picker)->accept();});
+    action(window,"Neu")->trigger();
+    assert(db.isOpen() && db.databaseName()==project);
+    QSqlQuery check(db);
+    auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);
+    const auto find=[&](const QString& kind,const QString& name) {
+        QTreeWidgetItem* result=nullptr;
+        for(QTreeWidgetItemIterator it(explorer);*it;++it) if((*it)->data(0,Qt::UserRole).toString()==kind && (*it)->text(0)==name) {assert(!result);result=*it;}
+        assert(result);explorer->setCurrentItem(result);return result;
+    };
+    const auto open=[&](const QString& kind,const QString& name) {
+        auto* item=find(kind,name);assert(QMetaObject::invokeMethod(explorer,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,item),Q_ARG(int,0)));QApplication::processEvents();
+    };
+    const auto table=[&](const QString& title,const QList<QPair<QString,QString>>& fields) {
+        QTimer::singleShot(0,&window,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-table-designer");
+            dialog->findChild<QLineEdit*>("native-table-name")->setText(title);
+            auto* grid=dialog->findChild<QTableWidget*>("native-table-fields");
+            for(int i=0;i<fields.size();++i) {
+                if(i) dialog->findChild<QPushButton*>("native-table-add-field")->click();
+                grid->item(i,0)->setText(fields[i].first);
+                qobject_cast<QComboBox*>(grid->cellWidget(i,1))->setCurrentText(fields[i].second);
+            }
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+        });
+        action(window,"+ Tabelle")->trigger();assert(db.tables().contains(title));
+    };
+    table("author_parent",{{"label","TEXT"}});
+    table("author_detail",{{"parent_id","INTEGER"},{"amount","CURRENCY"},{"note","TEXT"}});
+    find("table","author_parent");
+    QTimer::singleShot(0,&window,[&] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-relation-designer");
+        dialog->findChild<QComboBox*>("native-relation-parent")->setCurrentText("author_parent");
+        dialog->findChild<QComboBox*>("native-relation-child")->setCurrentText("author_detail");
+        dialog->findChild<QLineEdit*>("native-relation-name")->setText("AuthorRelation");
+        auto* grid=dialog->findChild<QTableWidget*>("native-relation-fields");assert(grid && grid->rowCount()==1);
+        qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("id");
+        qobject_cast<QComboBox*>(grid->cellWidget(0,1))->setCurrentText("parent_id");
+        assert(dialog->findChild<QCheckBox*>("native-relation-integrity")->isChecked());
+        dialog->findChild<QPushButton*>("native-relation-create")->click();
+        assert(dialog->findChild<QTableWidget*>("native-relation-list")->rowCount()==1);dialog->reject();
+    });
+    window.findChild<QAction*>("native-relations-edit")->trigger();
+    assert(check.exec("PRAGMA foreign_key_list(author_detail)") && check.next() && check.value(2).toString()=="author_parent");check.finish();
+
+    const QString query="PARAMETERS minimum Currency; SELECT d.id,d.amount,p.label FROM author_detail AS d INNER JOIN author_parent AS p ON d.parent_id=p.id WHERE d.amount>=minimum ORDER BY d.id";
+    QTimer::singleShot(0,&window,[&] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-query-designer");
+        auto* editor=dialog->findChild<QPlainTextEdit*>("native-query-sql");
+        auto* run=dialog->findChild<QPushButton*>("native-query-run");assert(editor && run);
+        for(const auto* insert:{"INSERT INTO author_parent(label) VALUES('North')","INSERT INTO author_parent(label) VALUES('South')",
+            "INSERT INTO author_detail(parent_id,amount,note) VALUES(1,CCur('0.1001'),'alpha')",
+            "INSERT INTO author_detail(parent_id,amount,note) VALUES(1,CCur('0.2002'),NULL)",
+            "INSERT INTO author_detail(parent_id,amount,note) VALUES(2,CCur('0.3003'),'beta')",
+            "INSERT INTO author_detail(parent_id,amount,note) VALUES(2,NULL,'missing')"}) {
+            editor->setPlainText(insert);run->click();
+        }
+        dialog->findChild<QLineEdit*>("native-query-name")->setText("Author amounts");editor->setPlainText(query);
+        dialog->findChild<QPushButton*>("native-query-save")->click();
+    });
+    action(window,"+ Abfrage")->trigger();
+    assert(check.exec("SELECT COUNT(*) FROM author_detail") && check.next() && check.value(0).toInt()==4);check.finish();
+    assert(!check.exec("INSERT INTO author_detail(parent_id,amount) VALUES(999,0)"));check.finish();
+    QTimer::singleShot(0,&window,[&] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-designer");
+        dialog->findChild<QLineEdit*>("native-form-name")->setText("Author entry");
+        dialog->findChild<QComboBox*>("native-form-source")->setCurrentText("author_detail");
+        auto* fields=dialog->findChild<QListWidget*>("native-form-fields");assert(fields && fields->count()==4 && fields->item(3)->data(Qt::UserRole).toString()=="id" && fields->item(3)->checkState()==Qt::Unchecked);
+        fields->item(3)->setCheckState(Qt::Checked);
+        dialog->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText(
+            "Private Sub Form_BeforeUpdate(Cancel As Integer)\nIf Me!amount < 0 Then Cancel = True\nEnd Sub\n"
+            "Private Sub Form_AfterUpdate()\nMe.Tag = \"saved-entry\"\nEnd Sub\n");
+        dialog->findChild<QPushButton*>("native-form-save")->click();
+    });
+    action(window,"+ Formular")->trigger();
+    const auto locate=[&](const QString& name) {
+        QPointer<AccessFormPreview> result;
+        for(const auto& item:AccessFormPreview::projectDocuments(db)) if(item && item->documentName()==name) {assert(!result);result=item;}
+        assert(result);return result;
+    };
+    open("form","Author entry");auto form=locate("Author entry");
+    auto* amount=form->findChild<QLineEdit*>("access-control-amount");
+    auto* id=form->findChild<QLineEdit*>("access-control-id");
+    auto* save=form->findChild<QPushButton*>("access-save-record");
+    assert(amount && id && id->isReadOnly() && save && id->text()=="1");
+    amount->setFocus();amount->selectAll();QTest::keyClicks(amount,"-0.5005");QTest::mouseClick(save,Qt::LeftButton);
+    assert(check.exec("SELECT amount FROM author_detail WHERE id=1") && check.next() && qtFieldValue(check.value(0),"CURRENCY_REAL").currencyUnits==1001);check.finish();
+    assert(form->hasUnsavedChanges());(void)makePreviewFormObject(*form)->member("Undo",{});
+    amount->setFocus();amount->selectAll();QTest::keyClicks(amount,"0.4004");QTest::mouseClick(save,Qt::LeftButton);
+    assert(form->eventResult("AfterUpdate") && form->eventResult("AfterUpdate")->status==VbaExecutionStatus::Completed);
+    assert(makePreviewFormObject(*form)->member("Tag",{}).asText()=="saved-entry");
+    assert(check.exec("SELECT amount FROM author_detail WHERE id=1") && check.next() && qtFieldValue(check.value(0),"CURRENCY_REAL").currencyUnits==4004);check.finish();
+    assert(form->close());dispose();
+    QTimer::singleShot(0,&window,[&] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-report-designer");
+        dialog->findChild<QLineEdit*>("native-report-name")->setText("Author report");
+        dialog->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT parent_id,amount,note FROM author_detail ORDER BY id");
+        dialog->findChild<QLineEdit*>("native-report-footer-expression")->setText(R"EXPR(="TOTAL:" & CStr(Sum([amount])) & ":" & CStr(Count(*)))EXPR");
+        QTimer::singleShot(0,dialog,[&] {
+            auto* groups=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(groups && groups->objectName()=="native-report-group-designer");
+            groups->findChild<QPushButton*>("native-report-group-add")->click();
+            auto* grid=groups->findChild<QTableWidget*>("native-report-groups-list");
+            qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("parent_id");
+            qobject_cast<QLineEdit*>(grid->cellWidget(0,3))->setText(R"EXPR(="GROUP:" & CStr(Sum([amount])))EXPR");
+            groups->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        dialog->findChild<QPushButton*>("native-report-group-design")->click();
+        dialog->findChild<QPushButton*>("native-report-save")->click();
+    });
+    action(window,"+ Bericht")->trigger();
+    // Close/reopen before evaluating the saved query and report. This ensures
+    // the whole application runs from durable definitions rather than drafts.
+    openProject(window,oldProject);
+    assert(window.openNativeProjectFile(project) && db.databaseName()==project);
+    assert(check.exec("SELECT id,amount,note FROM author_detail ORDER BY id"));
+    const QList<qint64> expected{4004,2002,3003};
+    for(int i=0;i<expected.size();++i) {assert(check.next() && check.value(0).toInt()==i+1 && qtFieldValue(check.value(1),"CURRENCY_REAL").currencyUnits==expected[i]);assert(check.isNull(2)==(i==1));}
+    assert(check.next() && check.value(0).toInt()==4 && check.isNull(1) && !check.next());check.finish();
+    find("query","Author amounts");
+    auto* resultAction=window.findChild<QAction*>("native-query-open-readonly");assert(resultAction && resultAction->isEnabled());
+    auto* tabs=window.findChild<QTabWidget*>();assert(tabs);const auto previousTabs=tabs->count();
+    QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input);input->reject();});
+    resultAction->trigger();assert(tabs->count()==previousTabs);
+    QTimer::singleShot(0,&window,[&] {
+        auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input);input->setTextValue("0.3");input->accept();
+    });
+    resultAction->trigger();assert(tabs->count()==previousTabs+1 && tabs->currentWidget());
+    auto* out=tabs->currentWidget()->findChild<QTableView*>("native-query-view");assert(out && out->model()->rowCount()==2);
+    assert(out->model()->index(0,0).data().toInt()==1 && out->model()->index(1,0).data().toInt()==3);
+    assert(out->model()->index(0,2).data().toString()=="North" && out->model()->index(1,2).data().toString()=="South");
+    open("report","Author report");auto report=locate("Author report");
+    const auto total=makePreviewControlsObject(*report)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{});
+    assert(total.asText()=="TOTAL:0.9009:4");
+    const auto pdf=directory.filePath("author.pdf");assert(report->exportReportPdf(pdf));
+    const auto reader=QStandardPaths::findExecutable("pdftotext");
+    if(!reader.isEmpty()) {
+        QProcess text;text.start(reader,{"-layout",pdf,"-"});assert(text.waitForFinished(10000) && text.exitCode()==0);
+        const auto output=QString::fromUtf8(text.readAllStandardOutput());
+        assert(output.count("GROUP:0.6006")==1 && output.count("GROUP:0.3003")==1 && output.count("TOTAL:0.9009:4")==1);
+    }
+    assert(report->close());dispose();
+    open("form","Author entry");form=locate("Author entry");assert(form->hasDataSource());
+    assert(form->findChild<QLineEdit*>("access-control-amount")->text()=="0.4004");
+    assert(form->close());dispose();
+    action(window,"Alle schließen")->trigger();dispose();
+    openProject(window,oldProject);
+    const auto exported=qEnvironmentVariable("LINACCESS_AUTHORED_PROJECT_OUTPUT");
+    if(!exported.isEmpty()) {
+        // Only the synthetic project authored above, after its connection
+        // has been closed. Never overwrite an existing destination.
+        assert(QFileInfo(exported).isAbsolute() && QFile::copy(project,exported));
+    }
+}
+
 void testNativeAutoExec(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;const auto original=db.databaseName();assert(original!=":memory:");QTemporaryDir temporary;assert(temporary.isValid());const auto path=temporary.filePath("startup.linaccess");
     {
@@ -4711,6 +4873,7 @@ End Sub
         }
     }
 
+    exerciseAuthoredApplication(window,db);phase("integrated authored application");
     assert(window.close()); dispose();phase("finished"); watchdog.stop();
     std::cout<<"Main window: native project/explorer opening, independent nonmodal form/report lifetime, deduplication, modal metadata, cancellation, SQL save and retained close/MsgBox passed\n";
 }

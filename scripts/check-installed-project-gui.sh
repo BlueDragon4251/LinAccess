@@ -3,6 +3,7 @@
 # Invoked inside an isolated Xvfb server, not the user's desktop.
 set -euo pipefail
 binary=${1:-/usr/bin/linaccess}
+authored=${2:-}
 scratch=$(mktemp -d)
 pid=
 cleanup() {
@@ -30,24 +31,40 @@ with sqlite3.connect(sys.argv[1]) as db:
     macro = {"version":1,"actions":[{"action":"RunSQL","arguments":["INSERT INTO launch_probe VALUES(2,'unexpected startup')"]}]}
     db.execute("INSERT INTO _la_objects VALUES('macro','AutoExec',?)", (json.dumps(macro),))
 PY
+check_mapped_project() {
+local project=$1 before after opened tree wid props info attempt
 "$binary" --check-project "$project"
 before=$(sha256sum "$project" | cut -d' ' -f1)
 "$binary" "$project" >"$scratch/app.log" 2>&1 &
 pid=$!
 opened=false
-for attempt in $(seq 1 100); do
+# xwininfo's legacy WM_NAME rendering can omit UTF-8 titles in a C
+# locale. Read the modern EWMH title and PID directly, then independently
+# prove that the matched window is mapped. Do not match unrelated windows.
+for attempt in $(seq 1 300); do
     if ! kill -0 "$pid" 2>/dev/null; then break; fi
-    # Observe the actual mapped X11 main window and its project title.
     tree=$(LC_ALL=C xwininfo -root -tree 2>/dev/null) || tree=
-    wid=$(awk '/LinAccess/ && index($0,"Project # check.linaccess") {print $1; exit}' <<< "$tree")
-    if [[ "$wid" == 0x* ]]; then
-        info=$(LC_ALL=C xwininfo -id "$wid" 2>/dev/null) || info=
-        if [[ "$info" == *"Map State: IsViewable"* ]]; then opened=true;break;fi
-    fi
+    while read -r wid; do
+        [[ "$wid" == 0x* ]] || continue
+        props=$(LC_ALL=C.UTF-8 xprop -id "$wid" _NET_WM_PID _NET_WM_NAME 2>/dev/null) || continue
+        if grep -Fxq "_NET_WM_PID(CARDINAL) = $pid" <<< "$props" &&
+           grep -Fq "$(basename "$project")" <<< "$props" &&
+           grep -Fq 'LinAccess' <<< "$props"; then
+            info=$(LC_ALL=C xwininfo -id "$wid" 2>/dev/null) || info=
+            if [[ "$info" == *"Map State: IsViewable"* ]]; then opened=true;break;fi
+        fi
+    done < <(awk '$1 ~ /^0x[[:xdigit:]]+$/ {print $1}' <<< "$tree")
+    [[ "$opened" != true ]] || break
     sleep 0.1
 done
 if [[ "$opened" != true ]]; then
     echo 'Installed LinAccess did not show the requested project window.' >&2
+    # Fresh isolated Xvfb and synthetic data only. Preserve enough evidence
+    # to distinguish a startup dialog, title mismatch, or an unmapped window.
+    LC_ALL=C xwininfo -root -tree >&2 || true
+    while read -r wid; do
+        LC_ALL=C.UTF-8 xprop -id "$wid" _NET_WM_PID _NET_WM_NAME >&2 || true
+    done < <(LC_ALL=C xwininfo -root -tree | awk '$1 ~ /^0x[[:xdigit:]]+$/ {print $1}')
     tail -n 10 "$scratch/app.log" >&2
     exit 1
 fi
@@ -55,11 +72,38 @@ fi
 kill "$pid";wait "$pid" 2>/dev/null || true;pid=
 after=$(sha256sum "$project" | cut -d' ' -f1)
 [[ "$before" == "$after" ]] || { echo 'File-manager launch modified source project.' >&2; exit 1; }
+}
+check_mapped_project "$project"
 python3 - "$project" <<'PY'
 import sqlite3, sys, urllib.parse
 with sqlite3.connect("file:"+urllib.parse.quote(sys.argv[1])+"?mode=ro",uri=True) as db:
     assert db.execute("SELECT id,label FROM launch_probe").fetchall()==[(1,"synthetic")]
 PY
+# Optionally reopen the actual synthetic multi-object project authored by
+# the desktop CTest. Independent SQLite assertions verify durable rows,
+# relationships and definitions, which must also survive the mapped launch.
+if [[ -n "$authored" ]]; then
+    [[ -s "$authored" ]]
+    composed="$scratch/Authored # application.linaccess"
+    cp -- "$authored" "$composed"
+    check_mapped_project "$composed"
+    python3 - "$composed" <<'PYAUTHORED'
+import decimal, sqlite3, sys, urllib.parse
+with sqlite3.connect("file:"+urllib.parse.quote(sys.argv[1])+"?mode=ro",uri=True) as db:
+    rows = db.execute("SELECT id,parent_id,amount,note FROM author_detail ORDER BY id").fetchall()
+    assert [(i,p,decimal.Decimal(str(a)) if a is not None else None,n) for i,p,a,n in rows] == [
+        (1,1,decimal.Decimal("0.4004"),"alpha"),
+        (2,1,decimal.Decimal("0.2002"),None),
+        (3,2,decimal.Decimal("0.3003"),"beta"),
+        (4,2,None,"missing")]
+    assert db.execute("SELECT id,label FROM author_parent ORDER BY id").fetchall()==[(1,"North"),(2,"South")]
+    assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
+    assert any(r[2:5]==("author_parent","parent_id","id") for r in db.execute("PRAGMA foreign_key_list(author_detail)"))
+    assert set(db.execute("SELECT kind,name FROM _la_objects WHERE kind IN ('form','report','query')"))=={
+        ("form","Author entry"),("report","Author report"),("query","Author amounts")}
+PYAUTHORED
+    echo 'Packaged GUI reopened and preserved the application authored through the desktop test.'
+fi
 # Strict launch preflight must not create missing native filenames.
 if "$binary" --check-project "$scratch/missing.linaccess"; then exit 1;fi
 [[ ! -e "$scratch/missing.linaccess" ]]

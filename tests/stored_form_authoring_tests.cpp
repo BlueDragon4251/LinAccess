@@ -381,7 +381,7 @@ End Sub
         dialog->findChild<QLineEdit*>("native-form-name")->setText("Owned Native Form");
         dialog->findChild<QLineEdit*>("native-form-caption")->setText("Owned form caption");
         dialog->findChild<QComboBox*>("native-form-source")->setCurrentText("native_designed_records");
-        auto* fields=dialog->findChild<QListWidget*>("native-form-fields"); assert(fields && fields->count()==2);
+        auto* fields=dialog->findChild<QListWidget*>("native-form-fields"); assert(fields && fields->count()==3 && fields->item(2)->data(Qt::UserRole).toString()=="id" && fields->item(2)->checkState()==Qt::Unchecked);
         auto* moved=fields->takeItem(1); assert(moved->data(Qt::UserRole).toString()=="second value");
         moved->setText("Second \"caption\""); fields->insertItem(0,moved);
         fields->setCurrentItem(moved);
@@ -402,8 +402,12 @@ End Sub
         dialog->findChild<QSpinBox*>("native-form-field-left")->setValue(2700);code->setPlainText(module+"\n' unsaved authoring change\n");
         assert(undo->isEnabled() && dialog->isWindowModified());undo->click();
         assert(!dialog->isWindowModified() && caption->text()=="Owned form caption" && source->currentText()=="native_designed_records");
-        assert(fields->count()==2 && fields->item(0)->data(Qt::UserRole).toString()=="second value" && fields->item(0)->text()=="Second \"caption\"");
+        assert(fields->count()==3 && fields->item(2)->checkState()==Qt::Unchecked && fields->item(0)->data(Qt::UserRole).toString()=="second value" && fields->item(0)->text()=="Second \"caption\"");
         assert(fields->item(0)->data(Qt::UserRole+2).toJsonObject().isEmpty());
+        // The id column is now available in both sources, so undo retains
+        // that selection. Check the restored geometry on its actual field.
+        assert(fields->currentItem() && fields->currentItem()->data(Qt::UserRole).toString()=="id");
+        fields->setCurrentRow(0);
         assert(dialog->findChild<QSpinBox*>("native-form-field-left")->value()==2400 && code->toPlainText()==module && redo->isEnabled());
         redo->click();assert(dialog->isWindowModified() && caption->text()=="Unsaved designer caption" && fields->count()==1);
         assert(fields->item(0)->data(Qt::UserRole+2).toJsonObject().value("OnClick").toString()=="[Event Procedure]");

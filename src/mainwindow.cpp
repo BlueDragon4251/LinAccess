@@ -403,6 +403,28 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         refreshExplorer();for(auto* entry:explorer_->findItems(newName,Qt::MatchExactly|Qt::MatchRecursive,0)) if(entry->data(0,Qt::UserRole).toString()=="table") {explorer_->setCurrentItem(entry);break;}statusBar()->showMessage("Tabelle umbenannt: "+newName);
     });
     connect(viewMenu,&QMenu::aboutToShow,this,[this,renameTable] {const auto* item=explorer_->currentItem();renameTable->setEnabled(db_.isOpen() && item && item->data(0,Qt::UserRole).toString()=="table" && !QApplication::activeModalWidget());});
+    auto* openQueryResult=viewMenu->addAction("Abfrage als schreibgeschütztes Datenblatt öffnen");openQueryResult->setObjectName("native-query-open-readonly");
+    const auto canOpenQueryResult=[this] {
+        const auto* item=explorer_->currentItem();
+        return db_.isOpen() && item && item->data(0,Qt::UserRole).toString()=="query"
+            && !QApplication::activeModalWidget() && queryExecutionDepth_==0 && !property("la_module_project_closing").toBool();
+    };
+    const auto updateQueryResult=[openQueryResult,canOpenQueryResult] {openQueryResult->setEnabled(canOpenQueryResult());};
+    openQueryResult->setEnabled(false);
+    connect(explorer_,&QTreeWidget::currentItemChanged,this,updateQueryResult);
+    connect(viewMenu,&QMenu::aboutToShow,this,updateQueryResult);
+    connect(openQueryResult,&QAction::triggered,this,[this,canOpenQueryResult] {
+        if(!canOpenQueryResult()) return;
+        const auto name=explorer_->currentItem()->text(0);
+        // Reuse the actual DoCmd.OpenQuery read-only document path. It
+        // rejects action/make-table queries before execution and prompts
+        // for declared parameters before creating a result tab.
+        const auto result=openQueryDocument(name,0,2);
+        if(const int error=result.value("error").toInt()) {
+            if(error==2501) statusBar()->showMessage(result.value("description").toString());
+            else messageError(this,result.value("description").toString());
+        }
+    });
     auto* renameQuery=viewMenu->addAction("Abfrage umbenennen...");renameQuery->setObjectName("native-query-rename");
     connect(renameQuery,&QAction::triggered,this,[this] {
         const auto* item=explorer_->currentItem();if(!item || item->data(0,Qt::UserRole).toString()!="query" || QApplication::activeModalWidget() || !db_.isOpen()) return;const auto oldName=item->text(0);
@@ -2840,10 +2862,17 @@ void MainWindow::editForm(const QString& existingName) {
     auto populate = [this, fields, source, old,sourceStatus,priorFieldEvents] {
         fields->clear(); sourceStatus->clear(); const auto table=source->currentText(); if(table.isEmpty()) {sourceStatus->setText("Ungebundenes Formular — eigene Steuerelemente und VBA verwenden.");return;}
         QStringList available;QMap<QString,linaccess::NativeFieldDisplayProperties> display;
+        const bool physical=db_.tables(QSql::Tables).contains(table,Qt::CaseInsensitive);
+        QString conventionalId;
         try {
-            const bool physical=db_.tables(QSql::Tables).contains(table,Qt::CaseInsensitive);
-            for(const auto& column:linaccess::nativeFormSourceColumns(db_,table))
-                if(!physical || column!="id") available.append(column);
+            // Keep the familiar default field selection, but an id is a real
+            // bindable column, not a reserved form name. Offer it explicitly
+            // (AutoNumber read-only is enforced by the actual form runtime).
+            for(const auto& column:linaccess::nativeFormSourceColumns(db_,table)) {
+                if(physical && column.compare("id",Qt::CaseInsensitive)==0) conventionalId=column;
+                else available.append(column);
+            }
+            if(!conventionalId.isEmpty()) available.append(conventionalId);
             if(physical) display=linaccess::nativeTableFieldDisplayProperties(db_,table);
             if(!physical) sourceStatus->setText("Abfrageformular: schreibgeschützt; keine Parameterbindung.");
         } catch(const linaccess::VbaRuntimeError& error) {
@@ -2860,7 +2889,8 @@ void MainWindow::editForm(const QString& existingName) {
             if(sameSource) item->setData(Qt::UserRole+1,old.value("field_layout").toObject().value(field).toObject());
             if(sameSource) item->setData(Qt::UserRole+2,linaccess::nativeEventObject(priorFieldEvents.value(field.toCaseFolded())));
             item->setFlags(item->flags()|Qt::ItemIsUserCheckable|Qt::ItemIsEditable);
-            item->setCheckState(!sameSource || previous.isEmpty() || previous.contains(field) ? Qt::Checked : Qt::Unchecked);
+            const bool selected=sameSource && !previous.isEmpty() ? previous.contains(field) : field!=conventionalId;
+            item->setCheckState(selected ? Qt::Checked : Qt::Unchecked);
         }
     };
     auto* controlsEditor=new QPushButton("Steuerelemente...",&dialog);controlsEditor->setObjectName("native-form-controls");outer->addWidget(controlsEditor);
