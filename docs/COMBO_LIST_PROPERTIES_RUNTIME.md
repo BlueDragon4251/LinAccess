@@ -143,3 +143,29 @@ also exercises the saved list policy without editing a record.
 Exact Access 11.0 duplicate/locale, AutoExpand, error-message and repeat-event
 timing, callback-modified NewData, and macro/expression NotInList remain open.
 See [Access 2003 NotInList](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211431(v=office.11)).
+
+## Custom RowSourceType callback
+
+An opened ordinary form may use an explicitly named public five-argument VBA
+Function in a standard module as its RowSourceType. With empty RowSource and
+ColumnHeads off, LinAccess eagerly materializes a bounded callback session
+(Initialize, Open, GetRowCount, GetColumnCount, GetColumnWidth, GetValue,
+GetFormat, End). It requires a known row count (at most 1,000), matching
+configured columns (at most 32), at most 4,000 cells and a ten-second
+materialization budget checked between calls. Supported uniform column
+types are Text, Boolean, integral Long-range, finite Real, exact Currency
+and Null; widths must be stable across the two probes and formatting must
+use the default. It checks the form's current record and source identity
+before and after each materialization callback. Recursive same-control
+Requery and closing a busy form are refused. End is attempted once on a
+failed initialized session, or once at replacement Requery or normal
+accepted close for a successful session; a cancelled unload leaves it
+active. End remains callable after ordinary record navigation.
+
+Actual tests exercise VBA callbacks, width overrides, exact high Currency
+ticks, bound selection, failed recursive Requery, cancelled unload and
+persisted native designer-authored callback settings with a real End audit.
+Linked subforms, callback-driven headings, nondefault per-cell formatting,
+mixed column types, exact Windows lazy callback scheduling and forced
+teardown behavior are not implemented or claimed.
+See [Access 2003 callback function](https://learn.microsoft.com/en-us/previous-versions/office/aa196557(v=office.11)).

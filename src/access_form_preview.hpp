@@ -203,6 +203,8 @@ private:
     friend class PreviewItemsSelectedObject;
     bool requeryFocusedListControl();
     void requeryControl(std::string_view name);
+    void endRowSourceCallback(const QString& name);
+    void endRowSourceCallbacks();
 
     std::weak_ptr<linaccess::VbaObject> formObject_, formsObject_, reportsObject_, controlsObject_;
     QMap<QString,std::weak_ptr<linaccess::VbaObject>> controlObjects_,sectionObjects_;
@@ -250,6 +252,8 @@ private:
     QSet<qlonglong> dataEntryRows_;
     QLabel* status_{};
     QMap<QString,QPointer<QWidget>> controls_;
+    QMap<QString,std::function<void()>> rowSourceCallbackEnds_;
+    QSet<QString> rowSourceCallbackBusy_;
     QMap<QString,QPointer<AccessFormPreview>> subforms_;
     QMap<QString,int> subformErrors_;
     mutable QSet<QString> calculatingControls_;

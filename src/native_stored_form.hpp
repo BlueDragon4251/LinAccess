@@ -3,6 +3,7 @@
 #include "vba_conditional.hpp"
 #include "native_form_events.hpp"
 #include "native_form_controls.hpp"
+#include "native_row_source_type.hpp"
 #include "access_query.hpp"
 #include "access_table_import.hpp"
 #include "native_source_view.hpp"
@@ -31,12 +32,20 @@ struct NativeStoredForm { QString name; QByteArray layout,code; bool parameteriz
 inline bool nativeFormHasAuthoredActions(const QJsonObject& definition) {
     if(!definition.value("vba").toString().trimmed().isEmpty() || !definition.value("original_vba_base64").toString().isEmpty() ||
        !definition.value("events").toObject().isEmpty() || !definition.value("field_events").toObject().isEmpty() || definition.value("timer_interval").toInt()>0)return true;
-    for(const auto& item:definition.value("controls").toArray())if(!item.toObject().value("onclick").toString().trimmed().isEmpty())return true;
+    for(const auto& item:definition.value("controls").toArray()){
+        const auto control=item.toObject();
+        if(!control.value("onclick").toString().trimmed().isEmpty()||
+           nativeRowSourceCallbackType(control.value("row_source_type").toString()))return true;
+    }
     return false;
 }
 inline bool nativeFormLinkedCurrentOnly(const QJsonObject& definition) {
     if(!definition.value("original_vba_base64").toString().isEmpty() || !definition.value("field_events").toObject().isEmpty() || definition.value("timer_interval").toInt()>0)return false;
-    for(const auto& item:definition.value("controls").toArray())if(!item.toObject().value("onclick").toString().trimmed().isEmpty())return false;
+    for(const auto& item:definition.value("controls").toArray()){
+        const auto control=item.toObject();
+        if(!control.value("onclick").toString().trimmed().isEmpty()||
+           nativeRowSourceCallbackType(control.value("row_source_type").toString()))return false;
+    }
     const auto events=definition.value("events").toObject();for(auto it=events.begin();it!=events.end();++it) {
         if(it.key().compare("OnCurrent",Qt::CaseInsensitive)!=0 || it.value().toString().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)return false;
     }

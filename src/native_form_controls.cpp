@@ -1,6 +1,7 @@
 #include "native_form_controls.hpp"
 #include "native_form_events.hpp"
 #include "native_column_widths.hpp"
+#include "native_row_source_callback.hpp"
 #include "native_control_default.hpp"
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -121,7 +122,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if((type=="Label" || type=="CommandButton") && !source.isEmpty()) throw VbaRuntimeError(5,"This control has no ControlSource");
         if((type=="TextBox" || list || optionGroup) && !caption.isEmpty()) throw VbaRuntimeError(5,"Use a separate Label for this control caption");
         if(!list && !rows.isEmpty()) throw VbaRuntimeError(5,"Only list controls have a RowSource");
-        if(list && rowType!="Table/Query" && rowType!="Value List") throw VbaRuntimeError(3251,"Unsupported native row source type");
+        if(list && rowType!="Table/Query" && rowType!="Value List" && !(nativeRowSourceCallbackType(rowType)&&rows.trimmed().isEmpty())) throw VbaRuntimeError(3251,"Unsupported native row source type; callback requires a public function name and empty RowSource");
         if(!source.isEmpty() && !source.startsWith('=')) {
             auto field=source;if(field.startsWith('[') && field.endsWith(']')) field=field.mid(1,field.size()-2).replace("]]","]");
             int matches=0;for(const auto& column:schema) matches+=column.compare(field,Qt::CaseInsensitive)==0;
@@ -266,7 +267,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
     const auto append=[&](const QJsonObject& object) {
         const int row=grid->rowCount();grid->insertRow(row);
         for(int column=0;column<keys.size();++column) {
-            if(column==0 || column==8) {auto* combo=new QComboBox(grid);combo->addItems(column==0 ? types : QStringList{"Table/Query","Value List"});combo->setCurrentText(object.value(keys[column]).toString(column==0 ? "TextBox" : "Table/Query"));grid->setCellWidget(row,column,combo);
+            if(column==0 || column==8) {auto* combo=new QComboBox(grid);combo->addItems(column==0 ? types : QStringList{"Table/Query","Value List"});if(column==8)combo->setEditable(true);combo->setCurrentText(object.value(keys[column]).toString(column==0 ? "TextBox" : "Table/Query"));grid->setCellWidget(row,column,combo);
                 if(column==0) QObject::connect(combo,&QComboBox::currentTextChanged,&stateConnections,[grid,combo,refreshStates,refreshStyle] {for(int index=0;index<grid->rowCount();++index) if(grid->cellWidget(index,0)==combo) {grid->setCurrentCell(index,0);break;}if(*refreshStates) (*refreshStates)();if(*refreshStyle) (*refreshStyle)();});
             }
             else if(column==20 || column==21 || column==22) {auto* edit=new QCheckBox(grid);edit->setChecked(object.value(keys[column]).toBool());edit->setToolTip(column==20?"Bestehende verknüpfte Kinddatensätze bearbeiten.":column==21?"Neue Kinddatensätze mit dem Hauptschlüssel hinzufügen. Erfordert Bearbeiten.":"Bestehende verknüpfte Kinddatensätze nach Bestätigung löschen. Erfordert Bearbeiten.");grid->setCellWidget(row,column,edit);}

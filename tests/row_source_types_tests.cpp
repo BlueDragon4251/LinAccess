@@ -3,6 +3,8 @@
 #include "access_value_list.hpp"
 #include "dao_database.hpp"
 #include <QApplication>
+#include <QJsonObject>
+#include <QJsonDocument>
 #include <QComboBox>
 #include <QPointer>
 #include <QSqlQuery>
@@ -71,6 +73,147 @@ End Sub
     assert(events()==QStringList{"before2"});
     form->member("Undo",{});
     assert(!preview.hasUnsavedChanges() && preview.close());
+}
+
+void testCustomListCallbacks(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE list_callback_events(control TEXT,code INTEGER,r INTEGER,c INTEGER)"));
+    assert(sql.exec("CREATE TABLE callback_records(id INTEGER PRIMARY KEY,choice INTEGER)"));assert(sql.exec("INSERT INTO callback_records VALUES(1,100)"));
+    assert(sql.exec("CREATE TABLE IF NOT EXISTS main._la_objects(kind TEXT,name TEXT,definition TEXT,UNIQUE(kind,name))"));sql.finish();
+    const QString code=R"VBA(Public Function NativeChoiceCallback(fld As Control, id As Variant, row As Variant, col As Variant, code As Variant) As Variant
+Static serial As Long
+CurrentDb.Execute "INSERT INTO list_callback_events VALUES ('" & fld.Name & "'," & CLng(code) & "," & CLng(row) & "," & CLng(col) & ")"
+Select Case code
+Case acLBInitialize
+    NativeChoiceCallback=True
+Case acLBOpen
+    serial=serial+1
+    NativeChoiceCallback=serial
+Case acLBGetRowCount
+    NativeChoiceCallback=2
+Case acLBGetColumnCount
+    NativeChoiceCallback=3
+Case acLBGetColumnWidth
+    If col=1 Then NativeChoiceCallback=1440 Else NativeChoiceCallback=0
+Case acLBGetValue
+    Select Case col
+    Case 0
+        NativeChoiceCallback=CLng(row+100)
+    Case 1
+        NativeChoiceCallback="value" & CStr(id) & ":" & CStr(row)
+    Case 2
+        If row=0 Then NativeChoiceCallback=CCur("922337203685477.5806") Else NativeChoiceCallback=Null
+    End Select
+Case acLBGetFormat
+    NativeChoiceCallback=-1
+Case acLBEnd
+    NativeChoiceCallback=Null
+End Select
+End Function
+Public Function FailingChoiceCallback(fld As Control, id As Variant, row As Variant, col As Variant, code As Variant) As Variant
+Select Case code
+Case acLBInitialize
+    FailingChoiceCallback=True
+Case acLBOpen
+    FailingChoiceCallback=1
+Case acLBGetRowCount, acLBGetColumnCount
+    FailingChoiceCallback=1
+Case acLBGetColumnWidth
+    FailingChoiceCallback=-1
+Case acLBGetValue
+    Err.Raise 5
+Case acLBEnd
+    CurrentDb.Execute "INSERT INTO list_callback_events VALUES ('fail',9,0,0)"
+End Select
+End Function
+Public Function RecursiveChoiceCallback(fld As Control, id As Variant, row As Variant, col As Variant, code As Variant) As Variant
+Select Case code
+Case acLBInitialize
+    RecursiveChoiceCallback=True
+Case acLBOpen
+    RecursiveChoiceCallback=1
+Case acLBGetRowCount, acLBGetColumnCount
+    RecursiveChoiceCallback=1
+Case acLBGetColumnWidth
+    RecursiveChoiceCallback=-1
+Case acLBGetValue
+    fld.Requery
+Case acLBEnd
+    CurrentDb.Execute "INSERT INTO list_callback_events VALUES ('recursive',9,0,0)"
+End Select
+End Function
+)VBA";
+    sql.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES('module','CustomListFixture',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba",code}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
+    const auto count=[&](const QString& name,int code,int total){sql.prepare("SELECT count(*) FROM list_callback_events WHERE control=? AND code=?");sql.addBindValue(name);sql.addBindValue(code);assert(sql.exec()&&sql.next()&&sql.value(0).toInt()==total);sql.finish();};
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="callback_records"
+OnUnload ="[Event Procedure]"
+Begin Section
+Begin ListBox
+Name ="DynamicList"
+RowSourceType ="NativeChoiceCallback"
+ColumnCount =3
+ColumnWidths ="1440;0;0"
+Width =3000
+Height =1200
+End
+Begin ComboBox
+Name ="DynamicCombo"
+ControlSource ="choice"
+RowSourceType ="NativeChoiceCallback"
+ColumnCount =3
+ColumnWidths ="1440;0;0"
+Top =1500
+Width =3000
+Height =300
+End
+Begin ComboBox
+Name ="FailureCombo"
+RowSourceType ="FailingChoiceCallback"
+ColumnCount =1
+Top =1900
+Width =3000
+Height =300
+End
+Begin ComboBox
+Name ="RecursiveCombo"
+RowSourceType ="RecursiveChoiceCallback"
+ColumnCount =1
+Top =2300
+Width =3000
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("public callback fixture",source,"Private Sub Form_Unload(Cancel As Integer)\nIf Me.Tag=\"hold\" Then Cancel=True\nEnd Sub",db);
+    auto root=makePreviewFormObject(preview);
+    auto list=root->objectMember("DynamicList",{}).object,combo=root->objectMember("DynamicCombo",{}).object;
+    assert(list->member("ListCount",{}).asNumber()==2);
+    assert(list->member("ItemData",{VbaValue::integer(0)}).asNumber()==100);
+    assert(list->member("Column",{VbaValue::integer(1),VbaValue::integer(0)}).asText()=="value1:0");
+    auto* listWidget=preview.findChild<QTreeView*>("access-control-DynamicList");assert(listWidget&&listWidget->isColumnHidden(0)&&!listWidget->isColumnHidden(1)&&listWidget->isColumnHidden(2));
+    const auto exact=list->member("Column",{VbaValue::integer(2),VbaValue::integer(0)});assert(exact.kind==VbaValue::Kind::Currency&&exact.currencyUnits==9223372036854775806LL);
+    assert(list->member("Column",{VbaValue::integer(2),VbaValue::integer(1)}).kind==VbaValue::Kind::Null);
+
+    count("DynamicList",0,1);count("DynamicList",1,1);count("DynamicList",3,1);count("DynamicList",4,1);count("DynamicList",5,6);count("DynamicList",6,6);count("DynamicList",7,6);count("DynamicList",9,0);count("DynamicCombo",0,0);
+    assert(combo->member("ListCount",{}).asNumber()==2&&combo->member("Column",{VbaValue::integer(1),VbaValue::integer(1)}).asText()=="value2:1");
+    count("DynamicCombo",0,1);count("DynamicCombo",9,0);
+    list->member("Requery",{});assert(list->member("Column",{VbaValue::integer(1),VbaValue::integer(0)}).asText()=="value3:0");
+    count("DynamicList",0,2);count("DynamicList",9,1);
+    auto failure=root->objectMember("FailureCombo",{}).object;int number=0;
+    try{failure->member("ListCount",{});}catch(const VbaRuntimeError& error){number=error.number;}assert(number==5);count("fail",9,1);
+    auto recursive=root->objectMember("RecursiveCombo",{}).object;number=0;
+    try{recursive->member("ListCount",{});}catch(const VbaRuntimeError& error){number=error.number;}assert(number==3251);count("recursive",9,1);
+    preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();auto* comboWidget=preview.findChild<QComboBox*>("access-control-DynamicCombo");assert(comboWidget);
+    combo->member("Dropdown",{});QApplication::processEvents();auto* view=qobject_cast<QTreeView*>(comboWidget->view());assert(view&&view->isVisible());
+    QTest::qWait(QApplication::doubleClickInterval()+20);QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,view->visualRect(view->model()->index(1,1)).center());QApplication::processEvents();
+    assert(combo->member("Value",{}).asNumber()==101&&preview.hasUnsavedChanges());root->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT choice FROM callback_records")&&sql.next()&&sql.value(0).toInt()==101);sql.finish();
+    root->assign("Tag",VbaValue::string("hold"));assert(!preview.close());count("DynamicList",9,1);count("DynamicCombo",9,0);
+    root->assign("Tag",VbaValue::string("release"));assert(!preview.hasUnsavedChanges()&&preview.close());
+    count("DynamicList",9,2);count("DynamicCombo",9,1);count("fail",9,1);count("recursive",9,1);
+    assert(sql.exec("DELETE FROM main._la_objects WHERE kind='module' AND name='CustomListFixture'"));sql.finish();
 }
 
 void testCurrencyRowSources(QSqlDatabase db) {
@@ -367,4 +510,5 @@ End Sub
         assert(!controlForm.hasUnsavedChanges()&&controlForm.close());
     }
     testCurrencyRowSources(db);
+    testCustomListCallbacks(db);
 }

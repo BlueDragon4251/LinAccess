@@ -782,6 +782,28 @@ End Sub
     assert(sql.exec("INSERT INTO native_lookup_choices VALUES(1,'first'),(2,'second')"));
     assert(sql.exec("CREATE TABLE native_lookup_records(id INTEGER PRIMARY KEY,choice INTEGER,category TEXT)"));
     assert(sql.exec("INSERT INTO native_lookup_records VALUES(1,1,'A')"));sql.finish();
+    assert(sql.exec("CREATE TABLE native_lookup_callback_audit(n INTEGER)"));sql.finish();
+    const QString callbackCode=R"VBA(Public Function AuthoredChoices(fld As Control, id As Variant, row As Variant, col As Variant, code As Variant) As Variant
+Select Case code
+Case acLBInitialize
+    AuthoredChoices=True
+Case acLBOpen
+    AuthoredChoices=1
+Case acLBGetRowCount
+    AuthoredChoices=2
+Case acLBGetColumnCount
+    AuthoredChoices=1
+Case acLBGetColumnWidth, acLBGetFormat
+    AuthoredChoices=-1
+Case acLBGetValue
+    If row=0 Then AuthoredChoices="A" Else AuthoredChoices="B"
+Case acLBEnd
+    CurrentDb.Execute "INSERT INTO native_lookup_callback_audit VALUES(1)"
+End Select
+End Function
+)VBA";
+    sql.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES('module','AuthoredChoiceSource',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba",callbackCode}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
+
     QTimer::singleShot(0,&window,[&]{
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
         designer->findChild<QLineEdit*>("native-form-name")->setText("Native Lookup Form");
@@ -798,13 +820,15 @@ End Sub
         QTimer::singleShot(0,&window,[&]{
             auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-form-controls-editor");
             auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");auto* add=editor->findChild<QPushButton*>("native-form-controls-add");auto* properties=editor->findChild<QPushButton*>("native-form-list-options");assert(grid&&add&&properties);
-            for(const auto* type:{"ComboBox","ListBox","ListBox"}){add->click();qobject_cast<QComboBox*>(grid->cellWidget(grid->rowCount()-1,0))->setCurrentText(type);}
+            for(const auto* type:{"ComboBox","ListBox","ListBox","ComboBox"}){add->click();qobject_cast<QComboBox*>(grid->cellWidget(grid->rowCount()-1,0))->setCurrentText(type);}
             grid->item(0,1)->setText("ChosenKey");grid->item(0,3)->setText("choice");grid->item(0,4)->setText("240");grid->item(0,5)->setText("240");grid->item(0,6)->setText("3000");
             qobject_cast<QComboBox*>(grid->cellWidget(0,8))->setCurrentText("Table/Query");grid->item(0,9)->setText("SELECT id,label FROM native_lookup_choices ORDER BY id");grid->item(0,11)->setText("2");grid->item(0,12)->setText("1");grid->item(0,13)->setText("0;1440");
             grid->item(1,1)->setText("ChosenCategory");grid->item(1,3)->setText("category");grid->item(1,4)->setText("240");grid->item(1,5)->setText("780");grid->item(1,6)->setText("3000");grid->item(1,7)->setText("1500");
             qobject_cast<QComboBox*>(grid->cellWidget(1,8))->setCurrentText("Value List");grid->item(1,9)->setText("Category;A;B");grid->item(1,11)->setText("1");grid->item(1,12)->setText("1");
             grid->item(2,1)->setText("MultiPick");grid->item(2,4)->setText("3600");grid->item(2,5)->setText("240");grid->item(2,6)->setText("2500");grid->item(2,7)->setText("1500");
             qobject_cast<QComboBox*>(grid->cellWidget(2,8))->setCurrentText("Value List");grid->item(2,9)->setText("Options;x;y;z");
+            grid->item(3,1)->setText("CallbackPick");grid->item(3,4)->setText("3600");grid->item(3,5)->setText("1900");grid->item(3,6)->setText("2500");
+            auto* sourceType=qobject_cast<QComboBox*>(grid->cellWidget(3,8));assert(sourceType->isEditable());sourceType->setCurrentText("AuthoredChoices");grid->item(3,9)->setText("");
             grid->setCurrentCell(0,1);
             QTimer::singleShot(0,&window,[]{
                 auto* settings=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(settings&&settings->objectName()=="native-form-list-options-dialog");
@@ -838,12 +862,18 @@ End Sub
     create->trigger();disposeStoredFormEvents();
     assert(sql.exec("SELECT definition FROM main._la_objects WHERE kind='form' AND name='Native Lookup Form'")&&sql.next());
     const auto lookup=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();const auto controls=lookup.value("controls").toArray();
-    assert(controls.size()==3&&controls[2].toObject().value("multi_select").toInt()==2&&controls[0].toObject().value("list_rows").toInt()==3&&controls[0].toObject().value("list_width_twips").toInt()==4500&&controls[0].toObject().value("limit_to_list").toBool()&&controls[1].toObject().value("column_heads").toBool());
+    assert(controls.size()==4&&controls[3].toObject().value("row_source_type").toString()=="AuthoredChoices"&&controls[2].toObject().value("multi_select").toInt()==2&&controls[0].toObject().value("list_rows").toInt()==3&&controls[0].toObject().value("list_width_twips").toInt()==4500&&controls[0].toObject().value("limit_to_list").toBool()&&controls[1].toObject().value("column_heads").toBool());
+    QJsonObject callbackOnly{{"controls",QJsonArray{controls[3]}}};
+    assert(linaccess::nativeFormHasAuthoredActions(callbackOnly));callbackOnly.insert("vba","Private Sub Form_Current()\nEnd Sub");
+    assert(!linaccess::nativeFormLinkedCurrentOnly(callbackOnly));
+
     selected=nullptr;for(QTreeWidgetItemIterator item(explorer);*item;++item)if((*item)->data(0,Qt::UserRole).toString()=="form"&&(*item)->text(0)=="Native Lookup Form")selected=*item;
     assert(selected);explorer->setCurrentItem(selected);open();auto lookupForm=locate("Native Lookup Form");assert(lookupForm&&lookupForm->hasDataSource());
     auto lookupRoot=makePreviewFormObject(*lookupForm),lookupCombo=lookupRoot->objectMember("ChosenKey",{}).object,lookupList=lookupRoot->objectMember("ChosenCategory",{}).object;
     assert(lookupCombo->member("ListRows",{}).asNumber()==3&&lookupCombo->member("ListWidth",{}).asText()=="4500"&&lookupCombo->member("LimitToList",{}).truthy());
     assert(lookupList->member("ColumnHeads",{}).truthy()&&lookupList->member("ListCount",{}).asNumber()==3);
+    auto callback=lookupRoot->objectMember("CallbackPick",{}).object;assert(callback->member("ListCount",{}).asNumber()==2&&callback->member("ItemData",{linaccess::VbaValue::integer(0)}).asText()=="A");
+
     auto* lookupWidget=lookupForm->findChild<QComboBox*>("access-control-ChosenKey");auto* categoryWidget=lookupForm->findChild<QTreeView*>("access-control-ChosenCategory");assert(lookupWidget&&categoryWidget);
     QApplication::setActiveWindow(lookupForm);QApplication::processEvents();lookupCombo->member("Dropdown",{});QApplication::processEvents();
     auto* popup=qobject_cast<QTreeView*>(lookupWidget->view());assert(popup&&popup->isVisible());QTest::qWait(QApplication::doubleClickInterval()+20);
@@ -865,8 +895,13 @@ End Sub
     assert(sql.exec("SELECT choice,category FROM native_lookup_records")&&sql.next()&&sql.value(0).toInt()==3&&sql.value(1).toString()=="B");sql.finish();
     assert(sql.exec("SELECT count(*) FROM native_lookup_choices WHERE id=3 AND label='third'")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
     assert(lookupForm->close());disposeStoredFormEvents();
+    assert(sql.exec("SELECT count(*) FROM native_lookup_callback_audit")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
     open();lookupForm=locate("Native Lookup Form");assert(lookupForm);lookupRoot=makePreviewFormObject(*lookupForm);
-    assert(lookupRoot->item("ChosenKey").asNumber()==3&&lookupRoot->item("ChosenCategory").asText()=="B");assert(lookupForm->close());disposeStoredFormEvents();
+    assert(lookupRoot->item("ChosenKey").asNumber()==3&&lookupRoot->item("ChosenCategory").asText()=="B");
+    callback=lookupRoot->objectMember("CallbackPick",{}).object;assert(callback->member("ListCount",{}).asNumber()==2&&callback->member("ItemData",{linaccess::VbaValue::integer(1)}).asText()=="B");
+    assert(lookupForm->close());disposeStoredFormEvents();
+    assert(sql.exec("SELECT count(*) FROM native_lookup_callback_audit")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+    assert(sql.exec("DELETE FROM main._la_objects WHERE kind='module' AND name='AuthoredChoiceSource'"));sql.finish();
     const auto blank=linaccess::nativeStoredForm("Blank",QJsonObject{{"table",""},{"fields",QJsonArray{}}},db);
     assert(linaccess::parseAccessFormLayout(QString::fromUtf8(blank.layout)).controls.isEmpty());
 }

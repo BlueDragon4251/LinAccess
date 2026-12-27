@@ -8561,3 +8561,12 @@ procedures, and an authored ComboBox adds a physical lookup value and stores
 its bound key. A persisted extended ListBox also exercises real multi-selection.
 NotInList macros, expression bindings, full Access event/error timing and
 locale/AutoExpand semantics remain open.
+
+A bounded native Access 2003 custom RowSourceType callback now materializes
+actual public standard-module VBA function results in opened ordinary
+form ComboBox/ListBox controls. Real tests verify lifecycle calls, typed
+rows including exact Currency, width override, bound selection, failure and
+close behavior, and editor-authored persistent settings. The implementation
+does not claim full lazy callback scheduling, arbitrary formatting,
+linked-subform or forced teardown compatibility. See
+[list control scope](COMBO_LIST_PROPERTIES_RUNTIME.md).

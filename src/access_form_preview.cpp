@@ -14,6 +14,7 @@
 #include "native_stored_form.hpp"
 #include "native_column_widths.hpp"
 #include "native_combo_policy.hpp"
+#include "native_row_source_callback.hpp"
 #include "native_control_default.hpp"
 #include "native_stored_report.hpp"
 #include "native_report_metadata.hpp"
@@ -353,6 +354,7 @@ public:
     }
     std::function<bool()> preparePopup;
     void showPopup() override {
+        ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
         if (!isVisible() || !isEnabled() || property("la_access_input_readonly").toBool()) return;
         if (preparePopup && !preparePopup()) return;
         // Qt also emits activated for the current popup row. Compare rows,
@@ -1563,6 +1565,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     if (!report) {loadRecords();if(recordParameters_ && !dataSourceAvailable_) throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Parameterized form source unavailable");}
     for(const auto& control:layout_.controls)
         if(auto* list=dynamic_cast<AccessListBox*>(controls_.value(control.name.toCaseFolded()).data())) {
+            if(linaccess::nativeRowSourceCallbackType(control.rowSourceType))continue;
             try { requeryControl(control.name.toUtf8().toStdString()); }
             catch(const std::exception& error) {
                 const auto* typed=dynamic_cast<const linaccess::VbaRuntimeError*>(&error);
@@ -1601,6 +1604,11 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     (void)formEvent("OnLoad","Form_Load");
     if(stopped()) return;
     opened_ = true;
+    if(!report)for(const auto& control:layout_.controls)
+        if(linaccess::nativeRowSourceCallbackType(control.rowSourceType)&&dynamic_cast<AccessListBox*>(controls_.value(control.name.toCaseFolded()).data())){
+            try{requeryControl(control.name.toStdString());}
+            catch(const std::exception& error){if(status_)status_->setText(QString::fromUtf8(error.what()));}
+        }
     if (!report && layout_.events.contains("onresize")) {
         dispatchFormResize();
         if (closed_ || stopped()) return;
@@ -3434,7 +3442,7 @@ bool AccessFormPreview::closeDocuments(const QVector<AccessFormPreview*>& roots,
         for (const auto& child : document->subforms_) if (child) collect(child);
     };
     for (auto* root : roots) collect(root);
-    for (const auto& document : documents) if (document->closing_) return false;
+    for (const auto& document : documents) if (document->closing_||!document->rowSourceCallbackBusy_.isEmpty()) return false;
     for (const auto& document : documents) document->closing_=true;
     const auto reset=qScopeGuard([&] { for (const auto& document : documents) if (document) document->closing_=false; });
     for (const auto& document : documents) if (!document || !document->saveRecord()) return false;
@@ -3450,6 +3458,7 @@ bool AccessFormPreview::closeDocuments(const QVector<AccessFormPreview*>& roots,
     for (auto it=documents.crbegin();it!=documents.crend();++it) if (*it) {
         (void)(*it)->formEvent("OnClose","Form_Close");
         if (!*it) continue;
+        (*it)->endRowSourceCallbacks();
         (*it)->closed_=true;
         if ((*it)->formTimer_) (*it)->formTimer_->stop();
         if (*it!=closingRoot && (*it)->isWindow()) (*it)->QDialog::reject();
@@ -3869,6 +3878,17 @@ bool AccessFormPreview::requeryFocusedListControl() {
     return false;
 }
 
+void AccessFormPreview::endRowSourceCallback(const QString& name) {
+    const auto key=name.toCaseFolded();
+    if(rowSourceCallbackBusy_.contains(key))throw linaccess::VbaRuntimeError(3251,"Recursive row source callback");
+    auto end=rowSourceCallbackEnds_.take(key);if(!end)return;
+    rowSourceCallbackBusy_.insert(key);const auto clear=qScopeGuard([&]{rowSourceCallbackBusy_.remove(key);});
+    end();
+}
+void AccessFormPreview::endRowSourceCallbacks() {
+    const auto names=rowSourceCallbackEnds_.keys();
+    for(const auto& name:names)try{endRowSourceCallback(name);}catch(const std::exception& error){if(status_)status_->setText(QString::fromUtf8(error.what()));}
+}
 void AccessFormPreview::requeryControl(std::string_view name) {
     const auto target = QString::fromUtf8(name.data(),name.size());
     if (auto* child=subforms_.value(target.toCaseFolded()).data()) {
@@ -3879,6 +3899,7 @@ void AccessFormPreview::requeryControl(std::string_view name) {
         throw linaccess::VbaRuntimeError(subformErrors_.value(target.toCaseFolded()),"Subform unavailable");
     auto* widget = controls_.value(target.toCaseFolded()).data();
     if (!widget) throw linaccess::VbaRuntimeError(2465,"Control unavailable");
+    if(rowSourceCallbackBusy_.contains(target.toCaseFolded()))throw linaccess::VbaRuntimeError(3251,"Recursive row source callback");
     for (const auto& control : layout_.controls)
         if (control.name.compare(target,Qt::CaseInsensitive)==0 && control.type=="TextBox" && control.controlSource.trimmed().startsWith('=')) {
             (void)calculatedControlValue(control.name); return;
@@ -3899,6 +3920,9 @@ void AccessFormPreview::requeryControl(std::string_view name) {
     auto* list=dynamic_cast<AccessListBox*>(widget);
     if (!combo && !list) throw linaccess::VbaRuntimeError(438,"Requery for this control type is unsupported");
     if(list && list->multiSelectMode()==1 && !list->selectedRows().isEmpty()) throw linaccess::VbaRuntimeError(3251,"Simple-mode selection preservation on Requery is not implemented");
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    const auto key=target.toCaseFolded();
+    if(rowSourceCallbackEnds_.contains(key)){widget->setProperty("la_rows_loaded",false);endRowSourceCallback(key);}
     for (const auto& control : layout_.controls) {
         if (control.name.compare(target,Qt::CaseInsensitive)!=0) continue;
         const auto source = control.rowSource.trimmed();
@@ -3907,10 +3931,44 @@ void AccessFormPreview::requeryControl(std::string_view name) {
         const bool values=sourceType=="value list" || sourceType=="wertliste";
         const bool fields=sourceType=="field list" || sourceType=="feldliste";
         if(fields && control.columnHeads) throw linaccess::VbaRuntimeError(3251,"Field List ColumnHeads semantics are not implemented");
-        if (!values && !fields && !sourceType.isEmpty() && sourceType!="table/query" && sourceType!="tabelle/abfrage")
+        const bool custom=linaccess::nativeRowSourceCallbackType(sourceType);
+        QVector<int> customWidths;std::function<void()> finish;
+        if(custom)rowSourceCallbackBusy_.insert(key);
+        const auto clear=qScopeGuard([&]{if(finish)try{finish();}catch(...){}if(custom)rowSourceCallbackBusy_.remove(key);});
+        if(custom){
+            if(!opened_||closing_||closed_||layout_.kind!=linaccess::AccessDocumentKind::Form||!source.isEmpty()||control.columnHeads)
+                throw linaccess::VbaRuntimeError(3251,"List callback requires an opened form, empty RowSource and no headings");
+            if(linkedSubform_)throw linaccess::VbaRuntimeError(3251,"List callbacks are not implemented for linked subforms");
+
+            const auto function=control.rowSourceType.trimmed();
+            PreviewVbaHost resolver(*this);const auto module=resolver.moduleForProcedure(function.toStdString());const auto aliases=resolver.projectEnumAliases();
+            if(!module)throw linaccess::VbaRuntimeError(2517,"Public list callback function not found");
+            const auto signature=linaccess::nativeVbaProcedureSignature(*module,function.toStdString(),&aliases);
+            if(!signature||!signature->function||signature->required!=5||signature->names.size()!=5||signature->variadic)
+                throw linaccess::VbaRuntimeError(3251,"List callback must be a five-argument public VBA Function");
+            const int recordIndex=currentRecordIndex_;const auto recordId=recordIndex>0&&recordIndex<=rowIds_.size()?rowIds_[recordIndex-1]:QVariant{};
+            const auto recordSource=layout_.recordSource,physicalSource=physicalFormTable_;
+            const linaccess::NativeListCallback invoke=[this,function,program=*module,target,recordIndex,recordId,recordSource,physicalSource](const linaccess::VbaValue& id,int row,int col,int code){
+                const auto checkRecord=[&]{
+                    const auto currentId=currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()?rowIds_[currentRecordIndex_-1]:QVariant{};
+                    if(code!=9&&(currentRecordIndex_!=recordIndex||currentId!=recordId||layout_.recordSource!=recordSource||physicalFormTable_!=physicalSource))
+                        throw linaccess::VbaRuntimeError(3420,"Form record identity changed while executing list callback");
+                };
+                checkRecord();PreviewVbaHost host(*this);
+                std::vector<linaccess::VbaValue> args{linaccess::VbaValue::reference(makePreviewControlObject(*this,target)),id,
+                    linaccess::VbaValue::longInteger(row),linaccess::VbaValue::longInteger(col),linaccess::VbaValue::longInteger(code)};
+                const auto returned=linaccess::executeVbaProcedureWithArguments(program,function.toStdString(),host,args);
+                if(returned.status!=linaccess::VbaExecutionStatus::Completed)throw linaccess::VbaRuntimeError(returned.errorNumber?returned.errorNumber:3251,returned.explanation);
+                if(closed_||openCancelled_)throw linaccess::VbaRuntimeError(2450,"List callback form is closed");
+                checkRecord();return returned.typedReturnValue?*returned.typedReturnValue:linaccess::VbaValue::empty();
+            };
+            auto loaded=linaccess::loadNativeListCallback(invoke,control.columnCount);
+            result=std::move(loaded.result);customWidths=std::move(loaded.widths);
+            finish=[invoke,id=loaded.id]{(void)invoke(id,0,0,9);};
+        }else if (!values && !fields && !sourceType.isEmpty() && sourceType!="table/query" && sourceType!="tabelle/abfrage")
             throw linaccess::VbaRuntimeError(3251,"Row source type unsupported");
         if (values) result=linaccess::parseAccessValueList(source,control.columnCount);
-        else if (!source.isEmpty()) {
+        else if (!custom && !source.isEmpty()) {
             const auto plan=controlSourcePlan(db_,source);
             if (fields) {
                 result.columns=QStringList{"Field"};
@@ -3930,7 +3988,8 @@ void AccessFormPreview::requeryControl(std::string_view name) {
             }
         }
         while(headings.size()<control.columnCount) headings.append(QString{});
-        const auto widths=linaccess::nativeColumnWidths(control.columnWidths);
+        auto widths=linaccess::nativeColumnWidths(control.columnWidths);
+        if(custom){widths.resize(control.columnCount);const auto specified=linaccess::nativeColumnWidths(control.columnWidths);for(int i=0;i<widths.size();++i)widths[i]=customWidths.value(i,-1)<0?specified.value(i,-1):customWidths[i];}
         const bool editing=combo && combo->isEditable() && combo->lineEdit()->isModified();
         const auto draft=combo ? combo->currentText() : QString{};
         QVariant old;
@@ -3993,6 +4052,7 @@ void AccessFormPreview::requeryControl(std::string_view name) {
         if (combo && combo->isEditable()) combo->lineEdit()->setModified(editing);
         applyForeColor(widget,control);
         if(list && list->multiSelectMode()) { pendingControls_.remove(target); editOriginals_.remove(target); }
+        if(finish){rowSourceCallbackEnds_.insert(key,std::move(finish));finish={};}
         return;
     }
 }
