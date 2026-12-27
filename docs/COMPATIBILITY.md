@@ -8333,3 +8333,30 @@ rounding and edge cases still need matching Access 2003 reference tests.
 Ordered/percentage DISTINCT combinations, TOP ORDER BY ordinals, ranked
 make-table actions, and unsupported nested TOP forms remain explicitly out
 of this bounded implementation.
+
+### Access 2003 query scope: DISTINCTROW across two joined sources
+
+For a bounded two-relation INNER JOIN, qualified direct field projections
+from one side now use a checked correlated EXISTS of the other side. This
+keeps one result per matching source row while retaining equal displayed
+values from different records; it never implements DISTINCTROW as display
+value DISTINCT or guesses a rowid. Explicit fields from both sides retain
+normal join multiplicity. Whole FROM join parentheses, alias-qualified and
+ordinary predicates, declared parameters and retained-side ordering are
+supported in this slice. Unqualified field references needing ownership
+are fail-closed at syntax-compile time and resolved by the actual database
+only if the field belongs uniquely to one of the two distinct nonvirtual
+physical main tables with no TEMP shadow. Ambiguous names, changed deferred
+plans and unproved forms are refused. The existing editable-query mapping
+rejects the correlated subquery, so these results remain read-only.
+
+The native visual query designer exposes the distinct-records option
+separately from distinct values, verifies the SQL, and retains it in a
+reopened definition. Actual native and saved-query/DAO tests preserve two
+identical labels belonging to two different source rows while eliminating
+multiplication by multiple matching child rows. Self-joins, partial outer
+joins, multiway joins, top/group/action combinations, complex expressions
+and general Access 11.0 output/updateability parity are not claimed. The
+semantic distinction is described in the [Microsoft Access SQL predicates
+reference](https://learn.microsoft.com/en-us/office/vba/access/Concepts/Structured-Query-Language/all-distinct-distinctrow-top-predicates-microsoft-access-sql);
+this is verified Linux behavior, not an actual Access 2003 oracle run.

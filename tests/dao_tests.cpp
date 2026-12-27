@@ -4158,6 +4158,10 @@ End Sub
     assert(countRows("SELECT TOP 25 PERCENT id FROM ranking ORDER BY score DESC")==2);
     assert(countRows("SELECT TOP 75 PERCENT id FROM ranking ORDER BY score DESC")==4);
     assert(countRows("SELECT TOP 25 PERCENT id FROM ranking")==1);
+    assert(q.exec("CREATE TABLE ranking_children(key_value INTEGER)"));assert(q.exec("INSERT INTO ranking_children VALUES(10),(10),(10)"));q.finish();
+    assert(countRows("SELECT DISTINCTROW r.category FROM ranking r INNER JOIN ranking_children c ON r.score=c.key_value")==2);
+    assert(countRows("SELECT DISTINCTROW category FROM ranking r INNER JOIN ranking_children c ON r.score=c.key_value")==2);
+    bool readonlyDistinctRow=false;try{QVector<linaccess::AccessQueryColumn> fields;(void)linaccess::editableAccessQueryTable(db,"SELECT DISTINCTROW r.* FROM ranking r INNER JOIN ranking_children c ON r.score=c.key_value",nullptr,nullptr,&fields);}catch(const linaccess::VbaRuntimeError& error){readonlyDistinctRow=error.number==3251;}assert(readonlyDistinctRow);
     auto aliasRows = native->member("OpenRecordset",{linaccess::VbaValue::string("SELECT TOP 1 -score AS score FROM ranking ORDER BY score DESC")});
     assert(aliasRows.object->member("RecordCount",{}).asNumber() == 2);
     assert(aliasRows.object->member("Fields",{linaccess::VbaValue::numeric(0)}).object->member("Value",{}).asNumber() == -5);

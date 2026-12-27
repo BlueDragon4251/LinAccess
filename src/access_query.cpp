@@ -2107,9 +2107,123 @@ static int pureCurrencyParameterProjections(const QString& source,const QVector<
     }
     return 0;
 }
-static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions={},bool strictActionDates=false,const QVector<Token>* boundSource=nullptr);
+// Jet DISTINCTROW over one projected side of a two-relation INNER JOIN
+// selects each matching outer record once. A correlated EXISTS is equivalent
+// without using display-value DISTINCT or guessing SQLite row identities.
+// This adapter intentionally requires qualified physical-field references and
+// ordinary predicates; ambiguous/unproved shapes keep the explicit refusal.
+static bool rewriteQualifiedDistinctRowJoin(QVector<Token>& tokens,qsizetype start,const QMap<QString,int>& parameters,QSqlDatabase database,bool& deferred,int enclosing=0) {
+    const auto word=[&](qsizetype at,const char* value){return at>=0&&at<tokens.size()&&tokens[at].kind==Token::Word&&tokens[at].value.compare(value,Qt::CaseInsensitive)==0;};
+    const auto name=[&](qsizetype at){return at>=0&&at<tokens.size()&&(tokens[at].kind==Token::Word||tokens[at].kind==Token::Identifier);};
+    const auto sym=[&](qsizetype at,const char* value){return at>=0&&at<tokens.size()&&symbol(tokens[at],value);};
+    qsizetype end=tokens.size();if(end>start&&sym(end-1,";"))--end;
+    // Access SaveAsText commonly encloses an entire two-table join in
+    // parentheses. Strip only complete FROM-tree wrappers, never predicates
+    // or a partial/nested join; the same bounded parser validates the result.
+    if(enclosing<4){for(qsizetype at=start+2;at<end;++at)if(word(at,"FROM")){
+        if(sym(at+1,"(")){int depth=1;qsizetype close=at+2;for(;close<end;++close){if(sym(close,"("))++depth;else if(sym(close,")")&&--depth==0)break;}
+            if(close>=end||(close+1<end&&!word(close+1,"WHERE")&&!word(close+1,"ORDER")))return false;
+            auto flat=tokens;flat.removeAt(close);flat.removeAt(at+1);if(!rewriteQualifiedDistinctRowJoin(flat,start,parameters,database,deferred,enclosing+1))return false;tokens=std::move(flat);return true;
+        }break;
+    }}
+    int depth=0;qsizetype from=-1,join=-1,on=-1,where=-1,order=-1;
+    for(qsizetype at=start+2;at<end;++at){
+        if(sym(at,"(")){++depth;continue;}if(sym(at,")")){if(--depth<0)return false;continue;}
+        if(depth)continue;
+        if(word(at,"GROUP")||word(at,"HAVING")||word(at,"UNION")||word(at,"INTERSECT")||word(at,"EXCEPT")||word(at,"LIMIT")||word(at,"INTO")||word(at,"TOP")||sym(at,";"))return false;
+        if(word(at,"FROM")){if(from>=0)return false;from=at;}
+        else if(word(at,"JOIN")){if(join>=0||from<0)return false;join=at;}
+        else if(word(at,"ON")){if(on>=0||join<0)return false;on=at;}
+        else if(word(at,"WHERE")){if(where>=0||on<0)return false;where=at;}
+        else if(word(at,"ORDER")&&word(at+1,"BY")){if(order>=0||on<0)return false;order=at;}
+    }
+    if(depth||from<0||join<=from||on<=join||(where>=0&&order>=0&&where>order))return false;
+    const auto leftEnd=word(join-1,"INNER")?join-1:join;
+    if(word(join-1,"LEFT")||word(join-1,"RIGHT")||word(join-1,"OUTER")||word(join-1,"FULL")||word(join-1,"CROSS"))return false;
+    struct Relation{QString table,qualifier;QVector<Token> declaration;};
+    const auto relation=[&](qsizetype begin,qsizetype finish)->Relation{
+        if(begin>=finish||!name(begin))return {};
+        Relation out{tokens[begin].value,tokens[begin].value,tokens.mid(begin,finish-begin)};
+        if(finish-begin==2&&name(begin+1))out.qualifier=tokens[begin+1].value;
+        else if(finish-begin==3&&word(begin+1,"AS")&&name(begin+2))out.qualifier=tokens[begin+2].value;
+        else if(finish-begin!=1)return {};
+        return out;
+    };
+    const auto left=relation(from+1,leftEnd),right=relation(join+1,on);
+    if(left.table.isEmpty()||right.table.isEmpty()||left.table.compare(right.table,Qt::CaseInsensitive)==0||left.qualifier.compare(right.qualifier,Qt::CaseInsensitive)==0)return false;
+    const auto side=[&](const QString& qualifier){if(qualifier.compare(left.qualifier,Qt::CaseInsensitive)==0)return 1;if(qualifier.compare(right.qualifier,Qt::CaseInsensitive)==0)return 2;return 0;};
+    int selected=0;QSet<QString> outputs;QVector<Token> projection;bool unresolved=false,ownedLoaded=false;QSet<QString> leftColumns,rightColumns;
+    const auto physicalColumns=[&](const Relation& source,QSet<QString>& columns){
+        QSqlQuery proof(database);proof.prepare("SELECT name FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type='table' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");proof.addBindValue(source.table);proof.addBindValue(source.table);
+        if(!proof.exec())throw VbaRuntimeError(3146,"DISTINCTROW source metadata unavailable");if(!proof.next())return false;const auto physical=proof.value(0).toString();proof.finish();
+        if(!proof.exec("PRAGMA main.table_xinfo("+identifier(physical)+")"))throw VbaRuntimeError(3146,"DISTINCTROW field metadata unavailable");while(proof.next())if(proof.value(6).toInt()!=1)columns.insert(proof.value(1).toString().toCaseFolded());if(proof.lastError().isValid())throw VbaRuntimeError(3146,"DISTINCTROW field metadata read failed");return !columns.isEmpty();
+    };
+    const auto ownerOf=[&](const QString& field)->int{
+        if(!database.isValid()){unresolved=true;return 1;}
+        if(!ownedLoaded){if(!physicalColumns(left,leftColumns)||!physicalColumns(right,rightColumns))return 0;ownedLoaded=true;}
+        const bool l=leftColumns.contains(field.toCaseFolded()),r=rightColumns.contains(field.toCaseFolded());return l==r?0:l?1:2;
+    };
+    const auto qualifiedField=[&](int owner,const QString& field){return QVector<Token>{{Token::Identifier,owner==1?left.qualifier:right.qualifier},{Token::Other,"."},{Token::Identifier,field}};};
+    for(qsizetype field=start+2;field<from;){
+        if(!name(field))return false;
+        int chosen=0;QString label;QVector<Token> item;
+        if(sym(field+1,".")&&(name(field+2)||sym(field+2,"*"))){chosen=side(tokens[field].value);if(!chosen)return false;label=tokens[field+2].value;item=tokens.mid(field,3);field+=3;}
+        else {
+            label=tokens[field++].value;if(parameters.contains(label.toCaseFolded())||label.isEmpty())return false;
+            chosen=ownerOf(label);if(!chosen)return false;item=qualifiedField(chosen,label);
+        }
+        selected|=chosen;
+        if(word(field,"AS")){if(!name(field+1)||label=="*")return false;label=tokens[field+1].value;item+=tokens.mid(field,2);field+=2;}
+        if(label!="*"){if(outputs.contains(label.toCaseFolded()))return false;outputs.insert(label.toCaseFolded());}
+        if(!projection.isEmpty())projection.append({Token::Other,","});projection+=item;
+        if(field==from)break;if(!sym(field,",")||++field>=from)return false;
+    }
+    if(!selected)return false;
+    // Both sides are projected, thus DISTINCTROW has no effect; the normal
+    // JOIN below retains the original multiplicity (also for duplicate values).
+    if(selected==3&&!unresolved){QVector<Token> ordinary=tokens.mid(0,start+1);ordinary+=projection;ordinary+=tokens.mid(from);tokens=std::move(ordinary);return true;}
+    const auto endOn=where>=0?where:order>=0?order:end;
+    const auto endWhere=order>=0?order:end;
+    const auto predicate=[&](qsizetype begin,qsizetype finish,QVector<Token>& checked){
+        if(begin>=finish)return false;int level=0;
+        static const QSet<QString> keywords{"and","or","not","is","null","true","false","between","in"};
+        static const QSet<QString> operators{"=","<",">","<=",">=","<>","!=","+","-","*","/","%",",","(",")"};
+        static const QRegularExpression numeric("^(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$");
+        static const QRegularExpression parameter("^:la_parameter_[0-9]+$");
+        for(qsizetype at=begin;at<finish;++at){const auto& token=tokens[at];
+            if(name(at)&&at+2<finish&&sym(at+1,".")&&name(at+2)){if(!side(token.value))return false;checked+=tokens.mid(at,3);at+=2;continue;}
+            if(token.kind==Token::String||(name(at)&&parameters.contains(token.value.toCaseFolded()))||(token.kind==Token::Word&&keywords.contains(token.value.toCaseFolded()))){checked.append(token);continue;}
+            if(name(at)){if(sym(at+1,"(")||sym(at+1,"."))return false;const int owner=ownerOf(token.value);if(!owner)return false;checked+=qualifiedField(owner,token.value);continue;}
+            if(token.kind!=Token::Other)return false;
+            if(sym(at,"("))++level;else if(sym(at,")")){if(--level<0)return false;}
+            else if(!operators.contains(token.value)&&!numeric.match(token.value).hasMatch()&&!parameter.match(token.value).hasMatch())return false;
+            checked.append(token);
+        }return level==0;
+    };
+    QVector<Token> joinPredicate,wherePredicate,ordering;
+    if(!predicate(on+1,endOn,joinPredicate)||(where>=0&&!predicate(where+1,endWhere,wherePredicate)))return false;
+    // Ordering can refer only to the retained relation or an output alias.
+    if(order>=0)for(qsizetype at=order+2;at<end;){
+        if(!ordering.isEmpty())ordering.append({Token::Other,","});
+        if(name(at)&&at+2<end&&sym(at+1,".")&&name(at+2)){if(!side(tokens[at].value)||(!unresolved&&side(tokens[at].value)!=selected))return false;ordering+=tokens.mid(at,3);at+=3;}
+        else if(name(at)&&outputs.contains(tokens[at].value.toCaseFolded()))ordering.append(tokens[at++]);
+        else if(name(at)&&!parameters.contains(tokens[at].value.toCaseFolded())){const int owner=ownerOf(tokens[at].value);if(!owner||(!unresolved&&owner!=selected))return false;ordering+=qualifiedField(owner,tokens[at++].value);}
+        else return false;
+        if(word(at,"ASC")||word(at,"DESC"))ordering.append(tokens[at++]);
+        if(at==end)break;if(!sym(at,",")||++at>=end)return false;
+    }
+    if(unresolved){deferred=true;return true;}
+    const auto& outer=selected==1?left:right;const auto& inner=selected==1?right:left;
+    QVector<Token> rewritten=tokens.mid(0,start+1);rewritten+=projection;rewritten.append({Token::Word,"FROM"});rewritten+=outer.declaration;
+    rewritten+=QVector<Token>{{Token::Word,"WHERE"},{Token::Word,"EXISTS"},{Token::Other,"("},{Token::Word,"SELECT"},{Token::Other,"1"},{Token::Word,"FROM"}};rewritten+=inner.declaration;
+    rewritten+=QVector<Token>{{Token::Word,"WHERE"},{Token::Other,"("}};rewritten+=joinPredicate;rewritten.append({Token::Other,")"});
+    if(where>=0){rewritten+=QVector<Token>{{Token::Word,"AND"},{Token::Other,"("}};rewritten+=wherePredicate;rewritten.append({Token::Other,")"});}
+    rewritten.append({Token::Other,")"});if(order>=0){rewritten+=QVector<Token>{{Token::Word,"ORDER"},{Token::Word,"BY"}};rewritten+=ordering;}tokens=std::move(rewritten);return true;
+}
+
+static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions={},bool strictActionDates=false,const QVector<Token>* boundSource=nullptr,QSqlDatabase distinctRowDatabase={});
 AccessQueryPlan compileAccessQuery(const QString& source) { return compileCurrencyQuery(source,{}); }
-static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions,bool strictActionDates,const QVector<Token>* boundSource) {
+static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions,bool strictActionDates,const QVector<Token>* boundSource,QSqlDatabase distinctRowDatabase) {
     auto tokens = boundSource ? *boundSource : tokenize(source);
     require(!tokens.empty(), "Jet SQL: empty query");
     AccessQueryPlan plan;
@@ -2266,10 +2380,10 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
                 if (from && (word(i,"JOIN") || tokens[i].value == ",")) single = false;
             }
             const bool allColumns=modifier+2<tokens.size() && symbol(tokens[modifier+1],"*") && word(modifier+2,"FROM");
-            require((from && single) || allColumns,"Jet SQL: multitable DISTINCTROW requires record identity mapping");
             // Jet ignores DISTINCTROW for one source or when all source-table
             // fields are output. SELECT DISTINCT would erase valid duplicates.
-            tokens.removeAt(modifier);
+            if((from && single)||allColumns)tokens.removeAt(modifier);
+            else require(plan.makeTable.isEmpty()&&rewriteQualifiedDistinctRowJoin(tokens,pos,parameters,distinctRowDatabase,plan.deferredDistinctRow),"Jet SQL: multitable DISTINCTROW requires record identity mapping");
         } else if (word(modifier,"DISTINCT")) ++modifier;
         if (word(modifier,"TOP")) {
             require(modifier + 1 < tokens.size(),"Jet SQL: TOP count required");
@@ -2391,6 +2505,7 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
     }
     QString exactProjectionSql;
     if(const int count=strictActionDates ? 0 : pureCurrencyParameterProjections(source,plan.parameters,&exactProjectionSql)) {for(auto& parameter:plan.parameters) if(parameter.type=="currency") parameter.currencyTicks=true;plan.sql=exactProjectionSql;plan.resultTypes=QVector<QString>(count,"CURRENCY_TICKS");}
+    if(plan.deferredDistinctRow)plan.sql="SELECT FROM"; // Deliberately non-executable until physical field ownership is proven.
     plan.source=source; plan.compiledSql=plan.sql;
     return plan;
 }
@@ -2450,6 +2565,7 @@ static bool sqlUsesExactCurrencyStorage(QSqlDatabase db,const QString& sql,QSet<
 static QMap<QString,QString> installedViewTypes(QSqlDatabase db,const QString& name);
 static bool verifiedQueryView(QSqlDatabase db,const QString& name);
 static AccessQueryPlan resolveCurrencyQuery(QSqlDatabase db,const AccessQueryPlan& input) {
+    if(input.deferredDistinctRow&&(input.source.isEmpty()||input.sql!=input.compiledSql))throw VbaRuntimeError(3251,"Deferred DISTINCTROW source was changed; recompile it");
     if(input.currencyParameterDerived) {
         if(input.source.isEmpty() || input.currencyParameterRootHash.size()!=32 || input.sql!=input.compiledSql || !std::any_of(input.parameters.cbegin(),input.parameters.cend(),[](const auto& p) {return p.currencyTicks;})) throw VbaRuntimeError(3251,"Exact Currency wrapper was modified; recompile it");
         return input;
@@ -2458,7 +2574,8 @@ static AccessQueryPlan resolveCurrencyQuery(QSqlDatabase db,const AccessQueryPla
     if(input.sql!=input.compiledSql) { auto changed=input; changed.resultTypes.clear(); changed.source.clear(); return changed; }
     const auto functions=nativeVbaSqlFunctionResultTypes(db);
     auto source=input.currencyContextResolved ? compileAccessQuery(input.source) : input;
-    if(!functions.isEmpty()) { source=compileCurrencyQuery(source.source,{},functions); source.currencyContextResolved=true; }
+    if(source.deferredDistinctRow || !functions.isEmpty()) { source=compileCurrencyQuery(source.source,{},functions,false,nullptr,db); source.currencyContextResolved=true; }
+    if(source.deferredDistinctRow)throw VbaRuntimeError(3251,"DISTINCTROW field ownership unavailable");
     if(!source.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) return source;
     const auto tokens=tokenize(source.source,false,true);
     const auto word=[&](qsizetype i,const char* value) { return i<tokens.size() && tokens[i].kind==Token::Word && tokens[i].value.compare(value,Qt::CaseInsensitive)==0; };
@@ -2664,7 +2781,7 @@ static AccessQueryPlan resolveCurrencyQuery(QSqlDatabase db,const AccessQueryPla
         }
         replaceTokens(bound,firstColumn,from,projection);
     }
-    auto resolved=compileCurrencyQuery(source.source,fields,functions,false,&bound);
+    auto resolved=compileCurrencyQuery(source.source,fields,functions,false,&bound,db);
     resolved.currencyContextResolved=true;
     return resolved;
 }
