@@ -4119,6 +4119,42 @@ End Sub)VBA");
     assert(window.deleteDatabaseObject(2,"Native author currency parameter form").value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Native author currency parameter query").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_currency_parameter_probe"));check.finish();
+    // Native authoring of a bound option group with independently named,
+    // signed values. The user need not handwrite imported layout syntax.
+    assert(check.exec("CREATE TABLE author_option_probe(id INTEGER PRIMARY KEY,choice INTEGER)"));assert(check.exec("INSERT INTO author_option_probe VALUES(1,1)"));check.finish();
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native author options form");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_option_probe");
+        auto* fields=designer->findChild<QListWidget*>("native-form-fields");for(int i=0;i<fields->count();++i)fields->item(i)->setCheckState(fields->item(i)->data(Qt::UserRole).toString()=="choice"?Qt::Unchecked:Qt::Checked);
+        designer->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText("Sub Selection_Click()\nMe.Tag=CStr(Me.Selection)\nEnd Sub");
+        QTimer::singleShot(0,designer,[&] {
+            auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-form-controls-editor");
+            auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");editor->findChild<QPushButton*>("native-form-controls-add")->click();
+            qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("OptionGroup");grid->item(0,1)->setText("Selection");grid->item(0,3)->setText("choice");grid->item(0,14)->setText("2");
+            QTimer::singleShot(0,editor,[&] {
+                auto* options=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(options && options->objectName()=="native-form-option-members-dialog");auto* members=options->findChild<QTableWidget*>("native-form-option-members");assert(members->rowCount()==2);
+                options->findChild<QPushButton*>("native-form-option-member-add")->click();
+                const QStringList names{"ChoiceOne","ChoiceTwo","ChoiceNegative"},captions{"Eins","Zwei","Minus drei"},values{"1","2","-3"};
+                for(int i=0;i<3;++i){members->item(i,0)->setText(names[i]);members->item(i,1)->setText(captions[i]);members->item(i,2)->setText(values[i]);}
+                auto* ok=options->findChild<QDialogButtonBox*>("native-form-option-members-buttons")->button(QDialogButtonBox::Ok);members->item(2,2)->setText("2");ok->click();assert(options->isVisible());members->item(2,2)->setText("-3");ok->click();assert(!options->isVisible());
+            });editor->findChild<QPushButton*>("native-form-control-options")->click();
+            assert(grid->item(0,7)->text().toInt()>=1320);editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-form-controls")->click();designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    const auto optionDefinition=QJsonDocument::fromJson(definition("form","Native author options form")).object();assert(optionDefinition.value("controls").toArray()[0].toObject().value("options").toArray().size()==3);
+    open("form","Native author options form");auto optionForm=locate("Native author options form");auto optionRoot=makePreviewFormObject(*optionForm);
+    auto* one=optionForm->findChild<QAbstractButton*>("access-control-ChoiceOne");auto* two=optionForm->findChild<QAbstractButton*>("access-control-ChoiceTwo");auto* negative=optionForm->findChild<QAbstractButton*>("access-control-ChoiceNegative");assert(optionForm->hasDataSource() && one && two && negative && one->isChecked() && !two->isChecked());
+    two->setFocus();QTest::keyClick(two,Qt::Key_Space);assert(two->isChecked() && !one->isChecked() && optionRoot->member("Tag",{}).asText()=="2");
+    QTest::mouseClick(optionForm->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+    assert(check.exec("SELECT choice FROM author_option_probe WHERE id=1") && check.next() && check.value(0).toInt()==2);check.finish();
+    auto* optionsSelector=optionForm->findChild<QComboBox*>("access-record-selector");optionsSelector->setCurrentIndex(0);assert(two->isChecked() && !one->isChecked());
+    negative->setFocus();QTest::keyClick(negative,Qt::Key_Space);assert(negative->isChecked() && !two->isChecked());
+    QTest::mouseClick(optionForm->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);
+    assert(check.exec("SELECT id,choice FROM author_option_probe ORDER BY id") && check.next() && check.value(0).toInt()==1 && check.value(1).toInt()==2 && check.next() && check.value(0).toInt()==2 && check.value(1).toInt()==-3 && !check.next());check.finish();
+    assert(optionForm->close());dispose();open("form","Native author options form");optionForm=locate("Native author options form");assert(optionForm->findChild<QAbstractButton*>("access-control-ChoiceTwo")->isChecked());assert(optionForm->close());dispose();
+    assert(window.deleteDatabaseObject(2,"Native author options form").value("error").toInt()==0);assert(check.exec("DROP TABLE author_option_probe"));check.finish();
+
 
 
 

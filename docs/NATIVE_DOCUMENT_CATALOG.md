@@ -275,3 +275,15 @@ for output. Existing same-name report instances are not duplicated.
 An externally saved page-setup-only change remains independent of the draft;
 other saved-definition changes require reopening. No report definition is
 implicitly saved by preview or export.
+
+## Native option group authoring
+
+The additional form-control designer offers `OptionGroup` and a separate
+option editor for two to sixteen named radio options. Each option has a
+unique signed Long value and caption; duplicate names/values, insufficient
+geometry and defaults outside the options are rejected. The generated
+layout uses the existing native OptionGroup/OptionButton runtime, with
+separate group-level bound value and events and actual table writes. The
+option editor assigns bounded vertical geometry; use a separate Label for
+a group caption. This is native authoring support, not all Access option
+group styles, runtime child mutations or legacy event parity.

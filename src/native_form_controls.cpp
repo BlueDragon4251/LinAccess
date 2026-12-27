@@ -25,9 +25,10 @@
 #include <QHBoxLayout>
 #include <QRegularExpression>
 #include <cmath>
+#include <limits>
 namespace linaccess {
 namespace {
-const QStringList types{"TextBox","Label","CommandButton","CheckBox","ComboBox","ListBox"};
+const QStringList types{"TextBox","Label","CommandButton","CheckBox","ComboBox","ListBox","OptionGroup"};
 const QStringList keys{"type","name","caption","control_source","left","top","width","height","row_source_type","row_source","onclick","column_count","bound_column","column_widths","default_value","format","input_mask"};
 const QStringList stateKeys{"visible","enabled","locked","tab_stop","tab_index","tag"};
 const QStringList styleKeys{"font","fore_color","back_color","back_style","text_align"};
@@ -66,7 +67,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
     int ordinal=fields.size();
     for(const auto& value:definition.toArray()) {
         if(!value.isObject()) throw VbaRuntimeError(5,"Native control requires an object");const auto object=value.toObject();
-        for(auto entry=object.begin();entry!=object.end();++entry) if(!keys.contains(entry.key()) && !stateKeys.contains(entry.key()) && !styleKeys.contains(entry.key())) throw VbaRuntimeError(3251,"Unsupported native control property");
+        for(auto entry=object.begin();entry!=object.end();++entry) if(!keys.contains(entry.key()) && !stateKeys.contains(entry.key()) && !styleKeys.contains(entry.key()) && entry.key()!="options") throw VbaRuntimeError(3251,"Unsupported native control property");
         const auto string=[&](const QString& key,const QString& fallback=QString{}) {
             const auto value=object.value(key);if(!value.isUndefined() && !value.isString()) throw VbaRuntimeError(13,"Native control property requires text");
             const auto text=value.isUndefined() ? fallback : value.toString();(void)quoted(text);return text;
@@ -78,9 +79,14 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(used.contains(name.toCaseFolded()) || prefixes.contains(prefix)) throw VbaRuntimeError(5,"Duplicate native control name or event prefix");
         used.insert(name.toCaseFolded());prefixes.insert(prefix);result.names.append(name);
         const auto source=string("control_source"),caption=string("caption"),rows=string("row_source"),rowType=string("row_source_type","Table/Query");
-        const bool list=type=="ComboBox" || type=="ListBox";
+        const bool list=type=="ComboBox" || type=="ListBox",optionGroup=type=="OptionGroup";
+        const auto optionValue=object.value("options");QJsonArray options;
+        if(optionGroup) {
+            if(!optionValue.isArray() || optionValue.toArray().size()<2 || optionValue.toArray().size()>16)throw VbaRuntimeError(5,"OptionGroup requires two to sixteen options");
+            options=optionValue.toArray();if(source.startsWith('='))throw VbaRuntimeError(3251,"Calculated option-group source unsupported");
+        } else if(!optionValue.isUndefined())throw VbaRuntimeError(5,"Only option groups have options");
         if((type=="Label" || type=="CommandButton") && !source.isEmpty()) throw VbaRuntimeError(5,"This control has no ControlSource");
-        if((type=="TextBox" || list) && !caption.isEmpty()) throw VbaRuntimeError(5,"Use a separate Label for this control caption");
+        if((type=="TextBox" || list || optionGroup) && !caption.isEmpty()) throw VbaRuntimeError(5,"Use a separate Label for this control caption");
         if(!list && !rows.isEmpty()) throw VbaRuntimeError(5,"Only list controls have a RowSource");
         if(list && rowType!="Table/Query" && rowType!="Value List") throw VbaRuntimeError(3251,"Unsupported native row source type");
         if(!source.isEmpty() && !source.startsWith('=')) {
@@ -113,6 +119,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(widths.size()>columns) throw VbaRuntimeError(5,"Column widths exceed the configured column count");
         const int left=integer("left",240,0),top=integer("top",240+ordinal*420,0),width=integer("width",2200,1),height=integer("height",300,1);
         if(left+width>30000 || top+height>30000) throw VbaRuntimeError(5,"Native control extends beyond supported geometry");
+        if(optionGroup && (width<600 || height<240+360*options.size()))throw VbaRuntimeError(5,"OptionGroup is too small for its options");
         result.width=qMax(result.width,left+width+240);result.bottom=qMax(result.bottom,top+height+240);
         auto& lines=result.lines;lines<<"        Begin "+type<<"            Name = "+quoted(name)<<"            EventProcPrefix = "+quoted(name)
             <<"            Left = "+QString::number(left)<<"            Top = "+QString::number(top)<<"            Width = "+QString::number(width)<<"            Height = "+QString::number(height)<<"            Visible = "+QString::number(visible ? -1 : 0)<<"            Enabled = "+QString::number(enabled ? -1 : 0);
@@ -154,6 +161,24 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
             if(overrides.contains(property)) lines<<"            "+property+" = "+quoted(overrides.value(property));
             else if(procedures.contains((name+"_"+suffix).toCaseFolded())) lines<<"            "+property+" = \"[Event Procedure]\"";
         }
+        if(optionGroup) {
+            QSet<qint32> optionValues;
+            for(int index=0;index<options.size();++index) {
+                if(!options[index].isObject())throw VbaRuntimeError(5,"Invalid option group member");const auto item=options[index].toObject();
+                if(item.size()!=3 || !item.value("name").isString() || !item.value("caption").isString() || !item.value("value").isDouble())throw VbaRuntimeError(5,"Option requires name, caption and integer value");
+                const auto child=item.value("name").toString(),caption=item.value("caption").toString(),childPrefix=nativeFormEventPrefix(child).toCaseFolded();
+                if(child.size()>64 || !identifier.match(child).hasMatch() || used.contains(child.toCaseFolded()) || prefixes.contains(childPrefix) || caption.trimmed().isEmpty())throw VbaRuntimeError(5,"Invalid or duplicate option name/caption");
+                const double number=item.value("value").toDouble();if(!std::isfinite(number) || std::floor(number)!=number || number<std::numeric_limits<qint32>::min() || number>std::numeric_limits<qint32>::max() || optionValues.contains(static_cast<qint32>(number)))throw VbaRuntimeError(5,"Option values must be unique signed Long integers");
+                const auto value=static_cast<qint32>(number);optionValues.insert(value);used.insert(child.toCaseFolded());prefixes.insert(childPrefix);result.names.append(child);
+                lines<<"            Begin OptionButton"<<"                Name = "+quoted(child)<<"                EventProcPrefix = "+quoted(child)<<"                Caption = "+quoted(caption)
+                    <<"                OptionValue = "+QString::number(value)<<"                Left = "+QString::number(left+120)<<"                Top = "+QString::number(top+120+360*index)
+                    <<"                Width = "+QString::number(width-240)<<"                Height = 330"<<"                TabStop = "+QString::number(tabStop?-1:0)<<"                TabIndex = "+QString::number(tabIndex)<<"            End";
+            }
+            if(!defaultValue.isEmpty()) {
+                const auto value=nativeControlDefaultLiteral(defaultValue);
+                if(value.kind!=VbaValue::Kind::Null && (value.kind!=VbaValue::Kind::Number || std::floor(value.number)!=value.number || value.number<std::numeric_limits<qint32>::min() || value.number>std::numeric_limits<qint32>::max() || !optionValues.contains(static_cast<qint32>(value.number))))throw VbaRuntimeError(5,"OptionGroup default must be an option value or Null");
+            }
+        }
         lines<<"        End";
     }
     return result;
@@ -176,6 +201,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
         }
         QJsonObject state;for(const auto& key:stateKeys) if(object.contains(key)) state.insert(key,object.value(key));grid->item(row,1)->setData(Qt::UserRole,state);
         QJsonObject style;for(const auto& key:styleKeys) if(object.contains(key)) style.insert(key,object.value(key));grid->item(row,1)->setData(Qt::UserRole+1,style);
+        grid->item(row,1)->setData(Qt::UserRole+2,object.value("options").toArray());
     };
     for(const auto& value:controls) append(value.toObject());
     auto* states=new QGroupBox("Ausgewähltes Steuerelement",&dialog);auto* stateLayout=new QHBoxLayout(states);layout->addWidget(states);
@@ -207,6 +233,23 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
     QObject::connect(add,&QPushButton::clicked,&dialog,[&] {if(grid->rowCount()>=128) return;int ordinal=1;QString name;bool used;do {name="Control"+QString::number(ordinal++);used=fields.contains(name,Qt::CaseInsensitive);for(int row=0;row<grid->rowCount();++row) used|=grid->item(row,1)->text().compare(name,Qt::CaseInsensitive)==0;}while(used);append(QJsonObject{{"type","TextBox"},{"name",name},{"left",240},{"top",240+(fields.size()+grid->rowCount())*420},{"width",2200},{"height",300}});grid->setCurrentCell(grid->rowCount()-1,1);});
     QObject::connect(remove,&QPushButton::clicked,&dialog,[&] {if(grid->currentRow()>=0) grid->removeRow(grid->currentRow());});
     auto* status=new QLabel(&dialog);status->setObjectName("native-form-controls-status");status->setWordWrap(true);layout->addWidget(status);
+    auto* optionButton=new QPushButton("Auswahloptionen…",&dialog);optionButton->setObjectName("native-form-control-options");layout->addWidget(optionButton);
+    QObject::connect(optionButton,&QPushButton::clicked,&dialog,[&] {
+        const int row=grid->currentRow();auto* type=qobject_cast<QComboBox*>(grid->cellWidget(row,0));auto* name=grid->item(row,1);
+        if(!type || type->currentText()!="OptionGroup" || !name){status->setText("Wähle zuerst eine Optionsgruppe aus.");return;}
+        QDialog options(&dialog);options.setObjectName("native-form-option-members-dialog");options.setWindowTitle("Auswahloptionen");options.resize(600,380);auto* body=new QVBoxLayout(&options);
+        auto* members=new QTableWidget(0,3,&options);members->setObjectName("native-form-option-members");members->setHorizontalHeaderLabels({"Name","Beschriftung","Wert"});members->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);body->addWidget(members);
+        auto appendMember=[&](const QJsonObject& value){const int index=members->rowCount();members->insertRow(index);members->setItem(index,0,new QTableWidgetItem(value.value("name").toString(name->text()+"_"+QString::number(index+1))));members->setItem(index,1,new QTableWidgetItem(value.value("caption").toString("Option "+QString::number(index+1))));members->setItem(index,2,new QTableWidgetItem(QString::number(value.value("value").toInt(index+1))));};
+        const auto initial=name->data(Qt::UserRole+2).toJsonArray();for(const auto& value:initial)appendMember(value.toObject());if(initial.isEmpty()){appendMember({});appendMember({});}
+        auto* actions=new QHBoxLayout;auto* add=new QPushButton("Hinzufügen",&options);add->setObjectName("native-form-option-member-add");auto* remove=new QPushButton("Entfernen",&options);actions->addWidget(add);actions->addWidget(remove);body->addLayout(actions);
+        QObject::connect(add,&QPushButton::clicked,&options,[&]{if(members->rowCount()<16)appendMember({});});QObject::connect(remove,&QPushButton::clicked,&options,[&]{if(members->currentRow()>=0)members->removeRow(members->currentRow());});
+        auto* message=new QLabel(&options);message->setWordWrap(true);body->addWidget(message);auto* done=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&options);done->setObjectName("native-form-option-members-buttons");body->addWidget(done);
+        QObject::connect(done,&QDialogButtonBox::rejected,&options,&QDialog::reject);QObject::connect(done,&QDialogButtonBox::accepted,&options,[&]{QJsonArray candidate;QSet<qint32> values;QSet<QString> names;
+            if(members->rowCount()<2){message->setText("Mindestens zwei Optionen erforderlich.");return;}
+            static const QRegularExpression identifier("^[\\p{L}_][\\p{L}\\p{N}_]*$");
+            for(int index=0;index<members->rowCount();++index){bool ok=false;const auto value=members->item(index,2)->text().toInt(&ok);const auto child=members->item(index,0)->text(),caption=members->item(index,1)->text();if(!ok || values.contains(value) || child.size()>64 || !identifier.match(child).hasMatch() || names.contains(child.toCaseFolded()) || caption.trimmed().isEmpty()){message->setText("Eindeutige Namen, Beschriftungen und ganzzahlige Werte erforderlich.");return;}values.insert(value);names.insert(child.toCaseFolded());candidate.append(QJsonObject{{"name",child},{"caption",caption},{"value",value}});}
+            name->setData(Qt::UserRole+2,candidate);grid->item(row,7)->setText(QString::number(qMax(grid->item(row,7)->text().toInt(),240+360*static_cast<int>(candidate.size()))));options.accept();});options.exec();
+    });
     auto* styles=new QHBoxLayout;auto* fontButton=new QPushButton("Schrift...",&dialog);fontButton->setObjectName("native-form-control-font");styles->addWidget(fontButton);
     auto* foreButton=new QPushButton("Textfarbe...",&dialog);foreButton->setObjectName("native-form-control-fore-color");styles->addWidget(foreButton);
     auto* backButton=new QPushButton("Hintergrund...",&dialog);backButton->setObjectName("native-form-control-back-color");styles->addWidget(backButton);
@@ -256,6 +299,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
                 object.insert("tab_stop",type!="Label" && state.value("tab_stop").toBool(true));
                 object.insert("tab_index",type=="Label" ? 0 : state.value("tab_index").toInt(fieldCount+row));
                 object.insert("tag",state.value("tag").toString());
+                if(type=="OptionGroup")object.insert("options",grid->item(row,1)->data(Qt::UserRole+2).toJsonArray());
                 const auto style=grid->item(row,1)->data(Qt::UserRole+1).toJsonObject();
                 for(auto it=style.begin();it!=style.end();++it) if(type=="TextBox" || type=="Label" || (it.key()!="back_color" && it.key()!="back_style" && it.key()!="text_align")) object.insert(it.key(),it.value());
                 next.append(object);
