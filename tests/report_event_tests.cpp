@@ -1210,12 +1210,51 @@ End Function)VBA";
         if(metadataResult.status!=linaccess::VbaExecutionStatus::Completed) std::cerr<<"Group metadata error="<<metadataResult.errorNumber<<" line="<<metadataResult.line<<'\n';
         assert(metadataResult.status==linaccess::VbaExecutionStatus::Completed && metadataResult.returnValue=="id:True:True:False");
         assert(!metadataReport.exportReportPdf(document));assert(metadataReport.close());groupError([&] {level->member("ControlSource",{});},2450);
-        auto shrinkingSource=pagedSource; shrinkingSource.replace("Name =\"Name\"","Name =\"Name\"\nCanShrink =-1");
+        auto shrinkingSource=pagedSource; shrinkingSource.replace("Name =\"PageTitle\"","Name =\"PageTitle\"\nCanShrink =-1");
         AccessFormPreview shrinking("shrinking report",shrinkingSource,{},db);
         assert(shrinking.findChild<QTabWidget*>("access-report-view-tabs")->currentIndex()==1);
         assert(!shrinking.exportReportPdf(document));
         QFile unchanged(document); assert(unchanged.open(QIODevice::ReadOnly) && unchanged.readAll()==bytes);
         assert(shrinking.close());
+        assert(query.exec("CREATE TABLE shrink_report(id INTEGER PRIMARY KEY,note TEXT)"));assert(query.exec("INSERT INTO shrink_report VALUES(1,'SHRINK_ALPHA'),(2,NULL),(3,'SHRINK_OMEGA')"));query.finish();
+        const QByteArray shrinkBaseline=R"REPORT(Begin Report
+RecordSource ="SELECT id,note FROM shrink_report ORDER BY id"
+Width =4800
+Begin Section
+Height =9000
+Begin TextBox
+Name ="Note"
+ControlSource ="note"
+FontName ="DejaVu Sans"
+FontSize =8
+Width =3000
+Height =8400
+End
+Begin TextBox
+Name ="Marker"
+ControlSource ="=CStr([id]) & Chr(32) & 'ROW_MARK'"
+Top =8430
+Width =2400
+Height =300
+End
+End
+End
+)REPORT";
+        auto shrinkSource=shrinkBaseline;shrinkSource.replace("Name =\"Note\"","Name =\"Note\"\nCanShrink =-1");auto shrinkSection=shrinkSource;shrinkSection.replace("Begin Section\nHeight","Begin Section\nCanShrink =-1\nHeight");
+        AccessFormPreview baselineShrink("fixed shrink baseline",shrinkBaseline,{},db);const int pagesWithoutShrink=baselineShrink.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount();assert(pagesWithoutShrink>=2&&baselineShrink.close());
+        AccessFormPreview onlyControlShrink("shrink control only",shrinkSource,{},db);assert(onlyControlShrink.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==pagesWithoutShrink&&onlyControlShrink.exportReportPdf(output.filePath("shrink-control-only.pdf"))&&onlyControlShrink.close());
+        AccessFormPreview shrunk("detail shrink",shrinkSection,{},db);const auto* note=shrunk.findChild<QLineEdit*>("access-control-Note");const auto* marker=shrunk.findChild<QLineEdit*>("access-control-Marker");assert(note&&marker);const auto noteGeometry=note->geometry(),markerGeometry=marker->geometry();const auto shrinkLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(shrinkSection));if(shrunk.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()!=1)std::cerr<<"CanShrink synthetic pages="<<shrunk.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()<<" section="<<shrinkLayout.sectionCanShrink.value("Section")<<" controls="<<shrinkLayout.controls.size()<<" note="<<noteGeometry.y()<<":"<<noteGeometry.height()<<" marker="<<markerGeometry.y()<<":"<<markerGeometry.height()<<" pref="<<note->sizeHint().height()<<" limitation="<<shrinkLayout.reportPrintLimitations.join(',').toStdString()<<" parsed="<<shrinkLayout.controls.front().canShrink<<"\n";assert(shrunk.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==1);auto shrinkObject=makePreviewFormObject(shrunk);assert(shrinkObject->member("Controls",{linaccess::VbaValue::string("Note")}).object->member("CanShrink",{}).truthy());assert(shrinkObject->member("Section",{linaccess::VbaValue::integer(0)}).object->member("CanShrink",{}).truthy());const auto shrunkPdf=output.filePath("shrink.pdf");assert(shrunk.exportReportPdf(shrunkPdf)&&note->geometry()==noteGeometry&&marker->geometry()==markerGeometry);
+        if(!reader.isEmpty()){QProcess readShrink;readShrink.start(reader,{"-layout",shrunkPdf,"-"});assert(readShrink.waitForFinished(10000)&&readShrink.exitCode()==0);const auto text=QString::fromUtf8(readShrink.readAllStandardOutput());assert(text.count("ROW_MARK")==3&&text.count("SHRINK_ALPHA")==1&&text.count("SHRINK_OMEGA")==1&&text.indexOf("SHRINK_ALPHA")<text.indexOf("SHRINK_OMEGA"));}assert(shrunk.close());
+        auto peerSource=shrinkSection;peerSource.replace("Begin TextBox\nName =\"Marker\"",R"PEER(Begin TextBox
+Name ="Peer"
+ControlSource ="id"
+Left =3100
+Width =1400
+Height =8400
+End
+Begin TextBox
+Name ="Marker")PEER");AccessFormPreview fixedPeer("fixed aligned peer",peerSource,{},db);assert(fixedPeer.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==pagesWithoutShrink&&fixedPeer.close());peerSource.replace("Name =\"Peer\"","Name =\"Peer\"\nCanShrink =-1");AccessFormPreview shrinkPeer("aligned shrinking peer",peerSource,{},db);assert(shrinkPeer.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==1&&shrinkPeer.exportReportPdf(output.filePath("shrink-aligned.pdf"))&&shrinkPeer.close());
+        assert(query.exec("DROP TABLE shrink_report"));query.finish();
         query.prepare("UPDATE records SET name=? WHERE id=1");
         const QString paragraphs="ALPHA paragraph\nOMEGA paragraph with wrapped words";
         query.addBindValue(paragraphs); assert(query.exec()); query.finish();

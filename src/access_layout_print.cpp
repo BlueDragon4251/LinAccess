@@ -1,4 +1,5 @@
 #include "access_form_preview.hpp"
+#include <QLineEdit>
 #include "access_format.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_report_aggregate.hpp"
@@ -360,7 +361,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     for(int level=0;level<grouping->levels.size();++level)
         if(!grouping->levels[level].header.isEmpty() || !grouping->levels[level].footer.isEmpty()) runningGroup=level;
     QMap<QString,QStringList> calculated;
-    QStringList growers;
+    QStringList growers,shrinkers;
     QMap<QString,QPair<int,int>> runningFooters; // control -> group level, physical source column
     auto runningColumnTypes=dataColumnTypes_;runningColumnTypes.resize(dataColumns_.size());
     for(int i=0;i<dataColumns_.size();++i)if(runningColumnTypes[i].isEmpty())runningColumnTypes[i]=dataTypes_.value(dataColumns_[i].toCaseFolded());
@@ -373,16 +374,17 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             else {
                 int level=-1;for(int i=0;i<grouping->levels.size();++i)if(grouping->levels[i].footer==control.section)level=i;
                 const int column=linaccess::nativeReportFooterSumColumn(control.controlSource,dataColumns_,runningColumnTypes);
-                if(level<0 || control.runningSum!=2 || column<0 || control.canGrow)return false;
+                if(level<0 || control.runningSum!=2 || column<0 || control.canGrow || control.canShrink)return false;
                 runningFooters.insert(control.name.toCaseFolded(),{level,column});
             }
         }
-        if (control.canGrow) {
+        if (control.canGrow || control.canShrink) {
             // Running prefixes are completed before height planning. Unlike
             // general page-dependent expressions, their presentation is stable
             // during pagination, including a calculated running source.
             if(control.type!="TextBox" || control.section!="Section" || (!control.runningSum && control.controlSource.trimmed().startsWith('='))) return false;
-            growers.append(control.name.toCaseFolded());
+            if(control.canGrow)growers.append(control.name.toCaseFolded());
+            if(control.canShrink)shrinkers.append(control.name.toCaseFolded());
         }
         if (control.controlSource.trimmed().startsWith('=')) {
             calculated[control.section].append(control.name);
@@ -424,6 +426,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     if((layout_.reportHeaderForceNewPage && height("FormHeader")==0)
         || (layout_.reportFooterForceNewPage && height("FormFooter")==0)) return false;
     if (!growers.isEmpty() && layout_.sectionCanGrow.contains("Section") && !layout_.sectionCanGrow.value("Section")) return false;
+    const bool sectionShrink=layout_.sectionCanShrink.value("Section");
+    if(sectionShrink && shrinkers.isEmpty())return false; // Independent empty-section collapse is not yet supported.
     struct SavedControl { QPointer<QWidget> widget; QRect geometry; bool hidden; };
     QMap<QString,SavedControl> saved;
     for (const auto& control:layout_.controls) {
@@ -532,7 +536,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     QVector<int> detailHeights(recordRows_.size(),detail);
     QVector<QVector<Growth>> growth(recordRows_.size());
     QVector<QVector<GrowthGroup>> growthGroups(recordRows_.size());
-    if (!growers.isEmpty()) {
+    if (!growers.isEmpty() || !shrinkers.isEmpty()) {
         reportPrintPage_=1; reportPrintPages_=1;
         for (int row=0;row<recordRows_.size();++row) {
             resetControls(); currentRecordIndex_=row+1; loadRecord();
@@ -558,12 +562,35 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                 if(!grouped) growthGroups[row].append({state.geometry.top(),state.geometry.bottom(),delta});
                 growth[row].append({name,delta});
             }
+            // Shrink only an entire aligned, non-overlapping horizontal band.
+            // A fixed/taller/staggered peer or a growing peer prevents shrink;
+            // the maximum needed height across the band determines all of it.
+            QSet<QString> processedShrink;
+            for(const auto& name:shrinkers) {
+                const auto state=saved.value(name);if(state.hidden||processedShrink.contains(name))continue;
+                const auto rectangle=state.geometry;QStringList peers;bool blocked=false;
+                for(const auto& group:growthGroups[row])if(rectangle.top()<=group.bottom&&rectangle.bottom()>=group.top){blocked=true;break;}
+                for(const auto& control:layout_.controls){
+                    if(control.section!="Section")continue;const auto key=control.name.toCaseFolded();const auto peer=saved.value(key);
+                    if(peer.hidden||peer.geometry.top()>rectangle.bottom()||peer.geometry.bottom()<rectangle.top())continue;
+                    if(peer.geometry.top()!=rectangle.top()||peer.geometry.bottom()!=rectangle.bottom()||!control.canShrink){blocked=true;continue;}
+                    for(const auto& previous:peers)if(saved.value(previous).geometry.intersects(peer.geometry))blocked=true;
+                    peers.append(key);processedShrink.insert(key);
+                }
+                if(blocked||peers.isEmpty())continue;
+                int needed=0;
+                for(const auto& key:peers){const auto peer=saved.value(key);const auto* edit=qobject_cast<const QLineEdit*>(peer.widget.data());if(!edit)return false;
+                    const int wanted=edit->text().isEmpty()?0:qBound(1,peer.widget->sizeHint().height(),rectangle.height());needed=qMax(needed,wanted);}
+                const int delta=needed-rectangle.height();if(delta>=0)continue;
+                growthGroups[row].append({rectangle.top(),rectangle.bottom(),delta});for(const auto& key:peers)growth[row].append({key,delta});
+            }
             int extra=0;
             for (const auto& group:growthGroups[row]) {
+                if(group.delta<0&&!sectionShrink)continue;
                 if(group.delta>3500-detail-extra) return false;
                 extra+=group.delta;
             }
-            detailHeights[row]=detail+extra;
+            if(detail+extra<0)return false;detailHeights[row]=detail+extra;
         }
     }
     const auto applyGrowth=[&](int row) {
@@ -697,8 +724,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         for(const auto& control:layout_.controls) {
             if(control.section!="Section") continue;
             const auto state=saved.value(control.name.toCaseFolded());
-            if(state.hidden) continue;
-            if(const auto* text=control.canGrow ? dynamic_cast<const NativeReportTextLayout*>(state.widget.data()) : nullptr) {
+            if(state.hidden || state.widget->height()<=0) continue;
+            if(const auto* text=(control.canGrow || control.canShrink) ? dynamic_cast<const NativeReportTextLayout*>(state.widget.data()) : nullptr) {
                 for(const auto& line:text->reportTextLines()) {
                     const int top=qFloor(state.widget->y()-origin+line.top());
                     const int bottom=qCeil(state.widget->y()-origin+line.bottom());

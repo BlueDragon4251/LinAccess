@@ -8360,3 +8360,27 @@ and general Access 11.0 output/updateability parity are not claimed. The
 semantic distinction is described in the [Microsoft Access SQL predicates
 reference](https://learn.microsoft.com/en-us/office/vba/access/Concepts/Structured-Query-Language/all-distinct-distinctrow-top-predicates-microsoft-access-sql);
 this is verified Linux behavior, not an actual Access 2003 oracle run.
+
+### Access 2003 report printing: CanShrink
+
+Imported SaveAsText detail text boxes and the detail section now retain
+independent `CanShrink` settings. In the native report designer the two
+settings can also be saved and reopened, with actual report VBA reading
+both properties. Preview/PDF can shorten an aligned, non-overlapping
+horizontal detail band to the maximum content height needed by its
+shrinking text controls; an empty displayed text can collapse. Fixed,
+staggered, overlapping or growing neighbours prevent that band's shrink.
+Controls below a shortened band move upward. The section itself becomes
+shorter only with its separate shrink setting; otherwise its printed
+height is preserved except for existing supported growth. Geometry and
+record state are restored after rendering. Actual PDF and preview tests
+cover fixed multi-page baseline, control-only versus section shrink,
+non-overlapping shrink, fixed and shrinking side-by-side controls, all
+three retained record markers, text contents and geometry restoration.
+
+This scope follows the documented distinction in the [Access 2003 CanShrink
+reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224008(v=office.11)).
+General section-only blank-space removal, header/footer shrinking,
+unsupported overlapping layouts/events and independent Access 11.0
+pagination/layout comparisons are not claimed. The native designer requires
+supported shrinking text controls before enabling a shrinking detail band.

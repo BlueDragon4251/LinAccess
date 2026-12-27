@@ -90,6 +90,7 @@ struct AccessVisualControl {
     bool defaultButton{};
     bool cancelButton{};
     bool canGrow{};
+    bool canShrink{};
     int runningSum{};
     bool tabStop{true};
     int tabIndex{};
@@ -129,6 +130,7 @@ struct AccessFormLayout {
     QMap<QString,int> sectionOffsets;
     QMap<QString,qint32> sectionBackColors;
     QMap<QString,bool> sectionCanGrow;
+    QMap<QString,bool> sectionCanShrink;
     int detailForceNewPage{},reportHeaderForceNewPage{},reportFooterForceNewPage{};
     int reportPageHeader{},reportPageFooter{};
     std::optional<int> reportDateGrouping; // No guessed locale for imported reports.

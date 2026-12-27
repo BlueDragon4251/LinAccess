@@ -60,6 +60,9 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         const int mode=dateGroupingValue.toInt(-1);if(!dateGroupingValue.isDouble() || dateGroupingValue.toDouble()!=mode || mode<0 || mode>1) throw VbaRuntimeError(5,"Invalid native report DateGrouping setting");dateGrouping=mode;
     }
     const auto groups=nativeReportGroups(definition.value("groups"),columns,columnTypes,dateGrouping);
+    const auto shrinkValue=definition.value("can_shrink"),detailShrinkValue=definition.value("detail_can_shrink");
+    if((!shrinkValue.isUndefined()&&!shrinkValue.isBool())||(!detailShrinkValue.isUndefined()&&!detailShrinkValue.isBool()))throw VbaRuntimeError(5,"Invalid native report shrink settings");
+    const bool shrink=shrinkValue.toBool(),detailShrink=detailShrinkValue.toBool();if(detailShrink&&!shrink)throw VbaRuntimeError(3251,"Detail shrink requires supported shrinking text controls");
     const auto runningModeValue=definition.value("running_sum_mode");
     const int runningMode=runningModeValue.isUndefined() ? 2 : runningModeValue.toInt(-1);
     if(!runningModeValue.isUndefined() && (!runningModeValue.isDouble() || (runningMode!=1 && runningMode!=2) || runningModeValue.toDouble()!=runningMode))
@@ -153,6 +156,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         lines<<"End"<<"End";
     }
     lines<<"Begin Section"<<"Height ="+QString::number(detailGeometry.height);
+    if(!detailShrinkValue.isUndefined())lines<<"CanShrink ="+QString::number(detailShrink?-1:0);
     if(!forceValue.isUndefined()) lines<<"ForceNewPage ="+QString::number(force);
     for (int i=0;i<columns.size();++i) {
         const bool running=!runningField.isEmpty() && columns[i].compare(runningField,Qt::CaseInsensitive)==0;
@@ -160,6 +164,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         if(const auto format=formats.value(columns[i].toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native report field Format");lines<<"Format ="+quoted(format.toString());}
         if(running) {lines<<"RunningSum ="+QString::number(runningMode);if(runningGrow)lines<<"CanGrow =-1";}
         else if(definition.value("can_grow").toBool()) lines<<"CanGrow =-1";
+        if(!shrinkValue.isUndefined())lines<<"CanShrink ="+QString::number(shrink?-1:0);
         lines<<"Left ="+QString::number(detailGeometry.fields[i].x())<<"Top ="+QString::number(detailGeometry.fields[i].y())<<"Width ="+QString::number(detailGeometry.fields[i].width())<<"Height ="+QString::number(detailGeometry.fields[i].height())<<"End";
     }
     lines<<"End";

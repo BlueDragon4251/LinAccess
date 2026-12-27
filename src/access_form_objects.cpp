@@ -352,11 +352,11 @@ public:
                     return linaccess::VbaValue::byte(static_cast<unsigned char>(control.runningSum));
             throw linaccess::VbaRuntimeError(438,"RunningSum requires a report textbox");
         }
-        if (key=="cangrow") {
+        if (key=="cangrow" || key=="canshrink") {
             for (const auto& control:preview.layout_.controls)
                 if(control.name.compare(name_,Qt::CaseInsensitive)==0 && control.type=="TextBox")
-                    return linaccess::VbaValue::logical(control.canGrow);
-            throw linaccess::VbaRuntimeError(438,"CanGrow requires a textbox");
+                    return linaccess::VbaValue::logical(key=="cangrow"?control.canGrow:control.canShrink);
+            throw linaccess::VbaRuntimeError(438,"CanGrow/CanShrink requires a textbox");
         }
         if (key == "tag") return linaccess::VbaValue::string(bytes(widget->property("la_access_tag").toString()));
         if (key == "caption") return linaccess::VbaValue::string(bytes(caption()));
@@ -654,7 +654,7 @@ public:
             }
         }
         if(key=="runningsum") throw linaccess::VbaRuntimeError(3251,"RunningSum mutation during runtime is unsupported");
-        if (key=="cangrow") throw linaccess::VbaRuntimeError(3251,"CanGrow can only be changed in design view");
+        if (key=="cangrow"||key=="canshrink") throw linaccess::VbaRuntimeError(3251,"CanGrow/CanShrink can only be changed in design view");
         if (key=="tag") {
             if (value.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null Tag");
             control()->setProperty("la_access_tag",text(value.asText())); return;
@@ -1014,6 +1014,7 @@ public:
             if(height>32767) throw linaccess::VbaRuntimeError(6,"Section Height Integer overflow");
             return linaccess::VbaValue::integer(height);
         }
+        if(key=="canshrink")return linaccess::VbaValue::logical(preview.layout_.sectionCanShrink.value(section_));
         if(key=="cangrow") {
             bool enabled=preview.layout_.sectionCanGrow.value(section_);
             if(!preview.layout_.sectionCanGrow.contains(section_))

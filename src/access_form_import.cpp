@@ -126,7 +126,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,qint32> templateForeColors;
     QHash<QString,qint32> templateBackColors;
     QHash<QString,int> templateBackStyles;
-    QHash<QString,bool> templateCanGrow;
+    QHash<QString,bool> templateCanGrow,templateCanShrink;
     QHash<QString,int> templateRunningSum;
     QHash<QString,int> templateMultiSelect;
     QHash<QString,bool> templateColumnHeads;
@@ -185,6 +185,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 if (templateBackColors.contains(type)) item.backColor=templateBackColors.value(type);
                 item.backStyle=templateBackStyles.value(type,type=="OptionGroup" ? 0 : 1);
                 item.canGrow=templateCanGrow.value(type,false);
+                item.canShrink=templateCanShrink.value(type,false);
                 item.runningSum=templateRunningSum.value(type,0);
                 for (auto it=stack.crbegin();it!=stack.crend();++it)
                     if (it->type=="OptionGroup" && it->control>=0) { item.optionGroupIndex=it->control; break; }
@@ -214,7 +215,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         if (form.kind==AccessDocumentKind::Report) {
             if(current.type.compare("BreakLevel",Qt::CaseInsensitive)==0 && key=="ControlSource" && !value.trimmed().isEmpty())
                 form.reportPrintLimitations.append("BreakLevel");
-            if (((key=="CanShrink" || (key=="RepeatSection" && !(current.breakSection>=0 && current.type=="BreakHeader"))
+            if ((((key=="CanShrink" && current.type!="Section" && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0))) || (key=="RepeatSection" && !(current.breakSection>=0 && current.type=="BreakHeader"))
                   || key=="HideDuplicates" || key=="Vertical") && accessBoolean(value,false))
                 || (key=="CanGrow" && accessBoolean(value,false) && current.type!="Section"
                     && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0)))
@@ -275,6 +276,12 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             const bool enabled=accessBoolean(value,false);
             if(current.controlTemplate) templateCanGrow[current.type]=enabled;
             else form.controls[current.control].canGrow=enabled;
+            continue;
+        }
+        if(key=="CanShrink" && (current.controlTemplate || current.control>=0)) {
+            const bool enabled=accessBoolean(value,false);
+            if(current.controlTemplate) templateCanShrink[current.type]=enabled;
+            else form.controls[current.control].canShrink=enabled;
             continue;
         }
         if(key=="Cancel" && (current.controlTemplate || current.control>=0)) {
@@ -450,6 +457,8 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 else form.reportFooterForceNewPage=setting;
             } else if (key=="CanGrow") {
                 form.sectionCanGrow.insert(current.section,accessBoolean(value,false));
+            } else if (key=="CanShrink") {
+                form.sectionCanShrink.insert(current.section,accessBoolean(value,false));
             } else if (key=="BackColor") {
                 bool valid=false; const auto color=value.toLongLong(&valid);
                 if (!valid || color<std::numeric_limits<qint32>::min() || color>std::numeric_limits<qint32>::max())
