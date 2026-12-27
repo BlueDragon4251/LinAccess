@@ -1,6 +1,7 @@
 #pragma once
 
 #include "csv.hpp"
+#include "access_catalog.hpp"
 
 #include <QSqlDatabase>
 #include <QByteArray>
@@ -51,6 +52,16 @@ struct AccessTableSchema {
     QVector<AccessForeignKey> foreignKeys;
     QByteArray sourceIndexMetadata;
 };
+// Read-only parent-table preview. Complex keys are accepted only when the
+// physical ACE2010 catalogue proves their field type and the attachment keys
+// agree with every exported parent row. This is not an importable schema.
+struct AceAttachmentPreview {
+    AccessAttachmentCatalog evidence;
+    QVector<AccessColumn> columns;
+    std::vector<std::vector<CsvField>> rows;
+};
+AceAttachmentPreview readAceAttachmentPreview(const QString& sourceFile,const QString& table);
+
 // Atomic full-database copy, including enforced relationships between copied tables.
 // Existing tables are not overwritten; any failure rolls back the complete copy.
 int importAccessDatabase(QSqlDatabase db, const QString& sourceFile);

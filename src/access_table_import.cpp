@@ -237,6 +237,69 @@ AccessTableSchema parseMdbSchema(const QString& schema) {
     return result;
 }
 
+AceAttachmentPreview readAceAttachmentPreview(const QString& sourceFile,const QString& table) {
+    // All reads use one verified disposable snapshot, never a mixture of two
+    // versions if the original database is being edited by another process.
+    QTemporaryDir snapshot;
+    if(!snapshot.isValid()) throw fail("Temporäre ACE-Kopie kann nicht angelegt werden");
+    const auto sourceHash=accessSourceDigest(sourceFile);
+    const auto copy=snapshot.filePath("source.accdb");
+    if(!QFile::copy(sourceFile,copy) || accessSourceDigest(copy)!=sourceHash)
+        throw fail("ACE-Quelle wurde während der Kopie verändert");
+    auto evidence=AccessCatalog(copy).attachments(table);
+    if(evidence.sourceSha256.toLatin1()!=sourceHash || evidence.columns.isEmpty())
+        throw fail("Keine nachgewiesenen ACE2010-Anhangsfelder");
+    QSet<QString> complex;
+    for(const auto& column:evidence.columns) complex.insert(column.name);
+    for(const auto& name:evidence.unsupportedColumns) complex.insert(name);
+    auto remaining=complex;
+    // MDBTools calls complex data Unknown_0012. Permit this token only here,
+    // with an exact name match against the independent physical catalogue.
+    auto lines=QString::fromUtf8(AccessCatalog::tool("mdb-schema",{"-T",table,copy,"sqlite"})).split('\n');
+    static const QRegularExpression field(R"(^\s*`((?:``|[^`])+)`\s+(Unknown_0012)\b)",QRegularExpression::CaseInsensitiveOption);
+    for(auto& line:lines) {
+        const auto m=field.match(line);if(!m.hasMatch()) continue;
+        const auto name=m.captured(1).replace("``","`");
+        if(!remaining.remove(name)) throw fail("Nicht nachgewiesenes ACE-Komplexfeld");
+        line.replace(m.capturedStart(2),m.capturedLength(2),"INTEGER");
+    }
+    if(!remaining.isEmpty()) throw fail("ACE-Schema und physischen Komplexfelder stimmen nicht überein");
+    auto schema=parseMdbSchema(lines.join('\n'));
+    const auto csv=AccessCatalog::exportTable(copy,table,true);
+    auto rows=parseCsvDetailed(std::string_view(csv.constData(),csv.size()));
+    if(schema.columns.isEmpty() || rows.empty() || rows.size()>10001 ||
+       rows.front().size()!=static_cast<std::size_t>(schema.columns.size()) ||
+       rows.front().size()*rows.size()>1000000)
+        throw fail("ACE-Tabellenvorschau ist nicht eindeutig oder überschreitet das Limit");
+    QSet<QString> names;
+    for(int col=0;col<schema.columns.size();++col) {
+        auto& column=schema.columns[col];
+        if(rows.front()[col].value!=column.name.toUtf8().toStdString() || names.contains(column.name.toCaseFolded()))
+            throw fail("ACE-Exportspalten widersprechen dem Schema");
+        names.insert(column.name.toCaseFolded());
+        if(complex.contains(column.name)) {
+            if(column.sqliteType!="INTEGER") throw fail("ACE-Komplexschlüssel hat einen widersprüchlichen Typ");
+            column.sourceType=evidence.unsupportedColumns.contains(column.name) ? "ACE_UNSUPPORTED_COMPLEX" : "ACE_ATTACHMENT_KEY";
+        }
+    }
+    for(const auto& row:rows) if(row.size()!=rows.front().size()) throw fail("ACE-Exportzeile ist unvollständig");
+    for(const auto& column:evidence.columns) {
+        int position=-1;
+        for(int i=0;i<schema.columns.size();++i) if(schema.columns[i].name==column.name) position=i;
+        if(position<0 || static_cast<std::size_t>(column.parents.size())!=rows.size()-1)
+            throw fail("ACE-Anhangszuordnung widerspricht der Zeilenzahl");
+        for(const auto& parent:column.parents) {
+            const auto& cell=rows[parent.row][position];
+            // Exact canonical integer text, not an inferred key or row number.
+            if(cell.value!=QString::number(parent.key).toStdString())
+                throw fail("ACE-Anhangszuordnung widerspricht dem exportierten Komplexschlüssel");
+        }
+    }
+    if(accessSourceDigest(copy)!=sourceHash || accessSourceDigest(sourceFile)!=sourceHash)
+        throw fail("ACE-Quelle wurde während des Lesens verändert");
+    return {std::move(evidence),std::move(schema.columns),std::move(rows)};
+}
+
 QVector<AccessColumn> parseMdbColumns(const QString& schema) {
     return parseMdbSchema(schema).columns;
 }
@@ -422,6 +485,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
             || (column.sqliteType != "TEXT" && column.sqliteType != "INTEGER"
                 && column.sqliteType != "REAL" && column.sqliteType != "BLOB" && column.sqliteType!="DECIMAL_EXACT"
                 && !(column.sqliteType=="CURRENCY_TICKS" && column.sourceType=="CURRENCY" && !currencyDigest.isEmpty()))
+            || column.sourceType.startsWith("ACE_",Qt::CaseInsensitive)
             || (column.autoNumber && column.sqliteType!="INTEGER")
             || column.sourceSize<0 || column.sourceSize>255
             || (column.sourceSize>0 && (column.sourceType!="VARCHAR" || column.sourceOrigin!="MDBTOOLS_MYSQL")))

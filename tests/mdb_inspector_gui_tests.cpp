@@ -1,5 +1,6 @@
 #include "access_inspector.hpp"
 #include "ace_attachment_viewer.hpp"
+#include "access_table_import.hpp"
 
 #include <QApplication>
 #include <QListWidget>
@@ -135,6 +136,50 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
     auto* launch=inspector.findChild<QPushButton*>("ace-attachment-inspect");assert(launch);
     for(auto* list:inspector.findChildren<QListWidget*>()) {const auto matches=list->findItems(table,Qt::MatchExactly);if(!matches.isEmpty()) list->setCurrentItem(matches.front());}
     assert(launch->isEnabled());
+    auto* rowLaunch=inspector.findChild<QPushButton*>("ace-row-attachments");
+    QPushButton* preview=nullptr;QPushButton* import=nullptr;
+    for(auto* button:inspector.findChildren<QPushButton*>()) {
+        if(button->text()=="Tabelle ansehen") preview=button;
+        if(button->text().startsWith("Typisierte Kopie")) import=button;
+    }
+    assert(rowLaunch && !rowLaunch->isEnabled() && preview && import);
+    const auto parent=linaccess::readAceAttachmentPreview(copy,table);
+    assert(parent.evidence.sourceEvidence==evidence.sourceEvidence &&
+        parent.rows.size()==static_cast<std::size_t>(evidence.columns.front().parents.size()+1));
+    int attachmentPosition=-1;
+    for(int col=0;col<parent.columns.size();++col)
+        if(parent.columns[col].sourceType=="ACE_ATTACHMENT_KEY") attachmentPosition=col;
+    assert(attachmentPosition>=0);
+    preview->click();
+    auto* parents=inspector.findChild<QTableWidget*>();
+    assert(parents && parents->rowCount()==static_cast<int>(parent.rows.size()-1) && parents->columnCount()==parent.columns.size());
+    assert(!import->isEnabled() && !rowLaunch->isEnabled());
+    bool sawEmpty=false,sawNonempty=false;
+    for(int row=0;row<parents->rowCount();++row) {
+        const auto key=evidence.columns.front().parents[row].key;
+        int expectedCount=0;for(const auto& record:evidence.columns.front().attachments) if(record.parentKey==key) ++expectedCount;
+        const auto* cell=parents->item(row,attachmentPosition);
+        assert(cell && !(cell->flags()&Qt::ItemIsEditable) &&
+            cell->text()==(expectedCount==0 ? QString("Keine Anhänge") : QString("%1 Anhang/Anhänge").arg(expectedCount)));
+        for(int col=0;col<parent.columns.size();++col) if(parent.columns[col].sourceType=="ACE_UNSUPPORTED_COMPLEX")
+            assert(parents->item(row,col)->text()=="Nicht unterstütztes Komplexfeld");
+        if(expectedCount==0 ? sawEmpty : sawNonempty) continue;
+        parents->setCurrentCell(row,0);assert(rowLaunch->isEnabled());bool rowChecked=false;
+        QTimer::singleShot(0,&inspector,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="ace-attachment-viewer");
+            auto* grid=dialog->findChild<QTableWidget*>("ace-attachment-grid");
+            assert(grid && grid->rowCount()==expectedCount && !dialog->findChild<QPushButton*>("ace-attachment-archive"));
+            for(int i=0;i<grid->rowCount();++i) assert(grid->item(i,1)->text().toInt()==row+1 && grid->item(i,2)->text().toInt()==key);
+            rowChecked=true;dialog->accept();
+        });
+        rowLaunch->click();assert(rowChecked);
+        if(expectedCount==0) sawEmpty=true;else sawNonempty=true;
+    }
+    assert(sawEmpty && sawNonempty);parents->clearSelection();assert(!rowLaunch->isEnabled());
+    bool importRefused=false;
+    try {linaccess::importAccessTable(project,copy,"complex_preview_not_importable",parent.columns,parent.rows,linaccess::AccessBinaryEncoding::MdbToolsHex);}
+    catch(const std::exception& e) {importRefused=QString::fromUtf8(e.what()).contains("Spaltenname/-typ");}
+    assert(importRefused && !project.tables().contains("complex_preview_not_importable"));
     const auto destination=QDir(outputDirectory).filePath("ace-chosen.bin");bool checked=false;qint64 archiveId=0;
     QTimer::singleShot(0,&inspector,[&] {
         auto* viewer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(viewer && viewer->objectName()=="ace-attachment-viewer");
@@ -153,6 +198,17 @@ void verifyAceInspector(const QString& path,const QString& table,const QString& 
         assert(archiveId>0 && sql.value(1).toString()==QString::fromLatin1(sourceHash.toHex()) && !sql.next());sql.finish();checked=true;viewer->accept();
     });
     launch->click();assert(checked && QCryptographicHash::hash(readFile(path),QCryptographicHash::Sha256)==sourceHash);
+    parents->setCurrentCell(0,0);assert(rowLaunch->isEnabled());
+    // Change only the disposable original after preview. The selected row may
+    // no longer be trusted, even if the altered database still parses.
+    {QFile changed(copy);assert(changed.open(QIODevice::Append));assert(changed.write("x",1)==1);}
+    bool staleWarning=false;
+    QTimer::singleShot(0,&inspector,[&] {
+        auto* warning=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        assert(warning && warning->icon()==QMessageBox::Warning && warning->windowTitle()=="ACE-Datensatz nicht verfügbar");
+        staleWarning=true;warning->accept();
+    });
+    rowLaunch->click();assert(staleWarning && !rowLaunch->isEnabled() && parents->rowCount()==0);
     inspector.close();assert(QFile::remove(copy)); // Only the disposable test copy is deleted.
     const auto archived=linaccess::loadAceAttachmentArchive(project,archiveId);assert(archived.sourceEvidence==evidence.sourceEvidence && archived.columns.front().attachments.front().data.payload==evidence.columns.front().attachments.front().data.payload);
     const auto offlinePath=QDir(outputDirectory).filePath("ace-offline.bin");

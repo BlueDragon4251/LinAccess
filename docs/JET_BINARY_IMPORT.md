@@ -139,11 +139,11 @@ technical vectors pass, including truncation, corrupt lengths and trailing data
 refusal. The codec is not applied speculatively to ordinary BLOB or OLE fields.
 
 The CI reference generator now creates a small actual ACE2010 database with a
-real attachment column and three technical attachments associated with two
+real attachment column and four technical attachments associated with two
 records, plus a third empty record. It independently reopens the database using
 Jackcess and exports the encoded wrappers and verified expected payloads for
-the existing native codec test. That Java reference path still needs its first
-successful CI run; the local machine cannot fetch the pinned Maven dependency.
+the existing native codec test. The generated reference passed Linux CI across
+Ubuntu 24.04, Debian 12 and Debian 13; local testing uses independent vectors.
 This is the bounded codec and reference foundation, not a claim that database
 complex-column mappings, native attachment controls or original ACCDB writeback
 are already implemented. Those remain open in F016/F017.
@@ -186,7 +186,7 @@ ACE test and Qt Inspector test passed, including extraction and overwrite
 refusal. The build also linked the native app. The generated CI reference
 now checks original ACE source-row associations, wrapper bytes, metadata and
 multi-page FileData, including an independently verified larger raw payload;
-this expanded fixture path awaits CI. The external sample is not copied into
+the expanded fixture passed all three Linux CI platforms. The external sample is not copied into
 the project repository. Optional local public reference test uses
 `LINACCESS_ACE_PUBLIC_REFERENCE`. The complete ACE attachment import, durable
 native project attachment field editing and original-format writing remain
@@ -211,3 +211,33 @@ snapshot with verified original row associations. Local Inspector and Explorer
 checks save, repeat, remove a disposable source copy, reopen offline, extract
 exact bytes and reject a corrupt digest. Full native attachment field import,
 editing, relationship propagation and original-format writing remain open.
+
+
+## Parent-table preview and selected-record attachments
+
+The Access Inspector now supports a read-only table preview for actual ACE2010
+attachment-bearing tables, including those with unsupported additional complex
+fields. A temporary copy is verified against the source SHA-256. The physical
+attachment catalogue and the exported schema must identify exactly the same
+complex fields, and every exported attachment key must match its original
+parent-row association. Unknown complex fields are explicitly labelled
+unsupported, never displayed as ordinary integers. Attachment cells show a
+verified count (including zero). Scalar cells retain the ordinary CSV preview
+and binary byte-count presentation, not an assurance of exact native scalar
+conversion. All preview cells are read-only.
+
+Select a source record and choose “Anhänge zum Datensatz …” to see only that
+record's attachments across its verified fields. A row containing none opens
+an empty viewer; typing, sorting or changing tables cannot retarget the
+selection. Before opening, the source evidence is read again and must match
+the exact displayed snapshot. A changed file clears the preview instead of
+selecting another record. The separate all-table attachment viewer still
+offers the complete archive. No partial table import is performed: the normal
+typed copy is disabled, and the general importer rejects preview-only complex
+type markers. Unsupported types, editable project attachment fields and
+original-format writing remain open.
+
+Local native app build, existing table import contracts and actual Qt
+Inspector test with the public ACE2010 mixed-complex sample passed. The
+existing generated attachment-only corpus also exercises this path in CI,
+including row counts, empty rows and source-change refusal.

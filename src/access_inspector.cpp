@@ -54,6 +54,8 @@ AccessInspector::AccessInspector(QString sourceFile, QSqlDatabase projectDb, QWi
     tables_->setMinimumWidth(245);
     row->addWidget(tables_);
     preview_ = new QTableWidget(tableTab);
+    preview_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    preview_->setSelectionMode(QAbstractItemView::SingleSelection);
     row->addWidget(preview_, 1);
     tableLayout->addLayout(row, 1);
     auto* buttons = new QHBoxLayout();
@@ -64,6 +66,9 @@ AccessInspector::AccessInspector(QString sourceFile, QSqlDatabase projectDb, QWi
     aceAttachmentsButton_ = new QPushButton("ACE-Anhänge ansehen …",tableTab);
     aceAttachmentsButton_->setObjectName("ace-attachment-inspect");
     aceAttachmentsButton_->setEnabled(false);
+    aceRowAttachmentsButton_=new QPushButton("Anhänge zum Datensatz …",tableTab);
+    aceRowAttachmentsButton_->setObjectName("ace-row-attachments");
+    aceRowAttachmentsButton_->setEnabled(false);
     importButton_ = new QPushButton("Typisierte Kopie ins Projekt importieren", tableTab);
     auto* importAllButton = new QPushButton("Alle Tabellen in Projektkopie übernehmen", tableTab);
     importButton_->setEnabled(false);
@@ -72,7 +77,7 @@ AccessInspector::AccessInspector(QString sourceFile, QSqlDatabase projectDb, QWi
     buttons->addWidget(importButton_);
     buttons->addWidget(importAllButton);
     tableLayout->addLayout(buttons);
-    auto* extraction=new QHBoxLayout;extraction->addWidget(extractPackageButton_);extraction->addWidget(aceAttachmentsButton_);extraction->addStretch();tableLayout->addLayout(extraction);
+    auto* extraction=new QHBoxLayout;extraction->addWidget(extractPackageButton_);extraction->addWidget(aceAttachmentsButton_);extraction->addWidget(aceRowAttachmentsButton_);extraction->addStretch();tableLayout->addLayout(extraction);
     tabs->addTab(tableTab, "Tabellen / Daten");
 
     auto* catalogTab = new QWidget(tabs);
@@ -101,11 +106,12 @@ AccessInspector::AccessInspector(QString sourceFile, QSqlDatabase projectDb, QWi
     outer->addWidget(status_);
     connect(previewButton, &QPushButton::clicked, this, &AccessInspector::previewTable);
     connect(tables_, &QListWidget::itemDoubleClicked, this, [this] { previewTable(); });
-    connect(tables_, &QListWidget::currentItemChanged, this, &AccessInspector::updatePackageSelection);
+    connect(tables_, &QListWidget::currentItemChanged, this, &AccessInspector::clearTablePreview);
     connect(preview_, &QTableWidget::currentItemChanged, this, &AccessInspector::updatePackageSelection);
     connect(preview_, &QTableWidget::itemSelectionChanged, this, &AccessInspector::updatePackageSelection);
     connect(extractPackageButton_, &QPushButton::clicked, this, &AccessInspector::extractPackage);
     connect(aceAttachmentsButton_,&QPushButton::clicked,this,&AccessInspector::showAceAttachments);
+    connect(aceRowAttachmentsButton_,&QPushButton::clicked,this,&AccessInspector::showAceRowAttachments);
     connect(tables_,&QListWidget::currentItemChanged,this,[this] {
         aceAttachmentsButton_->setEnabled(tables_->currentItem() && QFileInfo(sourceFile_).suffix().compare("accdb",Qt::CaseInsensitive)==0);
     });
@@ -155,50 +161,67 @@ void AccessInspector::loadTables() {
     }
 }
 
+void AccessInspector::clearTablePreview() {
+    acePreview_.reset();csvRows_.clear();selectedTable_.clear();preview_->setRowCount(0);preview_->setColumnCount(0);
+    importButton_->setEnabled(false);updatePackageSelection();
+}
+
 void AccessInspector::previewTable() {
     if (!tables_->currentItem()) return;
-    preview_->setRowCount(0);
+    clearTablePreview();
     selectedTable_ = tables_->currentItem()->text();
     try {
-        // The control-character marker is different from an empty text field;
-        // quoted text identical to the marker is also not considered NULL.
-        const QByteArray typedOutput = linaccess::AccessCatalog::exportTable(sourceFile_,selectedTable_,true);
-        csvRows_ = linaccess::parseCsvDetailed(std::string_view(typedOutput.constData(),
-                                                               static_cast<std::size_t>(typedOutput.size())));
-        if (csvRows_.empty()) throw std::runtime_error("Leerer Export ohne Kopfzeile");
-        const auto& header = csvRows_[0];
-        if (header.empty()) throw std::runtime_error("Kopfzeile fehlt");
-        linaccess::AccessCatalog catalog(sourceFile_);
-        const auto schema=linaccess::parseMdbSchema(catalog.tableSchema(selectedTable_));
-        if(schema.columns.size()!=static_cast<int>(header.size())) throw std::runtime_error("Binärvorschau benötigt ein eindeutiges Tabellenschema");
-        preview_->setColumnCount(static_cast<int>(header.size()));
-        QStringList headers;
-        for (const auto& field : header) headers << toQString(field.value);
-        preview_->setHorizontalHeaderLabels(headers);
-        const auto shown = std::min<std::size_t>(200, csvRows_.size() - 1);
-        preview_->setRowCount(static_cast<int>(shown));
-        for (std::size_t row = 0; row < shown; ++row) {
-            const auto& cells = csvRows_[row + 1];
-            for (std::size_t col = 0; col < std::min(header.size(), cells.size()); ++col) {
-                const bool null = !cells[col].quoted && cells[col].value == "\x1e";
-                const bool binary = !null && schema.columns[static_cast<int>(col)].sqliteType == "BLOB";
-                const auto text = null ? QStringLiteral("<NULL>") : binary
-                    ? QString("<Binärdaten: %1 Bytes>").arg(linaccess::decodeMdbBinaryHex(cells[col].value).size()) : toQString(cells[col].value);
-                auto* item = new QTableWidgetItem(text);
-                if (binary) {
-                    item->setData(Qt::UserRole, true);
-                    item->setFlags(item->flags() & ~Qt::ItemIsEditable);
-                }
-                preview_->setItem(static_cast<int>(row), static_cast<int>(col), item);
-            }
+        QVector<linaccess::AccessColumn> columns;
+        try {
+            linaccess::AccessCatalog catalog(sourceFile_);
+            columns=linaccess::parseMdbSchema(catalog.tableSchema(selectedTable_)).columns;
+            if(columns.isEmpty()) throw std::runtime_error("Nicht unterstütztes Tabellenschema");
+            const auto typedOutput=linaccess::AccessCatalog::exportTable(sourceFile_,selectedTable_,true);
+            csvRows_=linaccess::parseCsvDetailed(std::string_view(typedOutput.constData(),typedOutput.size()));
+        } catch(const std::exception&) {
+            // An attachment-bearing ACE table has a separate, read-only path.
+            // Never make unknown complex types ordinary editable integers.
+            if(QFileInfo(sourceFile_).suffix().compare("accdb",Qt::CaseInsensitive)!=0) throw;
+            auto checked=linaccess::readAceAttachmentPreview(sourceFile_,selectedTable_);
+            acePreview_=std::move(checked.evidence);columns=std::move(checked.columns);csvRows_=std::move(checked.rows);
         }
-        importButton_->setEnabled(projectDb_.isOpen());
-        status_->append("Vorschau: " + selectedTable_.toHtmlEscaped() + " — "
-                        + QString::number(csvRows_.size() - 1) + " Datenzeilen im CSV-Export; bis zu 200 sichtbar.");
+        if(csvRows_.empty() || csvRows_.front().empty() || columns.size()!=static_cast<int>(csvRows_.front().size()))
+            throw std::runtime_error("Vorschau benötigt eindeutige Exportspalten");
+        const auto& header=csvRows_.front();
+        QStringList headers;
+        for(int col=0;col<columns.size();++col) {
+            if(toQString(header[col].value)!=columns[col].name) throw std::runtime_error("Exportspalten widersprechen dem Schema");
+            headers<<columns[col].name;
+        }
+        for(const auto& row:csvRows_) if(row.size()!=header.size()) throw std::runtime_error("Exportzeile ist unvollständig");
+        QMap<QString,QMap<int,int>> attachmentCounts;
+        if(acePreview_) for(const auto& column:acePreview_->columns) {
+            auto& counts=attachmentCounts[column.name];for(const auto& entry:column.attachments) ++counts[entry.parentKey];
+        }
+        preview_->setColumnCount(columns.size());preview_->setHorizontalHeaderLabels(headers);
+        const auto shown=std::min<std::size_t>(200,csvRows_.size()-1);
+        preview_->setRowCount(static_cast<int>(shown));
+        for(std::size_t row=0;row<shown;++row) for(int col=0;col<columns.size();++col) {
+            const auto& cell=csvRows_[row+1][col];
+            const bool null=!cell.quoted && cell.value=="\x1e";
+            const bool binary=!null && columns[col].sqliteType=="BLOB";
+            QString text;
+            if(columns[col].sourceType=="ACE_ATTACHMENT_KEY") {
+                const auto key=toQString(cell.value).toInt();const auto count=attachmentCounts.value(columns[col].name).value(key);
+                text=count==0 ? QString("Keine Anhänge") : QString("%1 Anhang/Anhänge").arg(count);
+            } else if(columns[col].sourceType=="ACE_UNSUPPORTED_COMPLEX") text="Nicht unterstütztes Komplexfeld";
+            else text=null ? QStringLiteral("<NULL>") : binary
+                ? QString("<Binärdaten: %1 Bytes>").arg(linaccess::decodeMdbBinaryHex(cell.value).size()) : toQString(cell.value);
+            auto* item=new QTableWidgetItem(text);item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+            if(binary) item->setData(Qt::UserRole,true);
+            if(columns[col].sourceType=="ACE_ATTACHMENT_KEY") item->setToolTip("Zeigt die nachgewiesene Anzahl im ursprünglichen Anhangsfeld; zum Öffnen Datensatz auswählen.");
+            preview_->setItem(static_cast<int>(row),col,item);
+        }
+        importButton_->setEnabled(projectDb_.isOpen() && !acePreview_);
+        status_->append("Vorschau: "+selectedTable_.toHtmlEscaped()+" — "+QString::number(csvRows_.size()-1)+" Datenzeilen im CSV-Export; bis zu 200 sichtbar.");
+        if(acePreview_) status_->append("ACE2010: Anhangszahlen stammen aus dem verifizierten Original. Andere Komplexfelder sind nicht ausgewertet; die Tabellenkopie ist hier noch deaktiviert.");
     } catch (const std::exception& exc) {
-        csvRows_.clear();
-        preview_->setRowCount(0);
-        importButton_->setEnabled(false);
+        clearTablePreview();
         QMessageBox::critical(this, "Access-Export fehlgeschlagen", QString::fromUtf8(exc.what()));
     }
 }
@@ -217,6 +240,8 @@ void AccessInspector::updatePackageSelection() {
         }
     }
     extractPackageButton_->setEnabled(selectedPackage_.has_value());
+    aceRowAttachmentsButton_->setEnabled(acePreview_.has_value() && item && item->isSelected() &&
+        table && table->text()==selectedTable_ && item->row()>=0 && static_cast<std::size_t>(item->row()+1)<csvRows_.size());
 }
 
 void AccessInspector::extractPackage() {
@@ -255,8 +280,27 @@ void AccessInspector::showAceAttachments() {
     }
 }
 
+void AccessInspector::showAceRowAttachments() {
+    const auto* item=preview_->currentItem();const auto* table=tables_->currentItem();
+    if(!acePreview_ || !item || !item->isSelected() || !table || table->text()!=selectedTable_) return;
+    const auto row=item->row()+1;
+    if(row<=0 || static_cast<std::size_t>(row)>=csvRows_.size()) return;
+    try {
+        // A selected row is meaningful only in exactly the source snapshot
+        // displayed. Re-read before opening, and refuse rather than retarget.
+        const auto fresh=linaccess::AccessCatalog(sourceFile_).attachments(selectedTable_);
+        if(fresh.sourceSha256!=acePreview_->sourceSha256 || fresh.sourceEvidence!=acePreview_->sourceEvidence)
+            throw std::runtime_error("ACE-Quelle hat sich geändert. Bitte Tabelle erneut ansehen.");
+        linaccess::showAceAttachmentViewer(this,fresh,{},row);
+    } catch(const std::exception& error) {
+        clearTablePreview();
+        QMessageBox::warning(this,"ACE-Datensatz nicht verfügbar",QString::fromUtf8(error.what()));
+    }
+}
+
 void AccessInspector::importTable() {
-    if (!projectDb_.isOpen() || csvRows_.empty() || selectedTable_.isEmpty()) return;
+    if (!projectDb_.isOpen() || csvRows_.empty() || selectedTable_.isEmpty() || acePreview_ ||
+        !tables_->currentItem() || tables_->currentItem()->text()!=selectedTable_) return;
     if (QMessageBox::warning(this, "Verlustbehafteter Import",
             "Die Tabelle wird als neue SQLite-Tabelle mit INTEGER/REAL/TEXT/BLOB und echten NULL-Werten importiert. "
             "Beziehungen, vollständige Access-Standardausdrücke, Formulare und VBA "

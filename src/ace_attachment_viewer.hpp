@@ -11,12 +11,13 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <functional>
+#include <algorithm>
 namespace linaccess {
-inline void showAceAttachmentViewer(QWidget* parent,const AccessAttachmentCatalog& evidence,const std::function<void()>& archive={}) {
+inline void showAceAttachmentViewer(QWidget* parent,const AccessAttachmentCatalog& evidence,const std::function<void()>& archive={}, int sourceRow=0) {
         QDialog dialog(parent);dialog.setObjectName("ace-attachment-viewer");dialog.setWindowTitle("ACE2010-Anhänge — nur lesen");dialog.resize(830,460);
         auto* layout=new QVBoxLayout(&dialog);
         auto* explanation=new QLabel(&dialog);explanation->setTextFormat(Qt::PlainText);explanation->setWordWrap(true);
-        explanation->setText("Tabelle: "+evidence.sourceTable+". "+(archive ? QString("Quelle bleibt unverändert.") : QString("Nur-lesbare Anhangsdaten."))+" Zeilenpositionen sind die ursprüngliche Lesereihenfolge, keine dauerhaften Datensatzschlüssel.");layout->addWidget(explanation);
+        explanation->setText("Tabelle: "+evidence.sourceTable+(sourceRow>0 ? QString(" — Quellzeile %1").arg(sourceRow) : QString{})+". "+(archive ? QString("Quelle bleibt unverändert.") : QString("Nur-lesbare Anhangsdaten."))+" Zeilenpositionen sind die ursprüngliche Lesereihenfolge, keine dauerhaften Datensatzschlüssel.");layout->addWidget(explanation);
         auto* grid=new QTableWidget(&dialog);grid->setObjectName("ace-attachment-grid");grid->setColumnCount(7);
         grid->setHorizontalHeaderLabels({"Feld","Quellzeile","Komplexschlüssel","Anhang-ID","Dateiname","Dateityp","Bytes"});
         grid->setSelectionBehavior(QAbstractItemView::SelectRows);grid->setSelectionMode(QAbstractItemView::SingleSelection);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -24,8 +25,9 @@ inline void showAceAttachmentViewer(QWidget* parent,const AccessAttachmentCatalo
         QVector<const linaccess::AccessAttachmentRecord*> records;
         qsizetype parents=0;for(const auto& column:evidence.columns) {
             QMap<int,int> rowForKey;for(const auto& parent:column.parents) rowForKey.insert(parent.key,parent.row);
-            parents+=column.parents.size();
+            parents+=sourceRow>0 ? std::count_if(column.parents.cbegin(),column.parents.cend(),[&](const auto& parent) {return parent.row==sourceRow;}) : column.parents.size();
             for(const auto& entry:column.attachments) {
+                if(sourceRow>0 && rowForKey.value(entry.parentKey)!=sourceRow) continue;
                 const int row=grid->rowCount();grid->insertRow(row);records.append(&entry);
                 const QStringList values{column.name,QString::number(rowForKey.value(entry.parentKey)),QString::number(entry.parentKey),QString::number(entry.id),entry.name,entry.fileType,QString::number(entry.data.payload.size())};
                 for(int c=0;c<values.size();++c) grid->setItem(row,c,new QTableWidgetItem(values[c]));
@@ -52,7 +54,7 @@ inline void showAceAttachmentViewer(QWidget* parent,const AccessAttachmentCatalo
             }
             file.close();summary->setText(overview+" Gespeichert: "+destination);
         });
-        if(archive && !evidence.columns.isEmpty()) {
+        if(archive && sourceRow==0 && !evidence.columns.isEmpty()) {
             auto* store=new QPushButton("Anhänge im Projekt archivieren",&dialog);store->setObjectName("ace-attachment-archive");buttons->insertWidget(1,store);
             QObject::connect(store,&QPushButton::clicked,&dialog,[&] {try {archive();summary->setText(overview+" Nur-lesbares Anhangsarchiv im Projekt gespeichert.");}
                 catch(const std::exception& error) {QMessageBox::warning(&dialog,"Archivierung fehlgeschlagen",QString::fromUtf8(error.what()));}});

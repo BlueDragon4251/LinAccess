@@ -35,17 +35,21 @@ private:
     QPushButton* importButton_{};
     QPushButton* extractPackageButton_{};
     QPushButton* aceAttachmentsButton_{};
+    QPushButton* aceRowAttachmentsButton_{};
     QPushButton* catalogImportButton_{};
     QString selectedTable_;
     std::vector<std::vector<linaccess::CsvField>> csvRows_;
     QVector<linaccess::AccessCatalogEntry> catalog_;
     std::optional<linaccess::AccessOlePackage> selectedPackage_;
+    std::optional<linaccess::AccessAttachmentCatalog> acePreview_;
 
     void loadTables();
     void previewTable();
     void updatePackageSelection();
     void extractPackage();
     void showAceAttachments();
+    void showAceRowAttachments();
+    void clearTablePreview();
     void importTable();
     void importAllTables();
     void loadCatalog();
