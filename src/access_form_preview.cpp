@@ -813,6 +813,7 @@ public:
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dirty")
             throw linaccess::VbaRuntimeError(438,"Report member unsupported");
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") {makePreviewFormObject(preview_)->assign("DateGrouping",value);return;}
+        if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="recordsource") {makePreviewFormObject(preview_)->assign("RecordSource",value);return;}
         if (key == "dataentry" || key == "modal" || key == "popup" || key == "orderby" || key == "orderbyon" || key == "visible" || key == "caption" || key=="tag" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") { makePreviewFormObject(preview_)->assign(key.toUtf8().toStdString(),value); return; }
         if (key == "selheight" || key == "name" || key == "recordsource" || key == "newrecord" || key == "currentrecord" || key=="openargs")
             throw linaccess::VbaRuntimeError(438,"Form property is read-only");

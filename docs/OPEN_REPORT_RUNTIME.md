@@ -80,3 +80,18 @@ bounded WhereCondition. Their generated fixed-band layout retains raw multiline
 RecordSource separately. See [owned reports](NATIVE_STORED_REPORTS.md); automatic
 column layout is not complete Access report design or a TOP-filter compatibility
 claim.
+
+### RecordSource assignment during Report_Open
+
+The bound Report_Open event can now set Report.RecordSource (also the
+unqualified property) to a table, saved query or read-only SELECT before the
+report's rows are loaded. The candidate is prepared, not executed during
+assignment, and direct bound controls must retain unique valid source fields.
+Rejected assignments do not replace the previous source; row/aggregate/group
+validation still occurs in the actual report load/render. Sources needing
+undelivered declared parameters, a change to an already parameter-bound
+document, and general source mutation after opening are explicitly unsupported.
+This implements the documented opening-time use of RecordSource in
+[Access 2003](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173233(v=office.11))
+and [Report.Open](https://learn.microsoft.com/en-us/office/vba/api/access.report.open);
+it is not evidence of full form or report runtime requery equivalence.

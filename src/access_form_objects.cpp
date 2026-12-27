@@ -1,6 +1,7 @@
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
 #include "native_report_grouping.hpp"
+#include "native_source_view.hpp"
 #include "native_macro.hpp"
 #include "native_macro_runner.hpp"
 #include "native_macro_message_box.hpp"
@@ -1351,6 +1352,39 @@ public:
             const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Null DateGrouping");
             const int mode=static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"byte").asNumber());if(mode>1) throw linaccess::VbaRuntimeError(5,"DateGrouping is out of range");
             checked().layout_.reportDateGrouping=mode;return;
+        }
+        if(report_ && key=="recordsource") {
+            const auto duringOpen=[](const AccessFormPreview& doc) {
+                return !doc.opened_ && doc.property("la_bound_event_active").toBool()
+                    && doc.property("la_bound_event_name").toString().compare("report_open",Qt::CaseInsensitive)==0;
+            };
+            if(!duringOpen(preview)) throw linaccess::VbaRuntimeError(383,"Native report RecordSource changes require actual Report_Open");
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null RecordSource");
+            const auto candidate=text(linaccess::coerceVbaModuleValue(scalar,"string").asText());
+            auto& current=checked();if(!duringOpen(current)) throw linaccess::VbaRuntimeError(383,"Report_Open has ended");
+            if(candidate.trimmed().isEmpty() || candidate.size()>32768 || !candidate.isValidUtf16() || candidate.contains(QChar::Null))
+                throw linaccess::VbaRuntimeError(3251,"Native report RecordSource requires a bounded bound selection source");
+            if(current.recordParameters_) {
+                if(candidate==current.layout_.recordSource) return;
+                throw linaccess::VbaRuntimeError(3251,"Cannot change a report source with active document parameter bindings");
+            }
+            const auto plan=linaccess::nativeSourceViewPlan(current.db_,candidate.trimmed());
+            if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw linaccess::VbaRuntimeError(3251,"Report RecordSource requires a read-only selection");
+            if(!plan.parameters.isEmpty()) throw linaccess::VbaRuntimeError(3061,"New report source requires unsupplied parameters");
+            const auto columns=linaccess::accessQueryColumns(current.db_,plan);
+            if(columns.isEmpty() || columns.size()>2000) throw linaccess::VbaRuntimeError(3251,"Report source columns unavailable");
+            QSet<QString> keys;for(const auto& column:columns) {if(column.isEmpty() || keys.contains(column.toCaseFolded())) throw linaccess::VbaRuntimeError(3251,"Ambiguous report source columns");keys.insert(column.toCaseFolded());}
+            // Bound direct controls must still identify actual, unique fields.
+            // Calculations and group layouts are checked after Open when loaded.
+            for(const auto& control:current.layout_.controls) {
+                auto source=control.controlSource.trimmed();
+                if(source.isEmpty() || source.startsWith('=')) continue;
+                if(source.startsWith('[') && source.endsWith(']')) source=source.mid(1,source.size()-2).replace("]]","]");
+                if(!keys.contains(source.toCaseFolded())) throw linaccess::VbaRuntimeError(3265,"Direct report ControlSource field is missing from candidate");
+            }
+            auto& finalDocument=checked();if(!duringOpen(finalDocument) || finalDocument.recordParameters_) throw linaccess::VbaRuntimeError(3420,"Report source context changed");
+            finalDocument.layout_.recordSource=candidate;return;
         }
         if(key=="modal" || key=="popup") throw linaccess::VbaRuntimeError(3251,"Runtime Modal/PopUp mutation is not implemented");
         if(key=="visible") {

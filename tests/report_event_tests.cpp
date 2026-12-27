@@ -112,6 +112,50 @@ End Sub
         query.finish(); return rows;
     };
     const auto clear = [&] { assert(query.exec("DELETE FROM events")); query.finish(); };
+    // RecordSource is set by the actual bound Open event before row loading.
+    // Rejected mutations leave the selected source and the records unchanged.
+    {
+        const QByteArray dynamicLayout=R"REPORT(Begin Report
+RecordSource ="records"
+OnOpen ="[Event Procedure]"
+Begin Section
+Height =1500
+Begin TextBox
+Name ="DynamicName"
+ControlSource ="name"
+Width =3800
+Height =300
+End
+End
+End
+)REPORT";
+        const QByteArray dynamicCode=R"VBA(Sub Report_Open(Cancel As Integer)
+RecordSource = "records"
+If Me.RecordSource <> "records" Then Err.Raise 5
+Me.RecordSource = "ranked"
+If Me.RecordSource <> "ranked" Then Err.Raise 5
+Me.RecordSource = "SELECT id,name FROM records WHERE id=2"
+Dim missingError As Long, actionError As Long
+On Error Resume Next
+Me.RecordSource = "SELECT id FROM records"
+missingError = Err.Number
+Err.Clear
+Me.RecordSource = "DELETE FROM records"
+actionError = Err.Number
+On Error GoTo 0
+If missingError <> 3265 Or actionError = 0 Then Err.Raise 5
+If Me.RecordSource <> "SELECT id,name FROM records WHERE id=2" Then Err.Raise 5
+Me.Tag = "checked"
+End Sub)VBA";
+        AccessFormPreview dynamic("Dynamic report source",dynamicLayout,dynamicCode,db);
+        assert(dynamic.hasDataSource() && dynamic.eventResult("OnOpen") && dynamic.eventResult("OnOpen")->status==linaccess::VbaExecutionStatus::Completed);
+        auto model=makePreviewFormObject(dynamic);assert(model->member("Tag",{}).asText()=="checked" && model->member("RecordSource",{}).asText()=="SELECT id,name FROM records WHERE id=2");
+        assert(dynamic.findChild<QLineEdit*>("access-control-DynamicName")->text()=="second");
+        int error=0;try {model->assign("RecordSource",linaccess::VbaValue::string("records"));}catch(const linaccess::VbaRuntimeError& failure){error=failure.number;}assert(error==383);
+        QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("dynamic-source.pdf");assert(dynamic.exportReportPdf(pdf));
+        const auto textTool=QStandardPaths::findExecutable("pdftotext");if(!textTool.isEmpty()) {QProcess reader;reader.start(textTool,{"-layout",pdf,"-"});assert(reader.waitForFinished(10000) && reader.exitCode()==0);const auto text=reader.readAllStandardOutput();assert(text.contains("second") && !text.contains("first"));}
+        assert(query.exec("SELECT COUNT(*) FROM records") && query.next() && query.value(0).toInt()==2);query.finish();assert(dynamic.close());
+    }
     auto bandedSource=source;
     bandedSource.replace("Begin Section\nHeight =1500",R"BANDS(Begin FormHeader
 Height =300
