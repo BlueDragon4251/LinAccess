@@ -1084,11 +1084,12 @@ void testEditableStarQueryDynasets() {
     byQueryName->member("Close",{});error([&] {byQueryName->member("Name",{});},3420);
     auto rows=open("SELECT t.* FROM query_edit_rows AS t WHERE t.score>=20 ORDER BY t.score DESC");
     assert(rows->member("Name",{}).asText()=="SELECT t.* FROM query_edit_rows AS t WHERE t.score>=20 ORDER BY t.score DESC");
-    assert(rows->member("Updatable",{}).truthy() && rows->member("Type",{}).asNumber()==2 && rows->member("RecordCount",{}).asNumber()==2 && rows->item("id").asNumber()==3);
+    assert(rows->member("Updatable",{}).truthy() && rows->member("Type",{}).asNumber()==2 && rows->member("RecordCount",{}).asNumber()==1 && rows->item("id").asNumber()==3);
+    rows->member("MoveLast",{});assert(rows->member("RecordCount",{}).asNumber()==2);rows->member("MoveFirst",{});
     assert(rows->member("Fields",{VbaValue::string("score")}).object->member("SourceTable",{}).asText()=="query_edit_rows");
     rows->member("Edit",{});rows->assignItem("score",VbaValue::longInteger(31));rows->member("Update",{});assert(rows->item("id").asNumber()==3);
     auto peer=rows->member("Clone",{}).object;peer->member("MoveFirst",{});peer->member("Edit",{});peer->assignItem("label",VbaValue::string("edited"));peer->member("Update",{});assert(rows->item("label").asText()=="edited");
-    auto snapshot=rows->member("OpenRecordset",{VbaValue::integer(4)}).object;assert(!snapshot->member("Updatable",{}).truthy() && snapshot->member("RecordCount",{}).asNumber()==2);snapshot->member("Close",{});
+    auto snapshot=rows->member("OpenRecordset",{VbaValue::integer(4)}).object;assert(snapshot->member("RecordCount",{}).asNumber()==1);snapshot->member("MoveLast",{});assert(!snapshot->member("Updatable",{}).truthy() && snapshot->member("RecordCount",{}).asNumber()==2);snapshot->member("Close",{});
     error([&] {rows->member("AddNew",{});},3251);assert(rows->member("EditMode",{}).asNumber()==0);
     rows->member("MoveNext",{});assert(rows->item("id").asNumber()==2);rows->member("Edit",{});rows->assignItem("score",VbaValue::longInteger(5));rows->member("Update",{});
     assert(rows->member("RecordCount",{}).asNumber()==1);error([&] {rows->item("id");},3021);
@@ -1434,6 +1435,8 @@ If query.Name<>"Owned Caller" Then Err.Raise 5
 Set parameter=query.Parameters("p")
 parameter.Value=2
 Set rows=query.OpenRecordset(dbOpenSnapshot)
+If rows.RecordCount<>1 Then Err.Raise 5
+rows.MoveLast
 If rows.RecordCount<>2 Then Err.Raise 5
 rows.Close
 query.SQL="PARAMETERS p Long; SELECT value*10 AS value FROM [Owned Base] WHERE value>=p"
@@ -1485,6 +1488,8 @@ If definitions.Count<>3 Then Err.Raise 5
 Set held=definitions.Item("Created From VBA")
 If Not (held Is definitions.Item("created from vba")) Then Err.Raise 5
 Set rows=held.OpenRecordset(dbOpenSnapshot)
+If rows.RecordCount<>1 Then Err.Raise 5
+rows.MoveLast
 If rows.RecordCount<>3 Then Err.Raise 5
 rows.Close
 Set temporary=database.CreateQueryDef("","SELECT 1 AS value")
@@ -1605,6 +1610,62 @@ void testOwnedQueryRename() {
     assert(sql.exec("INSERT INTO _la_datasheet_page_setup VALUES('table','values_table','old table page')"));sql.finish();database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("values_table")});assert(!db.tables().contains("values_table"));assert(sql.exec("SELECT COUNT(*) FROM _la_datasheet_page_setup WHERE kind='table' AND name='values_table'") && sql.next() && sql.value(0).toInt()==0);sql.finish();
 }
 
+void testNativeRecordsetPopulation() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-population");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE population_rows(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(sql.exec("INSERT INTO population_rows VALUES(1,'one'),(2,'two'),(3,'three'),(4,'four'),(5,'five')"));sql.finish();
+    auto database=makeDaoDatabase(db);
+    const auto open=[&](const char* source,int mode){return database->member("OpenRecordset",{VbaValue::string(source),VbaValue::integer(static_cast<std::int16_t>(mode))}).object;};
+    const auto count=[](const auto& rows){const auto v=rows->member("RecordCount",{});assert(v.numericType==VbaValue::NumericType::Long);return v.asNumber();};
+    auto table=open("population_rows",1);assert(count(table)==5);
+    auto empty=open("SELECT id FROM population_rows WHERE id<0",4);assert(count(empty)==0&&empty->member("BOF",{}).truthy()&&empty->member("EOF",{}).truthy());
+    auto snapshot=open("SELECT id,label FROM population_rows ORDER BY id",4);
+    auto independent=open("SELECT id,label FROM population_rows ORDER BY id",4);
+    assert(count(snapshot)==1&&snapshot->item("id").asNumber()==1&&count(independent)==1);
+    auto peer=snapshot->member("Clone",{}).object;peer->member("MoveFirst",{});
+    const auto first=peer->member("Bookmark",{});
+    snapshot->member("MoveNext",{});assert(count(snapshot)==2&&count(peer)==2&&peer->item("id").asNumber()==1&&count(independent)==1);
+    auto result=snapshot->member("GetRows",{VbaValue::integer(2)});assert(result.kind==VbaValue::Kind::Array&&snapshot->item("id").asNumber()==4&&count(snapshot)==4);
+    snapshot->member("MovePrevious",{});assert(count(snapshot)==4&&snapshot->item("id").asNumber()==3);
+    peer->member("MoveLast",{});assert(count(snapshot)==5&&count(peer)==5&&snapshot->item("id").asNumber()==3);
+    peer->assign("Bookmark",first);assert(peer->item("id").asNumber()==1&&count(peer)==5);
+    assert(sql.exec("INSERT INTO population_rows VALUES(6,'six')"));sql.finish();
+    assert(count(snapshot)==5&&count(independent)==1);snapshot->member("Requery",{});
+    assert(count(snapshot)==1&&count(peer)==1&&snapshot->item("id").asNumber()==1);
+    snapshot->member("FindLast",{VbaValue::string("id=1")});assert(count(snapshot)==6&&snapshot->item("id").asNumber()==1);
+    snapshot->member("Requery",{});snapshot->member("FindFirst",{VbaValue::string("id=99")});
+    assert(snapshot->member("NoMatch",{}).truthy()&&snapshot->member("EOF",{}).truthy()&&count(snapshot)==6);
+    auto dynaset=open("population_rows",2);assert(count(dynaset)==1);
+    dynaset->member("MoveNext",{});auto dynPeer=dynaset->member("Clone",{}).object;dynPeer->assign("Bookmark",dynaset->member("Bookmark",{}));
+    assert(count(dynaset)==2&&count(dynPeer)==2);
+    dynaset->member("AddNew",{});dynaset->assignItem("id",VbaValue::longInteger(7));dynaset->assignItem("label",VbaValue::string("seven"));
+    assert(count(dynaset)==2);dynaset->member("Update",{});
+    assert(count(dynaset)==3&&count(dynPeer)==3&&dynaset->item("id").asNumber()==2);
+    dynPeer->member("Delete",{});assert(count(dynaset)==2&&count(dynPeer)==2);
+    dynaset->member("MoveLast",{});assert(count(dynaset)==6&&dynaset->item("id").asNumber()==7);
+    dynaset->member("Requery",{});assert(count(dynaset)==1&&count(dynPeer)==1);
+    int number=0;try{dynaset->assign("RecordCount",VbaValue::longInteger(7));}catch(const VbaRuntimeError& error){number=error.number;}assert(number==383&&count(dynaset)==1);
+    assert(sql.exec("SELECT count(*) FROM population_rows")&&sql.next()&&sql.value(0).toInt()==6);sql.finish();
+    Host host(db);
+    const auto actual=executeVbaProcedure(R"VBA(Sub ReadPopulation()
+Dim rows As DAO.Recordset
+Set rows=CurrentDb.OpenRecordset("SELECT id FROM population_rows ORDER BY id", dbOpenSnapshot)
+If rows.RecordCount<>1 Or VarType(rows.RecordCount)<>vbLong Then Err.Raise 5
+rows.MoveNext
+If rows.RecordCount<>2 Then Err.Raise 5
+rows.MoveLast
+If rows.RecordCount<>6 Then Err.Raise 5
+rows.MoveFirst
+If rows.RecordCount<>6 Or rows!id<>1 Then Err.Raise 5
+rows.Requery
+If rows.RecordCount<>1 Then Err.Raise 5
+rows.Close
+End Sub
+)VBA","ReadPopulation",host);
+    if(actual.status!=VbaExecutionStatus::Completed)std::cerr<<"DAO population VBA error "<<actual.errorNumber<<" line "<<actual.line<<"\n";
+    assert(actual.status==VbaExecutionStatus::Completed);
+}
 void testForwardOnlyDao() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-forward-only");db.setDatabaseName(":memory:");assert(db.open());
@@ -2719,9 +2780,9 @@ FROM calendar_inputs WHERE marker=1)SQL");
         int decimalFindCast=0;try{decimalFind->member("FindFirst",{linaccess::VbaValue::string("CAST(exact_value AS REAL)>2")});}catch(const linaccess::VbaRuntimeError& failure){decimalFindCast=failure.number;}assert(decimalFindCast==3251 && decimalFind->item("id").asNumber()==2);decimalFind->member("Close",{});
         const auto decimalSnapshotSource=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT id,CDec(value) AS exact_value FROM decimal_input_probe ORDER BY id")}).object;
         decimalSnapshotSource->assign("Filter",linaccess::VbaValue::string("exact_value>=CDec('1')"));decimalSnapshotSource->assign("Sort",linaccess::VbaValue::string("exact_value DESC,id ASC"));
-        const auto decimalSnapshot=decimalSnapshotSource->member("OpenRecordset",{linaccess::VbaValue::numeric(4)}).object;assert(decimalSnapshot->member("Type",{}).asNumber()==4 && !decimalSnapshot->member("Updatable",{}).truthy() && decimalSnapshot->member("RecordCount",{}).asNumber()==4 && decimalSnapshot->item("id").asNumber()==1 && decimalSnapshot->item("exact_value").kind==linaccess::VbaValue::Kind::Decimal && decimalSnapshot->member("Fields",{linaccess::VbaValue::string("exact_value")}).object->member("Type",{}).asNumber()==20);
+        const auto decimalSnapshot=decimalSnapshotSource->member("OpenRecordset",{linaccess::VbaValue::numeric(4)}).object;decimalSnapshot->member("MoveLast",{});decimalSnapshot->member("MoveFirst",{});assert(decimalSnapshot->member("Type",{}).asNumber()==4 && !decimalSnapshot->member("Updatable",{}).truthy() && decimalSnapshot->member("RecordCount",{}).asNumber()==4 && decimalSnapshot->item("id").asNumber()==1 && decimalSnapshot->item("exact_value").kind==linaccess::VbaValue::Kind::Decimal && decimalSnapshot->member("Fields",{linaccess::VbaValue::string("exact_value")}).object->member("Type",{}).asNumber()==20);
         decimalSnapshot->member("MoveNext",{});assert(decimalSnapshot->item("id").asNumber()==2);decimalSnapshot->member("MoveLast",{});assert(decimalSnapshot->item("id").asNumber()==5);decimalSnapshot->member("FindPrevious",{linaccess::VbaValue::string("exact_value=CDec('1.2')")});assert(decimalSnapshot->item("id").asNumber()==4);
-        decimalSnapshot->assign("Filter",linaccess::VbaValue::string("exact_value<CDec('2')"));decimalSnapshot->assign("Sort",linaccess::VbaValue::string("id DESC"));const auto nestedDecimalSnapshot=decimalSnapshot->member("OpenRecordset",{linaccess::VbaValue::numeric(4)}).object;assert(nestedDecimalSnapshot->member("RecordCount",{}).asNumber()==2 && nestedDecimalSnapshot->item("id").asNumber()==5 && nestedDecimalSnapshot->item("exact_value").text=="1.2");nestedDecimalSnapshot->member("Close",{});decimalSnapshot->member("Close",{});assert(decimalSnapshotSource->member("RecordCount",{}).asNumber()==5 && decimalSnapshotSource->item("id").asNumber()==1);decimalSnapshotSource->member("Close",{});
+        decimalSnapshot->assign("Filter",linaccess::VbaValue::string("exact_value<CDec('2')"));decimalSnapshot->assign("Sort",linaccess::VbaValue::string("id DESC"));const auto nestedDecimalSnapshot=decimalSnapshot->member("OpenRecordset",{linaccess::VbaValue::numeric(4)}).object;nestedDecimalSnapshot->member("MoveLast",{});nestedDecimalSnapshot->member("MoveFirst",{});assert(nestedDecimalSnapshot->member("RecordCount",{}).asNumber()==2 && nestedDecimalSnapshot->item("id").asNumber()==5 && nestedDecimalSnapshot->item("exact_value").text=="1.2");nestedDecimalSnapshot->member("Close",{});decimalSnapshot->member("Close",{});decimalSnapshotSource->member("MoveLast",{});decimalSnapshotSource->member("MoveFirst",{});assert(decimalSnapshotSource->member("RecordCount",{}).asNumber()==5 && decimalSnapshotSource->item("id").asNumber()==1);decimalSnapshotSource->member("Close",{});
         const auto preciseFind=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT CDec(value) AS exact_value FROM decimal_sum_probe")}).object;preciseFind->member("FindFirst",{linaccess::VbaValue::string("exact_value=CDec('79228162514264337593543950335')")});assert(!preciseFind->member("NoMatch",{}).truthy() && preciseFind->item("exact_value").kind==linaccess::VbaValue::Kind::Decimal && preciseFind->item("exact_value").text=="79228162514264337593543950335");preciseFind->member("Close",{});
         for(const auto& failure:std::vector<std::pair<std::string,int>>{{"SELECT CDec()",450},{"SELECT CDec(1,2)",450},{"SELECT CDec(Null)",94},{"SELECT CDec('invalid')",13},{"SELECT CDec('79228162514264337593543950335')+CDec(1)",6},{"SELECT CDec(1)/CDec(0)",11},{"SELECT CAST(CDec('1.2') AS REAL)",3251},{"SELECT * FROM (SELECT CDec(value) AS exact_value FROM decimal_input_probe)",3251}}) {
             int actual=0;try{(void)database->member("OpenRecordset",{linaccess::VbaValue::string(failure.first)});}catch(const linaccess::VbaRuntimeError& error){actual=error.number;}if(actual!=failure.second) std::cerr<<"Decimal SQL error actual="<<actual<<" expected="<<failure.second<<"\n";assert(actual==failure.second);
@@ -3952,6 +4013,7 @@ int main(int argc, char** argv) {
     testAccessEvalNumericOracle();
     testOwnedQueryRename();
     testDaoGetRows();
+    testNativeRecordsetPopulation();
     testForwardOnlyDao();
     testNativeRecordsetsCollection();
     testOwnedQueryDefs();
@@ -4037,7 +4099,7 @@ End Sub)VBA","Übertragen",host);
         int duplicateField=0;
         try {
             const auto duplicateRows=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT id AS same,qty AS same FROM items")}).object;
-            assert(duplicateRows->member("RecordCount",{}).asNumber()==2);
+            duplicateRows->member("MoveLast",{});duplicateRows->member("MoveFirst",{});assert(duplicateRows->member("RecordCount",{}).asNumber()==2);
             (void)duplicateRows->member("Fields",{linaccess::VbaValue::integer(0)});
         } catch(const linaccess::VbaRuntimeError& error) { duplicateField=error.number; }
         assert(duplicateField==3251);
@@ -4220,6 +4282,7 @@ Set definition = CurrentDb.QueryDefs("minimum")
 definition.Parameters("minimum").Value = 3
 definition.Parameters("pattern").Value = "t*"
 Set rows = definition.OpenRecordset(dbOpenSnapshot)
+If Not rows.EOF Then rows.MoveLast
 Me!Result = CStr(rows.RecordCount)
 rows.Close
 Set definition = CurrentDb.CreateQueryDef("", "PARAMETERS [Identifier] Long; UPDATE items SET label = 'changed' WHERE id=[Identifier]")
@@ -4334,6 +4397,7 @@ End Sub
     const auto native = linaccess::makeDaoDatabase(db);
     const auto countRows = [&](const char* sql) {
         auto rows = native->member("OpenRecordset",{linaccess::VbaValue::string(sql)});
+        if(!rows.object->member("EOF",{}).truthy())rows.object->member("MoveLast",{});
         return rows.object->member("RecordCount",{}).asNumber();
     };
     assert(countRows("SELECT DISTINCTROW category FROM ranking") == 4);
@@ -4350,6 +4414,7 @@ End Sub
     assert(countRows("SELECT DISTINCTROW category FROM ranking r INNER JOIN ranking_children c ON r.score=c.key_value")==2);
     bool readonlyDistinctRow=false;try{QVector<linaccess::AccessQueryColumn> fields;(void)linaccess::editableAccessQueryTable(db,"SELECT DISTINCTROW r.* FROM ranking r INNER JOIN ranking_children c ON r.score=c.key_value",nullptr,nullptr,&fields);}catch(const linaccess::VbaRuntimeError& error){readonlyDistinctRow=error.number==3251;}assert(readonlyDistinctRow);
     auto aliasRows = native->member("OpenRecordset",{linaccess::VbaValue::string("SELECT TOP 1 -score AS score FROM ranking ORDER BY score DESC")});
+    aliasRows.object->member("MoveLast",{});aliasRows.object->member("MoveFirst",{});
     assert(aliasRows.object->member("RecordCount",{}).asNumber() == 2);
     assert(aliasRows.object->member("Fields",{linaccess::VbaValue::numeric(0)}).object->member("Value",{}).asNumber() == -5);
     bool rejectedOrderedDistinct = false;

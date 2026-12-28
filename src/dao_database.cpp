@@ -677,6 +677,11 @@ struct RecordsetData {
     QVector<QVariantList> rows;
     QVector<QVariant> ids;
     QVector<quint64> bookmarks;
+    // Native dynaset/snapshot population is separate from backing rows.
+    // Shared bookmark tokens retain the observed count across cursor clones,
+    // successful edits and reordering after a mutation.
+    QSet<quint64> populatedBookmarks;
+    qsizetype populatedPrefix{};
     quint64 nextBookmark{1};
     quint64 revision{};
     QByteArray family{QUuid::createUuid().toRfc4122()};
@@ -902,7 +907,7 @@ public:
                 } else cells.push_back(qtFieldValue(raw,data_->types.value(data_->columns[field].toCaseFolded())));
             }
             auto result=makeVbaArrayWithBounds(std::move(cells),{{0,static_cast<int>(fields-1)},{0,static_cast<int>(count-1)}});
-            position_+=count; noMatch_=false; return result;
+            position_+=count;populateThrough(position_); noMatch_=false; return result;
         }
         if (key=="findfirst" || key=="findlast" || key=="findnext" || key=="findprevious") {
             if (args.size()!=1) throw VbaRuntimeError(450,"DAO: Find requires one criterion");
@@ -1008,7 +1013,8 @@ public:
         if (key == "eof") return VbaValue::logical(!deleted_ && (data_->rows.empty() ? emptyBoundary_>=0 : position_>=data_->rows.size()));
         if (key == "bof") return VbaValue::logical(!deleted_ && (data_->rows.empty() ? emptyBoundary_<=0 : position_<0));
         if (key == "recordcount") return longCount(recordsetType_==8
-            ? std::clamp<qsizetype>(position_+1,0,data_->rows.size()) : data_->rows.size());
+            ? std::clamp<qsizetype>(position_+1,0,data_->rows.size())
+            : tracksPopulation() ? data_->populatedBookmarks.size() : data_->rows.size());
         if (key=="absoluteposition") return longCount(deleted_ || position_<0 || position_>=data_->rows.size() ? -1 : position_);
         if(key=="percentposition") {
             if(!recordsetType_ || (*recordsetType_!=1 && *recordsetType_!=2 && *recordsetType_!=4))throw VbaRuntimeError(3251,"DAO: PercentPosition requires a populated native table, dynaset or snapshot");
@@ -1108,6 +1114,10 @@ public:
             if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
             checkTransaction();
             throw VbaRuntimeError(383,"DAO: Recordset.Type is read-only");
+        }
+        if(lower(name)=="recordcount") {
+            if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
+            checkTransaction();throw VbaRuntimeError(383,"DAO: Recordset.RecordCount is read-only");
         }
         if(lower(name)=="percentposition") {
             checkTransaction();if(closed_)throw VbaRuntimeError(3420,"DAO: Recordset is closed");
@@ -1339,6 +1349,26 @@ private:
     QString physicalField(const QString& name) const {return queryBased_ ? queryProjection_.value(column(name)) : name;}
     QString queryPredicate() const {return queryWhere_.isEmpty() ? QString{} : " AND ("+queryWhere_+")";}
     void current() const { if (deleted_ || position_<0 || position_>=data_->rows.size()) throw VbaRuntimeError(3021,"DAO: No current record"); }
+    bool tracksPopulation() const {return !frozen_ && (recordsetType_==2 || recordsetType_==4);}
+    void populateThrough(qsizetype target) {
+        if(!tracksPopulation() || target<0) return;
+        const auto limit=qMin(target+1,data_->bookmarks.size());
+        for(;data_->populatedPrefix<limit;++data_->populatedPrefix)
+            data_->populatedBookmarks.insert(data_->bookmarks[data_->populatedPrefix]);
+    }
+    void reconcilePopulation(bool reset) {
+        if(!tracksPopulation()) return;
+        if(reset) data_->populatedBookmarks.clear();
+        else {
+            QSet<quint64> retained;
+            for(const auto token:data_->bookmarks)
+                if(data_->populatedBookmarks.contains(token)) retained.insert(token);
+            data_->populatedBookmarks=std::move(retained);
+        }
+        data_->populatedPrefix=0;
+        while(data_->populatedPrefix<data_->bookmarks.size() && data_->populatedBookmarks.contains(data_->bookmarks[data_->populatedPrefix]))
+            ++data_->populatedPrefix;
+    }
     void navigate(qsizetype target,SamePosition samePosition=SamePosition::Reject,int emptyDirection=0) {
         checkTransaction();if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
         if(mode_!=Mode::Browse) {
@@ -1347,6 +1377,7 @@ private:
             pending_.clear();changed_.clear();chunkFields_.clear();mode_=Mode::Browse;
         }
         deleted_.reset();emptyBoundary_=data_->rows.empty() ? emptyDirection : 0;position_=target;
+        populateThrough(position_);
     }
     void restoreDeletedPosition() {
         if(!deleted_) return;
@@ -1455,10 +1486,13 @@ private:
             const bool match=query.value(0).toInt()!=0; query.finish();
             if (match) {
                 navigate(candidate,recordsetType_==2 ? SamePosition::Discard : SamePosition::Reject);
+                if(kind=="findlast")populateThrough(data_->rows.size());
                 noMatch_=false;return;
             }
         }
-        navigate(backwards ? -1 : data_->rows.size()); noMatch_=true;
+        navigate(backwards ? -1 : data_->rows.size());
+        if(kind=="findlast")populateThrough(data_->rows.size());
+        noMatch_=true;
     }
     void reload(bool invalidate=true) {
         if (frozen_) throw VbaRuntimeError(3251,"DAO: Form snapshot requires form Requery");
@@ -1495,6 +1529,7 @@ private:
                 const auto old=table_ ? previousTokens.value(data_->ids[i].toLongLong()) : 0;
                 data_->bookmarks.append(old ? old : data_->nextBookmark++);
             }
+            reconcilePopulation(invalidate || schemaChanged || original.rollbackRevision!=data_->rollbackRevision);
             for (auto* cursor:data_->cursors) {
                 if(schemaChanged) {cursor->mode_=Mode::Browse;cursor->pending_.clear();cursor->changed_.clear();cursor->chunkFields_.clear();cursor->lastModified_.reset();}
                 if(invalidate || schemaChanged) {cursor->deleted_.reset();cursor->emptyBoundary_=0;cursor->position_=-1;}
@@ -1504,6 +1539,7 @@ private:
                 cursor->noMatch_=false;
             }
             if(!deleted_) position_=0; noMatch_=false;
+            if(!deleted_)populateThrough(position_);
             ++data_->revision;
             completed=true;
         };
@@ -1637,6 +1673,9 @@ private:
         if(modifiedPosition>=0) lastModified_=bookmarkAt(modifiedPosition); else lastModified_.reset();
         const auto previousPosition=previousCurrent.isNull() ? -1 : data_->ids.indexOf(previousCurrent);
         deleted_.reset();emptyBoundary_=0;position_=adding && previousPosition>=0 ? previousPosition : modifiedPosition;
+        if(tracksPopulation() && modifiedPosition>=0)
+            data_->populatedBookmarks.insert(data_->bookmarks[modifiedPosition]);
+        if(position_>=0)populateThrough(position_);
     }
     std::shared_ptr<RecordsetData> data_{std::make_shared<RecordsetData>()};
     QSqlDatabase db_;

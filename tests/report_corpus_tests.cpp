@@ -786,6 +786,7 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             assert(definition->member("Name",{}).asText()==table.toStdString());
             auto records=definition->member("OpenRecordset",{linaccess::VbaValue::numeric(4)}).object;
             QSqlQuery count(db); assert(count.exec("SELECT COUNT(*) FROM "+db.driver()->escapeIdentifier(table,QSqlDriver::TableName)) && count.next());
+            if(!records->member("EOF",{}).truthy())records->member("MoveLast",{});
             assert(records->member("RecordCount",{}).asNumber()==count.value(0).toLongLong());
             const auto catalogCount=definition->member("RecordCount",{});
             assert(catalogCount.asNumber()==count.value(0).toLongLong() && catalogCount.numericType==linaccess::VbaValue::NumericType::Long);
@@ -945,6 +946,7 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             assert(view.record().count()>0 && rows->member("Fields",{}).object->member("Count",{}).asNumber()==view.record().count());
             int count=0;
             while (view.next()) ++count;
+            if(!rows->member("EOF",{}).truthy())rows->member("MoveLast",{});
             assert(!view.lastError().isValid() && rows->member("RecordCount",{}).asNumber()==count);
             rows->member("Close",{});
         }

@@ -50,3 +50,39 @@ Windows Access 2003 execution oracle):
 [OpenRecordset](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/querydef-openrecordset-method-dao),
 [Parameters](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/parameter-object-dao),
 [Recordsets collection](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordsets-collection-dao).
+
+### Native dynaset and snapshot population
+
+Access DAO distinguishes the number of records accessed from the final
+recordset size. An ordinary native dynaset or snapshot now reports Long
+RecordCount = 1 on a nonempty open or Requery, 0 when empty, and grows
+as movement and GetRows reach further records. MoveLast fully populates
+the count; moving backward does not decrease it. FindLast accesses the
+end first. The native backing rows remain materialized; this is a
+population-count compatibility model, not lazy database execution.
+
+Population is tracked with the native recordset family's stable bookmark
+tokens so a clone contributes to the same population without moving its
+parent's current record. Independent opens remain independent. Successful
+native dynaset inserts increase the accessed count, deletions remove the
+deleted identity, and mutation reloads preserve surviving accessed
+identities; explicit Requery resets population. An already opened snapshot
+does not acquire separately inserted rows until Requery. Native table-type
+and frozen form/control recordsets retain their complete materialized count;
+forward-only count retains its single-pass behavior. RecordCount is
+read-only.
+
+Native integration tests exercise actual VBA and transactions on these
+recordsets, movement, GetRows, clone positions, snapshots, changed data,
+independent opens and empty results. Existing independent SQL/corpus total
+count comparisons explicitly call MoveLast (and MoveFirst when checking the
+first row afterward), preserving the same expected total and original bytes.
+Exact Access 11.0 comparison for population timing, cursor clones,
+PercentPosition on partially populated cursors and concurrent external
+mutations is still required. See Microsoft's
+[DAO record counting](https://learn.microsoft.com/en-us/office/vba/access/concepts/data-access-objects/count-the-number-of-records-in-a-dao-recordset)
+and [RecordCount reference](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-recordcount-property-dao).
+The archived [Access 2003 RecordsetClone reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173229(v=office.11))
+also demonstrates MoveLast before obtaining the total RecordCount from a form
+clone. Frozen native form and control recordsets still expose their complete
+current data membership; their original Access timing is separate.

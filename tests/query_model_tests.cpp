@@ -456,7 +456,7 @@ int main(int argc, char** argv) {
         expectError([&] { openSnapshot("SELECT absent_source.id FROM absent_source"); },3078);
         expectError([&] { openSnapshot("SELECT id FROM samples AS a INNER JOIN samples AS b ON a.id=b.id"); },3146);
         auto available=openSnapshot("SELECT field_surface.id FROM field_surface");
-        assert(available->member("RecordCount",{}).asNumber()==4);
+        available->member("MoveLast",{});assert(available->member("RecordCount",{}).asNumber()==4);
         available->member("Close",{});
     }
     // Metadata expansion must reject missing transitive dependencies before

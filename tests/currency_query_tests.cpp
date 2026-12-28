@@ -87,7 +87,7 @@ End Function
         assert(calendar.columns==QStringList({"row_key","12","2","-1"}) && calendar.rows.size()==2 && calendar.rows[0][1].toInt()==1 && calendar.rows[0][2].toInt()==1 && calendar.rows[1][1].toInt()==0);
         const auto years=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("TRANSFORM Count(stamp) SELECT row_key FROM cross_dates GROUP BY row_key PIVOT Year(stamp) IN (2003,2004);"),{});assert(years.rows[0][1].toInt()==1 && years.rows[0][2].toInt()==1);
         auto saved=database->member("CreateQueryDef",{VbaValue::string("fixed_cross_probe"),VbaValue::string(source.toStdString())}).object;
-        rows=open("fixed_cross_probe");assert(rows->member("RecordCount",{}).number==3);rows->member("Close",{});
+        rows=open("fixed_cross_probe");rows->member("MoveLast",{});assert(rows->member("RecordCount",{}).number==3);rows->member("Close",{});
         assert(sql.exec("CREATE TABLE cross_extrema(row_key INTEGER4,category TEXT,amount CURRENCY_REAL,quantity INTEGER2,stamp DATETIME)"));
         assert(sql.exec("INSERT INTO cross_extrema VALUES(1,'A',0.2,7,'2003-12-31 18:05:06'),(1,'A',-0.3,-2,'2003-01-01 00:00:00'),(1,'B',NULL,NULL,NULL),(2,'B',0.1,4,'2004-02-29 00:00:00')"));
         const QString extrema="TRANSFORM Min(c.amount) SELECT c.row_key FROM cross_extrema AS c GROUP BY c.row_key ORDER BY c.row_key PIVOT c.category IN ('A','B','missing')";

@@ -185,6 +185,7 @@ int main(int argc,char** argv) {
                     definition->member("Parameters",{linaccess::VbaValue::string(plan.parameters.front().name.toStdString())}).object->assign("Value",linaccess::qtFieldValue(input,records.columnTypes.value(column)));
                 }
                 auto rows=definition->member("OpenRecordset",{linaccess::VbaValue::numeric(4)}).object;
+                if(!rows->member("EOF",{}).truthy())rows->member("MoveLast",{});
                 const auto actualCount=rows->member("RecordCount",{}).asNumber();
                 assert(actualCount>=0 && (expectedCount<0 || actualCount==expectedCount)); rows->member("Close",{});
                 executed=true; status="executed_with_test_parameters_no_access_reference_oracle";
@@ -213,6 +214,7 @@ int main(int argc,char** argv) {
             else {
                 auto definition = database->member("QueryDefs",{linaccess::VbaValue::string(object["name"].toString().toUtf8().toStdString())});
                 auto rows = definition.object->member("OpenRecordset",{linaccess::VbaValue::numeric(4)});
+                if(!rows.object->member("EOF",{}).truthy()){rows.object->member("MoveLast",{});rows.object->member("MoveFirst",{});}
                 const auto count=rows.object->member("RecordCount",{}).asNumber(); assert(count>=0);
                 if (conditionalAliasHashes.contains(object["sha256"].toString())) {
                     assert(count>0);
