@@ -367,7 +367,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     else if(!table.isEmpty() && !writableTable) lines<<"    AllowAdditions =0"<<"    AllowEdits =0"<<"    AllowDeletions =0";
     if(queryUpdates) lines<<"    LinAccessQueryUpdateOnly =1";
     if(fullQueryWrites) lines<<"    LinAccessQueryFullWrites =1";
-    for(const auto* event:{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnError","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"}) {
+    for(const auto* event:{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnUndo","OnError","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"}) {
         const QString property=QString::fromLatin1(event);
         auto procedure=property.startsWith("On") ? property.mid(2) : property;
         if(formEvents.contains(property)) {if(!formEvents.value(property).isEmpty()) lines<<"    "+property+" = "+quoted(formEvents.value(property));}
@@ -402,7 +402,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
             lines<<"            InputMask = "+quoted(properties.value("input_mask").toString());
         }
         const auto bindings=fieldEvents.value(field.toCaseFolded());
-        for(const auto* event:{"OnClick","OnChange","BeforeUpdate","AfterUpdate","OnDblClick","OnKeyDown","OnKeyPress","OnKeyUp","OnMouseDown","OnMouseUp","OnMouseMove"}) {
+        for(const auto* event:{"OnClick","OnChange","OnUndo","BeforeUpdate","AfterUpdate","OnDblClick","OnKeyDown","OnKeyPress","OnKeyUp","OnMouseDown","OnMouseUp","OnMouseMove"}) {
             const QString property=QString::fromLatin1(event);
             const auto procedure=property.startsWith("On") ? property.mid(2) : property;
             if(bindings.contains(property)) {if(!bindings.value(property).isEmpty()) lines<<"            "+property+" = "+quoted(bindings.value(property));}

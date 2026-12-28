@@ -155,6 +155,7 @@ private:
     bool ownsKeyboardFocus() const;
     bool handleDocumentKey(QKeyEvent* event);
     void rememberControlEdit(QObject* watched);
+    bool undoFormEdit();
     void undoKeyboardEdit();
     bool undoControlEdit(const QString& name);
     void updateDirtyFromRecord();

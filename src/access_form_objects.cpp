@@ -3,6 +3,7 @@
 #include "native_report_grouping.hpp"
 #include "native_source_view.hpp"
 #include "native_macro.hpp"
+#include "native_form_events.hpp"
 #include "native_printout_arguments.hpp"
 #include <QScopedValueRollback>
 #include "native_macro_runner.hpp"
@@ -82,6 +83,12 @@ QList<QAction*> commandActions(QWidget* bar) {
 }
 QString text(std::string_view value) { return QString::fromUtf8(value.data(),value.size()); }
 std::string bytes(const QString& value) { return value.toUtf8().toStdString(); }
+QString undoBindingValue(const linaccess::VbaValue& value) {
+    const auto scalar=linaccess::scalarVbaValue(value);
+    if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null OnUndo");
+    const auto binding=text(linaccess::coerceVbaModuleValue(scalar,"string").asText());
+    return linaccess::nativeEventOverrides(QJsonObject{{"OnUndo",binding}},QStringList{"OnUndo"}).value("OnUndo");
+}
 qsizetype ordinal(const linaccess::VbaValue& value,qsizetype count) {
     const auto index = linaccess::sqlFieldValue(value,"INTEGER").toLongLong();
     if (index < 0 || index >= count) throw linaccess::VbaRuntimeError(2465,"Collection item unavailable");
@@ -204,6 +211,13 @@ public:
             const auto row=listRowIndex(args[0],list->rowCount());
             if(key=="selected") return linaccess::VbaValue::logical(list->rowSelected(row));
             return linaccess::qtFieldValue(list->boundData(row),widget->property("la_row_bound_type").toString());
+        }
+        if(key=="onundo") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnUndo takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnUndo requires a form control");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&(definition.type=="TextBox"||definition.type=="ComboBox"))
+                return linaccess::VbaValue::string(bytes(definition.onUndo));
+            throw linaccess::VbaRuntimeError(438,"OnUndo requires a TextBox or ComboBox");
         }
         if (key=="defaultvalue") {
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected DefaultValue arguments");
@@ -655,6 +669,19 @@ public:
         if (key=="validationrule" || key=="validationtext") {
             (void)validationDefinition();
             throw linaccess::VbaRuntimeError(383,"Imported control validation properties are read-only");
+        }
+        if(key=="onundo") {
+            const QPointer<QWidget> initial(widget);
+            const auto binding=undoBindingValue(value);
+            auto& current=checked();widget=control();
+            if(widget!=initial||current.layout_.kind!=linaccess::AccessDocumentKind::Form)
+                throw linaccess::VbaRuntimeError(438,"OnUndo requires an available form control");
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)
+                throw linaccess::VbaRuntimeError(3251,"OnUndo cannot change in the current record context");
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&(definition.type=="TextBox"||definition.type=="ComboBox")){
+                definition.onUndo=binding;return;
+            }
+            throw linaccess::VbaRuntimeError(438,"OnUndo requires a TextBox or ComboBox");
         }
         if (key=="defaultvalue") {
             auto& definition=defaultDefinition();
@@ -1406,6 +1433,10 @@ public:
         }
         if (key == "name") return linaccess::VbaValue::string(bytes(preview.formName_));
         if (key == "tag") return linaccess::VbaValue::string(bytes(preview.property("la_access_tag").toString()));
+        if(key=="onundo") {
+            if(report_)throw linaccess::VbaRuntimeError(438,"OnUndo requires a form");
+            return linaccess::VbaValue::string(bytes(preview.layout_.events.value("onundo")));
+        }
         if (key == "caption") return linaccess::VbaValue::string(bytes(preview.layout_.caption));
         if(key=="visible") {
             return linaccess::VbaValue::logical(!preview.isHidden());
@@ -1495,7 +1526,8 @@ public:
         }
         if (key=="undo") {
             if (preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"Undo requires a form");
-            if (preview.dirty_ || preview.insertionStarted_) preview.loadRecord(); return {};
+            enterNativeUiExecution();const auto execution=qScopeGuard([] {leaveNativeUiExecution();});
+            (void)preview.undoFormEdit(); return {};
         }
         if (key == "setfocus") { preview.activateWindow(); preview.setFocus(); return {}; }
         if (auto value=preview.getModuleMember(name,true,args)) return *value;
@@ -1514,7 +1546,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -1540,6 +1572,14 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
+        if(key=="onundo"){
+            if(report_)throw linaccess::VbaRuntimeError(438,"OnUndo requires a form");
+            const auto binding=undoBindingValue(value);auto& current=checked();
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)throw linaccess::VbaRuntimeError(3251,"OnUndo cannot change in the current record context");
+            if(binding.isEmpty())current.layout_.events.remove("onundo");
+            else current.layout_.events.insert("onundo",binding);
+            return;
+        }
         if(report_ && key=="dategrouping") {
             if(preview.opened_ || !preview.property("la_bound_event_active").toBool() || preview.property("la_bound_event_name").toString().compare("report_open",Qt::CaseInsensitive)!=0) throw linaccess::VbaRuntimeError(383,"DateGrouping is read-only outside Report_Open");
             const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Null DateGrouping");

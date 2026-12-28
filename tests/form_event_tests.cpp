@@ -39,6 +39,7 @@ void testChangeEvents();
 void testTimerEvents();
 void testTextBuffering();
 void testControlUndo();
+void testFormUndoEvent();
 void testWorkspaceEvents();
 void testImportedControlStates();
 void testPasswordMask();
@@ -59,6 +60,7 @@ void testFormEvents() {
     testTimerEvents();
     testTextBuffering();
     testControlUndo();
+    testFormUndoEvent();
     testWorkspaceEvents();
     testImportedControlStates();
     testPasswordMask();
@@ -889,6 +891,103 @@ End Sub
     root->assign("Dirty",VbaValue::logical(false));
     assert(sql.exec("SELECT value FROM records WHERE id=2") && sql.next() && sql.value(0).toString()=="done"); sql.finish();
     assert(form.close());
+}
+
+void testFormUndoEvent() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","form-undo-event");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE undo_rows(id INTEGER PRIMARY KEY AUTOINCREMENT,qty INTEGER)"));
+    assert(sql.exec("INSERT INTO undo_rows(qty) VALUES(10)"));
+    assert(sql.exec("CREATE TABLE undo_trace(event TEXT,qty INTEGER)"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="undo_rows"
+OnUndo ="[Event Procedure]"
+BeforeUpdate ="[Event Procedure]"
+AfterUpdate ="[Event Procedure]"
+Begin Section
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Width =1600
+Height =300
+End
+Begin ComboBox
+Name ="choice"
+ControlSource ="qty"
+OnUndo ="[Event Procedure]"
+Top =400
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Private Sub choice_Undo(Cancel As Integer)
+If Me.Tag = "deny" Then Cancel = True
+End Sub
+Private Sub Form_Undo(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO undo_trace VALUES('undo'," & Me.qty & ")"
+If Me.Tag = "deny" Then Cancel = True
+End Sub
+Private Sub Form_BeforeUpdate(Cancel As Integer)
+If Me.Tag = "before" Then Me.Undo
+End Sub
+Private Sub Form_AfterUpdate()
+CurrentDb.Execute "INSERT INTO undo_trace VALUES('saved'," & Me.qty & ")"
+End Sub
+Sub UndoNow()
+Me.Undo
+End Sub
+Sub DisableUndo()
+If Me.OnUndo <> "[Event Procedure]" Or Me.choice.OnUndo <> "[Event Procedure]" Then Err.Raise 5
+Me.OnUndo = ""
+Me.choice.OnUndo = ""
+End Sub
+Sub EnableUndo()
+Me.OnUndo = "[Event Procedure]"
+Me.choice.OnUndo = "[Event Procedure]"
+End Sub
+)VBA";
+    AccessFormPreview preview("Undo form",source,code,db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto qty=root->objectMember("qty",{}).object;
+    const auto count=[&](const QString& query){assert(sql.exec(query)&&sql.next());const auto n=sql.value(0).toInt();sql.finish();return n;};
+    std::vector<VbaValue> args;
+    root->assign("Tag",VbaValue::string("deny"));qty->assign("Value",VbaValue::longInteger(20));
+    assert(preview.executeProcedure("UndoNow",args).status==VbaExecutionStatus::Completed);
+    assert(root->item("qty").asNumber()==20&&preview.hasUnsavedChanges()&&count("SELECT count(*) FROM undo_trace WHERE event='undo' AND qty=20")==1);
+    root->assign("Tag",VbaValue::string("allow"));root->member("Undo",{});
+    assert(root->item("qty").asNumber()==10&&!preview.hasUnsavedChanges()&&count("SELECT count(*) FROM undo_trace WHERE event='undo' AND qty=20")==2);
+    root->member("Undo",{});assert(count("SELECT count(*) FROM undo_trace")==2);
+    // BeforeUpdate may undo the form. No SQL record write or
+    // AfterUpdate may follow, even on a formerly dirty new record.
+    root->assign("Tag",VbaValue::string("before"));
+    qty->assign("Value",VbaValue::longInteger(30));root->assign("Dirty",VbaValue::logical(false));
+    assert(root->item("qty").asNumber()==10&&!preview.hasUnsavedChanges()&&count("SELECT qty FROM undo_rows WHERE id=1")==10);
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(selector);selector->setCurrentIndex(0);
+    qty->assign("Value",VbaValue::longInteger(40));root->assign("Dirty",VbaValue::logical(false));
+    assert(!preview.hasUnsavedChanges()&&root->item("qty").kind==VbaValue::Kind::Null&&count("SELECT count(*) FROM undo_rows")==1);
+    assert(count("SELECT seq FROM sqlite_sequence WHERE name='undo_rows'")==1&&count("SELECT count(*) FROM undo_trace WHERE event='saved'")==0&&count("SELECT count(*) FROM undo_trace")==4);
+    selector->setCurrentIndex(1);
+    auto* choice=preview.findChild<QComboBox*>("access-control-choice");assert(choice&&choice->lineEdit());
+    QApplication::setActiveWindow(&preview);choice->lineEdit()->setFocus();QApplication::processEvents();
+    auto choiceObject=root->objectMember("choice",{}).object;
+    root->assign("Tag",VbaValue::string("deny"));choiceObject->assign("Text",VbaValue::string("55"));
+    choiceObject->member("Undo",{});assert(preview.eventResult("control:choice:Undo")&&preview.eventResult("control:choice:Undo")->cancelled&&choice->lineEdit()->text()=="55"&&preview.hasUnsavedChanges());
+    root->assign("Tag",VbaValue::string("allow"));choiceObject->member("Undo",{});
+    assert(!preview.eventResult("control:choice:Undo")->cancelled&&root->item("qty").asNumber()==10&&!preview.hasUnsavedChanges()&&count("SELECT qty FROM undo_rows WHERE id=1")==10);
+    const auto disable=preview.executeProcedure("DisableUndo",args);if(disable.status!=VbaExecutionStatus::Completed)std::cerr<<"DisableUndo error="<<disable.errorNumber<<" line="<<disable.line<<" "<<disable.explanation<<"\n";
+    assert(disable.status==VbaExecutionStatus::Completed);
+    assert(root->member("OnUndo",{}).asText().empty()&&choiceObject->member("OnUndo",{}).asText().empty());
+    root->assign("Tag",VbaValue::string("deny"));choiceObject->assign("Text",VbaValue::string("66"));choiceObject->member("Undo",{});
+    assert(choice->lineEdit()->text()=="10"&&!preview.hasUnsavedChanges());
+    qty->assign("Value",VbaValue::longInteger(70));root->member("Undo",{});
+    assert(root->item("qty").asNumber()==10&&!preview.hasUnsavedChanges()&&count("SELECT count(*) FROM undo_trace")==4);
+    assert(preview.executeProcedure("EnableUndo",args).status==VbaExecutionStatus::Completed);
+    assert(root->member("OnUndo",{}).asText()=="[Event Procedure]"&&choiceObject->member("OnUndo",{}).asText()=="[Event Procedure]");
+    int invalid=0;try{root->assign("OnUndo",VbaValue{});}catch(const VbaRuntimeError& error){invalid=error.number;}
+    assert(invalid==94&&root->member("OnUndo",{}).asText()=="[Event Procedure]"&&!preview.hasUnsavedChanges());
+    assert(preview.close());
 }
 
 void testControlUndo() {

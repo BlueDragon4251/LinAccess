@@ -2608,6 +2608,10 @@ End)FORM";
 
 void testNativeMacroDesigner(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;
+    // BeforeUpdate sees Value; Undo sees the focused uncommitted Text.
+    // Use the respective Access property instead of pretending that the
+    // pending editor has already been committed to the record.
+    linaccess::storeNativeMacro(db,"event_undo_validate",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","CancelEvent"},{"arguments",QJsonArray{}},{"condition","Me.value.Text=\"blocked\""}}}}});
     QTimer::singleShot(0,&window,[&] {
         auto* parent=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(parent && parent->objectName()=="native-form-designer");parent->findChild<QLineEdit*>("native-form-name")->setText("Authored Macro Form");parent->findChild<QComboBox*>("native-form-source")->setCurrentText("macro_event_rows");
         auto* edit=parent->findChild<QPushButton*>("native-form-event-bindings");assert(edit);
@@ -2615,16 +2619,32 @@ void testNativeMacroDesigner(MainWindow& window,QSqlDatabase db) {
         QTimer::singleShot(0,&window,[&] {
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-event-editor");auto* event=dialog->findChild<QComboBox*>("native-form-event-event");event->setCurrentText("OnLoad");assert(dialog->findChild<QComboBox*>("native-form-event-mode")->currentIndex()==0);
             dialog->findChild<QComboBox*>("native-form-event-mode")->setCurrentIndex(1);dialog->findChild<QComboBox*>("native-form-event-target")->setCurrentText("event_load");
-            dialog->findChild<QComboBox*>("native-field-event-field")->setCurrentText("value");dialog->findChild<QComboBox*>("native-field-event-event")->setCurrentText("BeforeUpdate");dialog->findChild<QComboBox*>("native-field-event-mode")->setCurrentIndex(1);dialog->findChild<QComboBox*>("native-field-event-target")->setCurrentText("event_cancel");dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            event->setCurrentText("OnUndo");dialog->findChild<QComboBox*>("native-form-event-mode")->setCurrentIndex(1);dialog->findChild<QComboBox*>("native-form-event-target")->setCurrentText("event_undo_validate");
+            auto* fieldEvent=dialog->findChild<QComboBox*>("native-field-event-event");
+            dialog->findChild<QComboBox*>("native-field-event-field")->setCurrentText("value");fieldEvent->setCurrentText("BeforeUpdate");dialog->findChild<QComboBox*>("native-field-event-mode")->setCurrentIndex(1);dialog->findChild<QComboBox*>("native-field-event-target")->setCurrentText("event_cancel");
+            fieldEvent->setCurrentText("OnUndo");dialog->findChild<QComboBox*>("native-field-event-mode")->setCurrentIndex(1);dialog->findChild<QComboBox*>("native-field-event-target")->setCurrentText("event_undo_validate");dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });edit->click();parent->findChild<QPushButton*>("native-form-save")->click();
     });action(window,"+ Formular")->trigger();
     QSqlQuery sql(db);assert(sql.exec("SELECT definition FROM _la_objects WHERE kind='form' AND name='Authored Macro Form'") && sql.next());const auto definition=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
     assert(definition.value("events").toObject().value("OnLoad")=="event_load" && definition.value("field_events").toObject().value("value").toObject().value("BeforeUpdate")=="event_cancel");
+    assert(definition.value("events").toObject().value("OnUndo")=="event_undo_validate"&&definition.value("field_events").toObject().value("value").toObject().value("OnUndo")=="event_undo_validate");
     const auto stored=linaccess::loadNativeStoredForm(db,"Authored Macro Form");assert(stored);const auto parsed=linaccess::parseAccessFormLayout(QString::fromUtf8(stored->layout));assert(parsed.events.value("onload")=="event_load");
     assert(sql.exec("SELECT COUNT(*) FROM macro_event_audit WHERE kind='load'") && sql.next());const int before=sql.value(0).toInt();sql.finish();
     AccessFormPreview authored(stored->name,stored->layout,stored->code,db,&window);authored.show();QApplication::processEvents();assert(sql.exec("SELECT COUNT(*) FROM macro_event_audit WHERE kind='load'") && sql.next() && sql.value(0).toInt()==before+1);sql.finish();
     auto* editor=authored.findChild<QLineEdit*>("access-control-value");assert(editor);editor->setFocus();QTest::keyClick(editor,Qt::Key_A,Qt::ControlModifier);QTest::keyClicks(editor,"designer-cancel");int error=0;try {makePreviewFormObject(authored)->assign("Dirty",VbaValue::logical(false));}catch(const linaccess::VbaRuntimeError& failure) {error=failure.number;}assert(error==2501 && authored.eventResult("control:value:BeforeUpdate")->cancelled);
-    assert(sql.exec("SELECT value FROM macro_event_rows WHERE id=1") && sql.next() && sql.value(0).toString()=="after");sql.finish();makePreviewFormObject(authored)->member("Undo",{});assert(authored.close());
+    assert(sql.exec("SELECT value FROM macro_event_rows WHERE id=1") && sql.next() && sql.value(0).toString()=="after");sql.finish();
+    auto root=makePreviewFormObject(authored);root->member("Undo",{});
+    assert(authored.eventResult("OnUndo")&&!authored.eventResult("OnUndo")->cancelled&&!authored.hasUnsavedChanges());
+    QApplication::setActiveWindow(&authored);editor->setFocus();QApplication::processEvents();assert(editor->hasFocus());
+    editor->selectAll();QTest::keyClicks(editor,"blocked");QTest::keyClick(editor,Qt::Key_Escape);
+    const auto cancelledFieldUndo=authored.eventResult("control:value:Undo");
+    if(!cancelledFieldUndo||!cancelledFieldUndo->cancelled)std::cerr<<"Native field Undo event available="<<bool(cancelledFieldUndo)<<" error="<<(cancelledFieldUndo?cancelledFieldUndo->errorNumber:0)<<" draft="<<authored.hasUnsavedChanges()<<" textMatches="<<(editor->text()=="blocked")<<" focus="<<editor->hasFocus()<<"\n";
+    assert(cancelledFieldUndo&&cancelledFieldUndo->cancelled&&editor->text()=="blocked"&&authored.hasUnsavedChanges());
+    root->member("Undo",{});
+    assert(authored.eventResult("OnUndo")->cancelled&&editor->text()=="blocked"&&authored.hasUnsavedChanges());
+    editor->selectAll();QTest::keyClicks(editor,"unblocked");QTest::keyClick(editor,Qt::Key_Escape);
+    assert(!authored.eventResult("control:value:Undo")->cancelled&&editor->text()=="after"&&!authored.hasUnsavedChanges());
+    assert(authored.close());
     auto disabled=definition;disabled.insert("events",QJsonObject{{"OnLoad",""}});disabled.insert("field_events",QJsonObject{});disabled.insert("vba","Private Sub Form_Load()\nCurrentDb.Execute \"INSERT INTO macro_event_audit VALUES('automatic')\"\nEnd Sub");
     const auto without=linaccess::nativeStoredForm("Disabled Auto Event",disabled,db);AccessFormPreview suppressed(without.name,without.layout,without.code,db,&window);suppressed.show();QApplication::processEvents();assert(sql.exec("SELECT COUNT(*) FROM macro_event_audit WHERE kind='automatic'") && sql.next() && sql.value(0).toInt()==0);sql.finish();assert(suppressed.close());
     auto unknown=definition;unknown.insert("events",QJsonObject{{"UnknownEvent","event_load"}});error=0;try {(void)linaccess::nativeStoredForm("Unknown event",unknown,db);}catch(const linaccess::VbaRuntimeError& failure) {error=failure.number;}assert(error==3251);

@@ -878,6 +878,7 @@ public:
         if (key == "name") return linaccess::VbaValue::string(preview_.formName_.toUtf8().toStdString());
         if (key == "caption") return makePreviewFormObject(preview_)->member("Caption",{});
         if (key == "tag") return makePreviewFormObject(preview_)->member("Tag",{});
+        if(key=="onundo")return makePreviewFormObject(preview_)->member("OnUndo",{});
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") return makePreviewFormObject(preview_)->member("DateGrouping",{});
         if (key=="recordsettype" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="orderby" || key=="orderbyon" || key=="currentrecord" || key=="visible" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") return makePreviewFormObject(preview_)->member(key.toStdString(),{});
         if (key == "recordsource") return linaccess::VbaValue::string(preview_.layout_.recordSource.toUtf8().toStdString());
@@ -894,6 +895,7 @@ public:
             throw linaccess::VbaRuntimeError(438,"Report member unsupported");
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") {makePreviewFormObject(preview_)->assign("DateGrouping",value);return;}
         if (key=="recordsource") {makePreviewFormObject(preview_)->assign("RecordSource",value);return;}
+        if(key=="onundo"){makePreviewFormObject(preview_)->assign("OnUndo",value);return;}
         if (key == "recordsettype" || key == "dataentry" || key == "modal" || key == "popup" || key == "orderby" || key == "orderbyon" || key == "visible" || key == "caption" || key=="tag" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") { makePreviewFormObject(preview_)->assign(key.toUtf8().toStdString(),value); return; }
         if (key == "selheight" || key == "name" || key == "recordsource" || key == "newrecord" || key == "currentrecord" || key=="openargs")
             throw linaccess::VbaRuntimeError(438,"Form property is read-only");
@@ -1273,7 +1275,7 @@ private:
     std::vector<bool> moduleScopes_;
     static bool recordProperty(std::string_view name) {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
-        return key=="recordsource" || key=="recordsettype" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
+        return key=="onundo" || key=="recordsource" || key=="recordsettype" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
     }
     bool instanceScope() const { return moduleScopes_.empty() || moduleScopes_.back(); }
     void requireInstance() const { if (!instanceScope()) throw linaccess::VbaRuntimeError(438,"Me is unavailable in a standard module"); }
@@ -2123,7 +2125,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                         (!childLayout.events.isEmpty() && (!childCurrent || childLayout.events.size()!=1 || !childLayout.events.contains("oncurrent"))) || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat form with bounded events");
                     if(!nativeChild) {
                         if(control.nativeLinkedEditExisting || control.nativeLinkedAddNew || control.nativeLinkedDeleteExisting || !childLayout.events.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child is read-only in this scope");
-                        for(const auto& item:childLayout.controls)if(!item.onClick.isEmpty() || !item.onDblClick.isEmpty() || !item.onChange.isEmpty() || !item.onKeyDown.isEmpty() || !item.onKeyPress.isEmpty() || !item.onKeyUp.isEmpty() || !item.onMouseDown.isEmpty() || !item.onMouseUp.isEmpty() || !item.onMouseMove.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child has active input events");
+                        for(const auto& item:childLayout.controls)if(!item.onClick.isEmpty() || !item.onDblClick.isEmpty() || !item.onChange.isEmpty() || !item.onUndo.isEmpty() || !item.onKeyDown.isEmpty() || !item.onKeyPress.isEmpty() || !item.onKeyUp.isEmpty() || !item.onMouseDown.isEmpty() || !item.onMouseUp.isEmpty() || !item.onMouseMove.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child has active input events");
                         const auto source=linaccess::decodeVbaSource(code).toUtf8();const auto analysis=linaccess::analyzeVba(std::string_view(source.constData(),static_cast<size_t>(source.size())));
                         for(const auto& procedure:analysis.procedures){const auto name=QString::fromStdString(procedure.name).toCaseFolded();if(!name.endsWith("_afterupdate") && !name.endsWith("_beforeupdate"))throw linaccess::VbaRuntimeError(3251,"Imported linked child procedure is outside browsing scope");}
                     }
@@ -3351,6 +3353,9 @@ bool AccessFormPreview::saveOwnRecord() {
     const auto savedQuerySql=queryWriteSql_;const auto savedQueryGeneration=queryWriteSchemaVersion_;
     const auto before = formEvent("BeforeUpdate","Form_BeforeUpdate");
     if (before.cancelled || failed(before)) return false;
+    // Access permits Me.Undo in BeforeUpdate. A cleared draft must not
+    // proceed to UPDATE or insert an untouched defaulted new record.
+    if(!dirty_)return true;
     try {checkPhysicalRecordSource();} catch(const std::exception& error) {status_->setText(QString::fromUtf8(error.what()));return false;}
     const bool userInsertion=currentRecordIndex_==0 && insertionStarted_;
     QSet<QString> generated;
@@ -4467,6 +4472,21 @@ bool AccessFormPreview::undoControlEdit(const QString& name) {
         if (definition.name.compare(name,Qt::CaseInsensitive)!=0) continue;
         const auto original=editOriginals_.value(definition.name);
         if (!pendingControls_.contains(definition.name) || !original) return false;
+        if(recordCommandRunning_ || loading_ || closed_ || openCancelled_)return true;
+        const auto* focus=QApplication::focusWidget();
+        auto* widget=controls_.value(definition.name.toCaseFolded()).data();
+        const auto* combo=qobject_cast<QComboBox*>(widget);
+        const bool focused=widget&&(focus==widget||(combo&&focus==combo->lineEdit()));
+        if(focused&&(definition.type=="TextBox"||definition.type=="ComboBox")&&!definition.onUndo.trimmed().isEmpty()){
+            QScopedValueRollback<bool> guard(recordCommandRunning_,true);
+            const auto outcome=runControlBinding(definition.name,"Undo",definition.onUndo);
+            if(outcome.cancelled||failed(outcome)||closed_||openCancelled_){
+                if(outcome.cancelled&&status_)status_->setText("Feldänderung bleibt erhalten.");
+                // A cancelled or failed control event consumes Escape;
+                // do not fall through to a whole-record undo.
+                return true;
+            }
+        }
         {
             QScopedValueRollback<bool> guard(loading_,true);
             const int column=columnIndex(definition.controlSource,dataColumns_);
@@ -4480,6 +4500,23 @@ bool AccessFormPreview::undoControlEdit(const QString& name) {
     }
     return false;
 }
+bool AccessFormPreview::undoFormEdit() {
+    if(!dirty_&&!insertionStarted_)return true;
+    if(recordCommandRunning_||loading_||(closing_&&!saving_)||closed_||openCancelled_)
+        return false;
+    if(!layout_.events.value("onundo").trimmed().isEmpty()){
+        // No record navigation, saving or editing can reenter this
+        // cancellable event. Explicit VBA database side effects are not
+        // part of the uncommitted form draft.
+        QScopedValueRollback<bool> guard(recordCommandRunning_,true);
+        const auto result=formEvent("OnUndo","Form_Undo");
+        if(result.cancelled||failed(result)||closed_||openCancelled_){
+            if(result.cancelled&&status_)status_->setText("Rückgängig wurde abgebrochen.");
+            return false;
+        }
+    }
+    loadRecord();return true;
+}
 void AccessFormPreview::undoKeyboardEdit() {
     const auto* focus=QApplication::focusWidget();
     for (const auto& definition:layout_.controls) {
@@ -4489,7 +4526,7 @@ void AccessFormPreview::undoKeyboardEdit() {
         if (undoControlEdit(definition.name)) return;
         break;
     }
-    if (dirty_) loadRecord();
+    if (dirty_ || insertionStarted_) (void)undoFormEdit();
 }
 void AccessFormPreview::openFindDialog() {
     using linaccess::VbaRuntimeError;
@@ -5050,7 +5087,7 @@ linaccess::VbaExecutionResult AccessFormPreview::runBoundEvent(const QString& bi
     const QPointer<AccessFormPreview> self=this;
     const auto previousAllowed=property("la_bound_event_can_cancel"),previousCancelled=property("la_bound_event_cancelled"),previousActive=property("la_bound_event_active"),previousName=property("la_bound_event_name");
     setProperty("la_bound_event_name",handler);setProperty("la_bound_event_active",true);
-    static const QSet<QString> cancellable{"open","unload","nodata","dirty","beforeinsert","beforeupdate","dblclick"};
+    static const QSet<QString> cancellable{"open","unload","nodata","dirty","beforeinsert","beforeupdate","dblclick","undo"};
     setProperty("la_bound_event_can_cancel",cancellable.contains(handler.section('_',-1).toCaseFolded()));setProperty("la_bound_event_cancelled",false);
     const auto restore=qScopeGuard([self,previousAllowed,previousCancelled,previousActive,previousName] {if(self) {self->setProperty("la_bound_event_name",previousName);self->setProperty("la_bound_event_active",previousActive);self->setProperty("la_bound_event_can_cancel",previousAllowed);self->setProperty("la_bound_event_cancelled",previousCancelled);}});
     linaccess::VbaExecutionResult result;
