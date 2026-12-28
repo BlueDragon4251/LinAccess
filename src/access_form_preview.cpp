@@ -756,29 +756,37 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(!subformErrors_.isEmpty())throw VbaRuntimeError(3251,"Form DAO edit requires every linked child to be available");
     if(!subforms_.isEmpty()) {
         // Only a clean existing direct physical master with complete
-        // writable linked child projections is admitted by this scope.
-        // Master AddNew/Delete, readonly queries and nested links remain
+        // physical linked child observations is admitted by this scope.
+        // Master AddNew/Delete, arbitrary child queries and nested links remain
         // separate operations with independent reconciliation requirements.
         if(adding||!queryEdit||layout_.nativeQueryUpdateOnly||linkedSubform_||filterOn_||orderByOn_)
             throw VbaRuntimeError(3251,"DAO master form edit requires a direct unfiltered existing master row");
         for(const auto& child:subforms_) {
-            if(!child||!child->linkedSubform_||!child->linkedSubform_->editExisting||!child->linkedValue_||
+            if(!child||!child->linkedSubform_||!child->linkedValue_||
                !child->subforms_.isEmpty()||!child->subformErrors_.isEmpty()||!child->opened_||child->closed_||child->closing_||
                child->openCancelled_||!child->dataSourceAvailable_||child->dataTruncated_||child->formRecordsetDeletedOrdinal_||
-               !child->layout_.nativeQueryUpdateOnly||child->filterOn_||child->orderByOn_||
-               child->queryWritePhysicalFields_!=child->dataColumns_||child->queryWriteVisibleFields_!=child->dataColumns_||
-               child->rowIds_.size()!=child->recordRows_.size()||child->dataColumns_.isEmpty())
+               child->filterOn_||child->orderByOn_||child->dataColumns_.isEmpty())
                 throw VbaRuntimeError(3251,"DAO master edit requires proven complete linked child rowsets");
             if(child->dirty_||child->formRecordsetEditor_||child->insertionStarted_||!child->pendingControls_.isEmpty()||
                !child->bufferedTextControls_.isEmpty()||!child->recordFieldEdits_.isEmpty()||child->saving_||child->loading_||
                child->navigating_||child->recordCommandRunning_||!child->validatingControl_.isEmpty())
                 throw VbaRuntimeError(2501,"Complete the linked child draft before editing or updating the master Recordset");
             const auto& link=*child->linkedSubform_;
-            const auto verified=linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,true,link.addNew,link.deleteExisting);
-            if(link.masterTable!=physicalFormTable_||link.childTable!=child->physicalFormTable_||link.querySource!=child->layout_.recordSource||
-               verified.querySource!=link.querySource||verified.pairs!=link.pairs||child->linkedValue_->size()!=link.pairs.size()||
-               db_.record(link.childTable).count()!=child->dataColumns_.size())
+            const auto verified=linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,link.editExisting,link.addNew,link.deleteExisting);
+            if(link.masterTable!=physicalFormTable_||verified.querySource!=link.querySource||verified.pairs!=link.pairs||child->linkedValue_->size()!=link.pairs.size())
                 throw VbaRuntimeError(3420,"Linked master/child source changed; reopen the form");
+            const auto columns=db_.record(link.childTable);QStringList physicalColumns;for(int i=0;i<columns.count();++i)physicalColumns.append(columns.fieldName(i));
+            if(physicalColumns!=child->dataColumns_)throw VbaRuntimeError(3251,"DAO master edit requires every linked child physical column");
+            if(link.editExisting) {
+                if(link.childTable!=child->physicalFormTable_||link.querySource!=child->layout_.recordSource||
+                   !child->layout_.nativeQueryUpdateOnly||child->queryWritePhysicalFields_!=child->dataColumns_||
+                   child->queryWriteVisibleFields_!=child->dataColumns_||child->rowIds_.size()!=child->recordRows_.size())
+                    throw VbaRuntimeError(3420,"Linked editable child source changed; reopen the form");
+            } else {
+                if(!link.querySource.isEmpty()||!linaccess::nativeFormWritableTable(db_,link.childTable)||
+                   child->layout_.recordSource.trimmed()!=link.childTable||child->layout_.recordsetType!=2||child->directTable_||child->layout_.nativeQueryUpdateOnly||
+                   db_.primaryIndex(link.childTable).isEmpty())throw VbaRuntimeError(3251,"Readonly linked child requires a proven direct physical primary-key source");
+            }
             for(int i=0;i<link.pairs.size();++i) {
                 const auto& pair=link.pairs[i];const int field=columnIndex(pair.master,dataColumns_);
                 if(field<0)throw VbaRuntimeError(3420,"Linked master key unavailable");
@@ -862,6 +870,8 @@ void AccessFormPreview::beginLiveRecordsetEdit() {
         const auto master="EXISTS(SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+masterPredicates.join(" AND ")+")";
         membershipPredicate=membershipPredicate.isEmpty()?master:"("+membershipPredicate+") AND "+master;
     }
+    for(const auto& child:subforms_)for(const auto& pair:child->linkedSubform_->pairs)
+        if(!protectedFields.contains(pair.master,Qt::CaseInsensitive))protectedFields.append(pair.master);
     auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly,
         membershipPredicate,stableSortFields,protectedFields);
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=false;
@@ -908,27 +918,52 @@ void AccessFormPreview::updateLiveRecordsetEdit() {
             // proof must see the same cached rows and membership.
             for(const auto& child:subforms_) {
                 const auto& link=*child->linkedSubform_;
-                QHash<qlonglong,int> positions;for(int i=0;i<child->rowIds_.size();++i){
-                    bool valid=false;const auto id=child->rowIds_[i].toLongLong(&valid);
-                    if(!valid||positions.contains(id)||child->recordRows_[i].size()!=child->dataColumns_.size())
-                        throw VbaRuntimeError(3420,"Linked child row identity unavailable");
-                    positions.insert(id,i);
+                const bool editable=link.editExisting;QVector<int> keyColumns;
+                if(!editable) {
+                    const auto pk=db_.primaryIndex(link.childTable);
+                    for(int i=0;i<pk.count();++i){const int at=columnIndex(pk.fieldName(i),child->dataColumns_);if(at<0)throw VbaRuntimeError(3420,"Readonly child key unavailable");keyColumns.append(at);}
+                    if(keyColumns.isEmpty())throw VbaRuntimeError(3251,"Readonly child requires a primary key");
                 }
-                QStringList fields{sqlIdentifier(child->physicalRowIdentity())},predicates;
-                for(const auto& name:child->queryWritePhysicalFields_)fields.append(sqlIdentifier(name));
+                const auto tupleKey=[&](const QVariantList& row) {
+                    // Length-tagged exact keys avoid delimiter collisions and
+                    // do not infer equality from a displayed string.
+                    QString result;for(const int at:keyColumns) {
+                        if(at<0||at>=row.size()||row[at].isNull())throw VbaRuntimeError(3420,"Readonly child key unavailable");
+                        const auto& value=row[at];const auto type=value.metaType().id();
+                        if(type==QMetaType::QString) {
+                            const auto text=value.toString();if(text.size()>255||!text.isValidUtf16()||text.contains(QChar(0)))throw VbaRuntimeError(3251,"Readonly child text key unsupported");
+                            result+="T"+QString::number(text.size())+":"+text;
+                        } else if(type==QMetaType::Int||type==QMetaType::LongLong)result+="I"+QString::number(value.toLongLong())+";";
+                        else throw VbaRuntimeError(3251,"Readonly child key requires integral or exact text storage");
+                    }
+                    return result;
+                };
+                QHash<QString,int> positions;
+                for(int i=0;i<child->recordRows_.size();++i) {
+                    if(child->recordRows_[i].size()!=child->dataColumns_.size())throw VbaRuntimeError(3420,"Linked child row observation unavailable");
+                    QString key;
+                    if(editable){bool valid=false;const auto id=child->rowIds_[i].toLongLong(&valid);if(!valid)throw VbaRuntimeError(3420,"Linked child row identity unavailable");key="R"+QString::number(id);}
+                    else key=tupleKey(child->recordRows_[i]);
+                    if(positions.contains(key))throw VbaRuntimeError(3420,"Linked child row identity ambiguous");
+                    positions.insert(key,i);
+                }
+                QStringList fields,predicates;
+                if(editable)fields.append(sqlIdentifier(child->physicalRowIdentity()));
+                for(const auto& name:child->dataColumns_)fields.append(sqlIdentifier(name));
                 for(const auto& pair:link.pairs)predicates.append(sqlIdentifier(pair.child)+" COLLATE BINARY IS ?");
                 linaccess::SqliteExecutionBudget budget(db_);QSqlQuery proof(db_);
                 if(!proof.prepare("SELECT "+fields.join(',')+" FROM main."+sqlIdentifier(link.childTable)+" WHERE "+predicates.join(" AND ")+" LIMIT 10001"))
                     throw VbaRuntimeError(3146,"Linked child observation unavailable");
                 for(const auto& key:*child->linkedValue_)proof.addBindValue(key);
                 if(!proof.exec())throw VbaRuntimeError(3146,"Linked child observation failed");
-                QSet<qlonglong> seen;
+                QSet<QString> seen;
                 while(proof.next()){
-                    bool valid=false;const auto id=proof.value(0).toLongLong(&valid);
-                    if(!valid||!positions.contains(id)||seen.contains(id))throw VbaRuntimeError(3197,"Linked children changed; master Update rolled back");
-                    seen.insert(id);const auto& observed=child->recordRows_[positions.value(id)];
+                    QVariantList actualRow;for(int column=0;column<child->dataColumns_.size();++column)actualRow.append(proof.value(column+(editable?1:0)));
+                    QString key;if(editable){bool valid=false;const auto id=proof.value(0).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3197,"Linked child identity changed");key="R"+QString::number(id);}else key=tupleKey(actualRow);
+                    if(!positions.contains(key)||seen.contains(key))throw VbaRuntimeError(3197,"Linked children changed; master Update rolled back");
+                    seen.insert(key);const auto& observed=child->recordRows_[positions.value(key)];
                     for(int column=0;column<observed.size();++column){
-                        const auto actual=proof.value(column+1),expected=observed[column];
+                        const auto actual=actualRow[column],expected=observed[column];
                         if(actual.isNull()!=expected.isNull()||(!actual.isNull()&&(actual.metaType()!=expected.metaType()||actual!=expected)))
                             throw VbaRuntimeError(3197,"Linked child values changed; master Update rolled back");
                     }

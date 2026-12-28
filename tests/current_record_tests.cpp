@@ -15,6 +15,7 @@
 #include <QApplication>
 #include <QLineEdit>
 #include <QSqlQuery>
+#include <iostream>
 #include <QSqlError>
 #include <QTimer>
 #include <QPushButton>
@@ -945,6 +946,49 @@ End Sub
     assert(textMaster.close());peer.close();db.close();
 }
 
+static void testNativeReadonlyLinkedMasterDaoEdit() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("readonly-linked-master.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","readonly-linked-master");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","readonly-linked-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("CREATE TABLE readonly_master(id INTEGER PRIMARY KEY,category TEXT NOT NULL,label TEXT)"));
+    assert(sql.exec("CREATE TABLE readonly_child(k TEXT NOT NULL,n INTEGER NOT NULL,parent_code TEXT NOT NULL,note TEXT,PRIMARY KEY(k,n))"));
+    assert(sql.exec("INSERT INTO readonly_master VALUES(1,'O''Brien','first'),(2,'other','second'),(3,'none','empty')"));
+    assert(sql.exec("INSERT INTO readonly_child VALUES('a:1',1,'O''Brien','A1'),('a:1',2,'O''Brien','A2'),('a:1',3,'other','B1')"));
+    assert(sql.exec("CREATE TRIGGER readonly_master_key_move AFTER UPDATE ON readonly_master WHEN NEW.label='move link' BEGIN UPDATE readonly_master SET category='other' WHERE id=NEW.id; END"));
+    assert(sql.exec("CREATE TRIGGER readonly_master_child_move AFTER UPDATE ON readonly_master WHEN NEW.label='move readonly child' BEGIN UPDATE readonly_child SET parent_code='other' WHERE k='a:1' AND n=2; END"));
+    assert(sql.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));sql.finish();
+    const QJsonObject childDef{{"table","readonly_child"},{"fields",QJsonArray{"k","n","parent_code","note"}}};
+    sql.prepare("INSERT INTO _la_objects VALUES('form','Readonly child',?)");sql.addBindValue(QString::fromUtf8(QJsonDocument(childDef).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    const QJsonObject linked{{"type","Subform"},{"name","ReadonlyLinked"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","Readonly child"},{"link_master_field","category"},{"link_child_field","parent_code"}};
+    const auto packet=nativeStoredForm("Readonly master form",QJsonObject{{"table","readonly_master"},{"fields",QJsonArray{"id","category","label"}},{"controls",QJsonArray{linked}}},db);
+    AccessFormPreview parent(packet.name,packet.layout,packet.code,db);parent.show();QApplication::processEvents();
+    auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-ReadonlyLinked"));auto* select=parent.findChild<QComboBox*>("access-record-selector");
+    assert(child&&child->hasDataSource()&&select&&select->currentIndex()==1);
+    auto parentRoot=makePreviewFormObject(parent),master=parentRoot->member("Recordset",{}).object,childRoot=makePreviewFormObject(*child),live=childRoot->member("Recordset",{}).object;
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;std::string message;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;message=failure.what();}if(actual!=expected)std::cerr<<"Readonly linked expected "<<expected<<" got "<<actual<<" "<<message<<std::endl;assert(actual==expected);};
+    const auto verify=[&](const QString& name){assert(other.exec("SELECT category,label FROM readonly_master WHERE id=1")&&other.next()&&other.value(0).toString()=="O'Brien"&&other.value(1).toString()==name);other.finish();};
+    live->member("FindFirst",{VbaValue::string("n=2")});assert(live->item("note").asText()=="A2"&&live->member("RecordCount",{}).asNumber()==2);
+    const auto bookmark=live->member("Bookmark",{});error(3251,[&]{live->member("Edit",{});});
+    master->member("Edit",{});assert(!master->member("Fields",{VbaValue::string("category")}).object->member("DataUpdatable",{}).truthy());
+    error(3164,[&]{master->assignItem("category",VbaValue::string("other"));});
+    master->assignItem("label",VbaValue::string("move link"));error(3251,[&]{master->member("Update",{});});verify("first");
+    master->assignItem("label",VbaValue::string("move readonly child"));error(3197,[&]{master->member("Update",{});});verify("first");
+    assert(other.exec("SELECT parent_code FROM readonly_child WHERE n=2")&&other.next()&&other.value(0).toString()=="O'Brien");other.finish();
+    assert(other.exec("UPDATE readonly_child SET note='peer changed' WHERE n=1"));other.finish();
+    master->assignItem("label",VbaValue::string("readonly saved"));error(3197,[&]{master->member("Update",{});});verify("first");
+    assert(other.exec("SELECT note FROM readonly_child WHERE n=1")&&other.next()&&other.value(0).toString()=="peer changed");other.finish();
+    assert(other.exec("UPDATE readonly_child SET note='A1' WHERE n=1"));other.finish();
+    master->member("Update",{});verify("readonly saved");
+    assert(parentRoot->item("label").asText()=="readonly saved"&&live->item("n").asNumber()==2&&live->member("Bookmark",{}).bytes==bookmark.bytes&&childRoot->item("note").asText()=="A2");
+    select->setCurrentIndex(3);QApplication::processEvents();master=parentRoot->member("Recordset",{}).object;live=childRoot->member("Recordset",{}).object;
+    assert(master->item("id").asNumber()==3&&live->member("RecordCount",{}).asNumber()==0);
+    master->member("Edit",{});master->assignItem("label",VbaValue::string("empty parent saved"));master->member("Update",{});
+    assert(other.exec("SELECT label FROM readonly_master WHERE id=3")&&other.next()&&other.value(0).toString()=="empty parent saved");other.finish();
+    assert(live->member("RecordCount",{}).asNumber()==0&&parent.close());peer.close();db.close();
+}
+
 static void testNativeLiveRecordsetDelete() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-delete.sqlite");
@@ -1269,6 +1313,7 @@ int main(int argc,char** argv) {
     testNativeParameterizedQueryRecordsetEdit();
     testNativeFullQueryRecordsetLifecycle();
     testNativeLinkedDaoRecordsetEdit();
+    testNativeReadonlyLinkedMasterDaoEdit();
     testWholeRecordValidation(db);
     testWholeRecordCalendarValidation(db);
     testGoToRecordBoundaries(db);

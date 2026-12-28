@@ -844,7 +844,11 @@ public:
             if(!visible.contains(at)||baseline[at].isNull())throw VbaRuntimeError(3251,"DAO: Form row primary key value unavailable");
             protectedKeys.insert(field.toCaseFolded());formKeyNames_.append(field);formKeyFields_.append(quote(field));formKeyValues_.append(baseline[at]);
         }
-        for(const auto& name:protectedFields){(void)column(name);protectedKeys.insert(name.toCaseFolded());}
+        for(const auto& name:protectedFields){
+            const int at=column(name);if(!visible.contains(at)||baseline[at].isNull())throw VbaRuntimeError(3251,"DAO: Protected form field observation unavailable");
+            protectedKeys.insert(name.toCaseFolded());
+            const auto field=quote(data_->columns[at]);if(!formStableSortFields_.contains(field)){formStableSortFields_.append(field);formStableSortValues_.append(baseline[at]);}
+        }
         for(const auto& name:columns) {
             const auto key=name.toCaseFolded();
             if(!protectedKeys.contains(key)&&!generated.contains(key)&&(!binaryFieldType(data_->types.value(key))||formOwnBinaryField(name)))formWritableFields_.insert(key);
@@ -853,7 +857,7 @@ public:
             throw VbaRuntimeError(3251,"DAO: Query guards require a proven form projection");
         formMembershipPredicate_=membershipPredicate;
         for(const auto& name:stableSortFields) {
-            const int at=column(name);formStableSortFields_.append(quote(data_->columns[at]));formStableSortValues_.append(baseline[at]);
+            const int at=column(name);const auto field=quote(data_->columns[at]);if(!formStableSortFields_.contains(field)){formStableSortFields_.append(field);formStableSortValues_.append(baseline[at]);}
         }
         QStringList fields;for(const auto& field:data_->columns)fields.append(quote(field));
         QVariantList bindings;const auto exact=observedRecordPredicate(fields,baseline,bindings);

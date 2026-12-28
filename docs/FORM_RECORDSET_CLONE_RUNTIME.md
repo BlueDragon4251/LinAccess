@@ -570,3 +570,22 @@ bookmark and updated parent/clone data, and an actual parent VBA Recordset
 Edit/Update. Existing child edit/add/delete and composite-key checks are
 retained. This is native bounded behavior, not a complete Access 2003
 recordset or multi-form transaction oracle.
+
+The same native master edit scope also admits proven direct physical
+read-only linked children with a complete projection and a primary key.
+Their snapshots need not expose SQLite rowid: a unique full typed primary
+tuple identifies each cached row. Bounded exact Text and integral tuple
+components are length-tagged so delimiters cannot collide; the same full
+typed row/membership check runs before and within the master's savepoint.
+Arbitrary read-only query projections and nested links remain outside scope.
+
+A read-only child's master link can be a non-primary field. Explicit
+master link fields are therefore protected from direct assignment and
+checked against the original stored values after triggers, not merely
+against the main row's primary key. The tested composite child includes
+a text key containing a separator and an integer component. Tests cover
+a master link-changing trigger, a child-transfer trigger, a peer child
+value change, correct master save and retained child bookmark, and an
+empty linked child set. A read-only child does not become editable as a
+side effect. The original source tables and unrelated children are not
+recreated.
