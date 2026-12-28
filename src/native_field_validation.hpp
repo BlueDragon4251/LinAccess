@@ -88,11 +88,11 @@ inline QString nativeNumericValidationPredicate(QString rule,const QString& colu
 inline QString nativeDateValidationPredicate(QString rule,const QString& column) {
     if(rule.isEmpty())return {};
     if(rule.size()>2048||rule.contains(QChar(0)))throw VbaRuntimeError(3251,"Native Date ValidationRule exceeds the supported shape");
-    const QString atom=QStringLiteral(R"((?:#[^#]+#|(?:Date|Now|Time)\s*\(\s*\)))");
+    const QString atom=QStringLiteral(R"((?:#[^#]+#|(?:Date|Now|Time)\s*\(\s*\)|(?:DateSerial|TimeSerial)\s*\(\s*[+-]?[0-9]{1,5}\s*,\s*[+-]?[0-9]{1,5}\s*,\s*[+-]?[0-9]{1,5}\s*\)))");
     const auto value=[](QString token) {
         if(const auto clock=nativeDateDefaultSql(token))return *clock;
         if(const auto literal=nativeDateLiteralSql(token))return *literal;
-        throw VbaRuntimeError(3251,"Date ValidationRule requires an ISO/US Date or time literal, or Date/Now/Time clock");
+        throw VbaRuntimeError(3251,"Date ValidationRule requires a supported literal, clock or constant DateSerial/TimeSerial");
     };
     return nativeScalarValidationPredicate(rule,column,atom,value);
 }

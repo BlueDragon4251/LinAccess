@@ -5158,6 +5158,17 @@ QMap<QString,NativeFieldDisplayProperties> nativeTableFieldDisplayProperties(QSq
 }
 std::optional<QString> nativeDateLiteralSql(const QString& expression) {
     auto token=expression.trimmed();if(token.startsWith('=')) token=token.mid(1).trimmed();
+    static const QRegularExpression constructor(R"(^(DateSerial|TimeSerial)\s*\(\s*([+-]?[0-9]{1,5})\s*,\s*([+-]?[0-9]{1,5})\s*,\s*([+-]?[0-9]{1,5})\s*\)$)",QRegularExpression::CaseInsensitiveOption);
+    if(const auto match=constructor.match(token);match.hasMatch()) {
+        // Only a closed deterministic constructor with explicit integer
+        // arguments. DateSerial's four-digit year requirement and rollover
+        // semantics come from the same existing VBA calendar implementation.
+        try {
+            std::vector<VbaValue> args;for(int i=2;i<=4;++i)args.emplace_back(VbaValue::longInteger(match.captured(i).toInt()));
+            const auto value=vbaCalendarFunction(match.captured(1).toCaseFolded().toStdString(),args);
+            return "'"+sqlFieldValue(value,"DATETIME").toString()+"'";
+        } catch(const VbaRuntimeError&) {throw VbaRuntimeError(3251,"Native DateSerial/TimeSerial requires valid explicit integer arguments");}
+    }
     // Keep existing ISO output unchanged; accept explicitly US numeric
     // date literals and whole-second time literals without a locale guess.
     static const QRegularExpression iso(R"(^#[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?#$)");

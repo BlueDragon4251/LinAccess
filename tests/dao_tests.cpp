@@ -4356,6 +4356,41 @@ void testNativeAccessDateLiterals() {
     assert(sql.exec("SELECT count(*) FROM DateLiterals")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
 }
 
+void testNativeDateConstructorDefaults() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-date-constructor-default");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("CalendarDefaults")}).object;
+    const auto add=[&](const char* name,const char* defaultValue,const char* rule) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(8)}).object;
+        field->assign("DefaultValue",VbaValue::string(defaultValue));field->assign("ValidationRule",VbaValue::string(rule));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    };
+    add("Stamp","=DateSerial(2024,3,0)","Between DateSerial(2024,2,1) And DateSerial(2024,3,0)");
+    add("Clock","TimeSerial(25,2,3)","In (TimeSerial(25,2,3),TimeSerial(0,0,0))");
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    const auto execute=[&](const std::string& query){dao->member("Execute",{VbaValue::string(query)});};
+    const auto error=[](const std::function<void()>& operation,int expected){int actual=0;std::string message;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;message=failure.what();}if(actual!=expected)std::cerr<<"Date constructor expected "<<expected<<" got "<<actual<<" "<<message<<std::endl;assert(actual==expected);};
+    execute("INSERT INTO CalendarDefaults DEFAULT VALUES");
+    assert(sql.exec("SELECT Stamp,Clock FROM CalendarDefaults")&&sql.next()&&sql.value(0).toString()=="2024-02-29 00:00:00"&&sql.value(1).toString()=="1899-12-31 01:02:03");sql.finish();
+    error([&]{execute("INSERT INTO CalendarDefaults(Stamp) VALUES(#2024-03-01#)");},3317);
+    error([&]{execute("UPDATE CalendarDefaults SET Clock='1899-12-30 01:02:03'");},3317);
+    auto stamp=table->member("Fields",{VbaValue::string("Stamp")}).object;
+    const auto originalDefault=stamp->member("DefaultValue",{}).asText();
+    for(const auto* value:{"DateSerial(24,1,1)","DateSerial(100,1,0)","TimeSerial(32768,0,0)","DateSerial(Year(Date()),1,1)","DateSerial(2024,1,1): DeleteTable()","DateSerial(2024,2)","TimeSerial(1,2,3.5)"})
+        error([&]{stamp->assign("DefaultValue",VbaValue::string(value));},3251);
+    assert(stamp->member("DefaultValue",{}).asText()==originalDefault);
+    stamp->assign("DefaultValue",VbaValue::string("DateSerial(2024,2,28)"));
+    auto clock=table->member("Fields",{VbaValue::string("Clock")}).object;clock->assign("DefaultValue",VbaValue::string("TimeSerial(0,0,0)"));
+    execute("INSERT INTO CalendarDefaults DEFAULT VALUES");
+    assert(sql.exec("SELECT Stamp,Clock FROM CalendarDefaults ORDER BY Stamp")&&sql.next()&&sql.value(0).toString()=="2024-02-28 00:00:00"&&sql.value(1).toString()=="1899-12-30 00:00:00"&&sql.next()&&sql.value(0).toString()=="2024-02-29 00:00:00"&&sql.value(1).toString()=="1899-12-31 01:02:03");sql.finish();
+    // The Clock schema update invalidated earlier field objects. Reacquire
+    // Stamp before testing its own later rule migration.
+    stamp=table->member("Fields",{VbaValue::string("Stamp")}).object;
+    error([&]{stamp->assign("ValidationRule",VbaValue::string(">=DateSerial(2024,3,1)"));},3317);
+    assert(stamp->member("ValidationRule",{}).asText()=="Between DateSerial(2024,2,1) And DateSerial(2024,3,0)");
+    error([&]{stamp->assign("ValidationRule",VbaValue::string(">=DateSerial(Year(Date()),1,1)"));},3251);
+    assert(sql.exec("SELECT count(*) FROM CalendarDefaults")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+}
 void testNativeDateRelations() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-relations");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("PRAGMA foreign_keys=ON"));auto database=linaccess::makeDaoDatabase(db);
     for(const auto* name:{"DateParent","DateChild"}) {auto table=database->member("CreateTableDef",{VbaValue::string(name)}).object;table->member("Fields",{}).object->member("Append",{table->member("CreateField",{VbaValue::string("KeyValue"),VbaValue::integer(8)})});if(QString(name)=="DateParent") {auto key=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;key->assign("Primary",VbaValue::logical(true));key->member("Fields",{}).object->member("Append",{key->member("CreateField",{VbaValue::string("KeyValue")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(key)});}else {auto clock=table->member("CreateField",{VbaValue::string("Moment"),VbaValue::integer(8)}).object;clock->assign("DefaultValue",VbaValue::string("Now()"));table->member("Fields",{}).object->member("Append",{VbaValue::reference(clock)});table->member("Fields",{}).object->member("Append",{table->member("CreateField",{VbaValue::string("Payload"),VbaValue::integer(11)})});}database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});assert(linaccess::nativeFieldHasCanonicalDateStorage(db,name,"KeyValue"));}
@@ -4478,6 +4513,7 @@ int main(int argc, char** argv) {
     testNativeNullValidation();
     testGroupedNativeFieldValidation();
     testNativeAccessDateLiterals();
+    testNativeDateConstructorDefaults();
     testNativeDateRelations();
     testNativeDateDefaults();
     testNativeSingleRelations();

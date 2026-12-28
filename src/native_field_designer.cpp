@@ -58,7 +58,7 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     auto* move=new QPushButton("Feld verschieben",propertyPage);move->setObjectName("native-field-move");propertyLayout->addWidget(move);
     auto* renameName=new QLineEdit(propertyPage);renameName->setObjectName("native-field-rename-name");renameName->setMaxLength(64);propertyForm->addRow("Neuer Feldname",renameName);
     auto* renameButton=new QPushButton("Feld umbenennen",propertyPage);renameButton->setObjectName("native-field-rename");propertyLayout->addWidget(renameButton);
-    propertyLayout->addWidget(new QLabel("Datum/Uhrzeit: #JJJJ-MM-TT#, #M/T/JJJJ#, #HH:MM# oder Date(), Now(), Time().",propertyPage));
+    propertyLayout->addWidget(new QLabel("Datum/Uhrzeit: Datumliteral, Date(), Now(), Time() oder konstantes DateSerial()/TimeSerial().",propertyPage));
     propertyLayout->addWidget(new QLabel("Neue Standardwerte gelten für neue Datensätze; vorhandene Werte werden nicht ersetzt.",propertyPage));
     auto* apply=new QPushButton("Eigenschaften speichern",propertyPage);apply->setObjectName("native-field-property-save");propertyLayout->addWidget(apply);tabs->addTab(propertyPage,"Eigenschaften");
     auto* recordPage=new QWidget(tabs);auto* recordLayout=new QVBoxLayout(recordPage);auto* recordForm=new QFormLayout;

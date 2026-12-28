@@ -628,3 +628,25 @@ wrong-month and leap-date refusal, bad clock ranges, failed tightening
 rollback and preservation of original rows. The field editor and New Table
 dialog share the same literal path. Locale-dependent input/display and
 full Access 11.0 reference comparison remain open.
+
+## Constant DateSerial and TimeSerial field expressions
+
+Native canonical Date defaults and validation leaves also accept
+DateSerial and TimeSerial with exactly three explicit signed integer
+arguments. The existing VBA calendar implementation determines the
+constant Date, including month/day rollover and TimeSerial overflow
+into the next day. DateSerial's four-digit year requirement and the
+argument/range checks are unchanged. The resulting exact whole-second
+Date is stored in the same canonical native representation; dynamic
+Date(), Now() and Time() keep their existing separate implementation.
+No arbitrary user function, field reference, dynamic constructor or
+SQL expression is executed.
+
+Actual native DAO tests create and save DateSerial leap-day/month rollover
+and TimeSerial next-day default values, validate constructor ranges and
+lists, reject nonmatching SQL values, refuse malformed/dynamic/out-of-range
+constructors, and change defaults for future rows without changing past
+values. A rule tightening against existing rows fails atomically.
+Existing held schema-field invalidation is preserved. Full original
+expression text preservation and general Access 11.0 reference semantics
+remain open.
