@@ -23,6 +23,7 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include "native_output_to.hpp"
+#include <QXmlStreamReader>
 #include <filesystem>
 #include <iterator>
 #include <cmath>
@@ -5663,6 +5664,131 @@ qlonglong nativeExportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments
         throw VbaRuntimeError(3251,"ExportXML requires a named parameter-free SELECT or table");
     const auto result=executeAccessQueryPlan(db,plan,{});
     writeAtomicExport(file,transferXml(result,title,encoding));return result.rows.size();
+}
+qlonglong nativeImportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments) {
+    if(arguments.empty()||arguments.size()>2)throw VbaRuntimeError(450,"ImportXML requires a data source and append option");
+    const auto source=scalarVbaValue(arguments[0]);
+    if(source.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"ImportXML requires a local file name");
+    const auto path=QString::fromUtf8(source.text);
+    if(path.toUtf8().toStdString()!=source.text||path.contains(QChar::Null)||path.isEmpty())throw VbaRuntimeError(13,"ImportXML invalid file name");
+    // Access 2003 defaults to structure-and-data, not append. Never turn
+    // an omitted or different option into an implicit mutation.
+    if(arguments.size()!=2)throw VbaRuntimeError(3251,"ImportXML requires explicit acAppendData");
+    const auto mode=scalarVbaValue(arguments[1]);
+    if(mode.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"ImportXML invalid Null option");
+    if(mode.kind==VbaValue::Kind::Missing||mode.kind==VbaValue::Kind::Empty||mode.asNumber()!=2)
+        throw VbaRuntimeError(3251,"ImportXML supports explicit acAppendData only");
+    const QFileInfo file(path);
+    if(!file.isAbsolute()||file.suffix().compare("xml",Qt::CaseInsensitive)!=0||file.isSymLink()||(file.exists()&&!file.isFile()))
+        throw VbaRuntimeError(75,"ImportXML requires an explicit ordinary local .xml file");
+    if(!file.exists())throw VbaRuntimeError(53,"ImportXML source file not found");
+    const QFileInfo project(db.databaseName());if(project.exists()){
+        std::error_code ec;const bool same=std::filesystem::equivalent(QFile::encodeName(file.absoluteFilePath()).constData(),QFile::encodeName(project.absoluteFilePath()).constData(),ec);
+        if(same||ec)throw VbaRuntimeError(75,"ImportXML must not read the database file");
+    }
+    QFile input(file.absoluteFilePath());
+    if(!input.open(QIODevice::ReadOnly))throw VbaRuntimeError(53,"ImportXML source file could not be opened");
+    if(input.size()>transferByteLimit)throw VbaRuntimeError(3035,"ImportXML input exceeds size limit");
+    const auto bytes=input.read(transferByteLimit+1);
+    if(bytes.size()>transferByteLimit||input.error()!=QFileDevice::NoError)throw VbaRuntimeError(3035,"ImportXML input exceeds size limit or read failed");
+    input.close();
+    workspaceState(db)->check();if(!connectionUpdatable(db))throw VbaRuntimeError(3027,"Database is read-only");
+    QXmlStreamReader xml(bytes);xml.setEntityExpansionLimit(0);
+    const auto malformed=[](){throw VbaRuntimeError(13,"ImportXML requires flat data-only XML without entities, DTD, namespaces or attributes");};
+    const auto nextStructure=[&](){
+        while(!xml.atEnd()){
+            const auto token=xml.readNext();
+            if(token==QXmlStreamReader::StartDocument){
+                const auto encoding=xml.documentEncoding().toString().toUpper();
+                if(!encoding.isEmpty()&&encoding!="UTF-8"&&encoding!="UTF-16"&&encoding!="UTF-16LE"&&encoding!="UTF-16BE")malformed();
+                continue;
+            }
+            if(token==QXmlStreamReader::StartElement){
+                if(!xml.namespaceUri().isEmpty()||!xml.prefix().isEmpty()||!xml.namespaceDeclarations().isEmpty()||!xml.attributes().isEmpty())malformed();
+                return token;
+            }
+            if(token==QXmlStreamReader::EndElement||token==QXmlStreamReader::EndDocument)return token;
+            if(token==QXmlStreamReader::Characters&&xml.isWhitespace())continue;
+            // Do not skip DTDs or resolve declared entities; no external
+            // resources, schema references or processing instructions.
+            malformed();
+        }
+        if(xml.hasError())malformed();return QXmlStreamReader::EndDocument;
+    };
+    if(nextStructure()!=QXmlStreamReader::StartElement||xml.name()!=u"dataroot")malformed();
+    QString table,rowName;QVector<TableSchemaColumn> schema;QMap<QString,int> names;
+    QSet<QString> mandatory;QStringList columns,placeholders;QList<QVariantList> rows;
+    auto token=nextStructure();
+    while(token==QXmlStreamReader::StartElement){
+        if(table.isEmpty()){
+            rowName=xml.name().toString();
+            for(const auto& candidate:nativeTableNames(db))if(xmlExportName(candidate)==rowName){
+                if(!table.isEmpty())throw VbaRuntimeError(3251,"ImportXML table name is ambiguous");table=candidate;
+            }
+            if(table.isEmpty()||aceSnapshotReadOnly(db,table))throw VbaRuntimeError(3265,"ImportXML requires an existing writable table with the exact encoded name");
+            schema=readTableSchemaColumns(db,table);
+            if(!generatedAccessColumns(db,table).isEmpty())throw VbaRuntimeError(3251,"ImportXML generated key preservation is unsupported");
+            QSqlQuery physical(db);if(!physical.exec("PRAGMA main.table_info("+quote(table)+")"))queryFailure(physical);
+            QSet<QString> exactTicks;
+            while(physical.next()){
+                const auto fieldName=physical.value(1).toString().toCaseFolded();
+                if(physical.value(3).toBool()||physical.value(5).toInt()>0)mandatory.insert(fieldName);
+                if(physical.value(2).toString().trimmed().compare("CURRENCY_TICKS",Qt::CaseInsensitive)==0)exactTicks.insert(fieldName);
+            }
+            if(physical.lastError().isValid())queryFailure(physical);physical.finish();
+            for(int i=0;i<schema.size();++i){
+                auto& field=schema[i];const auto key=field.name.toCaseFolded();
+                // Native explicit integer-tick storage is exactly representable;
+                // do not reinterpret a generic REAL or untyped column.
+                const bool ticks=exactTicks.contains(key)&&field.type=="CURRENCY_TICKS"&&(field.sourceType==0||field.sourceType==5);
+                if(ticks)field.sourceType=5;
+                if((!field.nativeAttributes&&!ticks)||field.sourceType<1||field.sourceType>12||field.sourceType==9||field.sourceType==11)
+                    throw VbaRuntimeError(3251,"ImportXML requires supported owned native scalar fields or explicit Currency ticks");
+                const auto encoded=xmlExportName(field.name);
+                if(names.contains(encoded))throw VbaRuntimeError(3251,"ImportXML encoded field names are ambiguous");
+                names.insert(encoded,i);columns.append(quote(field.name));placeholders.append("?");
+            }
+            if(schema.isEmpty())throw VbaRuntimeError(3251,"ImportXML target has no supported fields");
+        }else if(xml.name()!=rowName)throw VbaRuntimeError(3251,"ImportXML supports one existing table per file");
+        if((rows.size()+1)*schema.size()>transferCellLimit)throw VbaRuntimeError(3035,"ImportXML exceeds the cell limit");
+        QVariantList row;row.resize(schema.size());QSet<int> seen;
+        while((token=nextStructure())==QXmlStreamReader::StartElement){
+            const auto encoded=xml.name().toString();
+            if(!names.contains(encoded)||seen.contains(names.value(encoded)))throw VbaRuntimeError(3265,"ImportXML unknown or duplicate field");
+            const int index=names.value(encoded);seen.insert(index);const auto& field=schema[index];
+            QString value;
+            while(!xml.atEnd()){
+                const auto inner=xml.readNext();
+                if(inner==QXmlStreamReader::Characters){value+=xml.text();continue;}
+                if(inner==QXmlStreamReader::EndElement&&xml.name()==encoded)break;
+                malformed();
+            }
+            if(xml.hasError()||!xml.isEndElement())malformed();
+            if(field.sourceType==5){
+                static const QRegularExpression exact(R"(\A[+-]?[0-9]+(?:\.[0-9]{1,4})?\z)");
+                if(!exact.match(value).hasMatch())throw VbaRuntimeError(13,"ImportXML Currency requires an exact fixed-point decimal");
+            }
+            if(field.sourceType==8)value.replace('T',' ');
+            row[index]=sqlFieldValue(transferImportValue({value.toStdString(),true},field),field.type);
+        }
+        if(token!=QXmlStreamReader::EndElement||xml.name()!=rowName)malformed();
+        for(int i=0;i<schema.size();++i)if(!seen.contains(i)&&mandatory.contains(schema[i].name.toCaseFolded()))
+            throw VbaRuntimeError(3314,"ImportXML missing required or key field");
+        // Absent elements remain explicit SQL NULLs. A default must never
+        // replace a Null emitted by our native exporter.
+        rows.append(row);token=nextStructure();
+    }
+    if(token!=QXmlStreamReader::EndElement||xml.name()!=u"dataroot"||nextStructure()!=QXmlStreamReader::EndDocument||xml.hasError())malformed();
+    if(rows.isEmpty())return 0;
+    installJetSqlFunctions(db);AccessCounterSqlScope counters(db);
+    const auto savepoint="la_import_xml_"+QUuid::createUuid().toString(QUuid::Id128);
+    QSqlQuery control(db);if(!control.exec("SAVEPOINT "+savepoint))queryFailure(control);bool active=true;
+    const auto rollback=qScopeGuard([&]{if(active){(void)control.exec("ROLLBACK TO "+savepoint);(void)control.exec("RELEASE "+savepoint);}});
+    try{
+        QSqlQuery insert(db);if(!insert.prepare("INSERT INTO main."+quote(table)+" ("+columns.join(',')+") VALUES ("+placeholders.join(',')+")"))queryFailure(insert);
+        {SqliteExecutionBudget budget(db);for(const auto& row:rows){for(int i=0;i<row.size();++i)insert.bindValue(i,row[i]);if(!insert.exec())queryFailure(insert);insert.finish();}}
+        if(!control.exec("RELEASE "+savepoint))queryFailure(control);active=false;counters.complete(true);return rows.size();
+    }catch(...){if(active){const bool reverted=control.exec("ROLLBACK TO "+savepoint),released=control.exec("RELEASE "+savepoint);active=false;if(!reverted||!released)throw VbaRuntimeError(3146,"ImportXML rollback failed; reopen project");counters.complete(false);}throw;}
 }
 std::shared_ptr<VbaObject> makeDaoDatabase(QSqlDatabase database) {
     return std::make_shared<Database>(std::move(database));

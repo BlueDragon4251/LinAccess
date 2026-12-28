@@ -3980,6 +3980,61 @@ void testNativeTransferText() {
     write(path,"Label\n\"😀\"\n");assert(transfer(0,"SourceRows",path)==1);const auto previous=read(legacy);refuses([&]{(void)transfer(2,"SourceRows",legacy,1252);});assert(read(legacy)==previous);
     database.reset();db.close();
 }
+void testNativeXmlAppend() {
+    using namespace linaccess;
+    QTemporaryDir tmp;assert(tmp.isValid());
+    const auto setup=[&](const QString& name){
+        auto db=QSqlDatabase::addDatabase("QSQLITE",name);db.setDatabaseName(tmp.filePath(name+".linaccess"));assert(db.open());
+        auto dao=makeDaoDatabase(db);auto table=dao->member("CreateTableDef",{VbaValue::string("XML Rows")}).object;
+        for(const auto& [name,type]:std::vector<std::pair<const char*,int>>{{"ID",4},{"A B",10},{"A_x0020_B",10},{"Label",10},{"WhenAt",8},{"Active",1}}){
+            auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::integer(type==10?100:0)}).object;
+            if(type==10){field->assign("AllowZeroLength",VbaValue::logical(true));if(QString(name)=="Label")field->assign("DefaultValue",VbaValue::string("\"fallback\""));}
+            if(QString(name)=="ID")field->assign("Required",VbaValue::logical(true));
+            table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+        }
+        auto key=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;key->assign("Primary",VbaValue::logical(true));key->member("Fields",{}).object->member("Append",{key->member("CreateField",{VbaValue::string("ID")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(key)});
+        dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+        // An explicitly typed native physical tick field, independent of REAL Currency.
+        QSqlQuery sql(db);assert(sql.exec("ALTER TABLE [XML Rows] ADD COLUMN Amount CURRENCY_TICKS"));sql.finish();
+        return db;
+    };
+    auto source=setup("xml-source"),target=setup("xml-target"),target16=setup("xml-target16");
+    QSqlQuery input(source);assert(input.prepare("INSERT INTO [XML Rows] VALUES(1,?,?,NULL,'2026-12-28 12:34:56',-1,9007199254740993)"));
+    input.addBindValue(QString::fromUtf8("é € 😀\r\n& <x>"));input.addBindValue(QStringLiteral(""));assert(input.exec());input.finish();
+    assert(input.exec("INSERT INTO [XML Rows] VALUES(2,'','literal','',NULL,0,-1)"));input.finish();
+    const auto xml8=tmp.filePath("rows8.xml"),xml16=tmp.filePath("rows16.xml"),bad=tmp.filePath("bad.xml");
+    const auto exportXml=[&](const QString& path,int encoding){return nativeExportXml(source,{VbaValue::integer(0),VbaValue::string("XML Rows"),VbaValue::string(path.toStdString()),VbaValue::missing(),VbaValue::missing(),VbaValue::missing(),VbaValue::integer(encoding)});};
+    const auto append=[&](QSqlDatabase db,const QString& path){return nativeImportXml(db,{VbaValue::string(path.toStdString()),VbaValue::integer(2)});};
+    assert(exportXml(xml8,0)==2&&exportXml(xml16,1)==2);
+    assert(append(target,xml8)==2&&append(target16,xml16)==2);
+    for(auto db:{target,target16}){
+        QSqlQuery sql(db);assert(sql.exec("SELECT * FROM [XML Rows] ORDER BY ID")&&sql.next());
+        assert(sql.value(0).toInt()==1&&sql.value(1).toString()==QString::fromUtf8("é € 😀\r\n& <x>")&&!sql.value(2).isNull()&&sql.value(2).toString().isEmpty()&&sql.value(3).isNull()&&sql.value(4).toString()=="2026-12-28 12:34:56"&&sql.value(5).toInt()==-1&&sql.value(6).toLongLong()==9007199254740993LL);
+        assert(sql.next()&&sql.value(0).toInt()==2&&!sql.value(1).isNull()&&sql.value(1).toString().isEmpty()&&sql.value(2).toString()=="literal"&&!sql.value(3).isNull()&&sql.value(3).toString().isEmpty()&&sql.value(4).isNull()&&sql.value(6).toLongLong()==-1&&!sql.next());sql.finish();
+    }
+    const auto write=[&](const QByteArray& data){QFile file(bad);assert(file.open(QIODevice::WriteOnly|QIODevice::Truncate)&&file.write(data)==data.size());};
+    const auto unchanged=[&]{QSqlQuery q(target);assert(q.exec("SELECT count(*),sum(ID) FROM [XML Rows]")&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==3);};
+    const auto refuse=[&](const auto& operation){bool failed=false;try{(void)operation();}catch(const VbaRuntimeError&){failed=true;}assert(failed);unchanged();};
+    refuse([&]{return nativeImportXml(target,{VbaValue::string(xml8.toStdString())});});
+    refuse([&]{return nativeImportXml(target,{VbaValue::string(xml8.toStdString()),VbaValue::integer(1)});});
+    refuse([&]{return append(target,xml8);}); // duplicate original primary key
+    for(const auto& contents:QList<QByteArray>{
+        "<dataroot><XML_x0020_Rows><ID>3</ID></XML_x0020_Rows><XML_x0020_Rows><ID>1</ID></XML_x0020_Rows></dataroot>",
+        "<dataroot><XML_x0020_Rows><Label>missing key</Label></XML_x0020_Rows></dataroot>",
+        "<dataroot><XML_x0020_Rows><ID>3</ID><ID>4</ID></XML_x0020_Rows></dataroot>",
+        "<dataroot><XML_x0020_Rows><ID>3</ID><Unknown>x</Unknown></XML_x0020_Rows></dataroot>",
+        "<dataroot><XML_x0020_Rows><ID>3</ID><Amount>1.00001</Amount></XML_x0020_Rows></dataroot>",
+        "<dataroot><XML_x0020_Rows><ID>3</ID><Label><Nested/></Label></XML_x0020_Rows></dataroot>",
+        "<dataroot><XML_x0020_Rows><ID>3</ID></XML_x0020_Rows><Other><ID>4</ID></Other></dataroot>",
+        "<?xml version=\"1.0\"?><!DOCTYPE dataroot [<!ENTITY x SYSTEM \"file:///nonexistent\">]><dataroot><XML_x0020_Rows><ID>3</ID><Label>&x;</Label></XML_x0020_Rows></dataroot>",
+        "<dataroot xmlns:x=\"urn:test\"><XML_x0020_Rows><ID>3</ID></XML_x0020_Rows></dataroot>",
+        "<dataroot><XML_x0020_Rows><ID>3</ID></XML_x0020_Rows></dataroot>extra"
+    }){write(contents);refuse([&]{return append(target,bad);});}
+    auto dao=makeDaoDatabase(target);auto generated=dao->member("CreateTableDef",{VbaValue::string("GeneratedRows")}).object;auto id=generated->member("CreateField",{VbaValue::string("ID"),VbaValue::integer(4)}).object;id->assign("Attributes",VbaValue::longInteger(16));generated->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(generated)});
+    write("<dataroot><GeneratedRows><ID>5</ID></GeneratedRows></dataroot>");refuse([&]{return append(target,bad);});
+    QSqlQuery gen(target);assert(gen.exec("SELECT count(*) FROM GeneratedRows")&&gen.next()&&gen.value(0).toInt()==0);gen.finish();
+    source.close();target.close();target16.close();
+}
 void testNativeHtmlExport() {
     using namespace linaccess;
     QTemporaryDir tmp;assert(tmp.isValid());if(qEnvironmentVariableIsSet("LINACCESS_KEEP_OUTPUT_PROBE"))tmp.setAutoRemove(false);auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-html");db.setDatabaseName(tmp.filePath("html-project.linaccess"));assert(db.open());
@@ -4807,6 +4862,7 @@ int main(int argc, char** argv) {
     testNativePercentPosition();
     testNativeTransferText();
     testNativeHtmlExport();
+    testNativeXmlAppend();
     testNativeNumericTypeChanges();
     testNativeDateValidation();
     testNativeRecordValidation();

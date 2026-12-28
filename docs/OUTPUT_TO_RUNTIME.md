@@ -98,3 +98,30 @@ References: [Access 2003 ExportXML](https://learn.microsoft.com/en-us/previous-v
 [object types](https://learn.microsoft.com/en-us/office/vba/api/access.acexportxmlobjecttype),
 [encoding values](https://learn.microsoft.com/en-us/office/vba/api/access.acexportxmlencoding),
 [Microsoft reversible name encoding](https://learn.microsoft.com/en-us/dotnet/api/system.xml.xmlconvert.encodename).
+
+## Application.ImportXML: explicit append to an existing table
+
+The native data-only companion accepts an ordinary absolute local .xml
+file and explicit `acAppendData` (2). Access 2003's actual default is
+structure-and-data; omitting the option, selecting structure-only or
+structure-and-data is refused rather than silently appending. The
+supported shape is a flat, single-table dataroot using the same exact
+encoded table/field names as ExportXML. Names are matched against the
+existing catalog, not decoded into SQL. Empty elements are empty text;
+omitted fields bind explicit SQL Null, including when a nullable field
+has a nonempty default. Missing required or primary-key values refuse.
+This is the native sparse-row policy, not a claim about all external or
+Access 11 XML. The file contains no origin marker.
+
+Owned scalar native declarations and explicitly declared physical
+Currency ticks are supported (exact fixed-point conversion; no lost
+digits). Generated-key tables, unsupported fields, unknown/duplicate
+names, multiple tables, nested data, attributes/namespaces, DTDs,
+declared entities and processing instructions refuse. File size and
+projected cell count are bounded. The full XML is parsed and converted
+before insertion; all rows are appended in one savepoint, preserving
+existing rows and rolling back on a later constraint failure. No new
+table, schema or external destination is created.
+
+Reference: [Access 2003 ImportXML](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221346(v=office.11))
+and [AcImportXMLOption](https://learn.microsoft.com/en-us/office/vba/api/access.acimportxmloption).
