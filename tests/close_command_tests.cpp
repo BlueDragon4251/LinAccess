@@ -342,6 +342,12 @@ End Sub
     AccessFormPreview plain("unbound options",unbound,{},db); auto plainObject=makePreviewFormObject(plain);
     auto group=plainObject->member("Controls",{VbaValue::string("selection")}).object;
     assert(group->member("ControlType",{}).asNumber()==103 && plainObject->item("selection").asNumber()==1);
+    auto children=group->member("Controls",{}).object;
+    assert(children->member("Count",{}).asNumber()==2&&children->enumerate().size()==2);
+    assert(children->member("Item",{VbaValue::integer(0)}).object->member("Name",{}).asText()=="first");
+    assert(group->member("Controls",{VbaValue::string("SECOND")}).object->member("OptionValue",{}).asNumber()==2);
+    assert(children->member("Parent",{}).object->member("Name",{}).asText()=="selection");
+    try{children->member("Item",{VbaValue::string("selection")});assert(false);}catch(const linaccess::VbaRuntimeError& error){assert(error.number==2465);}
     auto* buttons=plain.findChild<QButtonGroup*>("access-options"); assert(buttons && buttons->checkedButton());
     group->assign("Value",VbaValue{}); assert(plainObject->item("selection").kind==VbaValue::Kind::Null && !buttons->checkedButton());
     group->assign("Value",VbaValue::numeric(2)); assert(buttons->checkedButton()==plain.findChild<QPushButton*>("access-control-second"));
@@ -351,10 +357,13 @@ End Sub
     assert(plain.close());
     auto computed=definition;computed.replace("DefaultValue =\"1\"","DefaultValue =\"=(1+1)\"");
     const QByteArray assignChoice=R"VBA(Sub PickFirst()
-Me.first=True
+Me.selection.Controls("first").Value=True
 End Sub
 Sub PickSecond()
 Me.second.Value=True
+End Sub
+Sub RemapFirst()
+Me.selection.Controls("first").OptionValue=7
 End Sub
 )VBA";
     AccessFormPreview defaultGroup("computed option default",computed,assignChoice,db);
@@ -371,5 +380,20 @@ End Sub
     assert(owner->item("selection").asNumber()==2&&!defaultGroup.hasUnsavedChanges());
     assert(defaultGroup.executeProcedure("PickFirst",noArguments).status==linaccess::VbaExecutionStatus::Completed);
     owner->assign("Dirty",VbaValue::logical(false));
-    assert(query.exec("SELECT choice FROM records WHERE id=2")&&query.next()&&query.value(0).toInt()==1);query.finish();assert(defaultGroup.close());
+    assert(query.exec("SELECT choice FROM records WHERE id=2")&&query.next()&&query.value(0).toInt()==1);query.finish();
+    selector->setCurrentIndex(0);
+    assert(owner->item("selection").asNumber()==2&&!defaultGroup.hasUnsavedChanges());
+    assert(defaultGroup.executeProcedure("RemapFirst",noArguments).status==linaccess::VbaExecutionStatus::Completed);
+    assert(one->member("OptionValue",{}).asNumber()==7&&owner->item("selection").asNumber()==2&&!defaultGroup.hasUnsavedChanges());
+    // An unselected remap must not write or reset the current group.
+    try{one->assign("OptionValue",VbaValue::longInteger(2));assert(false);}catch(const linaccess::VbaRuntimeError& error){assert(error.number==3251);}
+    assert(defaultGroup.executeProcedure("PickFirst",noArguments).status==linaccess::VbaExecutionStatus::Completed);
+    assert(owner->item("selection").asNumber()==7&&defaultGroup.hasUnsavedChanges());
+    one->assign("OptionValue",VbaValue::longInteger(7));
+    try{one->assign("OptionValue",VbaValue::longInteger(8));assert(false);}catch(const linaccess::VbaRuntimeError& error){assert(error.number==3251);}
+    // The currently selected value is deliberately not changed by remapping.
+    assert(one->member("OptionValue",{}).asNumber()==7&&owner->item("selection").asNumber()==7);
+    owner->assign("Dirty",VbaValue::logical(false));
+    assert(query.exec("SELECT choice FROM records WHERE id=3")&&query.next()&&query.value(0).toInt()==7);query.finish();
+    assert(defaultGroup.close());
 }

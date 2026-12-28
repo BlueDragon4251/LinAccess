@@ -8587,3 +8587,11 @@ original Kassa frmArtikel.Form_Current passes with the real imported article
 table and checked UI states. Missing linked-child data and complete Access
 2003 event/locale behavior remain open. See
 [form default and option-group scope](CONTROL_DEFAULT_RUNTIME.md).
+
+Bounded native Form.Refresh and its VBA command now update the original
+current set of physical records without admitting new rows or changing
+filter membership. Existing snapshot/bookmark identity is retained and a
+successful refresh dispatches Current. Dirty edits and deleted-row
+placeholders remain explicitly bounded. See [native Refresh scope](FORM_REFRESH_RUNTIME.md).
+OptionGroup.Controls and safe unselected OptionValue remapping are now
+available through genuine native VBA and physical-record regression tests.

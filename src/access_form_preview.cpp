@@ -990,6 +990,7 @@ public:
         if(tableCommand(97)) return;
         if (!commandDocument().saveRecord()) throw linaccess::VbaRuntimeError(2501,"Record save cancelled");
     }
+    void refreshRecords() { commandDocument().refreshExistingRecords(); }
     void selectCurrentRecord() { commandDocument().selectCurrentRecordForCommand(); }
     void deleteCurrentRecord() { commandDocument().deleteCurrentRecord(); }
     void copyCurrentRecord() { commandDocument().copyCurrentRecord(); }
@@ -1369,7 +1370,8 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         if (args.size()!=1) throw VbaRuntimeError(450,"RunCommand requires one command");
         const auto code=number(args[0]);
         if(host.tableCommand(code)) return {};
-        if (code==28) host.gotoRecord(5);
+        if (code==18) host.refreshRecords();
+        else if (code==28) host.gotoRecord(5);
         else if (code==30) host.findRecords();
         else if (code==341) host.repeatFind();
         else if (code==179) host.zoomField();
@@ -2523,6 +2525,7 @@ void AccessFormPreview::loadRecords() {
     recordSelector_->blockSignals(true);
     recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); dataColumnTypes_.clear(); recordIdentity_.clear(); physicalFormTable_.clear();queryWriteSql_.clear();queryWritePredicate_.clear();queryWriteOrdering_.clear();queryWritePhysicalFields_.clear();queryWriteVisibleFields_.clear();queryWriteVisibleSql_.clear();queryWriteIdentityAlias_.clear();queryWriteSchemaVersion_=0; tableLiteralDefaults_.clear();
     dataSourceAvailable_ = false; directTable_ = false; dataTruncated_ = false;
+    loadedPhysicalSchemaVersion_=-1;
     dataSourceErrorNumber_=0;
     const auto source = layout_.recordSource.trimmed();
     recordSelector_->addItem(layout_.kind==linaccess::AccessDocumentKind::Report ? "(Kein Datensatz)" : source.isEmpty() ? "(Ungebunden)" : "(Neuer Datensatz)");
@@ -2583,6 +2586,11 @@ void AccessFormPreview::loadRecords() {
                 if(layout_.kind==linaccess::AccessDocumentKind::Report)loadedReportSourceSql_=loadedSource;
             } else {
                 checkPhysicalRecordSource();
+                if(!layout_.nativeQueryUpdateOnly&&!linkedSubform_){
+                    QSqlQuery schema(db_);
+                    if(!schema.exec("PRAGMA main.schema_version")||!schema.next())throw linaccess::VbaRuntimeError(3146,"Form source schema version unavailable");
+                    loadedPhysicalSchemaVersion_=schema.value(0).toLongLong();schema.finish();
+                }
                 const auto physicalTypes=linaccess::sqliteColumnTypes(db_,physicalFormTable_);
                 if(layout_.nativeQueryUpdateOnly) {
                     for(int i=0;i<queryWritePhysicalFields_.size();++i)
@@ -2678,6 +2686,62 @@ void AccessFormPreview::loadRecords() {
             + QString::number(recordRows_.size()) + " Datensätze." + (!directTable_ ? " Datenquelle schreibgeschützt." : "") + (dataTruncated_ ? " Anzeige auf die ersten 10000 begrenzt." : "")
         : "Die Datenquelle ist nicht verfügbar oder ihre Ausführung wurde abgebrochen: " + source);
     refreshReportPageView();
+}
+
+void AccessFormPreview::refreshExistingRecords() {
+    using linaccess::VbaRuntimeError;
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form)throw VbaRuntimeError(438,"Refresh requires a form");
+    if(refreshingRecords_||loading_||closing_||closed_||openCancelled_||recordCommandRunning_||!opened_)
+        throw VbaRuntimeError(3251,"Form Refresh is unavailable during the current operation");
+    if(dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
+        throw VbaRuntimeError(2501,"Form Refresh requires an unchanged record");
+    if(!directTable_||!dataSourceAvailable_||layout_.nativeQueryUpdateOnly||layout_.dataEntry||linkedSubform_||
+       !subforms_.isEmpty()||dataTruncated_||currentRecordIndex_<=0||rowIds_.size()!=recordRows_.size()||dataColumns_.isEmpty())
+        throw VbaRuntimeError(3251,"Native Refresh requires a complete, clean direct-table form with an existing record");
+    QScopedValueRollback<bool> refreshing(refreshingRecords_,true);
+    checkPhysicalRecordSource();
+    const auto schema=[&]{
+        QSqlQuery query(db_);if(!query.exec("PRAGMA main.schema_version")||!query.next())throw VbaRuntimeError(3146,"Form source schema version unavailable");
+        return query.value(0).toLongLong();
+    };
+    if(loadedPhysicalSchemaVersion_<0||schema()!=loadedPhysicalSchemaVersion_)
+        throw VbaRuntimeError(3420,"Form source schema changed; use Requery");
+    const auto fields=db_.record(physicalFormTable_);QStringList currentColumns;
+    for(int i=0;i<fields.count();++i)currentColumns.append(fields.fieldName(i));
+    if(currentColumns!=dataColumns_||linaccess::sqliteColumnTypes(db_,physicalFormTable_)!=dataTypes_)
+        throw VbaRuntimeError(3420,"Form source columns changed; use Requery");
+    QHash<qlonglong,qsizetype> rowPositions;
+    QStringList placeholders;
+    for(qsizetype i=0;i<rowIds_.size();++i){
+        bool valid=false;const auto id=rowIds_[i].toLongLong(&valid);
+        if(!valid||rowPositions.contains(id))throw VbaRuntimeError(3251,"Form Refresh requires unique physical row identities");
+        rowPositions.insert(id,i);placeholders.append("?");
+    }
+    QStringList projection{sqlIdentifier(recordIdentity_)};
+    for(const auto& field:dataColumns_)projection.append(sqlIdentifier(field));
+    QVector<QVariantList> refreshed=recordRows_;QSet<qlonglong> seen;
+    {
+        linaccess::SqliteExecutionBudget budget(db_);QSqlQuery query(db_);
+        if(!query.prepare("SELECT "+projection.join(',')+" FROM main."+sqlIdentifier(physicalFormTable_)+" WHERE "+sqlIdentifier(recordIdentity_)+" IN ("+placeholders.join(',')+")"))
+            throw VbaRuntimeError(3146,"Form Refresh statement could not be prepared");
+        for(const auto& id:rowIds_)query.addBindValue(id);
+        if(!query.exec())throw VbaRuntimeError(3146,"Form Refresh query failed");
+        while(query.next()){
+            bool valid=false;const auto id=query.value(0).toLongLong(&valid);
+            if(!valid||!rowPositions.contains(id)||seen.contains(id))throw VbaRuntimeError(3420,"Form Refresh identity changed");
+            QVariantList row;for(int i=0;i<dataColumns_.size();++i)row.append(query.value(i+1));
+            refreshed[rowPositions.value(id)]=std::move(row);seen.insert(id);
+        }
+        if(query.lastError().isValid())throw VbaRuntimeError(3146,"Form Refresh read interrupted");
+    }
+    // Access keeps the old membership, including deleted placeholders.
+    // The native form does not yet render deleted placeholders; refuse
+    // atomically instead of silently dropping a row or inventing its data.
+    if(seen.size()!=rowIds_.size())throw VbaRuntimeError(3167,"A displayed record was deleted; use Requery");
+    if(schema()!=loadedPhysicalSchemaVersion_)throw VbaRuntimeError(3420,"Form source schema changed during Refresh");
+    if(recordsetSnapshot_)linaccess::refreshDaoSnapshot(recordsetSnapshot_,dataColumns_,dataTypes_,refreshed,rowIds_,{});
+    recordRows_=std::move(refreshed);loadRecord();
+    if(opened_&&initialCurrentDispatched_&&!closed_&&!openCancelled_)(void)formEvent("OnCurrent","Form_Current");
 }
 
 void AccessFormPreview::verifyPreparedReportSource() const {

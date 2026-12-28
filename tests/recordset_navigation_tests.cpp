@@ -24,6 +24,7 @@
 #include <QSqlQuery>
 #include <QTest>
 #include <QTreeView>
+#include <QTemporaryDir>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -31,7 +32,90 @@
 #include <iostream>
 #include <algorithm>
 
+void testNativeFormRefresh() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","form-refresh-primary");db.setDatabaseName(directory.filePath("refresh.sqlite"));assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","form-refresh-peer");peer.setDatabaseName(db.databaseName());assert(peer.open());
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("CREATE TABLE refresh_rows(id INTEGER PRIMARY KEY,qty INTEGER)"));
+    assert(sql.exec("INSERT INTO refresh_rows VALUES(1,10),(2,20),(3,1)"));
+    assert(sql.exec("CREATE TABLE refresh_events(id INTEGER)"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="refresh_rows"
+OnCurrent ="[Event Procedure]"
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1500
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+Width =1500
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Private Sub Form_Current()
+CurrentDb.Execute "INSERT INTO refresh_events VALUES(" & Me.id & ")"
+End Sub
+Sub RefreshNow()
+Me.Refresh
+End Sub
+Sub RefreshCommand()
+DoCmd.RunCommand acCmdRefresh
+End Sub
+)VBA";
+    AccessFormPreview preview("refresh native form",source,code,db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    root->assign("Filter",VbaValue::string("qty>=10"));root->assign("FilterOn",VbaValue::logical(true));
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(selector&&selector->count()==3&&root->item("id").asNumber()==1);
+    auto clone=root->member("RecordsetClone",{}).object;clone->member("MoveFirst",{});assert(clone->item("qty").asNumber()==10);
+    const auto bookmark=clone->member("Bookmark",{});
+    const auto eventCount=[&]{assert(sql.exec("SELECT count(*) FROM refresh_events")&&sql.next());const auto n=sql.value(0).toInt();sql.finish();return n;};
+    const auto expect=[](int code,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual==code);};
+    const int initial=eventCount();
+    assert(other.exec("UPDATE refresh_rows SET qty=CASE id WHEN 1 THEN 5 WHEN 2 THEN 30 ELSE qty END"));
+    assert(other.exec("INSERT INTO refresh_rows VALUES(4,40)"));other.finish();
+    std::vector<VbaValue> none;const auto updated=preview.executeProcedure("RefreshNow",none);
+    if(updated.status!=VbaExecutionStatus::Completed)std::cerr<<"Form Refresh error="<<updated.errorNumber<<" "<<updated.explanation<<"\n";
+    assert(updated.status==VbaExecutionStatus::Completed&&selector->count()==3&&root->item("id").asNumber()==1&&root->item("qty").asNumber()==5&&!preview.hasUnsavedChanges());
+    assert(eventCount()==initial+1);
+    // Membership and held cursor identities are retained; even a row now
+    // outside the old filter remains visible until an actual Requery.
+    assert(clone->item("qty").asNumber()==5&&clone->member("RecordCount",{}).asNumber()==2);
+    clone->member("MoveNext",{});assert(clone->item("qty").asNumber()==30);
+    clone->assign("Bookmark",bookmark);assert(clone->item("qty").asNumber()==5);
+
+    auto qty=root->objectMember("qty",{}).object;
+    qty->assign("Value",VbaValue::longInteger(99));assert(preview.hasUnsavedChanges());
+    assert(other.exec("UPDATE refresh_rows SET qty=6 WHERE id=1"));other.finish();
+    expect(2501,[&]{root->member("Refresh",{});});
+    assert(qty->member("Value",{}).asNumber()==99&&preview.hasUnsavedChanges()&&eventCount()==initial+1);
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges());
+    assert(preview.executeProcedure("RefreshCommand",none).status==VbaExecutionStatus::Completed);
+    assert(root->item("qty").asNumber()==6&&eventCount()==initial+2);
+    // A missing physical row is refused atomically in the bounded native
+    // implementation instead of silently consuming its original membership.
+    assert(other.exec("DELETE FROM refresh_rows WHERE id=2"));assert(other.exec("UPDATE refresh_rows SET qty=7 WHERE id=1"));other.finish();
+    expect(3167,[&]{root->member("Refresh",{});});
+    assert(root->item("qty").asNumber()==6&&selector->count()==3&&clone->item("qty").asNumber()==6&&eventCount()==initial+2);
+    root->member("Requery",{});assert(selector->count()==2&&root->item("id").asNumber()==4&&root->item("qty").asNumber()==40);
+    assert(other.exec("ALTER TABLE refresh_rows ADD COLUMN added TEXT"));other.finish();
+    expect(3420,[&]{root->member("Refresh",{});});
+    assert(root->item("qty").asNumber()==40&&!preview.hasUnsavedChanges());
+    assert(preview.close());
+    assert(sql.exec("SELECT qty FROM refresh_rows WHERE id=1")&&sql.next()&&sql.value(0).toInt()==7);sql.finish();
+    peer.close();db.close();
+}
+
 void testRecordsetNavigation() {
+    testNativeFormRefresh();
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","recordset-navigation"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db); assert(query.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,label TEXT)"));

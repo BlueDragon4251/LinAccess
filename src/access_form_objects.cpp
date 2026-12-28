@@ -37,6 +37,7 @@
 #include "native_access_warnings.hpp"
 #include <QApplication>
 #include <QAbstractButton>
+#include <QGroupBox>
 #include <QPushButton>
 #include <QAction>
 #include <QLabel>
@@ -378,7 +379,7 @@ public:
         }
         if (key=="column" || key=="spalte") return preview.controlColumnValue(name_,args);
         if(key=="style" && qobject_cast<QTabWidget*>(widget)) {if(!args.empty())throw linaccess::VbaRuntimeError(450,"Style takes no arguments");return linaccess::VbaValue::byte(static_cast<unsigned char>(widget->property("la_tab_style").toInt()));}
-        if(key=="pages" || (key=="controls" && nativeType_=="access.page")) {
+        if(key=="pages" || (key=="controls" && (nativeType_=="access.page"||nativeType_=="access.optiongroup"))) {
             if(key=="pages" && !qobject_cast<QTabWidget*>(widget))throw linaccess::VbaRuntimeError(438,"Pages requires a tab control");
             auto collection=makePreviewScopedControlsObject(preview,name_,key=="pages");return args.empty()?linaccess::VbaValue::reference(collection):collection->member("Item",args);
         }
@@ -545,6 +546,39 @@ public:
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="optionvalue") {
+            const auto groupName=widget->property("la_option_group_name").toString();
+            if(groupName.isEmpty()||!qobject_cast<QAbstractButton*>(widget))throw linaccess::VbaRuntimeError(438,"OptionValue requires a grouped option");
+            const QPointer<QWidget> initial(widget);
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null OptionValue");
+            const auto choice=static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"long").number);
+            widget=control();
+            if(widget!=initial.data()||widget->property("la_option_group_name").toString()!=groupName||preview.layout_.kind!=linaccess::AccessDocumentKind::Form)
+                throw linaccess::VbaRuntimeError(3420,"Option group changed during property evaluation");
+            auto* button=qobject_cast<QAbstractButton*>(widget);
+            auto* group=qobject_cast<QGroupBox*>(preview.controls_.value(groupName.toCaseFolded()).data());
+            bool oldValid=false;const auto old=widget->property("la_option_value").toInt(&oldValid);
+            if(!button||!group||!oldValid)throw linaccess::VbaRuntimeError(3251,"Option group is unavailable");
+            if(old==choice)return;
+            const auto current=preview.getFieldValue(bytes(groupName));
+            if(button->isChecked()||(current.kind!=linaccess::VbaValue::Kind::Null&&(current.asNumber()==old||current.asNumber()==choice)))
+                throw linaccess::VbaRuntimeError(3251,"Changing the active option mapping requires an explicit group selection");
+            int target=-1,owner=-1;
+            for(int i=0;i<preview.layout_.controls.size();++i){
+                const auto& item=preview.layout_.controls[i];
+                if(item.name.compare(name_,Qt::CaseInsensitive)==0)target=i;
+                if(item.name.compare(groupName,Qt::CaseInsensitive)==0&&item.type=="OptionGroup")owner=i;
+            }
+            if(target<0||owner<0||preview.layout_.controls[target].optionGroupIndex!=owner)throw linaccess::VbaRuntimeError(3420,"Option group identity unavailable");
+            for(int i=0;i<preview.layout_.controls.size();++i){
+                const auto& other=preview.layout_.controls[i];
+                if(i==target||other.optionGroupIndex!=owner||!(other.type=="OptionButton"||other.type=="CheckBox"||other.type=="ToggleButton"))continue;
+                if(other.optionValue==choice)throw linaccess::VbaRuntimeError(5,"Duplicate OptionValue is unsupported");
+            }
+            preview.layout_.controls[target].optionValue=choice;widget->setProperty("la_option_value",choice);
+            return;
+        }
         if (key=="default" || key=="cancel") {
             auto* button=qobject_cast<QPushButton*>(widget);
             bool command=false;
@@ -988,8 +1022,11 @@ private:
                 QString name;for(const auto& control:preview.layout_.controls)if(control.type=="Page" && control.tabOwnerIndex==owner && preview.controls_.value(control.name.toCaseFolded()).data()==tabs->widget(index)){name=control.name;break;}
                 if(name.isEmpty())throw linaccess::VbaRuntimeError(3420,"Page collection changed");names.append(name);
             }
-        } else for(const auto& control:preview.layout_.controls)
-            if((owner<0 || control.tabPageIndex==owner) && !control.name.isEmpty() && preview.controls_.value(control.name.toCaseFolded()) && !names.contains(control.name,Qt::CaseInsensitive))names.append(control.name);
+        } else {
+            const bool optionGroup=owner>=0&&preview.layout_.controls[owner].type=="OptionGroup";
+            for(const auto& control:preview.layout_.controls)
+                if((owner<0||(optionGroup?control.optionGroupIndex==owner:control.tabPageIndex==owner)) && !control.name.isEmpty() && preview.controls_.value(control.name.toCaseFolded()) && !names.contains(control.name,Qt::CaseInsensitive))names.append(control.name);
+        }
         return names;
     }
     QString owner_;bool pages_{};
@@ -1420,6 +1457,11 @@ public:
             throw linaccess::VbaRuntimeError(438,"Report member unsupported");
         if (key == "dirty") return linaccess::VbaValue::logical(preview.dirty_);
         if (key == "newrecord") return linaccess::VbaValue::integer(preview.currentRecordIndex_==0 && preview.directTable_ && preview.dataSourceAvailable_ && preview.layout_.allowAdditions ? -1 : 0);
+        if(key=="refresh") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"Refresh requires no arguments");
+            enterNativeUiExecution();const auto execution=qScopeGuard([] {leaveNativeUiExecution();});
+            preview.refreshExistingRecords();return {};
+        }
         if (key == "requery") {
             enterNativeUiExecution();const auto execution=qScopeGuard([] {leaveNativeUiExecution();});
             if (!preview.saveRecord()) throw linaccess::VbaRuntimeError(2501,"Requery cancelled");
@@ -1472,7 +1514,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="recalc" || key=="repaint" || key=="undo" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));

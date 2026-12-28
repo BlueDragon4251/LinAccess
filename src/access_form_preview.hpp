@@ -100,6 +100,7 @@ private:
     void refreshTextAlignments();
     void buildControls(QWidget* canvas);
     void loadRecords();
+    void refreshExistingRecords();
     void setFilterState(const QString& filter,bool enabled);
     void setDataEntryState(bool enabled);
     void setRecordsetTypeState(int mode);
@@ -281,6 +282,8 @@ private:
     QStringList queryWritePhysicalFields_,queryWriteVisibleFields_;
     QString queryWriteVisibleSql_,queryWriteIdentityAlias_;
     qint64 queryWriteSchemaVersion_{};
+    qint64 loadedPhysicalSchemaVersion_{-1};
+    bool refreshingRecords_{};
     bool openCancelled_{};
     bool opened_{};
     bool hasActivated_{};

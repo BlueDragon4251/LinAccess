@@ -120,3 +120,16 @@ option group's Requery. The test verifies its retained chosen value,
 the actual enabled/visible search controls and unchanged article row count.
 It does not fabricate the missing linked child source, or claim the entire
 article-editing workflow is complete. Original archive hashes remain verified.
+
+OptionGroup.Controls now exposes the actual scoped child collection (ordinal
+or named Item, Count, Parent and enumeration), rather than returning all form
+controls. Runtime OptionValue remapping now supports a previously unselected
+grouped child with a valid Long value that conflicts with neither another
+option nor the current group value. It updates instance metadata without
+editing a record or firing a synthetic click. A subsequent actual VBA
+selection stores the remapped number through the normal owning-group
+binding. The exact selected-child remapping behavior remains refused rather
+than guessing. Native tests exercise scoped collection identity, out-of-scope
+lookup refusal, actual VBA remapping and persistence of 7 as a new physical
+record while the previous physical record retains 1.
+[Access 2003 Controls collection](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa210660(v=office.11)).
