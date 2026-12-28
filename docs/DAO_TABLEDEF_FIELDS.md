@@ -581,3 +581,29 @@ existing Null rows through a message-only or unchanged-rule save, rejects a
 non-null-only rule atomically and persists the new explicit Null rule.
 GUI, form current-record and Currency document checks also pass. General
 expressions, imported rules and exact Access event parity remain open.
+
+## Grouped native field validation
+
+Own native numeric, Currency, canonical Date, Text and Memo rules now accept
+bounded parenthesized And/Or expressions and Not (group) in addition to
+their existing leaf grammar. Numeric/Date/Currency leaves also accept
+In, Not In and Not Between with the same exact typed literal parsing
+as ordinary comparisons (including exact native Currency encoding and
+canonical Date literals/clock calls). Text continues to use the established
+bounded equality and Access wildcard functions. Parentheses, keywords and
+apostrophes inside a quoted literal do not become expression tokens.
+
+The grammar permits at most eight nested groups, sixteen leaf terms,
+sixteen list values and 2048 UTF-16 code units. Unknown results remain
+unknown within the expression, including negation, and only the final
+strict rule rejects them unless explicitly allowed. Existing supported
+ungrouped CHECK generation, including historical numeric/Date Null policy,
+is retained exactly for older projects.
+
+Actual DAO/SQL and typed-grid tests include matching and rejected grouped
+rules, numeric lists and negation, canonical Date ranges/lists, exact
+Currency exclusion, Text patterns with literal parentheses/keywords and
+escaped quotes, Null, rollback on tightening, and refusal of malformed,
+overlong/deep or SQL-like expressions. General VBA functions/identifiers,
+arbitrary expressions, imported-rule migration and live Access 11.0
+reference parity remain outside this slice.

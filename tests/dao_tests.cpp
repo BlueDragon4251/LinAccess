@@ -4277,6 +4277,51 @@ void testNativeNullValidation() {
     assert(sql.exec("SELECT COUNT(*) FROM LegacyNulls WHERE Measured IS NULL")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
     assert(sql.exec("SELECT json_extract(definition,'$[0].native_validation_strict_null') FROM _la_table_schema WHERE table_name='LegacyNulls'")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
 }
+void testGroupedNativeFieldValidation() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-grouped-field-validation");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("GroupedFields")}).object;
+    const auto add=[&](const char* name,int type,const std::string& rule) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::longInteger(type==10?40:0)}).object;
+        field->assign("ValidationRule",VbaValue::string(rule));field->assign("ValidationText",VbaValue::string(name));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    };
+    const std::string number="((>=0 And <=2) Or In (10,12)) And Not (In (1)) Or Is Null";
+    const std::string dates="In (#2025-01-01#,#2025-01-03#) Or (Between #2025-02-01# And #2025-02-28# And Is Not Null)";
+    const std::string money="Not Between 1.0001 And 2.0001 And In (0.0001,1.0001,2.0002)";
+    const std::string text=R"RULE(((Like "A*" Or In ("(Or)","O'Brien")) And Not (Like "*bad*")) Or Is Null)RULE";
+    add("Qty",4,number);add("Stamp",8,dates);add("Amount",5,money);add("Code",10,text);
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    const auto execute=[&](const std::string& query){dao->member("Execute",{VbaValue::string(query)});};
+    const auto error=[](const std::function<void()>& operation,int expected,const std::string& message={}) {
+        int actual=0;std::string result;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;result=failure.what();}
+        assert(actual==expected&&(message.empty()||result==message));
+    };
+    execute("INSERT INTO GroupedFields VALUES(0,#2025-01-01#,0.0001,'A-good')");
+    execute("INSERT INTO GroupedFields VALUES(2,#2025-01-03#,2.0002,'(Or)')");
+    execute("INSERT INTO GroupedFields VALUES(10,#2025-02-15#,0.0001,'O''Brien')");
+    execute("INSERT INTO GroupedFields VALUES(NULL,#2025-02-01#,0.0001,NULL)");
+    error([&]{execute("INSERT INTO GroupedFields VALUES(1,#2025-01-01#,0.0001,'A-good')");},3317,"Qty");
+    error([&]{execute("INSERT INTO GroupedFields VALUES(11,#2025-01-01#,0.0001,'A-good')");},3317,"Qty");
+    error([&]{execute("INSERT INTO GroupedFields VALUES(12,#2025-03-01#,0.0001,'A-good')");},3317,"Stamp");
+    error([&]{execute("INSERT INTO GroupedFields VALUES(12,NULL,0.0001,'A-good')");},3317,"Stamp");
+    error([&]{execute("INSERT INTO GroupedFields VALUES(12,#2025-01-01#,1.0001,'A-good')");},3317,"Amount");
+    error([&]{execute("INSERT INTO GroupedFields VALUES(12,#2025-01-01#,NULL,'A-good')");},3317,"Amount");
+    error([&]{execute("INSERT INTO GroupedFields VALUES(12,#2025-01-01#,0.0001,'Abad')");},3317,"Code");
+    const auto field=[&](const char* name){return table->member("Fields",{VbaValue::string(name)}).object;};
+    error([&]{field("Code")->assign("ValidationRule",VbaValue::string(R"RULE(Not (Like "bad*"))RULE"));},3317);
+    assert(field("Code")->member("ValidationRule",{}).asText()==text);
+    for(const auto* rule:{"(>=0 Or)","(>=0",">=0)","()","Not ()","(>=0); DELETE FROM GroupedFields","In (1,2,)","In (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17)","(((((((((>=0)))))))))"})
+        error([&]{field("Qty")->assign("ValidationRule",VbaValue::string(rule));},3251);
+    assert(field("Qty")->member("ValidationRule",{}).asText()==number);
+    AccessTableModel model(nullptr,db);model.setTable("GroupedFields");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());
+    assert(!model.setTypedRecordBlock(model.rowCount(),{"Qty","Stamp","Amount","Code"},{{1,QString("2025-01-01 00:00:00"),0.0001,QString("A-good")}}));
+    assert(!model.isDirty()&&model.rowCount()==4&&model.lastError().nativeErrorCode()=="3317");model.clear();
+    field("Qty")->assign("ValidationRule",VbaValue::string("Not In (1,3,11) Or Is Null"));
+    execute("INSERT INTO GroupedFields VALUES(12,#2025-01-01#,2.0002,'A-final')");
+    assert(sql.exec("SELECT COUNT(*) FROM GroupedFields")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();
+}
+
 void testNativeDateRelations() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-relations");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("PRAGMA foreign_keys=ON"));auto database=linaccess::makeDaoDatabase(db);
     for(const auto* name:{"DateParent","DateChild"}) {auto table=database->member("CreateTableDef",{VbaValue::string(name)}).object;table->member("Fields",{}).object->member("Append",{table->member("CreateField",{VbaValue::string("KeyValue"),VbaValue::integer(8)})});if(QString(name)=="DateParent") {auto key=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;key->assign("Primary",VbaValue::logical(true));key->member("Fields",{}).object->member("Append",{key->member("CreateField",{VbaValue::string("KeyValue")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(key)});}else {auto clock=table->member("CreateField",{VbaValue::string("Moment"),VbaValue::integer(8)}).object;clock->assign("DefaultValue",VbaValue::string("Now()"));table->member("Fields",{}).object->member("Append",{VbaValue::reference(clock)});table->member("Fields",{}).object->member("Append",{table->member("CreateField",{VbaValue::string("Payload"),VbaValue::integer(11)})});}database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});assert(linaccess::nativeFieldHasCanonicalDateStorage(db,name,"KeyValue"));}
@@ -4397,6 +4442,7 @@ int main(int argc, char** argv) {
     testNativeFieldOrder();
     testNativeNumericValidation();
     testNativeNullValidation();
+    testGroupedNativeFieldValidation();
     testNativeDateRelations();
     testNativeDateDefaults();
     testNativeSingleRelations();
