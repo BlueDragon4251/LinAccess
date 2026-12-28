@@ -684,9 +684,9 @@ cursor retains the native snapshot and shared bookmark family. Edit selects
 the clone's own physical row; it does not navigate the live form. The
 separate buffer supports fields by name/ordinal, ordinary Value/bang access,
 Update, CancelUpdate, EditMode and its own LastModified bookmark. The
-RecordsetClone property itself remains read-only. Unsupported sources such
-as filtered or query forms, linked forms, read-only forms and keyless
-tables retain their previous read-only snapshot behavior.
+RecordsetClone property itself remains read-only. The initial direct-table scope kept filtered/query, linked, read-only and
+keyless forms in their previous read-only snapshot behavior. The verified
+query extension below supersedes only the supported query portion.
 
 A successful update refreshes the exact edited row in the shared snapshot
 while other cursor positions and form selection remain unchanged. The form
@@ -739,3 +739,32 @@ changes, deleting the last displayed row, and insertion into an initially
 empty independent clone. Separate SQL checks verify persisted rows and
 counts. Query/linked/filtered sources and complete dynaset or Access 11.0
 event-order equivalence remain outside this extension.
+
+
+### Independently editable query clones
+
+The native existing-row writer proof is now shared by the live Recordset
+and the independent clone. A proven single-source editable query can use
+the same physical projection and primary-key identity, including reordered,
+partial and explicitly aliased visible fields. The clone maps visible
+names to the exact physical fields for writes and maps the returned row
+back into visible order. Hidden physical fields are not assigned simply
+because a visible alias has the same spelling.
+
+The original typed query parameters, WHERE membership and physical ORDER
+BY key remain protected. A complete writable query projection with active
+form filter or order uses the existing checked visible-row/physical-sort
+proof; changing membership or sort keys is refused and the pending clone
+edit remains correctable. AddNew/Delete are available only in the same
+verified full unaliased unfiltered physical query scope as the live
+Recordset, not arbitrary projected or parameter-filtered queries.
+
+A real parameterized partial query tests independently positioned clone
+edits with adjacent high Currency ticks, exact alias mapping, hidden-column
+preservation, rejected membership/sort changes and corrected genuine VBA
+write. A full query with additional form filter/order tests rejection and
+successful unrelated-field update. The existing named full-query regression
+also appends and deletes through an independent clone without moving the live
+form, including native defaults and validation. Direct filtered tables,
+linked sources and arbitrary read-only queries remain outside writable
+clone scope. No complete Access 2003 query/dynaset event oracle is claimed.

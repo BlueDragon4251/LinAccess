@@ -90,6 +90,7 @@ private:
     QString controlEventPrefix(const QString& name) const;
     std::shared_ptr<linaccess::VbaObject> recordsetSnapshot();
     void beginLiveRecordsetEdit();
+    std::shared_ptr<linaccess::VbaObject> makeRecordsetRowEditorAt(int position) const;
     void beginLiveRecordsetAdd();
     std::shared_ptr<linaccess::VbaObject> checkedLiveRecordsetEditor();
     void updateLiveRecordsetEdit();

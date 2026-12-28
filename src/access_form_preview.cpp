@@ -828,10 +828,9 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedVersion)
         throw VbaRuntimeError(3420,"Form source schema changed; use Requery");
 }
-void AccessFormPreview::beginLiveRecordsetEdit() {
+std::shared_ptr<linaccess::VbaObject> AccessFormPreview::makeRecordsetRowEditorAt(int position) const {
     using linaccess::VbaRuntimeError;
-    if(formRecordsetEditor_)throw VbaRuntimeError(3219,"Form Recordset edit already in progress");
-    checkLiveRecordsetEditSource(false,true);const auto snapshot=recordsetSnapshot();const auto position=currentRecordIndex_;
+    if(position<1||position>rowIds_.size()||position>recordRows_.size())throw VbaRuntimeError(3021,"Form row observation unavailable");
     bool valid=false;const auto id=rowIds_.at(position-1).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3251,"Form row identity unavailable");
     const auto order=liveRecordsetPhysicalOrder();QStringList fields;QVariantList observed;
     for(const int visible:order)if(visible>=0){fields.append(physicalFormField(dataColumns_[visible]));observed.append(recordRows_.at(position-1).at(visible));}
@@ -875,8 +874,14 @@ void AccessFormPreview::beginLiveRecordsetEdit() {
     }
     for(const auto& child:subforms_)for(const auto& pair:child->linkedSubform_->pairs)
         if(!protectedFields.contains(pair.master,Qt::CaseInsensitive))protectedFields.append(pair.master);
-    auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly,
+    return linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly,
         membershipPredicate,stableSortFields,protectedFields);
+}
+void AccessFormPreview::beginLiveRecordsetEdit() {
+    using linaccess::VbaRuntimeError;
+    if(formRecordsetEditor_)throw VbaRuntimeError(3219,"Form Recordset edit already in progress");
+    checkLiveRecordsetEditSource(false,true);const auto snapshot=recordsetSnapshot();const auto position=currentRecordIndex_;
+    auto editor=makeRecordsetRowEditorAt(position);
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=false;
 }
 void AccessFormPreview::beginLiveRecordsetAdd() {

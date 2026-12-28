@@ -875,6 +875,67 @@ End Sub
     assert(integerRoot->item("qty").asText()=="parameter saved"&&integer.close());peer.close();db.close();
 }
 
+static void testNativeWritableQueryClone() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("query-form-clone.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","query-form-clone");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","query-form-clone-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("CREATE TABLE query_clone(id INTEGER PRIMARY KEY,qty INTEGER,amount CURRENCY_TICKS,note TEXT,hidden TEXT)"));
+    assert(sql.exec("INSERT INTO query_clone VALUES(1,5,9007199254740993,'first','A'),(2,7,9007199254740995,'second','B'),(3,1,1,'outside','C')"));sql.finish();
+    const QString select="PARAMETERS floor Long; SELECT note AS [Label],amount AS [Cost],qty AS [Count],id AS [Key] FROM query_clone WHERE qty>=floor ORDER BY qty ASC";
+    const auto packet=nativeStoredForm("Parameterized partial query clone",QJsonObject{{"table",select},{"fields",QJsonArray{"Label","Cost","Count","Key"}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);
+    const auto plan=compileAccessQuery(select);NativeDocumentParameters params{plan.source,{{"floor",2}}};
+    const QByteArray code=R"VBA(Sub CloneQueryEdit()
+Dim r As DAO.Recordset
+Set r=Me.RecordsetClone
+r.FindFirst "Key=2"
+r.Edit
+r.Fields("Label").Value="VBA query clone"
+r!Cost=CCur("900719925474.0998")
+r.Update
+r.Close
+End Sub
+)VBA";
+    AccessFormPreview form(packet.name,packet.layout,code,db,nullptr,false,{}, {},0,-1,{},params);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Query clone expected %d got %d",expected,actual);assert(actual==expected);};
+    const auto verify=[&](qlonglong amount,const QString& note){
+        assert(other.exec("SELECT qty,amount,note,hidden FROM query_clone WHERE id=2")&&other.next()&&other.value(0).toInt()==7&&other.value(1).toLongLong()==amount&&other.value(2).toString()==note&&other.value(3).toString()=="B");other.finish();
+    };
+    assert(form.hasDataSource()&&clone->member("Updatable",{}).truthy()&&live->member("RecordCount",{}).asNumber()==2);
+    live->member("FindFirst",{VbaValue::string("Key=1")});clone->member("FindFirst",{VbaValue::string("Key=2")});
+    const auto liveBookmark=live->member("Bookmark",{}),cloneBookmark=clone->member("Bookmark",{});
+    error(3251,[&]{clone->member("AddNew",{});});error(2046,[&]{clone->member("Delete",{});});
+    clone->member("Edit",{});auto cost=clone->member("Fields",{VbaValue::string("Cost")}).object;assert(cost->member("DataUpdatable",{}).truthy());
+    error(3164,[&]{clone->assignItem("Key",VbaValue::longInteger(8));});
+    clone->assignItem("Count",VbaValue::longInteger(1));error(3251,[&]{clone->member("Update",{});});verify(9007199254740995LL,"second");
+    clone->assignItem("Count",VbaValue::longInteger(6));error(3251,[&]{clone->member("Update",{});});verify(9007199254740995LL,"second");
+    clone->assignItem("Count",VbaValue::longInteger(7));cost->assign("Value",VbaValue::currency(9007199254740996LL));clone->assignItem("Label",VbaValue::string("mapped query"));
+    clone->member("Update",{});verify(9007199254740996LL,"mapped query");
+    assert(root->item("Key").asNumber()==1&&live->member("Bookmark",{}).bytes==liveBookmark.bytes&&clone->member("Bookmark",{}).bytes==cloneBookmark.bytes&&clone->item("Cost").currencyUnits==9007199254740996LL);
+    std::vector<VbaValue> args;assert(form.executeProcedure("CloneQueryEdit",args).status==VbaExecutionStatus::Completed);
+    verify(9007199254740998LL,"VBA query clone");assert(root->item("Key").asNumber()==1&&clone->item("Cost").currencyUnits==9007199254740998LL);
+    assert(other.exec("SELECT qty,amount,note,hidden FROM query_clone WHERE id=3")&&other.next()&&other.value(0).toInt()==1&&other.value(1).toInt()==1&&other.value(2).toString()=="outside"&&other.value(3).toString()=="C");other.finish();
+    clone->member("Close",{});assert(form.close());
+    // Complete physical projection with an active form filter/order uses
+    // the same actual visible-row and physical sort proof as the live form.
+    const auto overlayPacket=nativeStoredForm("Overlay query clone",QJsonObject{{"table","SELECT * FROM query_clone"},{"fields",QJsonArray{"id","qty","amount","note","hidden"}},{"form_options",NativeFormOptions{true,true,true,false}.definition()}},db);
+    AccessFormPreview overlay(overlayPacket.name,overlayPacket.layout,overlayPacket.code,db);overlay.show();QApplication::processEvents();
+    auto oroot=makePreviewFormObject(overlay);
+    oroot->assign("Filter",VbaValue::string("qty>=5"));oroot->assign("FilterOn",VbaValue::logical(true));
+    oroot->assign("OrderBy",VbaValue::string("note ASC"));oroot->assign("OrderByOn",VbaValue::logical(true));
+    auto oview=oroot->member("Recordset",{}).object,oc=oroot->member("RecordsetClone",{}).object;
+    oview->member("FindFirst",{VbaValue::string("id=1")});oc->member("FindFirst",{VbaValue::string("id=2")});
+    assert(oc->member("Updatable",{}).truthy()&&oview->member("RecordCount",{}).asNumber()==2);
+    error(3251,[&]{oc->member("AddNew",{});});error(3251,[&]{oc->member("Delete",{});});
+    oc->member("Edit",{});oc->assignItem("qty",VbaValue::longInteger(1));error(3251,[&]{oc->member("Update",{});});
+    oc->assignItem("qty",VbaValue::longInteger(7));oc->assignItem("note",VbaValue::string("sort moved"));error(3251,[&]{oc->member("Update",{});});
+    oc->assignItem("note",VbaValue::string("VBA query clone"));oc->assignItem("amount",VbaValue::currency(9007199254740999LL));oc->member("Update",{});
+    verify(9007199254740999LL,"VBA query clone");assert(oroot->item("id").asNumber()==1&&oc->item("id").asNumber()==2);
+    oc->member("Close",{});assert(overlay.close());peer.close();db.close();
+}
+
 static void testNativeFullQueryRecordsetLifecycle() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-full-query.sqlite");
@@ -930,7 +991,13 @@ End Sub
     const auto added=form.executeProcedure("NewByQuery",none);assert(added.status==VbaExecutionStatus::Completed);
     count(3);assert(root->item("label").asText()=="vba new"&&root->item("qty").asNumber()==2);
     root->member("Requery",{});live->member("MoveFirst",{});assert(root->item("label").asText()=="vba new");
-    clone->member("Close",{});assert(form.close());
+    auto fullClone=root->member("RecordsetClone",{}).object;fullClone->member("MoveLast",{});
+    const auto formMark=live->member("Bookmark",{}),originMark=fullClone->member("Bookmark",{});
+    fullClone->member("AddNew",{});assert(fullClone->item("qty").asNumber()==2);fullClone->assignItem("label",VbaValue::string("clone query append"));
+    fullClone->member("Update",{});count(4);assert(fullClone->member("Bookmark",{}).bytes==originMark.bytes&&live->member("Bookmark",{}).bytes==formMark.bytes);
+    fullClone->assign("Bookmark",fullClone->member("LastModified",{}));assert(fullClone->item("label").asText()=="clone query append");
+    fullClone->member("Delete",{});count(3);assert(live->member("Bookmark",{}).bytes==formMark.bytes&&root->item("label").asText()=="vba new");
+    fullClone->member("Close",{});clone->member("Close",{});assert(form.close());
     // The projected Text alias qty deliberately shadows a different
     // hidden physical numeric field used by the typed query parameter.
     const QString aliasSql="PARAMETERS minimum Long; SELECT label AS [qty],id AS [Key] FROM query_full_rows WHERE qty>=minimum ORDER BY query_full_rows.qty DESC";
@@ -1641,6 +1708,7 @@ int main(int argc,char** argv) {
     testNativeLiveRecordsetBinary();
     testNativeLiveQueryRecordsetEdit();
     testNativeParameterizedQueryRecordsetEdit();
+    testNativeWritableQueryClone();
     testNativeFullQueryRecordsetLifecycle();
     testNativeLinkedDaoRecordsetEdit();
     testNativeReadonlyLinkedMasterDaoEdit();

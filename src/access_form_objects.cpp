@@ -1198,7 +1198,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             auto* p=form.data();
             if(!p||p->closed_||p->closing_||p->openCancelled_||p->recordsetSnapshot()!=snapshot)
                 throw Error(3420,"Form clone's writable source was replaced");
-            if(!eligible(*p))throw Error(3251,"Form clone requires a clean direct unfiltered physical form");
+            if(!eligible(*p))throw Error(3251,"Form clone requires a proven clean flat writable form source");
             if(p->formRecordsetEditor_)throw Error(2501,"Complete the live form Recordset draft before writing its clone");
             if(deleting&&!p->layout_.allowDeletions)throw Error(2046,"Form clone deletion is disabled");
             p->checkLiveRecordsetEditSource(add,!deleting);
@@ -1213,7 +1213,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             if(editor)throw Error(3219,"Form clone already has a pending edit");
             auto& p=checkedForm();const auto bookmark=cursor->member("Bookmark",{});const auto at=position(p,bookmark);
             bool valid=false;const auto id=p.rowIds_[at].toLongLong(&valid);if(!valid)throw Error(3251,"Form clone physical row identity unavailable");
-            const auto row=p.recordRows_[at];auto writer=linaccess::makeDaoFormRowEditor(p.db_,p.physicalFormTable_,id,p.dataColumns_,row);
+            const auto row=p.recordRows_[at];auto writer=p.makeRecordsetRowEditorAt(int(at)+1);
             // Do not publish a buffer until the physical observation and
             // complete source proof have succeeded.
             target=bookmark;identity=id;observed=row;editor=std::move(writer);adding=false;
@@ -1249,6 +1249,9 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
         std::shared_ptr<Object> checkedEditor() const {
             if(adding)(void)checkedAddition();else (void)checkedPosition();return editor;
         }
+        std::string physicalField(std::string_view visible) const {
+            auto& p=checkedForm(adding);return p.physicalFormField(text(visible)).toStdString();
+        }
         void discard(){editor.reset();target.reset();observed.clear();adding=false;}
         void update(){
             if(adding) {
@@ -1266,7 +1269,9 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
                 return;
             }
             const auto at=checkedPosition();auto& p=*form;const auto bookmark=*target;
-            const auto row=linaccess::updateDaoFormRowEditor(editor);
+            const auto order=p.liveRecordsetPhysicalOrder();auto row=p.recordRows_[at];
+            const auto physical=linaccess::updateDaoFormRowEditor(editor);
+            for(int i=0;i<order.size();++i)if(order[i]>=0)row[order[i]]=physical[i];
             // The physical write completed: never retry because of a
             // subsequent view refresh. All cursors retain their positions.
             discard();lastModified=bookmark;
@@ -1311,7 +1316,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
         Value member(std::string_view key,const std::vector<Value>& args) override {
             const auto k=text(key).toCaseFolded();
             if(state_->editor&&(k=="value"||k=="fieldsize"||k=="getchunk"||k=="appendchunk"||k=="dataupdatable")){
-                auto writer=state_->checkedEditor();const auto field=name();
+                auto writer=state_->checkedEditor();const auto field=state_->physicalField(name());
                 if(k=="dataupdatable"){if(!args.empty())throw Error(450,"DataUpdatable takes no arguments");return Value::logical(linaccess::daoFormRowEditorFieldWritable(writer,text(field)));}
                 return writer->member("Fields",{Value::string(field)}).object->member(key,args);
             }
@@ -1319,7 +1324,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
         }
         void assign(std::string_view key,const Value& value) override{
             if(text(key).compare("Value",Qt::CaseInsensitive)!=0||!state_->editor){field_->assign(key,value);return;}
-            auto writer=state_->checkedEditor();const auto field=name();
+            auto writer=state_->checkedEditor();const auto field=state_->physicalField(name());
             if(!linaccess::daoFormRowEditorFieldWritable(writer,text(field)))throw Error(3164,"Form clone field is not editable");
             const auto scalar=linaccess::scalarVbaValue(value);
             if(state_->checkedEditor()!=writer)throw Error(3420,"Form clone edit changed during assignment");
@@ -1352,8 +1357,8 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
 public:
     static bool eligible(const AccessFormPreview& p){
         return p.layout_.kind==linaccess::AccessDocumentKind::Form&&p.layout_.allowEdits&&p.directTable_&&p.dataSourceAvailable_&&
-            !p.layout_.nativeQueryUpdateOnly&&!p.layout_.dataEntry&&!p.linkedSubform_&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
-            !p.filterOn_&&!p.orderByOn_&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
+            !p.layout_.dataEntry&&!p.linkedSubform_&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
+            (p.layout_.nativeQueryUpdateOnly||(!p.filterOn_&&!p.orderByOn_))&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
     }
     PreviewWritableCloneObject(QPointer<AccessFormPreview> form,std::shared_ptr<Object> snapshot,std::shared_ptr<Object> cursor)
         :state_(std::make_shared<State>()){state_->form=form;state_->snapshot=std::move(snapshot);state_->cursor=std::move(cursor);}
