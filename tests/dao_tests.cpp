@@ -4346,7 +4346,7 @@ void testNativeAccessDateLiterals() {
     auto clock=table->member("Fields",{VbaValue::string("Clock")}).object;
     clock->assign("DefaultValue",VbaValue::string("=#12:00 PM#"));execute("INSERT INTO DateLiterals DEFAULT VALUES");
     assert(sql.exec("SELECT count(*) FROM DateLiterals WHERE Clock='1899-12-30 12:00:00'")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
-    const auto originalDefault=clock->member("DefaultValue",{}).asText();
+    const auto originalDefault=clock->member("DefaultValue",{}).asText();assert(originalDefault=="=#12:00 PM#");
     for(const auto* value:{"#2/29/2003#","#31/12/2003#","#12/31/03#","#13:00 PM#","#25:00#","#12:60#","#12:00:60#","#0001-01-01#"})
         error([&]{clock->assign("DefaultValue",VbaValue::string(value));},3251);
     assert(clock->member("DefaultValue",{}).asText()==originalDefault);
@@ -4376,6 +4376,16 @@ void testNativeDateConstructorDefaults() {
     error([&]{execute("UPDATE CalendarDefaults SET Clock='1899-12-30 01:02:03'");},3317);
     auto stamp=table->member("Fields",{VbaValue::string("Stamp")}).object;
     const auto originalDefault=stamp->member("DefaultValue",{}).asText();
+    assert(originalDefault=="=DateSerial(2024,3,0)");
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("CalendarDefaults")}).object;
+    assert(rows->member("Fields",{VbaValue::string("Clock")}).object->member("DefaultValue",{}).asText()=="TimeSerial(25,2,3)");rows->member("Close",{});
+    // A different expression which resolves to the same stored date must
+    // retain its own authored spelling rather than being ignored.
+    stamp->assign("DefaultValue",VbaValue::string("DateSerial(2024,2,29)"));
+    assert(stamp->member("DefaultValue",{}).asText()=="DateSerial(2024,2,29)");
+    stamp->assign("Required",VbaValue::logical(true));
+    assert(stamp->member("DefaultValue",{}).asText()=="DateSerial(2024,2,29)");
+    stamp->assign("DefaultValue",VbaValue::string(originalDefault));
     for(const auto* value:{"DateSerial(24,1,1)","DateSerial(100,1,0)","TimeSerial(32768,0,0)","DateSerial(Year(Date()),1,1)","DateSerial(2024,1,1): DeleteTable()","DateSerial(2024,2)","TimeSerial(1,2,3.5)"})
         error([&]{stamp->assign("DefaultValue",VbaValue::string(value));},3251);
     assert(stamp->member("DefaultValue",{}).asText()==originalDefault);
@@ -4390,6 +4400,14 @@ void testNativeDateConstructorDefaults() {
     assert(stamp->member("ValidationRule",{}).asText()=="Between DateSerial(2024,2,1) And DateSerial(2024,3,0)");
     error([&]{stamp->assign("ValidationRule",VbaValue::string(">=DateSerial(Year(Date()),1,1)"));},3251);
     assert(sql.exec("SELECT count(*) FROM CalendarDefaults")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+    assert(stamp->member("DefaultValue",{}).asText()=="DateSerial(2024,2,28)");
+    auto renamed=table->member("Fields",{VbaValue::string("Clock")}).object;renamed->assign("Name",VbaValue::string("Moment"));
+    assert(renamed->member("DefaultValue",{}).asText()=="TimeSerial(0,0,0)");
+    assert(sql.exec("SELECT definition FROM _la_table_schema WHERE table_name='CalendarDefaults'")&&sql.next());const auto metadata=sql.value(0);sql.finish();
+    assert(sql.exec("UPDATE _la_table_schema SET definition=json_set(definition,'$[0].native_date_default_source','DateSerial(2024,3,1)') WHERE table_name='CalendarDefaults'"));
+    error([&]{(void)table->member("Fields",{VbaValue::string("Stamp")}).object->member("DefaultValue",{});},3251);
+    sql.prepare("UPDATE _la_table_schema SET definition=? WHERE table_name='CalendarDefaults'");sql.addBindValue(metadata);assert(sql.exec());sql.finish();
+    assert(table->member("Fields",{VbaValue::string("Stamp")}).object->member("DefaultValue",{}).asText()=="DateSerial(2024,2,28)");
 }
 void testNativeDateRelations() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-relations");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("PRAGMA foreign_keys=ON"));auto database=linaccess::makeDaoDatabase(db);
@@ -4405,7 +4423,7 @@ void testNativeDateDefaults() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-defaults");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);auto database=linaccess::makeDaoDatabase(db);auto table=database->member("CreateTableDef",{VbaValue::string("DateRows")}).object;
     auto id=table->member("CreateField",{VbaValue::string("ID"),VbaValue::integer(4)}).object;id->assign("Attributes",VbaValue::longInteger(16));table->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});
     for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Today","Date()"},{"Moment","= Now ( )"},{"Clock","Time()"},{"Fixed","= #2026-11-08#"}}) {auto field=table->member("CreateField",{VbaValue::string(item.first),VbaValue::integer(8)}).object;field->assign("DefaultValue",VbaValue::string(item.second));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
-    assert(table->member("Fields",{VbaValue::string("Moment")}).object->member("DefaultValue",{}).asText()=="Now()");const auto before=QDateTime::currentDateTime();database->member("Execute",{VbaValue::string("INSERT INTO DateRows DEFAULT VALUES")});const auto after=QDateTime::currentDateTime();
+    assert(table->member("Fields",{VbaValue::string("Moment")}).object->member("DefaultValue",{}).asText()=="= Now ( )");const auto before=QDateTime::currentDateTime();database->member("Execute",{VbaValue::string("INSERT INTO DateRows DEFAULT VALUES")});const auto after=QDateTime::currentDateTime();
     assert(sql.exec("SELECT Today,Moment,Clock,Fixed FROM DateRows") && sql.next());const auto today=sql.value(0).toString();const auto moment=QDateTime::fromString(sql.value(1).toString(),"yyyy-MM-dd HH:mm:ss");const auto clock=sql.value(2).toString();assert(today==before.date().toString(Qt::ISODate)+" 00:00:00" || today==after.date().toString(Qt::ISODate)+" 00:00:00");assert(moment.isValid() && moment.toSecsSinceEpoch()>=before.toSecsSinceEpoch() && moment.toSecsSinceEpoch()<=after.toSecsSinceEpoch());assert(clock.startsWith("1899-12-30 ") && QTime::fromString(clock.mid(11),"HH:mm:ss").isValid());assert(sql.value(3).toString()=="2026-11-08 00:00:00");sql.finish();
     auto rows=database->member("OpenRecordset",{VbaValue::string("DateRows")}).object;rows->member("AddNew",{});assert(rows->item("Today").kind==VbaValue::Kind::Date && rows->item("Moment").kind==VbaValue::Kind::Date && rows->item("Clock").kind==VbaValue::Kind::Date);const auto frozen=linaccess::sqlFieldValue(rows->item("Moment"),"DATETIME").toString();rows->member("Update",{});assert(sql.exec("SELECT Moment FROM DateRows WHERE ID=2") && sql.next() && sql.value(0).toString()==frozen);sql.finish();rows->member("AddNew",{});rows->assign("Moment",VbaValue{});rows->member("Update",{});assert(sql.exec("SELECT Moment FROM DateRows WHERE ID=3") && sql.next() && sql.value(0).isNull());sql.finish();
     const auto literals=linaccess::nativeTableLiteralDefaults(db,"DateRows");assert(!literals.contains("moment") && literals.value("fixed").toString()=="2026-11-08 00:00:00");const auto dates=linaccess::nativeTableDateDefaults(db,"DateRows");assert(dates.size()==4 && !dates.contains("id"));assert(sql.exec("SELECT value FROM _la_counter32_sequences WHERE table_name='DateRows'") && sql.next() && sql.value(0).toInt()==3);sql.finish();

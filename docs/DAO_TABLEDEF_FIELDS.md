@@ -650,3 +650,24 @@ values. A rule tightening against existing rows fails atomically.
 Existing held schema-field invalidation is preserved. Full original
 expression text preservation and general Access 11.0 reference semantics
 remain open.
+
+## Authored native Date default expressions
+
+Canonical native Date fields now retain the exact supported authored
+literal, clock or constant DateSerial/TimeSerial default expression
+in separate owned metadata (up to 255 UTF-16 units). DAO field metadata
+and the native field designer can recover that spelling, including
+an optional equals sign and whitespace, rather than only the normalized
+SQL literal or clock name. The metadata is accepted only when the
+expression re-compiles to the actual physical default with the same
+canonical date/time value or the same owned clock. A mismatch refuses
+the declaration rather than reporting or executing an invented default.
+
+Previously saved projects lacking this optional property retain their
+existing normalized DefaultValue. The physical stored default is
+still authoritative for inserting new rows and reconstructing schemas;
+an unrelated field edit does not silently rewrite the expression.
+Same-value edited spellings, rename, old rows, rule rollback, genuine
+tampered-metadata refusal and restored metadata are exercised by actual
+DAO tests. The scope does not preserve arbitrary imported default
+expressions or provide a live Access 2003 property-string oracle.
