@@ -777,7 +777,7 @@ public:
         for(int i=0;i<primary.count();++i) {
             const auto field=primary.fieldName(i);const auto at=column(field);
             if(observed[at].isNull())throw VbaRuntimeError(3251,"DAO: Form row primary key value unavailable");
-            protectedKeys.insert(field.toCaseFolded());formKeyFields_.append(quote(field));formKeyValues_.append(observed[at]);
+            protectedKeys.insert(field.toCaseFolded());formKeyNames_.append(field);formKeyFields_.append(quote(field));formKeyValues_.append(observed[at]);
         }
         for(const auto& name:columns) {
             const auto key=name.toCaseFolded();
@@ -832,6 +832,39 @@ public:
         proof.addBindValue(id);for(const auto& value:keyBindings)proof.addBindValue(value);if(!proof.exec())queryFailure(proof);
         if(!proof.next())throw VbaRuntimeError(3197,"DAO: Form row key changed during Update");proof.finish();
         DaoFormAddedRow result{id,data_->rows.first()};if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;return result;
+    }
+    void deleteScopedFormRow(const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows) {
+        checkTransaction();if(!formRow_||mode_!=Mode::Browse||data_->cursors.size()!=1)throw VbaRuntimeError(3251,"DAO: No direct form row deletion source");
+        if(loadedIds.size()!=loadedRows.size()||loadedIds.isEmpty()||loadedIds.size()>10000)throw VbaRuntimeError(3251,"DAO: Form deletion membership unavailable");
+        QSet<qlonglong> seen;for(const auto& item:loadedIds){bool valid=false;const auto id=item.toLongLong(&valid);if(!valid||seen.contains(id))throw VbaRuntimeError(3251,"DAO: Form deletion requires unique loaded identities");seen.insert(id);}
+        if(!seen.contains(*formRow_))throw VbaRuntimeError(3251,"DAO: Form deletion row was not loaded");
+        if(!sqlite3_get_autocommit(data_->workspace->connection))throw VbaRuntimeError(3251,"DAO: Direct form row Delete requires no enclosing transaction");
+        QSqlQuery control(db_);const auto point="la_form_dao_delete_"+QUuid::createUuid().toString(QUuid::Id128);
+        if(!control.exec("SAVEPOINT "+point))queryFailure(control);bool committed=false;
+        const auto rollback=qScopeGuard([&]{if(!committed){control.exec("ROLLBACK TO "+point);control.exec("RELEASE "+point);}});
+        member("Delete",{});
+        if(!data_->rows.isEmpty()||!data_->ids.isEmpty())throw VbaRuntimeError(3197,"DAO: Form rowid replaced during Delete");
+        QVariantList keyBindings;const auto keyPredicate=observedRecordPredicate(formKeyFields_,formKeyValues_,keyBindings);
+        QSqlQuery proof(db_);if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE 1"+keyPredicate))queryFailure(proof);
+        for(const auto& value:keyBindings)proof.addBindValue(value);if(!proof.exec())queryFailure(proof);
+        if(proof.next())throw VbaRuntimeError(3197,"DAO: Form row primary key replaced during Delete");
+        if(proof.lastError().isValid())queryFailure(proof);proof.finish();
+        // Direct change counts do not include cascades or trigger effects.
+        // This form adapter removes one member only: prove that every
+        // other loaded row still has its original exact physical/key tuple
+        // before publishing, otherwise roll back the whole deletion.
+        SqliteExecutionBudget budget(db_);
+        for(qsizetype i=0;i<loadedIds.size();++i) {
+            const auto id=loadedIds[i].toLongLong();if(id==*formRow_)continue;
+            const auto& row=loadedRows[i];if(row.size()!=data_->columns.size())throw VbaRuntimeError(3251,"DAO: Form loaded projection unavailable");
+            QVariantList keys,bindings;for(const auto& name:formKeyNames_){const auto value=row.value(column(name));if(value.isNull())throw VbaRuntimeError(3251,"DAO: Form loaded primary key unavailable");keys.append(value);}
+            const auto predicate=observedRecordPredicate(formKeyFields_,keys,bindings);
+            if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+predicate))queryFailure(proof);
+            proof.addBindValue(id);for(const auto& value:bindings)proof.addBindValue(value);if(!proof.exec())queryFailure(proof);
+            if(!proof.next()){if(proof.lastError().isValid())queryFailure(proof);throw VbaRuntimeError(3197,"DAO: Another loaded form row was deleted or rekeyed; Delete rolled back");}
+            proof.finish();
+        }
+        if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;
     }
     bool catalogOpen() const {return catalogued_&&!closed_;}
     const std::optional<QString>& catalogName() const {return openingName_;}
@@ -1165,7 +1198,11 @@ public:
             QVariantList originalValues;const auto observed=optimisticPredicate(data_->rows[position_],originalValues);
             require(query.prepare("DELETE FROM main." + quote(source_) + " WHERE "+data_->rowIdentity+"=?"+queryPredicate()+observed), "DAO: Delete prepare failed");
             query.addBindValue(deletedId);for(const auto& value:originalValues)query.addBindValue(value);
-            if(!query.exec())queryFailure(query);
+            if(!query.exec()) {
+                if(query.lastError().text().contains("foreign key constraint",Qt::CaseInsensitive))
+                    throw VbaRuntimeError(3200,"DAO: Related records prevent deletion");
+                queryFailure(query);
+            }
             if(query.numRowsAffected()!=1)throw VbaRuntimeError(3197,"DAO: Record changed before Delete; Requery required");
             for(const auto& cursor:affected) {cursor->deleted_=neighbors;cursor->emptyBoundary_=0;}
             reload(false);
@@ -5193,6 +5230,11 @@ std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QStri
 }
 DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form add buffer required");return native->updateScopedFormRow(previousIds);
+}
+void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid,const QStringList& columns,const QVariantList& observed,
+    const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows) {
+    auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,rowid);
+    recordset->beginFormRowEdit(columns,observed);recordset->member("CancelUpdate",{});recordset->deleteScopedFormRow(loadedIds,loadedRows);
 }
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
                                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids) {

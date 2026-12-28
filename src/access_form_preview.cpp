@@ -694,6 +694,7 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::recordsetSnapshot() {
 void AccessFormPreview::checkLiveRecordsetEditSource(bool adding) const {
     using linaccess::VbaRuntimeError;
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
+    if(formRecordsetDeletedOrdinal_)throw VbaRuntimeError(3167,"Current form Recordset row was deleted");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||(!adding&&!layout_.allowEdits)||(adding&&!layout_.allowAdditions)||
        !directTable_||layout_.nativeQueryUpdateOnly||layout_.dataEntry||linkedSubform_||!subforms_.isEmpty()||dataTruncated_||
        currentRecordIndex_<0||(!adding&&currentRecordIndex_==0)||(adding&&currentRecordIndex_==0&&!recordRows_.isEmpty())||
@@ -754,6 +755,25 @@ void AccessFormPreview::cancelLiveRecordsetEdit() {
     // Discard only the separately staged DAO buffer. Never save or undo
     // a user's unrelated bound-control edits as a side effect.
     formRecordsetEditor_.reset();formRecordsetEditSnapshot_.reset();formRecordsetEditIndex_=0;formRecordsetAdding_=false;
+}
+void AccessFormPreview::deleteLiveRecordsetCurrent() {
+    using linaccess::VbaRuntimeError;
+    if(formRecordsetEditor_)throw VbaRuntimeError(2501,"Complete or cancel the live DAO buffer before deletion");
+    if(!layout_.allowDeletions)throw VbaRuntimeError(2046,"Form Recordset deletion is disabled");
+    checkLiveRecordsetEditSource();const int index=currentRecordIndex_;const auto snapshot=recordsetSnapshot();
+    bool valid=false;const auto id=rowIds_.at(index-1).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3251,"Form row identity unavailable");
+    linaccess::deleteDaoFormRow(db_,physicalFormTable_,id,dataColumns_,recordRows_.at(index-1),rowIds_,recordRows_);
+    // Keep an explicit deleted cursor position, not a different stored row
+    // or the new-entry slot. The next actual navigation clears the marker.
+    recordRows_.removeAt(index-1);rowIds_.removeAt(index-1);formRecordsetDeletedOrdinal_=index;currentRecordIndex_=-1;
+    formRecordsetNoMatch_.reset();
+    {
+        const QSignalBlocker blocked(recordSelector_);recordSelector_->removeItem(index);
+        for(int i=index;i<recordSelector_->count();++i)recordSelector_->setItemText(i,"Datensatz "+QString::number(i));
+        recordSelector_->setCurrentIndex(-1);
+    }
+    linaccess::refreshDaoSnapshot(snapshot,dataColumns_,dataTypes_,recordRows_,rowIds_,{});
+    loadRecord();if(status_)status_->setText("Datensatz gelöscht. Wählen Sie einen anderen Datensatz.");
 }
 QString AccessFormPreview::controlMemberName(const QString& name) const {
     if (controls_.contains(name.toCaseFolded())) return name;
@@ -2491,7 +2511,7 @@ void AccessFormPreview::applyControlStates() {
         const auto boundColumn=columnIndex(control.controlSource,dataColumns_);
         const bool generated=boundColumn>=0 && generators.contains(dataColumns_[boundColumn].toCaseFolded());
         const bool parentReadOnly=control.optionGroupIndex>=0 && controls_.value(layout_.controls[control.optionGroupIndex].name.toCaseFolded()) && controls_.value(layout_.controls[control.optionGroupIndex].name.toCaseFolded())->property("la_access_input_readonly").toBool();
-        const bool readOnly=(linkedSubform_ && !linkedSubform_->editExisting) || parentReadOnly || generated || (bound && generatorMetadataFailed) || layout_.kind==linaccess::AccessDocumentKind::Report || control.locked || control.controlSource.startsWith('=') || (bound && (!directTable_ || (currentRecordIndex_==0 && !layout_.allowAdditions) || (currentRecordIndex_>0 && !layout_.allowEdits && !dirty_)));
+        const bool readOnly=(linkedSubform_ && !linkedSubform_->editExisting) || parentReadOnly || generated || (bound && generatorMetadataFailed) || layout_.kind==linaccess::AccessDocumentKind::Report || control.locked || control.controlSource.startsWith('=') || (bound && (!directTable_ || formRecordsetDeletedOrdinal_ || (currentRecordIndex_==0 && !layout_.allowAdditions) || (currentRecordIndex_>0 && !layout_.allowEdits && !dirty_)));
         widget->setProperty("la_access_input_readonly",readOnly);
         if (auto* line=qobject_cast<QLineEdit*>(widget)) {
             const bool password=control.inputMask.compare("Password",Qt::CaseInsensitive)==0;
@@ -2608,7 +2628,7 @@ void AccessFormPreview::loadRecords() {
     if(linkedSubform_) {layout_.allowAdditions=linkedSubform_->addNew && linkedValue_.has_value();layout_.allowDeletions=linkedSubform_->deleteExisting && linkedValue_.has_value();}
     reportAggregateValues_.clear();loadedReportSourceSql_.clear();
     if (reportPageView_) reportPageView_->setProperty("la_report_pages_valid",false);
-    recordsetSnapshot_.reset();formRecordsetNoMatch_.reset();
+    recordsetSnapshot_.reset();formRecordsetNoMatch_.reset();formRecordsetDeletedOrdinal_.reset();
     const bool wasNew = initialized_ && currentRecordIndex_ == 0 && directTable_ && dataSourceAvailable_ && layout_.kind==linaccess::AccessDocumentKind::Form && layout_.allowAdditions;
     const auto oldId = currentRecordIndex_ > 0 && currentRecordIndex_ <= rowIds_.size()
         ? rowIds_[currentRecordIndex_-1] : QVariant{};
@@ -3089,6 +3109,7 @@ void AccessFormPreview::setFilterState(const QString& filter,bool enabled) {
 }
 
 void AccessFormPreview::loadRecord() {
+    if(currentRecordIndex_>=0)formRecordsetDeletedOrdinal_.reset();
     clearRecordSelection(); bufferedTextControls_.clear(); recordFieldEdits_.clear();
     for(const auto& widget:controls_)if(qobject_cast<QComboBox*>(widget.data()))widget->setProperty("la_not_in_list_attempt",QVariant{});
     if(currentRecordIndex_==0 && directTable_ && dataSourceAvailable_ && layout_.allowAdditions) {
@@ -3428,6 +3449,7 @@ bool AccessFormPreview::saveRecord() {
     return true;
 }
 bool AccessFormPreview::saveOwnRecord() {
+    if(formRecordsetDeletedOrdinal_) return !dirty_;
     if (currentRecordIndex_==0 && !layout_.allowAdditions) return !dirty_;
     if (!commitControls()) return false;
     if (!dirty_) return true;
@@ -3794,7 +3816,7 @@ void AccessFormPreview::ensureWritableControl(std::string_view name) const {
     const auto key = QString::fromUtf8(name.data(),name.size());
     for (const auto& control : layout_.controls)
         if (control.name.compare(key,Qt::CaseInsensitive)==0 &&
-            (control.controlSource.startsWith('=') || (!control.controlSource.isEmpty() && (!directTable_ || (currentRecordIndex_==0 && !layout_.allowAdditions)))))
+            (control.controlSource.startsWith('=') || (!control.controlSource.isEmpty() && (!directTable_ || formRecordsetDeletedOrdinal_ || (currentRecordIndex_==0 && !layout_.allowAdditions)))))
             throw linaccess::VbaRuntimeError(2448,"Bound control is read-only");
     if(!loading_ && directTable_ && currentRecordIndex_>0) {
         const auto generators=protectedFormFields();
@@ -3834,6 +3856,11 @@ void AccessFormPreview::setField(std::string_view name, std::optional<std::strin
 
 linaccess::VbaValue AccessFormPreview::getFieldValue(std::string_view name) const {
     const auto key=QString::fromUtf8(name.data(),name.size());
+    if(formRecordsetDeletedOrdinal_&&!loading_) {
+        bool bound=columnIndex(key,dataColumns_)>=0;
+        for(const auto& control:layout_.controls)if(control.name.compare(key,Qt::CaseInsensitive)==0) {bound=columnIndex(control.controlSource,dataColumns_)>=0;break;}
+        if(bound)throw linaccess::VbaRuntimeError(3167,"Current form record was deleted");
+    }
     if(const auto found=reportRunningValues_.constFind(key.toCaseFolded());found!=reportRunningValues_.cend()) {
         const int row=currentRecordIndex_-1;
         if(row>=0 && row<found->size()) return *(*found)[row];

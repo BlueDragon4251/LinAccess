@@ -94,6 +94,7 @@ private:
     std::shared_ptr<linaccess::VbaObject> checkedLiveRecordsetEditor();
     void updateLiveRecordsetEdit();
     void cancelLiveRecordsetEdit();
+    void deleteLiveRecordsetCurrent();
     void checkLiveRecordsetEditSource(bool adding=false) const;
     linaccess::VbaValue evalExpression(std::string_view expression);
     static bool supportsControlFont(const linaccess::AccessVisualControl& control);
@@ -288,6 +289,7 @@ private:
     int formRecordsetEditIndex_{};bool formRecordsetAdding_{};
     std::weak_ptr<linaccess::VbaObject> formRecordsetLastModifiedSnapshot_;
     std::optional<linaccess::VbaValue> formRecordsetLastModified_;
+    std::optional<int> formRecordsetDeletedOrdinal_;
     std::weak_ptr<linaccess::VbaObject> formRecordsetNoMatch_;
     int renderedControls_{};
     bool dataSourceAvailable_{};

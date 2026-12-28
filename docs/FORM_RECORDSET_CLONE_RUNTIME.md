@@ -220,3 +220,79 @@ Final four existing Release CTests passed in 99.35 s:
 mainwindow_documents 48.20, form_current_record 2.24, dao_execution 12.73,
 access_2003_layouts 36.17. All four original MDB/Bridge fixture checksums
 match; no additional CTest or catalogue count. F160/F055 remain broader.
+
+## Programmatic direct live Recordset Delete and deleted position
+
+A clean writable direct physical-table form with AllowEdits and
+AllowDeletions and a proven non-NULL primary key can now use explicit
+Recordset.Delete. It uses the isolated real one-row DAO cursor and checks
+the entire original raw observation, then performs the existing native DAO
+Delete in a checked savepoint. Both hidden row identity and original logical
+key must disappear, so a trigger that replaces the row (even at a different
+rowid) causes rollback. A foreign-key constraint blocks deletion with 3200;
+stale data with 3197. Pending control and DAO drafts are refused, not
+silently discarded or saved, and enclosing transactions remain outside
+the current direct form mutation contract.
+
+Unlike the interactive form deletion command, this is a programmatic DAO
+operation: no UI confirmation or fabricated Form_Delete / BeforeDelConfirm /
+AfterDelConfirm events. The live snapshot removes the one physically
+deleted row, preserves other loaded membership and surviving bookmarks, and
+marks a deleted current position with no selected record. The native form
+shows a deletion status and bound controls are not editable. Recordset field
+reads, Bookmark, AbsolutePosition and Move 0 refuse with 3167; BOF/EOF
+remain false on Delete itself. MoveNext, MovePrevious and relative Move from
+the deleted ordinal navigate the retained next/previous stored row.
+Absolute existing bookmarks and the native selector may also navigate.
+No row is silently selected; normal Current events run only on subsequent
+navigation. An independently held snapshot clone on a removed row has no
+current row, while surviving clone positions and tokens are retained.
+The existing bounded form navigation policy still refuses out-of-range
+movement (2105) instead of introducing a general BOF/EOF placement model;
+Requery clears the deleted position and refreshes source membership.
+
+This follows the documented distinction between DAO Delete and ordinary
+form record deletion, including an explicit next movement. References:
+[Access 2003 Form.Recordset](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173231(v=office.11)),
+[later DAO Delete documentation](https://learn.microsoft.com/en-us/office/vba/access/concepts/data-access-objects/delete-a-record-from-a-dao-recordset)
+and [later DAO EOF documentation](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-eof-property-dao).
+The native deleted-position display, retained snapshot and event timing are
+measured here, not claimed as an Access 11.0 executable comparison.
+
+The actual form regression uses two physical SQLite connections, genuine VBA
+Me.Recordset.Delete, bound controls, a real foreign-key constraint, and
+triggers replacing the row at the same rowid and at a different rowid with
+the same logical key. Both replacements roll back, proven by independent
+peer reads. It covers peer conflict before deletion, clean current refresh,
+pending user/DAO draft refusal, deleted field/marker/old bookmark, surviving
+and removed clones, MoveNext and negative relative movement, current-event
+audit, no synthetic form-confirmation events, blocked outer Workspace
+transaction, foreign-key refusal, and deletion of the last row followed by
+empty Requery. Initial two CTests passed in 18.87 s; final four existing
+Release CTests passed in 117.77 s: mainwindow_documents 60.20,
+form_current_record 2.84, dao_execution 13.80, access_2003_layouts 40.92.
+All four original MDB/Bridge fixture checksums match.
+F160/F055 remain broader (query/linked/outer transaction and exact native
+event/reference parity), no new CTest or catalogue count.
+
+### Single-member deletion boundary
+
+SQLite's direct affected-row count excludes trigger and foreign-key side
+effects ([SQLite changes documentation](https://www.sqlite.org/c3ref/changes.html)).
+Because this native adapter removes just one loaded form member, the same
+Delete savepoint now also proves every other loaded row's hidden rowid and
+exact non-NULL primary-key tuple before publishing. Another loaded identity
+that disappeared or was rekeyed causes 3197 and rollback of the complete
+mutation. This does not equate any auxiliary write with a membership change;
+unloaded rows or unrelated audit-table effects are not used to invent new
+form rows. Non-key values of other loaded rows are not refreshed by Delete.
+
+The actual disposable self-referencing ON DELETE CASCADE fixture contains
+a parent, child and unrelated row. Direct parent Delete safely refuses
+and an independent peer verifies all three original values and identities
+survive. Both child and unrelated bookmarks remain usable in the live form.
+This does not claim general multi-member cascade reconciliation or full
+Access 2003 relationship parity. Final expanded four Release CTests passed
+in 96.21 s (mainwindow_documents 45.98, form_current_record 1.98,
+dao_execution 11.38, access_2003_layouts 36.85); all original fixture hashes
+remain unchanged.

@@ -311,6 +311,153 @@ End Sub
     peer.close();db.close();
 }
 
+static void testNativeLiveRecordsetDelete() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-delete.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","direct-form-delete");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","direct-form-delete-peer");peer.setDatabaseName(path);assert(peer.open());
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("PRAGMA foreign_keys=ON"));
+    assert(sql.exec("CREATE TABLE delete_rows(id INTEGER PRIMARY KEY,qty INTEGER)"));assert(sql.exec("INSERT INTO delete_rows VALUES(1,10),(2,20),(3,30),(4,40)"));
+    assert(sql.exec("CREATE TABLE delete_children(id INTEGER PRIMARY KEY,parent INTEGER REFERENCES delete_rows(id))"));assert(sql.exec("INSERT INTO delete_children VALUES(1,1)"));
+    assert(sql.exec("CREATE TRIGGER replace_deleted AFTER DELETE ON delete_rows WHEN OLD.id=4 BEGIN INSERT INTO delete_rows VALUES(4,99); END"));
+    assert(sql.exec("CREATE TABLE delete_events(event TEXT,id INTEGER)"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="delete_rows"
+OrderBy ="id ASC"
+OrderByOn =-1
+AllowEdits =-1
+AllowAdditions =0
+AllowDeletions =-1
+OnCurrent ="[Event Procedure]"
+OnDelete ="[Event Procedure]"
+BeforeDelConfirm ="[Event Procedure]"
+AfterDelConfirm ="[Event Procedure]"
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Form_Current()
+CurrentDb.Execute "INSERT INTO delete_events VALUES('current'," & CLng(Me.id) & ")"
+End Sub
+Sub Form_Delete(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO delete_events VALUES('delete',0)"
+End Sub
+Sub Form_BeforeDelConfirm(Cancel As Integer, Response As Integer)
+CurrentDb.Execute "INSERT INTO delete_events VALUES('beforeconfirm',0)"
+End Sub
+Sub Form_AfterDelConfirm(Status As Integer)
+CurrentDb.Execute "INSERT INTO delete_events VALUES('afterconfirm',0)"
+End Sub
+Sub DeleteOne()
+Me.Recordset.Delete
+End Sub
+)VBA";
+    AccessFormPreview form("direct DAO form delete",source,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,hold=root->member("RecordsetClone",{}).object,removed=root->member("RecordsetClone",{}).object;
+    auto* selector=form.findChild<QComboBox*>("access-record-selector");auto* qty=form.findChild<QLineEdit*>("access-control-qty");auto* status=form.findChild<QLabel*>("access-record-status");assert(selector&&qty&&status);
+    const auto expect=[](int code,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}if(actual!=code)qWarning("Direct Delete expected %d, observed %d",code,actual);assert(actual==code);};
+    const auto count=[&](int n){assert(other.exec("SELECT count(*) FROM delete_rows")&&other.next()&&other.value(0).toInt()==n);other.finish();};
+    assert(form.hasDataSource()&&root->item("id").asNumber()==1);live->member("MoveLast",{});
+    expect(3197,[&]{live->member("Delete",{});});count(4);assert(root->item("id").asNumber()==4&&root->item("qty").asNumber()==40);
+    assert(other.exec("SELECT qty FROM delete_rows WHERE id=4")&&other.next()&&other.value(0).toInt()==40);other.finish();
+    // Drop the replacement trigger before testing the ordinary path, then
+    // use an actual Requery to establish the refreshed source schema.
+    assert(sql.exec("DROP TRIGGER replace_deleted"));sql.finish();root->member("Requery",{});
+    hold=root->member("RecordsetClone",{}).object;removed=root->member("RecordsetClone",{}).object;
+    live->member("MoveFirst",{});live->member("MoveNext",{});assert(root->item("id").asNumber()==2);
+    removed->member("MoveFirst",{});removed->member("MoveNext",{});const auto removedBookmark=removed->member("Bookmark",{});
+    hold->member("MoveFirst",{});hold->member("Move",{VbaValue::longInteger(2)});const auto survivingBookmark=hold->member("Bookmark",{});assert(hold->item("id").asNumber()==3);
+    root->objectMember("qty",{}).object->assign("Value",VbaValue::longInteger(21));expect(2501,[&]{live->member("Delete",{});});assert(form.hasUnsavedChanges());root->member("Undo",{});
+    live->member("Edit",{});expect(2501,[&]{live->member("Delete",{});});live->member("CancelUpdate",{});
+    assert(other.exec("UPDATE delete_rows SET qty=22 WHERE id=2"));other.finish();expect(3197,[&]{live->member("Delete",{});});count(4);assert(root->item("qty").asNumber()==20);
+    live->member("Move",{VbaValue::longInteger(0)});assert(root->item("qty").asNumber()==22);
+    assert(sql.exec("DELETE FROM delete_events"));sql.finish();
+    std::vector<VbaValue> none;const auto actual=form.executeProcedure("DeleteOne",none);assert(actual.status==VbaExecutionStatus::Completed);
+    count(3);assert(live->member("RecordCount",{}).asNumber()==3&&!live->member("BOF",{}).truthy()&&!live->member("EOF",{}).truthy());
+    assert(selector->currentIndex()==-1&&qty->isReadOnly()&&status->text().contains("gelöscht")&&!form.hasUnsavedChanges());
+    expect(3167,[&]{live->item("qty");});expect(3167,[&]{live->member("Bookmark",{});});expect(3167,[&]{live->member("Move",{VbaValue::longInteger(0)});});
+    expect(3167,[&]{root->item("qty");});expect(2448,[&]{root->objectMember("qty",{}).object->assign("Value",VbaValue::longInteger(99));});
+    expect(3159,[&]{live->assign("Bookmark",removedBookmark);});
+    assert(hold->item("id").asNumber()==3&&hold->member("Bookmark",{}).bytes==survivingBookmark.bytes);
+    assert(removed->member("RecordCount",{}).asNumber()==3);expect(3021,[&]{removed->item("id");});
+    assert(sql.exec("SELECT count(*) FROM delete_events")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
+    live->member("MoveNext",{});assert(root->item("id").asNumber()==3&& !qty->isReadOnly());
+    assert(sql.exec("SELECT count(*) FROM delete_events WHERE event='current' AND id=3")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    live->member("Delete",{});live->member("Move",{VbaValue::longInteger(-1)});assert(root->item("id").asNumber()==1);count(2);
+    expect(3200,[&]{live->member("Delete",{});});count(2);assert(root->item("id").asNumber()==1);
+    // Outer transactions are explicitly refused, not committed by a form savepoint.
+    hold->member("Close",{});hold.reset();removed->member("Close",{});removed.reset();
+    auto workspace=makeDaoEngine(db);workspace->member("BeginTrans",{});expect(3251,[&]{live->member("Delete",{});});count(2);workspace->member("Rollback",{});root->member("Requery",{});
+    assert(sql.exec("DELETE FROM delete_children"));sql.finish();live->member("MoveFirst",{});live->member("Delete",{});live->member("MoveNext",{});assert(root->item("id").asNumber()==4);
+    live->member("Delete",{});count(0);
+    assert(live->member("RecordCount",{}).asNumber()==0&&!live->member("BOF",{}).truthy()&&!live->member("EOF",{}).truthy());
+    expect(2105,[&]{live->member("MoveNext",{});});root->member("Requery",{});
+    assert(root->member("Recordset",{}).object->member("BOF",{}).truthy()&&root->member("Recordset",{}).object->member("EOF",{}).truthy());
+    assert(sql.exec("SELECT count(*) FROM delete_events WHERE event IN ('delete','beforeconfirm','afterconfirm')")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
+    assert(form.close());
+    // A replacement may reuse the logical key at a different hidden rowid.
+    // The checked physical deletion must roll back this trigger as well.
+    assert(sql.exec("CREATE TABLE delete_keys(keytext TEXT PRIMARY KEY,qty INTEGER)"));
+    assert(sql.exec("INSERT INTO delete_keys(rowid,keytext,qty) VALUES(10,'A',10),(20,'B',20)"));
+    assert(sql.exec("CREATE TRIGGER replace_logical AFTER DELETE ON delete_keys WHEN OLD.keytext='A' BEGIN INSERT INTO delete_keys(rowid,keytext,qty) VALUES(99,'A',99); END"));sql.finish();
+    const QByteArray keyLayout=R"FORM(Begin Form
+RecordSource ="delete_keys"
+OrderBy ="keytext ASC"
+OrderByOn =-1
+Begin Section
+Begin TextBox
+Name ="keytext"
+ControlSource ="keytext"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview keyed("logical rekey delete",keyLayout,{},db);keyed.show();QApplication::processEvents();auto keyedRoot=makePreviewFormObject(keyed);
+    assert(keyed.hasDataSource()&&keyedRoot->item("keytext").asText()=="A");
+    expect(3197,[&]{keyedRoot->member("Recordset",{}).object->member("Delete",{});});
+    assert(other.exec("SELECT rowid,qty FROM delete_keys WHERE keytext='A'")&&other.next()&&other.value(0).toInt()==10&&other.value(1).toInt()==10);other.finish();
+    assert(keyedRoot->item("qty").asNumber()==10&&keyed.close());
+    // Direct SQLite change count excludes cascades. The adapter only
+    // removes one cached member, so a cascade to another loaded identity
+    // must roll back rather than leave a ghost record in the form.
+    assert(sql.exec("CREATE TABLE cascade_rows(id INTEGER PRIMARY KEY,parent INTEGER REFERENCES cascade_rows(id) ON DELETE CASCADE,qty INTEGER)"));
+    assert(sql.exec("INSERT INTO cascade_rows VALUES(1,NULL,10),(2,1,20),(3,NULL,30)"));sql.finish();
+    auto cascadeLayout=source;cascadeLayout.replace("delete_rows","cascade_rows");AccessFormPreview cascade("cascade delete",cascadeLayout,{},db);
+    cascade.show();QApplication::processEvents();auto cascadeRoot=makePreviewFormObject(cascade),cascadeLive=cascadeRoot->member("Recordset",{}).object,cascadeClone=cascadeRoot->member("RecordsetClone",{}).object;
+    assert(cascade.hasDataSource()&&cascadeRoot->item("id").asNumber()==1);
+    cascadeClone->member("MoveFirst",{});cascadeClone->member("MoveNext",{});const auto childMark=cascadeClone->member("Bookmark",{});
+    cascadeClone->member("MoveNext",{});const auto unrelatedMark=cascadeClone->member("Bookmark",{});
+    expect(3197,[&]{cascadeLive->member("Delete",{});});
+    assert(other.exec("SELECT id,qty FROM cascade_rows ORDER BY id")&&other.next()&&other.value(0).toInt()==1&&other.value(1).toInt()==10&&other.next()&&other.value(0).toInt()==2&&other.value(1).toInt()==20&&other.next()&&other.value(0).toInt()==3&&other.value(1).toInt()==30&&!other.next());other.finish();
+    assert(cascadeRoot->item("id").asNumber()==1&&cascadeLive->member("RecordCount",{}).asNumber()==3);
+    cascadeLive->assign("Bookmark",childMark);assert(cascadeRoot->item("id").asNumber()==2);
+    cascadeLive->assign("Bookmark",unrelatedMark);assert(cascadeRoot->item("id").asNumber()==3&&cascadeClone->item("id").asNumber()==3);assert(cascade.close());
+    peer.close();db.close();
+}
+
 static void testWholeRecordValidation(QSqlDatabase db) {
     using namespace linaccess;
     auto database=makeDaoDatabase(db),table=database->member("CreateTableDef",{VbaValue::string("validated_records")}).object;
@@ -428,6 +575,7 @@ int main(int argc,char** argv) {
     testNativeObservedWrites();
     testNativeLiveRecordsetEdit();
     testNativeLiveRecordsetAdd();
+    testNativeLiveRecordsetDelete();
     testWholeRecordValidation(db);
     testGoToRecordBoundaries(db);
     {

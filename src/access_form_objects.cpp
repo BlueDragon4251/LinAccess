@@ -1157,6 +1157,7 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
     }
     static void positionSnapshot(AccessFormPreview& preview,const std::shared_ptr<linaccess::VbaObject>& snapshot) {
         requireSnapshot(preview,snapshot);
+        if(preview.formRecordsetDeletedOrdinal_)throw linaccess::VbaRuntimeError(3167,"Current form Recordset row was deleted");
         if(preview.currentRecordIndex_<1) throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
         snapshot->assign("Bookmark",linaccess::daoBookmarkAt(snapshot,preview.currentRecordIndex_-1));
     }
@@ -1265,7 +1266,7 @@ public:
             auto collection=std::make_shared<LiveFields>(preview,snapshot);
             return arguments.empty() || (arguments.size()==1 && arguments[0].kind==linaccess::VbaValue::Kind::Missing) ? linaccess::VbaValue::reference(collection) : collection->member("Item",arguments);
         }
-        if(key=="edit" || key=="addnew" || key=="update" || key=="cancelupdate" || key=="editmode" || key=="lastmodified") {
+        if(key=="edit" || key=="addnew" || key=="delete" || key=="update" || key=="cancelupdate" || key=="editmode" || key=="lastmodified") {
             if(!arguments.empty())throw linaccess::VbaRuntimeError(450,"Live Recordset edit operation takes no arguments");
             if(key=="editmode")return linaccess::VbaValue::integer(preview.formRecordsetEditor_?(preview.formRecordsetAdding_?2:1):0);
             if(key=="lastmodified") {
@@ -1276,6 +1277,7 @@ public:
             }
             if(key=="edit")preview.beginLiveRecordsetEdit();
             else if(key=="addnew")preview.beginLiveRecordsetAdd();
+            else if(key=="delete")preview.deleteLiveRecordsetCurrent();
             else if(key=="update")preview.updateLiveRecordsetEdit();
             else preview.cancelLiveRecordsetEdit();
             return {};
@@ -1283,11 +1285,16 @@ public:
         if (key=="clone" || key=="recordcount" || key=="bookmarkable") return snapshot->member(name,arguments);
         if (key=="bookmark") {
             if (!arguments.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected bookmark arguments");
+            if(preview.formRecordsetDeletedOrdinal_)throw linaccess::VbaRuntimeError(3167,"Current form Recordset row was deleted");
             return linaccess::daoBookmarkAt(snapshot,preview.currentRecordIndex_-1);
         }
         if(key=="nomatch" || key=="bof" || key=="eof" || key=="absoluteposition") {
             if(!arguments.empty())throw linaccess::VbaRuntimeError(450,"Recordset property takes no arguments");
             if(key=="nomatch")return linaccess::VbaValue::logical(preview.formRecordsetNoMatch_.lock()==snapshot);
+            if(preview.formRecordsetDeletedOrdinal_) {
+                if(key=="absoluteposition")throw linaccess::VbaRuntimeError(3167,"Current form Recordset row was deleted");
+                return linaccess::VbaValue::logical(false); // DAO Delete itself does not move BOF/EOF.
+            }
             if(preview.currentRecordIndex_<1) {
                 if(key!="absoluteposition" && preview.recordRows_.isEmpty())return linaccess::VbaValue::logical(true);
                 throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
@@ -1300,15 +1307,26 @@ public:
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"Form recordset navigation requires a form");
             if(preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(2501,"Complete or cancel the live DAO buffer before moving");
             const auto origin=preview.currentRecordIndex_;
+            const auto deleted=preview.formRecordsetDeletedOrdinal_;
             auto args=arguments;
+            const auto moveFromDeleted=[&](qlonglong distance) {
+                auto& current=checked();requireSnapshot(current,snapshot);
+                if(current.formRecordsetDeletedOrdinal_!=deleted||current.currentRecordIndex_!=origin)
+                    throw linaccess::VbaRuntimeError(2501,"Form position changed while evaluating deleted-row movement");
+                if(distance==0)throw linaccess::VbaRuntimeError(3167,"Current form Recordset row was deleted");
+                const qlonglong target=static_cast<qlonglong>(*deleted)+distance-(distance>0?1:0);
+                if(target<1||target>current.recordRows_.size())throw linaccess::VbaRuntimeError(2105,"Cannot navigate form beyond its stored records");
+                current.selectStoredBookmark(linaccess::daoBookmarkAt(snapshot,target-1));
+            };
             if(find) {
                 if(args.size()!=1)throw linaccess::VbaRuntimeError(450,"Find requires one criterion");
-                if(origin<1 && (key=="findnext"||key=="findprevious"))throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
+                if(origin<1 && (key=="findnext"||key=="findprevious"))throw linaccess::VbaRuntimeError(deleted?3167:3021,"Form recordset has no current stored record");
             } else if(key=="move") {
                 if(args.empty()||args.size()>2||args[0].kind==linaccess::VbaValue::Kind::Missing)throw linaccess::VbaRuntimeError(450,"Move requires Rows and optional StartBookmark");
                 const auto scalar=linaccess::scalarVbaValue(args[0]);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null movement");
                 const auto distance=linaccess::sqlFieldValue(scalar,"INTEGER4").toLongLong();
                 const bool start=args.size()==2&&args[1].kind!=linaccess::VbaValue::Kind::Missing;
+                if(!start&&deleted){moveFromDeleted(distance);return {};}
                 if(!start && distance==0) {
                     auto& current=checked();requireSnapshot(current,snapshot);
                     if(current.currentRecordIndex_!=origin)throw linaccess::VbaRuntimeError(2501,"Form position changed while evaluating recordset refresh");
@@ -1319,6 +1337,7 @@ public:
                 args[0]=linaccess::VbaValue::longInteger(static_cast<std::int32_t>(distance));
             } else {
                 if(!args.empty())throw linaccess::VbaRuntimeError(450,"Move method takes no arguments");
+                if(deleted&&(key=="movenext"||key=="moveprevious")){moveFromDeleted(key=="movenext"?1:-1);return {};}
                 if(origin<1 && (key=="movenext"||key=="moveprevious"))throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
             }
             // Do not move the shared live snapshot while searching. A clone's
@@ -1661,6 +1680,7 @@ public:
         if(key=="currentrecord") {
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"CurrentRecord requires a form");
             if(!preview.dataSourceAvailable_ || preview.layout_.recordSource.trimmed().isEmpty()) throw linaccess::VbaRuntimeError(3251,"CurrentRecord requires an available bound source");
+            if(preview.formRecordsetDeletedOrdinal_)throw linaccess::VbaRuntimeError(3167,"Current form Recordset row was deleted");
             if(preview.currentRecordIndex_>0) return linaccess::VbaValue::longInteger(preview.currentRecordIndex_);
             if(!preview.directTable_ || !preview.layout_.allowAdditions || preview.dataTruncated_) throw linaccess::VbaRuntimeError(3251,"CurrentRecord has no supported current row");
             return linaccess::VbaValue::longInteger(static_cast<std::int32_t>(preview.recordRows_.size()+1));
@@ -1675,7 +1695,10 @@ public:
             (void)preview.recordsetSnapshot();
             return linaccess::VbaValue::reference(std::make_shared<PreviewRecordsetObject>(preview));
         }
-        if (key=="bookmark") return linaccess::daoBookmarkAt(preview.recordsetSnapshot(),preview.currentRecordIndex_-1);
+        if (key=="bookmark") {
+            if(preview.formRecordsetDeletedOrdinal_)throw linaccess::VbaRuntimeError(3167,"Current form Recordset row was deleted");
+            return linaccess::daoBookmarkAt(preview.recordsetSnapshot(),preview.currentRecordIndex_-1);
+        }
         if(key=="orderby" || key=="orderbyon") {
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"OrderBy requires a form");
             return key=="orderby" ? linaccess::VbaValue::string(bytes(preview.orderBy_)) : linaccess::VbaValue::logical(preview.orderByOn_);
