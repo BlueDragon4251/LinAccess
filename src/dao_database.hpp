@@ -25,14 +25,14 @@ std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QStr
     const QStringList& columns,const QVariantList& observed,bool allowProjection=false,
     const QString& membershipPredicate={},const QStringList& stableSortFields={},const QStringList& protectedFields={});
 bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field);
-QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor,const std::function<void()>& verifyLinkedRows={});
+QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor,const std::function<void(bool)>& verifyLinkedRows={});
 struct DaoFormAddedRow {qlonglong rowid{};QVariantList values;};
 std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QString& table,const QStringList& columns,
     const QMap<QString,QVariant>& fixedFields={},const QString& membershipPredicate={});
-DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds,const std::function<void()>& verifyLinkedRows={});
+DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds,const std::function<void(bool)>& verifyLinkedRows={});
 void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid,const QStringList& columns,const QVariantList& observed,
     const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,
-    const QString& membershipPredicate={},const QString& masterPredicate={});
+    const QString& membershipPredicate={},const QString& masterPredicate={},const std::function<void(bool)>& verifyLinkedRows={});
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
                                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids={},
                                         const QString& physicalMetadataSource={},const QStringList& physicalMetadataFields={});

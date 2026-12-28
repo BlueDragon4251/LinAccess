@@ -959,6 +959,7 @@ static void testNativeReadonlyLinkedMasterDaoEdit() {
     assert(sql.exec("CREATE TRIGGER readonly_master_key_move AFTER UPDATE ON readonly_master WHEN NEW.label='move link' BEGIN UPDATE readonly_master SET category='other' WHERE id=NEW.id; END"));
     assert(sql.exec("CREATE TRIGGER readonly_master_child_move AFTER UPDATE ON readonly_master WHEN NEW.label='move readonly child' BEGIN UPDATE readonly_child SET parent_code='other' WHERE k='a:1' AND n=2; END"));
     assert(sql.exec("CREATE TRIGGER readonly_master_insert_move AFTER INSERT ON readonly_master WHEN NEW.label='insert moves child' BEGIN UPDATE readonly_child SET parent_code='other' WHERE k='a:1' AND n=2; END"));
+    assert(sql.exec("CREATE TRIGGER readonly_master_delete_insert AFTER DELETE ON readonly_master WHEN OLD.label='delete creates child' BEGIN INSERT INTO readonly_child VALUES('unexpected',9,OLD.category,'unexpected orphan'); END"));
     assert(sql.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));sql.finish();
     const QJsonObject childDef{{"table","readonly_child"},{"fields",QJsonArray{"k","n","parent_code","note"}}};
     sql.prepare("INSERT INTO _la_objects VALUES('form','Readonly child',?)");sql.addBindValue(QString::fromUtf8(QJsonDocument(childDef).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
@@ -972,6 +973,9 @@ r!id=5
 r!category="vba"
 r!label="VBA master added"
 r.Update
+End Sub
+Sub DeleteMasterViaVba()
+Me.Recordset.Delete
 End Sub
 )VBA";
     AccessFormPreview parent(packet.name,packet.layout,code,db);parent.show();QApplication::processEvents();
@@ -1013,8 +1017,35 @@ End Sub
     std::vector<VbaValue> args;assert(parent.executeProcedure("AddMasterViaVba",args).status==VbaExecutionStatus::Completed);
     assert(parentRoot->item("id").asNumber()==1&&master->member("RecordCount",{}).asNumber()==5&&live->item("n").asNumber()==2);
     master->assign("Bookmark",newBookmark);live=childRoot->member("Recordset",{}).object;
-    assert(parentRoot->item("id").asNumber()==4&&live->member("RecordCount",{}).asNumber()==0&&parent.close());
-    assert(other.exec("SELECT label FROM readonly_master WHERE id=5")&&other.next()&&other.value(0).toString()=="VBA master added");other.finish();peer.close();db.close();
+    assert(parentRoot->item("id").asNumber()==4&&live->member("RecordCount",{}).asNumber()==0);
+    // Deletion of an empty linked master is a single guarded operation.
+    // A trigger cannot introduce an invisible orphan under the deleted key.
+    master->member("Edit",{});master->assignItem("label",VbaValue::string("delete creates child"));master->member("Update",{});
+    error(3197,[&]{master->member("Delete",{});});
+    assert(other.exec("SELECT (SELECT count(*) FROM readonly_master WHERE id=4),(SELECT count(*) FROM readonly_child WHERE k='unexpected')")&&other.next()&&other.value(0).toInt()==1&&other.value(1).toInt()==0);other.finish();
+    assert(master->item("id").asNumber()==4&&live->member("RecordCount",{}).asNumber()==0);
+    master->member("Edit",{});master->assignItem("label",VbaValue::string("delete safely"));master->member("Update",{});
+    const auto deleted=parent.executeProcedure("DeleteMasterViaVba",args);assert(deleted.status==VbaExecutionStatus::Completed);
+    assert(other.exec("SELECT (SELECT count(*) FROM readonly_master WHERE id=4),(SELECT count(*) FROM readonly_child)")&&other.next()&&other.value(0).toInt()==0&&other.value(1).toInt()==3);other.finish();
+    error(3167,[&]{master->item("id");});assert(master->member("RecordCount",{}).asNumber()==4);
+    master->member("MoveFirst",{});assert(parentRoot->item("id").asNumber()==1);live=childRoot->member("Recordset",{}).object;assert(live->member("RecordCount",{}).asNumber()==2);
+    error(3251,[&]{master->member("Delete",{});});verify("readonly saved");
+    assert(other.exec("SELECT label FROM readonly_master WHERE id=5")&&other.next()&&other.value(0).toString()=="VBA master added");other.finish();
+    // A displayed empty child does not prove that every inbound relation
+    // is empty. A genuine enforced cascade to an undisplayed table must
+    // be rejected instead of silently deleting the dependent.
+    assert(sql.exec("PRAGMA foreign_keys=ON"));assert(sql.exec("PRAGMA foreign_keys")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    assert(sql.exec("CREATE TABLE hidden_dependent(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES readonly_master(id) ON DELETE CASCADE)"));
+    assert(sql.exec("INSERT INTO hidden_dependent VALUES(1,3)"));sql.finish();
+    // Schema changes require a fresh form observation, not bypassing
+    // the existing schema-generation guard.
+    parentRoot->member("Requery",{});master=parentRoot->member("Recordset",{}).object;
+    master->member("FindFirst",{VbaValue::string("id=3")});live=childRoot->member("Recordset",{}).object;
+    assert(master->item("id").asNumber()==3&&live->member("RecordCount",{}).asNumber()==0);
+    error(3251,[&]{master->member("Delete",{});});
+    assert(other.exec("SELECT (SELECT count(*) FROM readonly_master WHERE id=3),(SELECT count(*) FROM hidden_dependent WHERE parent_id=3)")&&other.next()&&other.value(0).toInt()==1&&other.value(1).toInt()==1);other.finish();
+    assert(master->item("id").asNumber()==3&&live->member("RecordCount",{}).asNumber()==0);
+    assert(parent.close());peer.close();db.close();
 }
 
 static void testNativeLinkedDaoFirstMaster() {

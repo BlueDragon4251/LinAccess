@@ -896,7 +896,7 @@ public:
     bool formFieldWritable(const QString& name) const {
         return !closed_&&((formRow_&&mode_==Mode::Edit)||(formAdding_&&mode_==Mode::Add))&&formWritableFields_.contains(name.toCaseFolded());
     }
-    DaoFormAddedRow updateScopedFormRow(const QVector<QVariant>& previousIds={},const std::function<void()>& verifyLinkedRows={}) {
+    DaoFormAddedRow updateScopedFormRow(const QVector<QVariant>& previousIds={},const std::function<void(bool)>& verifyLinkedRows={}) {
         checkTransaction();const bool adding=formAdding_&&mode_==Mode::Add;
         if((!adding&&(!formRow_||mode_!=Mode::Edit)) || data_->cursors.size()!=1)throw VbaRuntimeError(3251,"DAO: No direct form row edit");
         QVariantList expectedKey=formKeyValues_;
@@ -915,6 +915,7 @@ public:
                 *data_=original;pending_=pending;editObservation_=observation;changed_=changed;chunkFields_=chunks;position_=position;
                 lastModified_=last;deleted_=deleted;emptyBoundary_=empty;noMatch_=noMatch;mode_=previousMode;queryWhere_=previousWhere;}
         });
+        if(verifyLinkedRows)verifyLinkedRows(false);
         update();
         if(data_->rows.size()!=1 || data_->ids.size()!=1 || (!adding&&data_->ids.first().toLongLong()!=*formRow_) || data_->columns!=original.columns)
             throw VbaRuntimeError(3197,"DAO: Form row identity or projection changed during Update");
@@ -939,10 +940,10 @@ public:
         // Perform that bounded SQL-only proof inside the same savepoint,
         // before publishing the master update or allowing a trigger's
         // changes to invalidate those children.
-        if(verifyLinkedRows)verifyLinkedRows();
+        if(verifyLinkedRows)verifyLinkedRows(true);
         DaoFormAddedRow result{id,data_->rows.first()};if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;return result;
     }
-    void deleteScopedFormRow(const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,const QString& masterPredicate={}) {
+    void deleteScopedFormRow(const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,const QString& masterPredicate={},const std::function<void(bool)>& verifyLinkedRows={}) {
         checkTransaction();if(!formRow_||mode_!=Mode::Browse||data_->cursors.size()!=1)throw VbaRuntimeError(3251,"DAO: No direct form row deletion source");
         if(loadedIds.size()!=loadedRows.size()||loadedIds.isEmpty()||loadedIds.size()>10000)throw VbaRuntimeError(3251,"DAO: Form deletion membership unavailable");
         QSet<qlonglong> seen;for(const auto& item:loadedIds){bool valid=false;const auto id=item.toLongLong(&valid);if(!valid||seen.contains(id))throw VbaRuntimeError(3251,"DAO: Form deletion requires unique loaded identities");seen.insert(id);}
@@ -951,6 +952,7 @@ public:
         QSqlQuery control(db_);const auto point="la_form_dao_delete_"+QUuid::createUuid().toString(QUuid::Id128);
         if(!control.exec("SAVEPOINT "+point))queryFailure(control);bool committed=false;
         const auto rollback=qScopeGuard([&]{if(!committed){control.exec("ROLLBACK TO "+point);control.exec("RELEASE "+point);}});
+        if(verifyLinkedRows)verifyLinkedRows(false);
         member("Delete",{});
         if(!data_->rows.isEmpty()||!data_->ids.isEmpty())throw VbaRuntimeError(3197,"DAO: Form rowid replaced during Delete");
         QVariantList keyBindings;const auto keyPredicate=observedRecordPredicate(formKeyFields_,formKeyValues_,keyBindings);
@@ -962,6 +964,7 @@ public:
         // This form adapter removes one member only: prove that every
         // other loaded row still has its original exact physical/key tuple
         // before publishing, otherwise roll back the whole deletion.
+        {
         SqliteExecutionBudget budget(db_);
         if(!masterPredicate.isEmpty()) {
             if(!proof.exec("SELECT 1 WHERE "+masterPredicate))queryFailure(proof);
@@ -979,6 +982,8 @@ public:
             if(!proof.next()){if(proof.lastError().isValid())queryFailure(proof);throw VbaRuntimeError(3197,"DAO: Another loaded form row was deleted or rekeyed; Delete rolled back");}
             proof.finish();
         }
+        }
+        if(verifyLinkedRows)verifyLinkedRows(true);
         if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;
     }
     bool catalogOpen() const {return catalogued_&&!closed_;}
@@ -5432,21 +5437,21 @@ std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QStr
 bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);return native&&native->formFieldWritable(field);
 }
-QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor,const std::function<void()>& verifyLinkedRows) {
+QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor,const std::function<void(bool)>& verifyLinkedRows) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form editor required");return native->updateScopedFormRow({},verifyLinkedRows).values;
 }
 std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QString& table,const QStringList& columns,const QMap<QString,QVariant>& fixedFields,const QString& membershipPredicate) {
     auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,std::nullopt,true);
     recordset->beginFormRowAdd(columns,fixedFields,membershipPredicate);return recordset;
 }
-DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds,const std::function<void()>& verifyLinkedRows) {
+DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds,const std::function<void(bool)>& verifyLinkedRows) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form add buffer required");return native->updateScopedFormRow(previousIds,verifyLinkedRows);
 }
 void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid,const QStringList& columns,const QVariantList& observed,
-    const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,const QString& membershipPredicate,const QString& masterPredicate) {
+    const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,const QString& membershipPredicate,const QString& masterPredicate,const std::function<void(bool)>& verifyLinkedRows) {
     auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,rowid);
     recordset->beginFormRowEdit(columns,observed,!membershipPredicate.isEmpty(),membershipPredicate);
-    recordset->member("CancelUpdate",{});recordset->deleteScopedFormRow(loadedIds,loadedRows,masterPredicate);
+    recordset->member("CancelUpdate",{});recordset->deleteScopedFormRow(loadedIds,loadedRows,masterPredicate,verifyLinkedRows);
 }
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
                                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,const QString& physicalMetadataSource,const QStringList& physicalMetadataFields) {

@@ -610,5 +610,25 @@ because the parent begins an addition.
 Actual SQL and VBA tests verify the rollback, correct append, retained old
 master/child bookmark, a second VBA AddNew, explicit new-master selection,
 and first persisted master/child records with an unrelated child preserved.
-Master deletion and complex arbitrary/nested linked sources remain outside
-this scope.
+Complex arbitrary/nested linked sources remain outside this scope.
+
+## Delete on a linked master
+
+A clean direct physical master with proven empty linked child rowsets may
+now be deleted. Inbound declared foreign-key actions other than RESTRICT
+and NO ACTION are refused until their full mappings can be verified; an
+empty visible child cannot establish that an undisplayed dependent would
+survive a cascade. The bounded schema check and child observations run
+before the physical write inside the same DAO savepoint. The child
+observations are repeated after the write; a newly introduced orphan or
+changed membership rolls back the deletion and its trigger effects.
+The same in-savepoint pre/post proof also hardens master Edit and AddNew.
+
+A successful deletion retains an explicit deleted cursor position (3167)
+until normal navigation selects another master and reloads its children.
+Tests exercise a real hidden cascading dependent with enforcement enabled,
+a trigger introducing an orphan, successful corrected VBA Delete, and
+navigation to the remaining linked rows. A separate native DAO test checks
+the actual callback order and post-write rollback for Edit, AddNew and
+Delete, including retry. Nonempty master deletion and cascading actions
+remain outside this bounded scope; this is not full Access 2003 parity.

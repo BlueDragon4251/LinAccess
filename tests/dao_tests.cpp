@@ -4075,6 +4075,28 @@ End Sub
     database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("RenamedBookings")});
     assert(sql.exec("SELECT COUNT(*) FROM _la_table_validation")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
 }
+void testNativeScopedFormProofPhases() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-form-proof-phases");db.setDatabaseName(":memory:");assert(db.open());installJetSqlFunctions(db);
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE ProofRows(id INTEGER PRIMARY KEY,qty INTEGER)"));assert(sql.exec("INSERT INTO ProofRows VALUES(1,10)"));sql.finish();
+    const QStringList fields{"id","qty"};
+    const auto observe=[&](int id){QVariantList row;sql.prepare("SELECT id,qty FROM ProofRows WHERE id=?");sql.addBindValue(id);assert(sql.exec());if(sql.next())row={sql.value(0),sql.value(1)};sql.finish();return row;};
+    const auto fail=[](const std::function<void()>& operation){int code=0;try{operation();}catch(const VbaRuntimeError& error){code=error.number;}assert(code==3197);};
+    auto editor=makeDaoFormRowEditor(db,"ProofRows",1,fields,observe(1));editor->assignItem("qty",VbaValue::integer(20));
+    std::vector<bool> phases;
+    const auto editProof=[&](bool after){phases.push_back(after);assert(observe(1).at(1).toInt()==(after?20:10));if(after)throw VbaRuntimeError(3197,"Synthetic proof refusal");};
+    fail([&]{(void)updateDaoFormRowEditor(editor,editProof);});assert((phases==std::vector<bool>{false,true})&&observe(1).at(1).toInt()==10&&editor->item("qty").asNumber()==20);
+    phases.clear();(void)updateDaoFormRowEditor(editor,[&](bool after){phases.push_back(after);assert(observe(1).at(1).toInt()==(after?20:10));});assert((phases==std::vector<bool>{false,true})&&observe(1).at(1).toInt()==20);
+    auto adder=makeDaoFormRowAdder(db,"ProofRows",fields);adder->assignItem("id",VbaValue::integer(2));adder->assignItem("qty",VbaValue::integer(30));
+    phases.clear();fail([&]{(void)updateDaoFormRowAdder(adder,{QVariant(1)},[&](bool after){phases.push_back(after);assert(observe(2).isEmpty()!=after);if(after)throw VbaRuntimeError(3197,"Synthetic proof refusal");});});
+    assert((phases==std::vector<bool>{false,true})&&observe(2).isEmpty());phases.clear();
+    (void)updateDaoFormRowAdder(adder,{QVariant(1)},[&](bool after){phases.push_back(after);assert(observe(2).isEmpty()!=after);});assert((phases==std::vector<bool>{false,true})&&observe(2).at(1).toInt()==30);
+    const auto first=observe(1),second=observe(2);phases.clear();
+    fail([&]{deleteDaoFormRow(db,"ProofRows",2,fields,second,{QVariant(1),QVariant(2)},{first,second},{},{},[&](bool after){phases.push_back(after);assert(observe(2).isEmpty()==after);if(after)throw VbaRuntimeError(3197,"Synthetic proof refusal");});});
+    assert((phases==std::vector<bool>{false,true})&&observe(2).at(1).toInt()==30);phases.clear();
+    deleteDaoFormRow(db,"ProofRows",2,fields,second,{QVariant(1),QVariant(2)},{first,second},{},{},[&](bool after){phases.push_back(after);assert(observe(2).isEmpty()==after);});
+    assert((phases==std::vector<bool>{false,true})&&observe(2).isEmpty()&&observe(1).at(1).toInt()==20);
+}
 void testNativeRecordCalendarValidation() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-record-calendar-validation");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
@@ -4703,6 +4725,7 @@ int main(int argc, char** argv) {
     testNativeDateValidation();
     testNativeRecordValidation();
     testNativeRecordCalendarValidation();
+    testNativeScopedFormProofPhases();
     testNativeRecordListsAndUnknown();
     testGroupedNativeRecordValidation();
     testNativeTextValidation();
