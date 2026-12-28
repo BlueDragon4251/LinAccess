@@ -1374,6 +1374,8 @@ private:
         if (word == "dbopensnapshot") return VbaValue::numeric(4);
         if (word == "dbopenforwardonly") return VbaValue::longInteger(8);
         if (word == "dbreadonly") return VbaValue::longInteger(4);
+        if (word == "dboptimistic") return VbaValue::longInteger(3);
+        if (word == "dbpessimistic") return VbaValue::longInteger(2);
         if (word == "acquitprompt") return VbaValue::integer(0);
         if (word == "acquitsaveall") return VbaValue::integer(1);
         if (word == "acquitsavenone") return VbaValue::integer(2);

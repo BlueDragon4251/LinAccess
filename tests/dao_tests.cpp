@@ -1610,6 +1610,82 @@ void testOwnedQueryRename() {
     assert(sql.exec("INSERT INTO _la_datasheet_page_setup VALUES('table','values_table','old table page')"));sql.finish();database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("values_table")});assert(!db.tables().contains("values_table"));assert(sql.exec("SELECT COUNT(*) FROM _la_datasheet_page_setup WHERE kind='table' AND name='values_table'") && sql.next() && sql.value(0).toInt()==0);sql.finish();
 }
 
+void testNativeOptimisticRecordset() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("optimistic.linaccess");
+    {
+        auto db=QSqlDatabase::addDatabase("QSQLITE","dao-optimistic-primary");db.setDatabaseName(path);assert(db.open());
+        auto other=QSqlDatabase::addDatabase("QSQLITE","dao-optimistic-secondary");other.setDatabaseName(path);assert(other.open());
+        QSqlQuery sql(db),external(other);
+        assert(sql.exec("CREATE TABLE conflict_rows(id INTEGER PRIMARY KEY,label TEXT COLLATE NOCASE,qty INTEGER,real_value REAL,nullable TEXT,payload BLOB,amount CURRENCY_TICKS)"));
+        assert(sql.exec("INSERT INTO conflict_rows VALUES(1,'Alpha',1,0.5,NULL,X'',12345),(2,'Second',2,1.25,'',X'00FF',67890)"));sql.finish();
+        auto database=makeDaoDatabase(db);
+        const auto open=[&](const char* source){return database->member("OpenRecordset",{VbaValue::string(source),VbaValue::integer(2),VbaValue::integer(0),VbaValue::longInteger(3)}).object;};
+        const auto error=[](const std::function<void()>& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& e){actual=e.number;}assert(actual==expected);};
+        auto rows=open("conflict_rows");assert(!rows->member("LockEdits",{}).truthy());
+        rows->assign("LockEdits",VbaValue::logical(false));error([&]{rows->assign("LockEdits",VbaValue::logical(true));},3251);
+        rows->member("Edit",{});rows->assignItem("qty",VbaValue::longInteger(9));
+        assert(external.exec("UPDATE conflict_rows SET label='ALPHA' WHERE id=1"));external.finish();
+        error([&]{rows->member("Update",{});},3197);
+        assert(rows->member("EditMode",{}).asNumber()==1&&rows->item("qty").asNumber()==9&&rows->item("label").asText()=="Alpha");
+        assert(sql.exec("SELECT label,qty FROM conflict_rows WHERE id=1")&&sql.next()&&sql.value(0).toString()=="ALPHA"&&sql.value(1).toInt()==1);sql.finish();
+        rows->member("CancelUpdate",{});rows->member("Requery",{});
+        rows->member("Edit",{});rows->assignItem("qty",VbaValue::longInteger(9));rows->member("Update",{});
+        assert(rows->item("qty").asNumber()==9&&rows->item("label").asText()=="ALPHA");
+        // NULL versus an empty String is a real change, even if the draft
+        // modifies a different field.
+        rows->member("Edit",{});rows->assignItem("qty",VbaValue::longInteger(10));
+        assert(external.exec("UPDATE conflict_rows SET nullable='' WHERE id=1"));external.finish();
+        error([&]{rows->member("Update",{});},3197);assert(rows->item("qty").asNumber()==10);
+        rows->member("CancelUpdate",{});rows->member("Requery",{});
+        auto peer=rows->member("Clone",{}).object;peer->member("MoveFirst",{});
+        rows->member("Edit",{});rows->assignItem("qty",VbaValue::longInteger(11));
+        peer->member("Edit",{});peer->assignItem("qty",VbaValue::longInteger(12));peer->member("Update",{});
+        error([&]{rows->member("Update",{});},3197);assert(rows->item("qty").asNumber()==11&&rows->member("EditMode",{}).asNumber()==1);
+        rows->member("CancelUpdate",{});assert(rows->item("qty").asNumber()==12);
+        peer->member("Close",{});
+        rows->member("Edit",{});assert(external.exec("UPDATE conflict_rows SET payload=X'AB00' WHERE id=1"));external.finish();
+        error([&]{rows->member("Update",{});},3197);assert(rows->member("EditMode",{}).asNumber()==1);
+        rows->member("CancelUpdate",{});
+        error([&]{rows->member("Delete",{});},3197);
+        assert(sql.exec("SELECT count(*),sum(qty) FROM conflict_rows")&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toInt()==14);sql.finish();
+        rows->member("Requery",{});rows->member("Delete",{});rows->member("Close",{});
+        auto projected=open("SELECT label AS caption,qty FROM conflict_rows ORDER BY id");
+        projected->member("Edit",{});projected->assignItem("caption",VbaValue::string("edited"));
+        assert(external.exec("UPDATE conflict_rows SET qty=3 WHERE id=2"));external.finish();
+        error([&]{projected->member("Update",{});},3197);
+        projected->member("CancelUpdate",{});projected->member("Requery",{});
+        projected->member("Edit",{});projected->assignItem("caption",VbaValue::string("edited"));
+        // Unseen columns in a proven editable projection are not invented;
+        // the native UPDATE only changes the explicit projected field.
+        assert(external.exec("UPDATE conflict_rows SET payload=X'0102' WHERE id=2"));external.finish();
+        projected->member("Update",{});projected->member("Close",{});
+        assert(sql.exec("SELECT id,label,qty,payload FROM conflict_rows")&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="edited"&&sql.value(2).toInt()==3&&sql.value(3).toByteArray()==QByteArray::fromHex("0102")&&!sql.next());sql.finish();
+        Host host(db);const auto actual=executeVbaProcedure(R"VBA(Sub OptimisticUpdate()
+Dim rows As DAO.Recordset
+Set rows=CurrentDb.OpenRecordset("conflict_rows",dbOpenDynaset,LockEdit:=dbOptimistic)
+If rows.LockEdits Then Err.Raise 5
+rows.LockEdits=False
+rows.Edit
+rows!qty=4
+rows.Update
+If rows!qty<>4 Then Err.Raise 5
+Dim lockingError As Long
+On Error Resume Next
+rows.LockEdits=True
+lockingError=Err.Number
+Err.Clear
+On Error GoTo 0
+If lockingError<>3251 Then Err.Raise 5
+rows.Close
+End Sub
+)VBA","OptimisticUpdate",host);
+        if(actual.status!=VbaExecutionStatus::Completed)std::cerr<<"Optimistic DAO VBA "<<actual.errorNumber<<" line "<<actual.line<<" "<<actual.explanation<<"\n";
+        assert(actual.status==VbaExecutionStatus::Completed);
+        assert(sql.exec("SELECT qty FROM conflict_rows")&&sql.next()&&sql.value(0).toInt()==4);sql.finish();
+    }
+    QSqlDatabase::removeDatabase("dao-optimistic-secondary");QSqlDatabase::removeDatabase("dao-optimistic-primary");
+}
 void testNativeRecordsetPopulation() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-population");db.setDatabaseName(":memory:");assert(db.open());
@@ -4013,6 +4089,7 @@ int main(int argc, char** argv) {
     testAccessEvalNumericOracle();
     testOwnedQueryRename();
     testDaoGetRows();
+    testNativeOptimisticRecordset();
     testNativeRecordsetPopulation();
     testForwardOnlyDao();
     testNativeRecordsetsCollection();

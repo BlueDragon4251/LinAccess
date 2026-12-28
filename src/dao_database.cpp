@@ -92,7 +92,7 @@ int nativeRecordsetMode(const std::vector<VbaValue>& args,std::size_t index,int 
     if(mode!=1 && mode!=2 && mode!=4 && mode!=8) throw VbaRuntimeError(3251,"DAO: Native Recordset mode is not supported");
     return mode;
 }
-bool nativeRecordsetReadOnly(const std::vector<VbaValue>& args,std::size_t optionsIndex) {
+bool nativeRecordsetReadOnly(const std::vector<VbaValue>& args,std::size_t optionsIndex,int mode) {
     const auto supplied=[&](std::size_t i){return i<args.size()&&args[i].kind!=VbaValue::Kind::Missing;};
     bool readOnly=false;
     if(supplied(optionsIndex)){
@@ -102,8 +102,8 @@ bool nativeRecordsetReadOnly(const std::vector<VbaValue>& args,std::size_t optio
     }
     if(supplied(optionsIndex+1)){
         const auto lock=coerceVbaModuleValue(scalarVbaValue(args[optionsIndex+1]),"long").number;
-        if(readOnly||lock!=4)throw VbaRuntimeError(3251,"DAO: Unsupported or duplicate native OpenRecordset LockEdit");
-        readOnly=true;
+        if(readOnly || (lock!=4 && !(lock==3 && (mode==1 || mode==2))))throw VbaRuntimeError(3251,"DAO: Unsupported or duplicate native OpenRecordset LockEdit");
+        readOnly=lock==4;
     }
     return readOnly;
 }
@@ -1009,6 +1009,10 @@ public:
         }
         if (key=="bookmarkable") return VbaValue::logical(recordsetType_!=8);
         if (key=="updatable") return VbaValue::logical(!readOnly_ && connectionUpdatable(db_));
+        if (key=="lockedits") {
+            if(frozen_ || (recordsetType_!=1 && recordsetType_!=2))throw VbaRuntimeError(3251,"DAO: LockEdits requires a native table or dynaset");
+            return VbaValue::logical(false); // Native mutation checks are optimistic, not Jet page locks.
+        }
         if (key=="editmode") return VbaValue::integer(mode_==Mode::Browse ? 0 : mode_==Mode::Edit ? 1 : 2);
         if (key=="nomatch") return VbaValue::logical(noMatch_);
         if (key == "eof") return VbaValue::logical(!deleted_ && (data_->rows.empty() ? emptyBoundary_>=0 : position_>=data_->rows.size()));
@@ -1038,8 +1042,12 @@ public:
                 if(!queryProjection_.contains(generated,Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"DAO: AddNew requires projected generator fields for checked reservation");
             require(!readOnly_, "DAO: Recordset is read-only");
             require(mode_ == Mode::Browse, "DAO: Edit already in progress");
-            changed_.clear();chunkFields_.clear();
-            if (key == "edit") { current(); pending_ = data_->rows[position_]; mode_ = Mode::Edit; }
+            changed_.clear();chunkFields_.clear();editObservation_.reset();
+            if (key == "edit") {
+                current();pending_=data_->rows[position_];
+                editObservation_=EditObservation{data_->ids[position_],data_->bookmarks[position_],pending_};
+                mode_=Mode::Edit;
+            }
             else {
                 pending_=QVariantList(data_->columns.size());
                 for(int i=0;i<data_->columns.size();++i) {
@@ -1062,7 +1070,7 @@ public:
             }
             return {};
         }
-        if (key == "cancelupdate") { pending_.clear(); changed_.clear(); chunkFields_.clear(); mode_ = Mode::Browse; return {}; }
+        if (key == "cancelupdate") { pending_.clear(); editObservation_.reset(); changed_.clear(); chunkFields_.clear(); mode_ = Mode::Browse; return {}; }
         if (key == "update") { update(); return {}; }
         if (key == "delete") {
             checkPhysicalSource();
@@ -1074,20 +1082,22 @@ public:
             for(auto* cursor:data_->cursors) if(!cursor->closed_ && !cursor->deleted_ && cursor->position_>=0 && cursor->position_<data_->ids.size() && data_->ids[cursor->position_]==deletedId)
                 if(auto lease=cursor->weak_from_this().lock()) affected.push_back(std::move(lease));
             QSqlQuery query(db_);
-            require(query.prepare("DELETE FROM main." + quote(source_) + " WHERE "+data_->rowIdentity+"=?"+queryPredicate()), "DAO: Delete prepare failed");
-            query.addBindValue(data_->ids[position_]);
-            require(query.exec() && query.numRowsAffected() == 1, "DAO: Delete failed or record changed");
+            QVariantList originalValues;const auto observed=optimisticPredicate(data_->rows[position_],originalValues);
+            require(query.prepare("DELETE FROM main." + quote(source_) + " WHERE "+data_->rowIdentity+"=?"+queryPredicate()+observed), "DAO: Delete prepare failed");
+            query.addBindValue(deletedId);for(const auto& value:originalValues)query.addBindValue(value);
+            if(!query.exec())queryFailure(query);
+            if(query.numRowsAffected()!=1)throw VbaRuntimeError(3197,"DAO: Record changed before Delete; Requery required");
             for(const auto& cursor:affected) {cursor->deleted_=neighbors;cursor->emptyBoundary_=0;}
             reload(false);
             return {};
         }
         if (key == "requery") {
             checkTableGeneration();
-            if (data_->rollbackRevision!=data_->workspace->rollbackRevision || (table_ && data_->fieldRevision!=data_->workspace->tableFieldRevisions.value(source_.toCaseFolded()))) { mode_=Mode::Browse; pending_.clear(); changed_.clear(); chunkFields_.clear(); }
+            if (data_->rollbackRevision!=data_->workspace->rollbackRevision || (table_ && data_->fieldRevision!=data_->workspace->tableFieldRevisions.value(source_.toCaseFolded()))) { mode_=Mode::Browse; pending_.clear(); editObservation_.reset(); changed_.clear(); chunkFields_.clear(); }
             require(mode_ == Mode::Browse, "DAO: Pending edit");
             reload(); return {};
         }
-        if (key == "close") { if (cloneCounted_) { --data_->workspace->clones; cloneCounted_=false; } closed_ = true; data_->cursors.remove(this); pending_.clear(); changed_.clear(); chunkFields_.clear(); return {}; }
+        if (key == "close") { if (cloneCounted_) { --data_->workspace->clones; cloneCounted_=false; } closed_ = true; data_->cursors.remove(this); pending_.clear(); editObservation_.reset(); changed_.clear(); chunkFields_.clear(); return {}; }
         return value(text(name)); // implicit default Fields(name).Value
     }
     void assign(std::string_view name, const VbaValue& value) override {
@@ -1115,6 +1125,14 @@ public:
             if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
             checkTransaction();
             throw VbaRuntimeError(383,"DAO: Recordset.Type is read-only");
+        }
+        if(lower(name)=="lockedits") {
+            if(closed_)throw VbaRuntimeError(3420,"DAO: Recordset is closed");checkTransaction();
+            if(frozen_ || (recordsetType_!=1 && recordsetType_!=2))throw VbaRuntimeError(3251,"DAO: LockEdits requires a native table or dynaset");
+            const auto scalar=scalarVbaValue(value);checkTransaction();if(closed_)throw VbaRuntimeError(3420,"DAO: Recordset closed during LockEdits evaluation");
+            if(mode_!=Mode::Browse)throw VbaRuntimeError(3219,"DAO: Pending edit");
+            if(coerceVbaModuleValue(scalar,"boolean").truthy())throw VbaRuntimeError(3251,"DAO: Jet pessimistic locking is not implemented");
+            return;
         }
         if(lower(name)=="recordcount") {
             if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
@@ -1375,7 +1393,7 @@ private:
         if(mode_!=Mode::Browse) {
             if(target==position_ && !deleted_ && (samePosition==SamePosition::Reject || target<0 || target>=data_->rows.size()))
                 throw VbaRuntimeError(3219,"DAO: Pending edit prevents this same-position movement");
-            pending_.clear();changed_.clear();chunkFields_.clear();mode_=Mode::Browse;
+            pending_.clear();editObservation_.reset();changed_.clear();chunkFields_.clear();mode_=Mode::Browse;
         }
         deleted_.reset();emptyBoundary_=data_->rows.empty() ? emptyDirection : 0;position_=target;
         populateThrough(position_);
@@ -1532,7 +1550,7 @@ private:
             }
             reconcilePopulation(invalidate || schemaChanged || original.rollbackRevision!=data_->rollbackRevision);
             for (auto* cursor:data_->cursors) {
-                if(schemaChanged) {cursor->mode_=Mode::Browse;cursor->pending_.clear();cursor->changed_.clear();cursor->chunkFields_.clear();cursor->lastModified_.reset();}
+                if(schemaChanged) {cursor->mode_=Mode::Browse;cursor->pending_.clear();cursor->editObservation_.reset();cursor->changed_.clear();cursor->chunkFields_.clear();cursor->lastModified_.reset();}
                 if(invalidate || schemaChanged) {cursor->deleted_.reset();cursor->emptyBoundary_=0;cursor->position_=-1;}
                 else if(cursor->deleted_) cursor->restoreDeletedPosition();
                 else if (previousRows.contains(cursor)) cursor->position_=data_->ids.indexOf(previousRows.value(cursor));
@@ -1630,11 +1648,37 @@ private:
         }
         finalize();
     }
+    QString optimisticPredicate(const QVariantList& original,QVariantList& bindings) const {
+        if(original.size()!=data_->columns.size())throw VbaRuntimeError(3251,"DAO: Original record projection is unavailable");
+        QString predicate;
+        for(qsizetype i=0;i<original.size();++i) {
+            const auto field=quote(physicalField(data_->columns[i]));
+            if(original[i].isNull())predicate+=" AND "+field+" IS NULL";
+            // QSQLITE can bind a zero-length, null-backed QByteArray or
+            // QString as SQL NULL. Use typed empty literals so an observed
+            // empty BLOB/Text cannot falsely conflict or match a real NULL.
+            else if(original[i].metaType().id()==QMetaType::QByteArray && original[i].toByteArray().isEmpty())
+                predicate+=" AND typeof("+field+")='blob' AND "+field+" IS X''";
+            else if(original[i].metaType().id()==QMetaType::QString && original[i].toString().isEmpty())
+                predicate+=" AND typeof("+field+")='text' AND "+field+" COLLATE BINARY IS ''";
+            else {
+                // Check both SQLite storage class and exact value, bypassing
+                // the field's collation. No case-insensitive lost updates.
+                predicate+=" AND typeof("+field+")=typeof(?) AND "+field+" COLLATE BINARY IS ?";
+                bindings.append(original[i]);bindings.append(original[i]);
+            }
+        }
+        return predicate;
+    }
     void update() {
         require(!closed_ && !readOnly_ && mode_ != Mode::Browse, "DAO: No editable record buffer");
         checkPhysicalSource();
         const bool adding = mode_ == Mode::Add;
-        if(!adding) current();
+        if(!adding) {
+            current();
+            if(!editObservation_ || editObservation_->token!=data_->bookmarks[position_] || editObservation_->id!=data_->ids[position_])
+                throw VbaRuntimeError(3197,"DAO: Record identity changed during Edit; CancelUpdate and Requery required");
+        }
         const auto previousCurrent=adding && !deleted_ && position_>=0 && position_<data_->ids.size() ? data_->ids[position_] : QVariant{};
         SqliteExecutionBudget budget(db_);
         const auto generated=adding ? generatedAccessColumns(db_,source_) : QSet<QString>{};
@@ -1646,29 +1690,37 @@ private:
         for (const int i : indices) {
             columns << quote(physicalField(data_->columns[i])); values << "?"; assignments << quote(physicalField(data_->columns[i])) + "=?";
         }
-        QSqlQuery query(db_);
+        QSqlQuery query(db_);QVariantList originalValues;
+        const auto observed=adding ? QString{} : optimisticPredicate(editObservation_->values,originalValues);
         if (adding && columns.empty()) { if (!query.exec("INSERT INTO main." + quote(source_) + " DEFAULT VALUES")) queryFailure(query); }
         else if (!columns.empty()) {
             require(query.prepare(adding ? "INSERT INTO main." + quote(source_) + " (" + columns.join(',')
                         + ") VALUES (" + values.join(',') + ")"
-                    : "UPDATE main." + quote(source_) + " SET " + assignments.join(',') + " WHERE "+data_->rowIdentity+"=?"+queryPredicate()+" RETURNING "+data_->rowIdentity),
+                    : "UPDATE main." + quote(source_) + " SET " + assignments.join(',') + " WHERE "+data_->rowIdentity+"=?"+queryPredicate()+observed+" RETURNING "+data_->rowIdentity),
                     "DAO: Update prepare failed");
             for (const int i : indices) query.addBindValue(pending_[i]);
-            if (!adding) query.addBindValue(id);
+            if (!adding){query.addBindValue(id);for(const auto& value:originalValues)query.addBindValue(value);}
             if (!query.exec()) queryFailure(query);
             if(adding) require(query.numRowsAffected() == 1, "DAO: Insert failed or record changed");
             else {
-                require(query.next(),"DAO: Update failed or record changed");
+                if(!query.next()){if(query.lastError().isValid())queryFailure(query);throw VbaRuntimeError(3197,"DAO: Record changed during Edit; CancelUpdate and Requery required");}
                 id=query.value(0);
                 require(!query.next(),"DAO: Update returned multiple identities");
                 if(query.lastError().isValid()) queryFailure(query);
             }
+        } else {
+            // Even a no-change Update cannot falsely mark a stale edit as saved.
+            if(!query.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+queryPredicate()+observed))queryFailure(query);
+            query.addBindValue(id);for(const auto& value:originalValues)query.addBindValue(value);
+            if(!query.exec())queryFailure(query);
+            if(!query.next()){if(query.lastError().isValid())queryFailure(query);throw VbaRuntimeError(3197,"DAO: Record changed during Edit; CancelUpdate and Requery required");}
+            query.finish();
         }
         // QSQLITE's QVariant lastInsertId can be null for the valid rowid zero.
         // Read the actual connection value without treating zero as absence.
         if (adding) id=QVariant::fromValue<qlonglong>(sqlite3_last_insert_rowid(data_->workspace->connection));
         if(!adding && position_>=0 && position_<data_->ids.size()) data_->ids[position_]=id;
-        mode_ = Mode::Browse; pending_.clear(); changed_.clear(); chunkFields_.clear();
+        mode_ = Mode::Browse; pending_.clear(); editObservation_.reset(); changed_.clear(); chunkFields_.clear();
         reload(false);
         const auto modifiedPosition=data_->ids.indexOf(id);
         if(modifiedPosition>=0) lastModified_=bookmarkAt(modifiedPosition); else lastModified_.reset();
@@ -1689,6 +1741,8 @@ private:
     std::optional<VbaValue> lastModified_;
     std::optional<QPair<QVariant,QVariant>> deleted_;
     int emptyBoundary_{};
+    struct EditObservation {QVariant id;quint64 token;QVariantList values;};
+    std::optional<EditObservation> editObservation_;
     QVariantList pending_;
     QSet<int> changed_,chunkFields_;
     qsizetype position_{};
@@ -1892,7 +1946,7 @@ public:
         if (key == "openrecordset") {
             if(plan_.sql.isEmpty()) throw VbaRuntimeError(3251,"DAO: QueryDef SQL is not set");
             if(args.size()>3) throw VbaRuntimeError(450,"DAO: Too many QueryDef OpenRecordset arguments");
-            const int mode=nativeRecordsetMode(args,0);const bool readOnly=nativeRecordsetReadOnly(args,1);
+            const int mode=nativeRecordsetMode(args,0);const bool readOnly=nativeRecordsetReadOnly(args,1,mode);
             require(plan_.sql.trimmed().startsWith("SELECT ",Qt::CaseInsensitive),"DAO: SELECT QueryDef required");
             if(mode==1) throw VbaRuntimeError(3251,"DAO: QueryDef cannot open a table-type Recordset");
             auto cursor=std::make_shared<Recordset>(db_,plan_.sql,mode==4,bindAccessQueryParameters(plan_,values_),plan_,mode,readOnly);
@@ -2846,7 +2900,7 @@ public:
         }
         if (key=="openrecordset") {
             if (args.size()>3) throw VbaRuntimeError(450,"DAO: Too many TableDef OpenRecordset arguments");
-            const int mode=nativeRecordsetMode(args,0,1);const bool readOnly=nativeRecordsetReadOnly(args,1);
+            const int mode=nativeRecordsetMode(args,0,1);const bool readOnly=nativeRecordsetReadOnly(args,1,mode);
             return std::make_shared<Recordset>(db_,name_,mode==4,QMap<QString,QVariant>{},AccessQueryPlan{},mode,readOnly)->registerNativeCursor();
         }
         throw VbaRuntimeError(438,"DAO: TableDef member unsupported");
@@ -4473,8 +4527,9 @@ public:
         }
         if (key == "openrecordset") {
             if(args.empty() || args.size()>4) throw VbaRuntimeError(450,"DAO: Database OpenRecordset requires Name and at most three optional arguments");
-            const auto source = text(args[0].asText());const bool readOnly=nativeRecordsetReadOnly(args,2);
+            const auto source = text(args[0].asText());
             const bool physical=nativeTableNames(db_).contains(source,Qt::CaseInsensitive);const int mode=nativeRecordsetMode(args,1,physical ? 1 : 2);
+            const bool readOnly=nativeRecordsetReadOnly(args,2,mode);
             if (db_.tables().contains(source,Qt::CaseInsensitive)) {if(mode==1 && !physical) throw VbaRuntimeError(3251,"DAO: Table-type Recordset requires a physical main user table");return std::make_shared<Recordset>(db_,source,mode==4,QMap<QString,QVariant>{},AccessQueryPlan{},mode,readOnly)->registerNativeCursor();}
             if(mode==1) throw VbaRuntimeError(3251,"DAO: Table-type Recordset requires a physical table");
             const auto sql = (source.trimmed().startsWith("SELECT ",Qt::CaseInsensitive) || source.trimmed().startsWith("TRANSFORM ",Qt::CaseInsensitive)) ? source : accessQuerySource(db_,source);
