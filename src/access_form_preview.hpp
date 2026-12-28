@@ -100,7 +100,7 @@ private:
     void refreshTextAlignments();
     void buildControls(QWidget* canvas);
     void loadRecords();
-    void refreshExistingRecords();
+    void refreshExistingRecords(bool currentOnly=false);
     void setFilterState(const QString& filter,bool enabled);
     void setDataEntryState(bool enabled);
     void setRecordsetTypeState(int mode);

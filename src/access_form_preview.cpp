@@ -2715,7 +2715,7 @@ void AccessFormPreview::loadRecords() {
     refreshReportPageView();
 }
 
-void AccessFormPreview::refreshExistingRecords() {
+void AccessFormPreview::refreshExistingRecords(bool currentOnly) {
     using linaccess::VbaRuntimeError;
     if(layout_.kind!=linaccess::AccessDocumentKind::Form)throw VbaRuntimeError(438,"Refresh requires a form");
     if(refreshingRecords_||loading_||closing_||closed_||openCancelled_||recordCommandRunning_||!opened_)
@@ -2725,6 +2725,8 @@ void AccessFormPreview::refreshExistingRecords() {
     if(!directTable_||!dataSourceAvailable_||layout_.dataEntry||linkedSubform_||
        !subforms_.isEmpty()||dataTruncated_||currentRecordIndex_<=0||rowIds_.size()!=recordRows_.size()||dataColumns_.isEmpty())
         throw VbaRuntimeError(3251,"Native Refresh requires a complete, clean physical-source form with an existing record");
+    if(currentOnly && (layout_.nativeQueryUpdateOnly||saving_||navigating_||!validatingControl_.isEmpty()))
+        throw VbaRuntimeError(3251,"Form Recordset.Move 0 requires a clean direct-table form");
     QScopedValueRollback<bool> refreshing(refreshingRecords_,true);
     checkPhysicalRecordSource();
     const auto schema=[&]{
@@ -2753,20 +2755,35 @@ void AccessFormPreview::refreshExistingRecords() {
     }else if(currentColumns!=dataColumns_||physicalTypes!=dataTypes_)
         throw VbaRuntimeError(3420,"Form source columns changed; use Requery");
     QHash<qlonglong,qsizetype> rowPositions;
-    QStringList placeholders;
+    QStringList placeholders;QVariantList requestIds,keyBindings;QString keyPredicate;
+    QSet<qlonglong> uniqueIds;
     for(qsizetype i=0;i<rowIds_.size();++i){
         bool valid=false;const auto id=rowIds_[i].toLongLong(&valid);
-        if(!valid||rowPositions.contains(id))throw VbaRuntimeError(3251,"Form Refresh requires unique physical row identities");
-        rowPositions.insert(id,i);placeholders.append("?");
+        if(!valid||uniqueIds.contains(id))throw VbaRuntimeError(3251,"Form Refresh requires unique physical row identities");
+        uniqueIds.insert(id);
+        if(!currentOnly || i==currentRecordIndex_-1){rowPositions.insert(id,i);placeholders.append("?");requestIds.append(rowIds_[i]);}
+    }
+    if(currentOnly) {
+        // A rowid can be reused. Prove the current exact primary-key tuple
+        // in the same query; never adopt a replacement or a no-key row.
+        const auto primary=db_.primaryIndex(physicalFormTable_);QStringList keyFields;QVariantList observed;
+        if(primary.isEmpty() || requestIds.size()!=1)throw VbaRuntimeError(3251,"Form Recordset.Move 0 requires a proven primary-key row");
+        const auto original=recordRows_.value(currentRecordIndex_-1);
+        for(int i=0;i<primary.count();++i){
+            const auto field=primary.fieldName(i);const auto column=columnIndex(field,dataColumns_);
+            if(column<0 || column>=original.size() || original[column].isNull())throw VbaRuntimeError(3251,"Form current record primary key unavailable");
+            keyFields.append(sqlIdentifier(field));observed.append(original[column]);
+        }
+        keyPredicate=linaccess::observedRecordPredicate(keyFields,observed,keyBindings);
     }
     QStringList projection{sqlIdentifier(recordIdentity_)};
     for(const auto& field:physicalFields)projection.append(sqlIdentifier(field));
     QVector<QVariantList> refreshed=recordRows_;QSet<qlonglong> seen;
     {
         linaccess::SqliteExecutionBudget budget(db_);QSqlQuery query(db_);
-        if(!query.prepare("SELECT "+projection.join(',')+" FROM main."+sqlIdentifier(physicalFormTable_)+" WHERE "+sqlIdentifier(recordIdentity_)+" IN ("+placeholders.join(',')+")"))
+        if(!query.prepare("SELECT "+projection.join(',')+" FROM main."+sqlIdentifier(physicalFormTable_)+" WHERE "+sqlIdentifier(recordIdentity_)+" IN ("+placeholders.join(',')+")"+keyPredicate))
             throw VbaRuntimeError(3146,"Form Refresh statement could not be prepared");
-        for(const auto& id:rowIds_)query.addBindValue(id);
+        for(const auto& id:requestIds)query.addBindValue(id);for(const auto& value:keyBindings)query.addBindValue(value);
         if(!query.exec())throw VbaRuntimeError(3146,"Form Refresh query failed");
         while(query.next()){
             bool valid=false;const auto id=query.value(0).toLongLong(&valid);
@@ -2779,12 +2796,12 @@ void AccessFormPreview::refreshExistingRecords() {
     // Access keeps the old membership, including deleted placeholders.
     // The native form does not yet render deleted placeholders; refuse
     // atomically instead of silently dropping a row or inventing its data.
-    if(seen.size()!=rowIds_.size())throw VbaRuntimeError(3167,"A displayed record was deleted; use Requery");
+    if(seen.size()!=requestIds.size())throw VbaRuntimeError(3167,currentOnly?"Current record was deleted or its identity changed; use Requery":"A displayed record was deleted; use Requery");
     if(schema()!=sourceVersion)throw VbaRuntimeError(3420,"Form source schema changed during Refresh");
     if(layout_.nativeQueryUpdateOnly)checkPhysicalRecordSource();
     if(recordsetSnapshot_)linaccess::refreshDaoSnapshot(recordsetSnapshot_,dataColumns_,dataTypes_,refreshed,rowIds_,{});
     recordRows_=std::move(refreshed);loadRecord();
-    if(opened_&&initialCurrentDispatched_&&!closed_&&!openCancelled_)(void)formEvent("OnCurrent","Form_Current");
+    if(!currentOnly&&opened_&&initialCurrentDispatched_&&!closed_&&!openCancelled_)(void)formEvent("OnCurrent","Form_Current");
 }
 
 void AccessFormPreview::verifyPreparedReportSource() const {

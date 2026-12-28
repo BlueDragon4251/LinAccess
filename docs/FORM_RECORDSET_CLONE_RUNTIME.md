@@ -58,3 +58,44 @@ under F054/F160 and does not claim full editable Form.Recordset parity.
 
 Access 2003 reference:
 https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173231(v=office.11)
+
+## Current-row-only live Move 0
+
+The live form Recordset now accepts Move 0 without StartBookmark, including
+an explicitly omitted (Missing) second argument, on a clean direct-table
+form with a complete stored current row and a proven non-NULL primary key.
+Unlike Form.Refresh, this re-reads only the current physical row. The same
+query binds its retained row identity and exact observed primary-key tuple,
+including storage class and binary text comparison. The loaded membership,
+ordering, bookmark family and independently positioned snapshot clones
+remain intact. Only the current row's values in those snapshots are replaced;
+no other row is re-read. No navigation or synthetic Current event is issued
+for the same row. This is measured native behavior, not an Access 11.0
+event-order claim.
+
+An unchanged physical row is required: deletion, changed primary-key tuple
+or reused rowid with a different key is refused as error 3167. No-key forms,
+projected/linked sources and new-record slots remain outside this scope.
+A pending user control draft is not silently discarded or saved by Move 0
+(error 2501). This differs from the documented pending DAO Edit/AddNew
+behavior; editable live Form.Recordset is still not implemented. The bare
+Move 0 limitation in the earlier section is therefore superseded only for
+these clean, proven direct table forms.
+
+References: [Access 2003 Form.Recordset](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173231(v=office.11))
+and [later DAO Move documentation](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-move-method-dao),
+which describes zero movement as a retrieval of the current underlying row.
+
+The actual form regression uses VBA Me.Recordset.Move 0, peer edits,
+held clones and a Current-event audit. Both filtered row membership and
+other-row cached values remain unchanged until ordinary Form.Refresh.
+A separate composite NOCASE primary-key fixture proves exact Currency
+units, empty Text rather than NULL, two actual binary bytes, and successful
+current-row refresh even when the other cached row has disappeared.
+Full Refresh then refuses the missing member; case-only primary-key changes
+and replacement at the same rowid are not adopted. The no-key and pending
+draft paths explicitly refuse. The three existing local CTests passed in
+117.01 s (mainwindow_documents 73.54, form_current_record 1.91,
+access_2003_layouts 41.56); the extended keyless/BLOB layout test passed
+again in 44.11 s. All four original MDB/Bridge fixture checksums match.
+F160 remains a broader open requirement; no new CTest or catalogue count.

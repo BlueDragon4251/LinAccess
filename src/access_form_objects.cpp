@@ -1263,11 +1263,7 @@ public:
         if(find||move) {
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"Form recordset navigation requires a form");
             const auto origin=preview.currentRecordIndex_;
-            auto clone=snapshot->member("Clone",{}).object;
             auto args=arguments;
-            // Do not move the shared live snapshot while searching. A clone's
-            // bookmark is the proof of the selected existing record.
-            if(origin>0)clone->assign("Bookmark",linaccess::daoBookmarkAt(snapshot,origin-1));
             if(find) {
                 if(args.size()!=1)throw linaccess::VbaRuntimeError(450,"Find requires one criterion");
                 if(origin<1 && (key=="findnext"||key=="findprevious"))throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
@@ -1276,13 +1272,22 @@ public:
                 const auto scalar=linaccess::scalarVbaValue(args[0]);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null movement");
                 const auto distance=linaccess::sqlFieldValue(scalar,"INTEGER4").toLongLong();
                 const bool start=args.size()==2&&args[1].kind!=linaccess::VbaValue::Kind::Missing;
-                if(!start && distance==0)throw linaccess::VbaRuntimeError(3251,"Direct form recordset refresh is unsupported; use Form.Refresh");
+                if(!start && distance==0) {
+                    auto& current=checked();requireSnapshot(current,snapshot);
+                    if(current.currentRecordIndex_!=origin)throw linaccess::VbaRuntimeError(2501,"Form position changed while evaluating recordset refresh");
+                    if(origin<1)throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
+                    current.refreshExistingRecords(true);current.formRecordsetNoMatch_.reset();return {};
+                }
                 if(!start && origin<1)throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
                 args[0]=linaccess::VbaValue::longInteger(static_cast<std::int32_t>(distance));
             } else {
                 if(!args.empty())throw linaccess::VbaRuntimeError(450,"Move method takes no arguments");
                 if(origin<1 && (key=="movenext"||key=="moveprevious"))throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
             }
+            // Do not move the shared live snapshot while searching. A clone's
+            // bookmark is the proof of the selected existing record.
+            auto clone=snapshot->member("Clone",{}).object;
+            if(origin>0)clone->assign("Bookmark",linaccess::daoBookmarkAt(snapshot,origin-1));
             clone->member(name,args);
             auto& current=checked();requireSnapshot(current,snapshot);
             if(current.currentRecordIndex_!=origin)throw linaccess::VbaRuntimeError(2501,"Form position changed while evaluating recordset navigation");

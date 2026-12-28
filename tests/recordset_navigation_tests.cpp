@@ -72,6 +72,9 @@ End Sub
 Sub RefreshCommand()
 DoCmd.RunCommand acCmdRefresh
 End Sub
+Sub RefreshOne()
+Me.Recordset.Move 0
+End Sub
 )VBA";
     AccessFormPreview preview("refresh native form",source,code,db);preview.show();QApplication::processEvents();
     auto root=makePreviewFormObject(preview);
@@ -84,7 +87,12 @@ End Sub
     const int initial=eventCount();
     assert(other.exec("UPDATE refresh_rows SET qty=CASE id WHEN 1 THEN 5 WHEN 2 THEN 30 ELSE qty END"));
     assert(other.exec("INSERT INTO refresh_rows VALUES(4,40)"));other.finish();
-    std::vector<VbaValue> none;const auto updated=preview.executeProcedure("RefreshNow",none);
+    std::vector<VbaValue> none;const auto one=preview.executeProcedure("RefreshOne",none);
+    assert(one.status==VbaExecutionStatus::Completed&&selector->count()==3&&root->item("id").asNumber()==1&&root->item("qty").asNumber()==5&&eventCount()==initial);
+    assert(clone->item("qty").asNumber()==5&&clone->member("RecordCount",{}).asNumber()==2);
+    clone->member("MoveNext",{});assert(clone->item("qty").asNumber()==20); // only current row was re-read
+    clone->assign("Bookmark",bookmark);
+    const auto updated=preview.executeProcedure("RefreshNow",none);
     if(updated.status!=VbaExecutionStatus::Completed)std::cerr<<"Form Refresh error="<<updated.errorNumber<<" "<<updated.explanation<<"\n";
     assert(updated.status==VbaExecutionStatus::Completed&&selector->count()==3&&root->item("id").asNumber()==1&&root->item("qty").asNumber()==5&&!preview.hasUnsavedChanges());
     assert(eventCount()==initial+1);
@@ -102,6 +110,7 @@ End Sub
     auto qty=root->objectMember("qty",{}).object;
     qty->assign("Value",VbaValue::longInteger(99));assert(preview.hasUnsavedChanges());
     assert(other.exec("UPDATE refresh_rows SET qty=6 WHERE id=1"));other.finish();
+    expect(2501,[&]{root->member("Recordset",{}).object->member("Move",{VbaValue::longInteger(0)});});
     expect(2501,[&]{root->member("Refresh",{});});
     assert(qty->member("Value",{}).asNumber()==99&&preview.hasUnsavedChanges()&&eventCount()==initial+2);
     QTest::mouseClick(refresh,Qt::LeftButton);QApplication::processEvents();
@@ -164,6 +173,58 @@ End Sub
     projectedRoot->member("Requery",{});
     assert(projectedSelector->count()==3&&projectedRoot->item("Key").asNumber()==4&&projectedRoot->item("qty").asText()=="new");
     assert(projected.close());
+    // Direct current-row refresh is keyed independently of rowid and
+    // refuses a case-only key replacement, even on a NOCASE primary key.
+    assert(sql.exec("CREATE TABLE current_keyed(keytext TEXT COLLATE NOCASE,keynum INTEGER,qty INTEGER,amount CURRENCY_TICKS,note TEXT,raw BLOB,PRIMARY KEY(keytext,keynum))"));
+    assert(sql.exec("INSERT INTO current_keyed(rowid,keytext,keynum,qty,amount,note,raw) VALUES(10,'Alpha',1,10,9007199254740993,NULL,X''),(20,'Beta',2,20,9007199254740994,'',X'00')"));sql.finish();
+    const QByteArray keyedSource=R"FORM(Begin Form
+RecordSource ="current_keyed"
+OrderBy ="keynum ASC"
+OrderByOn =-1
+Begin Section
+Begin TextBox
+Name ="keytext"
+ControlSource ="keytext"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview keyed("keyed row refresh",keyedSource,{},db);keyed.show();QApplication::processEvents();
+    auto keyedRoot=makePreviewFormObject(keyed),live=keyedRoot->member("Recordset",{}).object,hold=keyedRoot->member("RecordsetClone",{}).object;
+    assert(keyed.hasDataSource()&&keyedRoot->item("keytext").asText()=="Alpha");
+    hold->member("MoveFirst",{});const auto firstKey=hold->member("Bookmark",{});
+    assert(hold->item("amount").currencyUnits==9007199254740993LL);
+    assert(other.exec("DELETE FROM current_keyed WHERE rowid=20"));assert(other.exec("UPDATE current_keyed SET qty=11,amount=9007199254740995,note='',raw=X'AB00' WHERE rowid=10"));other.finish();
+    live->member("Move",{VbaValue::longInteger(0),VbaValue::missing()});
+    assert(keyedRoot->item("qty").asNumber()==11&&hold->item("amount").currencyUnits==9007199254740995LL&&hold->item("note").kind==VbaValue::Kind::Text&&hold->item("note").asText().empty());
+    const auto raw=hold->member("Fields",{VbaValue::string("raw")}).object;
+    assert(raw->member("GetChunk",{VbaValue::longInteger(0),VbaValue::longInteger(2)}).bytes==std::vector<unsigned char>({0xAB,0x00}));
+    assert(hold->member("RecordCount",{}).asNumber()==2);hold->member("MoveNext",{});assert(hold->item("keytext").asText()=="Beta");
+    hold->assign("Bookmark",firstKey);assert(hold->item("keytext").asText()=="Alpha");
+    expect(3167,[&]{keyedRoot->member("Refresh",{});});
+    assert(other.exec("UPDATE current_keyed SET keytext='ALPHA',qty=99 WHERE rowid=10"));other.finish();
+    expect(3167,[&]{live->member("Move",{VbaValue::longInteger(0)});});
+    assert(keyedRoot->item("keytext").asText()=="Alpha"&&keyedRoot->item("qty").asNumber()==11&&hold->item("keytext").asText()=="Alpha");
+    keyedRoot->member("Requery",{});assert(keyedRoot->item("keytext").asText()=="ALPHA");
+    assert(other.exec("DELETE FROM current_keyed WHERE rowid=10"));assert(other.exec("INSERT INTO current_keyed(rowid,keytext,keynum,qty) VALUES(10,'replacement',9,98)"));other.finish();
+    expect(3167,[&]{keyedRoot->member("Recordset",{}).object->member("Move",{VbaValue::longInteger(0)});});
+    assert(keyedRoot->item("keytext").asText()=="ALPHA"&&keyedRoot->item("qty").asNumber()==99);
+    assert(keyed.close());
+    assert(sql.exec("CREATE TABLE current_no_key(qty INTEGER)"));assert(sql.exec("INSERT INTO current_no_key VALUES(1)"));sql.finish();
+    AccessFormPreview noKey("unkeyed refresh",QByteArray("Begin Form\nRecordSource =\"current_no_key\"\nBegin Section\nBegin TextBox\nName =\"qty\"\nControlSource =\"qty\"\nWidth =1500\nHeight =300\nEnd\nEnd\nEnd\n"),{},db);
+    auto noKeyRoot=makePreviewFormObject(noKey);assert(noKey.hasDataSource()&&noKeyRoot->item("qty").asNumber()==1);
+    assert(other.exec("UPDATE current_no_key SET qty=2"));other.finish();
+    expect(3251,[&]{noKeyRoot->member("Recordset",{}).object->member("Move",{VbaValue::longInteger(0)});});
+    assert(noKeyRoot->item("qty").asNumber()==1&&noKey.close());
     peer.close();db.close();
 }
 
