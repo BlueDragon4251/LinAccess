@@ -27,6 +27,8 @@
 #include <QGlyphRun>
 #include <QRawFont>
 #include <QFontMetricsF>
+#include <QToolButton>
+#include <QStyle>
 #include "access_form_preview.hpp"
 #include "native_document_parameter_prompt.hpp"
 #include "access_form_objects.hpp"
@@ -1502,6 +1504,25 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     auto* save = new QPushButton("Datensatz speichern", this);
     save->setObjectName("access-save-record");
     controls->addWidget(save);
+    if(layout_.kind==linaccess::AccessDocumentKind::Form && !embedded) {
+        auto* refresh=new QToolButton(this);refresh->setObjectName("access-refresh-records");
+        refresh->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+        refresh->setAccessibleName("Aktuelle Datensätze aktualisieren");
+        refresh->setToolTip("Aktuelle Datensätze aktualisieren (ohne neue Datensätze)");
+        refresh->setFocusPolicy(Qt::NoFocus);refresh->setEnabled(false);controls->addWidget(refresh);
+        connect(refresh,&QToolButton::clicked,this,[this]{
+            ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+            try{refreshExistingRecords();if(status_&&!closed_&&!openCancelled_)status_->setText("Aktuelle Datensätze aktualisiert.");}
+            catch(const linaccess::VbaRuntimeError& error){
+                if(!status_)return;
+                const auto message=error.number==2501?QString("Zuerst den Datensatz speichern oder Änderungen rückgängig machen."):
+                    (error.number==3167||error.number==3420)?QString("Datenquelle geändert. Abfrage erneut laden (Requery)."):
+                    QString("Aktualisierung nicht durchgeführt (%1).").arg(error.number);
+                status_->setText(message);
+            }
+            catch(const std::exception&){if(status_)status_->setText("Aktualisierung nicht durchgeführt.");}
+        });
+    }
     if(linkedSubform_ && linkedSubform_->deleteExisting) {
         auto* remove=new QPushButton("Datensatz löschen",this);remove->setObjectName("access-linked-delete-record");remove->setEnabled(false);controls->addWidget(remove);
         connect(remove,&QPushButton::clicked,this,[this]{try{deleteCurrentRecord();}catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Löschen nicht durchgeführt ("+QString::number(error.number)+").");}});
@@ -2695,20 +2716,35 @@ void AccessFormPreview::refreshExistingRecords() {
         throw VbaRuntimeError(3251,"Form Refresh is unavailable during the current operation");
     if(dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
         throw VbaRuntimeError(2501,"Form Refresh requires an unchanged record");
-    if(!directTable_||!dataSourceAvailable_||layout_.nativeQueryUpdateOnly||layout_.dataEntry||linkedSubform_||
+    if(!directTable_||!dataSourceAvailable_||layout_.dataEntry||linkedSubform_||
        !subforms_.isEmpty()||dataTruncated_||currentRecordIndex_<=0||rowIds_.size()!=recordRows_.size()||dataColumns_.isEmpty())
-        throw VbaRuntimeError(3251,"Native Refresh requires a complete, clean direct-table form with an existing record");
+        throw VbaRuntimeError(3251,"Native Refresh requires a complete, clean physical-source form with an existing record");
     QScopedValueRollback<bool> refreshing(refreshingRecords_,true);
     checkPhysicalRecordSource();
     const auto schema=[&]{
         QSqlQuery query(db_);if(!query.exec("PRAGMA main.schema_version")||!query.next())throw VbaRuntimeError(3146,"Form source schema version unavailable");
         return query.value(0).toLongLong();
     };
-    if(loadedPhysicalSchemaVersion_<0||schema()!=loadedPhysicalSchemaVersion_)
+    const auto sourceVersion=layout_.nativeQueryUpdateOnly?queryWriteSchemaVersion_:loadedPhysicalSchemaVersion_;
+    if(sourceVersion<0||schema()!=sourceVersion)
         throw VbaRuntimeError(3420,"Form source schema changed; use Requery");
     const auto fields=db_.record(physicalFormTable_);QStringList currentColumns;
     for(int i=0;i<fields.count();++i)currentColumns.append(fields.fieldName(i));
-    if(currentColumns!=dataColumns_||linaccess::sqliteColumnTypes(db_,physicalFormTable_)!=dataTypes_)
+    const auto physicalTypes=linaccess::sqliteColumnTypes(db_,physicalFormTable_);
+    const auto physicalFields=layout_.nativeQueryUpdateOnly?queryWritePhysicalFields_:dataColumns_;
+    if(layout_.nativeQueryUpdateOnly){
+        // The visible names are aliases, never substitute them for physical
+        // fields in a refresh: a visible alias may shadow an unrelated column.
+        if(queryWriteVisibleFields_!=dataColumns_||physicalFields.size()!=dataColumns_.size())
+            throw VbaRuntimeError(3420,"Form query projection changed; use Requery");
+        QMap<QString,QString> projectedTypes;
+        for(int i=0;i<physicalFields.size();++i){
+            if(!currentColumns.contains(physicalFields[i],Qt::CaseInsensitive))
+                throw VbaRuntimeError(3420,"Form physical projection changed; use Requery");
+            projectedTypes.insert(dataColumns_[i].toCaseFolded(),physicalTypes.value(physicalFields[i].toCaseFolded()));
+        }
+        if(projectedTypes!=dataTypes_)throw VbaRuntimeError(3420,"Form source column types changed; use Requery");
+    }else if(currentColumns!=dataColumns_||physicalTypes!=dataTypes_)
         throw VbaRuntimeError(3420,"Form source columns changed; use Requery");
     QHash<qlonglong,qsizetype> rowPositions;
     QStringList placeholders;
@@ -2718,7 +2754,7 @@ void AccessFormPreview::refreshExistingRecords() {
         rowPositions.insert(id,i);placeholders.append("?");
     }
     QStringList projection{sqlIdentifier(recordIdentity_)};
-    for(const auto& field:dataColumns_)projection.append(sqlIdentifier(field));
+    for(const auto& field:physicalFields)projection.append(sqlIdentifier(field));
     QVector<QVariantList> refreshed=recordRows_;QSet<qlonglong> seen;
     {
         linaccess::SqliteExecutionBudget budget(db_);QSqlQuery query(db_);
@@ -2738,7 +2774,8 @@ void AccessFormPreview::refreshExistingRecords() {
     // The native form does not yet render deleted placeholders; refuse
     // atomically instead of silently dropping a row or inventing its data.
     if(seen.size()!=rowIds_.size())throw VbaRuntimeError(3167,"A displayed record was deleted; use Requery");
-    if(schema()!=loadedPhysicalSchemaVersion_)throw VbaRuntimeError(3420,"Form source schema changed during Refresh");
+    if(schema()!=sourceVersion)throw VbaRuntimeError(3420,"Form source schema changed during Refresh");
+    if(layout_.nativeQueryUpdateOnly)checkPhysicalRecordSource();
     if(recordsetSnapshot_)linaccess::refreshDaoSnapshot(recordsetSnapshot_,dataColumns_,dataTypes_,refreshed,rowIds_,{});
     recordRows_=std::move(refreshed);loadRecord();
     if(opened_&&initialCurrentDispatched_&&!closed_&&!openCancelled_)(void)formEvent("OnCurrent","Form_Current");
@@ -3007,6 +3044,8 @@ void AccessFormPreview::loadRecord() {
     dirty_ = false; insertionStarted_=false; pendingControls_.clear(); editOriginals_.clear();
     initializeControlDefaults(false);
     applyControlStates();
+    if(auto* refresh=findChild<QToolButton*>("access-refresh-records"))
+        refresh->setEnabled(dataSourceAvailable_&&directTable_&&!layout_.dataEntry&&!linkedSubform_&&subforms_.isEmpty()&&!dataTruncated_&&currentRecordIndex_>0);
     for(auto child:subforms_)if(child && child->linkedSubform_) {
         const auto& link=*child->linkedSubform_;std::optional<QList<QVariant>> master;
         const int row=currentRecordIndex_-1;

@@ -25,6 +25,8 @@
 #include <QTest>
 #include <QTreeView>
 #include <QTemporaryDir>
+#include <QToolButton>
+#include <QLabel>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -91,26 +93,77 @@ End Sub
     assert(clone->item("qty").asNumber()==5&&clone->member("RecordCount",{}).asNumber()==2);
     clone->member("MoveNext",{});assert(clone->item("qty").asNumber()==30);
     clone->assign("Bookmark",bookmark);assert(clone->item("qty").asNumber()==5);
+    auto* refresh=preview.findChild<QToolButton*>("access-refresh-records");
+    assert(refresh&&refresh->isEnabled()&&refresh->focusPolicy()==Qt::NoFocus&&!refresh->accessibleName().isEmpty());
+    assert(other.exec("UPDATE refresh_rows SET qty=8 WHERE id=1"));other.finish();
+    QTest::mouseClick(refresh,Qt::LeftButton);QApplication::processEvents();
+    assert(root->item("qty").asNumber()==8&&selector->count()==3&&clone->item("qty").asNumber()==8&&eventCount()==initial+2);
 
     auto qty=root->objectMember("qty",{}).object;
     qty->assign("Value",VbaValue::longInteger(99));assert(preview.hasUnsavedChanges());
     assert(other.exec("UPDATE refresh_rows SET qty=6 WHERE id=1"));other.finish();
     expect(2501,[&]{root->member("Refresh",{});});
-    assert(qty->member("Value",{}).asNumber()==99&&preview.hasUnsavedChanges()&&eventCount()==initial+1);
+    assert(qty->member("Value",{}).asNumber()==99&&preview.hasUnsavedChanges()&&eventCount()==initial+2);
+    QTest::mouseClick(refresh,Qt::LeftButton);QApplication::processEvents();
+    auto* refreshStatus=preview.findChild<QLabel*>("access-record-status");
+    assert(refreshStatus&&refreshStatus->text().contains("speichern")&&qty->member("Value",{}).asNumber()==99&&preview.hasUnsavedChanges()&&eventCount()==initial+2);
     root->member("Undo",{});assert(!preview.hasUnsavedChanges());
     assert(preview.executeProcedure("RefreshCommand",none).status==VbaExecutionStatus::Completed);
-    assert(root->item("qty").asNumber()==6&&eventCount()==initial+2);
+    assert(root->item("qty").asNumber()==6&&eventCount()==initial+3);
     // A missing physical row is refused atomically in the bounded native
     // implementation instead of silently consuming its original membership.
     assert(other.exec("DELETE FROM refresh_rows WHERE id=2"));assert(other.exec("UPDATE refresh_rows SET qty=7 WHERE id=1"));other.finish();
     expect(3167,[&]{root->member("Refresh",{});});
-    assert(root->item("qty").asNumber()==6&&selector->count()==3&&clone->item("qty").asNumber()==6&&eventCount()==initial+2);
+    assert(root->item("qty").asNumber()==6&&selector->count()==3&&clone->item("qty").asNumber()==6&&eventCount()==initial+3);
     root->member("Requery",{});assert(selector->count()==2&&root->item("id").asNumber()==4&&root->item("qty").asNumber()==40);
     assert(other.exec("ALTER TABLE refresh_rows ADD COLUMN added TEXT"));other.finish();
     expect(3420,[&]{root->member("Refresh",{});});
     assert(root->item("qty").asNumber()==40&&!preview.hasUnsavedChanges());
     assert(preview.close());
     assert(sql.exec("SELECT qty FROM refresh_rows WHERE id=1")&&sql.next()&&sql.value(0).toInt()==7);sql.finish();
+    // A native editable named query retains its parameterized selection
+    // and physical identity, including aliases that shadow other fields.
+    assert(sql.exec("CREATE TABLE refresh_projection(id INTEGER PRIMARY KEY,qty INTEGER,note TEXT,amount CURRENCY_TICKS)"));
+    assert(sql.exec("INSERT INTO refresh_projection VALUES(1,10,'first',1111),(2,20,'second',9007199254740993),(3,1,'outside',3333)"));
+    assert(sql.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));sql.finish();
+    const QString querySource="PARAMETERS minimum Long; SELECT id AS [Key], note AS qty, amount AS [Cost] FROM refresh_projection WHERE qty>=minimum ORDER BY refresh_projection.qty DESC";
+    const auto setQuery=[&](const QString& sourceText){
+        assert(sql.prepare("INSERT OR REPLACE INTO _la_objects VALUES('query','Refresh projection',?)"));
+        sql.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql",sourceText}}).toJson(QJsonDocument::Compact)));
+        assert(sql.exec());sql.finish();
+    };
+    setQuery(querySource);
+    const auto packet=nativeStoredForm("Refresh projected form",{{"table","Refresh projection"},{"fields",QJsonArray{"Key","qty","Cost"}},
+        {"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);
+    const NativeDocumentParameters params{compileAccessQuery(querySource).source,{{"minimum",10}}};
+    AccessFormPreview projected(packet.name,packet.layout,packet.code,db,nullptr,false,{}, {},0,-1,{},params);
+    projected.show();QApplication::processEvents();
+    auto projectedRoot=makePreviewFormObject(projected);
+    auto* projectedSelector=projected.findChild<QComboBox*>("access-record-selector");
+    auto* projectedRefresh=projected.findChild<QToolButton*>("access-refresh-records");
+    assert(projected.hasDataSource()&&projectedSelector&&projectedSelector->count()==3&&projectedRefresh&&projectedRefresh->isEnabled());
+    auto projectedClone=projectedRoot->member("RecordsetClone",{}).object;
+    projectedClone->member("MoveFirst",{});
+    const auto projectedBookmark=projectedClone->member("Bookmark",{});
+    assert(projectedRoot->item("Key").asNumber()==2&&projectedRoot->item("qty").asText()=="second"&&projectedClone->item("Cost").currencyUnits==9007199254740993LL);
+    assert(other.exec("UPDATE refresh_projection SET qty=1,note='changed second',amount=9007199254740995 WHERE id=2"));
+    assert(other.exec("UPDATE refresh_projection SET qty=30,note='changed first' WHERE id=1"));
+    assert(other.exec("INSERT INTO refresh_projection VALUES(4,40,'new',4444)"));other.finish();
+    QTest::mouseClick(projectedRefresh,Qt::LeftButton);QApplication::processEvents();
+    assert(projectedSelector->count()==3&&projectedRoot->item("Key").asNumber()==2&&projectedRoot->item("qty").asText()=="changed second");
+    assert(projectedClone->item("Cost").currencyUnits==9007199254740995LL&&projectedClone->item("qty").asText()=="changed second");
+    projectedClone->member("MoveNext",{});assert(projectedClone->item("Key").asNumber()==1&&projectedClone->item("qty").asText()=="changed first");
+    projectedClone->assign("Bookmark",projectedBookmark);assert(projectedClone->item("Key").asNumber()==2);
+    // Changed named definition is rejected without updating an existing
+    // clone, changing membership, or adopting the new source.
+    setQuery("PARAMETERS minimum Long; SELECT id AS [Key], note AS qty, amount AS [Cost] FROM refresh_projection WHERE qty>minimum ORDER BY refresh_projection.qty DESC");
+    assert(other.exec("UPDATE refresh_projection SET note='after definition change' WHERE id=2"));other.finish();
+    expect(3420,[&]{projectedRoot->member("Refresh",{});});
+    assert(projectedRoot->item("qty").asText()=="changed second"&&projectedClone->item("qty").asText()=="changed second"&&projectedSelector->count()==3);
+    setQuery(querySource);
+    projectedRoot->member("Requery",{});
+    assert(projectedSelector->count()==3&&projectedRoot->item("Key").asNumber()==4&&projectedRoot->item("qty").asText()=="new");
+    assert(projected.close());
     peer.close();db.close();
 }
 
