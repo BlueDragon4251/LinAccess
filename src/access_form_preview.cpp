@@ -736,7 +736,7 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
     if(formRecordsetDeletedOrdinal_)throw VbaRuntimeError(3167,"Current form Recordset row was deleted");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||(!adding&&!layout_.allowEdits)||(adding&&!layout_.allowAdditions)||
-       !directTable_||(layout_.nativeQueryUpdateOnly&&(!queryEdit||adding))||layout_.dataEntry||linkedSubform_||!subforms_.isEmpty()||dataTruncated_||
+       !directTable_||layout_.dataEntry||linkedSubform_||!subforms_.isEmpty()||dataTruncated_||
        currentRecordIndex_<0||(!adding&&currentRecordIndex_==0)||(adding&&currentRecordIndex_==0&&!recordRows_.isEmpty())||
        currentRecordIndex_>recordRows_.size()||rowIds_.size()!=recordRows_.size()||saving_||loading_||navigating_||
        refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
@@ -749,7 +749,19 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(layout_.nativeQueryUpdateOnly) {
         if(filterOn_||orderByOn_)
             throw VbaRuntimeError(3251,"Form DAO query edit requires a source without additional form filter/order");
-        (void)liveRecordsetPhysicalOrder();
+        const auto order=liveRecordsetPhysicalOrder();
+        if(adding||!queryEdit) {
+            // The existing full-write proof is stronger than an editable
+            // projection: all physical fields, unaliased and in order, and
+            // no query predicate. A query ORDER BY only determines the
+            // current snapshot; DAO AddNew appends until Requery.
+            if(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_||
+               queryWritePhysicalFields_!=dataColumns_||queryWriteVisibleFields_!=dataColumns_||
+               order.size()!=dataColumns_.size())
+                throw VbaRuntimeError(3251,"Form DAO query AddNew/Delete requires full unfiltered physical fields");
+            for(int i=0;i<order.size();++i)if(order[i]!=i)
+                throw VbaRuntimeError(3251,"Form DAO query AddNew/Delete requires original physical field order");
+        }
     }
     QSqlQuery schema(db_);
     const auto loadedVersion=layout_.nativeQueryUpdateOnly?queryWriteSchemaVersion_:loadedPhysicalSchemaVersion_;

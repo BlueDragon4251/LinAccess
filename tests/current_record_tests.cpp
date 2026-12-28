@@ -661,6 +661,61 @@ End Sub
     assert(integerRoot->item("qty").asText()=="parameter saved"&&integer.close());peer.close();db.close();
 }
 
+static void testNativeFullQueryRecordsetLifecycle() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-full-query.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","direct-full-query");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","direct-full-query-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("query_full_rows")}).object;
+    for(const auto& [name,type]:{std::pair{"id",4},std::pair{"label",10},std::pair{"qty",4}}) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::longInteger(type==10?20:0)}).object;
+        if(std::string_view(name)=="id")field->assign("Attributes",VbaValue::longInteger(16));
+        if(std::string_view(name)=="label")field->assign("Required",VbaValue::logical(true));
+        if(std::string_view(name)=="qty"){field->assign("DefaultValue",VbaValue::string("2"));field->assign("ValidationRule",VbaValue::string(">=0"));}
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));
+    index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});
+    table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    dao->member("Execute",{VbaValue::string("INSERT INTO query_full_rows(label) VALUES('first')")});
+    dao->member("Execute",{VbaValue::string("INSERT INTO query_full_rows(label) VALUES('second')")});
+    assert(sql.exec("CREATE TRIGGER query_delete_guard AFTER DELETE ON query_full_rows WHEN OLD.label='second' BEGIN DELETE FROM query_full_rows WHERE label='first'; END"));sql.finish();
+    const QString select="SELECT * FROM query_full_rows ORDER BY id DESC";
+    auto named=dao->member("CreateQueryDef",{VbaValue::string("FullDaoQuery"),VbaValue::string(select.toStdString())}).object;
+    const auto packet=nativeStoredForm("Full query lifecycle",QJsonObject{{"table","FullDaoQuery"},{"fields",QJsonArray{"id","label","qty"}},{"form_options",NativeFormOptions{true,true,true,false}.definition()}},db);
+    const QByteArray code=R"VBA(Sub NewByQuery()
+Dim r As DAO.Recordset
+Set r=Me.Recordset
+r.AddNew
+r!label="vba new"
+r.Update
+r.Bookmark=r.LastModified
+End Sub
+Sub DeleteByQuery()
+Me.Recordset.Delete
+End Sub
+)VBA";
+    AccessFormPreview form(packet.name,packet.layout,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Full query lifecycle expected %d, got %d",expected,actual);assert(actual==expected);};
+    const auto count=[&](int n){assert(other.exec("SELECT count(*) FROM query_full_rows")&&other.next()&&other.value(0).toInt()==n);other.finish();};
+    assert(form.hasDataSource()&&root->item("label").asText()=="second");clone->member("MoveFirst",{});const auto original=live->member("Bookmark",{});
+    live->member("AddNew",{});assert(live->item("qty").asNumber()==2);live->assignItem("label",VbaValue::string("bad"));live->assignItem("qty",VbaValue::longInteger(-1));
+    error(3317,[&]{live->member("Update",{});});count(2);assert(root->item("label").asText()=="second");live->member("CancelUpdate",{});
+    live->member("AddNew",{});live->assignItem("label",VbaValue::string("third"));live->member("Update",{});count(3);
+    const auto third=live->member("LastModified",{});assert(live->member("Bookmark",{}).bytes==original.bytes&&clone->member("RecordCount",{}).asNumber()==3);
+    clone->member("MoveLast",{});assert(clone->item("label").asText()=="third"); // Appends even under descending query order.
+    live->assign("Bookmark",third);assert(root->item("label").asText()=="third");
+    std::vector<VbaValue> none;const auto removed=form.executeProcedure("DeleteByQuery",none);assert(removed.status==VbaExecutionStatus::Completed);
+    count(2);error(3167,[&]{live->item("label");});error(3021,[&]{clone->item("label");});
+    live->member("FindFirst",{VbaValue::string("label='second'")});assert(root->item("label").asText()=="second");
+    error(3197,[&]{live->member("Delete",{});});count(2);assert(root->item("label").asText()=="second");
+    const auto added=form.executeProcedure("NewByQuery",none);assert(added.status==VbaExecutionStatus::Completed);
+    count(3);assert(root->item("label").asText()=="vba new"&&root->item("qty").asNumber()==2);
+    root->member("Requery",{});live->member("MoveFirst",{});assert(root->item("label").asText()=="vba new");
+    clone->member("Close",{});assert(form.close());peer.close();db.close();
+}
+
 static void testNativeLiveRecordsetDelete() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-delete.sqlite");
@@ -929,6 +984,7 @@ int main(int argc,char** argv) {
     testNativeLiveRecordsetBinary();
     testNativeLiveQueryRecordsetEdit();
     testNativeParameterizedQueryRecordsetEdit();
+    testNativeFullQueryRecordsetLifecycle();
     testWholeRecordValidation(db);
     testGoToRecordBoundaries(db);
     {

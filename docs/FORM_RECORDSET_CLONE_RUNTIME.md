@@ -418,3 +418,27 @@ text to a nonmatching value. An integer parameter with a hidden physical
 predicate/sort column whose name collides with a visible Text alias supports
 genuine VBA through that alias, preserving the physical numeric field and
 other rows. No live Access 11.0 oracle or complete F160 claim.
+
+## Full query Recordset AddNew and Delete
+
+Explicitly native full-write query forms now support the same direct DAO
+AddNew/Update/CancelUpdate and Delete buffers as physical table forms when
+their original source has no WHERE or parameters, every original physical
+field is projected without an alias in its original order, and the complete
+query-write proof is still valid. Original ORDER BY is allowed (an added
+dynaset record appends to current membership until a Requery, consistent with
+[DAO AddNew guidance](https://learn.microsoft.com/en-us/office/vba/access/concepts/data-access-objects/add-a-record-to-a-dao-recordset)).
+Additional form filters/orders, linked forms, data-entry-only forms, partial
+or aliased queries, and parameterized or filtered sources still have no
+direct DAO AddNew/Delete capability.
+
+The same underlying primary-key, Counter, default, validation, exact
+record identity, surviving cached row, transaction and separate buffer
+checks apply. Actual tests create a native Counter table and saved descending
+query, reject an invalid AddNew without inserting anything, cancel, append
+a valid row while retaining the original current record, navigate via
+LastModified and a held clone, delete the new row through genuine VBA,
+and reject a trigger that would remove a second cached row. Another genuine
+VBA AddNew uses the default and updates LastModified; Requery uses the
+original descending order. Physical peer counts and surviving rows are
+verified. No full Access 11.0 oracle or complete F160 claim.
