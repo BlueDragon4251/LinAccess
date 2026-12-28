@@ -28,6 +28,7 @@
 #include <QDir>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
+#include <QXmlStreamReader>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -4023,8 +4024,43 @@ void testNativeHtmlExport() {
     assert(rtf.contains(R"RTF(\{tag\}\\ line\line next\tab \u-10179?\u-8704?)RTF")&&rtf.contains("\\u233?")&&rtf.contains("\\u8364?"));
     assert(output(1,"HtmlQuery",rtfQuery,"Rich Text Format (*.rtf)")==2);
     const auto queryRtf=read(rtfQuery);assert(queryRtf.contains("Name & value")&&queryRtf.contains("900719925474.0993")&&!queryRtf.contains("emoji"));
+    const auto xmlFile=tmp.filePath("table.xml"),xmlQuery=tmp.filePath("query.xml"),xml16=tmp.filePath("utf16.xml"),xmlSentinel=tmp.filePath("unchanged.xml");
+    const auto exportXml=[&](int type,const char* name,const QString& path,int encoding=0){
+        return nativeExportXml(db,{VbaValue::integer(type),VbaValue::string(name),VbaValue::string(path.toStdString()),VbaValue::missing(),VbaValue::missing(),VbaValue::missing(),VbaValue::integer(encoding)});
+    };
+    assert(exportXml(0,"htmlrows",xmlFile)==5&&exportXml(0,"HtmlRows",xml16,1)==5);
+    const auto parseXml=[&](const QString& path,const QString& rowName){
+        QXmlStreamReader parser(read(path));QList<QMap<QString,QString>> rows;
+        assert(parser.readNextStartElement()&&parser.name()==u"dataroot");
+        while(parser.readNextStartElement()){
+            assert(parser.name()==rowName);QMap<QString,QString> row;
+            while(parser.readNextStartElement()){const auto name=parser.name().toString();assert(!row.contains(name));row.insert(name,parser.readElementText());}
+            rows.append(row);
+        }
+        while(!parser.atEnd())parser.readNext();
+        assert(!parser.hasError());return rows;
+    };
+    const auto xmlRows=parseXml(xmlFile,"HtmlRows");
+    assert(xmlRows.size()==5&&xmlRows==parseXml(xml16,"HtmlRows")&&read(xml16).startsWith(QByteArray::fromHex("fffe")));
+    assert(xmlRows[0]["Label"]==QString::fromUtf8("<script>x</script> & \"é €\"")&&xmlRows[0]["Amount"]=="900719925474.0993"&&xmlRows[0]["Active"]=="1"&&xmlRows[0]["WhenAt"]=="2026-12-28T12:34:56");
+    assert(xmlRows[1].contains("Label")&&xmlRows[1]["Label"].isEmpty()&&xmlRows[1]["Active"]=="0"&&!xmlRows[2].contains("Label")&&!xmlRows[2].contains("Active"));
+    assert(xmlRows[4]["Label"]==QString::fromUtf8("{tag}\\ line\r\nnext\t😀"));
+    assert(exportXml(1,"htmlquery",xmlQuery)==2);
+    const auto queryXml=parseXml(xmlQuery,"HtmlQuery");assert(queryXml.size()==2&&queryXml[0]["Name_x0020__x0026__x0020_value"]==xmlRows[0]["Label"]&&queryXml[0]["Cost"]==xmlRows[0]["Amount"]&&!queryXml[0].contains("id"));
+    (void)dao->member("CreateQueryDef",{VbaValue::string("EscapeNames"),VbaValue::string("SELECT id AS [A B], id AS [A_x0020_B] FROM HtmlRows WHERE id=1")});
+    assert(exportXml(1,"EscapeNames",xmlQuery)==1);const auto escapedNames=parseXml(xmlQuery,"EscapeNames");assert(escapedNames[0].size()==2&&escapedNames[0]["A_x0020_B"]=="1"&&escapedNames[0]["A_x005f_x0020_B"]=="1");
+    write(xmlSentinel,"unchanged");
+    const auto xmlError=[&](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==expected&&read(xmlSentinel)=="unchanged");};
+    xmlError(3265,[&]{(void)exportXml(1,"HtmlRows",xmlSentinel);});
+    xmlError(3251,[&]{(void)exportXml(1,"HtmlAction",xmlSentinel);});
+    xmlError(3251,[&]{(void)exportXml(1,"HtmlParam",xmlSentinel);});
+    xmlError(3251,[&]{(void)nativeExportXml(db,{VbaValue::integer(0),VbaValue::string("HtmlRows"),VbaValue::string(xmlSentinel.toStdString()),VbaValue::string("schema.xsd")});});
+    xmlError(3251,[&]{(void)exportXml(0,"HtmlRows",xmlSentinel,2);});
+    xmlError(75,[&]{(void)exportXml(0,"HtmlRows","relative.xml");});
+    const auto xmlBefore=read(xmlFile);
     const auto priorRtf=read(rtfFile);assert(sql.prepare("INSERT INTO HtmlRows(id,Label) VALUES(6,?)"));sql.addBindValue(QString(QChar(1)));assert(sql.exec());sql.finish();
     int rtfFailure=0;try{(void)output(0,"HtmlRows",rtfFile,"Rich Text Format (*.rtf)");}catch(const VbaRuntimeError& error){rtfFailure=error.number;}assert(rtfFailure==3251&&read(rtfFile)==priorRtf);
+    int xmlFailure=0;try{(void)exportXml(0,"HtmlRows",xmlFile);}catch(const VbaRuntimeError& error){xmlFailure=error.number;}assert(xmlFailure==3251&&read(xmlFile)==xmlBefore);
     dao.reset();db.close();
 }
 void testNativePercentPosition() {

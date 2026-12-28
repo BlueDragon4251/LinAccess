@@ -5450,6 +5450,75 @@ QByteArray transferRtf(const AccessQueryResult& result,const QString& title) {
     }
     append("}\n");return output;
 }
+// XML 1.0 names from a conservative ASCII subset; encode other UTF-16
+// code units using Microsoft's reversible _xHHHH_ name convention.
+// Escape literal escape-like prefixes too, so different fields never merge.
+QString xmlExportName(const QString& name) {
+    if(name.isEmpty()||!name.isValidUtf16()||name.contains(QChar::Null))
+        throw VbaRuntimeError(3251,"XML export requires a valid nonempty object/field name");
+    QString result;
+    for(qsizetype i=0;i<name.size();++i) {
+        const auto u=name[i].unicode();
+        const bool start=(u>='A'&&u<='Z')||(u>='a'&&u<='z')||u=='_';
+        const bool later=i>0&&((u>='0'&&u<='9')||u=='-'||u=='.');
+        const bool escapePrefix=u=='_'&&i+1<name.size()&&(name[i+1]=='x'||name[i+1]=='X');
+        if((start||later)&&!escapePrefix)result+=name[i];
+        else result+="_x"+QString::number(u,16).rightJustified(4,'0')+"_";
+    }
+    return result;
+}
+QString xmlExportText(const QString& value) {
+    if(!value.isValidUtf16())throw VbaRuntimeError(3251,"XML export requires valid scalar text");
+    for(const auto ch:value) {
+        const auto u=ch.unicode();
+        if((u<32&&u!=9&&u!=10&&u!=13)||u==0xfffe||u==0xffff)
+            throw VbaRuntimeError(3251,"XML 1.0 cannot represent a character in the exported text");
+    }
+    // XML parsers normalize literal CR, including CRLF. Preserve it as a
+    // character reference instead. Escape all markup before adding references.
+    auto escaped=value.toHtmlEscaped();
+    return escaped.replace('\r',"&#13;");
+}
+QByteArray transferXml(const AccessQueryResult& result,const QString& title,int encoding) {
+    if(result.columns.isEmpty()||result.rows.size()*result.columns.size()>transferCellLimit)
+        throw VbaRuntimeError(3035,"XML export exceeds the cell limit");
+    const auto rowName=xmlExportName(title);
+    QStringList names,types;QSet<QString> seen;
+    for(int i=0;i<result.columns.size();++i) {
+        const auto type=result.columnTypes.value(i,result.types.value(result.columns[i].toCaseFolded()));
+        if(type.contains("BLOB",Qt::CaseInsensitive)||type=="DECIMAL_EXACT")
+            throw VbaRuntimeError(3251,"XML export does not support binary or exact Decimal fields");
+        const auto name=xmlExportName(result.columns[i]);
+        if(seen.contains(name))throw VbaRuntimeError(3251,"XML export requires distinct output field names");
+        seen.insert(name);names.append(name);types.append(type);
+    }
+    QByteArray output=encoding==1?QByteArray::fromHex("fffe"):QByteArray{};
+    const auto append=[&](const QString& text) {
+        if(encoding==1) {
+            if(text.size()>(transferByteLimit-output.size())/2)throw VbaRuntimeError(3035,"XML export exceeds output size limit");
+            for(const auto ch:text){const auto u=ch.unicode();output.append(char(u&255));output.append(char(u>>8));}
+        } else {
+            const auto bytes=text.toUtf8();
+            if(bytes.size()>transferByteLimit-output.size())throw VbaRuntimeError(3035,"XML export exceeds output size limit");
+            output+=bytes;
+        }
+    };
+    append(encoding==1?"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n":"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    append("<dataroot>\n");
+    for(const auto& row:result.rows) {
+        if(row.size()!=result.columns.size())throw VbaRuntimeError(3251,"XML export result shape changed");
+        append("  <"+rowName+">\n");
+        for(int i=0;i<row.size();++i) {
+            if(row[i].isNull())continue;
+            auto scalar=transferExportScalar(row[i],types[i]).value;
+            if(types[i].contains("DATE",Qt::CaseInsensitive))scalar.replace(' ','T');
+            if(types[i].contains("BOOL",Qt::CaseInsensitive))scalar=scalar=="True"?"1":"0";
+            append("    <"+names[i]+">"+xmlExportText(scalar)+"</"+names[i]+">\n");
+        }
+        append("  </"+rowName+">\n");
+    }
+    append("</dataroot>\n");return output;
+}
 void writeAtomicExport(const QFileInfo& file,const QByteArray& output) {
     QSaveFile target(file.absoluteFilePath());target.setDirectWriteFallback(false);
     if(!target.open(QIODevice::WriteOnly)||target.write(output)!=output.size()||!target.commit())
@@ -5562,6 +5631,38 @@ qlonglong nativeOutputTo(QSqlDatabase db,const std::vector<VbaValue>& arguments)
         throw VbaRuntimeError(3251,"OutputTo requires a named parameter-free SELECT or table");
     const auto result=executeAccessQueryPlan(db,plan,{});
     writeAtomicExport(file,html?transferHtml(result,title,true,65001):transferRtf(result,title));return result.rows.size();
+}
+qlonglong nativeExportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments) {
+    if(arguments.size()<3||arguments.size()>10)throw VbaRuntimeError(450,"ExportXML requires an explicit named object and data destination");
+    const auto arg=[&](size_t i){return i<arguments.size()?scalarVbaValue(arguments[i]):VbaValue::missing();};
+    const auto string=[&](size_t i){const auto value=arg(i);if(value.kind==VbaValue::Kind::Missing||value.kind==VbaValue::Kind::Empty)return QString{};if(value.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"ExportXML requires text arguments");const auto text=QString::fromUtf8(value.text);if(text.toUtf8().toStdString()!=value.text||text.contains(QChar::Null))throw VbaRuntimeError(13,"ExportXML invalid text argument");return text;};
+    const auto number=[&](size_t i,int fallback){const auto value=arg(i);if(value.kind==VbaValue::Kind::Missing||value.kind==VbaValue::Kind::Empty)return fallback;if(value.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"ExportXML invalid Null numeric argument");return sqlFieldValue(value,"INTEGER4").toInt();};
+    const int type=number(0,-1),encoding=number(6,0),flags=number(7,0);
+    if((type!=0&&type!=1)||(encoding!=0&&encoding!=1))throw VbaRuntimeError(3251,"ExportXML supports named tables/queries in UTF-8 or UTF-16 only");
+    const auto requested=string(1),path=string(2);
+    if(requested.isEmpty()||requested.size()>255||path.isEmpty())throw VbaRuntimeError(5,"ExportXML requires an explicit object and destination");
+    // AdditionalData is an object, not a scalar default member.
+    const bool additional=arguments.size()>9&&arguments[9].kind!=VbaValue::Kind::Missing&&arguments[9].kind!=VbaValue::Kind::Empty;
+    if(!string(3).isEmpty()||!string(4).isEmpty()||!string(5).isEmpty()||flags!=0||!string(8).isEmpty()||additional)
+        throw VbaRuntimeError(3251,"ExportXML currently supports data only, without schema, presentation, filtering, flags or related objects");
+    const QFileInfo file(path);
+    if(!file.isAbsolute()||file.suffix().compare("xml",Qt::CaseInsensitive)!=0||file.isSymLink()||(file.exists()&&!file.isFile()))
+        throw VbaRuntimeError(75,"ExportXML requires an explicit ordinary .xml file");
+    const QFileInfo project(db.databaseName());if(file.exists()&&project.exists()){
+        std::error_code ec;const bool same=std::filesystem::equivalent(QFile::encodeName(file.absoluteFilePath()).constData(),QFile::encodeName(project.absoluteFilePath()).constData(),ec);
+        if(same||ec)throw VbaRuntimeError(75,"ExportXML must not overwrite the database file");
+    }
+    workspaceState(db)->check();QString source,title;
+    if(type==0) {
+        QString table;for(const auto& item:nativeTableNames(db))if(item.compare(requested,Qt::CaseInsensitive)==0){table=item;break;}
+        if(table.isEmpty())throw VbaRuntimeError(3265,"ExportXML table not found");
+        (void)readTableSchemaColumns(db,table);title=table;source="SELECT * FROM ["+table.replace("]","]]")+"]";
+    } else source=accessQuerySource(db,requested,&title);
+    const auto plan=compileAccessQuery(source);
+    if(!plan.parameters.isEmpty()||!plan.makeTable.isEmpty()||!plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
+        throw VbaRuntimeError(3251,"ExportXML requires a named parameter-free SELECT or table");
+    const auto result=executeAccessQueryPlan(db,plan,{});
+    writeAtomicExport(file,transferXml(result,title,encoding));return result.rows.size();
 }
 std::shared_ptr<VbaObject> makeDaoDatabase(QSqlDatabase database) {
     return std::make_shared<Database>(std::move(database));

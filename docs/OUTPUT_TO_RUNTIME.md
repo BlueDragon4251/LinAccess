@@ -69,3 +69,32 @@ AutoStart, templates, unspecified destination, report/form/module RTF
 exports and other Access formats remain outside this bounded scope. The
 Access 2003 OutputTo documentation contains the RTF table example:
 [OutputTo](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220433(v=office.11)).
+
+## Application.ExportXML: native data-only export
+
+Access 2003's application method accepts named tables and saved
+parameter-free SELECT queries, with a local absolute .xml DataTarget.
+Optional Encoding supports acUTF8 (default) or BOM-marked little-endian
+acUTF16. Actual form and standard-module VBA use the same implementation,
+including positional and named arguments. The native XML contains a
+dataroot with one element per row and child elements per non-Null field.
+Empty text is an empty element, omitted fields are Null. Date/time uses an
+ISO date-time separator, Boolean values 0/1, and Currency preserves
+fixed-point precision. Literal XML markup and carriage returns are safely
+escaped. The conservative ASCII name subset uses the reversible Microsoft
+_xHHHH_ name convention for other UTF-16 units and escapes literal
+escape-like prefixes; this is not a claim of identical Access 11 name
+encoding for every Unicode identifier.
+
+XML output uses the existing bounded native scalar export and atomic
+replacement restrictions (one million cells, 16 MiB, no binary or exact
+Decimal fields). Invalid XML text, unsupported query/object types,
+parameters, inappropriate destinations, schema/presentation/image outputs,
+nonzero flags, filters, and related data are explicitly refused. This scope
+does not yet implement XML schema or ImportXML, report presentation, or
+byte-identical Access 2003 output.
+
+References: [Access 2003 ExportXML](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221224(v=office.11)),
+[object types](https://learn.microsoft.com/en-us/office/vba/api/access.acexportxmlobjecttype),
+[encoding values](https://learn.microsoft.com/en-us/office/vba/api/access.acexportxmlencoding),
+[Microsoft reversible name encoding](https://learn.microsoft.com/en-us/dotnet/api/system.xml.xmlconvert.encodename).

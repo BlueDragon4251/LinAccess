@@ -3049,6 +3049,7 @@ public:
     bool isNativeType(std::string_view type) const override { return type=="access.application"; }
     std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view name) const override {
         if (text(name).compare("Run",Qt::CaseInsensitive)==0) return linaccess::nativeApplicationRunSignature();
+        if (text(name).compare("ExportXML",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"ObjectType","DataSource","DataTarget","SchemaTarget","PresentationTarget","ImageTarget","Encoding","OtherFlags","WhereCondition","AdditionalData"},2};
         if (text(name).compare("Echo",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"EchoOn","bstrStatusBarText"},1};
         if (text(name).compare("SysCmd",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"Action","Argument2","Argument3"},1};
         if (text(name).compare("FileDialog",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"DialogType"},1};
@@ -3060,6 +3061,7 @@ public:
     linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
         if(key=="run") return runNativeApplicationProcedure(preview,args);
+        if(key=="exportxml"){std::vector<linaccess::VbaValue> values;for(size_t i=0;i<args.size();++i){values.push_back(i==9?args[i]:linaccess::scalarVbaValue(args[i]));(void)checked();}(void)linaccess::nativeExportXml(preview.db_,values);(void)checked();return {};}
         if(key=="echo") return linaccess::nativeEcho(preview,args);
         if(key=="syscmd") return nativeProjectSysCmd(&preview,preview.db_,args,[&] {(void)checked();});
         if(key=="filedialog") {
