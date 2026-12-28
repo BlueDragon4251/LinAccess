@@ -2544,7 +2544,7 @@ void AccessFormPreview::loadRecords() {
     if(linkedSubform_) {layout_.allowAdditions=linkedSubform_->addNew && linkedValue_.has_value();layout_.allowDeletions=linkedSubform_->deleteExisting && linkedValue_.has_value();}
     reportAggregateValues_.clear();loadedReportSourceSql_.clear();
     if (reportPageView_) reportPageView_->setProperty("la_report_pages_valid",false);
-    recordsetSnapshot_.reset();
+    recordsetSnapshot_.reset();formRecordsetNoMatch_.reset();
     const bool wasNew = initialized_ && currentRecordIndex_ == 0 && directTable_ && dataSourceAvailable_ && layout_.kind==linaccess::AccessDocumentKind::Form && layout_.allowAdditions;
     const auto oldId = currentRecordIndex_ > 0 && currentRecordIndex_ <= rowIds_.size()
         ? rowIds_[currentRecordIndex_-1] : QVariant{};
@@ -3542,22 +3542,50 @@ bool AccessFormPreview::saveOwnRecord() {
     return true;
 }
 
-void AccessFormPreview::selectRecord(int target) {
+void AccessFormPreview::selectRecord(int target) { selectRecordImpl(target,nullptr); }
+
+void AccessFormPreview::selectStoredBookmark(const linaccess::VbaValue& bookmark) {
+    using linaccess::VbaRuntimeError;
+    if(closed_ || closing_ || openCancelled_)throw VbaRuntimeError(2450,"Form is closed or unavailable");
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    const QPointer<AccessFormPreview> guard=this;
+    const auto target=linaccess::daoBookmarkPosition(recordsetSnapshot(),bookmark)+1;
+    selectRecordImpl(static_cast<int>(target),&bookmark);
+    if(!guard || closed_ || closing_ || openCancelled_ || currentRecordIndex_<1)
+        throw VbaRuntimeError(2501,"Bookmark navigation cancelled");
+    if(linaccess::daoBookmarkAt(recordsetSnapshot(),currentRecordIndex_-1).bytes!=bookmark.bytes)
+        throw VbaRuntimeError(2501,"Bookmark navigation changed during form events");
+}
+
+void AccessFormPreview::selectRecordImpl(int target,const linaccess::VbaValue* bookmark) {
     if (recordCommandRunning_ || (target==0 && (!layout_.allowAdditions || (layout_.kind==linaccess::AccessDocumentKind::Form && !layout_.recordSource.trimmed().isEmpty() && !directTable_)))) {
-        const QSignalBlocker blocked(recordSelector_); recordSelector_->setCurrentIndex(currentRecordIndex_); return;
+        const QSignalBlocker blocked(recordSelector_); recordSelector_->setCurrentIndex(currentRecordIndex_);
+        if(bookmark)throw linaccess::VbaRuntimeError(2501,"Bookmark navigation unavailable");
+        return;
     }
-    if (navigating_ || loading_ || target == currentRecordIndex_) return;
+    if (target == currentRecordIndex_) return;
+    if (navigating_ || loading_) {
+        if(bookmark)throw linaccess::VbaRuntimeError(2501,"Reentrant bookmark navigation cancelled");
+        return;
+    }
     {
         QScopedValueRollback<bool> navigating(navigating_,true);
         const bool newRecord = target == 0;
         const auto id = target > 0 && target <= rowIds_.size() ? rowIds_[target-1] : QVariant{};
         if (!saveRecord()) {
             recordSelector_->blockSignals(true); recordSelector_->setCurrentIndex(currentRecordIndex_); recordSelector_->blockSignals(false);
+            if(bookmark)throw linaccess::VbaRuntimeError(2501,"Bookmark navigation save cancelled");
             return;
         }
-        const int destination = newRecord ? 0 : !id.isNull() ? rowIds_.indexOf(id)+1 : qMin(target,recordSelector_->count()-1);
+        if(bookmark && (closed_ || closing_ || openCancelled_ || !dataSourceAvailable_))
+            throw linaccess::VbaRuntimeError(2501,"Bookmark target became unavailable during save");
+        // Resolve the original token again after a save. A changed filter,
+        // source, or ordered row must not substitute a different row or the
+        // new-record slot for a bookmark the caller actually supplied.
+        const int destination = bookmark ? static_cast<int>(linaccess::daoBookmarkPosition(recordsetSnapshot(),*bookmark)+1)
+            : newRecord ? 0 : !id.isNull() ? rowIds_.indexOf(id)+1 : qMin(target,recordSelector_->count()-1);
         recordSelector_->blockSignals(true); recordSelector_->setCurrentIndex(destination); recordSelector_->blockSignals(false);
-        currentRecordIndex_ = destination; loadRecord();
+        currentRecordIndex_ = destination;formRecordsetNoMatch_.reset();loadRecord();
     }
     if (opened_ && initialCurrentDispatched_) (void)formEvent("OnCurrent","Form_Current");
     // Record navigation is an observable change in an embedded form. Requery

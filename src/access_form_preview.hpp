@@ -141,6 +141,8 @@ private:
     QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false);
     void repeatFind(bool requireValidation=false);
     void selectRecord(int target);
+    void selectRecordImpl(int target,const linaccess::VbaValue* bookmark);
+    void selectStoredBookmark(const linaccess::VbaValue& bookmark);
     bool prepareClose();
     void setDocumentVisible(bool visible);
     static bool closeDocuments(const QVector<AccessFormPreview*>& roots,AccessFormPreview* closingRoot=nullptr);
@@ -276,6 +278,7 @@ private:
     QVector<QVariantList> recordRows_;
     QVector<QVariant> rowIds_;
     std::shared_ptr<linaccess::VbaObject> recordsetSnapshot_;
+    std::weak_ptr<linaccess::VbaObject> formRecordsetNoMatch_;
     int renderedControls_{};
     bool dataSourceAvailable_{};
     bool directTable_{};

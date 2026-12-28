@@ -765,6 +765,7 @@ End Sub
     const QByteArray layout=R"FORM(Begin Form
 RecordSource ="records"
 BeforeUpdate ="[Event Procedure]"
+OnCurrent ="[Event Procedure]"
 Begin Section
 Height =1800
 Begin TextBox
@@ -803,6 +804,26 @@ End Sub
 Sub Form_BeforeUpdate(Cancel As Integer)
 If Me.label="blocked" Then Cancel=1
 End Sub
+Sub Form_Current()
+Me.Tag=CStr(Me!id)
+End Sub
+Sub LiveNavigation()
+Dim rows As DAO.Recordset
+Dim mark As Variant
+Set rows=Me.Recordset
+mark=rows.Bookmark
+rows.FindFirst Criteria:="id=2"
+If rows.NoMatch Or Me!id<>2 Then Err.Raise 5
+rows.MoveLast
+If Me!id<>3 Then Err.Raise 5
+rows.Move Rows:=-1
+If Me!id<>2 Then Err.Raise 5
+rows.Move Rows:=0, StartBookmark:=mark
+If Me!id<>1 Then Err.Raise 5
+rows.MoveLast
+rows.MoveFirst
+If Me!id<>1 Then Err.Raise 5
+End Sub
 Function RecordLabel() As String
 RecordLabel=Me.Recordset.Fields(Index:="label").Value
 End Function
@@ -831,6 +852,21 @@ End Function
         assert(result.status==VbaExecutionStatus::Completed && result.typedReturnValue && result.typedReturnValue->asText()=="first");
     }
     const auto fieldTotal=form.executeProcedure("FieldTotal",callArguments);assert(fieldTotal.status==VbaExecutionStatus::Completed && fieldTotal.typedReturnValue->asNumber()==2);
+    const auto liveNavigation=form.executeProcedure("LiveNavigation",callArguments);
+    if(liveNavigation.status!=VbaExecutionStatus::Completed)std::cerr<<"Live form Recordset VBA error="<<liveNavigation.errorNumber<<" line="<<liveNavigation.line<<"\n";
+    assert(liveNavigation.status==VbaExecutionStatus::Completed&&model->item("id").asNumber()==1&&model->member("Tag",{}).asText()=="1");
+    assert(!recordset->member("BOF",{}).truthy()&&!recordset->member("EOF",{}).truthy()&&recordset->member("AbsolutePosition",{}).asNumber()==0);
+    recordset->member("FindNext",{VbaValue::string("id>0")});assert(model->item("id").asNumber()==2);
+    recordset->member("FindPrevious",{VbaValue::string("id>0")});assert(model->item("id").asNumber()==1);
+    recordset->member("FindFirst",{VbaValue::string("id=99")});
+    assert(model->member("Recordset",{}).object->member("NoMatch",{}).truthy()&&model->item("id").asNumber()==1);
+    recordset->member("FindLast",{VbaValue::string("id>0")});
+    assert(!recordset->member("NoMatch",{}).truthy()&&model->item("id").asNumber()==3&&model->member("Tag",{}).asText()=="3");
+    int edgeError=0;try{recordset->member("MoveNext",{});}catch(const VbaRuntimeError& error){edgeError=error.number;}
+    assert(edgeError==2105&&model->item("id").asNumber()==3);
+    recordset->assign("AbsolutePosition",VbaValue::longInteger(1));assert(model->item("id").asNumber()==2);
+    recordset->member("MovePrevious",{});assert(model->item("id").asNumber()==1);
+
     auto clone=model->objectMember("RecordsetClone",{}).object;
     auto other=model->member("RecordsetClone",{}).object;
     assert(other!=clone && other->isNativeType("dao.recordset"));
@@ -858,6 +894,9 @@ End Function
     auto* edit=form.findChild<QLineEdit*>("access-control-label"); assert(edit); edit->setFocus(); edit->selectAll(); QTest::keyClicks(edit,"blocked");
     int number=0; try { model->assign("Bookmark",first); } catch (const VbaRuntimeError& failure) { number=failure.number; }
     assert(number==2501 && form.hasUnsavedChanges() && model->item("id").asNumber()==3);
+    number=0;try{recordset->member("MoveFirst",{});}catch(const VbaRuntimeError& failure){number=failure.number;}
+    assert(number==2501&&form.hasUnsavedChanges()&&model->item("id").asNumber()==3);
+
     assert(liveLabel->scalarValue().asText()=="third"); // Stored snapshot excludes the blocked form draft.
     number=0;try {liveLabel->assign("Value",VbaValue::string("forbidden"));} catch(const VbaRuntimeError& error) {number=error.number;}assert(number==3251);
     model->member("Undo",{}); assert(!form.hasUnsavedChanges());
@@ -865,7 +904,7 @@ End Function
     model->assign("Bookmark",first);
     assert(model->item("id").asNumber()==1 && !form.hasUnsavedChanges());
     assert(clone->item("id").asNumber()==3 && clone->item("label").asText()=="updated");
-    model->assign("Bookmark",third); assert(model->item("id").asNumber()==3);
+    recordset->assign("Bookmark",third); assert(model->item("id").asNumber()==3);
     assert(query.exec("SELECT label FROM records WHERE id=3") && query.next() && query.value(0).toString()=="updated"); query.finish();
     model->member("Requery",{});
     number=0;try {liveLabel->scalarValue();} catch(const VbaRuntimeError& error) {number=error.number;}assert(number==3420);
@@ -878,6 +917,22 @@ End Function
     assert(number==2450);
     number=0;try {liveLabel->member("Name",{});} catch(const VbaRuntimeError& error) {number=error.number;}assert(number==2450);
 
+    // A pending save can reorder a sorted form without invalidating the
+    // stored-row bookmark family. Resolve the token after the save rather
+    // than comparing against the old ordinal or selecting a different row.
+    {
+        AccessFormPreview sorted("sorted bookmark navigation",layout,code,db);sorted.show();QApplication::setActiveWindow(&sorted);QApplication::processEvents();
+        auto sortedModel=makePreviewFormObject(sorted);
+        sortedModel->assign("OrderBy",VbaValue::string("label ASC"));sortedModel->assign("OrderByOn",VbaValue::logical(true));
+        auto live=sortedModel->member("Recordset",{}).object;live->member("FindFirst",{VbaValue::string("id=1")});
+        auto target=live->member("Clone",{}).object;target->member("FindFirst",{VbaValue::string("id=2")});
+        const auto token=target->member("Bookmark",{});assert(target->member("AbsolutePosition",{}).asNumber()==1);
+        auto* label=sorted.findChild<QLineEdit*>("access-control-label");assert(label);label->setFocus();label->selectAll();QTest::keyClicks(label,"zzzz");
+        live->assign("Bookmark",token);
+        assert(sortedModel->item("id").asNumber()==2&&sortedModel->member("CurrentRecord",{}).asNumber()==1&&sortedModel->member("Bookmark",{}).bytes==token.bytes&&!sorted.hasUnsavedChanges());
+        assert(target->item("id").asNumber()==2&&sorted.close());assert(query.exec("UPDATE records SET label='first' WHERE id=1"));query.finish();
+    }
+
     const auto queryLayout=QByteArray("Begin Form\nRecordSource =\"SELECT id,label FROM records WHERE id>=2 ORDER BY id DESC\"\nBegin Section\nEnd\nEnd\n");
     AccessFormPreview queryForm("query clone",queryLayout,{},db);
     auto queryModel=makePreviewFormObject(queryForm);
@@ -889,6 +944,10 @@ End Function
     queryModel->assign("Bookmark",queryClone->member("Bookmark",{}));
     assert(queryModel->item("id").asNumber()==2);
     assert(queryModel->member("Recordset",{}).object->defaultMember({VbaValue::string("id")},false).asNumber()==2);
+    auto liveQuery=queryModel->member("Recordset",{}).object;
+    liveQuery->member("FindFirst",{VbaValue::string("id=3")});assert(queryModel->item("id").asNumber()==3&&queryClone->item("id").asNumber()==2);
+    liveQuery->member("MoveNext",{});assert(queryModel->item("id").asNumber()==2);
+
     const auto oldQueryBookmark=queryClone->member("Bookmark",{});
     assert(!queryClone->member("Updatable",{}).truthy());
     bool writeDenied=false;try {queryClone->member("Edit",{});} catch(const std::runtime_error& error) {writeDenied=std::string(error.what()).find("read-only")!=std::string::npos;}
@@ -897,6 +956,10 @@ End Function
     auto emptyClone=queryModel->member("RecordsetClone",{}).object;
     assert(emptyClone->member("RecordCount",{}).asNumber()==0);
     assert(emptyClone->member("BOF",{}).truthy() && emptyClone->member("EOF",{}).truthy());
+    assert(liveQuery->member("BOF",{}).truthy()&&liveQuery->member("EOF",{}).truthy());
+    liveQuery->member("FindFirst",{VbaValue::string("id=99")});
+    assert(queryModel->member("Recordset",{}).object->member("NoMatch",{}).truthy());
+
     number=0;try {queryModel->assign("Bookmark",oldQueryBookmark);} catch(const VbaRuntimeError& error) {number=error.number;}
     assert(number==3159 && queryClone->item("id").asNumber()==2);
     assert(queryForm.close() && queryClone->item("id").asNumber()==2);

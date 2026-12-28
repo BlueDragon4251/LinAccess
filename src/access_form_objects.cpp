@@ -1225,7 +1225,11 @@ public:
     explicit PreviewRecordsetObject(AccessFormPreview& preview) : PreviewObjectBase(preview) {}
     bool isNativeType(std::string_view type) const override { return type=="dao.recordset"; }
     std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view name) const override {
-        if(text(name).compare("Fields",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"Index"},0};return {};
+        const auto key=text(name).toCaseFolded();
+        if(key=="fields") return linaccess::VbaArgumentSignature{{"Index"},0};
+        if(key=="findfirst"||key=="findlast"||key=="findnext"||key=="findprevious")return linaccess::VbaArgumentSignature{{"Criteria"},1};
+        if(key=="move")return linaccess::VbaArgumentSignature{{"Rows","StartBookmark"},1};
+        return {};
     }
     linaccess::VbaValue defaultMember(const std::vector<linaccess::VbaValue>& args,bool reference) override {
         if(args.size()!=1) throw linaccess::VbaRuntimeError(450,"Recordset default field requires one index");
@@ -1245,10 +1249,72 @@ public:
             if (!arguments.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected bookmark arguments");
             return linaccess::daoBookmarkAt(snapshot,preview.currentRecordIndex_-1);
         }
-        throw linaccess::VbaRuntimeError(3251,"Direct form recordset member unsupported; use Clone for searching");
+        if(key=="nomatch" || key=="bof" || key=="eof" || key=="absoluteposition") {
+            if(!arguments.empty())throw linaccess::VbaRuntimeError(450,"Recordset property takes no arguments");
+            if(key=="nomatch")return linaccess::VbaValue::logical(preview.formRecordsetNoMatch_.lock()==snapshot);
+            if(preview.currentRecordIndex_<1) {
+                if(key!="absoluteposition" && preview.recordRows_.isEmpty())return linaccess::VbaValue::logical(true);
+                throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
+            }
+            return key=="absoluteposition" ? linaccess::VbaValue::longInteger(preview.currentRecordIndex_-1) : linaccess::VbaValue::logical(false);
+        }
+        const bool find=key=="findfirst"||key=="findlast"||key=="findnext"||key=="findprevious";
+        const bool move=key=="movefirst"||key=="movelast"||key=="movenext"||key=="moveprevious"||key=="move";
+        if(find||move) {
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"Form recordset navigation requires a form");
+            const auto origin=preview.currentRecordIndex_;
+            auto clone=snapshot->member("Clone",{}).object;
+            auto args=arguments;
+            // Do not move the shared live snapshot while searching. A clone's
+            // bookmark is the proof of the selected existing record.
+            if(origin>0)clone->assign("Bookmark",linaccess::daoBookmarkAt(snapshot,origin-1));
+            if(find) {
+                if(args.size()!=1)throw linaccess::VbaRuntimeError(450,"Find requires one criterion");
+                if(origin<1 && (key=="findnext"||key=="findprevious"))throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
+            } else if(key=="move") {
+                if(args.empty()||args.size()>2||args[0].kind==linaccess::VbaValue::Kind::Missing)throw linaccess::VbaRuntimeError(450,"Move requires Rows and optional StartBookmark");
+                const auto scalar=linaccess::scalarVbaValue(args[0]);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null movement");
+                const auto distance=linaccess::sqlFieldValue(scalar,"INTEGER4").toLongLong();
+                const bool start=args.size()==2&&args[1].kind!=linaccess::VbaValue::Kind::Missing;
+                if(!start && distance==0)throw linaccess::VbaRuntimeError(3251,"Direct form recordset refresh is unsupported; use Form.Refresh");
+                if(!start && origin<1)throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
+                args[0]=linaccess::VbaValue::longInteger(static_cast<std::int32_t>(distance));
+            } else {
+                if(!args.empty())throw linaccess::VbaRuntimeError(450,"Move method takes no arguments");
+                if(origin<1 && (key=="movenext"||key=="moveprevious"))throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
+            }
+            clone->member(name,args);
+            auto& current=checked();requireSnapshot(current,snapshot);
+            if(current.currentRecordIndex_!=origin)throw linaccess::VbaRuntimeError(2501,"Form position changed while evaluating recordset navigation");
+            if(find && clone->member("NoMatch",{}).truthy()) {
+                current.formRecordsetNoMatch_=snapshot;return {};
+            }
+            if(clone->member("BOF",{}).truthy()||clone->member("EOF",{}).truthy())
+                throw linaccess::VbaRuntimeError(2105,"Cannot navigate form beyond its stored records");
+            const auto bookmark=clone->member("Bookmark",{});
+            if(origin>0&&linaccess::daoBookmarkAt(snapshot,origin-1).bytes==bookmark.bytes)current.formRecordsetNoMatch_.reset();
+            current.selectStoredBookmark(bookmark);
+            return {};
+        }
+        throw linaccess::VbaRuntimeError(3251,"Direct form recordset member unsupported");
     }
-    void assign(std::string_view,const linaccess::VbaValue&) override {
-        (void)checked(); throw linaccess::VbaRuntimeError(3251,"Direct form recordset mutation unsupported");
+    void assign(std::string_view name,const linaccess::VbaValue& value) override {
+        auto& preview=checked();const auto key=text(name).toCaseFolded();
+        if(key=="bookmark" || key=="absoluteposition") {
+            auto snapshot=preview.recordsetSnapshot();const auto origin=preview.currentRecordIndex_;
+            auto bookmark=linaccess::scalarVbaValue(value);
+            auto& current=checked();requireSnapshot(current,snapshot);
+            if(current.currentRecordIndex_!=origin)throw linaccess::VbaRuntimeError(2501,"Form position changed while evaluating recordset navigation");
+            if(key=="absoluteposition") {
+                if(bookmark.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null position");
+                const auto position=linaccess::sqlFieldValue(bookmark,"INTEGER4").toLongLong();
+                bookmark=linaccess::daoBookmarkAt(snapshot,position);
+            }
+            const auto target=linaccess::daoBookmarkPosition(snapshot,bookmark)+1;
+            if(target==origin)current.formRecordsetNoMatch_.reset();
+            current.selectStoredBookmark(bookmark);return;
+        }
+        throw linaccess::VbaRuntimeError(3251,"Direct form recordset mutation unsupported");
     }
 };
 class PreviewSectionObject final : public linaccess::VbaObject, private PreviewObjectBase {
@@ -1739,10 +1805,7 @@ public:
         if (key=="recordsetclone") throw linaccess::VbaRuntimeError(383,"RecordsetClone is read-only");
         if (key=="recordset") throw linaccess::VbaRuntimeError(3251,"Replacing the form recordset is unsupported");
         if (key=="bookmark") {
-            const auto target=linaccess::daoBookmarkPosition(preview.recordsetSnapshot(),value)+1;
-            preview.selectRecord(static_cast<int>(target));
-            if (preview.currentRecordIndex_!=target) throw linaccess::VbaRuntimeError(2501,"Bookmark navigation cancelled");
-            return;
+            preview.selectStoredBookmark(value);return;
         }
         if(key=="recordsettype") {
             if(report_) throw linaccess::VbaRuntimeError(438,"RecordsetType requires a form");
