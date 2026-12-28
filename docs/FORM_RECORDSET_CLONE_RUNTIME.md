@@ -705,6 +705,37 @@ separate SQL connection and genuine VBA RecordsetClone FindFirst/Edit/
 Field.Value/Update/Close. It verifies noncurrent row writes, retained
 bookmarks and live selection, a dirty form refusal, two conflicting clone
 buffers, peer conflict, current-row control refresh and stale-source refusal.
-The adapter is not a full native dynaset, does not yet support clone AddNew
-or Delete, and is not an Access 11.0 event-order oracle. Access 2003 reference:
+The adapter is not a full native dynaset or an Access 11.0 event-order oracle.
+The independent AddNew/Delete extension is documented below. Access 2003 reference:
 [RecordsetClone property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173229(v=office.11)).
+
+
+### Independent clone AddNew and Delete
+
+The same clean direct physical clone scope now also supports AddNew when
+the form permits additions and Delete when it permits deletion. The native
+scoped row adder supplies the actual table defaults, AutoNumber and field
+validation. Its separate pending buffer reports EditMode 2, preserves the
+clone's origin until Update, and exposes the new LastModified bookmark.
+Both the clone and the live form retain their previous current records.
+When the first row is added through an empty clone, the live form remains
+on its new-record slot until the caller explicitly assigns the appended
+bookmark; insertion never implicitly navigates the form.
+
+Delete uses the checked actual physical-row transaction and loaded row
+membership. Removing an earlier or later row leaves the live form on the
+same surviving identity, adjusting the displayed ordinal as needed.
+Deleting the live displayed row through the clone leaves the same explicit
+deleted-record position as live Recordset.Delete (3167). The rowset and
+shared bookmark family are refreshed only after successful physical
+mutation. A trigger deleting another loaded row refuses and rolls back
+rather than adopting a different record.
+
+The actual DAO-created table has AutoNumber, a required text field, a
+numeric default and a native validation rule. Tests verify an invalid
+append and correction, the independent old and new bookmarks, real VBA
+AddNew and Delete, trigger rollback, earlier-row deletion without selection
+changes, deleting the last displayed row, and insertion into an initially
+empty independent clone. Separate SQL checks verify persisted rows and
+counts. Query/linked/filtered sources and complete dynaset or Access 11.0
+event-order equivalence remain outside this extension.

@@ -1193,13 +1193,15 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
         std::optional<Value> target,lastModified;
         QVariantList observed;
         qlonglong identity{};
-        AccessFormPreview& checkedForm() const {
+        bool adding{};
+        AccessFormPreview& checkedForm(bool add=false,bool deleting=false) const {
             auto* p=form.data();
             if(!p||p->closed_||p->closing_||p->openCancelled_||p->recordsetSnapshot()!=snapshot)
                 throw Error(3420,"Form clone's writable source was replaced");
             if(!eligible(*p))throw Error(3251,"Form clone requires a clean direct unfiltered physical form");
             if(p->formRecordsetEditor_)throw Error(2501,"Complete the live form Recordset draft before writing its clone");
-            p->checkLiveRecordsetEditSource(false,true);
+            if(deleting&&!p->layout_.allowDeletions)throw Error(2046,"Form clone deletion is disabled");
+            p->checkLiveRecordsetEditSource(add,!deleting);
             return *p;
         }
         qsizetype position(AccessFormPreview& preview,const Value& bookmark) const {
@@ -1214,19 +1216,55 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             const auto row=p.recordRows_[at];auto writer=linaccess::makeDaoFormRowEditor(p.db_,p.physicalFormTable_,id,p.dataColumns_,row);
             // Do not publish a buffer until the physical observation and
             // complete source proof have succeeded.
-            target=bookmark;identity=id;observed=row;editor=std::move(writer);
+            target=bookmark;identity=id;observed=row;editor=std::move(writer);adding=false;
+        }
+        void beginAdd(){
+            if(editor)throw Error(3219,"Form clone already has a pending edit");
+            auto& p=checkedForm(true);std::optional<Value> origin;
+            if(!p.recordRows_.isEmpty()){
+                origin=cursor->member("Bookmark",{});(void)position(p,*origin);
+            } else if(!cursor->member("BOF",{}).truthy()||!cursor->member("EOF",{}).truthy())
+                throw Error(3420,"Form clone empty cursor observation changed");
+            auto writer=linaccess::makeDaoFormRowAdder(p.db_,p.physicalFormTable_,p.dataColumns_);
+            target=origin;observed.clear();editor=std::move(writer);adding=true;
+        }
+        AccessFormPreview& checkedAddition() const{
+            if(!editor||!adding)throw Error(3219,"No pending clone addition");
+            auto& p=checkedForm(true);
+            if(target){
+                (void)position(p,*target);
+                if(cursor->member("Bookmark",{}).bytes!=target->bytes)throw Error(3420,"Form clone addition cursor changed");
+            } else if(!p.recordRows_.isEmpty()||!cursor->member("BOF",{}).truthy()||!cursor->member("EOF",{}).truthy())
+                throw Error(3420,"Form clone empty source changed; CancelUpdate required");
+            return p;
         }
         qsizetype checkedPosition() const {
-            if(!editor||!target)throw Error(3219,"No pending form clone edit");
+            if(!editor||adding||!target)throw Error(3219,"No pending form clone edit");
             auto& p=checkedForm();const auto at=position(p,*target);
             if(cursor->member("Bookmark",{}).bytes!=target->bytes)throw Error(3420,"Form clone edit cursor changed");
             if(p.rowIds_[at].toLongLong()!=identity||!equalRow(p.recordRows_[at],observed))
                 throw Error(3197,"Form clone's observed row changed; CancelUpdate required");
             return at;
         }
-        std::shared_ptr<Object> checkedEditor() const { (void)checkedPosition();return editor; }
-        void discard(){editor.reset();target.reset();observed.clear();}
+        std::shared_ptr<Object> checkedEditor() const {
+            if(adding)(void)checkedAddition();else (void)checkedPosition();return editor;
+        }
+        void discard(){editor.reset();target.reset();observed.clear();adding=false;}
         void update(){
+            if(adding) {
+                auto& p=checkedAddition();const auto inserted=linaccess::updateDaoFormRowAdder(editor,p.rowIds_);
+                discard();lastModified.reset();
+                p.rowIds_.append(QVariant::fromValue(inserted.rowid));p.recordRows_.append(inserted.values);
+                {
+                    const QSignalBlocker blocked(p.recordSelector_);
+                    p.recordSelector_->addItem("Datensatz "+QString::number(p.recordRows_.size()));
+                }
+                linaccess::refreshDaoSnapshot(snapshot,p.dataColumns_,p.dataTypes_,p.recordRows_,p.rowIds_,{});
+                lastModified=linaccess::daoBookmarkAt(snapshot,p.recordRows_.size()-1);
+                // Even on an empty form, insertion through this independent
+                // clone does not implicitly navigate the live form.
+                return;
+            }
             const auto at=checkedPosition();auto& p=*form;const auto bookmark=*target;
             const auto row=linaccess::updateDaoFormRowEditor(editor);
             // The physical write completed: never retry because of a
@@ -1235,6 +1273,25 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             p.recordRows_[at]=row;
             linaccess::refreshDaoSnapshot(snapshot,p.dataColumns_,p.dataTypes_,p.recordRows_,p.rowIds_,{});
             if(p.currentRecordIndex_==at+1){p.loadRecord();if(p.status_)p.status_->setText("Datensatz über DAO-Klon gespeichert.");}
+        }
+        void erase(){
+            if(editor)throw Error(2501,"Complete or cancel the clone draft before deleting");
+            auto& p=checkedForm(false,true);const auto bookmark=cursor->member("Bookmark",{});const auto at=position(p,bookmark);
+            bool valid=false;const auto id=p.rowIds_[at].toLongLong(&valid);if(!valid)throw Error(3251,"Form clone physical row identity unavailable");
+            const int ordinal=int(at)+1,old=p.currentRecordIndex_;
+            linaccess::deleteDaoFormRow(p.db_,p.physicalFormTable_,id,p.dataColumns_,p.recordRows_[at],p.rowIds_,p.recordRows_);
+            p.recordRows_.removeAt(at);p.rowIds_.removeAt(at);
+            p.formRecordsetNoMatch_.reset();
+            if(old==ordinal){p.formRecordsetDeletedOrdinal_=ordinal;p.currentRecordIndex_=-1;}
+            else if(old>ordinal)p.currentRecordIndex_=old-1;
+            {
+                const QSignalBlocker blocked(p.recordSelector_);
+                p.recordSelector_->removeItem(ordinal);
+                for(int i=ordinal;i<p.recordSelector_->count();++i)p.recordSelector_->setItemText(i,"Datensatz "+QString::number(i));
+                p.recordSelector_->setCurrentIndex(p.currentRecordIndex_);
+            }
+            linaccess::refreshDaoSnapshot(snapshot,p.dataColumns_,p.dataTypes_,p.recordRows_,p.rowIds_,{});
+            if(old==ordinal){p.loadRecord();if(p.status_)p.status_->setText("Datensatz gelöscht. Wählen Sie einen anderen Datensatz.");}
         }
         bool updatable() const {
             auto* p=form.data();return p&&!p->closed_&&!p->closing_&&!p->openCancelled_&&p->recordsetSnapshot()==snapshot&&eligible(*p);
@@ -1312,12 +1369,14 @@ public:
             auto field=state_->cursor->member("Fields",args);
             return Value::reference(std::make_shared<Field>(state_,field.object));
         }
-        if(k=="edit"||k=="update"||k=="cancelupdate"||k=="editmode"||k=="lastmodified"||k=="updatable"||k=="close"||k=="clone") {
+        if(k=="edit"||k=="addnew"||k=="delete"||k=="update"||k=="cancelupdate"||k=="editmode"||k=="lastmodified"||k=="updatable"||k=="close"||k=="clone") {
             if(!args.empty())throw Error(450,"Form clone operation takes no arguments");
             if(k=="edit"){state_->begin();return {};}
+            if(k=="addnew"){state_->beginAdd();return {};}
+            if(k=="delete"){state_->erase();return {};}
             if(k=="update"){state_->update();return {};}
             if(k=="cancelupdate"&&state_->editor){state_->discard();return {};}
-            if(k=="editmode"&&state_->editor)return Value::integer(1);
+            if(k=="editmode"&&state_->editor)return Value::integer(state_->adding?2:1);
             if(k=="lastmodified"&&state_->lastModified){(void)state_->cursor->member("EditMode",{});(void)linaccess::daoBookmarkPosition(state_->cursor,*state_->lastModified);return *state_->lastModified;}
             if(k=="updatable"){const auto native=state_->cursor->member(key,args);return state_->updatable()?Value::logical(true):native;}
             if(k=="close"){state_->discard();return state_->cursor->member(key,args);}

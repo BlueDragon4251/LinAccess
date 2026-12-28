@@ -301,6 +301,108 @@ End Sub
     clone->member("Close",{});assert(form.close());second->member("Close",{});peer.close();db.close();
 }
 
+static void testNativeWritableCloneLifecycle() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("form-clone-lifecycle.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","form-clone-lifecycle");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","form-clone-lifecycle-peer");peer.setDatabaseName(path);assert(peer.open());
+    QSqlQuery sql(db),other(peer);auto database=makeDaoDatabase(db);
+    auto table=database->member("CreateTableDef",{VbaValue::string("clone_lifecycle")}).object;
+    auto id=table->member("CreateField",{VbaValue::string("id"),VbaValue::integer(4)}).object;id->assign("Attributes",VbaValue::longInteger(16));
+    table->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});
+    auto label=table->member("CreateField",{VbaValue::string("label"),VbaValue::integer(10),VbaValue::longInteger(30)}).object;label->assign("Required",VbaValue::logical(true));label->assign("AllowZeroLength",VbaValue::logical(false));
+    table->member("Fields",{}).object->member("Append",{VbaValue::reference(label)});
+    auto qty=table->member("CreateField",{VbaValue::string("qty"),VbaValue::integer(4)}).object;qty->assign("DefaultValue",VbaValue::string("2"));qty->assign("ValidationRule",VbaValue::string(">=0"));qty->assign("ValidationText",VbaValue::string("Nonnegative"));
+    table->member("Fields",{}).object->member("Append",{VbaValue::reference(qty)});
+    auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});
+    table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    assert(sql.exec("INSERT INTO clone_lifecycle(label) VALUES('first'),('second')"));
+    assert(sql.exec("CREATE TRIGGER blocked_clone_delete AFTER DELETE ON clone_lifecycle WHEN OLD.label='blocked' BEGIN DELETE FROM clone_lifecycle WHERE label='second'; END"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="clone_lifecycle"
+AllowEdits =-1
+AllowAdditions =-1
+AllowDeletions =-1
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+Top =400
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =800
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub CloneAppendViaVba()
+Dim r As DAO.Recordset
+Set r=Me.RecordsetClone
+r.MoveFirst
+r.AddNew
+r!label="VBA clone"
+r.Update
+r.Bookmark=r.LastModified
+If r!qty<>2 Then Err.Raise 5
+r.Close
+End Sub
+Sub CloneDeleteViaVba()
+Dim r As DAO.Recordset
+Set r=Me.RecordsetClone
+r.FindFirst "label='VBA clone'"
+If r.NoMatch Then Err.Raise 5
+r.Delete
+r.Close
+End Sub
+)VBA";
+    AccessFormPreview form("Clone lifecycle",source,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Clone lifecycle expected %d got %d",expected,actual);assert(actual==expected);};
+    const auto count=[&](int expected){assert(other.exec("SELECT count(*) FROM clone_lifecycle")&&other.next()&&other.value(0).toInt()==expected);other.finish();};
+    const auto first=live->member("Bookmark",{});clone->member("MoveLast",{});const auto second=clone->member("Bookmark",{});
+    clone->member("AddNew",{});assert(clone->member("EditMode",{}).asNumber()==2&&clone->item("qty").asNumber()==2);
+    error(3164,[&]{clone->assignItem("id",VbaValue::longInteger(99));});clone->assignItem("label",VbaValue::string("third"));clone->assignItem("qty",VbaValue::longInteger(-1));
+    error(3317,[&]{clone->member("Update",{});});count(2);assert(clone->member("EditMode",{}).asNumber()==2);
+    clone->assignItem("qty",VbaValue::longInteger(3));clone->member("Update",{});count(3);
+    const auto third=clone->member("LastModified",{});
+    assert(clone->member("Bookmark",{}).bytes==second.bytes&&live->member("Bookmark",{}).bytes==first.bytes&&root->item("label").asText()=="first");
+    clone->assign("Bookmark",third);assert(clone->item("label").asText()=="third");
+    std::vector<VbaValue> args;assert(form.executeProcedure("CloneAppendViaVba",args).status==VbaExecutionStatus::Completed);count(4);
+    assert(form.executeProcedure("CloneDeleteViaVba",args).status==VbaExecutionStatus::Completed);count(3);
+    assert(clone->member("Bookmark",{}).bytes==third.bytes&&live->member("Bookmark",{}).bytes==first.bytes);
+    clone->member("Delete",{});count(2);assert(live->member("Bookmark",{}).bytes==first.bytes);
+    // Deleting an earlier row must preserve the identity of the selected
+    // later form row, including when a trigger tries to remove that row.
+    live->member("MoveLast",{});assert(live->member("Bookmark",{}).bytes==second.bytes);
+    clone->assign("Bookmark",first);clone->member("Edit",{});clone->assignItem("label",VbaValue::string("blocked"));clone->member("Update",{});
+    error(3197,[&]{clone->member("Delete",{});});count(2);
+    assert(live->member("Bookmark",{}).bytes==second.bytes&&root->item("label").asText()=="second");
+    clone->member("Edit",{});clone->assignItem("label",VbaValue::string("first"));clone->member("Update",{});
+    clone->member("Delete",{});count(1);assert(live->member("Bookmark",{}).bytes==second.bytes&&root->item("label").asText()=="second");
+    clone->assign("Bookmark",second);clone->member("Delete",{});count(0);
+    error(3167,[&]{live->item("label");});error(3021,[&]{clone->item("label");});
+    root->member("Requery",{});auto empty=root->member("RecordsetClone",{}).object;
+    assert(empty->member("BOF",{}).truthy()&&empty->member("EOF",{}).truthy()&&root->member("NewRecord",{}).truthy());
+    empty->member("AddNew",{});empty->assignItem("label",VbaValue::string("first from empty clone"));empty->member("Update",{});count(1);
+    // No implicit live navigation, even when the clone inserted the first row.
+    assert(root->member("NewRecord",{}).truthy());
+    const auto created=empty->member("LastModified",{});empty->assign("Bookmark",created);assert(empty->item("label").asText()=="first from empty clone");
+    root->assign("Bookmark",created);assert(root->item("label").asText()=="first from empty clone"&&live->item("qty").asNumber()==2);
+    empty->member("Close",{});assert(form.close());clone->member("Close",{});peer.close();db.close();
+}
+
 static void testNativeLiveRecordsetAdd() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-add.sqlite");
@@ -1533,6 +1635,7 @@ int main(int argc,char** argv) {
     testNativeObservedWrites();
     testNativeLiveRecordsetEdit();
     testNativeWritableIndependentFormClone();
+    testNativeWritableCloneLifecycle();
     testNativeLiveRecordsetAdd();
     testNativeLiveRecordsetDelete();
     testNativeLiveRecordsetBinary();
