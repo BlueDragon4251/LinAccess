@@ -5527,6 +5527,7 @@ static void exerciseTransferText() {
     using namespace linaccess;QTemporaryDir tmp;assert(tmp.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","gui-transfer-text");db.setDatabaseName(tmp.filePath("transfer.linaccess"));assert(db.open());QSqlQuery sql(db);assert(sql.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));auto database=makeDaoDatabase(db);
     for(const char* name:{"CsvSource","CsvTarget","XmlTarget"}) {auto table=database->member("CreateTableDef",{VbaValue::string(name)}).object;auto field=table->member("CreateField",{VbaValue::string("ID"),VbaValue::integer(4)}).object;table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});}
     assert(sql.exec("INSERT INTO CsvSource VALUES(42),(17)"));sql.finish();const auto path=tmp.filePath("test.csv");
+    (void)database->member("CreateQueryDef",{VbaValue::string("ExportQuery"),VbaValue::string("SELECT ID AS [Chosen ID] FROM CsvSource WHERE ID=17")});
     const QByteArray layout("Begin Form\nRecordSource =\"CsvSource\"\nWidth =2400\nBegin Section\nHeight =600\nBegin TextBox\nName =\"IDField\"\nControlSource =\"ID\"\nWidth =1800\nHeight =300\nEnd\nEnd\nEnd");
     const auto formHtml=tmp.filePath("form.html"),moduleHtml=tmp.filePath("module.html"),transferHtml=tmp.filePath("transfer.html"),macroHtml=tmp.filePath("macro.html"),formRtf=tmp.filePath("form.rtf"),macroRtf=tmp.filePath("macro.rtf");
     const auto formXml=tmp.filePath("form.xml"),moduleXml=tmp.filePath("module.xml");
@@ -5555,6 +5556,35 @@ static void exerciseTransferText() {
     const auto guiPath=tmp.filePath("gui.csv");auto* exportAction=window.findChild<QAction*>("native-csv-export");auto* importAction=window.findChild<QAction*>("native-csv-import");assert(exportAction&&importAction);
     const auto runTransfer=[&](QAction* action,const QString& path){bool optionsSeen=false,fileSeen=false;QTimer::singleShot(0,&window,[&]{auto* options=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(options&&options->objectName()=="native-csv-options");optionsSeen=true;assert(options->findChild<QCheckBox*>("native-csv-headers")->isChecked());QTimer::singleShot(0,&window,[&]{auto* file=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(file&&file->objectName()=="native-csv-file");fileSeen=true;file->selectFile(path);static_cast<QDialog*>(file)->accept();});options->accept();});action->trigger();assert(optionsSeen&&fileSeen);};
     assert(window.selectDatabaseObject(0,"CsvSource",true)==0);runTransfer(exportAction,guiPath);assert(QFileInfo(guiPath).size()>0);assert(window.selectDatabaseObject(0,"CsvTarget",true)==0);runTransfer(importAction,guiPath);
+    auto* formatted=window.findChild<QAction*>("native-formatted-export");auto* xmlImport=window.findChild<QAction*>("native-xml-import");assert(formatted&&xmlImport);
+    const auto guiHtml=tmp.filePath("gui.html"),guiRtf=tmp.filePath("gui.rtf"),guiXml=tmp.filePath("gui.xml");
+    const auto runFormatted=[&](QAction* action,const QString& path,int choice,bool importing,bool utf16=false){
+        bool optionsSeen=false,fileSeen=false;
+        QTimer::singleShot(0,&window,[&]{
+            auto* options=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(options&&options->objectName()=="native-formatted-options");optionsSeen=true;
+            auto* format=options->findChild<QComboBox*>("native-formatted-format");auto* encoding=options->findChild<QComboBox*>("native-formatted-encoding");assert(format&&encoding);
+            assert(format->findData(choice)>=0);format->setCurrentIndex(format->findData(choice));
+            if(!importing){assert(encoding->isEnabled()==(choice==2));if(utf16)encoding->setCurrentIndex(encoding->findData(1));}
+            QTimer::singleShot(0,&window,[&]{
+                auto* file=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(file&&file->objectName()=="native-formatted-file");fileSeen=true;
+                file->selectFile(path);static_cast<QDialog*>(file)->accept();
+            });options->accept();
+        });action->trigger();assert(optionsSeen&&fileSeen);
+    };
+    assert(window.selectDatabaseObject(0,"CsvSource",true)==0);runFormatted(formatted,guiHtml,0,false);
+    assert(window.selectDatabaseObject(1,"ExportQuery",true)==0);runFormatted(formatted,guiRtf,1,false);
+    runFormatted(formatted,guiXml,2,false,true);
+    const auto read=[](const QString& name){QFile file(name);assert(file.open(QIODevice::ReadOnly));return file.readAll();};
+    const auto html=read(guiHtml),rtf=read(guiRtf),xml=read(guiXml);
+    assert(html.contains("<td>42</td>")&&html.contains("<td>17</td>"));
+    assert(rtf.startsWith("{\\rtf1")&&rtf.contains("Chosen ID")&&rtf.contains("17")&&!rtf.contains("\\intbl 42"));
+    assert(xml.startsWith(QByteArray::fromHex("fffe")));
+    // Prove the GUI will not append into a different existing table just
+    // because that is the name encoded in a selected XML file.
+    bool mismatch=false;QTimer errors;errors.setInterval(1);QObject::connect(&errors,&QTimer::timeout,&window,[&]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){mismatch=box->text().contains("selected table");box->accept();}});
+    assert(window.selectDatabaseObject(0,"CsvTarget",true)==0);errors.start();runFormatted(xmlImport,importXml,2,true);errors.stop();assert(mismatch);
+    assert(window.selectDatabaseObject(0,"XmlTarget",true)==0);runFormatted(xmlImport,importXml,2,true);
+    assert(db.open());assert(sql.exec("SELECT count(*),sum(ID) FROM XmlTarget")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==177);sql.finish();
     assert(db.open());assert(sql.exec("SELECT count(*),sum(ID) FROM CsvTarget")&&sql.next()&&sql.value(0).toInt()==4&&sql.value(1).toInt()==118);sql.finish();db.close();assert(window.close());
 }
 

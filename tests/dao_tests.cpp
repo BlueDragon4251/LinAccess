@@ -4018,6 +4018,8 @@ void testNativeXmlAppend() {
     refuse([&]{return nativeImportXml(target,{VbaValue::string(xml8.toStdString())});});
     refuse([&]{return nativeImportXml(target,{VbaValue::string(xml8.toStdString()),VbaValue::integer(1)});});
     refuse([&]{return append(target,xml8);}); // duplicate original primary key
+    write("<dataroot><XML_x0020_Rows><ID>3</ID></XML_x0020_Rows></dataroot>");
+    refuse([&]{return nativeImportXml(target,{VbaValue::string(bad.toStdString()),VbaValue::integer(2)},"OtherTable");});
     for(const auto& contents:QList<QByteArray>{
         "<dataroot><XML_x0020_Rows><ID>3</ID></XML_x0020_Rows><XML_x0020_Rows><ID>1</ID></XML_x0020_Rows></dataroot>",
         "<dataroot><XML_x0020_Rows><Label>missing key</Label></XML_x0020_Rows></dataroot>",

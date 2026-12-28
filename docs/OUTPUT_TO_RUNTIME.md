@@ -125,3 +125,19 @@ table, schema or external destination is created.
 
 Reference: [Access 2003 ImportXML](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221346(v=office.11))
 and [AcImportXMLOption](https://learn.microsoft.com/en-us/office/vba/api/access.acimportxmloption).
+
+## Native desktop import and export
+
+The database navigator's table/query context menu and File menu expose
+HTML, RTF and XML data export with an explicit format, XML encoding
+choice, and destination file dialog. The selected object and project
+generation are rechecked after dialogs, and the same native bounded VBA
+output helpers write the actual project rows. The import action is
+available on tables only: it shows the selected target, accepts an
+existing XML file, uses explicit append mode, refuses an XML row name
+that belongs to any other table, and requires open forms/reports and
+datasheets to be closed. The GUI introduces no implicit structure
+creation or overwrite of a database. CSV retains its independent
+existing workflow. The UI tests operate the dialogs, inspect generated
+files and verify committed rows, including refusal of a valid XML file
+for the wrong selected table.

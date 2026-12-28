@@ -31,6 +31,7 @@
 #include "native_form_event_editor.hpp"
 #include "native_grid_clipboard.hpp"
 #include "native_datasheet_print.hpp"
+#include "native_output_to.hpp"
 #include "native_datasheet_page_store.hpp"
 #include "native_report_page_setup.hpp"
 #include "native_query_view.hpp"
@@ -466,7 +467,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* importCsv=fileMenu->addAction("CSV in ausgewählte Tabelle importieren...");importCsv->setObjectName("native-csv-import");
     auto* exportCsv=fileMenu->addAction("Ausgewählte Tabelle/Abfrage als CSV exportieren...");exportCsv->setObjectName("native-csv-export");
     connect(importCsv,&QAction::triggered,this,[this]{transferSelectedText(true);});connect(exportCsv,&QAction::triggered,this,[this]{transferSelectedText(false);});
-    connect(fileMenu,&QMenu::aboutToShow,this,[this,importCsv,exportCsv]{const auto* item=explorer_->currentItem();const auto kind=item?item->data(0,Qt::UserRole).toString():QString{};importCsv->setEnabled(db_.isOpen()&&kind=="table");exportCsv->setEnabled(db_.isOpen()&&(kind=="table"||kind=="query"));});
+    auto* importXml=fileMenu->addAction("XML in ausgewählte Tabelle importieren...");importXml->setObjectName("native-xml-import");
+    auto* exportData=fileMenu->addAction("Ausgewählte Tabelle/Abfrage als HTML, RTF oder XML exportieren...");exportData->setObjectName("native-formatted-export");
+    connect(importXml,&QAction::triggered,this,[this]{transferSelectedFormattedData(true);});connect(exportData,&QAction::triggered,this,[this]{transferSelectedFormattedData(false);});
+    connect(fileMenu,&QMenu::aboutToShow,this,[this,importCsv,exportCsv,importXml,exportData]{const auto* item=explorer_->currentItem();const auto kind=item?item->data(0,Qt::UserRole).toString():QString{};const bool table=db_.isOpen()&&kind=="table",data=db_.isOpen()&&(kind=="table"||kind=="query");importCsv->setEnabled(table);importXml->setEnabled(table);exportCsv->setEnabled(data);exportData->setEnabled(data);});
     fileMenu->addSeparator();
     auto* printData=fileMenu->addAction("Datenblatt &drucken...\tStrg+P"); printData->setObjectName("datasheet-print");
     auto* pdfData=fileMenu->addAction("Datenblatt als PDF..."); pdfData->setObjectName("datasheet-pdf");
@@ -2313,6 +2317,67 @@ void MainWindow::transferSelectedText(bool importing) {
     }catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));}
 }
 
+void MainWindow::transferSelectedFormattedData(bool importing) {
+    if(!hasProject()||QApplication::activeModalWidget())return;
+    const auto* item=explorer_->currentItem();const auto kind=item?item->data(0,Qt::UserRole).toString():QString{};
+    if(kind!="table"&&(importing||kind!="query")){statusBar()->showMessage("Zuerst eine geeignete Tabelle oder Abfrage auswählen.",10000);return;}
+    const auto name=item->text(0),identity=db_.databaseName();const auto generation=property("la_project_generation");
+    const auto check=[&]{
+        if(!db_.isOpen()||db_.databaseName()!=identity||property("la_project_generation")!=generation)
+            throw linaccess::VbaRuntimeError(3420,"Das Projekt hat sich geändert.");
+        const auto* selected=explorer_->currentItem();
+        if(!selected||selected->data(0,Qt::UserRole).toString()!=kind||selected->text(0)!=name)
+            throw linaccess::VbaRuntimeError(3420,"Die Objektauswahl hat sich geändert.");
+    };
+    const auto ready=[&]{
+        if(!allowProjectClose(db_.connectionName()))return false;
+        if(importing){
+            if(!AccessFormPreview::projectDocuments(db_).isEmpty()){statusBar()->showMessage("Vor dem XML-Import alle Formulare und Berichte schließen.",10000);return false;}
+            for(int i=0;i<tabs_->count();++i)if(tabs_->widget(i)->findChild<QTableView*>()){
+                statusBar()->showMessage("Vor dem XML-Import alle Datenblätter schließen.",10000);return false;
+            }
+        }
+        return true;
+    };
+    if(!ready())return;
+    try {
+        QDialog options(this);options.setObjectName("native-formatted-options");
+        options.setWindowTitle(importing?"XML importieren":"Daten exportieren");
+        auto* layout=new QFormLayout(&options);
+        auto* description=new QLabel((importing?QString("Zeilen an vorhandene Tabelle anhängen: "):QString("Gespeicherte Daten exportieren: "))+name,&options);
+        description->setTextFormat(Qt::PlainText);description->setWordWrap(true);layout->addRow(description);
+        auto* format=new QComboBox(&options);format->setObjectName("native-formatted-format");
+        if(!importing){format->addItem("HTML-Datentabelle (*.html)",0);format->addItem("Rich Text (*.rtf)",1);}
+        format->addItem("XML-Daten (*.xml)",2);layout->addRow("Dateiformat",format);
+        auto* encoding=new QComboBox(&options);encoding->setObjectName("native-formatted-encoding");
+        encoding->addItem("UTF-8",0);encoding->addItem("UTF-16",1);encoding->setEnabled(!importing&&format->currentData().toInt()==2);
+        if(!importing){layout->addRow("XML-Zeichensatz",encoding);connect(format,qOverload<int>(&QComboBox::currentIndexChanged),&options,[format,encoding]{encoding->setEnabled(format->currentData().toInt()==2);});}else encoding->hide();
+        auto* info=new QLabel(importing?"Nur XML-Daten mit genau dieser vorhandenen Tabelle. Fehlende Felder werden als Null importiert, nicht als Standardwert. Keine Schemaerstellung oder automatischen Schlüssel.":"Exportiert Daten, nicht das Formular- oder Berichtsdesign. Nur unterstützte Feldtypen. XML enthält keine Schema- oder Layoutinformationen.",&options);
+        info->setWordWrap(true);layout->addRow(info);
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&options);
+        layout->addRow(buttons);connect(buttons,&QDialogButtonBox::accepted,&options,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&options,&QDialog::reject);
+        if(options.exec()!=QDialog::Accepted)return;check();
+        const int chosen=format->currentData().toInt(),code=encoding->currentData().toInt();
+        const auto suffix=chosen==0?QString("html"):chosen==1?QString("rtf"):QString("xml");
+        const auto filter=chosen==0?QString("HTML-Dokument (*.html *.htm)"):chosen==1?QString("Rich Text (*.rtf)"):QString("XML-Daten (*.xml)");
+        QFileDialog chooser(this,importing?"XML-Datei auswählen":"Exportdatei speichern");
+        chooser.setObjectName("native-formatted-file");chooser.setOption(QFileDialog::DontUseNativeDialog);chooser.setNameFilter(filter);
+        chooser.setAcceptMode(importing?QFileDialog::AcceptOpen:QFileDialog::AcceptSave);
+        chooser.setFileMode(importing?QFileDialog::ExistingFile:QFileDialog::AnyFile);
+        if(!importing){chooser.setDefaultSuffix(suffix);chooser.selectFile("daten."+suffix);}
+        if(chooser.exec()!=QDialog::Accepted||chooser.selectedFiles().size()!=1)return;
+        check();if(!ready())return;check();
+        using linaccess::VbaValue;
+        const auto object=VbaValue::string(name.toStdString()),file=VbaValue::string(chooser.selectedFiles().front().toStdString());
+        const auto type=VbaValue::integer(kind=="table"?0:1);
+        qlonglong count=0;
+        if(importing)count=linaccess::nativeImportXml(db_,{file,VbaValue::integer(2)},name);
+        else if(chosen==2)count=linaccess::nativeExportXml(db_,{type,object,file,VbaValue::missing(),VbaValue::missing(),VbaValue::missing(),VbaValue::integer(code)});
+        else count=linaccess::nativeOutputTo(db_,{type,object,VbaValue::string(chosen==0?"HTML (*.html)":"Rich Text Format (*.rtf)"),file});
+        statusBar()->showMessage(QString(importing?"%1 Zeilen importiert.":"%1 Zeilen exportiert.").arg(count),10000);
+    }catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));}
+}
+
 void MainWindow::showExplorerContextMenu(const QPoint& position) {
     if(!hasProject() || QApplication::activeModalWidget()) return;
     auto* item=explorer_->itemAt(position);if(!item) return;
@@ -2339,6 +2404,8 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
     if(kind=="query") append("Umbenennen + direkte Datenquellen korrigieren...","native-query-rename-repair");
     if(kind=="table") append("CSV importieren...","native-csv-import");
     if(kind=="table" || kind=="query") append("Als CSV exportieren...","native-csv-export");
+    if(kind=="table") append("XML importieren...","native-xml-import");
+    if(kind=="table" || kind=="query") append("Als HTML, RTF oder XML exportieren...","native-formatted-export");
     if(kind=="macro") append("Makro ausführen","native-macro-run");
     if(kind=="table" || kind=="query" || kind=="form" || kind=="report" || kind=="macro") {
         menu.addSeparator();append("Kopieren...","native-document-copy");
@@ -2373,6 +2440,7 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
         }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
     }
     else if(operations.value(chosen)=="native-csv-import" || operations.value(chosen)=="native-csv-export") transferSelectedText(operations.value(chosen)=="native-csv-import");
+    else if(operations.value(chosen)=="native-xml-import" || operations.value(chosen)=="native-formatted-export") transferSelectedFormattedData(operations.value(chosen)=="native-xml-import");
     else if(operations.contains(chosen)) triggerExplorerAction(operations.value(chosen));
 }
 

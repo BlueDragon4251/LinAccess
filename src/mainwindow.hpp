@@ -110,6 +110,7 @@ private:
     void openNavigatorQuery(const QString& name);
     void showExplorerContextMenu(const QPoint& position);
     void transferSelectedText(bool importing);
+    void transferSelectedFormattedData(bool importing);
     void showObjectDependencies(const QString& kind,const QString& name);
     void triggerExplorerAction(const QString& actionName);
 };

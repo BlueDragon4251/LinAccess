@@ -5665,7 +5665,7 @@ qlonglong nativeExportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments
     const auto result=executeAccessQueryPlan(db,plan,{});
     writeAtomicExport(file,transferXml(result,title,encoding));return result.rows.size();
 }
-qlonglong nativeImportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments) {
+qlonglong nativeImportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments,const QString& expectedTable) {
     if(arguments.empty()||arguments.size()>2)throw VbaRuntimeError(450,"ImportXML requires a data source and append option");
     const auto source=scalarVbaValue(arguments[0]);
     if(source.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"ImportXML requires a local file name");
@@ -5726,6 +5726,7 @@ qlonglong nativeImportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments
                 if(!table.isEmpty())throw VbaRuntimeError(3251,"ImportXML table name is ambiguous");table=candidate;
             }
             if(table.isEmpty()||aceSnapshotReadOnly(db,table))throw VbaRuntimeError(3265,"ImportXML requires an existing writable table with the exact encoded name");
+            if(!expectedTable.isEmpty()&&table.compare(expectedTable,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3265,"ImportXML data does not belong to the selected table");
             schema=readTableSchemaColumns(db,table);
             if(!generatedAccessColumns(db,table).isEmpty())throw VbaRuntimeError(3251,"ImportXML generated key preservation is unsupported");
             QSqlQuery physical(db);if(!physical.exec("PRAGMA main.table_info("+quote(table)+")"))queryFailure(physical);
