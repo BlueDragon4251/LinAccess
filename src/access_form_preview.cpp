@@ -747,8 +747,8 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
         throw VbaRuntimeError(2501,"Save or undo the form's control draft before editing its Recordset");
     checkPhysicalRecordSource();
     if(layout_.nativeQueryUpdateOnly) {
-        if(!queryWritePredicate_.isEmpty()||!queryWriteOrdering_.isEmpty()||recordParameters_||filterOn_||orderByOn_)
-            throw VbaRuntimeError(3251,"Form DAO query edit requires an unfiltered unordered non-parameterized source");
+        if(recordParameters_||filterOn_||orderByOn_)
+            throw VbaRuntimeError(3251,"Form DAO query edit requires a non-parameterized source without additional form filter/order");
         (void)liveRecordsetPhysicalOrder();
     }
     QSqlQuery schema(db_);
@@ -763,7 +763,19 @@ void AccessFormPreview::beginLiveRecordsetEdit() {
     bool valid=false;const auto id=rowIds_.at(position-1).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3251,"Form row identity unavailable");
     const auto order=liveRecordsetPhysicalOrder();QStringList fields;QVariantList observed;
     for(const int visible:order)if(visible>=0){fields.append(physicalFormField(dataColumns_[visible]));observed.append(recordRows_.at(position-1).at(visible));}
-    auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly);
+    QStringList stableSortFields;
+    if(layout_.nativeQueryUpdateOnly&&!queryWriteOrdering_.isEmpty()) {
+        QVector<QPair<int,Qt::SortOrder>> sort;QVector<linaccess::AccessQueryColumn> projection;QString predicate;
+        const auto table=linaccess::editableAccessQueryTable(db_,queryWriteSql_,&predicate,&sort,&projection);
+        if(table!=physicalFormTable_||predicate!=queryWritePredicate_)throw VbaRuntimeError(3420,"Form query sort source changed");
+        const auto schema=db_.record(table);
+        for(const auto& item:sort) {
+            if(item.first<0||item.first>=schema.count())throw VbaRuntimeError(3251,"Form query sort field unavailable");
+            stableSortFields.append(schema.fieldName(item.first));
+        }
+    }
+    auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly,
+        layout_.nativeQueryUpdateOnly?queryWritePredicate_:QString{},stableSortFields);
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=false;
 }
 void AccessFormPreview::beginLiveRecordsetAdd() {

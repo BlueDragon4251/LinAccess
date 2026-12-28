@@ -497,13 +497,26 @@ End Sub
     read(8,9007199254740995LL,"vba label");assert(root->item("Label").asText()=="vba label");
     assert(other.exec("SELECT amount,qty,note FROM dao_query_rows WHERE id=2")&&other.next()&&other.value(0).toLongLong()==20001&&other.value(1).toInt()==2&&other.value(2).toString()=="other");other.finish();
     assert(form.close());clone->member("Close",{});
-    for(const auto& select:{source+" WHERE id=1",source+" ORDER BY id"}) {
-        auto restricted=packetFor("Restricted query",select,fields);
-        AccessFormPreview refusal(restricted.name,restricted.layout,restricted.code,db);refusal.show();QApplication::processEvents();
-        assert(refusal.hasDataSource());auto cursor=makePreviewFormObject(refusal)->member("Recordset",{}).object;
-        error(3251,[&]{cursor->member("Edit",{});});
-        assert(refusal.close());
-    }
+    // A checked WHERE and physical ORDER BY now permit edits that keep
+    // this record in the result and retain its observed sort key.
+    const auto guarded=packetFor("Guarded query",source+" WHERE qty>=2 ORDER BY qty DESC",fields);
+    AccessFormPreview guardedForm(guarded.name,guarded.layout,guarded.code,db);guardedForm.show();QApplication::processEvents();
+    auto guardedRoot=makePreviewFormObject(guardedForm),guardedLive=guardedRoot->member("Recordset",{}).object,guardedClone=guardedRoot->member("RecordsetClone",{}).object;
+    assert(guardedForm.hasDataSource());guardedLive->member("FindFirst",{VbaValue::string("Key=1")});guardedClone->member("FindFirst",{VbaValue::string("Key=1")});
+    guardedLive->member("Edit",{});guardedLive->assignItem("Count",VbaValue::longInteger(1));
+    error(3251,[&]{guardedLive->member("Update",{});});read(8,9007199254740995LL,"vba label");
+    assert(guardedLive->item("Count").asNumber()==1&&guardedRoot->item("Count").asNumber()==8);
+    guardedLive->assignItem("Count",VbaValue::longInteger(7));
+    error(3251,[&]{guardedLive->member("Update",{});});read(8,9007199254740995LL,"vba label");
+    guardedLive->assignItem("Count",VbaValue::longInteger(8));guardedLive->assignItem("Cost",VbaValue::currency(9007199254740996LL));
+    guardedLive->member("Update",{});read(8,9007199254740996LL,"vba label");
+    assert(guardedClone->item("Cost").currencyUnits==9007199254740996LL);
+    guardedLive->member("Edit",{});guardedLive->assignItem("Cost",VbaValue::currency(9007199254740995LL));
+    guardedLive->member("Update",{});read(8,9007199254740995LL,"vba label");
+    // A separately applied view filter is still outside this write proof.
+    guardedRoot->assign("OrderBy",VbaValue::string("Key ASC"));guardedRoot->assign("OrderByOn",VbaValue::logical(true));
+    error(3251,[&]{guardedLive->member("Edit",{});});
+    guardedRoot->assign("OrderByOn",VbaValue::logical(false));assert(guardedForm.close());guardedClone->member("Close",{});
     // A saved query is re-proved before committing a pending DAO buffer.
     assert(sql.exec("CREATE TABLE alternate_query_rows(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS,qty INTEGER,note TEXT)"));
     assert(sql.exec("INSERT INTO alternate_query_rows VALUES(1,1111,1,'untouched')"));sql.finish();
@@ -556,7 +569,23 @@ End Sub
     assert(other.exec("SELECT hex(payload) FROM dao_query_rows WHERE id=1")&&other.next()&&other.value(0).toString()=="0099");other.finish();
     assert(partialRoot->item("qty").asText()=="vba partial");assert(partialForm.close());partialClone->member("Close",{});
     error(3251,[&]{(void)packetFor("Missing primary key","SELECT note AS [Label] FROM dao_query_rows",QJsonArray{"Label"});});
-    peer.close();db.close();
+    // Hidden physical qty is both a WHERE/ORDER field and the name of the
+    // visible Text alias. A trigger changing it must also roll back.
+    assert(sql.exec("CREATE TRIGGER query_membership_guard AFTER UPDATE ON dao_query_rows WHEN NEW.note='trigger leave' BEGIN UPDATE dao_query_rows SET qty=0 WHERE id=NEW.id; END"));
+    assert(sql.exec("CREATE TRIGGER query_sort_guard AFTER UPDATE ON dao_query_rows WHEN NEW.note='trigger sort' BEGIN UPDATE dao_query_rows SET qty=20 WHERE id=NEW.id; END"));sql.finish();
+    const auto hidden=packetFor("Guarded hidden alias","SELECT note AS [qty], id AS [Key] FROM dao_query_rows WHERE qty>=2 ORDER BY dao_query_rows.qty DESC",QJsonArray{"qty","Key"});
+    AccessFormPreview hiddenForm(hidden.name,hidden.layout,hidden.code,db);hiddenForm.show();QApplication::processEvents();
+    auto hiddenRoot=makePreviewFormObject(hiddenForm),hiddenLive=hiddenRoot->member("Recordset",{}).object;
+    assert(hiddenForm.hasDataSource());hiddenLive->member("FindFirst",{VbaValue::string("Key=1")});
+    hiddenLive->member("Edit",{});hiddenLive->assignItem("qty",VbaValue::string("trigger leave"));error(3251,[&]{hiddenLive->member("Update",{});});
+    read(12,9007199254740997LL,"vba partial");
+    hiddenLive->assignItem("qty",VbaValue::string("trigger sort"));error(3251,[&]{hiddenLive->member("Update",{});});
+    read(12,9007199254740997LL,"vba partial");
+    hiddenLive->assignItem("qty",VbaValue::string("kept in query"));hiddenLive->member("Update",{});
+    read(12,9007199254740997LL,"kept in query");assert(hiddenRoot->item("qty").asText()=="kept in query");
+    assert(other.exec("UPDATE dao_query_rows SET qty=0 WHERE id=1"));other.finish();
+    error(3197,[&]{hiddenLive->member("Edit",{});});read(0,9007199254740997LL,"kept in query");
+    hiddenRoot->member("Requery",{});assert(hiddenLive->member("RecordCount",{}).asNumber()==1);assert(hiddenForm.close());peer.close();db.close();
 }
 
 static void testNativeLiveRecordsetDelete() {

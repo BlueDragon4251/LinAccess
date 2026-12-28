@@ -373,3 +373,27 @@ the hidden physical numeric qty. A genuine VBA Fields("qty").Value assignment
 changes only physical note, not the hidden qty, with Currency and byte
 observations unchanged. Filtered, ordered, parameterized, linked queries and
 query AddNew/Delete remain outside this scoped direct edit path.
+
+## Checked query criteria and ordering
+
+The explicitly writable single-physical-source query can now retain its
+original proven WHERE and ORDER BY for scoped existing-row DAO edits,
+including aliased/partial projections. The same source and predicate are
+re-proved and the selected row must still satisfy that predicate when Edit
+begins. Inside the existing protected Update savepoint, the row must still
+satisfy the original predicate and every actual physical sort field must
+retain its exact value. This check occurs after the underlying UPDATE and its
+triggers, before the savepoint is released. If membership or order would change,
+Update reports 3251, rolls back the database and preserves the pending buffer.
+This deliberately bounded behavior avoids inventing Access 2003 positioning
+semantics for such changes; the regular bound form save/Requery path remains
+available. Additional form-level filters/orders, parameterized sources and
+query AddNew/Delete remain outside this slice.
+
+Actual tests prove stable exact Currency changes in a sorted filtered query,
+membership-exiting and sort-changing edits refused atomically, subsequent
+corrected Update, and a partial Text alias named qty whose hidden physical
+numeric qty supplies the WHERE and ORDER BY. Triggers changing that hidden
+field cause the same rollback; normal alias text update succeeds. A stale
+physical row no longer satisfying WHERE refuses Edit, and actual Requery
+returns the new membership. No live Access 11.0 oracle or full F160 claim.

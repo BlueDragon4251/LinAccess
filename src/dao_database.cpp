@@ -798,7 +798,7 @@ public:
         for (qsizetype i=0;i<data_->rows.size();++i) data_->bookmarks.append(data_->nextBookmark++);
         data_->cursors.insert(this);
     }
-    void beginFormRowEdit(const QStringList& columns,const QVariantList& observed,bool allowProjection=false) {
+    void beginFormRowEdit(const QStringList& columns,const QVariantList& observed,bool allowProjection=false,const QString& membershipPredicate={},const QStringList& stableSortFields={}) {
         if(!formRow_ || data_->rows.size()!=1 || data_->ids.size()!=1 || data_->ids.first().toLongLong()!=*formRow_ ||
            (!allowProjection&&columns!=data_->columns) || columns.isEmpty() || observed.size()!=columns.size() || !data_->attachmentOrigins.isEmpty())
             throw VbaRuntimeError(3197,"DAO: Form row observation is unavailable or changed");
@@ -822,9 +822,17 @@ public:
             const auto key=name.toCaseFolded();
             if(!protectedKeys.contains(key)&&!generated.contains(key)&&(!binaryFieldType(data_->types.value(key))||formOwnBinaryField(name)))formWritableFields_.insert(key);
         }
+        if(!allowProjection&&(!membershipPredicate.isEmpty()||!stableSortFields.isEmpty()))
+            throw VbaRuntimeError(3251,"DAO: Query guards require a proven form projection");
+        formMembershipPredicate_=membershipPredicate;
+        for(const auto& name:stableSortFields) {
+            const int at=column(name);formStableSortFields_.append(quote(data_->columns[at]));formStableSortValues_.append(baseline[at]);
+        }
         QStringList fields;for(const auto& field:data_->columns)fields.append(quote(field));
         QVariantList bindings;const auto exact=observedRecordPredicate(fields,baseline,bindings);
-        QSqlQuery proof(db_);if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+exact))queryFailure(proof);
+        SqliteExecutionBudget budget(db_);
+        const auto membership=formMembershipPredicate_.isEmpty()?QString{}:" AND ("+formMembershipPredicate_+")";
+        QSqlQuery proof(db_);if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+exact+membership))queryFailure(proof);
         proof.addBindValue(*formRow_);for(const auto& binding:bindings)proof.addBindValue(binding);
         if(!proof.exec())queryFailure(proof);if(!proof.next())throw VbaRuntimeError(3197,"DAO: Form row changed before Edit; refresh first");
         proof.finish();member("Edit",{});pending_=baseline;editObservation_->values=baseline;data_->rows[0]=baseline;
@@ -878,6 +886,16 @@ public:
         QSqlQuery proof(db_);if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+keyPredicate))queryFailure(proof);
         proof.addBindValue(id);for(const auto& value:keyBindings)proof.addBindValue(value);if(!proof.exec())queryFailure(proof);
         if(!proof.next())throw VbaRuntimeError(3197,"DAO: Form row key changed during Update");proof.finish();
+        if(!formMembershipPredicate_.isEmpty()||!formStableSortFields_.isEmpty()) {
+            SqliteExecutionBudget budget(db_);QVariantList orderBindings;
+            const auto stable=formStableSortFields_.isEmpty()?QString{}:observedRecordPredicate(formStableSortFields_,formStableSortValues_,orderBindings);
+            const auto membership=formMembershipPredicate_.isEmpty()?QString{}:" AND ("+formMembershipPredicate_+")";
+            if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+stable+membership))queryFailure(proof);
+            proof.addBindValue(id);for(const auto& binding:orderBindings)proof.addBindValue(binding);
+            if(!proof.exec())queryFailure(proof);
+            if(!proof.next())throw VbaRuntimeError(3251,"DAO: Form query membership or sort key changed; Update rolled back");
+            proof.finish();
+        }
         DaoFormAddedRow result{id,data_->rows.first()};if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;return result;
     }
     void deleteScopedFormRow(const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows) {
@@ -1941,7 +1959,7 @@ private:
     std::optional<int> recordsetType_; // Opening kind, independent of write capability; unknown for host-only frozen adapters.
     std::optional<quint64> tableGeneration_;
     std::optional<qlonglong> formRow_;bool formAdding_{};
-    QSet<QString> formWritableFields_;QStringList formKeyFields_,formKeyNames_;QVariantList formKeyValues_;
+    QSet<QString> formWritableFields_;QStringList formKeyFields_,formKeyNames_,formStableSortFields_;QVariantList formKeyValues_,formStableSortValues_;QString formMembershipPredicate_;
     std::optional<VbaValue> lastModified_;
     std::optional<QPair<QVariant,QVariant>> deleted_;
     int emptyBoundary_{};
@@ -5267,9 +5285,9 @@ QStringList renameNativeQueryAndDirectSources(QSqlDatabase db,const QString& old
     QStringList repaired;native->renameOwned(VbaValue::string(newName.toStdString()),&repaired);return repaired;
 }
 std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QString& table,qlonglong rowid,
-    const QStringList& columns,const QVariantList& observed,bool allowProjection) {
+    const QStringList& columns,const QVariantList& observed,bool allowProjection,const QString& membershipPredicate,const QStringList& stableSortFields) {
     auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,rowid);
-    recordset->beginFormRowEdit(columns,observed,allowProjection);return recordset;
+    recordset->beginFormRowEdit(columns,observed,allowProjection,membershipPredicate,stableSortFields);return recordset;
 }
 bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);return native&&native->formFieldWritable(field);
