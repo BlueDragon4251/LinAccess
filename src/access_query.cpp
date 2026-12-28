@@ -3255,9 +3255,9 @@ AccessQueryPlan filterAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& unt
     } else {filtered.source.clear();filtered.compiledSql.clear();}
     return filtered;
 }
-QString accessOrderByClause(const QString& orderBy,const QStringList& columns,const QString& tableQualifier) {
-    const auto tokens=tokenize(orderBy); if(tokens.isEmpty()) return {};
-    QStringList parts; qsizetype pos=0;
+QString accessOrderByClause(const QString& orderBy,const QStringList& columns,const QString& tableQualifier,QStringList* selectedFields) {
+    const auto tokens=tokenize(orderBy); if(tokens.isEmpty()) {if(selectedFields)selectedFields->clear();return {};}
+    QStringList parts,fields; qsizetype pos=0;
     while(pos<tokens.size()) {
         const auto& token=tokens[pos++];
         if(token.kind!=Token::Word && token.kind!=Token::Identifier) throw VbaRuntimeError(3251,"OrderBy requires output field names");
@@ -3270,12 +3270,13 @@ QString accessOrderByClause(const QString& orderBy,const QStringList& columns,co
         QString column; int matches=0;
         for(const auto& candidate:columns) if(candidate.compare(requested,Qt::CaseInsensitive)==0) { column=candidate; ++matches; }
         if(matches!=1) throw VbaRuntimeError(3251,"OrderBy field unavailable or ambiguous");
-        auto part=identifier(column);
+        fields.append(column);auto part=identifier(column);
         if(pos<tokens.size() && tokens[pos].kind==Token::Word && (tokens[pos].value.compare("ASC",Qt::CaseInsensitive)==0 || tokens[pos].value.compare("DESC",Qt::CaseInsensitive)==0)) part+=' '+tokens[pos++].value.toUpper();
         parts.append(part);
         if(pos==tokens.size()) break;
         if(!symbol(tokens[pos++],",") || pos==tokens.size()) throw VbaRuntimeError(3251,"OrderBy field list unsupported");
     }
+    if(selectedFields)*selectedFields=fields;
     return " ORDER BY "+parts.join(',');
 }
 AccessQueryPlan sortAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& source,const QString& orderBy) {

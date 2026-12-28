@@ -514,10 +514,31 @@ End Sub
     assert(guardedClone->item("Cost").currencyUnits==9007199254740996LL);
     guardedLive->member("Edit",{});guardedLive->assignItem("Cost",VbaValue::currency(9007199254740995LL));
     guardedLive->member("Update",{});read(8,9007199254740995LL,"vba label");
-    // A separately applied view filter is still outside this write proof.
-    guardedRoot->assign("OrderBy",VbaValue::string("Key ASC"));guardedRoot->assign("OrderByOn",VbaValue::logical(true));
-    error(3251,[&]{guardedLive->member("Edit",{});});
+    // The active form order overrides the original physical query order.
+    // The visible Label alias is the sort key, not the original numeric qty.
+    guardedRoot->assign("OrderBy",VbaValue::string("Label ASC"));guardedRoot->assign("OrderByOn",VbaValue::logical(true));
+    guardedLive->member("FindFirst",{VbaValue::string("Key=1")});guardedLive->member("Edit",{});
+    guardedLive->assignItem("Label",VbaValue::string("sort moved"));
+    error(3251,[&]{guardedLive->member("Update",{});});read(8,9007199254740995LL,"vba label");
+    error(2501,[&]{guardedRoot->assign("OrderBy",VbaValue::string("Key DESC"));});
+    guardedLive->assignItem("Label",VbaValue::string("vba label"));guardedLive->assignItem("Count",VbaValue::longInteger(9));
+    guardedLive->member("Update",{});read(9,9007199254740995LL,"vba label");
+    guardedLive->member("Edit",{});guardedLive->assignItem("Count",VbaValue::longInteger(8));guardedLive->member("Update",{});
     guardedRoot->assign("OrderByOn",VbaValue::logical(false));assert(guardedForm.close());guardedClone->member("Close",{});
+    // A typed additional form filter on the complete unaliased source is
+    // validated on the same row inside the protected DAO savepoint.
+    const auto overlay=packetFor("Typed overlay query","SELECT * FROM dao_query_rows WHERE qty>=2",QJsonArray{"id","amount","qty","note"});
+    AccessFormPreview overlayForm(overlay.name,overlay.layout,overlay.code,db);overlayForm.show();QApplication::processEvents();
+    auto overlayRoot=makePreviewFormObject(overlayForm),overlayLive=overlayRoot->member("Recordset",{}).object;
+    overlayRoot->assign("Filter",VbaValue::string("amount >= CDec('900719925474.0995')"));overlayRoot->assign("FilterOn",VbaValue::logical(true));
+    assert(overlayLive->member("RecordCount",{}).asNumber()==1&&overlayRoot->item("id").asNumber()==1);
+    overlayLive->member("Edit",{});overlayLive->assignItem("amount",VbaValue::currency(9007199254740994LL));
+    error(3251,[&]{overlayLive->member("Update",{});});read(8,9007199254740995LL,"vba label");
+    error(2501,[&]{overlayRoot->assign("FilterOn",VbaValue::logical(false));});
+    overlayLive->assignItem("amount",VbaValue::currency(9007199254740995LL));overlayLive->assignItem("note",VbaValue::string("overlay saved"));
+    overlayLive->member("Update",{});read(8,9007199254740995LL,"overlay saved");
+    overlayLive->member("Edit",{});overlayLive->assignItem("note",VbaValue::string("vba label"));overlayLive->member("Update",{});
+    assert(overlayForm.close());
     // A saved query is re-proved before committing a pending DAO buffer.
     assert(sql.exec("CREATE TABLE alternate_query_rows(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS,qty INTEGER,note TEXT)"));
     assert(sql.exec("INSERT INTO alternate_query_rows VALUES(1,1111,1,'untouched')"));sql.finish();
@@ -584,6 +605,12 @@ End Sub
     read(12,9007199254740997LL,"vba partial");
     hiddenLive->assignItem("qty",VbaValue::string("kept in query"));hiddenLive->member("Update",{});
     read(12,9007199254740997LL,"kept in query");assert(hiddenRoot->item("qty").asText()=="kept in query");
+    // When the view is sorted by the visible alias qty, its physical note
+    // is protected by the sort guard, not the hidden numeric qty.
+    hiddenRoot->assign("OrderBy",VbaValue::string("qty ASC"));hiddenRoot->assign("OrderByOn",VbaValue::logical(true));
+    hiddenLive->member("FindFirst",{VbaValue::string("Key=1")});hiddenLive->member("Edit",{});hiddenLive->assignItem("qty",VbaValue::string("alias position changed"));
+    error(3251,[&]{hiddenLive->member("Update",{});});read(12,9007199254740997LL,"kept in query");
+    hiddenLive->member("CancelUpdate",{});hiddenRoot->assign("OrderByOn",VbaValue::logical(false));hiddenLive->member("FindFirst",{VbaValue::string("Key=1")});
     assert(other.exec("UPDATE dao_query_rows SET qty=0 WHERE id=1"));other.finish();
     error(3197,[&]{hiddenLive->member("Edit",{});});read(0,9007199254740997LL,"kept in query");
     hiddenRoot->member("Requery",{});assert(hiddenLive->member("RecordCount",{}).asNumber()==1);assert(hiddenForm.close());peer.close();db.close();

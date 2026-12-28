@@ -759,8 +759,10 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
         throw VbaRuntimeError(2501,"Save or undo the form's control draft before editing its Recordset");
     checkPhysicalRecordSource();
     if(layout_.nativeQueryUpdateOnly) {
-        if(filterOn_||orderByOn_)
-            throw VbaRuntimeError(3251,"Form DAO query edit requires a source without additional form filter/order");
+        if((adding||!queryEdit)&&(filterOn_||orderByOn_))
+            throw VbaRuntimeError(3251,"Form DAO query AddNew/Delete requires a source without additional form filter/order");
+        if(filterOn_&&(queryWriteVisibleSql_.isEmpty()||queryWriteIdentityAlias_.isEmpty()))
+            throw VbaRuntimeError(3420,"Form filter proof unavailable");
         const auto order=liveRecordsetPhysicalOrder();
         if(adding||!queryEdit) {
             // The existing full-write proof is stronger than an editable
@@ -787,8 +789,22 @@ void AccessFormPreview::beginLiveRecordsetEdit() {
     bool valid=false;const auto id=rowIds_.at(position-1).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3251,"Form row identity unavailable");
     const auto order=liveRecordsetPhysicalOrder();QStringList fields;QVariantList observed;
     for(const int visible:order)if(visible>=0){fields.append(physicalFormField(dataColumns_[visible]));observed.append(recordRows_.at(position-1).at(visible));}
-    QStringList stableSortFields;
-    if(layout_.nativeQueryUpdateOnly&&!queryWriteOrdering_.isEmpty()) {
+    QStringList stableSortFields;QString membershipPredicate;
+    if(layout_.nativeQueryUpdateOnly) {
+        membershipPredicate=queryWritePredicate_;
+        if(filterOn_) {
+            // Use the already checked visible query, including the form's
+            // typed filter and its physical identity column. The immutable
+            // target rowid is a validated 64-bit literal, not a user value.
+            membershipPredicate="EXISTS(SELECT 1 FROM ("+queryWriteVisibleSql_+") AS __la_checked_query_row WHERE "+
+                sqlIdentifier(queryWriteIdentityAlias_)+"="+QString::number(id)+" LIMIT 1)";
+        }
+    }
+    if(layout_.nativeQueryUpdateOnly&&orderByOn_) {
+        QStringList visibleSortFields;
+        (void)linaccess::accessOrderByClause(orderBy_,dataColumns_,{},&visibleSortFields);
+        for(const auto& name:visibleSortFields)stableSortFields.append(physicalFormField(name));
+    } else if(layout_.nativeQueryUpdateOnly&&!queryWriteOrdering_.isEmpty()) {
         QVector<QPair<int,Qt::SortOrder>> sort;QVector<linaccess::AccessQueryColumn> projection;QString predicate;
         const auto table=linaccess::editableAccessQueryTable(db_,queryWriteSql_,&predicate,&sort,&projection,recordParameters_?&recordParameters_->values:nullptr);
         if(table!=physicalFormTable_||predicate!=queryWritePredicate_)throw VbaRuntimeError(3420,"Form query sort source changed");
@@ -799,7 +815,7 @@ void AccessFormPreview::beginLiveRecordsetEdit() {
         }
     }
     auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly,
-        layout_.nativeQueryUpdateOnly?queryWritePredicate_:QString{},stableSortFields);
+        membershipPredicate,stableSortFields);
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=false;
 }
 void AccessFormPreview::beginLiveRecordsetAdd() {

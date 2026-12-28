@@ -442,3 +442,26 @@ and reject a trigger that would remove a second cached row. Another genuine
 VBA AddNew uses the default and updates LastModified; Requery uses the
 original descending order. Physical peer counts and surviving rows are
 verified. No full Access 11.0 oracle or complete F160 claim.
+
+## Additional query-form filter and order overlays
+
+The scoped existing-row DAO Edit/Update also honors the active form-level
+Filter/OrderBy overlay on an explicitly writable physical query. Filtering
+uses the already checked compiled visible query and hidden physical identity
+column, restricted to the exact target identity, in the same pre-edit and
+post-trigger membership proof. The active OrderBy parser supplies actual
+visible field identities; those map back through the proven projection to
+the physical sort fields. The active view order overrides the original query
+order. A changed membership or sort key refuses Update atomically; the
+separate edit buffer remains available for correction. Changing the active
+filter/order while a direct edit is pending still refuses rather than
+implicitly saving or replacing the buffer. Query AddNew/Delete continue to
+require no additional filter/order.
+
+Actual tests verify typed Currency filter membership at the adjacent tick
+boundary, successful corrected saves, refusal of filter/order changes while
+pending, and visible alias sorting independent of original query ordering.
+A visible Text alias that collides with hidden numeric qty uses physical note
+as the active sort key and refuses altering its position. Numeric changes
+that do not alter the active visible sort or original criteria succeed.
+No complete Access 2003 positioning/event parity is claimed.
