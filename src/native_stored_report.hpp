@@ -57,6 +57,10 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     }
     if(definition.contains("field_hide_duplicates")&&!definition.value("field_hide_duplicates").isObject())throw VbaRuntimeError(5,"Invalid native HideDuplicates catalog");const auto duplicateFields=definition.value("field_hide_duplicates").toObject();
     for(auto it=duplicateFields.begin();it!=duplicateFields.end();++it)if(!used.contains(it.key())||!it.value().isBool())throw VbaRuntimeError(5,"Invalid native HideDuplicates field");
+    if(definition.contains("field_display_when")&&!definition.value("field_display_when").isObject())throw VbaRuntimeError(5,"Invalid native DisplayWhen catalog");
+    const auto displayModes=definition.value("field_display_when").toObject();
+    for(auto it=displayModes.begin();it!=displayModes.end();++it){const int mode=it.value().toInt(-1);if(!used.contains(it.key())||!it.value().isDouble()||it.value().toDouble()!=mode||mode<0||mode>2)throw VbaRuntimeError(5,"Invalid native field DisplayWhen");}
+    const auto displayMode=[&](const QString& name){return displayModes.value(name.toCaseFolded()).toInt(0);};
     if(std::any_of(duplicateFields.begin(),duplicateFields.end(),[](const auto& value){return value.toBool();})&&(definition.value("can_grow").toBool()||definition.value("can_shrink").toBool()||definition.value("running_sum_can_grow").toBool()))throw VbaRuntimeError(3251,"HideDuplicates combined with dynamic text flow is not implemented");
     std::optional<int> dateGrouping;const auto dateGroupingValue=definition.value("date_grouping");
     if(!dateGroupingValue.isUndefined()) {
@@ -148,9 +152,11 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     lines<<"Begin Label"<<"Name ="+quoted(unique("native_report_title"))
         <<"Caption ="+quoted(definition.value("title").toString(name))<<"Width ="+QString::number(reportWidth-60)
         <<"Height =450"<<"FontWeight =700"<<"End"<<"End"<<"Begin PageHeader"<<"Height =450";
-    for (int i=0;i<columns.size();++i)
+    for (int i=0;i<columns.size();++i) {
         lines<<"Begin Label"<<"Name ="+quoted(unique("label_"+columns[i]))<<"Caption ="+quoted(captions.value(columns[i].toCaseFolded()).toString(columns[i]))
-            <<"Left ="+QString::number(detailGeometry.fields[i].x())<<"Width ="+QString::number(detailGeometry.fields[i].width())<<"Height =300"<<"End";
+            <<"Left ="+QString::number(detailGeometry.fields[i].x())<<"Width ="+QString::number(detailGeometry.fields[i].width())<<"Height =300";
+        if(displayMode(columns[i]))lines<<"DisplayWhen ="+QString::number(displayMode(columns[i]));lines<<"End";
+    }
     lines<<"End";
     if(force>0)for(const auto& group:groups)if(group.headerForceNewPage||group.footerForceNewPage)throw VbaRuntimeError(3251,"Group and detail page breaks cannot yet be combined");
     for(int level=0;level<groups.size();++level) if(groups[level].header) {
@@ -158,6 +164,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         if(group.headerForceNewPage)lines<<"ForceNewPage ="+QString::number(group.headerForceNewPage);
         lines<<"Begin TextBox"<<"Name ="+quoted(unique("native_group_header_"+QString::number(level)))<<"ControlSource ="+quoted("["+group.field+"]")
             <<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"FontWeight =700";
+        if(displayMode(group.field))lines<<"DisplayWhen ="+QString::number(displayMode(group.field));
         if(const auto format=formats.value(group.field.toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native report group Format");lines<<"Format ="+quoted(format.toString());}
         lines<<"End"<<"End";
     }
@@ -173,6 +180,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         else if(definition.value("can_grow").toBool()) lines<<"CanGrow =-1";
         if(!shrinkValue.isUndefined())lines<<"CanShrink ="+QString::number(shrink?-1:0);
         if(duplicateFields.value(columns[i].toCaseFolded()).toBool())lines<<"HideDuplicates =-1";
+        if(displayMode(columns[i]))lines<<"DisplayWhen ="+QString::number(displayMode(columns[i]));
         lines<<"Left ="+QString::number(detailGeometry.fields[i].x())<<"Top ="+QString::number(detailGeometry.fields[i].y())<<"Width ="+QString::number(detailGeometry.fields[i].width())<<"Height ="+QString::number(detailGeometry.fields[i].height())<<"End";
     }
     lines<<"End";

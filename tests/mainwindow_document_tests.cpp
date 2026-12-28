@@ -4503,7 +4503,12 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,4))->setChecked(true);
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,6))->setChecked(false);
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,7))->setChecked(true);
-            }else qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,4))->setChecked(true);
+            }else {
+                qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,4))->setChecked(true);
+                const int id=rowOf("id");assert(id>=0);grid->item(id,2)->setText("HIDDEN_ID_HEADER");
+                auto* idMode=qobject_cast<QComboBox*>(grid->cellWidget(id,5));auto* amountMode=qobject_cast<QComboBox*>(grid->cellWidget(amount,5));assert(idMode&&amountMode);
+                idMode->setCurrentIndex(idMode->findData(2));amountMode->setCurrentIndex(amountMode->findData(1));
+            }
             grid->item(amount,3)->setText("0.00");ok->click();assert(!dialog->isVisible());
         });
         designer->findChild<QPushButton*>(form?"native-form-field-properties":"native-report-field-properties")->click();
@@ -4541,10 +4546,66 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     open("report","Styled field report");auto styledReport=locate("Styled field report");assert(styledReport->hasDataSource());
     auto reportAmount=makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("amount")}).object;
     assert(reportAmount->member("Format",{}).asText()=="0.00" && reportAmount->scalarValue().currencyUnits==4004);auto reportNote=makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("note")}).object;assert(reportNote->member("HideDuplicates",{}).truthy());const auto hidePdf=directory.filePath("styled-hidedup.pdf");assert(styledReport->exportReportPdf(hidePdf));
+    assert(reportAmount->member("DisplayWhen",{}).asNumber()==1 && makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("id")}).object->member("DisplayWhen",{}).asNumber()==2);
+    const auto styledReportDefinition=QJsonDocument::fromJson(definition("report","Styled field report")).object();
+    assert(styledReportDefinition.value("field_display_when").toObject().value("id").toInt()==2&&styledReportDefinition.value("field_display_when").toObject().value("amount").toInt()==1);
+    if(!reader.isEmpty()){QProcess read;read.start(reader,{"-layout",hidePdf,"-"});assert(read.waitForFinished(10000)&&read.exitCode()==0);const auto text=QString::fromUtf8(read.readAllStandardOutput());assert(!text.contains("HIDDEN_ID_HEADER")&&text.contains("Visible amount"));}
     assert(styledReport->findChild<QLineEdit*>("access-control-amount")->text()==QString::fromStdString(linaccess::formatAccessValue(VbaValue::currency(4004),"0.00",true).asText()));
     bool reportCaption=false;for(auto* label:styledReport->findChildren<QLabel*>())reportCaption|=label->text()=="Visible amount";assert(reportCaption);
     assert(styledReport->close());dispose();
+    open("report","Styled field report");styledReport=locate("Styled field report");assert(styledReport&&styledReport->hasDataSource());
+    assert(makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("id")}).object->member("DisplayWhen",{}).asNumber()==2);
+    assert(styledReport->close());dispose();
     assert(window.deleteDatabaseObject(3,"Styled field report").value("error").toInt()==0);
+    // Generated group-header labels and details must all honour the field
+    // mode across actual designer save/reopen, not only the column caption.
+    assert(check.exec("CREATE TABLE author_print_groups(group_marker TEXT,row_marker TEXT,qty INTEGER)"));
+    assert(check.exec("INSERT INTO author_print_groups VALUES('HIDDEN_GROUP_A','GROUP_ROW1',1),('HIDDEN_GROUP_A','GROUP_ROW2',2),('HIDDEN_GROUP_B','GROUP_ROW3',3),('HIDDEN_GROUP_B','GROUP_ROW4',4)"));check.finish();
+    const auto editPrintGroupMode=[&](QDialog* designer,int mode,bool existing) {
+        QTimer::singleShot(0,designer,[mode,existing] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-document-field-dialog");
+            auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");int row=-1;for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="group_marker")row=i;assert(row>=0);
+            auto* display=qobject_cast<QComboBox*>(grid->cellWidget(row,5));assert(display);
+            assert(display->currentData().toInt()==(existing?2:0));if(existing)assert(grid->item(row,2)->text()=="HIDDEN_GROUP_CAPTION");
+            grid->item(row,2)->setText("HIDDEN_GROUP_CAPTION");display->setCurrentIndex(display->findData(mode));
+            dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-report-field-properties")->click();
+    };
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-report-designer");
+        designer->findChild<QLineEdit*>("native-report-name")->setText("Grouped print visibility");
+        designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT group_marker,row_marker,qty FROM author_print_groups ORDER BY qty");
+        editPrintGroupMode(designer,2,false);
+        QTimer::singleShot(0,designer,[] {
+            auto* groups=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(groups&&groups->objectName()=="native-report-group-designer");
+            groups->findChild<QPushButton*>("native-report-group-add")->click();auto* grid=groups->findChild<QTableWidget*>("native-report-groups-list");
+            qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("group_marker");
+            qobject_cast<QLineEdit*>(grid->cellWidget(0,3))->setText("=\"SUM_\" & CStr(Sum([qty]))");
+            groups->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-report-group-design")->click();
+        designer->findChild<QPushButton*>("native-report-save")->click();
+    });action(window,"+ Bericht")->trigger();
+    for(int mode:{2,0}) {
+        if(!mode){
+            find("report","Grouped print visibility");auto* editAction=window.findChild<QAction*>("native-report-edit");assert(editAction);
+            assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection)&&editAction->isEnabled());
+            QTimer::singleShot(0,&window,[&] {auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-report-designer");editPrintGroupMode(designer,0,true);designer->findChild<QPushButton*>("native-report-save")->click();});editAction->trigger();
+        }
+        const auto stored=QJsonDocument::fromJson(definition("report","Grouped print visibility")).object();assert(stored.value("field_display_when").toObject().value("group_marker").toInt()==mode);
+        open("report","Grouped print visibility");auto report=locate("Grouped print visibility");assert(report&&report->hasDataSource());
+        const auto controls=makePreviewControlsObject(*report);assert(controls->member("Item",{VbaValue::string("group_marker")}).object->member("DisplayWhen",{}).asNumber()==mode);
+        assert(controls->member("Item",{VbaValue::string("native_group_header_0")}).object->member("DisplayWhen",{}).asNumber()==mode);
+        const auto output=directory.filePath("authored-group-mode-"+QString::number(mode)+".pdf");assert(report->exportReportPdf(output));
+        if(!reader.isEmpty()) {
+            QProcess read;read.start(reader,{"-layout",output,"-"});assert(read.waitForFinished(10000)&&read.exitCode()==0);const auto text=QString::fromUtf8(read.readAllStandardOutput());
+            for(const auto* neutral:{"GROUP_ROW1","GROUP_ROW2","GROUP_ROW3","GROUP_ROW4","SUM_3","SUM_7"})assert(text.count(neutral)==1);
+            assert(text.count("HIDDEN_GROUP_A")==(!mode?3:0)&&text.count("HIDDEN_GROUP_B")==(!mode?3:0));
+            assert(text.contains("HIDDEN_GROUP_CAPTION")==!mode);
+        }
+        assert(report->close());dispose();
+    }
+    assert(window.deleteDatabaseObject(3,"Grouped print visibility").value("error").toInt()==0);
+    assert(check.exec("DROP TABLE author_print_groups"));check.finish();
     // Rename a configured startup form and preserve that exact setting in the
     // same mutation. A running form cannot be renamed or deleted.
     linaccess::saveNativeStartupForm(db,{},"Entry copy");

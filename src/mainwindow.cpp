@@ -348,8 +348,8 @@ std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const Q
         "Beschriftung und Format ändern nur die Darstellung. Sperren und Tabstopp steuern die Bedienung; Passwortmaske verdeckt Zeichen, verschlüsselt aber keine Daten.":
         "Beschriftung und Format gelten für den Bericht, nicht für die Quelldaten. Gleiche aufeinanderfolgende Werte können ausgeblendet werden.",&dialog);
     help->setWordWrap(true);layout->addWidget(help);
-    auto* grid=new QTableWidget(initial.size(),form?8:5,&dialog);grid->setObjectName("native-document-fields-grid");
-    QStringList headers{"Feld","Typ","Beschriftung","Format"};if(form) headers<< "Gesperrt"<<"Aktiviert"<<"Tabstopp"<<"Passwortmaske";else headers<<"Wiederholungen ausblenden";grid->setHorizontalHeaderLabels(headers);
+    auto* grid=new QTableWidget(initial.size(),form?8:6,&dialog);grid->setObjectName("native-document-fields-grid");
+    QStringList headers{"Feld","Typ","Beschriftung","Format"};if(form) headers<< "Gesperrt"<<"Aktiviert"<<"Tabstopp"<<"Passwortmaske";else headers<<"Wiederholungen ausblenden"<<"Drucksichtbarkeit";grid->setHorizontalHeaderLabels(headers);
     grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);grid->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);grid->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);
     for(int row=0;row<initial.size();++row) {
         const auto item=initial[row];for(int c=0;c<4;++c) {
@@ -359,7 +359,12 @@ std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const Q
         if(form) {
             const QList<bool> checked{item.options.value("locked").toBool(false),item.options.value("enabled").toBool(true),item.options.value("tab_stop").toBool(true),item.options.value("input_mask").toString()=="Password"};
             for(int c=4;c<8;++c) {auto* box=new QCheckBox(grid);box->setAccessibleName(headers[c]);box->setChecked(checked[c-4]);grid->setCellWidget(row,c,box);}
-        }else{auto* box=new QCheckBox(grid);box->setAccessibleName(headers[4]);box->setChecked(item.options.value("hide_duplicates").toBool());grid->setCellWidget(row,4,box);}
+        }else{
+            auto* box=new QCheckBox(grid);box->setAccessibleName(headers[4]);box->setChecked(item.options.value("hide_duplicates").toBool());grid->setCellWidget(row,4,box);
+            auto* display=new QComboBox(grid);display->setAccessibleName(headers[5]);display->addItem("Immer",0);display->addItem("Nur Druck",1);display->addItem("Nur Bildschirm",2);
+            const int mode=item.options.value("display_when").toInt(0);if(display->findData(mode)<0)display->addItem("Nicht unterstützt",mode);
+            display->setCurrentIndex(display->findData(mode));grid->setCellWidget(row,5,display);
+        }
     }
     layout->addWidget(grid,1);auto* status=new QLabel(&dialog);status->setObjectName("native-document-field-status");status->setWordWrap(true);layout->addWidget(status);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);buttons->setObjectName("native-document-field-buttons");layout->addWidget(buttons);
@@ -378,7 +383,9 @@ std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const Q
                 if(checked(4))options.insert("locked",true);if(!checked(5))options.insert("enabled",false);if(!checked(6))options.insert("tab_stop",false);
                 if(checked(7)) {if(!format.isEmpty()) throw linaccess::VbaRuntimeError(3251,"Passwortmaske und Format können nicht kombiniert werden.");options.insert("input_mask","Password");}
                 field.options=options;
-            }else{field.options=QJsonObject{};if(qobject_cast<QCheckBox*>(grid->cellWidget(row,4))->isChecked())field.options.insert("hide_duplicates",true);}
+            }else{field.options=QJsonObject{};if(qobject_cast<QCheckBox*>(grid->cellWidget(row,4))->isChecked())field.options.insert("hide_duplicates",true);
+                const int mode=qobject_cast<QComboBox*>(grid->cellWidget(row,5))->currentData().toInt();if(mode<0||mode>2)throw linaccess::VbaRuntimeError(5,"Ungültige Drucksichtbarkeit");if(mode)field.options.insert("display_when",mode);
+            }
         }
         result=std::move(rows);dialog.accept();
     }catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));}});
@@ -3903,9 +3910,9 @@ void MainWindow::editReport(const QString& existingName) {
             content.insert("field_formats",formats);
         }
         if(displayDraft->value("source").toString()==sql->toPlainText() && displayDraft->contains("captions")) {
-            content.insert("field_captions",displayDraft->value("captions").toObject());content.insert("field_formats",displayDraft->value("formats").toObject());content.insert("field_hide_duplicates",displayDraft->value("hide_duplicates").toObject());
+            content.insert("field_captions",displayDraft->value("captions").toObject());content.insert("field_formats",displayDraft->value("formats").toObject());content.insert("field_hide_duplicates",displayDraft->value("hide_duplicates").toObject());content.insert("field_display_when",displayDraft->value("display_when").toObject());
         }
-        if(changedSource){content.remove("field_layout");if(!displayDraft->contains("hide_duplicates")||displayDraft->value("source").toString()!=sql->toPlainText())content.remove("field_hide_duplicates");}
+        if(changedSource){content.remove("field_layout");if(!displayDraft->contains("hide_duplicates")||displayDraft->value("source").toString()!=sql->toPlainText())content.remove("field_hide_duplicates");if(!displayDraft->contains("display_when")||displayDraft->value("source").toString()!=sql->toPlainText())content.remove("field_display_when");}
         if(layoutDraft->value("source").toString()==sql->toPlainText() && layoutDraft->contains("layout"))content.insert("field_layout",layoutDraft->value("layout").toObject());
         content.insert("title",title->text()); content.insert("sql",sql->toPlainText());
         if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);
@@ -3934,22 +3941,23 @@ void MainWindow::editReport(const QString& existingName) {
     connect(fieldEditor,&QPushButton::clicked,&dialog,[this,&dialog,sql,definition,displayDraft,checkProject] {
         try {
             checkProject();const auto captured=sql->toPlainText();const auto shape=documentFieldShape(db_,captured);const auto prior=definition();
-            const auto captions=prior.value("field_captions").toObject(),formats=prior.value("field_formats").toObject(),hidden=prior.value("field_hide_duplicates").toObject();
+            const auto captions=prior.value("field_captions").toObject(),formats=prior.value("field_formats").toObject(),hidden=prior.value("field_hide_duplicates").toObject(),displayModes=prior.value("field_display_when").toObject();
             QList<DocumentFieldRow> rows;
             for(int i=0;i<shape.columns.size();++i) {
                 const auto field=shape.columns[i],key=field.toCaseFolded();const auto format=formats.value(key);
-                rows.append({field,shape.types.value(i),captions.value(key).toString(field),format.isString()?std::optional<QString>(format.toString()):std::nullopt,hidden.value(key).toBool()?QJsonObject{{"hide_duplicates",true}}:QJsonObject{}});
+                QJsonObject options;if(hidden.value(key).toBool())options.insert("hide_duplicates",true);if(const int mode=displayModes.value(key).toInt(0))options.insert("display_when",mode);
+                rows.append({field,shape.types.value(i),captions.value(key).toString(field),format.isString()?std::optional<QString>(format.toString()):std::nullopt,options});
             }
             const auto edited=editDocumentFields(&dialog,rows,false);if(!edited)return;
             checkProject();const auto now=documentFieldShape(db_,captured);
             if(sql->toPlainText()!=captured || now.source!=shape.source || now.columns!=shape.columns || now.types!=shape.types)
                 throw linaccess::VbaRuntimeError(3420,"Berichtsdatenquelle wurde geändert.");
-            QJsonObject newCaptions,newFormats,newHidden;bool changed=false;
+            QJsonObject newCaptions,newFormats,newHidden,newDisplay;bool changed=false;
             for(int i=0;i<edited->size();++i) {
                 const auto& field=(*edited)[i];newCaptions.insert(field.name.toCaseFolded(),field.caption);if(field.format)newFormats.insert(field.name.toCaseFolded(),*field.format);
-                if(field.options.value("hide_duplicates").toBool())newHidden.insert(field.name.toCaseFolded(),true);changed|=field.caption!=rows[i].caption || field.format!=rows[i].format||field.options!=rows[i].options;
+                if(field.options.value("hide_duplicates").toBool())newHidden.insert(field.name.toCaseFolded(),true);if(const int mode=field.options.value("display_when").toInt())newDisplay.insert(field.name.toCaseFolded(),mode);changed|=field.caption!=rows[i].caption || field.format!=rows[i].format||field.options!=rows[i].options;
             }
-            if(changed) {*displayDraft=QJsonObject{{"source",captured},{"captions",newCaptions},{"formats",newFormats},{"hide_duplicates",newHidden}};dialog.setWindowModified(true);}
+            if(changed) {*displayDraft=QJsonObject{{"source",captured},{"captions",newCaptions},{"formats",newFormats},{"hide_duplicates",newHidden},{"display_when",newDisplay}};dialog.setWindowModified(true);}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     const auto packet=[this,name,definition,checkProject,revision] {

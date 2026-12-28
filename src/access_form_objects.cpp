@@ -527,6 +527,11 @@ public:
                 }
             throw linaccess::VbaRuntimeError(438,"Default/Cancel requires a command button");
         }
+        if(key=="displaywhen") {
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report)throw linaccess::VbaRuntimeError(3251,"Control DisplayWhen is supported for reports");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)return linaccess::VbaValue::byte(definition.displayWhen);
+            throw linaccess::VbaRuntimeError(438,"Control DisplayWhen metadata unavailable");
+        }
         if (key == "visible") return linaccess::VbaValue::logical(!widget->isHidden());
         if (key == "enabled") return linaccess::VbaValue::logical(widget->isEnabled());
         if (key == "controltype") {
@@ -939,11 +944,27 @@ public:
             else qobject_cast<QAbstractButton*>(widget)->setText(captionText);
             return;
         }
+        if(key=="displaywhen") {
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report||preview.reportAggregateCaching_)throw linaccess::VbaRuntimeError(3251,"Control DisplayWhen mutation unavailable in this context");
+            const auto scalar=linaccess::scalarVbaValue(value);auto& current=checked();(void)control();
+            if(current.reportAggregateCaching_)throw linaccess::VbaRuntimeError(3251,"Control DisplayWhen mutation during rendering unsupported");
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null DisplayWhen");
+            const int setting=linaccess::sqlFieldValue(scalar,"INTEGER1").toInt();if(setting>2)throw linaccess::VbaRuntimeError(5,"DisplayWhen setting out of range");
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
+                if(definition.displayWhen==setting)return;definition.displayWhen=setting;
+                if(current.reportPageView_)current.reportPageView_->setProperty("la_report_pages_valid",false);
+                current.refreshReportPageView();return;
+            }
+            throw linaccess::VbaRuntimeError(438,"Control DisplayWhen metadata unavailable");
+        }
         if ((key == "visible" || key == "enabled") && value.kind == linaccess::VbaValue::Kind::Null)
             throw linaccess::VbaRuntimeError(94,"Invalid Null property assignment");
         if (key=="visible" || key=="enabled" || key=="locked" || key=="tabstop") {
             const auto scalar=linaccess::scalarVbaValue(value);
             if (scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null control state");
+            if(key=="visible"){(void)checked();widget=control();}
+            const bool reportVisibility=key=="visible"&&preview.layout_.kind==linaccess::AccessDocumentKind::Report;
+            if(reportVisibility&&preview.reportAggregateCaching_)throw linaccess::VbaRuntimeError(3251,"Control visibility mutation during rendering unsupported");
             for (auto& definition:preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 if (key=="tabstop" && (qobject_cast<QLabel*>(widget) || definition.type=="Page")) throw linaccess::VbaRuntimeError(438,"Control has no tab properties");
                 if (key=="locked" && definition.type!="TextBox" && !dynamic_cast<AccessListBox*>(widget)) throw linaccess::VbaRuntimeError(3251,"Locked adapter is not implemented for this control");
@@ -951,7 +972,9 @@ public:
                 if (key=="enabled") definition.enabled=scalar.truthy();
                 if (key=="locked") definition.locked=scalar.truthy();
                 if (key=="tabstop") definition.tabStop=scalar.truthy();
-                preview.applyControlStates(); return;
+                preview.applyControlStates();
+                if(reportVisibility){if(preview.reportPageView_)preview.reportPageView_->setProperty("la_report_pages_valid",false);preview.refreshReportPageView();}
+                return;
             }
         }
         if(key=="format") {
