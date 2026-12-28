@@ -1225,7 +1225,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
                 origin=cursor->member("Bookmark",{});(void)position(p,*origin);
             } else if(!cursor->member("BOF",{}).truthy()||!cursor->member("EOF",{}).truthy())
                 throw Error(3420,"Form clone empty cursor observation changed");
-            auto writer=linaccess::makeDaoFormRowAdder(p.db_,p.physicalFormTable_,p.dataColumns_);
+            auto writer=p.makeRecordsetRowAdder();
             target=origin;observed.clear();editor=std::move(writer);adding=true;
         }
         AccessFormPreview& checkedAddition() const{
@@ -1284,7 +1284,9 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             auto& p=checkedForm(false,true);const auto bookmark=cursor->member("Bookmark",{});const auto at=position(p,bookmark);
             bool valid=false;const auto id=p.rowIds_[at].toLongLong(&valid);if(!valid)throw Error(3251,"Form clone physical row identity unavailable");
             const int ordinal=int(at)+1,old=p.currentRecordIndex_;
-            linaccess::deleteDaoFormRow(p.db_,p.physicalFormTable_,id,p.dataColumns_,p.recordRows_[at],p.rowIds_,p.recordRows_);
+            const auto master=p.linkedRecordsetMasterPredicate();
+            const auto membership=master.isEmpty()?QString{}:p.queryWritePredicate_.isEmpty()?master:"("+p.queryWritePredicate_+") AND "+master;
+            linaccess::deleteDaoFormRow(p.db_,p.physicalFormTable_,id,p.dataColumns_,p.recordRows_[at],p.rowIds_,p.recordRows_,membership,master);
             p.recordRows_.removeAt(at);p.rowIds_.removeAt(at);
             p.formRecordsetNoMatch_.reset();
             if(old==ordinal){p.formRecordsetDeletedOrdinal_=ordinal;p.currentRecordIndex_=-1;}
@@ -1318,7 +1320,10 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             if(state_->editor&&(k=="value"||k=="fieldsize"||k=="getchunk"||k=="appendchunk"||k=="dataupdatable")){
                 auto writer=state_->checkedEditor();const auto field=state_->physicalField(name());
                 if(k=="dataupdatable"){if(!args.empty())throw Error(450,"DataUpdatable takes no arguments");return Value::logical(linaccess::daoFormRowEditorFieldWritable(writer,text(field)));}
-                return writer->member("Fields",{Value::string(field)}).object->member(key,args);
+                auto scalars=args;
+                if(k=="getchunk"||k=="appendchunk")for(auto& scalar:scalars)scalar=linaccess::scalarVbaValue(scalar);
+                if(state_->checkedEditor()!=writer||state_->physicalField(name())!=field)throw Error(3420,"Form clone edit changed during field operation");
+                return writer->member("Fields",{Value::string(field)}).object->member(key,scalars);
             }
             return field_->member(key,args);
         }
@@ -1357,7 +1362,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
 public:
     static bool eligible(const AccessFormPreview& p){
         return p.layout_.kind==linaccess::AccessDocumentKind::Form&&p.layout_.allowEdits&&p.directTable_&&p.dataSourceAvailable_&&
-            !p.layout_.dataEntry&&!p.linkedSubform_&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
+            !p.layout_.dataEntry&&(!p.linkedSubform_||(p.linkedSubform_->editExisting&&p.linkedValue_))&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
             (p.layout_.nativeQueryUpdateOnly||(!p.filterOn_&&!p.orderByOn_))&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
     }
     PreviewWritableCloneObject(QPointer<AccessFormPreview> form,std::shared_ptr<Object> snapshot,std::shared_ptr<Object> cursor)

@@ -765,6 +765,39 @@ preservation, rejected membership/sort changes and corrected genuine VBA
 write. A full query with additional form filter/order tests rejection and
 successful unrelated-field update. The existing named full-query regression
 also appends and deletes through an independent clone without moving the live
-form, including native defaults and validation. Direct filtered tables,
-linked sources and arbitrary read-only queries remain outside writable
-clone scope. No complete Access 2003 query/dynaset event oracle is claimed.
+form, including native defaults and validation. Direct filtered tables and arbitrary read-only queries remain outside
+writable clone scope. The linked-child extension below covers only proven
+flat editable children. No complete Access 2003 query/dynaset event oracle
+is claimed.
+
+
+### Independent clones of a linked child form
+
+A flat, explicitly editable physical linked subform with a persisted
+master tuple now supports its own independent clone Edit, AddNew and Delete.
+The live and clone adapters share the exact master EXISTS predicate,
+protected link fields and fixed insertion values. An independent clone
+does not transfer records between masters or navigate the parent. Editable
+linked child cursors retain the previous child selection even when the
+clone writes another child, or when it appends the first child of an empty
+linked set. Explicit bookmark navigation selects the new child.
+
+The parent must remain available, its exact stored master tuple must
+remain present, and a pending parent control/DAO draft prevents the clone
+write. Changing the parent starts a new child snapshot. A held clone may
+retain its old read cursor and cancel its own pending draft, but cannot
+write that draft through the new master. Deletes use both the loaded-row
+membership check and in-savepoint master-existence proof, so a trigger
+removing the master or invalidating another loaded child rolls back.
+
+Tests extend the actual linked form fixture with independent noncurrent
+child Edit, fixed-link AddNew, genuine parent VBA child clone
+AddNew/Edit/Delete, rollback on triggers, dirty-parent refusal, stale
+clone after relink, and first-child insertion under a different or empty
+master. A second real linked fixture tests composite integer/text master
+keys including an apostrophe in the text component. Independent SQL
+checks verify exact links and neighboring rows. Pending field chunk
+arguments are scalarized before rechecking the same editor and physical
+field, preventing reentrant default-member evaluation from redirecting the
+write. Independent master clones with displayed children, nested/readonly
+linked sources and the full Windows Access 11.0 event oracle remain open.

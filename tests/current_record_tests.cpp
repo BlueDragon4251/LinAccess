@@ -1077,6 +1077,21 @@ End Sub
 Sub ChildDeleteViaVba()
 Me.Controls("LinkedDAO").Form.Recordset.Delete
 End Sub
+Sub ChildCloneViaVba()
+Dim r As DAO.Recordset
+Set r=Me.Controls("LinkedDAO").Form.RecordsetClone
+r.MoveFirst
+r.AddNew
+r!id=8
+r!note="VBA clone added"
+r.Update
+r.Bookmark=r.LastModified
+r.Edit
+r!note="VBA clone saved"
+r.Update
+r.Delete
+r.Close
+End Sub
 )VBA";
     AccessFormPreview parent(packet.name,packet.layout,code,db);parent.show();QApplication::processEvents();
     auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-LinkedDAO"));
@@ -1164,7 +1179,42 @@ End Sub
     assert(other.exec("SELECT count(*) FROM linked_dao_master WHERE id=3")&&other.next()&&other.value(0).toInt()==1);other.finish();
     childRoot->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==0&&live->member("BOF",{}).truthy()&&live->member("EOF",{}).truthy());
     selector->setCurrentIndex(1);assert(live->member("RecordCount",{}).asNumber()==3);
-    assert(parent.close());
+    auto linkedClone=childRoot->member("RecordsetClone",{}).object;
+    assert(linkedClone->member("Updatable",{}).truthy()&&!parentRoot->member("RecordsetClone",{}).object->member("Updatable",{}).truthy());
+    live->member("FindFirst",{VbaValue::string("id=1")});linkedClone->member("FindFirst",{VbaValue::string("id=2")});
+    const auto childMark=live->member("Bookmark",{}),independentMark=linkedClone->member("Bookmark",{});
+    linkedClone->member("Edit",{});error(3164,[&]{linkedClone->assignItem("parent_id",VbaValue::longInteger(2));});
+    linkedClone->assignItem("note",VbaValue::string("clone A2"));
+    parentRoot->objectMember("label",{}).object->assign("Value",VbaValue::string("parent control draft"));
+    error(2501,[&]{linkedClone->member("Update",{});});verify(2,1,"A2");parentRoot->member("Undo",{});
+    linkedClone->member("Update",{});verify(2,1,"clone A2");
+    assert(parentRoot->item("id").asNumber()==1&&live->member("Bookmark",{}).bytes==childMark.bytes&&linkedClone->member("Bookmark",{}).bytes==independentMark.bytes);
+    linkedClone->member("AddNew",{});assert(linkedClone->item("parent_id").asNumber()==1);
+    error(3164,[&]{linkedClone->assignItem("parent_id",VbaValue::longInteger(2));});
+    linkedClone->assignItem("id",VbaValue::longInteger(7));linkedClone->assignItem("note",VbaValue::string("clone child"));linkedClone->member("Update",{});verify(7,1,"clone child");
+    assert(linkedClone->member("Bookmark",{}).bytes==independentMark.bytes&&live->member("Bookmark",{}).bytes==childMark.bytes);
+    assert(parent.executeProcedure("ChildCloneViaVba",none).status==VbaExecutionStatus::Completed);
+    assert(other.exec("SELECT count(*) FROM linked_dao_child WHERE id=8")&&other.next()&&other.value(0).toInt()==0);other.finish();
+    linkedClone->member("FindFirst",{VbaValue::string("id=5")});error(3251,[&]{linkedClone->member("Delete",{});});verify(5,1,"VBA added");
+    assert(other.exec("SELECT count(*) FROM linked_dao_master WHERE id=1")&&other.next()&&other.value(0).toInt()==1);other.finish();
+    linkedClone->member("FindFirst",{VbaValue::string("id=2")});error(3197,[&]{linkedClone->member("Delete",{});});verify(2,1,"clone A2");verify(1,1,"VBA child");
+    linkedClone->member("FindFirst",{VbaValue::string("id=7")});linkedClone->member("Delete",{});
+    assert(other.exec("SELECT count(*) FROM linked_dao_child WHERE id=7")&&other.next()&&other.value(0).toInt()==0);other.finish();
+    assert(live->member("Bookmark",{}).bytes==childMark.bytes);
+    // A held independent clone must not write through a new master tuple.
+    linkedClone->member("FindFirst",{VbaValue::string("id=2")});linkedClone->member("Edit",{});linkedClone->assignItem("note",VbaValue::string("stale draft"));
+    selector->setCurrentIndex(2);assert(parentRoot->item("id").asNumber()==2);
+    error(3420,[&]{linkedClone->member("Update",{});});linkedClone->member("CancelUpdate",{});verify(2,1,"clone A2");
+    assert(linkedClone->item("note").asText()=="clone A2");linkedClone->member("Close",{});
+    auto newClone=childRoot->member("RecordsetClone",{}).object;newClone->member("MoveFirst",{});newClone->member("AddNew",{});
+    assert(newClone->item("parent_id").asNumber()==2);newClone->assignItem("id",VbaValue::longInteger(8));newClone->assignItem("note",VbaValue::string("second master clone"));newClone->member("Update",{});verify(8,2,"second master clone");
+    assert(childRoot->item("id").asNumber()==3&&parentRoot->item("id").asNumber()==2);newClone->member("Close",{});
+    selector->setCurrentIndex(3);assert(parentRoot->item("id").asNumber()==3&&live->member("RecordCount",{}).asNumber()==0);
+    auto firstLinkedClone=childRoot->member("RecordsetClone",{}).object;firstLinkedClone->member("AddNew",{});assert(firstLinkedClone->item("parent_id").asNumber()==3);
+    firstLinkedClone->assignItem("id",VbaValue::longInteger(9));firstLinkedClone->assignItem("note",VbaValue::string("first independent child"));firstLinkedClone->member("Update",{});verify(9,3,"first independent child");
+    assert(childRoot->member("NewRecord",{}).truthy()&&parentRoot->item("id").asNumber()==3);
+    childRoot->assign("Bookmark",firstLinkedClone->member("LastModified",{}));assert(childRoot->item("id").asNumber()==9);
+    firstLinkedClone->member("Close",{});assert(parent.close());
     // A composite, quoted text master key is checked by exact physical
     // tuple, not by an ambiguous label or partial key.
     assert(sql.exec("CREATE TABLE linked_text_master(k TEXT NOT NULL COLLATE BINARY,n INTEGER NOT NULL,PRIMARY KEY(k,n))"));
@@ -1194,7 +1244,15 @@ End Sub
     assert(other.exec("SELECT count(*) FROM linked_text_child WHERE id=3")&&other.next()&&other.value(0).toInt()==0);other.finish();
     assert(other.exec("SELECT count(*) FROM linked_text_master")&&other.next()&&other.value(0).toInt()==2);other.finish();
     assert(other.exec("SELECT note FROM linked_text_child WHERE id=2")&&other.next()&&other.value(0).toString()=="two");other.finish();
-    assert(textMaster.close());peer.close();db.close();
+    textLive->member("MoveFirst",{});auto textClone=textRoot->member("RecordsetClone",{}).object;textClone->member("MoveFirst",{});
+    textClone->member("AddNew",{});assert(textClone->item("parent_k").asText()=="O'Brien"&&textClone->item("parent_n").asNumber()==1);
+    error(3164,[&]{textClone->assignItem("parent_k",VbaValue::string("wrong"));});
+    textClone->assignItem("id",VbaValue::longInteger(4));textClone->assignItem("note",VbaValue::string("composite clone"));textClone->member("Update",{});
+    textClone->assign("Bookmark",textClone->member("LastModified",{}));assert(textClone->item("id").asNumber()==4&&textLive->item("id").asNumber()==1);
+    assert(other.exec("SELECT parent_k,parent_n,note FROM linked_text_child WHERE id=4")&&other.next()&&other.value(0).toString()=="O'Brien"&&other.value(1).toInt()==1&&other.value(2).toString()=="composite clone");other.finish();
+    textClone->member("Delete",{});assert(textLive->item("id").asNumber()==1);
+    assert(other.exec("SELECT (SELECT count(*) FROM linked_text_child WHERE id=4),(SELECT note FROM linked_text_child WHERE id=2)")&&other.next()&&other.value(0).toInt()==0&&other.value(1).toString()=="two");other.finish();
+    textClone->member("Close",{});assert(textMaster.close());peer.close();db.close();
 }
 
 static void testNativeReadonlyLinkedMasterDaoEdit() {

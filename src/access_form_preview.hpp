@@ -91,6 +91,8 @@ private:
     std::shared_ptr<linaccess::VbaObject> recordsetSnapshot();
     void beginLiveRecordsetEdit();
     std::shared_ptr<linaccess::VbaObject> makeRecordsetRowEditorAt(int position) const;
+    std::shared_ptr<linaccess::VbaObject> makeRecordsetRowAdder() const;
+    QString linkedRecordsetMasterPredicate() const;
     void beginLiveRecordsetAdd();
     std::shared_ptr<linaccess::VbaObject> checkedLiveRecordsetEditor();
     void updateLiveRecordsetEdit();

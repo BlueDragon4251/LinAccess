@@ -828,6 +828,18 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedVersion)
         throw VbaRuntimeError(3420,"Form source schema changed; use Requery");
 }
+QString AccessFormPreview::linkedRecordsetMasterPredicate() const {
+    using linaccess::VbaRuntimeError;
+    if(!linkedSubform_)return {};
+    const auto& link=*linkedSubform_;QStringList predicates;
+    if(!linkedValue_||linkedValue_->size()!=link.pairs.size())throw VbaRuntimeError(3420,"Linked DAO master proof unavailable");
+    for(int i=0;i<link.pairs.size();++i) {
+        const auto& pair=link.pairs[i];auto literal=linkedValue_->at(i).toString();
+        if(pair.text){literal.replace("'","''");literal="'"+literal+"'";}
+        predicates.append(sqlIdentifier(pair.master)+" COLLATE BINARY IS "+literal);
+    }
+    return "EXISTS(SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+predicates.join(" AND ")+")";
+}
 std::shared_ptr<linaccess::VbaObject> AccessFormPreview::makeRecordsetRowEditorAt(int position) const {
     using linaccess::VbaRuntimeError;
     if(position<1||position>rowIds_.size()||position>recordRows_.size())throw VbaRuntimeError(3021,"Form row observation unavailable");
@@ -861,15 +873,8 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::makeRecordsetRowEditorA
     }
     QStringList protectedFields;
     if(linkedSubform_) {
-        const auto& link=*linkedSubform_;QStringList masterPredicates;
-        if(!linkedValue_||linkedValue_->size()!=link.pairs.size())throw VbaRuntimeError(3420,"Linked DAO master proof unavailable");
-        for(int i=0;i<link.pairs.size();++i) {
-            const auto& pair=link.pairs[i];auto literal=linkedValue_->at(i).toString();
-            if(pair.text){literal.replace("'","''");literal="'"+literal+"'";}
-            masterPredicates.append(sqlIdentifier(pair.master)+" COLLATE BINARY IS "+literal);
-            protectedFields.append(pair.child);
-        }
-        const auto master="EXISTS(SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+masterPredicates.join(" AND ")+")";
+        const auto master=linkedRecordsetMasterPredicate();
+        for(const auto& pair:linkedSubform_->pairs)protectedFields.append(pair.child);
         membershipPredicate=membershipPredicate.isEmpty()?master:"("+membershipPredicate+") AND "+master;
     }
     for(const auto& child:subforms_)for(const auto& pair:child->linkedSubform_->pairs)
@@ -884,24 +889,20 @@ void AccessFormPreview::beginLiveRecordsetEdit() {
     auto editor=makeRecordsetRowEditorAt(position);
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=false;
 }
+std::shared_ptr<linaccess::VbaObject> AccessFormPreview::makeRecordsetRowAdder() const {
+    QMap<QString,QVariant> fixedFields;QString membershipPredicate;
+    if(linkedSubform_) {
+        const auto master=linkedRecordsetMasterPredicate();const auto& link=*linkedSubform_;
+        for(int i=0;i<link.pairs.size();++i)fixedFields.insert(link.pairs[i].child,linkedValue_->at(i));
+        membershipPredicate=queryWritePredicate_.isEmpty()?master:"("+queryWritePredicate_+") AND "+master;
+    }
+    return linaccess::makeDaoFormRowAdder(db_,physicalFormTable_,dataColumns_,fixedFields,membershipPredicate);
+}
 void AccessFormPreview::beginLiveRecordsetAdd() {
     using linaccess::VbaRuntimeError;
     if(formRecordsetEditor_)throw VbaRuntimeError(3219,"Form Recordset edit already in progress");
     checkLiveRecordsetEditSource(true);const auto snapshot=recordsetSnapshot();const auto position=currentRecordIndex_;
-    QMap<QString,QVariant> fixedFields;QString membershipPredicate;
-    if(linkedSubform_) {
-        const auto& link=*linkedSubform_;QStringList masterPredicates;
-        if(!linkedValue_||linkedValue_->size()!=link.pairs.size())throw VbaRuntimeError(3420,"Linked DAO master proof unavailable");
-        for(int i=0;i<link.pairs.size();++i) {
-            const auto& pair=link.pairs[i];const auto value=linkedValue_->at(i);auto literal=value.toString();
-            if(pair.text){literal.replace("'","''");literal="'"+literal+"'";}
-            masterPredicates.append(sqlIdentifier(pair.master)+" COLLATE BINARY IS "+literal);
-            fixedFields.insert(pair.child,value);
-        }
-        const auto master="EXISTS(SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+masterPredicates.join(" AND ")+")";
-        membershipPredicate=queryWritePredicate_.isEmpty()?master:"("+queryWritePredicate_+") AND "+master;
-    }
-    auto editor=linaccess::makeDaoFormRowAdder(db_,physicalFormTable_,dataColumns_,fixedFields,membershipPredicate);
+    auto editor=makeRecordsetRowAdder();
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=true;
 }
 std::shared_ptr<linaccess::VbaObject> AccessFormPreview::checkedLiveRecordsetEditor() {
@@ -1023,18 +1024,8 @@ void AccessFormPreview::deleteLiveRecordsetCurrent() {
     if(!layout_.allowDeletions)throw VbaRuntimeError(2046,"Form Recordset deletion is disabled");
     checkLiveRecordsetEditSource();const int index=currentRecordIndex_;const auto snapshot=recordsetSnapshot();
     bool valid=false;const auto id=rowIds_.at(index-1).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3251,"Form row identity unavailable");
-    QString masterPredicate,membershipPredicate;
-    if(linkedSubform_) {
-        const auto& link=*linkedSubform_;QStringList masterPredicates;
-        if(!linkedValue_||linkedValue_->size()!=link.pairs.size())throw VbaRuntimeError(3420,"Linked DAO master proof unavailable");
-        for(int i=0;i<link.pairs.size();++i) {
-            const auto& pair=link.pairs[i];auto literal=linkedValue_->at(i).toString();
-            if(pair.text){literal.replace("'","''");literal="'"+literal+"'";}
-            masterPredicates.append(sqlIdentifier(pair.master)+" COLLATE BINARY IS "+literal);
-        }
-        masterPredicate="EXISTS(SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+masterPredicates.join(" AND ")+")";
-        membershipPredicate=queryWritePredicate_.isEmpty()?masterPredicate:"("+queryWritePredicate_+") AND "+masterPredicate;
-    }
+    const auto masterPredicate=linkedRecordsetMasterPredicate();
+    const auto membershipPredicate=masterPredicate.isEmpty()?QString{}:queryWritePredicate_.isEmpty()?masterPredicate:"("+queryWritePredicate_+") AND "+masterPredicate;
     QSet<QString> cascading;
     QHash<QString,QVector<QVariantList>> outside;
     const auto outsideRows=[this](const AccessFormPreview& child,int& remainingRows,qint64& remainingBytes){
