@@ -85,3 +85,42 @@ refresh their calculated controls without a synthetic data-change event.
 The genuine hidden ReNr becomes Null and the original saved receipt query
 returns no rows on the no-match criterion; clearing the criterion does not
 implicitly reselect the old invoice. All original source hashes remain fixed.
+
+## Original A4 selection and normal-output action
+
+The focused existing actual Kassa fixture now also includes the genuine
+qryReAuswahl query, Druck A4 Auswahl report and Report_Druck A4 Auswahl
+module, with their original Bridge SHA-256 checks. No report metadata,
+query, VBA or original database rows are changed.
+
+The A4 path uses its own original INNER JOIN query and direct reference to
+the selected list row, rather than the BON receipt query. The test selects
+a real invoice from the qualifying physical intersection, preferentially a
+non-4 booking so the genuine Report_Activate conditional branch is exercised.
+The existing actual Feld3 input and list selection are used. An independent
+physical grouped count and exact Currency tick total match the original
+query result (one observed record), and all selected rows carry the same
+invoice identity. The actual original A4 preview binds 23 cells; its
+Report_Activate completes and hides the two intended total controls. The
+original control containing spaces is addressed by its real VBA-generated
+underscore name, not a synthetic control.
+
+The actual SF_ReNrSearchPrintout2 button invokes DoCmd.OpenReport
+"Druck A4 Auswahl", acNormal. Both a selected invoice and a genuine
+independently proven no-match result execute the original A4 source once
+(including the named-query wrapper observation). The original handler has
+no error trap; its actual native event returns 3251 for the missing group
+properties and the form status displays the GroupInterval diagnostic.
+Unlike the BON handler, it does not open a MsgBox. No printer dialog or
+print occurs, no disposable PDF is created, and invoice header/detail
+counts stay unchanged. The empty selection remains empty.
+
+The final focused original six-table MDB/Bridge test passed on the local
+Release build; its BON baseline still displays the original 14,131 grouped
+rows and passes positive/no-match reprint paths. All four original MDB/
+Bridge archive checksums match. The full existing CI matrix will exercise
+this fixture as part of the existing corpus. This is native execution and
+binding evidence for the original A4 path, not successful A4 output:
+the same absent group metadata still prevents accurate receipt rendering.
+F085/F087/F098/F129 and independent Access 11.0 output comparison remain
+open. No fixture, CTest or catalogue count is changed.

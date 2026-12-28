@@ -26,6 +26,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QLabel>
 #include <QKeyEvent>
 #include <QComboBox>
 #include <QPushButton>
@@ -631,7 +632,7 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     std::cerr<<"Original receipt search: observed initial query executions="<<executions<<"\n";
     assert(executions==1); // RowSource only; count and width are presentation.
     auto* bon=search.findChild<QPushButton*>("access-control-SF_ReNrSearchPrintout");
-    const auto* a4=search.findChild<QPushButton*>("access-control-SF_ReNrSearchPrintout2");
+    auto* a4=search.findChild<QPushButton*>("access-control-SF_ReNrSearchPrintout2");
     assert(bon&&a4&&!bon->isHidden()&&a4->isHidden());
     auto option=searchRoot->objectMember("Rahmen31",{}).object;
     option->assign("Value",linaccess::VbaValue::integer(2));
@@ -764,6 +765,92 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     assert(searchDialogs==0&&list->rowCount()==filteredRows&&searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
     assert(calculatedNumber->member("Value",{}).kind==linaccess::VbaValue::Kind::Null&&linaccess::executeAccessQueryPlan(db,receiptPlan,{}).rows.isEmpty());
     std::cerr<<"Original receipt search: actual selection and calculated receipt query clear on no-match and remain clear after filter reset\n";
+
+    // The A4 button uses a separate genuine saved query and report. It
+    // requires an invoice whose address, operator and booking type satisfy
+    // the original INNER JOINs. Choose from the actual physical intersection,
+    // not from fabricated invoice data or a replacement SQL definition.
+    const auto a4Plan=linaccess::compileAccessQuery(linaccess::decodeVbaSource(readArtifact("query","qryReAuswahl")));
+    const QString a4Join=" FROM tblRechnungskopf h INNER JOIN tblAdressen a ON a.AdressenID_P=h.Adressen_ID INNER JOIN tblPersonal p ON p.PersonalNr=h.PersonalNr INNER JOIN tblBuchungstyp b ON b.BuTyp_ID=h.BuTyp INNER JOIN tblRechnungenDetails d ON d.ReNr=h.ReNr INNER JOIN tblArtikel i ON i.ArtikelNr=d.ArtikelNr";
+    QSqlQuery personalProof(db);assert(personalProof.exec("SELECT count(*) FROM (SELECT PersonalNr FROM tblPersonal GROUP BY PersonalNr HAVING count(*)>1)")&&personalProof.next()&&personalProof.value(0).toInt()==0);personalProof.finish();
+    const QString a4Groups=" GROUP BY h.ReNr,h.Adressen_ID,h.PersonalNr,h.BuTyp,b.Art,h.Datum,h.Summe,h.gegeben,h.[zurück],h.offen,d.ArtikelNr,d.Bezeichnung,d.Preis,d.Menge,d.Summe,i.STGNr";
+    QSqlQuery candidate(db);assert(candidate.exec("SELECT h.ReNr"+a4Join+" WHERE h.ReNr IS NOT NULL ORDER BY CASE WHEN h.BuTyp<>4 THEN 0 ELSE 1 END,h.ReNr DESC LIMIT 1")&&candidate.next());
+    const auto a4Invoice=candidate.value(0).toString();candidate.finish();assert(QRegularExpression("^[0-9]+$").match(a4Invoice).hasMatch());
+    QSqlQuery a4Count(db);assert(a4Count.prepare("SELECT count(*) FROM (SELECT 1"+a4Join+" WHERE h.ReNr=?"+a4Groups+")"));
+    a4Count.addBindValue(a4Invoice);assert(a4Count.exec()&&a4Count.next());const auto expectedA4Rows=a4Count.value(0).toLongLong();a4Count.finish();assert(expectedA4Rows>0);
+    option->assign("Value",linaccess::VbaValue::integer(2));assert(search.executeProcedure("Form_Current",noArguments).status==linaccess::VbaExecutionStatus::Completed);
+    assert(a4->isVisible()&&a4->isEnabled()&&bon->isHidden());
+    filterEdit->setFocus();QApplication::processEvents();filterEdit->selectAll();QTest::keyClicks(filterEdit,a4Invoice);
+    nextEdit->setFocus();QApplication::processEvents();
+    assert(search.eventResult("control:Feld3:AfterUpdate")->status==linaccess::VbaExecutionStatus::Completed&&searchDialogs==0);
+    int a4Index=-1;for(int row=0;row<list->rowCount();++row)if(list->rowValues(row).value(0).toString()==a4Invoice){a4Index=row;break;}
+    assert(a4Index>=0);list->scrollTo(list->model()->index(a4Index,0));list->setFocus();QApplication::processEvents();
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualRect(list->model()->index(a4Index,0)).center());QApplication::processEvents();
+    assert(searchList->member("Value",{}).asText()==a4Invoice.toStdString());
+    const auto a4Rows=linaccess::executeAccessQueryPlan(db,a4Plan,{});
+    const auto a4Key=a4Rows.columns.indexOf("ReNr"),a4Amount=a4Rows.columns.indexOf("ArtSumme"),a4Booking=a4Rows.columns.indexOf("BuTyp");
+    std::cerr<<"Original A4 query: independently expected="<<expectedA4Rows<<", actual="<<a4Rows.rows.size()<<"\n";
+    assert(a4Key>=0&&a4Amount>=0&&a4Booking>=0&&a4Rows.rows.size()==expectedA4Rows);
+    long long actualA4Total=0;assert(a4Rows.columnTypes.value(a4Amount)=="CURRENCY_TICKS");
+    for(const auto& row:a4Rows.rows){assert(row.value(a4Key).toString()==a4Invoice);actualA4Total+=row.value(a4Amount).toLongLong();}
+    QSqlQuery a4Total(db);assert(a4Total.prepare("SELECT sum(amount) FROM (SELECT d.Summe AS amount"+a4Join+" WHERE h.ReNr=?"+a4Groups+")"));
+    a4Total.addBindValue(a4Invoice);assert(a4Total.exec()&&a4Total.next()&&a4Total.value(0).toLongLong()==actualA4Total);a4Total.finish();
+    const auto a4ReportLayout=readArtifact("report","Druck A4 Auswahl"),a4ReportCode=readArtifact("vba","Report_Druck A4 Auswahl");
+    const auto a4Definition=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(a4ReportLayout));
+    assert(std::any_of(a4Definition.reportGroups.cbegin(),a4Definition.reportGroups.cend(),[](const auto& group){return !group.groupInterval.has_value();}));
+    {
+        AccessFormPreview report("Druck A4 Auswahl",a4ReportLayout,a4ReportCode,db);
+        report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+        const auto activated=report.eventResult("OnActivate");
+        std::cerr<<"Original A4 report: data="<<report.hasDataSource()<<", activate="<<(activated?static_cast<int>(activated->status):-1)<<", error="<<(activated?activated->errorNumber:0)<<"\n";
+        assert(report.hasDataSource()&&activated&&activated->status==linaccess::VbaExecutionStatus::Completed);
+        auto reportRoot=makePreviewFormObject(report);int bound=0;bool boundKey=false,boundAmount=false;
+        for(const auto& control:a4Definition.controls){
+            const auto field=control.controlSource.trimmed();if(field.isEmpty()||field.startsWith('='))continue;
+            const auto at=a4Rows.columns.indexOf(field);auto* line=report.findChild<QLineEdit*>("access-control-"+control.name);
+            if(at<0||!line)continue;
+            assert(line->isReadOnly());verifyOriginalBoundText(report,control,line,a4Rows.rows.front().value(at),a4Rows.columnTypes.value(at));++bound;
+            if(field=="ReNr"){assert(reportRoot->item(control.name.toStdString()).asText()==a4Invoice.toStdString());boundKey=true;}
+            if(field=="ArtSumme"&&a4Rows.columnTypes.value(at)=="CURRENCY_TICKS"){const auto amount=reportRoot->item(control.name.toStdString());assert(amount.kind==linaccess::VbaValue::Kind::Currency&&amount.currencyUnits==a4Rows.rows.front().value(at).toLongLong());boundAmount=true;}
+        }
+        const bool bookingFour=a4Rows.rows.front().value(a4Booking).toInt()==4;
+        assert(reportRoot->item("BuTypOpt").asText()==(bookingFour?"J":"N"));
+        if(!bookingFour) {
+            assert(!reportRoot->objectMember("SumReBezfeld",{}).object->member("Visible",{}).truthy());
+            assert(!reportRoot->objectMember("Summe von Summe1",{}).object->member("Visible",{}).truthy());
+        }
+        assert(boundKey&&boundAmount&&bound>8);
+        QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("selected-a4.pdf");
+        assert(!report.exportReportPdf(pdf)&&!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("GroupInterval"));
+        std::cerr<<"Original selected A4 report: bound cells="<<bound<<", booking condition hides totals="<<!bookingFour<<", output refused for missing group metadata\n";assert(report.close());
+    }
+    QApplication::setActiveWindow(&search);QApplication::processEvents();
+    const auto a4Digest=QString::fromLatin1(QCryptographicHash::hash((a4Plan.source.isEmpty()?a4Plan.sql:a4Plan.source).toUtf8(),QCryptographicHash::Sha256).toHex());
+    const auto namedA4Plan=linaccess::compileAccessQuery("SELECT * FROM [qryReAuswahl]");
+    const auto namedA4Digest=QString::fromLatin1(QCryptographicHash::hash((namedA4Plan.source.isEmpty()?namedA4Plan.sql:namedA4Plan.source).toUtf8(),QCryptographicHash::Sha256).toHex());
+    const auto observedA4Queries=[&]{int count=0;for(const auto& item:linaccess::executionObservations(db)){const auto row=item.toObject();const auto digest=row["source_sha256"].toString();if(row["kind"]=="query"&&(digest==a4Digest||digest==namedA4Digest)&&row["status"]=="completed")++count;}return count;};
+    const auto clickA4=[&]{
+        const int before=observedA4Queries(),diagnostics=printDiagnostics,groups=groupDiagnostics;
+        printingExpected=true;QTest::mouseClick(a4,Qt::LeftButton);QApplication::processEvents();printingExpected=false;
+        QApplication::setActiveWindow(&search);QApplication::processEvents();
+        const auto result=search.eventResult("control:SF_ReNrSearchPrintout2:Click");
+        std::cerr<<"Original A4 button: status="<<(result?static_cast<int>(result->status):-1)<<", error="<<(result?result->errorNumber:0)<<", source queries="<<observedA4Queries()-before<<", diagnostics="<<printDiagnostics-diagnostics<<", group diagnostics="<<groupDiagnostics-groups<<", printer dialogs="<<printerDialogs<<"\n";
+        assert(result&&result->status==linaccess::VbaExecutionStatus::Error&&result->errorNumber==3251&&result->explanation.find("GroupInterval")!=std::string::npos);
+        const auto* status=search.findChild<QLabel*>("access-record-status");
+        assert(status&&status->text().contains("GroupInterval")); // Unhandled original VBA error is shown in native form status, unlike BON MsgBox.
+        assert(observedA4Queries()>before&&printDiagnostics==diagnostics&&groupDiagnostics==groups&&printerDialogs==0);
+        assert(physicalCount("tblRechnungskopf")==headers&&physicalCount("tblRechnungenDetails")==details);
+    };
+    clickA4();
+    // The exact original source must be empty after a genuine no-match,
+    // and the unhandled original print error still must not print.
+    QSqlQuery emptyA4(db);assert(emptyA4.prepare("SELECT count(*)"+physicalJoin+" WHERE CAST(h.ReNr AS TEXT) LIKE ? AND d.Bezeichnung LIKE ?"));
+    emptyA4.addBindValue("%"+a4Invoice+"%");emptyA4.addBindValue("%"+unmatched+"%");assert(emptyA4.exec()&&emptyA4.next()&&emptyA4.value(0).toInt()==0);emptyA4.finish();
+    textFilter->setFocus();QApplication::processEvents();textFilter->selectAll();QTest::keyClicks(textFilter,unmatched);nextEdit->setFocus();QApplication::processEvents();
+    assert(searchDialogs==0&&list->rowCount()==0&&searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
+    assert(linaccess::executeAccessQueryPlan(db,a4Plan,{}).rows.isEmpty());
+    clickA4();
+    assert(searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
     assert(!search.hasUnsavedChanges()&&invoiceCount()==initialRows&&search.close());dismissSearch.stop();
 }
 
@@ -776,9 +863,9 @@ void testReceiptSearchOnly(const QDir& directory,const QJsonArray& objects,const
         assert(linaccess::importJet4Table(db,mdb,name,name,false,expected)>0);
     assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,status TEXT,format TEXT)"));
     for(const auto& item:objects){const auto artifact=item.toObject();
-        if(!((artifact["kind"]=="query"&&(artifact["name"]=="qryRechnungenSearchPrint"||artifact["name"]=="qryReNrSearchPrint"))
-            ||(artifact["kind"]=="report"&&artifact["name"]=="DruckBonReSearch")
-            ||(artifact["kind"]=="vba"&&artifact["name"]=="Report_DruckBonReSearch")))continue;
+        if(!((artifact["kind"]=="query"&&(artifact["name"]=="qryRechnungenSearchPrint"||artifact["name"]=="qryReNrSearchPrint"||artifact["name"]=="qryReAuswahl"))
+            ||(artifact["kind"]=="report"&&(artifact["name"]=="DruckBonReSearch"||artifact["name"]=="Druck A4 Auswahl"))
+            ||(artifact["kind"]=="vba"&&(artifact["name"]=="Report_DruckBonReSearch"||artifact["name"]=="Report_Druck A4 Auswahl"))))continue;
         QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
         assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES(?,?,?)"));
