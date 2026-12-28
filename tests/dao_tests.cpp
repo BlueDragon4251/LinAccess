@@ -4408,6 +4408,19 @@ void testNativeDateConstructorDefaults() {
     error([&]{(void)table->member("Fields",{VbaValue::string("Stamp")}).object->member("DefaultValue",{});},3251);
     sql.prepare("UPDATE _la_table_schema SET definition=? WHERE table_name='CalendarDefaults'");sql.addBindValue(metadata);assert(sql.exec());sql.finish();
     assert(table->member("Fields",{VbaValue::string("Stamp")}).object->member("DefaultValue",{}).asText()=="DateSerial(2024,2,28)");
+    // Copy the real native schema/data, not a CREATE TABLE AS projection.
+    assert(copyNativeTable(db,"CalendarDefaults","CalendarDefaultsCopy")=="CalendarDefaultsCopy");
+    auto copy=dao->member("TableDefs",{VbaValue::string("CalendarDefaultsCopy")}).object;
+    auto copiedStamp=copy->member("Fields",{VbaValue::string("Stamp")}).object;
+    assert(copiedStamp->member("DefaultValue",{}).asText()=="DateSerial(2024,2,28)");
+    assert(copy->member("Fields",{VbaValue::string("Moment")}).object->member("DefaultValue",{}).asText()=="TimeSerial(0,0,0)");
+    execute("INSERT INTO CalendarDefaultsCopy DEFAULT VALUES");
+    copiedStamp->assign("DefaultValue",VbaValue::string("= DateSerial(2024,2,27)"));
+    assert(copiedStamp->member("DefaultValue",{}).asText()=="= DateSerial(2024,2,27)");
+    execute("INSERT INTO CalendarDefaultsCopy DEFAULT VALUES");execute("INSERT INTO CalendarDefaults DEFAULT VALUES");
+    assert(sql.exec("SELECT Stamp,Moment FROM CalendarDefaultsCopy ORDER BY rowid")&&sql.next()&&sql.value(0).toString()=="2024-02-29 00:00:00"&&sql.value(1).toString()=="1899-12-31 01:02:03"&&sql.next()&&sql.value(0).toString()=="2024-02-28 00:00:00"&&sql.next()&&sql.value(0).toString()=="2024-02-28 00:00:00"&&sql.next()&&sql.value(0).toString()=="2024-02-27 00:00:00"&&!sql.next());sql.finish();
+    assert(sql.exec("SELECT Stamp FROM CalendarDefaults ORDER BY rowid")&&sql.next()&&sql.value(0).toString()=="2024-02-29 00:00:00"&&sql.next()&&sql.value(0).toString()=="2024-02-28 00:00:00"&&sql.next()&&sql.value(0).toString()=="2024-02-28 00:00:00"&&!sql.next());sql.finish();
+    assert(table->member("Fields",{VbaValue::string("Stamp")}).object->member("DefaultValue",{}).asText()=="DateSerial(2024,2,28)");
 }
 void testNativeRelativeDateDefaults() {
     using namespace linaccess;
@@ -4441,6 +4454,29 @@ void testNativeRelativeDateDefaults() {
     assert(sql.exec("SELECT Due FROM RelativeDates ORDER BY rowid")&&sql.next()&&sql.value(0).toString()==originalDue&&sql.next()&&sql.value(0).toString()==frozen&&sql.next()&&sql.value(0).toString()==QDate::currentDate().addDays(6).toString(Qt::ISODate)+" 00:00:00");sql.finish();
     error([&]{field->assign("ValidationRule",VbaValue::string(R"RULE(>=DateAdd("d",9,Date()))RULE"));},3317);
     assert(sql.exec("SELECT count(*) FROM RelativeDates")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+    assert(copyNativeTable(db,"RelativeDates","RelativeDatesCopy")=="RelativeDatesCopy");
+    auto copy=dao->member("TableDefs",{VbaValue::string("RelativeDatesCopy")}).object;
+    auto copiedDue=copy->member("Fields",{VbaValue::string("Due")}).object;
+    assert(copiedDue->member("DefaultValue",{}).asText()==R"DEFAULT(DateAdd("d",6,Date()))DEFAULT");
+    assert(copy->member("Fields",{VbaValue::string("Moment")}).object->member("DefaultValue",{}).asText()==R"DEFAULT(DateAdd("h",-2,Now()))DEFAULT");
+    copiedDue->assign("DefaultValue",VbaValue::string("= Date() + 8"));
+    copiedDue->assign("ValidationRule",VbaValue::string("Between Date()+6 And Date()+8"));
+    assert(copiedDue->member("DefaultValue",{}).asText()=="= Date() + 8");
+    auto copiedMoment=copy->member("Fields",{VbaValue::string("Moment")}).object;
+    copiedMoment->assign("DefaultValue",VbaValue::string("Now() - 2"));
+    const auto copyBefore=QDateTime::currentDateTime();execute("INSERT INTO RelativeDatesCopy DEFAULT VALUES");const auto copyAfter=QDateTime::currentDateTime();
+    assert(sql.exec("SELECT Due,Moment FROM RelativeDatesCopy ORDER BY rowid")&&sql.next()&&sql.value(0).toString()==originalDue&&sql.next()&&sql.value(0).toString()==frozen&&sql.value(1).toString()==frozenMoment&&sql.next()&&sql.next());
+    const auto copiedDate=sql.value(0).toString();const auto copiedTime=QDateTime::fromString(sql.value(1).toString(),"yyyy-MM-dd HH:mm:ss");assert(!sql.next());sql.finish();
+    assert(copiedDate==copyBefore.date().addDays(8).toString(Qt::ISODate)+" 00:00:00"||copiedDate==copyAfter.date().addDays(8).toString(Qt::ISODate)+" 00:00:00");
+    assert(copiedTime.isValid()&&copiedTime.toSecsSinceEpoch()>=copyBefore.addDays(-2).toSecsSinceEpoch()&&copiedTime.toSecsSinceEpoch()<=copyAfter.addDays(-2).toSecsSinceEpoch());
+    copiedDue=copy->member("Fields",{VbaValue::string("Due")}).object;
+    for(const auto* value:{"Date()+1.5","Now()+Rnd()","Date()+100000","Time()+1","Date()+1+2"})
+        error([&]{copiedDue->assign("DefaultValue",VbaValue::string(value));},3251);
+    error([&]{execute("INSERT INTO RelativeDatesCopy(Due) VALUES(#2000-01-01#)");},3317);
+    assert(copiedDue->member("DefaultValue",{}).asText()=="= Date() + 8");
+    assert(table->member("Fields",{VbaValue::string("Due")}).object->member("DefaultValue",{}).asText()==R"DEFAULT(DateAdd("d",6,Date()))DEFAULT");
+    execute("INSERT INTO RelativeDates DEFAULT VALUES");
+    assert(sql.exec("SELECT Due FROM RelativeDates ORDER BY rowid DESC LIMIT 1")&&sql.next()&&sql.value(0).toString()==QDate::currentDate().addDays(6).toString(Qt::ISODate)+" 00:00:00");sql.finish();
 }
 void testNativeDateRelations() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-relations");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("PRAGMA foreign_keys=ON"));auto database=linaccess::makeDaoDatabase(db);
