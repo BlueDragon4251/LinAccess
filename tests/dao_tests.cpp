@@ -4123,6 +4123,67 @@ void testNativeRecordCalendarValidation() {
     run("INSERT INTO LiveDelivery VALUES(#"+today.toString(Qt::ISODate).toStdString()+"#)");
     error([&]{run("INSERT INTO LiveDelivery VALUES(#"+today.addDays(-3).toString(Qt::ISODate).toStdString()+"#)");},3317);
 }
+void testNativeRecordListsAndUnknown() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-record-list-validation");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);auto dao=makeDaoDatabase(db);
+    auto table=dao->member("CreateTableDef",{VbaValue::string("TypedRecordRules")}).object;
+    for(const auto& item:std::vector<std::pair<std::string,int>>{{"Status",10},{"Amount",5},{"Stamp",8},{"Units",4}}) {
+        auto field=table->member("CreateField",{VbaValue::string(item.first),VbaValue::integer(item.second),VbaValue::longInteger(item.second==10?20:0)}).object;
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    const auto rule=R"RULE((Status In ("Closed","Status approved") And Amount Between 0.0001 And 549755813887.9999 And Amount Not In (0.0002,549755813887.9998) And Stamp In (#2024-02-29#,DateSerial(2024,3,1)) And Units Not Between 3 And 6) Or (Status Is Null And Amount Is Null And Stamp Is Null And Units Is Null))RULE";
+    table->assign("ValidationText",VbaValue::string("Kombinationsregel"));
+    table->assign("ValidationRule",VbaValue::string(rule));dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    auto run=[&](const std::string& statement){dao->member("Execute",{VbaValue::string(statement)});};
+    auto error=[](const std::function<void()>& operation,int expected){int number=0;std::string message;try{operation();}catch(const VbaRuntimeError& failure){number=failure.number;message=failure.what();}if(number!=expected)std::cerr<<"Record list expected "<<expected<<" got "<<number<<" "<<message<<std::endl;assert(number==expected);};
+    run("INSERT INTO TypedRecordRules VALUES('CLOSED',549755813887.9999,#2024-02-29#,7)");
+    run("INSERT INTO TypedRecordRules VALUES('Status approved',0.0001,#2024-03-01#,1)");
+    run("INSERT INTO TypedRecordRules VALUES(NULL,NULL,NULL,NULL)");
+    for(const auto* values:{"('closed',549755813887.9998,#2024-02-29#,7)","('closed',0.0002,#2024-02-29#,7)","('closed',0.0000,#2024-02-29#,7)","('closed',0.0001,#2024-03-02#,7)","('closed',0.0001,#2024-02-29#,5)","('wrong',0.0001,#2024-02-29#,7)","(NULL,0.0001,#2024-02-29#,7)"})
+        error([&]{run(std::string("INSERT INTO TypedRecordRules VALUES")+values);},3317);
+    for(const auto* bad:{"Amount In (0.00001)","Units Between 1 And Stamp","Status In ('',4)","Stamp In (DateSerial(24,1,1))","Units In ()","Units Not In (1,2);DELETE FROM TypedRecordRules"})
+        error([&]{table->assign("ValidationRule",VbaValue::string(bad));},3251);
+    assert(table->member("ValidationRule",{}).asText()==rule);
+    table->member("Fields",{VbaValue::string("Status")}).object->assign("Name",VbaValue::string("State"));
+    const auto rewritten=table->member("ValidationRule",{}).asText();
+    assert(rewritten.find("[State] In")!=std::string::npos&&rewritten.find("Status approved")!=std::string::npos);
+    assert(sql.exec("SELECT Amount FROM TypedRecordRules WHERE [State]='CLOSED'")&&sql.next()&&qtFieldValue(sql.value(0),"CURRENCY_REAL").currencyUnits==5497558138879999LL);sql.finish();
+    // Fresh version-two record comparisons preserve unknown under NOT.
+    auto fresh=dao->member("CreateTableDef",{VbaValue::string("FreshUnknown")}).object;
+    fresh->member("Fields",{}).object->member("Append",{fresh->member("CreateField",{VbaValue::string("Status"),VbaValue::integer(10),VbaValue::longInteger(20)})});
+    const std::string negation="Not(Status=\"blocked\")";
+    fresh->assign("ValidationRule",VbaValue::string(negation));dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(fresh)});
+    run("INSERT INTO FreshUnknown VALUES('okay')");
+    error([&]{run("INSERT INTO FreshUnknown VALUES(NULL)");},3317);
+    error([&]{run("INSERT INTO FreshUnknown VALUES('BLOCKED')");},3317);
+    fresh->assign("ValidationRule",VbaValue::string("Not(Status In (\"blocked\",\"cancelled\")) Or Status Is Null"));
+    run("INSERT INTO FreshUnknown VALUES(NULL)");
+    error([&]{run("INSERT INTO FreshUnknown VALUES('cancelled')");},3317);
+    // Construct the exact pre-version-two physical CHECK with the original
+    // rule metadata, then prove it stays reconstructible without changing
+    // its data before an explicit rule edit.
+    auto legacy=dao->member("CreateTableDef",{VbaValue::string("LegacyUnknown")}).object;
+    legacy->member("Fields",{}).object->member("Append",{legacy->member("CreateField",{VbaValue::string("Status"),VbaValue::integer(10),VbaValue::longInteger(20)})});
+    legacy->assign("ValidationRule",VbaValue::string(negation));dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(legacy)});
+    assert(sql.exec("SELECT sql FROM sqlite_schema WHERE name='LegacyUnknown'")&&sql.next());auto ddl=sql.value(0).toString();sql.finish();
+    // Strip only the new v2 CASE wrapper from actual native generated SQL,
+    // leaving the exact historical text predicate and all other clauses.
+    const QRegularExpression wrapper(R"REG(\(\s*CASE\s+WHEN\s+(?:"Status"|\[Status\]|Status)\s+IS\s+NULL\s+THEN\s+NULL\s+ELSE\s+(COALESCE\s*\(.*?)\s+END\s*\))REG",QRegularExpression::CaseInsensitiveOption);
+    const auto oldPredicate=wrapper.match(ddl);if(!oldPredicate.hasMatch())std::cerr<<"Legacy synthetic source: "<<ddl.toStdString()<<std::endl;assert(oldPredicate.hasMatch());
+    ddl.replace(oldPredicate.capturedStart(),oldPredicate.capturedLength(),oldPredicate.captured(1));
+    assert(sql.exec("DROP TABLE LegacyUnknown"));const bool recreated=sql.exec(ddl);if(!recreated)std::cerr<<"Legacy synthetic DDL: "<<ddl.toStdString()<<" "<<sql.lastError().text().toStdString()<<std::endl;assert(recreated);
+    assert(sql.exec("UPDATE main._la_table_validation SET definition=json_set(definition,'$.version',1) WHERE table_name='LegacyUnknown'"));
+    // The historical inner COALESCE made this NULL row pass.
+    run("INSERT INTO LegacyUnknown VALUES(NULL)");
+    assert(copyNativeTable(db,"LegacyUnknown","LegacyUnknownCopy")=="LegacyUnknownCopy");
+    auto old=dao->member("TableDefs",{VbaValue::string("LegacyUnknown")}).object;
+    assert(old->member("ValidationRule",{}).asText()==negation);
+    error([&]{old->assign("ValidationRule",VbaValue::string(negation));},3317);
+    assert(sql.exec("SELECT count(*) FROM LegacyUnknown WHERE Status Is Null")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    run("DELETE FROM LegacyUnknown WHERE Status Is Null");old->assign("ValidationRule",VbaValue::string(negation));
+    error([&]{run("INSERT INTO LegacyUnknown VALUES(NULL)");},3317);
+    assert(sql.exec("SELECT count(*) FROM LegacyUnknownCopy WHERE Status Is Null")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+}
 void testGroupedNativeRecordValidation() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-grouped-record-validation");db.setDatabaseName(":memory:");assert(db.open());
@@ -4642,6 +4703,7 @@ int main(int argc, char** argv) {
     testNativeDateValidation();
     testNativeRecordValidation();
     testNativeRecordCalendarValidation();
+    testNativeRecordListsAndUnknown();
     testGroupedNativeRecordValidation();
     testNativeTextValidation();
     testNativeFieldOrder();

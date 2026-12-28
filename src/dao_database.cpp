@@ -3072,7 +3072,10 @@ private:
     NativeIndexReader reader_; QSqlDatabase db_;QString table_;std::function<NativeIndexReader()> refresher_;QMap<QString,std::weak_ptr<NativeIndex>> objects_;
 };
 
-struct NativeRecordRule {QString rule,message;bool operator==(const NativeRecordRule&) const = default;};
+struct NativeRecordRule {
+    QString rule,message;int version{2};
+    bool operator==(const NativeRecordRule& other) const {return rule==other.rule&&message==other.message&&(rule.isEmpty()||version==other.version);}
+};
 struct NativeRecordRuleColumn {QString name;int type{};bool canonicalDate{};};
 QString schemaJetName(QString name);
 void checkRecordRuleText(const NativeRecordRule& rule) {
@@ -3109,7 +3112,9 @@ QString recordValidationClause(const NativeRecordRule& rule,const QVector<Native
     const QRegularExpression dateToken("^"+dateExpression+"$",QRegularExpression::CaseInsensitiveOption);
     const QRegularExpression daysToken("^("+identifier+")\\s*([+-])\\s*([0-9]{1,5})$",QRegularExpression::CaseInsensitiveOption);
     const QRegularExpression addToken("^DateAdd\\s*\\(\\s*\"(yyyy|q|m|y|d|ww|w|h|n|s)\"\\s*,\\s*("+integer+")\\s*,\\s*("+identifier+")\\s*\\)$",QRegularExpression::CaseInsensitiveOption);
-    const QRegularExpression term("\\G\\s*("+identifier+")\\s*(?:(<=|>=|<>|=|<|>|Not\\s+Like|Like)\\s*("+dateExpression+"|"+fieldAdd+"|"+fieldArithmetic+"|"+quoted+"|#[^#]+#|"+number+"|"+identifier+")|(Is\\s+Not\\s+Null|Is\\s+Null))(?=\\s*(?:And\\b|Or\\b|\\)|$))",QRegularExpression::CaseInsensitiveOption);
+    const QString valueAtom="(?:"+dateExpression+"|"+quoted+"|#[^#]+#|"+number+")";
+    const QString ranges="(?:(?:Not\\s+)?Between\\s+"+valueAtom+"\\s+And\\s+"+valueAtom+"|(?:Not\\s+)?In\\s*\\(\\s*"+valueAtom+"(?:\\s*,\\s*"+valueAtom+")*\\s*\\))";
+    const QRegularExpression term("\\G\\s*("+identifier+")\\s*(?:(<=|>=|<>|=|<|>|Not\\s+Like|Like)\\s*("+dateExpression+"|"+fieldAdd+"|"+fieldArithmetic+"|"+quoted+"|#[^#]+#|"+number+"|"+identifier+")|(Is\\s+Not\\s+Null|Is\\s+Null)|("+ranges+"))(?=\\s*(?:And\\b|Or\\b|\\)|$))",QRegularExpression::CaseInsensitiveOption);
     const QRegularExpression negate(R"(\GNot\s*(?=\())",QRegularExpression::CaseInsensitiveOption);
     const QRegularExpression logical("\\G(And|Or)(?=\\s|\\(|\\[)",QRegularExpression::CaseInsensitiveOption);
     const auto resolve=[&](QString token) {
@@ -3119,7 +3124,16 @@ QString recordValidationClause(const NativeRecordRule& rule,const QVector<Native
     };
     QStringList parts,rewritten;qsizetype offset=0;bool operand=true;int count=0,depth=0;
     const auto ref=[&](const NativeRecordRuleColumn& c){return schemaJetName(c.name.compare(renameFrom,Qt::CaseInsensitive)==0 ? renameTo : c.name);};
-    const auto syntax=[](){throw VbaRuntimeError(3251,"DAO: Record ValidationRule requires local field/literal comparisons, Is Null and balanced And/Or groups");};
+    const auto syntax=[](){throw VbaRuntimeError(3251,"DAO: Record ValidationRule requires bounded local field expressions, Is Null and balanced logical groups");};
+    const auto typedPredicate=[&](const NativeRecordRuleColumn& c,const QString& ruleText,const QString& fieldSql) {
+        if(!nativeFieldValidationAllowed(c.type,c.canonicalDate))throw VbaRuntimeError(3251,"DAO: Record ValidationRule literal comparison type unsupported");
+        const auto predicate=nativeFieldValidationPredicate(c.type,ruleText,fieldSql);
+        // Version 1 text predicates treated NULL as false inside a logical
+        // group. Preserve those existing physical checks until an explicit
+        // rule edit; new rules retain unknown through NOT and final COALESCE.
+        if(rule.version>=2&&(c.type==10||c.type==12))return "(CASE WHEN "+fieldSql+" IS NULL THEN NULL ELSE "+predicate+" END)";
+        return predicate;
+    };
     while(offset<rule.rule.size()) {
         while(offset<rule.rule.size() && rule.rule[offset].isSpace())++offset;
         if(offset==rule.rule.size())break;
@@ -3153,10 +3167,9 @@ QString recordValidationClause(const NativeRecordRule& rule,const QVector<Native
             } else if(dateToken.match(atom).hasMatch()) {
                 if(lhs.type!=8||!lhs.canonicalDate||operation=="LIKE"||operation=="NOT LIKE")
                     throw VbaRuntimeError(3251,"DAO: Record validation calendar expressions require a canonical Date field");
-                parts.append(nativeFieldValidationPredicate(lhs.type,operation+" "+atom,left));rewritten.append(ref(lhs)+" "+operation+" "+atom);
+                parts.append(typedPredicate(lhs,operation+" "+atom,left));rewritten.append(ref(lhs)+" "+operation+" "+atom);
             } else if(first=='"' || first=='\'' || first=='#' || first.isDigit() || first=='+' || first=='-' || first=='.') {
-                if(!nativeFieldValidationAllowed(lhs.type,lhs.canonicalDate))throw VbaRuntimeError(3251,"DAO: Record ValidationRule literal comparison type unsupported");
-                parts.append(nativeFieldValidationPredicate(lhs.type,operation+" "+atom,left));rewritten.append(ref(lhs)+" "+operation+" "+atom);
+                parts.append(typedPredicate(lhs,operation+" "+atom,left));rewritten.append(ref(lhs)+" "+operation+" "+atom);
             } else {
                 const auto rhs=resolve(atom);const auto right=schemaJetName(rhs.name);
                 const auto ordinary=[](int type){return type==2 || type==3 || type==4 || type==6 || type==7;};
@@ -3170,6 +3183,10 @@ QString recordValidationClause(const NativeRecordRule& rule,const QVector<Native
                 } else throw VbaRuntimeError(3251,"DAO: Record ValidationRule field comparison types unsupported");
                 rewritten.append(ref(lhs)+operation+ref(rhs));
             }
+        } else if(!match.captured(5).isEmpty()) {
+            if(rule.version<2)syntax();
+            const auto expression=match.captured(5);
+            parts.append(typedPredicate(lhs,expression,left));rewritten.append(ref(lhs)+" "+expression);
         } else {
             const auto operation=match.captured(4).simplified().toUpper();
             parts.append("("+left+" "+operation+")");rewritten.append(ref(lhs)+" "+operation);
@@ -3188,8 +3205,9 @@ NativeRecordRule readNativeRecordRule(QSqlDatabase db,const QString& table) {
     query.prepare("SELECT definition FROM main._la_table_validation WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
     if(!query.exec())queryFailure(query);if(!query.next())return {};
     const auto stored=query.value(0).toByteArray();if(stored.size()>16000 || query.next())throw VbaRuntimeError(3251,"DAO: Invalid record validation metadata");
-    const auto o=QJsonDocument::fromJson(stored).object();if(o.value("version").toInt()!=1 || !o.value("rule").isString() || !o.value("text").isString())throw VbaRuntimeError(3251,"DAO: Invalid record validation declaration");
-    NativeRecordRule result{o.value("rule").toString(),o.value("text").toString()};checkRecordRuleText(result);
+    const auto o=QJsonDocument::fromJson(stored).object();const auto version=o.value("version").toInt();
+    if((version!=1&&version!=2)||!o.value("rule").isString()||!o.value("text").isString())throw VbaRuntimeError(3251,"DAO: Invalid record validation declaration");
+    NativeRecordRule result{o.value("rule").toString(),o.value("text").toString(),version};checkRecordRuleText(result);
     (void)recordValidationClause(result,recordRuleColumns(readTableSchemaColumns(db,table)));return result;
 }
 VbaValue nativeRecordValidationProperty(QSqlDatabase db,const QString& table,bool message) {
@@ -3205,7 +3223,7 @@ void writeNativeRecordRule(QSqlDatabase db,const QString& table,const NativeReco
     }
     if(!query.exec("CREATE TABLE IF NOT EXISTS main._la_table_validation(table_name TEXT PRIMARY KEY COLLATE NOCASE,definition TEXT NOT NULL)"))queryFailure(query);
     query.prepare("INSERT INTO main._la_table_validation(table_name,definition) VALUES(?,?) ON CONFLICT(table_name) DO UPDATE SET definition=excluded.definition");query.addBindValue(table);
-    query.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"rule",rule.rule},{"text",rule.message}}).toJson(QJsonDocument::Compact));if(!query.exec())queryFailure(query);
+    query.addBindValue(QJsonDocument(QJsonObject{{"version",rule.version},{"rule",rule.rule},{"text",rule.message}}).toJson(QJsonDocument::Compact));if(!query.exec())queryFailure(query);
 }
 void setNativeRecordRule(QSqlDatabase db,const QString& table,const NativeRecordRule& rule);
 quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QString& renamed);
@@ -3324,7 +3342,7 @@ public:
         }
         if(lower(name)=="validationrule" || lower(name)=="validationtext") {
             const auto scalar=scalarVbaValue(value);if(!valid())throw VbaRuntimeError(3420,"DAO: Table changed during validation assignment");if(scalar.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"DAO: Null record validation property");
-            auto rule=readNativeRecordRule(db_,name_);if(lower(name)=="validationrule")rule.rule=text(scalar.asText()).trimmed();else rule.message=text(scalar.asText());
+            auto rule=readNativeRecordRule(db_,name_);if(lower(name)=="validationrule"){rule.rule=text(scalar.asText()).trimmed();rule.version=2;}else rule.message=text(scalar.asText());
             setNativeRecordRule(db_,name_,rule);return;
         }
         if(lower(name)=="recordcount") throw VbaRuntimeError(383,"DAO: TableDef.RecordCount is read-only");

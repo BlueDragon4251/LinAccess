@@ -115,3 +115,30 @@ retention and correction of the form's draft, field rename of both offset
 references and independent copied rules. This corresponds to the practical
 cross-field date-offset example in [Microsoft's validation-rule guide](https://support.microsoft.com/en-us/access/restrict-data-input-by-using-validation-rules).
 It is not a general expression or exact Access 11.0 executable comparison.
+
+## Typed ranges, value lists and versioned NULL semantics
+
+Native record rules also accept a bounded field followed by Between,
+Not Between, In or Not In with the same checked typed literal/clock grammar
+as the corresponding native field rule. This includes exact Currency
+boundaries and values, approved date constructors, numeric ranges and text
+lists; unsupported cross-field ranges or heterogeneous operands refuse.
+
+Version-two native record rule metadata keeps an unknown text literal
+comparison unknown inside a negated group until the final acceptance check.
+A NULL text value does not pass Not(Status="blocked") merely because a
+comparison could not be made; an explicit Is Null condition may allow it.
+The existing version-one physical checks remain reconstructible without
+silently changing stored rows or their rule behavior. An explicit rule
+assignment upgrades the check atomically and refuses migration when existing
+data violates the new rule. Version-one copies retain their source semantics
+until explicitly edited.
+
+The DAO regression exercises upper-range exact Currency values differing by
+one tick, typed ranges and lists, invalid/mixed inputs, renamed field
+references with retained literal text, new negated NULL behavior and a
+synthetic historical physical rule reconstructed from the native schema.
+The old rule and its independent copy retain their original rows; an
+explicit upgrade fails atomically on existing invalid data, then succeeds
+after the offending row is removed. No general Jet locale or complete
+Access 2003 parity is claimed.
