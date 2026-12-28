@@ -447,7 +447,10 @@ End Sub
             newRow();label->assign("Value",VbaValue::string("first"));fail(save,2501);assert(count()==2);
             label->assign("Value",VbaValue::string("third"));save();assert(idEditor->text()=="4" && count()==3);
             database->member("Execute",{VbaValue::string("UPDATE full_query_probe SET label='external' WHERE id=4")});
-            fail([&]{cmd->member("RunCommand",{VbaValue::integer(223)});},3021);assert(count()==3);
+            // The physical row still exists but was changed, so the
+            // conflict is distinguished from a deleted/missing row.
+            fail([&]{cmd->member("RunCommand",{VbaValue::integer(223)});},3197);assert(count()==3);
+            assert(check.exec("SELECT label FROM full_query_probe WHERE id=4")&&check.next()&&check.value(0).toString()=="external");check.finish();
             root->member("Requery",{});assert(idEditor->text()=="4" && editor->text()=="external");
             cmd->member("RunCommand",{VbaValue::integer(223)});assert(count()==2);
             assert(preview.close());

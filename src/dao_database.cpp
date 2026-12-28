@@ -1,6 +1,7 @@
 #include "dao_database.hpp"
 #include "native_dependency_repair.hpp"
 #include "native_project_startup.hpp"
+#include "native_observed_record.hpp"
 #include "dao_attachment_recordset.hpp"
 #include "vba_currency.hpp"
 #include "vba_calendar.hpp"
@@ -1649,26 +1650,8 @@ private:
         finalize();
     }
     QString optimisticPredicate(const QVariantList& original,QVariantList& bindings) const {
-        if(original.size()!=data_->columns.size())throw VbaRuntimeError(3251,"DAO: Original record projection is unavailable");
-        QString predicate;
-        for(qsizetype i=0;i<original.size();++i) {
-            const auto field=quote(physicalField(data_->columns[i]));
-            if(original[i].isNull())predicate+=" AND "+field+" IS NULL";
-            // QSQLITE can bind a zero-length, null-backed QByteArray or
-            // QString as SQL NULL. Use typed empty literals so an observed
-            // empty BLOB/Text cannot falsely conflict or match a real NULL.
-            else if(original[i].metaType().id()==QMetaType::QByteArray && original[i].toByteArray().isEmpty())
-                predicate+=" AND typeof("+field+")='blob' AND "+field+" IS X''";
-            else if(original[i].metaType().id()==QMetaType::QString && original[i].toString().isEmpty())
-                predicate+=" AND typeof("+field+")='text' AND "+field+" COLLATE BINARY IS ''";
-            else {
-                // Check both SQLite storage class and exact value, bypassing
-                // the field's collation. No case-insensitive lost updates.
-                predicate+=" AND typeof("+field+")=typeof(?) AND "+field+" COLLATE BINARY IS ?";
-                bindings.append(original[i]);bindings.append(original[i]);
-            }
-        }
-        return predicate;
+        QStringList fields;for(const auto& field:data_->columns)fields.append(quote(physicalField(field)));
+        return observedRecordPredicate(fields,original,bindings);
     }
     void update() {
         require(!closed_ && !readOnly_ && mode_ != Mode::Browse, "DAO: No editable record buffer");

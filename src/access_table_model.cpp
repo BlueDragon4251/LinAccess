@@ -3,6 +3,7 @@
 #include "native_field_defaults.hpp"
 #include "native_field_validation.hpp"
 #include "dao_database.hpp"
+#include "native_observed_record.hpp"
 #include "access_table_model.hpp"
 #include "access_table_import.hpp"
 #include "access_autonumber.hpp"
@@ -46,6 +47,7 @@ QString editMessage(int number) {
     if(number==2501) return QStringLiteral("Zuerst die Zelleingabe abschließen und Änderungen speichern oder verwerfen.");
     if(number==2448) return QStringLiteral("Dieses Feld ist schreibgeschützt.");
     if(number==3317) return QStringLiteral("Der Wert verletzt die Gültigkeitsregel des Feldes.");
+    if(number==3197) return QStringLiteral("Datensatz wurde inzwischen geändert, gelöscht oder ist nicht eindeutig. Änderungen bleiben ungespeichert.");
     if(number==3251) return QStringLiteral("Dieser Wert wird für den Spaltentyp noch nicht unterstützt.");
     return QStringLiteral("Der Wert kann nicht übernommen werden.");
 }
@@ -113,17 +115,17 @@ QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& input) 
 }
 void AccessTableModel::setTable(const QString& table) {
     if(saving_ || changing_) { (void)reject(2501); return; }
-    queryAliases_.clear();sourceSort_.clear();clearBlockHistory();dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear(); QSqlTableModel::setTable(table); (void)refreshTypes();
+    queryAliases_.clear();sourceSort_.clear();clearBlockHistory();dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear(); refreshedObservations_.clear(); QSqlTableModel::setTable(table); (void)refreshTypes();
 }
 bool AccessTableModel::select() {
     if(saving_ || changing_) return reject(2501);
     clearBlockHistory();const bool result=refreshTypes() && QSqlTableModel::select();
-    if(result) { dirtyRows_.clear(); deletedRows_.clear(); }
+    if(result) { dirtyRows_.clear(); deletedRows_.clear(); refreshedObservations_.clear(); }
     return result;
 }
 void AccessTableModel::clear() {
     if(saving_ || changing_) { (void)reject(2501); return; }
-    queryAliases_.clear();sourceSort_.clear();clearBlockHistory();QSqlTableModel::clear();decimalTypes_.clear();captions_.clear();descriptions_.clear(); dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear();
+    queryAliases_.clear();sourceSort_.clear();clearBlockHistory();refreshedObservations_.clear();QSqlTableModel::clear();decimalTypes_.clear();captions_.clear();descriptions_.clear(); dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear();
 }
 QVector<QPersistentModelIndex> AccessTableModel::rowAnchors(const QSet<int>& rows) const {
     QVector<QPersistentModelIndex> result; result.reserve(rows.size());
@@ -162,7 +164,7 @@ bool AccessTableModel::insertRows(int row,int count,const QModelIndex& parent) {
     QMap<QString,QVariant> dateDefaults;if(count>0 && editStrategy()==OnManualSubmit) {try {dateDefaults=pendingScalarDefaults(database(),tableName(),types_);}catch(const VbaRuntimeError& error) {return reject(error.number);}}
     const auto dirtyAnchors=rowAnchors(dirtyRows_),deleteAnchors=rowAnchors(deletedRows_);
     const bool accepted=QSqlTableModel::insertRows(row,count,parent);
-    if(accepted && !dateDefaults.isEmpty()) for(int inserted=row;inserted<row+count;++inserted) for(auto it=dateDefaults.cbegin();it!=dateDefaults.cend();++it) {const int column=fieldIndex(it.key());if(column>=0) QSqlTableModel::setData(index(inserted,column),it.value(),Qt::EditRole);}
+    if(accepted && !dateDefaults.isEmpty()) for(int inserted=row;inserted<row+count;++inserted) for(auto it=dateDefaults.cbegin();it!=dateDefaults.cend();++it) {const int column=fieldIndex(it.key());if(column>=0) setRawModelData(index(inserted,column),it.value(),Qt::EditRole);}
     dirtyRows_=anchoredRows(dirtyAnchors); deletedRows_=anchoredRows(deleteAnchors);
     if(accepted && editStrategy()==OnManualSubmit) for(int i=0;i<count;++i) dirtyRows_.insert(row+i);
     return accepted;
@@ -252,11 +254,17 @@ bool AccessTableModel::submitExistingRecord(int row) {
     if(editStrategy()!=OnManualSubmit || row<0 || row>=rowCount() || deletedRows_.contains(row)
         || !indexInQuery(index(row,0)).isValid() || primaryKey().isEmpty()) return reject(3251);
     if(!hasPendingRecord(row)) {setLastError({});return true;}
-    const auto primary=primaryValues(row);
+    const auto primary=primaryKey();
+    QStringList keyFields;QVariantList keyValues,keyBindings;
+    const auto quote=[](QString name){return '"'+name.replace('"',"\"\"")+'"';};
+    QVariantList observation;
+    try{observation=observedRowValues(row);}catch(const VbaRuntimeError& error){return reject(error.number);}
     for(int field=0;field<primary.count();++field) {
         const int column=fieldIndex(primary.fieldName(field));
-        if(column<0 || primary.value(field).isNull() || isDirty(index(row,column))) return reject(3251);
+        if(column<0 || column>=observation.size() || observation[column].isNull() || isDirty(index(row,column))) return reject(3251);
+        keyFields.append(quote(primary.fieldName(field)));keyValues.append(observation[column]);
     }
+    QString keyWhere;try{keyWhere="1"+observedRecordPredicate(keyFields,keyValues,keyBindings);}catch(const VbaRuntimeError& error){return reject(error.number);}
     auto values=record(row);
     for(int column=0;column<values.count();++column) {
         const bool generated=values.isGenerated(column);
@@ -270,10 +278,9 @@ bool AccessTableModel::submitExistingRecord(int row) {
         if(!updateRowInTable(row,values)) {const auto problem=lastError();db.rollback();setLastError(problem);return false;}
         // Refresh after commit must still address this original key. Reject
         // disappeared/trigger-rekeyed records before retiring any cached edit.
-        QStringList predicates;QSqlQuery check(db);
-        for(int field=0;field<primary.count();++field) predicates.push_back(db.driver()->escapeIdentifier(primary.fieldName(field),QSqlDriver::FieldName)+"=?");
-        check.prepare("SELECT 1 FROM "+db.driver()->escapeIdentifier(tableName(),QSqlDriver::TableName)+" WHERE "+predicates.join(" AND "));
-        for(int field=0;field<primary.count();++field) check.addBindValue(primary.value(field));
+        QSqlQuery check(db);
+        check.prepare("SELECT 1 FROM main."+quote(tableName())+" WHERE "+keyWhere);
+        for(const auto& value:keyBindings)check.addBindValue(value);
         if(!check.exec()) {const auto problem=check.lastError();db.rollback();setLastError(problem);return false;}
         if(!check.next()) {check.finish();db.rollback();return reject(3251);}check.finish();
         if(!db.commit()) {const auto problem=db.lastError();db.rollback();setLastError(problem);return false;}
@@ -282,8 +289,17 @@ bool AccessTableModel::submitExistingRecord(int row) {
     clearBlockHistory();submittedKeys_.clear();
     // Qt selectRow replaces only this cache record. No reselect/reordering or
     // restoration of unrelated update/insert/delete drafts is necessary.
-    const bool refreshed=QSqlTableModel::selectRow(row);
-    if(!refreshed) QSqlTableModel::revertRow(row); // Never retry a committed write.
+    bool refreshed;
+    {
+        const QScopedValueRollback<bool> rawKeys(rawIdentityLookup_,true);
+        refreshed=QSqlTableModel::selectRow(row);
+    }
+    if(refreshed) for(int field=0;field<primary.count();++field) {
+        const auto actual=QSqlTableModel::data(index(row,fieldIndex(primary.fieldName(field))),Qt::EditRole);
+        if(actual.isNull() || actual.metaType()!=keyValues[field].metaType() || actual!=keyValues[field]) {refreshed=false;break;}
+    }
+    if(refreshed) rememberRefreshedRow(row);
+    else QSqlTableModel::revertRow(row); // Never retry a committed write.
     dirtyRows_.remove(row);deletedRows_.remove(row);
     if(!refreshed || counterError) {
         const auto problem=lastError();
@@ -398,7 +414,7 @@ bool AccessTableModel::replaceAllLiteralTextColumns(const QVector<int>& columns,
         {
             const QSignalBlocker blocked(this);
             try {
-                for(int cell=0;cell<matches.size();++cell) if(!QSqlTableModel::setData(index(matches[cell].first,matches[cell].second),prepared[cell],Qt::EditRole)) { failure=3251; break; }
+                for(int cell=0;cell<matches.size();++cell) if(!setRawModelData(index(matches[cell].first,matches[cell].second),prepared[cell],Qt::EditRole)) { failure=3251; break; }
             } catch(const std::bad_alloc&) { failure=7; }
               catch(const std::exception&) { failure=3251; }
             if(failure) {
@@ -483,6 +499,7 @@ QVariant AccessTableModel::headerData(int section,Qt::Orientation orientation,in
     if(orientation==Qt::Horizontal && section>=0 && section<columnCount()) {const auto field=record().fieldName(section),key=field.toCaseFolded();if(role==Qt::DisplayRole && !captions_.value(key).isEmpty()) return captions_.value(key);if(role==Qt::ToolTipRole && (captions_.contains(key) || descriptions_.contains(key))) return field+(descriptions_.value(key).isEmpty() ? QString{} : "\n"+descriptions_.value(key));if(role==Qt::StatusTipRole && descriptions_.contains(key)) return descriptions_.value(key);}return QSqlTableModel::headerData(section,orientation,role);
 }
 QVariant AccessTableModel::data(const QModelIndex& index,int role) const {
+    if(rawIdentityLookup_ && role==Qt::EditRole)return QSqlTableModel::data(index,role);
     if(index.isValid() && (role==Qt::DisplayRole || role==Qt::ToolTipRole)) {
         const auto key=record().fieldName(index.column()).toCaseFolded();
         if(const auto group=attachmentCounts_.constFind(key);group!=attachmentCounts_.cend()) {
@@ -557,12 +574,18 @@ Qt::ItemFlags AccessTableModel::flags(const QModelIndex& index) const {
     }
     return result;
 }
+bool AccessTableModel::setRawModelData(const QModelIndex& index,const QVariant& value,int role) {
+    // Qt captures primaryValues on the first edit. Its internal record must
+    // retain physical Currency/Decimal values, not the editor's text.
+    const QScopedValueRollback<bool> rawKeys(rawIdentityLookup_,true);
+    return QSqlTableModel::setData(index,value,role);
+}
 bool AccessTableModel::setData(const QModelIndex& index,const QVariant& value,int role) {
     if(saving_ || changing_) return reject(2501);
     if(isReadOnly()) return reject(2448);
     if(!index.isValid() || index.model()!=this) return false;
     const bool checkbox=role==Qt::CheckStateRole && columnType(index.column()).contains("BOOL",Qt::CaseInsensitive);
-    if(role!=Qt::EditRole && !checkbox) return QSqlTableModel::setData(index,value,role);
+    if(role!=Qt::EditRole && !checkbox) return setRawModelData(index,value,role);
     if(!(flags(index)&Qt::ItemIsEditable)) return reject(2448);
     const QScopedValueRollback<bool> changing(changing_,true);
     try {
@@ -574,7 +597,7 @@ bool AccessTableModel::setData(const QModelIndex& index,const QVariant& value,in
             input=state==Qt::PartiallyChecked ? QVariant{} : QVariant(state==Qt::Checked);
         }
         const auto converted=checkedColumnInput(index.column(),input);
-        const bool accepted=QSqlTableModel::setData(index,converted,Qt::EditRole);
+        const bool accepted=setRawModelData(index,converted,Qt::EditRole);
         if(accepted) { setLastError({}); if(checkbox) emit dataChanged(index,index,{Qt::CheckStateRole}); }
         return accepted;
     } catch(const VbaRuntimeError& error) { return reject(error.number); }
@@ -817,9 +840,9 @@ bool AccessTableModel::applyDataBlock(int firstRow,int firstColumn,const QVector
         try {
             if(!failure && appended) for(int row=originalRows;row<endRow;++row) for(auto it=dateDefaults.cbegin();it!=dateDefaults.cend();++it) {
                 const int column=fieldIndex(it.key());
-                if(column>=0 && !QSqlTableModel::setData(index(row,column),it.value(),Qt::EditRole)) {failure=3251;break;}
+                if(column>=0 && !setRawModelData(index(row,column),it.value(),Qt::EditRole)) {failure=3251;break;}
             }
-            if(!failure) for(const auto& cell:checked) if(!QSqlTableModel::setData(index(firstRow+cell.offset,cell.column),cell.value,Qt::EditRole)) { failure=3251; break; }
+            if(!failure) for(const auto& cell:checked) if(!setRawModelData(index(firstRow+cell.offset,cell.column),cell.value,Qt::EditRole)) { failure=3251; break; }
         } catch(const std::bad_alloc&) { failure=7; }
           catch(const std::exception&) { failure=3251; }
     }
@@ -884,7 +907,7 @@ bool AccessTableModel::restoreUpdates(const QVector<CachedUpdate>& updates,int o
         const QSignalBlocker blocked(this);const QScopedValueRollback<bool> binary(binaryWriting_,true);
         for(const auto& update:updates) {
             if(update.row<0 || update.row>=rowCount()) return false;
-            for(int cell=0;cell<update.columns.size();++cell) if(!QSqlTableModel::setData(index(update.row,update.columns[cell]),update.values[cell],Qt::EditRole)) return false;
+            for(int cell=0;cell<update.columns.size();++cell) if(!setRawModelData(index(update.row,update.columns[cell]),update.values[cell],Qt::EditRole)) return false;
             dirtyRows_.insert(update.row);
         }
     }
@@ -963,37 +986,67 @@ bool AccessTableModel::redoBlock() {
         undoHistory_.swap(nextUndo);redoHistory_.swap(nextRedo);setLastError({});return true;
     } catch(const std::bad_alloc&) {return reject(7);}
 }
-bool AccessTableModel::changeDecimalRow(int row,const QSqlRecord* values) {
-    // Qt captures original records through our textual EditRole. Bind raw query
-    // values so that stored Decimal keys or Currency ticks never become strings in WHERE.
-    if(isReadOnly()) return reject(2448);if(metadataError_) return reject(metadataError_);
-    const auto original=primaryValues(row);if(original.isEmpty()) return reject(3251);
-    const auto* driver=database().driver();const auto table=driver->escapeIdentifier(tableName(),QSqlDriver::TableName);
-    QStringList predicates,assignments;QVector<QVariant> changed,originalValues;
-    for(int field=0;field<original.count();++field) {
-        const auto column=fieldIndex(original.fieldName(field));const auto cell=index(row,column);if(column<0 || !indexInQuery(cell).isValid()) return reject(3251);
-        // primaryValues() has already captured our textual EditRole. Fetch the
-        // raw original query value, bypassing the editable/formatting overrides.
-        originalValues.append(QSqlQueryModel::data(cell,Qt::EditRole));
-        predicates.append(driver->escapeIdentifier(original.fieldName(field),QSqlDriver::FieldName)+" IS ?");
+QVariantList AccessTableModel::observedRowValues(int row) const {
+    const auto anchor=index(row,0);
+    if(!anchor.isValid() || !indexInQuery(anchor).isValid())throw VbaRuntimeError(3251,"Observed grid row unavailable");
+    // Qt selectRow refreshes the per-row cache, not the original query
+    // model. Preserve the committed refreshed baseline even when other
+    // rows have pending inserts/deletes and row numbers move.
+    for(const auto& prior:refreshedObservations_)if(prior.anchor.isValid() && prior.anchor==anchor)return prior.values;
+    QVariantList observed;
+    for(int column=0;column<record().count();++column) {
+        const auto cell=index(row,column);if(!indexInQuery(cell).isValid())throw VbaRuntimeError(3251,"Observed grid field unavailable");
+        observed.append(QSqlQueryModel::data(cell,Qt::EditRole));
     }
-    if(values) for(int field=0;field<values->count();++field) if(values->isGenerated(field) && !generated_.contains(values->fieldName(field).toCaseFolded())) {if(columnType(field)=="DECIMAL_EXACT" && !decimalTypes_.contains(values->fieldName(field).toCaseFolded())) return reject(3251);assignments.append(driver->escapeIdentifier(values->fieldName(field),QSqlDriver::FieldName)+"=?");changed.append(values->value(field));}
-    if(values && assignments.isEmpty()) return reject(3251);
-    const auto where=predicates.join(" AND ");
-    const auto sql=(values ? "UPDATE "+table+" SET "+assignments.join(',') : "DELETE FROM "+table)+" WHERE "+where+" AND (SELECT COUNT(*) FROM "+table+" WHERE "+where+")=1";
-    QSqlQuery query(database());if(!query.prepare(sql)) {setLastError(query.lastError());return false;}
-    for(const auto& value:changed) query.addBindValue(value);
-    for(int pass=0;pass<2;++pass) for(const auto& value:originalValues) query.addBindValue(value);
-    if(!query.exec()) {setLastError(query.lastError());return false;}
-    if(query.numRowsAffected()!=1) return reject(3251);return true;
+    return observed;
+}
+void AccessTableModel::rememberRefreshedRow(int row) {
+    const QPersistentModelIndex anchor(index(row,0));
+    refreshedObservations_.removeIf([&](const auto& entry){return !entry.anchor.isValid() || entry.anchor==anchor;});
+    if(!anchor.isValid())return;
+    QVariantList observed;
+    for(int column=0;column<record().count();++column)observed.append(QSqlTableModel::data(index(row,column),Qt::EditRole));
+    refreshedObservations_.append({anchor,std::move(observed)});
+}
+bool AccessTableModel::changeObservedRow(int row,const QSqlRecord* values) {
+    // Bind the original raw QSqlQueryModel row, not the formatted EditRole
+    // or the pending Qt cache. The complete observed tuple also provides a
+    // safe single-row proof for native tables without a primary key.
+    if(isReadOnly()) return reject(2448);if(metadataError_) return reject(metadataError_);
+    if(database().driverName()!=QStringLiteral("QSQLITE") || row<0 || row>=rowCount())return reject(3251);
+    const auto quote=[](QString name){return '"'+name.replace('"',"\"\"")+'"';};
+    QSqlQuery scope(database());
+    scope.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view')");
+    scope.addBindValue(tableName());if(!scope.exec()){setLastError(scope.lastError());return false;}if(scope.next())return reject(3251);
+    if(scope.lastError().isValid()){setLastError(scope.lastError());return false;}scope.finish();
+    scope.prepare("SELECT name FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type='table'");
+    scope.addBindValue(tableName());if(!scope.exec()){setLastError(scope.lastError());return false;}if(!scope.next())return reject(3251);
+    const auto table="main."+quote(scope.value(0).toString());scope.finish();
+    const auto original=record();
+    if(original.isEmpty())return reject(3251);
+    QStringList fields,assignments;QVariantList observed,changed,originalValues;
+    try{observed=observedRowValues(row);}catch(const VbaRuntimeError& error){return reject(error.number);}
+    for(int field=0;field<original.count();++field)fields.append(quote(original.fieldName(field)));
+    if(values) for(int field=0;field<values->count();++field) if(values->isGenerated(field) && !generated_.contains(values->fieldName(field).toCaseFolded())) {
+        if(columnType(field)=="DECIMAL_EXACT" && !decimalTypes_.contains(values->fieldName(field).toCaseFolded()))return reject(3251);
+        assignments.append(quote(values->fieldName(field))+"=?");changed.append(values->value(field));
+    }
+    if(values && assignments.isEmpty())return reject(3251);
+    QString where;
+    try{where="1"+observedRecordPredicate(fields,observed,originalValues);}catch(const VbaRuntimeError& error){return reject(error.number);}
+    const auto statement=(values ? "UPDATE "+table+" SET "+assignments.join(',') : "DELETE FROM "+table)+" WHERE "+where+" AND (SELECT COUNT(*) FROM "+table+" WHERE "+where+")=1";
+    SqliteExecutionBudget budget(database());QSqlQuery query(database());if(!query.prepare(statement)){setLastError(query.lastError());return false;}
+    for(const auto& value:changed)query.addBindValue(value);
+    for(int pass=0;pass<2;++pass)for(const auto& value:originalValues)query.addBindValue(value);
+    if(!query.exec()){setLastError(query.lastError());return false;}
+    if(query.numRowsAffected()!=1)return reject(3197);
+    return true;
 }
 bool AccessTableModel::updateRowInTable(int row,const QSqlRecord& values) {
-    if(!types_.values().contains("DECIMAL_EXACT") && !types_.values().contains("CURRENCY_TICKS")) return QSqlTableModel::updateRowInTable(row,values);
-    auto changed=values;emit beforeUpdate(row,changed);return changeDecimalRow(row,&changed);
+    auto changed=values;emit beforeUpdate(row,changed);return changeObservedRow(row,&changed);
 }
 bool AccessTableModel::deleteRowFromTable(int row) {
-    if(!types_.values().contains("DECIMAL_EXACT") && !types_.values().contains("CURRENCY_TICKS")) return QSqlTableModel::deleteRowFromTable(row);
-    emit beforeDelete(row);return changeDecimalRow(row,nullptr);
+    emit beforeDelete(row);return changeObservedRow(row,nullptr);
 }
 bool AccessTableModel::insertRowIntoTable(const QSqlRecord& row) {
     insertedKey_.clear();

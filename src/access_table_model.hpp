@@ -73,7 +73,10 @@ private:
     void checkRecordAppend(const QVector<QVector<QVariant>>& rows,const QSet<int>& supplied,const QMap<QString,QVariant>& pendingDefaults) const;
     bool discardAppendedRows(int first);
     bool refreshTypes();
-    bool changeDecimalRow(int row,const QSqlRecord* values);
+    bool changeObservedRow(int row,const QSqlRecord* values);
+    QVariantList observedRowValues(int row) const;
+    void rememberRefreshedRow(int row);
+    bool setRawModelData(const QModelIndex& index,const QVariant& value,int role);
     QVariant checkedColumnInput(int column,const QVariant& input) const;
     bool reject(int number);
     QString columnType(int column) const;
@@ -92,6 +95,9 @@ private:
     QSet<int> dirtyRows_,deletedRows_;
     QMap<QString,QVariant> insertedKey_;
     QMap<int,QMap<QString,QVariant>> submittedKeys_;
+    struct RefreshedObservation {QPersistentModelIndex anchor;QVariantList values;};
+    QVector<RefreshedObservation> refreshedObservations_;
+    bool rawIdentityLookup_{};
     struct CachedUpdate {enum Kind {Update,Insert,Delete};int row{};Kind kind{Update};QVector<int> columns;QVector<QVariant> values;};
     QVector<CachedUpdate> captureUpdates() const;
     bool restoreUpdates(const QVector<CachedUpdate>& updates,int originalRows);

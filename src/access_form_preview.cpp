@@ -51,6 +51,7 @@
 #include "vba_decimal.hpp"
 #include "vba_calendar.hpp"
 #include "dao_database.hpp"
+#include "native_observed_record.hpp"
 #include "vba_qt_value.hpp"
 #include "native_schema_editor.hpp"
 #include "access_query.hpp"
@@ -3354,11 +3355,25 @@ bool AccessFormPreview::saveOwnRecord() {
     const auto table = physicalFormTable_;
     if (!dataSourceAvailable_ || !directTable_) return false;
     const auto savedQuerySql=queryWriteSql_;const auto savedQueryGeneration=queryWriteSchemaVersion_;
+    const auto observedIndex=currentRecordIndex_;
+    if(observedIndex>0 && (observedIndex>rowIds_.size() || observedIndex>recordRows_.size())) {
+        status_->setText("Der Datensatz ist nicht mehr verfügbar. Entwurf bleibt ungespeichert.");return false;
+    }
+    const auto observedFields=dataColumns_;
+    const auto observedIdentity=recordIdentity_;
+    const auto observedProjection=queryWritePhysicalFields_;
+    const auto observedId=observedIndex>0 ? rowIds_.value(observedIndex-1) : QVariant{};
+    const auto observedRow=observedIndex>0 ? recordRows_.value(observedIndex-1) : QVariantList{};
     const auto before = formEvent("BeforeUpdate","Form_BeforeUpdate");
     if (before.cancelled || failed(before)) return false;
     // Access permits Me.Undo in BeforeUpdate. A cleared draft must not
     // proceed to UPDATE or insert an untouched defaulted new record.
     if(!dirty_)return true;
+    if(currentRecordIndex_!=observedIndex || physicalFormTable_!=table || recordIdentity_!=observedIdentity ||
+       dataColumns_!=observedFields || queryWritePhysicalFields_!=observedProjection || queryWriteSql_!=savedQuerySql ||
+       queryWriteSchemaVersion_!=savedQueryGeneration || (observedIndex>0 && rowIds_.value(observedIndex-1)!=observedId)) {
+        status_->setText("Datensatzquelle wurde während der Prüfung geändert. Entwurf bleibt ungespeichert.");return false;
+    }
     try {checkPhysicalRecordSource();} catch(const std::exception& error) {status_->setText(QString::fromUtf8(error.what()));return false;}
     const bool userInsertion=currentRecordIndex_==0 && insertionStarted_;
     QSet<QString> generated;
@@ -3449,22 +3464,28 @@ bool AccessFormPreview::saveOwnRecord() {
         for (const auto& column : columns) assignments << column + "=?";
         auto criteria=sqlIdentifier(recordIdentity_)+"=?";
         values << savedId;
-        if(layout_.nativeQueryUpdateOnly) {
-            if(!queryWritePredicate_.isEmpty())criteria+=" AND ("+queryWritePredicate_+")";
-            // Protect against concurrent changes, including deletion/reuse of
-            // the same identity, without overwriting a newly changed field.
-            for(int i=0;i<dataColumns_.size();++i) {
-                criteria+=" AND "+sqlIdentifier(physicalFormField(dataColumns_[i]))+" COLLATE BINARY IS ?";
-                values.append(recordRows_[row][i]);
-            }
+        if(layout_.nativeQueryUpdateOnly && !queryWritePredicate_.isEmpty())criteria+=" AND ("+queryWritePredicate_+")";
+        // A direct table form also must not replace a record changed by
+        // another connection while the user's draft was open. Compare all
+        // observed raw physical fields in the same mutation statement.
+        try {
+            QStringList fields;for(const auto& field:dataColumns_)fields.append(sqlIdentifier(physicalFormField(field)));
+            criteria+=linaccess::observedRecordPredicate(fields,observedRow,values);
+        } catch(const std::exception& error){status_->setText(QString::fromUtf8(error.what()));return false;}
+        if(!query.prepare("UPDATE main."+sqlIdentifier(table)+" SET "+assignments.join(',')+" WHERE "+criteria+" RETURNING "+sqlIdentifier(recordIdentity_))) {
+            status_->setText("SQL: "+query.lastError().text());return false;
         }
-        query.prepare("UPDATE main."+sqlIdentifier(table)+" SET "+assignments.join(',')+" WHERE "+criteria+" RETURNING "+sqlIdentifier(recordIdentity_));
     } else if(layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites && !(linkedSubform_ && linkedSubform_->addNew && linkedValue_)) {status_->setText("Gefiltertes Abfrageformular unterstützt keine neuen Datensätze.");return false;}
     else if (columns.empty()) query.prepare("INSERT INTO main."+sqlIdentifier(table)+" DEFAULT VALUES RETURNING "+sqlIdentifier(recordIdentity_));
     else query.prepare("INSERT INTO main." + sqlIdentifier(table) + " (" + columns.join(',') + ") VALUES (" + placeholders.join(',') + ") RETURNING "+sqlIdentifier(recordIdentity_));
     for (const auto& value : values) query.addBindValue(value);
     if (!query.exec()) { status_->setText("SQL: " + query.lastError().text()); return false; }
-    if(!query.next()) { status_->setText("Der Datensatz wurde nicht gespeichert; die Zeile ist nicht verfügbar."); return false; }
+    if(!query.next()) {
+        status_->setText(updating && !query.lastError().isValid()
+            ? "Datensatz wurde inzwischen geändert oder gelöscht. Entwurf bleibt ungespeichert. Änderungen verwerfen und Datensätze neu abfragen."
+            : "Der Datensatz wurde nicht gespeichert; die Zeile ist nicht verfügbar.");
+        return false;
+    }
     savedId=query.value(0);
     if(savedId.isNull() || query.next() || query.lastError().isValid()) { status_->setText("Die gespeicherte Datensatzidentität ist nicht verfügbar."); return false; }
     query.finish();

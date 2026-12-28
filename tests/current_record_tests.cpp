@@ -1,8 +1,13 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
+#include "access_table_model.hpp"
+#include <QTemporaryDir>
+#include <QTableView>
+#include <QMessageBox>
 #include <QApplication>
 #include <QLineEdit>
 #include <QSqlQuery>
+#include <QSqlError>
 #include <QTimer>
 #include <QPushButton>
 #include <QTest>
@@ -11,6 +16,90 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+
+static void testNativeObservedWrites() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("observed.sqlite");
+    {
+        auto db=QSqlDatabase::addDatabase("QSQLITE","observed-form");db.setDatabaseName(path);assert(db.open());
+        auto other=QSqlDatabase::addDatabase("QSQLITE","observed-peer");other.setDatabaseName(path);assert(other.open());
+        QSqlQuery sql(db),peer(other);
+        assert(sql.exec("CREATE TABLE conflict_rows(id INTEGER PRIMARY KEY,label TEXT COLLATE NOCASE,qty INTEGER,note TEXT,raw BLOB)"));
+        assert(sql.exec("INSERT INTO conflict_rows VALUES(1,'Alpha',1,NULL,X''),(2,'Second',2,'',X'00')"));
+        assert(sql.exec("CREATE TABLE conflict_audit(id INTEGER)"));sql.finish();
+        const QByteArray source=R"FORM(Begin Form
+RecordSource ="conflict_rows"
+AllowEdits =-1
+AllowDeletions =-1
+AllowAdditions =0
+AfterUpdate ="[Event Procedure]"
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+        const QByteArray code="Private Sub Form_AfterUpdate()\nCurrentDb.Execute \"INSERT INTO conflict_audit VALUES(1)\"\nEnd Sub\n";
+        AccessFormPreview form("Optimistic form",source,code,db);form.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(form);auto commands=makePreviewApplicationObject(form)->member("DoCmd",{}).object;auto* qty=form.findChild<QLineEdit*>("access-control-qty");auto* id=form.findChild<QLineEdit*>("access-control-id");
+        auto* save=form.findChild<QPushButton*>("access-save-record");auto* status=form.findChild<QLabel*>("access-record-status");
+        assert(form.hasDataSource()&&qty&&id&&save&&status&&root->item("id").asNumber()==1);
+        qty->setFocus();qty->selectAll();QTest::keyClicks(qty,"9");id->setFocus();QApplication::processEvents();assert(form.hasUnsavedChanges());
+        assert(peer.exec("UPDATE conflict_rows SET label='ALPHA' WHERE id=1"));peer.finish();
+        QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+        assert(form.hasUnsavedChanges()&&root->item("qty").asNumber()==9&&status->text().contains("inzwischen geändert"));
+        assert(sql.exec("SELECT label,qty,(SELECT count(*) FROM conflict_audit) FROM conflict_rows WHERE id=1")&&sql.next()&&sql.value(0).toString()=="ALPHA"&&sql.value(1).toInt()==1&&sql.value(2).toInt()==0);sql.finish();
+        root->member("Undo",{});root->member("Requery",{});assert(root->item("qty").asNumber()==1&&!form.hasUnsavedChanges());
+        root->objectMember("qty",{}).object->assign("Value",VbaValue::longInteger(9));QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(!form.hasUnsavedChanges());
+        assert(sql.exec("SELECT label,qty,typeof(raw),length(raw),(SELECT count(*) FROM conflict_audit) FROM conflict_rows WHERE id=1")&&sql.next()&&sql.value(0).toString()=="ALPHA"&&sql.value(1).toInt()==9&&sql.value(2).toString()=="blob"&&sql.value(3).toInt()==0&&sql.value(4).toInt()==1);sql.finish();
+        assert(peer.exec("UPDATE conflict_rows SET raw=X'AA00' WHERE id=1"));peer.finish();
+        int deletionError=0;try{commands->member("RunCommand",{VbaValue::longInteger(223)});}catch(const VbaRuntimeError& error){deletionError=error.number;}
+        assert(deletionError==3197&&!form.hasUnsavedChanges()&&root->item("id").asNumber()==1);
+        assert(sql.exec("SELECT count(*) FROM conflict_rows")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+        root->member("Requery",{});
+        QTimer confirmation;confirmation.setInterval(1);QObject::connect(&confirmation,&QTimer::timeout,&form,[&]{
+            if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){assert(box->objectName()=="access-delete-confirm");box->button(QMessageBox::Yes)->click();}
+        });
+        confirmation.start();commands->member("RunCommand",{VbaValue::longInteger(223)});confirmation.stop();
+        assert(sql.exec("SELECT id FROM conflict_rows")&&sql.next()&&sql.value(0).toInt()==2&&!sql.next());sql.finish();assert(form.close());
+
+        assert(sql.exec("CREATE TABLE grid_conflict(id INTEGER PRIMARY KEY,label TEXT COLLATE NOCASE,qty INTEGER,raw BLOB)"));
+        assert(sql.exec("INSERT INTO grid_conflict VALUES(1,'Text',1,X''),(2,'Other',2,X'00')"));sql.finish();
+        AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);model.setTable("grid_conflict");assert(model.select());
+        QTableView view;view.setModel(&model);view.show();QApplication::processEvents();
+        const auto qtyColumn=model.fieldIndex("qty");
+        assert(model.setData(model.index(0,qtyColumn),9));
+        assert(peer.exec("UPDATE grid_conflict SET label='TEXT' WHERE id=1"));peer.finish();
+        assert(!model.submitTransactionally()&&model.lastError().nativeErrorCode()=="3197"&&model.isDirty()&&model.data(model.index(0,qtyColumn),Qt::EditRole).toInt()==9);
+        assert(sql.exec("SELECT label,qty FROM grid_conflict WHERE id=1")&&sql.next()&&sql.value(0).toString()=="TEXT"&&sql.value(1).toInt()==1);sql.finish();
+        model.revertRow(0);assert(model.select());assert(model.setData(model.index(0,qtyColumn),9)&&model.submitTransactionally());
+        assert(sql.exec("SELECT qty,typeof(raw),length(raw) FROM grid_conflict WHERE id=1")&&sql.next()&&sql.value(0).toInt()==9&&sql.value(1).toString()=="blob"&&sql.value(2).toInt()==0);sql.finish();
+        assert(peer.exec("UPDATE grid_conflict SET raw=X'AA' WHERE id=1"));peer.finish();
+        assert(model.stageRecordDeletions({0})&&!model.submitTransactionally()&&model.lastError().nativeErrorCode()=="3197"&&model.isPendingRecordDeleted(0));
+        assert(sql.exec("SELECT count(*) FROM grid_conflict")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+        model.revertRow(0);assert(model.select()&&model.stageRecordDeletions({0})&&model.submitTransactionally());
+        assert(sql.exec("SELECT id FROM grid_conflict")&&sql.next()&&sql.value(0).toInt()==2&&!sql.next());sql.finish();
+        // Without a primary key, two indistinguishable physical rows must
+        // never be updated as if they were the same selected record.
+        assert(sql.exec("CREATE TABLE ambiguous_grid(label TEXT,qty INTEGER)"));assert(sql.exec("INSERT INTO ambiguous_grid VALUES('same',1),('same',1)"));sql.finish();
+        model.setTable("ambiguous_grid");assert(model.select()&&model.setData(model.index(0,1),2));
+        assert(!model.submitTransactionally()&&model.lastError().nativeErrorCode()=="3197"&&model.isDirty());
+        assert(sql.exec("SELECT count(*),sum(qty) FROM ambiguous_grid")&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toInt()==2);sql.finish();
+        model.revertRow(0);view.close();
+    }
+    QSqlDatabase::removeDatabase("observed-peer");QSqlDatabase::removeDatabase("observed-form");
+}
 
 static void testGoToRecordBoundaries(QSqlDatabase db) {
     using linaccess::VbaValue;
@@ -52,6 +141,7 @@ int main(int argc,char** argv) {
     assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));
     assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,label TEXT)")); assert(sql.exec("INSERT INTO records VALUES(10,'first'),(20,'second'),(30,'third')"));
     assert(sql.exec("CREATE TABLE positions(position INTEGER,type INTEGER)"));
+    testNativeObservedWrites();
     testGoToRecordBoundaries(db);
     {
         const QByteArray buttons=R"FORM(Begin Form

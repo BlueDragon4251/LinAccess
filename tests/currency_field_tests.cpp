@@ -754,6 +754,21 @@ End Function
         linaccess::AccessTableModel keys(nullptr,db);keys.setTable("current_key");keys.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(keys.select());
         assert(keys.setData(keys.index(0,0),"c") && keys.setData(keys.index(1,1),3) && !keys.submitExistingRecord(0) && keys.isDirty());
         assert(sql.exec("SELECT COUNT(*) FROM current_key WHERE id='c'") && sql.next() && sql.value(0).toInt()==0);sql.finish();keys.revertAll();
+        assert(sql.exec("CREATE TABLE current_currency_key(amount CURRENCY_TICKS PRIMARY KEY,n INTEGER)"));
+        assert(sql.exec("INSERT INTO current_currency_key VALUES(9007199254740993,1)"));sql.finish();
+        linaccess::AccessTableModel currencyKey(nullptr,db);currencyKey.setTable("current_currency_key");currencyKey.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(currencyKey.select());
+        assert(currencyKey.setData(currencyKey.index(0,1),2)&&currencyKey.submitExistingRecord(0)&&!currencyKey.hasPendingRecord(0));
+        assert(currencyKey.QSqlTableModel::data(currencyKey.index(0,0),Qt::EditRole).toLongLong()==9007199254740993LL&&currencyKey.data(currencyKey.index(0,1),Qt::EditRole).toInt()==2);
+        assert(currencyKey.setData(currencyKey.index(0,1),3));
+        const auto savedAgain=currencyKey.submitExistingRecord(0);
+        if(!savedAgain)std::cerr<<"Exact Currency current row refresh: "<<currencyKey.lastError().nativeErrorCode().toStdString()<<" "<<currencyKey.lastError().text().toStdString()<<"\n";
+        assert(savedAgain&&!currencyKey.hasPendingRecord(0));
+        assert(sql.exec("SELECT amount,n FROM current_currency_key")&&sql.next()&&sql.value(0).toLongLong()==9007199254740993LL&&sql.value(1).toInt()==3);sql.finish();
+        assert(currencyKey.setData(currencyKey.index(0,1),4));
+        assert(sql.exec("UPDATE current_currency_key SET n=5"));sql.finish();
+        assert(!currencyKey.submitExistingRecord(0)&&currencyKey.lastError().nativeErrorCode()=="3197"&&currencyKey.hasPendingRecord(0));
+        assert(sql.exec("SELECT amount,n FROM current_currency_key")&&sql.next()&&sql.value(0).toLongLong()==9007199254740993LL&&sql.value(1).toInt()==5);sql.finish();
+        currencyKey.revertRow(0);assert(currencyKey.select()&&currencyKey.data(currencyKey.index(0,1),Qt::EditRole).toInt()==5);
     }
 
     {
