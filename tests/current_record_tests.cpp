@@ -481,6 +481,7 @@ End Sub
     assert(root->item("Key").asNumber()==1&&live->item("Cost").currencyUnits==9007199254740993LL);
     auto label=live->member("Fields",{VbaValue::string("Label")}).object;
     auto cost=live->member("Fields",{VbaValue::string("Cost")}).object;
+    error(3251,[&]{label->member("SourceField",{});});error(3251,[&]{label->member("ValidationRule",{});});
     error(3251,[&]{live->member("AddNew",{});});error(2046,[&]{live->member("Delete",{});});
     live->member("Edit",{});assert(label->member("DataUpdatable",{}).truthy()&&cost->member("DataUpdatable",{}).truthy());
     error(3164,[&]{live->assignItem("Key",VbaValue::longInteger(3));});
@@ -670,7 +671,10 @@ static void testNativeFullQueryRecordsetLifecycle() {
     for(const auto& [name,type]:{std::pair{"id",4},std::pair{"label",10},std::pair{"qty",4}}) {
         auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::longInteger(type==10?20:0)}).object;
         if(std::string_view(name)=="id")field->assign("Attributes",VbaValue::longInteger(16));
-        if(std::string_view(name)=="label")field->assign("Required",VbaValue::logical(true));
+        if(std::string_view(name)=="label"){
+            field->assign("Required",VbaValue::logical(true));field->assign("AllowZeroLength",VbaValue::logical(false));
+            field->assign("ValidationRule",VbaValue::string("Like \"*\""));field->assign("ValidationText",VbaValue::string("Label rule"));
+        }
         if(std::string_view(name)=="qty"){field->assign("DefaultValue",VbaValue::string("2"));field->assign("ValidationRule",VbaValue::string(">=0"));}
         table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
     }
@@ -713,7 +717,39 @@ End Sub
     const auto added=form.executeProcedure("NewByQuery",none);assert(added.status==VbaExecutionStatus::Completed);
     count(3);assert(root->item("label").asText()=="vba new"&&root->item("qty").asNumber()==2);
     root->member("Requery",{});live->member("MoveFirst",{});assert(root->item("label").asText()=="vba new");
-    clone->member("Close",{});assert(form.close());peer.close();db.close();
+    clone->member("Close",{});assert(form.close());
+    // The projected Text alias qty deliberately shadows a different
+    // hidden physical numeric field used by the typed query parameter.
+    const QString aliasSql="PARAMETERS minimum Long; SELECT label AS [qty],id AS [Key] FROM query_full_rows WHERE qty>=minimum ORDER BY query_full_rows.qty DESC";
+    const auto aliasPacket=nativeStoredForm("Native alias metadata",QJsonObject{{"table",aliasSql},{"fields",QJsonArray{"qty","Key"}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);
+    const auto aliasPlan=compileAccessQuery(aliasSql);NativeDocumentParameters params{aliasPlan.source,{{"minimum",2}}};
+    const QByteArray aliasCode=R"VBA(Sub ReadAliasMetadata()
+Dim f As DAO.Field, r As DAO.Recordset
+Set r=Me.Recordset
+Set f=r.Fields("qty")
+If f.Name<>"qty" Or f.SourceField<>"label" Then Err.Raise 5
+If f.SourceTable<>"query_full_rows" Or f.Type<>dbText Or f.Size<>20 Then Err.Raise 5
+If Not f.Required Or f.AllowZeroLength Then Err.Raise 5
+If f.ValidationRule<>"Like ""*""" Or f.ValidationText<>"Label rule" Then Err.Raise 5
+End Sub
+)VBA";
+    AccessFormPreview alias(aliasPacket.name,aliasPacket.layout,aliasCode,db,nullptr,false,{}, {},0,-1,{},params);alias.show();QApplication::processEvents();
+    auto aliasRoot=makePreviewFormObject(alias),aliasLive=aliasRoot->member("Recordset",{}).object,aliasClone=aliasRoot->member("RecordsetClone",{}).object;
+    assert(alias.hasDataSource());aliasLive->member("MoveFirst",{});aliasClone->member("MoveFirst",{});
+    for(const auto& cursor:{aliasLive,aliasClone}) {
+        auto f=cursor->member("Fields",{VbaValue::string("qty")}).object;
+        assert(f->member("Name",{}).asText()=="qty"&&f->member("SourceField",{}).asText()=="label"&&f->member("SourceTable",{}).asText()=="query_full_rows");
+        assert(f->member("Type",{}).asNumber()==10&&f->member("Size",{}).asNumber()==20&&f->member("Required",{}).truthy()&&!f->member("AllowZeroLength",{}).truthy());
+        assert(f->member("ValidationRule",{}).asText()=="Like \"*\""&&f->member("ValidationText",{}).asText()=="Label rule");
+        error(383,[&]{f->assign("ValidationRule",VbaValue::string(""));});
+    }
+    const auto metadataResult=alias.executeProcedure("ReadAliasMetadata",none);assert(metadataResult.status==VbaExecutionStatus::Completed);
+    auto previousField=aliasLive->member("Fields",{VbaValue::string("qty")}).object;
+    table->member("Fields",{VbaValue::string("label")}).object->assign("ValidationText",VbaValue::string("New label rule"));
+    aliasRoot->member("Requery",{});error(3420,[&]{previousField->member("ValidationText",{});});
+    assert(aliasLive->member("Fields",{VbaValue::string("qty")}).object->member("ValidationText",{}).asText()=="New label rule");
+    assert(aliasClone->member("Fields",{VbaValue::string("qty")}).object->member("ValidationText",{}).asText()=="Label rule");
+    aliasClone->member("Close",{});assert(alias.close());peer.close();db.close();
 }
 
 static void testNativeLiveRecordsetDelete() {

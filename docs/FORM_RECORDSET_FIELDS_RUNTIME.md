@@ -58,3 +58,25 @@ validation/default/source, exact Currency defaults, VBA field-property
 reads, read-only assignment refusal, the old/new snapshot distinction and
 an unowned BLOB whose provenance and rule remain unsupported. No live
 Access 11.0 oracle or complete F054/F160 claim.
+
+## Proven editable query field provenance
+
+The physical snapshot metadata capture also accepts the existing checked
+editable single-table query projection, including partial/reordered aliases,
+original query criteria/order and proven bound parameters. The exact source
+and schema are re-proved before capturing declarations; if this proof is
+unavailable, existing row snapshot reads remain possible without new
+metadata. Each distinct visible field must map to a distinct physical
+field with a matching stored type. Only owned native field declarations
+provide the metadata. Generic or unowned snapshots do not infer it.
+
+Actual native tests distinguish visible Name=qty from physical SourceField=label
+in a parameterized query whose hidden numeric qty is the predicate and sort
+field. DAO/VBA reads get the physical Text field's Type, Size, Required,
+AllowZeroLength, ValidationRule and ValidationText rather than the hidden
+number's attributes. Clone metadata is read-only. Requery after a genuine
+physical ValidationText change invalidates held live field objects (3420),
+refreshes newly acquired fields and leaves older clone declarations intact.
+An unowned raw alias still refuses physical rule and origin metadata.
+This does not expose a writable TableDef, generic query metadata or a full
+Access 2003 reference claim.

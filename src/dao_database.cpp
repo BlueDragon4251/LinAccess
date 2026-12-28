@@ -767,23 +767,32 @@ public:
         reload();
         data_->cursors.insert(this);
     }
-    Recordset(QSqlDatabase db,QStringList columns,QMap<QString,QString> types,QVector<QVariantList> rows,QVector<QVariant> ids,const QString& physicalMetadataSource={})
+    Recordset(QSqlDatabase db,QStringList columns,QMap<QString,QString> types,QVector<QVariantList> rows,QVector<QVariant> ids,const QString& physicalMetadataSource={},const QStringList& physicalMetadataFields={})
         : db_(std::move(db)),readOnly_(true),frozen_(true) {
         data_->workspace=workspaceState(db_); data_->rollbackRevision=data_->workspace->rollbackRevision;
         data_->columns=std::move(columns); data_->types=std::move(types); data_->rows=std::move(rows); data_->ids=std::move(ids);
-        // Only a full physical form source may supply declaration metadata.
-        // Capture owned fields with their original projection; generic query
-        // and control snapshots still have no proven physical provenance.
+        // A proven physical form source can supply declaration metadata.
+        // An explicitly checked query projection maps visible aliases to
+        // physical columns; a generic snapshot still supplies no origin.
         if(!physicalMetadataSource.isEmpty()) {
             const auto schema=readTableSchemaColumns(db_,physicalMetadataSource);
-            bool exact=schema.size()==data_->columns.size();
-            for(int i=0;exact&&i<schema.size();++i)
-                exact=schema[i].name==data_->columns[i]&&data_->types.value(schema[i].name.toCaseFolded())==schema[i].type;
+            const auto physical=physicalMetadataFields.isEmpty()?data_->columns:physicalMetadataFields;
+            bool exact=physical.size()==data_->columns.size()&&( !physicalMetadataFields.isEmpty()||schema.size()==data_->columns.size());
+            QVector<int> mapping;QSet<int> seen;
+            for(int i=0;exact&&i<physical.size();++i) {
+                int at=-1;
+                if(physicalMetadataFields.isEmpty()) {
+                    if(schema[i].name==physical[i])at=i;
+                } else for(int candidate=0;candidate<schema.size();++candidate)
+                    if(schema[candidate].name==physical[i]){at=candidate;break;}
+                if(at<0||seen.contains(at)||data_->types.value(data_->columns[i].toCaseFolded())!=schema[at].type)exact=false;
+                else {seen.insert(at);mapping.append(at);}
+            }
             if(exact) {
-                data_->fieldOrigins.resize(schema.size());
-                for(int i=0;i<schema.size();++i) {
-                    const auto& field=schema[i];if(!field.nativeAttributes||field.sourceType<=0||field.sourceType==101)continue;
-                    const auto key=field.name.toCaseFolded();
+                data_->fieldOrigins.resize(data_->columns.size());
+                for(int i=0;i<mapping.size();++i) {
+                    const auto& field=schema[mapping[i]];if(!field.nativeAttributes||field.sourceType<=0||field.sourceType==101)continue;
+                    const auto key=data_->columns[i].toCaseFolded();
                     data_->fieldOrigins[i]={physicalMetadataSource,field.name};
                     data_->daoTypes.insert(key,field.sourceType);
                     const auto size=field.sourceType==10?(field.sourceSize>0?field.sourceSize:-1):static_cast<int>(fixedDaoFieldSize(field.sourceType).number);
@@ -5308,8 +5317,8 @@ void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid
     recordset->beginFormRowEdit(columns,observed);recordset->member("CancelUpdate",{});recordset->deleteScopedFormRow(loadedIds,loadedRows);
 }
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
-                                        const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,const QString& physicalMetadataSource) {
-    return std::make_shared<Recordset>(std::move(database),columns,types,rows,ids,physicalMetadataSource);
+                                        const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,const QString& physicalMetadataSource,const QStringList& physicalMetadataFields) {
+    return std::make_shared<Recordset>(std::move(database),columns,types,rows,ids,physicalMetadataSource,physicalMetadataFields);
 }
 void refreshDaoSnapshot(const std::shared_ptr<VbaObject>& recordset,const QStringList& columns,
                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,

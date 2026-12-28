@@ -689,8 +689,20 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::recordsetSnapshot() {
     if (!dataSourceAvailable_) throw linaccess::VbaRuntimeError(3146,"Form record source unavailable");
     if (dataTruncated_) throw linaccess::VbaRuntimeError(3035,"Form recordset is incomplete");
     if(!recordsetSnapshot_) {
-        QString metadataSource;
-        if(directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!physicalFormTable_.isEmpty()&&layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0) {
+        QString metadataSource;QStringList metadataFields;
+        if(directTable_&&layout_.nativeQueryUpdateOnly&&!linkedSubform_&&queryWriteVisibleFields_==dataColumns_&&queryWritePhysicalFields_.size()==dataColumns_.size()) {
+            // The same write proof establishes the exact physical origin of
+            // each projected field, including an alias that shadows another
+            // physical field. A changed source cannot supply new metadata
+            // for the previously loaded rows.
+            try {
+                checkPhysicalRecordSource();
+                metadataSource=physicalFormTable_;metadataFields=queryWritePhysicalFields_;
+            } catch(const linaccess::VbaRuntimeError&) {
+                // Stored snapshot reads remain available; unproven metadata
+                // is refused by the Field facade.
+            }
+        } else if(directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!physicalFormTable_.isEmpty()&&layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0) {
             // Do not infer metadata from a query name, a shadow table or a
             // schema changed since the rows were loaded.
             QSqlQuery proof(db_);
@@ -702,7 +714,7 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::recordsetSnapshot() {
                 }
             }
         }
-        recordsetSnapshot_=linaccess::makeDaoSnapshot(db_,dataColumns_,dataTypes_,recordRows_,rowIds_,metadataSource);
+        recordsetSnapshot_=linaccess::makeDaoSnapshot(db_,dataColumns_,dataTypes_,recordRows_,rowIds_,metadataSource,metadataFields);
     }
     return recordsetSnapshot_;
 }
