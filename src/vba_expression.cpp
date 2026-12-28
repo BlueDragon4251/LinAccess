@@ -1433,6 +1433,7 @@ private:
         if(word=="acoutputquery")return VbaValue::numeric(1);
         if(word=="acexporthtml")return VbaValue::numeric(8);
         if(word=="acformathtml")return VbaValue::string("HTML (*.html)");
+        if(word=="acformatrtf")return VbaValue::string("Rich Text Format (*.rtf)");
         if (const auto constant=documentConstants.find(word);constant!=documentConstants.end()) return VbaValue::numeric(constant->second);
         if (word=="screen") return host_ ? host_->applicationObject()->member("Screen",{}) : VbaValue{};
         if (word=="docmd") return host_ ? host_->applicationObject()->member("DoCmd",{}) : VbaValue{};

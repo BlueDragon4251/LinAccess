@@ -3981,7 +3981,7 @@ void testNativeTransferText() {
 }
 void testNativeHtmlExport() {
     using namespace linaccess;
-    QTemporaryDir tmp;assert(tmp.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-html");db.setDatabaseName(tmp.filePath("html-project.linaccess"));assert(db.open());
+    QTemporaryDir tmp;assert(tmp.isValid());if(qEnvironmentVariableIsSet("LINACCESS_KEEP_OUTPUT_PROBE"))tmp.setAutoRemove(false);auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-html");db.setDatabaseName(tmp.filePath("html-project.linaccess"));assert(db.open());
     auto dao=makeDaoDatabase(db);QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE HtmlRows(id INTEGER PRIMARY KEY,Label TEXT,Amount CURRENCY_TICKS,Active BOOLEAN,WhenAt DATETIME)"));
     assert(sql.prepare("INSERT INTO HtmlRows VALUES(1,?,9007199254740993,-1,'2026-12-28 12:34:56')"));sql.addBindValue(QString::fromUtf8("<script>x</script> & \"é €\""));assert(sql.exec());
@@ -3989,7 +3989,7 @@ void testNativeHtmlExport() {
     (void)dao->member("CreateQueryDef",{VbaValue::string("HtmlQuery"),VbaValue::string("SELECT Label AS [Name & value], Amount AS [Cost] FROM HtmlRows WHERE id<=2 ORDER BY id")});
     (void)dao->member("CreateQueryDef",{VbaValue::string("HtmlAction"),VbaValue::string("UPDATE HtmlRows SET Label='bad'")});
     (void)dao->member("CreateQueryDef",{VbaValue::string("HtmlParam"),VbaValue::string("PARAMETERS p Long; SELECT id FROM HtmlRows WHERE id=p")});
-    const auto tableFile=tmp.filePath("table.html"),queryFile=tmp.filePath("query.htm"),legacy=tmp.filePath("legacy.html"),sentinel=tmp.filePath("unchanged.html");
+    const auto tableFile=tmp.filePath("table.html"),queryFile=tmp.filePath("query.htm"),legacy=tmp.filePath("legacy.html"),sentinel=tmp.filePath("unchanged.html"),rtfFile=tmp.filePath("table.rtf"),rtfQuery=tmp.filePath("query.rtf");
     const auto read=[](const QString& name){QFile file(name);assert(file.open(QIODevice::ReadOnly));return file.readAll();};
     const auto write=[](const QString& name,const QByteArray& bytes){QFile file(name);assert(file.open(QIODevice::WriteOnly|QIODevice::Truncate)&&file.write(bytes)==bytes.size());};
     const auto output=[&](int type,const char* name,const QString& path,const char* format="HTML (*.html)",bool autoStart=false){return nativeOutputTo(db,{VbaValue::integer(type),VbaValue::string(name),VbaValue::string(format),VbaValue::string(path.toStdString()),VbaValue::logical(autoStart)});};
@@ -4005,7 +4005,8 @@ void testNativeHtmlExport() {
     const auto error=[&](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==expected&&read(sentinel)=="unchanged");};
     error(3265,[&]{(void)output(1,"HtmlRows",sentinel);});error(3265,[&]{(void)output(0,"HtmlQuery",sentinel);});
     error(3251,[&]{(void)output(1,"HtmlAction",sentinel);});error(3251,[&]{(void)output(1,"HtmlParam",sentinel);});
-    error(3251,[&]{(void)output(0,"HtmlRows",sentinel,"Rich Text Format (*.rtf)");});
+    error(75,[&]{(void)output(0,"HtmlRows",sentinel,"Rich Text Format (*.rtf)");});
+    error(3251,[&]{(void)output(0,"HtmlRows",sentinel,"Microsoft Excel (*.xls)");});
     error(3251,[&]{(void)output(0,"HtmlRows",sentinel,"HTML (*.html)",true);});
     error(3251,[&]{(void)nativeOutputTo(db,{VbaValue::integer(0),VbaValue::string("HtmlRows"),VbaValue::string("HTML (*.html)"),VbaValue::string(sentinel.toStdString()),VbaValue::logical(false),VbaValue::string("template.html")});});
     error(3251,[&]{(void)nativeOutputTo(db,{VbaValue::integer(0),VbaValue::string("HtmlRows"),VbaValue::string("HTML (*.html)"),VbaValue::string(sentinel.toStdString()),VbaValue::logical(false),VbaValue::missing(),VbaValue::integer(1)});});
@@ -4015,6 +4016,15 @@ void testNativeHtmlExport() {
     assert(sql.prepare("INSERT INTO HtmlRows(id,Label) VALUES(4,?)"));sql.addBindValue(QString::fromUtf8("emoji 😀"));assert(sql.exec());sql.finish();
     int failure=0;try{(void)text(legacy,1252,true);}catch(const VbaRuntimeError& e){failure=e.number;}assert(failure==3251&&read(legacy)==old);
     assert(output(0,"HtmlRows",tableFile)==4&&read(tableFile).contains("emoji 😀"));
+    assert(sql.prepare("INSERT INTO HtmlRows(id,Label) VALUES(5,?)"));sql.addBindValue(QString::fromUtf8("{tag}\\ line\r\nnext\t😀"));assert(sql.exec());sql.finish();
+    assert(output(0,"HtmlRows",rtfFile,"Rich Text Format (*.rtf)")==5);
+    const auto rtf=read(rtfFile);
+    assert(rtf.startsWith("{\\rtf1\\ansi")&&rtf.contains("\\trhdr")&&rtf.contains("900719925474.0993")&&rtf.contains("2026-12-28 12:34:56"));
+    assert(rtf.contains(R"RTF(\{tag\}\\ line\line next\tab \u-10179?\u-8704?)RTF")&&rtf.contains("\\u233?")&&rtf.contains("\\u8364?"));
+    assert(output(1,"HtmlQuery",rtfQuery,"Rich Text Format (*.rtf)")==2);
+    const auto queryRtf=read(rtfQuery);assert(queryRtf.contains("Name & value")&&queryRtf.contains("900719925474.0993")&&!queryRtf.contains("emoji"));
+    const auto priorRtf=read(rtfFile);assert(sql.prepare("INSERT INTO HtmlRows(id,Label) VALUES(6,?)"));sql.addBindValue(QString(QChar(1)));assert(sql.exec());sql.finish();
+    int rtfFailure=0;try{(void)output(0,"HtmlRows",rtfFile,"Rich Text Format (*.rtf)");}catch(const VbaRuntimeError& error){rtfFailure=error.number;}assert(rtfFailure==3251&&read(rtfFile)==priorRtf);
     dao.reset();db.close();
 }
 void testNativePercentPosition() {

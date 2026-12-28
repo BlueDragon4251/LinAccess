@@ -21,8 +21,8 @@ All output is generated and validated before the atomic QSaveFile
 replacement. One million cells and 16 MiB bound the export; binary and
 unproven exact Decimal fields still refuse. A different object kind,
 parameter/action query, inappropriate file extension, symlink, same
-database file, other output format, nonempty template, AutoStart or
-explicit OutputTo encoding is refused in this scope. No external
+database file, nonempty template, AutoStart or explicit OutputTo encoding is refused in
+this scope; the Rich Text extension below adds the second supported format. No external
 application is launched. The previous delimited TransferText path
 retains its existing formatting, encoding and import behavior.
 
@@ -37,3 +37,35 @@ Windows output comparison is claimed.
 Access 2003 references:
 [OutputTo](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220433(v=office.11))
 and [TransferText](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220768(v=office.11)).
+
+
+## Native Rich Text output
+
+`DoCmd.OutputTo acOutputTable` or `acOutputQuery` with
+`acFormatRTF` (Rich Text Format) now writes an explicit ordinary .rtf
+file through the same actual data source, object-kind, bounded scalar
+conversion and atomic destination checks as HTML. The result is a
+standalone RTF data table with header cells and a title. It encodes
+Unicode as signed UTF-16 RTF escape sequences, including surrogate pairs;
+braces, backslashes, tabs and line breaks are escaped as literal document
+content. Other control characters refuse instead of silently corrupting
+the output. RTF is limited to 32 columns and the existing cell/byte limits.
+Null and zero-length cells are visually blank in this presentation
+format; native HTML retains the explicit Null distinction.
+
+Tests verify actual table and query RTF, exact high-range Currency, Date
+text, Unicode/emoji and literal escaped characters, incorrect extension
+and unsupported-format refusal, preservation of an existing output on
+invalid text, and genuine form VBA and native macro RTF output. The
+optional local synthetic test-output probe produced an exact byte-identical
+RTF in two test runs. Opening that generated file in the available
+LibreOffice Writer reader and converting it to PDF completed; independent
+PDF text extraction recovered the title/headings, exact Currency
+900719925474.0993, date, euro/accented text, emoji and escaped braces/
+backslash. This is native reader interoperability evidence, not an
+Access 2003 Windows visual-output comparison.
+
+AutoStart, templates, unspecified destination, report/form/module RTF
+exports and other Access formats remain outside this bounded scope. The
+Access 2003 OutputTo documentation contains the RTF table example:
+[OutputTo](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220433(v=office.11)).

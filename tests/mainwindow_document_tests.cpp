@@ -5528,17 +5528,20 @@ static void exerciseTransferText() {
     for(const char* name:{"CsvSource","CsvTarget"}) {auto table=database->member("CreateTableDef",{VbaValue::string(name)}).object;auto field=table->member("CreateField",{VbaValue::string("ID"),VbaValue::integer(4)}).object;table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});}
     assert(sql.exec("INSERT INTO CsvSource VALUES(42),(17)"));sql.finish();const auto path=tmp.filePath("test.csv");
     const QByteArray layout("Begin Form\nRecordSource =\"CsvSource\"\nWidth =2400\nBegin Section\nHeight =600\nBegin TextBox\nName =\"IDField\"\nControlSource =\"ID\"\nWidth =1800\nHeight =300\nEnd\nEnd\nEnd");
-    const auto formHtml=tmp.filePath("form.html"),moduleHtml=tmp.filePath("module.html"),transferHtml=tmp.filePath("transfer.html"),macroHtml=tmp.filePath("macro.html");
-    const auto formCode=QByteArray("Sub ExportFormHtml()\nDoCmd.OutputTo acOutputTable, \"CsvSource\", acFormatHTML, \"")+formHtml.toUtf8()+"\"\nEnd Sub\n";
+    const auto formHtml=tmp.filePath("form.html"),moduleHtml=tmp.filePath("module.html"),transferHtml=tmp.filePath("transfer.html"),macroHtml=tmp.filePath("macro.html"),formRtf=tmp.filePath("form.rtf"),macroRtf=tmp.filePath("macro.rtf");
+    const auto formCode=QByteArray("Sub ExportFormHtml()\nDoCmd.OutputTo acOutputTable, \"CsvSource\", acFormatHTML, \"")+formHtml.toUtf8()+"\"\nDoCmd.OutputTo acOutputTable, \"CsvSource\", acFormatRTF, \""+formRtf.toUtf8()+"\"\nEnd Sub\n";
     {AccessFormPreview form("CsvForm",layout,formCode,db);form.show();QApplication::processEvents();NativeStandardModuleHost host(&form,db,[] {});const auto result=executeVbaProcedure("Sub SaveCsv()\nDoCmd.TransferText TransferType:=acExportDelim, TableName:=\"CsvSource\", FileName:=\""+path.toStdString()+"\", HasFieldNames:=True\nEnd Sub","SaveCsv",host);assert(result.status==VbaExecutionStatus::Completed);assert(QFileInfo(path).size()>0);auto formCommands=makePreviewApplicationObject(form)->member("DoCmd",{}).object;
     formCommands->member("TransferText",{VbaValue::integer(0),VbaValue::string(""),VbaValue::string("CsvTarget"),VbaValue::string(path.toStdString()),VbaValue::logical(true)});assert(sql.exec("SELECT count(*),sum(ID) FROM CsvTarget")&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toInt()==59);sql.finish();
     const auto macro=QJsonObject{{"action","TransferText"},{"arguments",QJsonArray{2,"","CsvTarget",tmp.filePath("macro.csv"),true}}};(void)storeNativeMacro(db,"CsvExport",{{"version",1},{"actions",QJsonArray{macro}}});formCommands->member("RunMacro",{VbaValue::string("CsvExport")});assert(QFileInfo(tmp.filePath("macro.csv")).size()>0);
     std::vector<VbaValue> noArgs;assert(form.executeProcedure("ExportFormHtml",noArgs).status==VbaExecutionStatus::Completed);
     const auto htmlResult=executeVbaProcedure("Sub SaveHtml()\nDoCmd.OutputTo ObjectType:=acOutputTable, ObjectName:=\"CsvSource\", OutputFormat:=acFormatHTML, OutputFile:=\""+moduleHtml.toStdString()+"\"\nDoCmd.TransferText TransferType:=acExportHTML, TableName:=\"CsvSource\", FileName:=\""+transferHtml.toStdString()+"\", HasFieldNames:=True\nEnd Sub","SaveHtml",host);
     assert(htmlResult.status==VbaExecutionStatus::Completed);
-    const auto htmlMacro=QJsonObject{{"action","OutputTo"},{"arguments",QJsonArray{0,"CsvTarget","HTML (*.html)",macroHtml}}};(void)storeNativeMacro(db,"HtmlExport",{{"version",1},{"actions",QJsonArray{htmlMacro}}});
+    const auto htmlMacro=QJsonObject{{"action","OutputTo"},{"arguments",QJsonArray{0,"CsvTarget","HTML (*.html)",macroHtml}}};
+    const auto rtfMacro=QJsonObject{{"action","OutputTo"},{"arguments",QJsonArray{0,"CsvTarget","Rich Text Format (*.rtf)",macroRtf}}};
+    (void)storeNativeMacro(db,"HtmlExport",{{"version",1},{"actions",QJsonArray{htmlMacro,rtfMacro}}});
     formCommands->member("RunMacro",{VbaValue::string("HtmlExport")});
     for(const auto& htmlPath:{formHtml,moduleHtml,transferHtml,macroHtml}) {QFile file(htmlPath);assert(file.open(QIODevice::ReadOnly));const auto content=file.readAll();assert(content.contains("<th>ID</th>")&&content.contains("<td>42</td>")&&content.contains("<td>17</td>"));}
+    for(const auto& rtfPath:{formRtf,macroRtf}){QFile file(rtfPath);assert(file.open(QIODevice::ReadOnly));const auto content=file.readAll();assert(content.startsWith("{\\rtf1")&&content.contains("ID")&&content.contains("42")&&content.contains("17"));}
     assert(form.close());}
     database.reset();db.close();
     MainWindow window;window.show();QApplication::processEvents();openProject(window,tmp.filePath("transfer.linaccess"));
