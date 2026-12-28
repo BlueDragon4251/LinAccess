@@ -5,6 +5,7 @@
 #include "access_table_model.hpp"
 #include <QSqlRecord>
 #include <cmath>
+#include <limits>
 #include "access_query.hpp"
 #include "vba_qt_value.hpp"
 #include "vba_runtime.hpp"
@@ -492,6 +493,54 @@ int main(int argc, char** argv) {
     try { model.execute(db,"SELECT IIf('invalid',1,2)"); }
     catch(const linaccess::VbaRuntimeError&) { rejected = true; }
     assert(rejected);
+
+    // The bound IIf path receives values, not SQL/VBA source. The direct
+    // evaluator must preserve eager conversion of both branches, NULL=False,
+    // dynamically supplied descriptors, exact Currency and error numbers.
+    assert(query.exec("WITH input(id,descriptor,test,yes_value,no_value) AS (VALUES "
+                      "(1,'BOOL,CURRENCY_TICKS,CURRENCY_TICKS',-1,9223372036854775807,-9223372036854775808),"
+                      "(2,'BOOL,CURRENCY_TICKS,CURRENCY_TICKS',NULL,9223372036854775807,-9223372036854775808),"
+                      "(3,',INTEGER4,INTEGER4','False',7,9),"
+                      "(4,'BOOL,CURRENCY_TICKS,CURRENCY_TICKS',-1,NULL,25000),"
+                      "(5,'CURRENCY_TICKS,INTEGER4,INTEGER4',1,11,12)) "
+                      "SELECT id,linaccess_jet_iif_typed(descriptor,test,yes_value,no_value) FROM input ORDER BY id"));
+    assert(query.next()&&query.value(0).toInt()==1&&query.value(1).toLongLong()==std::numeric_limits<qint64>::max());
+    assert(query.next()&&query.value(0).toInt()==2&&query.value(1).toLongLong()==std::numeric_limits<qint64>::min());
+    assert(query.next()&&query.value(0).toInt()==3&&query.value(1).toInt()==9);
+    assert(query.next()&&query.value(0).toInt()==4&&query.value(1).isNull());
+    assert(query.next()&&query.value(0).toInt()==5&&query.value(1).toInt()==11);
+    assert(!query.next()&&!query.lastError().isValid());query.finish();
+    for(const auto& failure:std::vector<std::pair<QString,int>>{
+        {"SELECT linaccess_jet_iif_typed('BOOL,INTEGER4,INTEGER4',-1,7,'bad')",13},
+        {"SELECT linaccess_jet_iif_typed('BOOL,INTEGER4,INTEGER4',0,'bad',7)",13},
+        {"SELECT linaccess_jet_iif_typed('BOOL,,',-1,'ok',X'00')",13},
+        {"SELECT linaccess_jet_iif_typed('BOOL,,',-1,'ok',CAST(X'ff' AS TEXT))",13},
+        {"SELECT linaccess_jet_iif_typed(',INTEGER4,INTEGER4','invalid',7,9)",13},
+        {"SELECT linaccess_jet_iif_typed('BOOL,INTEGER4,UNKNOWN',-1,7,9)",3251},
+        {"SELECT linaccess_jet_iif_typed('BOOL,INTEGER4',-1,7,9)",450}}) {
+        const auto executed=query.exec(failure.first);
+        assert(!executed||!query.next());
+        assert(linaccess::jetSqlFunctionErrorNumber(query.lastError().text().toCaseFolded().toStdString())==failure.second);
+        query.finish();
+    }
+    // Arithmetic is still the exact VBA binary operator, including type
+    // conversion/errors; no SQLite arithmetic or short-circuit substitution.
+    assert(query.exec("SELECT linaccess_jet_double_add(2,3),linaccess_jet_double_subtract(3,5),"
+                      "linaccess_jet_double_multiply(-2,3),linaccess_jet_double_divide(2,4),"
+                      "linaccess_jet_power(2,-3),linaccess_jet_double_divide(NULL,0)"));
+    assert(query.next()&&query.value(0).toDouble()==5&&query.value(1).toDouble()==-2&&query.value(2).toDouble()==-6
+        &&query.value(3).toDouble()==0.5&&query.value(4).toDouble()==0.125&&query.value(5).isNull());query.finish();
+    for(const auto& failure:std::vector<std::pair<QString,int>>{
+        {"SELECT linaccess_jet_double_divide(1,0)",11},
+        {"SELECT linaccess_jet_double_add(1e308,1e308)",6},
+        {"SELECT linaccess_jet_double_multiply(1e308,2)",6},
+        {"SELECT linaccess_jet_double_add(X'01',2)",13},
+        {"SELECT linaccess_jet_power(-2,0.5)",5}}) {
+        const auto executed=query.exec(failure.first);
+        assert(!executed||!query.next());
+        assert(linaccess::jetSqlFunctionErrorNumber(query.lastError().text().toCaseFolded().toStdString())==failure.second);
+        query.finish();
+    }
 
     model.execute(db,"SELECT 2/4 AS ratio,CDbl(6)*2/4+1 AS mixed,CLng(3)/CLng(4) AS integers,(NULL^2)/CDbl(0) AS empty");
     assert(model.index(0,0).data().toDouble()==0.5 && model.index(0,1).data().toDouble()==4 && model.index(0,2).data().toDouble()==0.75 && model.index(0,3).data().isNull());

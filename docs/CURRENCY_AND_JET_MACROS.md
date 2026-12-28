@@ -46,3 +46,26 @@ Eine der zehn fehlenden Quellen ist das Ziel eines `RIGHT JOIN`. Die ursprüngli
 ## Einordnung
 
 Die Prüfungen nutzen Qt unter Linux, synthetische technische Jet-4- und ACE-Dateien und Kopien der vorhandenen Originaldateien. Ein unabhängiger Ergebnisvergleich mit Microsoft Access 2003 steht weiterhin aus. Die offenen Anforderungen F014, F055, F067, F075, F088 und F129 bleiben im [festen Katalog](FIXED_WORK_CATALOG.md) geführt.
+
+### Bound scalar query execution (receipt search)
+
+Native typed IIf and the five binary Double SQL arithmetic operators now
+evaluate already-bound operands directly with the existing VBA condition
+and binary operator core. Both IIf branches are still converted/validated
+eagerly, including the unselected branch; null, subtype, full-range exact
+Currency, malformed descriptors, invalid storage, numeric overflow,
+division and execution-stop behavior remain checked. No row results are
+cached and the query execution budget is unchanged.
+
+A local optimized Release comparison ran the same original 14,131-row
+receipt-search SELECT on the same disposable imported database. The old
+adapter reached its five-second budget twice (5.014/5.012 s) and completed
+once (4.587 s). The two direct paths completed all three runs in
+1.979/2.529/1.935 s; the successful old result and every new result had an
+identical ordered result/type SHA-256. Temporary aggregate sampling found
+repeated evaluation of typed IIf and binary SQL arithmetic expressions;
+no profiling code remains in the application. This is a local measured
+improvement, not a guarantee of query latency on every computer. The
+original receipt GUI filter, selected and empty reprint paths and safe
+GroupInterval output refusal remain covered. No original query, fixture or
+safety limit was changed.

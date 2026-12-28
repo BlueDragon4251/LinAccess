@@ -2991,6 +2991,19 @@ VbaValue compareVbaValues(std::string_view relation,const VbaValue& left,const V
         throw VbaRuntimeError(5,"Invalid relational operator");
     return binary(std::string(relation),left,right,&host,mode);
 }
+VbaValue evaluateVbaBoundArithmetic(std::string_view op,VbaValue left,VbaValue right,VbaHost& host) {
+    if(op!="+" && op!="-" && op!="*" && op!="/" && op!="^")
+        throw VbaRuntimeError(5,"Invalid bound arithmetic operator");
+    const auto epoch=vbaExecutionEpoch();
+    std::optional<VbaLexicalScope> external;
+    if(!activeVbaHostMatches(&host)) external.emplace(std::string_view{},&host);
+    if(vbaExecutionStopRequested()) throw VbaExecutionStopped{};
+    left.arithmeticBinding=VbaValue::ArithmeticBinding::Unbound;
+    right.arithmeticBinding=VbaValue::ArithmeticBinding::Unbound;
+    auto result=binary(std::string(op),left,right,&host,VbaCompareMode::Binary);
+    if(vbaExecutionStopRequested() || epoch!=vbaExecutionEpoch()) throw VbaExecutionStopped{};
+    return result;
+}
 bool validVbaExpression(std::string_view text,bool withContext,const VbaFunctionResolver& bindings) {
     const VbaVariables vars;
     try { (void)ExpressionParser(text,nullptr,vars,bindings,false,false,nullptr,withContext).parse();return true; }

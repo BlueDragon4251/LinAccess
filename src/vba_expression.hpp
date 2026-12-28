@@ -125,6 +125,11 @@ public:
 VbaValue compareVbaValues(std::string_view relation,const VbaValue& left,const VbaValue& right,
                          VbaHost& host,VbaCompareMode mode);
 
+// Already-evaluated, unbound VBA arithmetic operands (no source parsing).
+// Uses the same operator implementation and execution-stop semantics as the
+// expression parser. Only the five binary arithmetic operators are accepted.
+VbaValue evaluateVbaBoundArithmetic(std::string_view op,VbaValue left,VbaValue right,VbaHost& host);
+
 // Resolve scalar defaults without erasing Null/Empty/Error subtype information.
 VbaValue scalarVbaValue(VbaValue value);
 

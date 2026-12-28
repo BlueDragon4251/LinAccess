@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstring>
 #include "vba_runtime.hpp"
+#include "vba_condition.hpp"
+#include <array>
 #include "vba_expression.hpp"
 #include "vba_color.hpp"
 #include "vba_round.hpp"
@@ -252,10 +254,7 @@ void scalarBuiltinFunction(sqlite3_context* context,int count,sqlite3_value** ar
     try {
         if(count<minimum || count>maximum) throw VbaRuntimeError(450,"Invalid scalar SQL arity");
         const bool numericFormat=name=="FormatNumber" || name=="FormatCurrency" || name=="FormatPercent";
-        VbaVariables values;
-        std::string expression=(dateArguments || infix) ? std::string{} : std::string(name)+"(";
-        for(int index=0;index<count;++index) {
-            const auto name="_la_arg"+std::to_string(index);
+        const auto decode=[&](int index) {
             VbaValue value;
             const auto type=native.type(args[index]);
             if(type==1) value=numericFormat ? decimalLiteral(std::to_string(native.integer(args[index]))) : VbaValue::numeric(static_cast<double>(native.integer(args[index])));
@@ -267,14 +266,28 @@ void scalarBuiltinFunction(sqlite3_context* context,int count,sqlite3_value** ar
             } else if(type!=5) throw VbaRuntimeError(13,"Binary scalar string input is unsupported");
             if(dateArguments && (dateArguments & (1U<<index)) && value.kind!=VbaValue::Kind::Null) value=vbaDateValue(value);
             if(infix && value.kind==VbaValue::Kind::Number && !std::isfinite(value.number)) throw VbaRuntimeError(6,"Nonfinite arithmetic operand");
-            values.emplace(name,std::move(value));
-            if(index) expression+=',';
-            expression+=name;
-        }
-        if(dateArguments || infix) expression="_la_arg0"+std::string(name)+"_la_arg1";
-        else expression+=')';
+            return value;
+        };
         ScalarStringHost host;
-        const auto result=evaluateVbaExpression(expression,host,values);
+        VbaValue result;
+        if(infix && !dateArguments && count==2) {
+            // SQLite has already evaluated both operands; keep conversions,
+            // overflow/Null behavior and the actual VBA arithmetic operator.
+            auto left=decode(0);auto right=decode(1);
+            result=evaluateVbaBoundArithmetic(name,std::move(left),std::move(right),host);
+        } else {
+            VbaVariables values;
+            std::string expression=(dateArguments || infix) ? std::string{} : std::string(name)+"(";
+            for(int index=0;index<count;++index) {
+                const auto argumentName="_la_arg"+std::to_string(index);
+                values.emplace(argumentName,decode(index));
+                if(index) expression+=',';
+                expression+=argumentName;
+            }
+            if(dateArguments || infix) expression="_la_arg0"+std::string(name)+"_la_arg1";
+            else expression+=')';
+            result=evaluateVbaExpression(expression,host,values);
+        }
         if(dateArguments && (name=="+" || dateArguments!=3) && result.kind==VbaValue::Kind::Number)
             throw VbaRuntimeError(6,"Date SQL projection exceeds its declared Date range");
         if(result.kind==VbaValue::Kind::Null) native.nullResult(context);
@@ -358,6 +371,28 @@ void boundScalarSqlFunction(sqlite3_context* context,int count,sqlite3_value** a
         if(currencyOperator) {
             if(!declared.contains("CURRENCY_TICKS")) throw VbaRuntimeError(450,"Exact Currency comparison requires a proven exact operand");
             for(int at=0;at<arguments;++at) if(!QSet<QString>{"CURRENCY_TICKS","CURRENCY_REAL","INTEGER1","INTEGER2","INTEGER4","BOOL","BOOLEAN"}.contains(declared[at]) && !(declared[at].isEmpty() && native.type(args[at+offset])==SQLITE_NULL)) throw VbaRuntimeError(3251,"Exact Currency comparison input is not proven");
+        }
+        // A typed IIf callback already receives three eagerly evaluated SQL
+        // operands. Keep the very same checked scalar conversion and VBA
+        // Let-Boolean/Null semantics, but avoid building and reparsing the
+        // identical synthetic IIf(_la_arg0,_la_arg1,_la_arg2) for every row.
+        // Decode even the unselected branch: bad storage cannot be hidden
+        // behind a true/false condition. Do not cache values or errors.
+        if(typed && builtin=="IIf" && arguments==3) {
+            std::array<VbaValue,3> values;
+            for(int index=0;index<3;++index) {
+                const auto storage=boundSqlStorage(args[index+offset],declared[index]=="DECIMAL_EXACT");
+                values[index]=bindArithmeticValue(qtFieldValue(storage,declared[index]),VbaValue::ArithmeticBinding::Unbound);
+            }
+            ScalarStringHost host;
+            const auto epoch=vbaExecutionEpoch();
+            std::optional<VbaLexicalScope> external;
+            if(!activeVbaHostMatches(&host)) external.emplace(std::string_view{},&host);
+            if(vbaExecutionStopRequested()) throw VbaExecutionStopped{};
+            const auto result=bindArithmeticValue(vbaBooleanCondition(values[0]) ? values[1] : values[2],VbaValue::ArithmeticBinding::Variant);
+            if(vbaExecutionStopRequested() || epoch!=vbaExecutionEpoch()) throw VbaExecutionStopped{};
+            returnBoundSqlValue(context,result,declared[1]=="CURRENCY_TICKS" || declared[2]=="CURRENCY_TICKS" || forceCurrencyTicks);
+            return;
         }
         const bool infix=dateComparison || booleanOperator || decimalOperator || currencyOperator;
         VbaVariables values;std::string expression=infix ? std::string{} : std::string(builtin)+"(";
