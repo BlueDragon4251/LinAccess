@@ -2,6 +2,7 @@
 #include "access_form_objects.hpp"
 #include "access_value_list.hpp"
 #include "dao_database.hpp"
+#include "native_stored_form.hpp"
 #include <QApplication>
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -16,6 +17,101 @@
 #include <cassert>
 
 namespace {
+void testListDoubleClick(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE list_click_trace(event TEXT,selected INTEGER)"));query.finish();
+    const QByteArray source=R"FORM(Begin Form
+Begin Section
+Begin ListBox
+Name ="pick"
+RowSourceType ="Value List"
+RowSource ="11;first;22;second;33;third"
+ColumnCount =2
+ColumnWidths ="0;1440"
+Width =3000
+Height =2400
+OnClick ="[Event Procedure]"
+OnDblClick ="[Event Procedure]"
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Private Sub pick_Click()
+CurrentDb.Execute "INSERT INTO list_click_trace VALUES('click'," & Me.pick.Value & ")"
+End Sub
+Private Sub pick_DblClick(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO list_click_trace VALUES('double'," & Me.pick.Value & ")"
+If Me.Tag = "cancel" Then Cancel = True
+End Sub
+Private Sub Form_DblClick(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO list_click_trace VALUES('form',-1)"
+Cancel=True
+End Sub
+Sub EnableFormDouble()
+If Me.pick.OnDblClick <> "[Event Procedure]" Or Me.OnDblClick <> "" Then Err.Raise 5
+Me.pick.OnDblClick=""
+Me.OnDblClick="[Event Procedure]"
+End Sub
+Sub EnableListDouble()
+Me.OnDblClick=""
+Me.pick.OnDblClick="[Event Procedure]"
+End Sub
+)VBA";
+    AccessFormPreview preview("List double-click",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto pick=root->objectMember("pick",{}).object;
+    auto* list=preview.findChild<QTreeView*>("access-control-pick");assert(list);
+    assert(pick->member("ListCount",{}).asNumber()==3);
+    const auto trace=[&]{
+        QStringList result;assert(query.exec("SELECT event,selected FROM list_click_trace ORDER BY rowid"));
+        while(query.next())result.append(query.value(0).toString()+":"+query.value(1).toString());query.finish();return result;
+    };
+    const auto point=[&](int row){return list->visualRect(list->model()->index(row,1)).center();};
+    list->setFocus();QApplication::processEvents();
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point(1));QApplication::processEvents();
+    assert(pick->member("Value",{}).asNumber()==22&&trace()==QStringList{"click:22"});
+    QTest::mouseDClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point(1));QApplication::processEvents();
+    assert(trace()==QStringList({"click:22","double:22"}));
+    QTest::mouseDClick(list->viewport(),Qt::RightButton,Qt::NoModifier,point(1));QApplication::processEvents();
+    assert(trace()==QStringList({"click:22","double:22"}));
+    const QPoint blank(point(1).x(),list->viewport()->height()-5);
+    assert(!list->indexAt(blank).isValid());
+    QTest::mouseDClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,blank);QApplication::processEvents();
+    QTest::mouseDClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point(2));QApplication::processEvents();
+    assert(trace()==QStringList({"click:22","double:22"})&&pick->member("Value",{}).asNumber()==22);
+    root->assign("Tag",VbaValue::string("cancel"));
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point(2));QApplication::processEvents();
+    QTest::mouseDClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point(2));QApplication::processEvents();
+    assert(trace()==QStringList({"click:22","double:22","click:33","double:33"}));
+    const auto event=preview.eventResult("control:pick:DblClick");
+    assert(event&&event->cancelled&&pick->member("Value",{}).asNumber()==33&&!preview.hasUnsavedChanges());
+    std::vector<VbaValue> args;const auto enabled=preview.executeProcedure("EnableFormDouble",args);
+    assert(enabled.status==VbaExecutionStatus::Completed&&pick->member("OnDblClick",{}).asText().empty()&&root->member("OnDblClick",{}).asText()=="[Event Procedure]");
+    auto* canvas=preview.findChild<QWidget*>("access-form-canvas");assert(canvas);
+    const QPoint canvasBlank(canvas->width()-5,canvas->height()-5);assert(!canvas->childAt(canvasBlank));
+    QTest::mouseDClick(canvas,Qt::RightButton,Qt::NoModifier,canvasBlank);
+    QTest::mouseDClick(canvas,Qt::LeftButton,Qt::NoModifier,canvasBlank);QApplication::processEvents();
+    assert(trace()==QStringList({"click:22","double:22","click:33","double:33","form:-1"}));
+    assert(preview.eventResult("OnDblClick")&&preview.eventResult("OnDblClick")->cancelled);
+    // Disabled field binding must not fall through to the form event.
+    QTest::mouseDClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point(2));QApplication::processEvents();
+    assert(trace()==QStringList({"click:22","double:22","click:33","double:33","form:-1"}));
+    assert(preview.executeProcedure("EnableListDouble",args).status==VbaExecutionStatus::Completed);
+    assert(root->member("OnDblClick",{}).asText().empty()&&pick->member("OnDblClick",{}).asText()=="[Event Procedure]");
+    int invalid=0;try{pick->assign("OnDblClick",VbaValue{});}catch(const VbaRuntimeError& error){invalid=error.number;}assert(invalid==94&&pick->member("OnDblClick",{}).asText()=="[Event Procedure]");
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point(2));QTest::mouseDClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point(2));QApplication::processEvents();
+    assert(trace()==QStringList({"click:22","double:22","click:33","double:33","form:-1","click:33","double:33"})&&preview.close());
+
+    // Native authoring generates and reopens the form event from its
+    // recorded procedure, without patching the generated SaveAsText.
+    const auto packet=nativeStoredForm("Native double form",{{"table",""},{"fields",QJsonArray{}},{"vba","Private Sub Form_DblClick(Cancel As Integer)\nMe.Tag=\"authored\"\nCancel=True\nEnd Sub"}},db);
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(packet.layout));assert(parsed.events.value("ondblclick")=="[Event Procedure]");
+    AccessFormPreview authored(packet.name,packet.layout,packet.code,db);authored.show();QApplication::setActiveWindow(&authored);QApplication::processEvents();
+    auto* authoredCanvas=authored.findChild<QWidget*>("access-form-canvas");assert(authoredCanvas);
+    QTest::mouseDClick(authoredCanvas,Qt::LeftButton,Qt::NoModifier,QPoint(authoredCanvas->width()-5,authoredCanvas->height()-5));
+    assert(makePreviewFormObject(authored)->member("Tag",{}).asText()=="authored"&&authored.eventResult("OnDblClick")->cancelled&&authored.close());
+}
+
 void testComboActivation(QSqlDatabase db,QByteArray layout) {
     using namespace linaccess;
     QSqlQuery query(db);
@@ -423,6 +519,7 @@ End
 End
 )FORM";
     testComboActivation(db,layout);
+    testListDoubleClick(db);
     AccessFormPreview form("value list",layout,{},db); form.show(); form.activateWindow(); QApplication::processEvents();
     auto root=makePreviewFormObject(form); auto control=root->member("Controls",{VbaValue::string("pick")}).object;
     auto* combo=form.findChild<QComboBox*>("access-control-pick"); assert(combo); combo->setFocus();

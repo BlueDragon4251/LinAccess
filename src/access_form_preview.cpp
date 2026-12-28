@@ -879,6 +879,7 @@ public:
         if (key == "caption") return makePreviewFormObject(preview_)->member("Caption",{});
         if (key == "tag") return makePreviewFormObject(preview_)->member("Tag",{});
         if(key=="onundo")return makePreviewFormObject(preview_)->member("OnUndo",{});
+        if(key=="ondblclick")return makePreviewFormObject(preview_)->member("OnDblClick",{});
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") return makePreviewFormObject(preview_)->member("DateGrouping",{});
         if (key=="recordsettype" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="orderby" || key=="orderbyon" || key=="currentrecord" || key=="visible" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") return makePreviewFormObject(preview_)->member(key.toStdString(),{});
         if (key == "recordsource") return linaccess::VbaValue::string(preview_.layout_.recordSource.toUtf8().toStdString());
@@ -896,6 +897,7 @@ public:
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") {makePreviewFormObject(preview_)->assign("DateGrouping",value);return;}
         if (key=="recordsource") {makePreviewFormObject(preview_)->assign("RecordSource",value);return;}
         if(key=="onundo"){makePreviewFormObject(preview_)->assign("OnUndo",value);return;}
+        if(key=="ondblclick"){makePreviewFormObject(preview_)->assign("OnDblClick",value);return;}
         if (key == "recordsettype" || key == "dataentry" || key == "modal" || key == "popup" || key == "orderby" || key == "orderbyon" || key == "visible" || key == "caption" || key=="tag" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") { makePreviewFormObject(preview_)->assign(key.toUtf8().toStdString(),value); return; }
         if (key == "selheight" || key == "name" || key == "recordsource" || key == "newrecord" || key == "currentrecord" || key=="openargs")
             throw linaccess::VbaRuntimeError(438,"Form property is read-only");
@@ -1275,7 +1277,7 @@ private:
     std::vector<bool> moduleScopes_;
     static bool recordProperty(std::string_view name) {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
-        return key=="onundo" || key=="recordsource" || key=="recordsettype" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
+        return key=="ondblclick" || key=="onundo" || key=="recordsource" || key=="recordsettype" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
     }
     bool instanceScope() const { return moduleScopes_.empty() || moduleScopes_.back(); }
     void requireInstance() const { if (!instanceScope()) throw linaccess::VbaRuntimeError(438,"Me is unavailable in a standard module"); }
@@ -1543,6 +1545,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     }
     auto* canvas = new AccessSectionCanvas(pixels(layout_.width),std::move(sectionBackgrounds),scroll);
     canvas->setObjectName("access-form-canvas");
+    if(layout_.kind==linaccess::AccessDocumentKind::Form)canvas->installEventFilter(this);
     canvas->setAutoFillBackground(true);
     canvas->setBackgroundRole(QPalette::Window);
     if (layout_.kind==linaccess::AccessDocumentKind::Report) {
@@ -5030,6 +5033,19 @@ void AccessFormPreview::keyReleaseEvent(QKeyEvent* event) {
 bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     if (auto* document=dynamic_cast<AccessFormPreview*>(watched); document && document!=this
         && (event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease)) return QDialog::eventFilter(watched,event);
+    // The canvas is filtered exclusively for its blank-area action.
+    // Forwarded keyboard/focus events belong to the existing control/form
+    // path; intercepting them here would dispatch the same key twice.
+    if(watched->objectName()=="access-form-canvas"){
+        if(event->type()==QEvent::MouseButtonDblClick&&layout_.kind==linaccess::AccessDocumentKind::Form){
+            const auto* mouse=static_cast<QMouseEvent*>(event);const auto* canvas=qobject_cast<QWidget*>(watched);
+            if(canvas&&mouse->button()==Qt::LeftButton&&!canvas->childAt(mouse->position().toPoint())&&opened_&&!closed_&&!openCancelled_&&!loading_&&!layout_.events.value("ondblclick").trimmed().isEmpty()){
+                ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                (void)formEvent("OnDblClick","Form_DblClick");return true;
+            }
+        }
+        return QDialog::eventFilter(watched,event);
+    }
     if (event->type()==QEvent::Shortcut) {
         if(auto* label=qobject_cast<QLabel*>(watched);label && label->buddy()) {
             ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
@@ -5060,7 +5076,26 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     if (event->type()==QEvent::MouseButtonDblClick) {
         const auto binding=watched->property("la_access_dblclick").toString();
         if (!binding.isEmpty()) {
-            const auto result=runControlBinding(watched->property("la_access_control_name").toString(),"DblClick",binding);
+            const auto* mouse=static_cast<QMouseEvent*>(event);
+            // Access 2003 defines DblClick as two left-button clicks in
+            // Form view. Other buttons must not run an action binding.
+            if(mouse->button()!=Qt::LeftButton||layout_.kind!=linaccess::AccessDocumentKind::Form||closed_||openCancelled_||loading_)
+                return QDialog::eventFilter(watched,event);
+            const auto name=watched->property("la_access_control_name").toString();
+            if(auto* list=dynamic_cast<AccessListBox*>(controls_.value(name.toCaseFolded()).data())){
+                // The first click must have established the row before a
+                // single-selection drill-down can act on its Value. Never
+                // synthesize a selection or use an old row for blank space,
+                // canceled validation or a different double-click target.
+                if(watched!=list->viewport()||list->property("la_access_input_readonly").toBool())return true;
+                const auto hit=list->indexAt(mouse->position().toPoint());
+                if(!hit.isValid()||pendingControls_.contains(name)||list->property("la_insert_rejected").toBool())return true;
+                if(!list->multiSelectMode()&&(!list->rowSelected(hit.row())||list->currentIndex().row()!=hit.row()))return true;
+                ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                (void)runControlBinding(name,"DblClick",binding);
+                return true; // No second native list action after its binding.
+            }
+            const auto result=runControlBinding(name,"DblClick",binding);
             if (result.cancelled || failed(result)) return true;
         }
     }

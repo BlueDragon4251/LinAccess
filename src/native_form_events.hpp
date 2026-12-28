@@ -3,7 +3,7 @@
 #include <QMap>
 namespace linaccess {
 inline const QStringList& nativeFormMacroEvents() {
-    static const QStringList events{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnUndo","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"};return events;
+    static const QStringList events{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnUndo","OnDblClick","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"};return events;
 }
 inline const QStringList& nativeFieldMacroEvents() {
     static const QStringList events{"OnClick","OnDblClick","OnChange","OnUndo","BeforeUpdate","AfterUpdate","OnMouseDown","OnMouseUp","OnMouseMove","OnKeyDown","OnKeyPress","OnKeyUp"};return events;

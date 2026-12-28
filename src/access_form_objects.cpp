@@ -83,11 +83,14 @@ QList<QAction*> commandActions(QWidget* bar) {
 }
 QString text(std::string_view value) { return QString::fromUtf8(value.data(),value.size()); }
 std::string bytes(const QString& value) { return value.toUtf8().toStdString(); }
-QString undoBindingValue(const linaccess::VbaValue& value) {
+QString eventBindingValue(const QString& property,const linaccess::VbaValue& value) {
     const auto scalar=linaccess::scalarVbaValue(value);
-    if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null OnUndo");
+    if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null event binding");
     const auto binding=text(linaccess::coerceVbaModuleValue(scalar,"string").asText());
-    return linaccess::nativeEventOverrides(QJsonObject{{"OnUndo",binding}},QStringList{"OnUndo"}).value("OnUndo");
+    return linaccess::nativeEventOverrides(QJsonObject{{property,binding}},QStringList{property}).value(property);
+}
+bool dynamicDblClickControl(const linaccess::AccessVisualControl& definition) {
+    return definition.optionGroupIndex<0&&(definition.type=="TextBox"||definition.type=="ListBox"||definition.type=="CommandButton"||definition.type=="Label");
 }
 qsizetype ordinal(const linaccess::VbaValue& value,qsizetype count) {
     const auto index = linaccess::sqlFieldValue(value,"INTEGER").toLongLong();
@@ -211,6 +214,13 @@ public:
             const auto row=listRowIndex(args[0],list->rowCount());
             if(key=="selected") return linaccess::VbaValue::logical(list->rowSelected(row));
             return linaccess::qtFieldValue(list->boundData(row),widget->property("la_row_bound_type").toString());
+        }
+        if(key=="ondblclick") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnDblClick takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnDblClick requires a form control");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&dynamicDblClickControl(definition))
+                return linaccess::VbaValue::string(bytes(definition.onDblClick));
+            throw linaccess::VbaRuntimeError(438,"OnDblClick control unsupported");
         }
         if(key=="onundo") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnUndo takes no arguments");
@@ -670,9 +680,21 @@ public:
             (void)validationDefinition();
             throw linaccess::VbaRuntimeError(383,"Imported control validation properties are read-only");
         }
+        if(key=="ondblclick") {
+            const QPointer<QWidget> initial(widget);
+            const auto binding=eventBindingValue("OnDblClick",value);auto& current=checked();widget=control();
+            if(widget!=initial||current.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnDblClick requires an available form control");
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)throw linaccess::VbaRuntimeError(3251,"OnDblClick cannot change in the current record context");
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&dynamicDblClickControl(definition)){
+                definition.onDblClick=binding;
+                const auto update=[&](QWidget* target){target->setProperty("la_access_dblclick",binding);target->setProperty("la_access_control_name",name_);target->installEventFilter(&current);};
+                update(widget);if(auto* list=dynamic_cast<AccessListBox*>(widget))update(list->viewport());return;
+            }
+            throw linaccess::VbaRuntimeError(438,"OnDblClick control unsupported");
+        }
         if(key=="onundo") {
             const QPointer<QWidget> initial(widget);
-            const auto binding=undoBindingValue(value);
+            const auto binding=eventBindingValue("OnUndo",value);
             auto& current=checked();widget=control();
             if(widget!=initial||current.layout_.kind!=linaccess::AccessDocumentKind::Form)
                 throw linaccess::VbaRuntimeError(438,"OnUndo requires an available form control");
@@ -1433,6 +1455,10 @@ public:
         }
         if (key == "name") return linaccess::VbaValue::string(bytes(preview.formName_));
         if (key == "tag") return linaccess::VbaValue::string(bytes(preview.property("la_access_tag").toString()));
+        if(key=="ondblclick"){
+            if(report_)throw linaccess::VbaRuntimeError(438,"OnDblClick requires a form");
+            return linaccess::VbaValue::string(bytes(preview.layout_.events.value("ondblclick")));
+        }
         if(key=="onundo") {
             if(report_)throw linaccess::VbaRuntimeError(438,"OnUndo requires a form");
             return linaccess::VbaValue::string(bytes(preview.layout_.events.value("onundo")));
@@ -1546,7 +1572,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -1572,9 +1598,15 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
+        if(key=="ondblclick"){
+            if(report_)throw linaccess::VbaRuntimeError(438,"OnDblClick requires a form");
+            const auto binding=eventBindingValue("OnDblClick",value);auto& current=checked();
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)throw linaccess::VbaRuntimeError(3251,"OnDblClick cannot change in the current record context");
+            if(binding.isEmpty())current.layout_.events.remove("ondblclick");else current.layout_.events.insert("ondblclick",binding);return;
+        }
         if(key=="onundo"){
             if(report_)throw linaccess::VbaRuntimeError(438,"OnUndo requires a form");
-            const auto binding=undoBindingValue(value);auto& current=checked();
+            const auto binding=eventBindingValue("OnUndo",value);auto& current=checked();
             if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)throw linaccess::VbaRuntimeError(3251,"OnUndo cannot change in the current record context");
             if(binding.isEmpty())current.layout_.events.remove("onundo");
             else current.layout_.events.insert("onundo",binding);
