@@ -807,7 +807,7 @@ public:
         for (qsizetype i=0;i<data_->rows.size();++i) data_->bookmarks.append(data_->nextBookmark++);
         data_->cursors.insert(this);
     }
-    void beginFormRowEdit(const QStringList& columns,const QVariantList& observed,bool allowProjection=false,const QString& membershipPredicate={},const QStringList& stableSortFields={}) {
+    void beginFormRowEdit(const QStringList& columns,const QVariantList& observed,bool allowProjection=false,const QString& membershipPredicate={},const QStringList& stableSortFields={},const QStringList& protectedFields={}) {
         if(!formRow_ || data_->rows.size()!=1 || data_->ids.size()!=1 || data_->ids.first().toLongLong()!=*formRow_ ||
            (!allowProjection&&columns!=data_->columns) || columns.isEmpty() || observed.size()!=columns.size() || !data_->attachmentOrigins.isEmpty())
             throw VbaRuntimeError(3197,"DAO: Form row observation is unavailable or changed");
@@ -827,6 +827,7 @@ public:
             if(!visible.contains(at)||baseline[at].isNull())throw VbaRuntimeError(3251,"DAO: Form row primary key value unavailable");
             protectedKeys.insert(field.toCaseFolded());formKeyNames_.append(field);formKeyFields_.append(quote(field));formKeyValues_.append(baseline[at]);
         }
+        for(const auto& name:protectedFields){(void)column(name);protectedKeys.insert(name.toCaseFolded());}
         for(const auto& name:columns) {
             const auto key=name.toCaseFolded();
             if(!protectedKeys.contains(key)&&!generated.contains(key)&&(!binaryFieldType(data_->types.value(key))||formOwnBinaryField(name)))formWritableFields_.insert(key);
@@ -5294,9 +5295,9 @@ QStringList renameNativeQueryAndDirectSources(QSqlDatabase db,const QString& old
     QStringList repaired;native->renameOwned(VbaValue::string(newName.toStdString()),&repaired);return repaired;
 }
 std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QString& table,qlonglong rowid,
-    const QStringList& columns,const QVariantList& observed,bool allowProjection,const QString& membershipPredicate,const QStringList& stableSortFields) {
+    const QStringList& columns,const QVariantList& observed,bool allowProjection,const QString& membershipPredicate,const QStringList& stableSortFields,const QStringList& protectedFields) {
     auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,rowid);
-    recordset->beginFormRowEdit(columns,observed,allowProjection,membershipPredicate,stableSortFields);return recordset;
+    recordset->beginFormRowEdit(columns,observed,allowProjection,membershipPredicate,stableSortFields,protectedFields);return recordset;
 }
 bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);return native&&native->formFieldWritable(field);

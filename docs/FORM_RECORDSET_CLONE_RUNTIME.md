@@ -465,3 +465,30 @@ A visible Text alias that collides with hidden numeric qty uses physical note
 as the active sort key and refuses altering its position. Numeric changes
 that do not alter the active visible sort or original criteria succeed.
 No complete Access 2003 positioning/event parity is claimed.
+
+## Scoped linked child Recordset edits
+
+A proven native editable flat linked subform may now use direct existing-row
+DAO Edit/Update/CancelUpdate. The child uses the established typed linked
+query and exact physical row buffer; link fields, primary keys and generated
+fields are protected from direct assignment. The parent's persisted complete
+key and source are re-proved even if the child has no widget draft. An
+uncommitted master draft refuses the child DAO buffer. The exact master tuple
+must still exist inside the same protected Update savepoint, along with
+the child query membership, including post-trigger verification.
+
+The master form must not navigate, close or save past a pending separate
+child DAO buffer; it requires explicit Update or CancelUpdate. An unexpected
+master change preserves that buffer rather than loading a different child
+source. Linked DAO AddNew/Delete and direct edits of master forms which
+contain subforms remain outside this slice.
+
+Actual native stored master/subform GUI tests cover protected link fields,
+master draft and navigation/closure refusal, independent peer values,
+a trigger attempting to remove the master (rollback), genuine VBA via
+the parent's Subform.Form.Recordset, and external removal of the persisted
+master during an edit. A second composite BINARY text/integer master fixture
+includes an apostrophe in its key; protected link components, exact
+tuple membership, rollback of deletion of that master and unchanged child of
+the other tuple are verified. No imported missing link definition or Access
+11.0 reference behavior is invented.

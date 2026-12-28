@@ -22,7 +22,7 @@ std::shared_ptr<VbaObject> makeDaoEngine(QSqlDatabase database);
 // never exposes a writable snapshot or selects another row on conflict.
 std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QString& table,qlonglong rowid,
     const QStringList& columns,const QVariantList& observed,bool allowProjection=false,
-    const QString& membershipPredicate={},const QStringList& stableSortFields={});
+    const QString& membershipPredicate={},const QStringList& stableSortFields={},const QStringList& protectedFields={});
 bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field);
 QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor);
 struct DaoFormAddedRow {qlonglong rowid{};QVariantList values;};

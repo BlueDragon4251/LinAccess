@@ -7,6 +7,7 @@
 #include "native_stored_form.hpp"
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QJsonDocument>
 #include <QComboBox>
 #include <QTemporaryDir>
 #include <QTableView>
@@ -779,6 +780,84 @@ End Sub
     aliasClone->member("Close",{});assert(alias.close());peer.close();db.close();
 }
 
+static void testNativeLinkedDaoRecordsetEdit() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("linked-dao.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","linked-dao-form");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","linked-dao-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("CREATE TABLE linked_dao_master(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(sql.exec("CREATE TABLE linked_dao_child(id INTEGER PRIMARY KEY,parent_id INTEGER NOT NULL,note TEXT)"));
+    assert(sql.exec("INSERT INTO linked_dao_master VALUES(1,'first'),(2,'second')"));
+    assert(sql.exec("INSERT INTO linked_dao_child VALUES(1,1,'A1'),(2,1,'A2'),(3,2,'B1')"));
+    assert(sql.exec("CREATE TRIGGER linked_dao_trigger AFTER UPDATE ON linked_dao_child WHEN NEW.note='remove master' BEGIN DELETE FROM linked_dao_master WHERE id=NEW.parent_id; END"));
+    assert(sql.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));sql.finish();
+    const QJsonObject childDef{{"table","linked_dao_child"},{"fields",QJsonArray{"id","parent_id","note"}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}};
+    sql.prepare("INSERT INTO _la_objects VALUES('form','DAO child',?)");sql.addBindValue(QString::fromUtf8(QJsonDocument(childDef).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    const QJsonObject linkedControl{{"type","Subform"},{"name","LinkedDAO"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","DAO child"},{"link_master_field","id"},{"link_child_field","parent_id"},{"link_edit_existing",true}};
+    const auto packet=nativeStoredForm("DAO master form",QJsonObject{{"table","linked_dao_master"},{"fields",QJsonArray{"id","label"}},{"controls",QJsonArray{linkedControl}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);
+    const QByteArray code=R"VBA(Sub ChildEditViaVba()
+Dim r As DAO.Recordset
+Set r=Me.Controls("LinkedDAO").Form.Recordset
+r.Edit
+r!note="VBA child"
+r.Update
+End Sub
+)VBA";
+    AccessFormPreview parent(packet.name,packet.layout,code,db);parent.show();QApplication::processEvents();
+    auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-LinkedDAO"));
+    auto* selector=parent.findChild<QComboBox*>("access-record-selector");
+    assert(child&&child->hasDataSource()&&selector&&selector->currentIndex()==1);
+    auto parentRoot=makePreviewFormObject(parent),childRoot=makePreviewFormObject(*child),live=childRoot->member("Recordset",{}).object,clone=childRoot->member("RecordsetClone",{}).object;
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Linked DAO expected %d, got %d",expected,actual);assert(actual==expected);};
+    const auto verify=[&](int id,int master,const QString& note) {
+        other.prepare("SELECT parent_id,note FROM linked_dao_child WHERE id=?");other.addBindValue(id);
+        assert(other.exec()&&other.next()&&other.value(0).toInt()==master&&other.value(1).toString()==note);other.finish();
+    };
+    live->member("FindFirst",{VbaValue::string("id=1")});clone->member("FindFirst",{VbaValue::string("id=1")});
+    assert(live->item("parent_id").asNumber()==1&&childRoot->item("note").asText()=="A1");
+    parentRoot->objectMember("label",{}).object->assign("Value",VbaValue::string("pending master"));
+    error(2501,[&]{live->member("Edit",{});});parentRoot->member("Undo",{});
+    live->member("Edit",{});assert(!live->member("Fields",{VbaValue::string("parent_id")}).object->member("DataUpdatable",{}).truthy());
+    error(3164,[&]{live->assignItem("parent_id",VbaValue::longInteger(2));});
+    live->assignItem("note",VbaValue::string("pending link"));
+    selector->setCurrentIndex(2);assert(selector->currentIndex()==1&&live->item("note").asText()=="pending link"&&childRoot->item("note").asText()=="A1");
+    assert(!parent.close());verify(1,1,"A1");live->member("Update",{});verify(1,1,"pending link");assert(clone->item("note").asText()=="pending link");
+    live->member("Edit",{});live->assignItem("note",VbaValue::string("remove master"));
+    error(3251,[&]{live->member("Update",{});});verify(1,1,"pending link");
+    assert(other.exec("SELECT count(*) FROM linked_dao_master WHERE id=1")&&other.next()&&other.value(0).toInt()==1);other.finish();
+    live->member("CancelUpdate",{});
+    std::vector<VbaValue> none;const auto viaVba=parent.executeProcedure("ChildEditViaVba",none);assert(viaVba.status==VbaExecutionStatus::Completed);
+    verify(1,1,"VBA child");verify(2,1,"A2");verify(3,2,"B1");
+    selector->setCurrentIndex(2);assert(selector->currentIndex()==2&&childRoot->item("note").asText()=="B1");
+    live->member("Edit",{});live->assignItem("note",VbaValue::string("missing master"));
+    assert(other.exec("DELETE FROM linked_dao_master WHERE id=2"));other.finish();
+    error(3420,[&]{live->member("Update",{});});verify(3,2,"B1");live->member("CancelUpdate",{});
+    error(3420,[&]{live->member("Edit",{});});assert(other.exec("INSERT INTO linked_dao_master VALUES(2,'second')"));other.finish();
+    parentRoot->member("Requery",{});clone->member("Close",{});assert(parent.close());
+    // A composite, quoted text master key is checked by exact physical
+    // tuple, not by an ambiguous label or partial key.
+    assert(sql.exec("CREATE TABLE linked_text_master(k TEXT NOT NULL COLLATE BINARY,n INTEGER NOT NULL,PRIMARY KEY(k,n))"));
+    assert(sql.exec("CREATE TABLE linked_text_child(id INTEGER PRIMARY KEY,parent_k TEXT NOT NULL COLLATE BINARY,parent_n INTEGER NOT NULL,note TEXT)"));
+    assert(sql.exec("INSERT INTO linked_text_master VALUES('O''Brien',1),('O''Brien',2)"));
+    assert(sql.exec("INSERT INTO linked_text_child VALUES(1,'O''Brien',1,'one'),(2,'O''Brien',2,'two')"));
+    assert(sql.exec("CREATE TRIGGER linked_text_trigger AFTER UPDATE ON linked_text_child WHEN NEW.note='remove exact master' BEGIN DELETE FROM linked_text_master WHERE k=NEW.parent_k AND n=NEW.parent_n; END"));sql.finish();
+    const QJsonObject textChildDef{{"table","linked_text_child"},{"fields",QJsonArray{"id","parent_k","parent_n","note"}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}};
+    sql.prepare("INSERT INTO _la_objects VALUES('form','DAO text child',?)");sql.addBindValue(QString::fromUtf8(QJsonDocument(textChildDef).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    const QJsonObject textControl{{"type","Subform"},{"name","LinkedText"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","DAO text child"},{"link_master_field","k;n"},{"link_child_field","parent_k;parent_n"},{"link_edit_existing",true}};
+    const auto textPacket=nativeStoredForm("DAO text master",QJsonObject{{"table","linked_text_master"},{"fields",QJsonArray{"k","n"}},{"controls",QJsonArray{textControl}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);
+    AccessFormPreview textMaster(textPacket.name,textPacket.layout,textPacket.code,db);textMaster.show();QApplication::processEvents();
+    auto* textChild=dynamic_cast<AccessFormPreview*>(textMaster.findChild<QWidget*>("access-control-LinkedText"));
+    assert(textChild&&textChild->hasDataSource());auto textRoot=makePreviewFormObject(*textChild),textLive=textRoot->member("Recordset",{}).object;
+    assert(textLive->member("RecordCount",{}).asNumber()==1&&textLive->item("parent_k").asText()=="O'Brien"&&textLive->item("parent_n").asNumber()==1);
+    textLive->member("Edit",{});error(3164,[&]{textLive->assignItem("parent_k",VbaValue::string("wrong"));});error(3164,[&]{textLive->assignItem("parent_n",VbaValue::longInteger(2));});
+    textLive->assignItem("note",VbaValue::string("remove exact master"));error(3251,[&]{textLive->member("Update",{});});
+    assert(other.exec("SELECT count(*) FROM linked_text_master")&&other.next()&&other.value(0).toInt()==2);other.finish();
+    textLive->assignItem("note",VbaValue::string("text tuple saved"));textLive->member("Update",{});
+    assert(other.exec("SELECT parent_k,parent_n,note FROM linked_text_child ORDER BY id")&&other.next()&&other.value(0).toString()=="O'Brien"&&other.value(1).toInt()==1&&other.value(2).toString()=="text tuple saved"&&other.next()&&other.value(1).toInt()==2&&other.value(2).toString()=="two");other.finish();
+    assert(textMaster.close());peer.close();db.close();
+}
+
 static void testNativeLiveRecordsetDelete() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-delete.sqlite");
@@ -1048,6 +1127,7 @@ int main(int argc,char** argv) {
     testNativeLiveQueryRecordsetEdit();
     testNativeParameterizedQueryRecordsetEdit();
     testNativeFullQueryRecordsetLifecycle();
+    testNativeLinkedDaoRecordsetEdit();
     testWholeRecordValidation(db);
     testGoToRecordBoundaries(db);
     {

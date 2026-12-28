@@ -748,7 +748,7 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
     if(formRecordsetDeletedOrdinal_)throw VbaRuntimeError(3167,"Current form Recordset row was deleted");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||(!adding&&!layout_.allowEdits)||(adding&&!layout_.allowAdditions)||
-       !directTable_||layout_.dataEntry||linkedSubform_||!subforms_.isEmpty()||dataTruncated_||
+       !directTable_||layout_.dataEntry||(linkedSubform_&&(!queryEdit||adding||!linkedSubform_->editExisting||!linkedValue_))||!subforms_.isEmpty()||dataTruncated_||
        currentRecordIndex_<0||(!adding&&currentRecordIndex_==0)||(adding&&currentRecordIndex_==0&&!recordRows_.isEmpty())||
        currentRecordIndex_>recordRows_.size()||rowIds_.size()!=recordRows_.size()||saving_||loading_||navigating_||
        refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
@@ -757,7 +757,7 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
         throw VbaRuntimeError(3251,"Direct form Recordset AddNew requires an unfiltered unordered bounded form source");
     if(dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
         throw VbaRuntimeError(2501,"Save or undo the form's control draft before editing its Recordset");
-    checkPhysicalRecordSource();
+    checkPhysicalRecordSource(linkedSubform_.has_value());
     if(layout_.nativeQueryUpdateOnly) {
         if((adding||!queryEdit)&&(filterOn_||orderByOn_))
             throw VbaRuntimeError(3251,"Form DAO query AddNew/Delete requires a source without additional form filter/order");
@@ -814,8 +814,21 @@ void AccessFormPreview::beginLiveRecordsetEdit() {
             stableSortFields.append(schema.fieldName(item.first));
         }
     }
+    QStringList protectedFields;
+    if(linkedSubform_) {
+        const auto& link=*linkedSubform_;QStringList masterPredicates;
+        if(!linkedValue_||linkedValue_->size()!=link.pairs.size())throw VbaRuntimeError(3420,"Linked DAO master proof unavailable");
+        for(int i=0;i<link.pairs.size();++i) {
+            const auto& pair=link.pairs[i];auto literal=linkedValue_->at(i).toString();
+            if(pair.text){literal.replace("'","''");literal="'"+literal+"'";}
+            masterPredicates.append(sqlIdentifier(pair.master)+" COLLATE BINARY IS "+literal);
+            protectedFields.append(pair.child);
+        }
+        const auto master="EXISTS(SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+masterPredicates.join(" AND ")+")";
+        membershipPredicate=membershipPredicate.isEmpty()?master:"("+membershipPredicate+") AND "+master;
+    }
     auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly,
-        membershipPredicate,stableSortFields);
+        membershipPredicate,stableSortFields,protectedFields);
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=false;
 }
 void AccessFormPreview::beginLiveRecordsetAdd() {
@@ -3274,7 +3287,7 @@ void AccessFormPreview::loadRecord() {
             if(values.size()==link.pairs.size())master=values;
         }
         if(child->linkedValue_!=master) {
-            if(child->dirty_) {child->status_->setText("Hauptdatensatz geändert: Entwurf erhalten; zum ursprünglichen Datensatz zurückkehren oder Änderung rückgängig machen.");continue;}
+            if(child->dirty_||child->formRecordsetEditor_) {child->status_->setText("Hauptdatensatz geändert: Entwurf erhalten; zum ursprünglichen Datensatz zurückkehren oder Änderung rückgängig machen.");continue;}
             child->linkedValue_=master;
             if(link.editExisting)for(int i=0;i<link.pairs.size();++i)child->recordParameters_->values[link.pairs[i].parameter]=master?master->at(i):QVariant{};
             child->loadRecords();
@@ -3457,15 +3470,17 @@ QString AccessFormPreview::physicalRowIdentity() const {
     }
     throw linaccess::VbaRuntimeError(3251,"Form physical row identity is unavailable");
 }
-void AccessFormPreview::checkPhysicalRecordSource() const {
+void AccessFormPreview::checkPhysicalRecordSource(bool forceLinkedDaoProof) const {
     if(!db_.isOpen()) throw linaccess::VbaRuntimeError(3420,"Form source connection is closed");
     const auto source=physicalFormTable_;QSqlQuery query(db_);
-    if(linkedSubform_ && linkedSubform_->editExisting && (dirty_ || recordCommandRunning_)) {
+    if(linkedSubform_ && linkedSubform_->editExisting && (dirty_ || recordCommandRunning_ || forceLinkedDaoProof)) {
         const auto& link=*linkedSubform_;
         const auto verified=linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,true,link.addNew,link.deleteExisting);
         if(verified.querySource!=link.querySource || verified.pairs!=link.pairs)throw linaccess::VbaRuntimeError(3420,"Linked key definition changed; reopen the parent");
         const AccessFormPreview* parent=nullptr;for(auto* widget=parentWidget();widget;widget=widget->parentWidget())if((parent=dynamic_cast<const AccessFormPreview*>(widget)))break;
         if(!parent || !parent->dataSourceAvailable_ || parent->layout_.recordSource.trimmed()!=link.masterTable || !linkedValue_)throw linaccess::VbaRuntimeError(3420,"Linked master is unavailable");
+        if(forceLinkedDaoProof&&(parent->dirty_||parent->formRecordsetEditor_||parent->insertionStarted_||!parent->pendingControls_.isEmpty()||!parent->bufferedTextControls_.isEmpty()||!parent->recordFieldEdits_.isEmpty()))
+            throw linaccess::VbaRuntimeError(2501,"Complete the master form draft before DAO child editing");
         const int row=parent->currentRecordIndex_-1;
         if(row<0 || row>=parent->recordRows_.size())throw linaccess::VbaRuntimeError(3420,"Linked master is not persisted");
         QStringList predicates;for(int i=0;i<link.pairs.size();++i) {
@@ -3548,6 +3563,7 @@ bool AccessFormPreview::saveRecord() {
         return false;
     };
     for(auto it=subforms_.cbegin();it!=subforms_.cend();++it)if(auto child=it.value();child && child->linkedSubform_ && child->linkedSubform_->editExisting) {
+        if(child->formRecordsetEditor_)return blocked("Unterformular nicht gespeichert: "+child->formName_+".","DAO-Bearbeitung zuerst mit Update oder CancelUpdate abschließen.");
         const auto before=child->recordWriteSequence_;const bool accepted=!child->recordCommandRunning_ && (!child->dirty_ || child->saveRecord());
         if(child && child->recordWriteSequence_!=before)savedChildren.append(child->formName_);
         if(!accepted)return blocked("Unterformular nicht gespeichert: "+(child?child->formName_:it.key())+".",child && child->status_?child->status_->text():QString{});

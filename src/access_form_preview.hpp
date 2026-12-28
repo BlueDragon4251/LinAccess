@@ -120,7 +120,7 @@ private:
     void initializeControlDefaults(bool unbound);
     bool saveRecord();
     bool saveOwnRecord();
-    void checkPhysicalRecordSource() const;
+    void checkPhysicalRecordSource(bool forceLinkedDaoProof=false) const;
     void checkQueryVisibleRow(const QVariant& id) const;
     QString physicalRowIdentity() const;
     QSet<QString> protectedFormFields() const;
