@@ -2039,7 +2039,7 @@ Begin Section
 Begin TextBox
 Name ="morning"
 ControlSource ="morning"
-DefaultValue ="=Date()"
+DefaultValue ="=DateAdd(\"d\",1,Date())"
 Width =2500
 Height =300
 End
@@ -2088,7 +2088,7 @@ End
     const auto asDate=[](const QString& value){return vbaDateValue(VbaValue::string(value.toStdString())).asNumber();};
     const auto morning=form->item("morning"),moment=form->item("moment"),fixed=form->item("fixed");
     assert(morning.kind==VbaValue::Kind::Date&&moment.kind==VbaValue::Kind::Date&&fixed.kind==VbaValue::Kind::Date);
-    assert(morning.asNumber()>=asDate(before.date().toString(Qt::ISODate))&&morning.asNumber()<=asDate(after.date().toString(Qt::ISODate)));
+    assert(morning.asNumber()>=asDate(before.date().addDays(1).toString(Qt::ISODate))&&morning.asNumber()<=asDate(after.date().addDays(1).toString(Qt::ISODate)));
     assert(moment.asNumber()>=asDate(before.toString("yyyy-MM-dd HH:mm:ss"))&&moment.asNumber()<=asDate(after.toString("yyyy-MM-dd HH:mm:ss")));
     assert(fixed.asNumber()==asDate("2024-02-29")&&!preview.hasUnsavedChanges());
     assert(sql.exec("SELECT count(*) FROM dates")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
@@ -2257,7 +2257,7 @@ End Sub
     number=0; try { root->objectMember("remember",{}).object->member("DefaultValue",{}); } catch(const linaccess::VbaRuntimeError& failure) { number=failure.number; } assert(number==438);
     qty->assign("DefaultValue",VbaValue::numeric(17)); assert(qty->member("DefaultValue",{}).asText()=="17" && root->item("qty").asNumber()==12 && !form.hasUnsavedChanges());
     assert(form.close());
-    auto bad=source; bad.replace("Name =\"txt\"\nControlSource =\"txt\"\nDefaultValue =\"\\\"A😀Z\\\"\"","Name =\"txt\"\nControlSource =\"txt\"\nDefaultValue =\"=DateAdd(\\\"d\\\",1,Now())\"");
+    auto bad=source; bad.replace("Name =\"txt\"\nControlSource =\"txt\"\nDefaultValue =\"\\\"A😀Z\\\"\"","Name =\"txt\"\nControlSource =\"txt\"\nDefaultValue =\"=DLookup(\\\"txt\\\",\\\"records\\\")\"");
     assert(bad!=source);
     AccessFormPreview unsupported("unsupported default expression",bad,code,db); auto failed=makePreviewFormObject(unsupported); auto field=failed->objectMember("txt",{}).object;
     auto* badSelector=unsupported.findChild<QComboBox*>("access-record-selector"); badSelector->setCurrentIndex(0);

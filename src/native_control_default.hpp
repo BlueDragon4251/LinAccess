@@ -38,6 +38,6 @@ inline VbaValue nativeControlDefaultLiteral(QString expression) {
     if(expression.size()>255)throw VbaRuntimeError(5,"Default expression exceeds 255 characters");
     // Reuse the VBA constant scanner/isolated host. No form fields, user
     // functions, database access or other runtime services are available.
-    return evaluateVbaClosedConstantExpression(expression.toUtf8().toStdString());
+    return evaluateVbaClosedDefaultExpression(expression.toUtf8().toStdString());
 }
 }

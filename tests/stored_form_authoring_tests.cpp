@@ -376,9 +376,9 @@ void exerciseAuthoredCalendarDefaults(MainWindow& window,QSqlDatabase db) {
         QTimer::singleShot(0,&window,[&]{
             auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-form-controls-editor");
             auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");auto* add=editor->findChild<QPushButton*>("native-form-controls-add");assert(grid&&add);
-            const QStringList names{"FixedDate","StampDate","ClockTime","NoteText","PureNumber","PureText"},sources{"fixed","stamp","","note","",""},defaults{"=DateSerial(2024,2,29)","Now()","Time()","","=(2+3)*4","=\"A\" & \"B\""};
+            const QStringList names{"FixedDate","StampDate","ClockTime","NoteText","PureNumber","PureText"},sources{"fixed","stamp","","note","",""},defaults{"=DateAdd(\"m\",1,DateSerial(2024,1,31))","Now()","Time()","","=(2+3)*4","=\"A\" & \"B\""};
             for(int i=0;i<names.size();++i){add->click();grid->item(i,1)->setText(names[i]);grid->item(i,3)->setText(sources[i]);grid->item(i,5)->setText(QString::number(240+420*i));grid->item(i,14)->setText(defaults[i]);}
-            grid->item(0,14)->setText("=DateAdd(\"d\",1,Now())");
+            grid->item(0,14)->setText("=DLookup(\"fixed\",\"native_default_dates\")");
             editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
             assert(editor->isVisible()&&editor->findChild<QLabel*>("native-form-controls-status")->text().contains("(3251)"));
             grid->item(0,14)->setText(defaults[0]);
@@ -390,7 +390,7 @@ void exerciseAuthoredCalendarDefaults(MainWindow& window,QSqlDatabase db) {
     const auto stored=loadNativeStoredForm(db,"Native Calendar Defaults");assert(stored);
     const auto layout=parseAccessFormLayout(QString::fromUtf8(stored->layout));
     QMap<QString,QString> expressions;for(const auto& control:layout.controls)expressions.insert(control.name,control.defaultValue);
-    assert(expressions.value("FixedDate")=="=DateSerial(2024,2,29)"&&expressions.value("StampDate")=="Now()"&&expressions.value("ClockTime")=="Time()"&&expressions.value("PureNumber")=="=(2+3)*4"&&expressions.value("PureText")=="=\"A\" & \"B\"");
+    assert(expressions.value("FixedDate")=="=DateAdd(\"m\",1,DateSerial(2024,1,31))"&&expressions.value("StampDate")=="Now()"&&expressions.value("ClockTime")=="Time()"&&expressions.value("PureNumber")=="=(2+3)*4"&&expressions.value("PureText")=="=\"A\" & \"B\"");
     const auto asDate=[](const QString& value){return vbaDateValue(VbaValue::string(value.toStdString())).asNumber();};
     double savedStamp=0;
     for(int reopen=0;reopen<2;++reopen){

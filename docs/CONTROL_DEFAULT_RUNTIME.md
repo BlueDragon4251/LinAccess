@@ -88,9 +88,8 @@ signed integer literals. Clock values are sampled at initialization using
 local civil time; the stored expression is retained on reopen. The existing
 isolated VBA constant-expression scanner/host supports additional scalar
 literal arithmetic, concatenation and known constants with no runtime
-variables, arbitrary functions, database access or side effects. Arbitrary
-expressions such as nested DateAdd calls, form references and user functions
-still refuse. General calculated default dependencies and full Access locale
+variables, arbitrary functions, database access or side effects. A later bounded extension below supports nested calendar functions; form
+references and user-defined functions still refuse. General calculated default dependencies and full Access locale
 and timing behavior remain open.
 
 Actual imported-layout and native designer tests exercise Date/Now, leap-day
@@ -133,3 +132,21 @@ than guessing. Native tests exercise scoped collection identity, out-of-scope
 lookup refusal, actual VBA remapping and persistence of 7 as a new physical
 record while the previous physical record retains 1.
 [Access 2003 Controls collection](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa210660(v=office.11)).
+
+### Closed calendar expressions
+
+A separate explicitly allowlisted default-expression mode now evaluates nested
+native calendar functions (DateAdd, DateDiff, DatePart, DateSerial, TimeSerial,
+date/time conversions, calendar components, Weekday and the local clock).
+It accepts only bounded scalar expressions without object/field/variable
+references, arbitrary user functions or data access. Null calendar results
+remain Null. Compile-time VBA Const, Enum and optional parameter defaults keep
+their existing stricter scanner, with clock/function calls refused as before.
+Native authored DateAdd over DateSerial on January 31 yields February 29 and
+reopens with its expression intact. The imported bound default now samples
+the next local date using DateAdd over Date; the actual saved dates are
+checked independently. The native designer and imported invalid-default test
+still reject DLookup, the core test rejects arbitrary functions, form and
+database references, and the original pending-edit/error behavior is retained.
+No reference-based, arbitrary user-defined or full locale-dependent
+default-expression parity is claimed.

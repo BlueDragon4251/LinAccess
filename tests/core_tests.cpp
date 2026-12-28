@@ -1127,6 +1127,16 @@ void testCalendarFunctions() {
     assert(eval("CStr(DateAdd(\"w\",1,\"2024-03-01\"))").asText()=="2024-03-02");
     assert(eval("CStr(DateAdd(\"d\",1,CDate(-1.25)))").asText()=="06:00:00");
     assert(eval("DateAdd(\"d\",1,Null)").kind==VbaValue::Kind::Null);
+    assert(evaluateVbaClosedDefaultExpression("DateAdd(\"m\",1,DateSerial(2024,1,31))").asText()=="2024-02-29");
+    assert(evaluateVbaClosedDefaultExpression("DateDiff(\"d\",#2024-02-28#,DateSerial(2024,3,1))").asNumber()==2);
+    assert(evaluateVbaClosedDefaultExpression("DatePart(\"m\",DateAdd(\"m\",2,#2024-11-30#))").asNumber()==1);
+    assert(evaluateVbaClosedDefaultExpression("DateAdd(\"d\",1,Null)").kind==VbaValue::Kind::Null);
+    for(const auto* expression:{"DLookup(\"x\",\"y\")","DateAdd(\"d\",1,Me!stamp)","DateAdd(\"d\",1,UserFunction())","Timer()","DateAdd(\"d\",1,CurrentDb.OpenRecordset(\"x\"))"}){
+        int rejected=0;try{(void)evaluateVbaClosedDefaultExpression(expression);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+    }
+    for(const auto* expression:{"DateAdd(\"d\",1,#2024-01-01#)","Date()","Now()"}){
+        int rejected=0;try{(void)evaluateVbaClosedConstantExpression(expression);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+    }
     assert(eval("CStr(DateSerial(Day:=0,Year:=2024,Month:=3))").asText()=="2024-02-29");
     assert(eval("CStr(DateSerial(2024,14,1))").asText()=="2025-02-01");
     assert(eval("CStr(TimeSerial(12-6,-15,0))").asText()=="05:45:00");

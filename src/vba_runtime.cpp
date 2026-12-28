@@ -507,10 +507,15 @@ VbaCompareMode moduleCompareMode(std::string_view module) {
     return mode;
 }
 using ConstantTypes=std::unordered_map<std::string,std::string>;
-VbaValue constantExpression(const std::string& expression,const VbaVariables& values,VbaCompareMode mode,const ConstantTypes& types={}) {
+VbaValue constantExpression(const std::string& expression,const VbaVariables& values,VbaCompareMode mode,const ConstantTypes& types={},bool controlDefault=false) {
     static const std::regex number(R"((?:&[Hh][0-9A-Fa-f]+|&[Oo][0-7]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?)[%&!#@]?)");
     const auto word=[](unsigned char ch) { return std::isalnum(ch) || ch=='_' || ch>=128; };
     const std::unordered_set<std::string> operators{"not","and","or","xor","eqv","imp","mod","like"};
+    // Only closed form defaults may call this explicit calendar whitelist.
+    // The compile-time Const/Enum/Optional argument scanner is unchanged.
+    static const std::unordered_set<std::string> defaultFunctions{
+        "date","time","now","dateserial","timeserial","dateadd","datediff","datepart",
+        "year","month","day","hour","minute","second","weekday","cdate","datevalue","timevalue"};
     for(std::size_t i=0;i<expression.size();) {
         const auto ch=static_cast<unsigned char>(expression[i]);
         if(std::isspace(ch)) { ++i; continue; }
@@ -541,15 +546,17 @@ VbaValue constantExpression(const std::string& expression,const VbaVariables& va
                 if(values.contains(qualified)) { name=qualified; i=end; }
             }
             if(i<expression.size() && !vbaIdentifierType(std::string_view(expression).substr(0,i+1)).empty()) ++i;
-            if(name=="date" || name=="time" || name=="now" || name=="timer") throw VbaRuntimeError(3251,"Clock reads are not constant expressions");
             auto next=i; while(next<expression.size() && std::isspace(static_cast<unsigned char>(expression[next]))) ++next;
+            if(controlDefault && next<expression.size() && expression[next]=='(' && defaultFunctions.contains(name))continue;
+            if(controlDefault && name=="null" && (next==expression.size() || expression[next]!='('))continue;
+            if(name=="date" || name=="time" || name=="now" || name=="timer") throw VbaRuntimeError(3251,"Clock reads are not constant expressions");
             if((next<expression.size() && expression[next]=='(' && !operators.contains(name))
                 || (!values.contains(name) && name!="true" && name!="false" && !operators.contains(name)
                     && !name.starts_with("vb") && !name.starts_with("ac") && !name.starts_with("db")))
                 throw VbaRuntimeError(3251,"Constant expressions require literals, known constants and operators");
             continue;
         }
-        if(std::string("+-*/\\^&()=<>").find(static_cast<char>(ch))==std::string::npos) throw VbaRuntimeError(3251,"Unsupported constant expression token");
+        if((!controlDefault || ch!=',') && std::string("+-*/\\^&()=<>").find(static_cast<char>(ch))==std::string::npos) throw VbaRuntimeError(3251,"Unsupported constant expression token");
         ++i;
     }
     ConstantExpressionHost host;
@@ -567,7 +574,7 @@ VbaValue constantExpression(const std::string& expression,const VbaVariables& va
         return key;
     };
     auto value=evaluateVbaExpression(expression,host,values,resolver,nullptr,mode);
-    if(value.kind==VbaValue::Kind::Null || value.kind==VbaValue::Kind::Empty || value.kind==VbaValue::Kind::Error
+    if((!controlDefault && value.kind==VbaValue::Kind::Null) || value.kind==VbaValue::Kind::Empty || value.kind==VbaValue::Kind::Error
         || value.kind==VbaValue::Kind::Object || value.kind==VbaValue::Kind::Missing || isVbaArray(value))
         throw VbaRuntimeError(3251,"Only scalar non-Null constants are implemented");
     if(value.kind==VbaValue::Kind::Number && !std::isfinite(value.number)) throw VbaRuntimeError(6,"Constant overflow");
@@ -2016,6 +2023,10 @@ VbaValue materializeAutomaticVbaObject(VbaValue& value,std::string_view type,Vba
 }
 VbaValue evaluateVbaClosedConstantExpression(std::string_view expression) {
     return constantExpression(std::string(expression),{},VbaCompareMode::Binary);
+}
+VbaValue evaluateVbaClosedDefaultExpression(std::string_view expression) {
+    if(expression.size()>1020)throw VbaRuntimeError(5,"Default expression exceeds bounded UTF-8 length");
+    return constantExpression(std::string(expression),{},VbaCompareMode::Binary,{},true);
 }
 VbaValue coerceVbaModuleValue(const VbaValue& value,std::string_view type) {
     if(type.ends_with("()")) {
