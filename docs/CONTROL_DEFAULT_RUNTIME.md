@@ -219,3 +219,29 @@ refusals. This extends only the supported same-form earlier TextBox
 scope, not cross-form default lookup, arbitrary runtime expressions or
 Windows Access 11.0 event/reference equivalence. See the [Access 2003
 DefaultValue documentation](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195837(v=office.11)).
+
+## Owned table scalar default expressions
+
+Native field DefaultValue accepts an isolated, deterministic subset of
+Access arithmetic, comparison, concatenation, numeric conversion, and
+scalar string functions on numeric, Boolean, Currency, Text and Memo
+fields. A deterministic expression is converted to the exact supported
+field value, checked, and stored as a safe literal SQL default. The
+original authored expression is retained in owned metadata, including
+its original leading equals sign and spelling. Reading metadata proves
+the stored literal agrees with the evaluated expression; it never
+executes arbitrary SQL from the expression. Field editing, unrelated
+property migration and table copies preserve that source. Clearing or
+replacing the expression replaces its metadata; changing its field type
+requires clearing the calculated default first.
+
+The calculation cannot read other fields, user functions, tables, forms,
+domain aggregates, random values, clock or implicit calendar functions.
+Existing bounded Date/Now/Time/DateAdd and literal Date behavior remains
+independent. New DAO Recordset.AddNew, SQL INSERT, datasheet and bound
+form buffers inherit the same actual typed value. This is a bounded
+native implementation, not a claim of all Access 11 expression or
+locale parity.
+
+[Access 2003 DefaultValue property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195837(v=office.11))
+and [DAO Field.DefaultValue](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/field-defaultvalue-property-dao).

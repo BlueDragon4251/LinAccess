@@ -507,7 +507,7 @@ VbaCompareMode moduleCompareMode(std::string_view module) {
     return mode;
 }
 using ConstantTypes=std::unordered_map<std::string,std::string>;
-VbaValue constantExpression(const std::string& expression,const VbaVariables& values,VbaCompareMode mode,const ConstantTypes& types={},bool controlDefault=false) {
+VbaValue constantExpression(const std::string& expression,const VbaVariables& values,VbaCompareMode mode,const ConstantTypes& types={},bool controlDefault=false,bool tableDefault=false) {
     static const std::regex number(R"((?:&[Hh][0-9A-Fa-f]+|&[Oo][0-7]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?)[%&!#@]?)");
     const auto word=[](unsigned char ch) { return std::isalnum(ch) || ch=='_' || ch>=128; };
     const std::unordered_set<std::string> operators{"not","and","or","xor","eqv","imp","mod","like"};
@@ -516,6 +516,14 @@ VbaValue constantExpression(const std::string& expression,const VbaVariables& va
     static const std::unordered_set<std::string> defaultFunctions{
         "date","time","now","dateserial","timeserial","dateadd","datediff","datepart",
         "year","month","day","hour","minute","second","weekday","cdate","datevalue","timevalue",
+        "cstr","cint","clng","ccur","csng","cdbl","cbool","cbyte","cdec",
+        "abs","sgn","int","fix","round","len","left","right","mid","trim","ltrim","rtrim",
+        "ucase","lcase","replace","instr","instrrev","isnull","isnumeric","iif","nz"};
+    // Table scalar expressions are folded to a proven literal. Exclude all
+    // calendar reads and date parsing/conversion functions that could depend
+    // on the current clock or year; dynamic owned Date defaults have their
+    // separate checked SQL implementation.
+    static const std::unordered_set<std::string> tableDefaultFunctions{
         "cstr","cint","clng","ccur","csng","cdbl","cbool","cbyte","cdec",
         "abs","sgn","int","fix","round","len","left","right","mid","trim","ltrim","rtrim",
         "ucase","lcase","replace","instr","instrrev","isnull","isnumeric","iif","nz"};
@@ -550,7 +558,7 @@ VbaValue constantExpression(const std::string& expression,const VbaVariables& va
             }
             if(i<expression.size() && !vbaIdentifierType(std::string_view(expression).substr(0,i+1)).empty()) ++i;
             auto next=i; while(next<expression.size() && std::isspace(static_cast<unsigned char>(expression[next]))) ++next;
-            if(controlDefault && next<expression.size() && expression[next]=='(' && defaultFunctions.contains(name))continue;
+            if(controlDefault && next<expression.size() && expression[next]=='(' && (tableDefault?tableDefaultFunctions:defaultFunctions).contains(name))continue;
             if(controlDefault && name=="null" && (next==expression.size() || expression[next]!='('))continue;
             if(name=="date" || name=="time" || name=="now" || name=="timer") throw VbaRuntimeError(3251,"Clock reads are not constant expressions");
             if((next<expression.size() && expression[next]=='(' && !operators.contains(name))
@@ -2030,6 +2038,10 @@ VbaValue evaluateVbaClosedConstantExpression(std::string_view expression) {
 VbaValue evaluateVbaClosedDefaultExpression(std::string_view expression) {
     if(expression.size()>1020)throw VbaRuntimeError(5,"Default expression exceeds bounded UTF-8 length");
     return constantExpression(std::string(expression),{},VbaCompareMode::Binary,{},true);
+}
+VbaValue evaluateVbaTableDefaultExpression(std::string_view expression) {
+    if(expression.size()>1020)throw VbaRuntimeError(5,"Table default expression exceeds bounded UTF-8 length");
+    return constantExpression(std::string(expression),{},VbaCompareMode::Binary,{},true,true);
 }
 VbaValue evaluateVbaBoundDefaultExpression(std::string_view expression,const VbaVariables& values) {
     if(expression.size()>4096||values.size()>64)throw VbaRuntimeError(5,"Default reference expression exceeds bounded length");

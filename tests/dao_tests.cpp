@@ -4761,6 +4761,57 @@ void testNativeDateRelations() {
     assert(sql.exec("CREATE TABLE LegacyDateParent(KeyValue DATETIME NOT NULL UNIQUE)"));const QJsonArray metadata{QJsonObject{{"name","KeyValue"},{"source_type","DATETIME"},{"source_origin","DAO_NATIVE"},{"native_attributes",1},{"native_required",true}}};sql.prepare("INSERT INTO _la_table_schema VALUES('LegacyDateParent',?)");sql.addBindValue(QJsonDocument(metadata).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();assert(!linaccess::nativeFieldHasCanonicalDateStorage(db,"LegacyDateParent","KeyValue"));auto unsupported=relation("LegacyDateMapping","LegacyDateParent");error([&] {database->member("Relations",{}).object->member("Append",{VbaValue::reference(unsupported)});},3251);assert(database->member("Relations",{}).object->member("Count",{}).asNumber()==0);
 }
 
+void testNativeCalculatedTableDefaults() {
+    using namespace linaccess;
+    QTemporaryDir tmp;assert(tmp.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-calculated-defaults");db.setDatabaseName(tmp.filePath("calculated.linaccess"));assert(db.open());
+    auto dao=makeDaoDatabase(db);auto builder=dao->member("CreateTableDef",{VbaValue::string("CalculatedRows")}).object;
+    const auto add=[&](const char* name,int type,const char* expression){
+        auto field=builder->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::integer(type==10?20:0)}).object;
+        if(QString(name)=="ID")field->assign("Attributes",VbaValue::longInteger(16));
+        if(expression){field->assign("DefaultValue",VbaValue::string(expression));assert(field->member("DefaultValue",{}).asText()==expression);}
+        builder->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    };
+    add("ID",4,nullptr);add("Qty",4,"= 2 * (3+4)");add("Price",5,R"DEF(CCur("12.34") + CCur("0.0001"))DEF");
+    add("Label",10,R"DEF("O'Brien-" & CStr(4))DEF");add("Active",1,"2 > 1");add("Optional",4,"IIf(True,Null,7)");add("Ratio",6,"Round(1.2345,2)");
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(builder)});
+    auto table=dao->member("TableDefs",{VbaValue::string("CalculatedRows")}).object;
+    const auto field=[&](const char* name){return table->member("Fields",{VbaValue::string(name)}).object;};
+    assert(field("Qty")->member("DefaultValue",{}).asText()=="= 2 * (3+4)");
+    assert(field("Price")->member("DefaultValue",{}).asText()==R"DEF(CCur("12.34") + CCur("0.0001"))DEF");
+    assert(field("Label")->member("DefaultValue",{}).asText()==R"DEF("O'Brien-" & CStr(4))DEF");
+    const auto execute=[&](const char* sql){dao->member("Execute",{VbaValue::string(sql)});};
+    QSqlQuery sql(db);execute("INSERT INTO CalculatedRows DEFAULT VALUES");
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("CalculatedRows"),VbaValue::integer(2)}).object;
+    rows->member("AddNew",{});assert(rows->item("Qty").asNumber()==14&&rows->item("Label").asText()=="O'Brien-4"&&rows->item("Price").currencyUnits==123401&&rows->item("Active").truthy()&&rows->item("Optional").kind==VbaValue::Kind::Null&&rows->item("Ratio").asNumber()==static_cast<double>(1.23f));
+    rows->member("Update",{});rows->member("Close",{});rows.reset();
+    auto quantity=field("Qty");
+    const auto refuse=[&](const auto& operation){bool rejected=false;try{operation();}catch(const VbaRuntimeError&){rejected=true;}assert(rejected);};
+    for(const auto* expression:{"Date()","CInt(Now())","IIf(True,5,Date())","[Price]+1","DLookup(\"Qty\",\"CalculatedRows\")","Rnd()","2147483647+1"})
+        refuse([&]{quantity->assign("DefaultValue",VbaValue::string(expression));});
+    assert(quantity->member("DefaultValue",{}).asText()=="= 2 * (3+4)");
+    quantity->assign("DefaultValue",VbaValue::string("CLng(20)+1"));quantity->assign("Required",VbaValue::logical(true));execute("INSERT INTO CalculatedRows DEFAULT VALUES");
+    assert(quantity->member("DefaultValue",{}).asText()=="CLng(20)+1");
+    assert(sql.exec("SELECT Qty,Price,Label,Active,Optional,Ratio FROM CalculatedRows ORDER BY ID"));
+    for(int i=0;i<3;++i){assert(sql.next()&&sql.value(0).toInt()==(i<2?14:21)&&qtFieldValue(sql.value(1),"CURRENCY_REAL").currencyUnits==123401&&sql.value(2).toString()=="O'Brien-4"&&sql.value(3).toInt()==-1&&sql.value(4).isNull()&&sql.value(5).toDouble()==static_cast<double>(1.23f));}assert(!sql.next());sql.finish();
+    assert(copyNativeTable(db,"CalculatedRows","CalculatedCopy")=="CalculatedCopy");
+    auto copy=dao->member("TableDefs",{VbaValue::string("CalculatedCopy")}).object;
+    assert(copy->member("Fields",{VbaValue::string("Qty")}).object->member("DefaultValue",{}).asText()=="CLng(20)+1");
+    assert(copy->member("Fields",{VbaValue::string("Price")}).object->member("DefaultValue",{}).asText()==R"DEF(CCur("12.34") + CCur("0.0001"))DEF");
+    auto price=field("Price");price->assign("DefaultValue",VbaValue::string("CCur(5) + CCur(\"0.0002\")"));execute("INSERT INTO CalculatedRows DEFAULT VALUES");
+    assert(price->member("DefaultValue",{}).asText()=="CCur(5) + CCur(\"0.0002\")");
+    quantity=field("Qty");quantity->assign("DefaultValue",VbaValue::string("9"));execute("INSERT INTO CalculatedRows DEFAULT VALUES");
+    assert(quantity->member("DefaultValue",{}).asText()=="9");
+    assert(sql.exec("SELECT Qty,Price FROM CalculatedRows ORDER BY ID DESC LIMIT 1")&&sql.next()&&sql.value(0).toInt()==9&&qtFieldValue(sql.value(1),"CURRENCY_REAL").currencyUnits==50002);sql.finish();
+    // Metadata is evidence, not an instruction to run arbitrary expressions.
+    assert(sql.exec("SELECT definition FROM _la_table_schema WHERE table_name='CalculatedRows'")&&sql.next());const auto original=sql.value(0);auto metadata=QJsonDocument::fromJson(original.toByteArray()).array();sql.finish();
+    for(int i=0;i<metadata.size();++i){auto item=metadata[i].toObject();if(item["name"].toString()=="Price"){item.insert("native_scalar_default_source","CCur(99)");metadata[i]=item;}}
+    const auto writeMetadata=[&](const QVariant& data){assert(sql.prepare("UPDATE _la_table_schema SET definition=? WHERE table_name='CalculatedRows'"));sql.addBindValue(data);assert(sql.exec());sql.finish();};
+    writeMetadata(QJsonDocument(metadata).toJson(QJsonDocument::Compact));refuse([&]{(void)field("Price")->member("DefaultValue",{});});writeMetadata(original);
+    assert(field("Price")->member("DefaultValue",{}).asText()=="CCur(5) + CCur(\"0.0002\")");
+    db.close();assert(db.open());auto reopened=makeDaoDatabase(db)->member("TableDefs",{VbaValue::string("CalculatedRows")}).object;
+    assert(reopened->member("Fields",{VbaValue::string("Price")}).object->member("DefaultValue",{}).asText()=="CCur(5) + CCur(\"0.0002\")");db.close();
+}
 void testNativeDateDefaults() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-defaults");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);auto database=linaccess::makeDaoDatabase(db);auto table=database->member("CreateTableDef",{VbaValue::string("DateRows")}).object;
     auto id=table->member("CreateField",{VbaValue::string("ID"),VbaValue::integer(4)}).object;id->assign("Attributes",VbaValue::longInteger(16));table->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});
@@ -4882,6 +4933,7 @@ int main(int argc, char** argv) {
     testNativeRelativeDateDefaults();
     testNativeDateRelations();
     testNativeDateDefaults();
+    testNativeCalculatedTableDefaults();
     testNativeSingleRelations();
     testNativeCurrencyRelations();
     testNativeSingleSchemaAndWrites();

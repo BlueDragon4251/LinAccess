@@ -34,7 +34,7 @@ QVariant checkedInput(const QString& type,const QVariant& input) {
     return sqlFieldValue(scalar,type);
 }
 QMap<QString,QVariant> pendingScalarDefaults(QSqlDatabase db,const QString& table,const QMap<QString,QString>& types) {
-    auto result=nativeTableDateDefaults(db,table);
+    auto result=nativeTableCalculatedAndDateDefaults(db,table);
     if(types.values().contains("DECIMAL_EXACT")) {
         const auto defaults=nativeTableLiteralDefaults(db,table);
         for(auto it=defaults.cbegin();it!=defaults.cend();++it) if(types.value(it.key())=="DECIMAL_EXACT") result.insert(it.key(),it.value());

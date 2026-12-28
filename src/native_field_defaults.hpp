@@ -33,4 +33,6 @@ std::optional<QString> nativeDateLiteralSql(const QString& expression);
 // Evaluates only literal Date defaults and bounded owned native clock expressions.
 // Never executes counter generators, VBA or an arbitrary SQL default expression.
 QMap<QString,QVariant> nativeTableDateDefaults(QSqlDatabase database,const QString& table);
+// Datasheet new-row/append buffers also include proven owned scalar expressions.
+QMap<QString,QVariant> nativeTableCalculatedAndDateDefaults(QSqlDatabase database,const QString& table);
 }

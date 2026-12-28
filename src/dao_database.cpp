@@ -23,6 +23,7 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include "native_output_to.hpp"
+#include "vba_default_bindings.hpp"
 #include <QXmlStreamReader>
 #include <filesystem>
 #include <iterator>
@@ -435,12 +436,37 @@ QString sqliteLiteralDefaultSql(const QVariant& declaration,const QString& type=
     // Raw SQLite TRUE is1; imported Access TRUE is already normalized to-1.
     return token.compare("TRUE",Qt::CaseInsensitive)==0 ? QString("1") : literal.value_or(QString{});
 }
-struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{}; };
+QString nativeCurrencyDefaultSql(QString token);
+QString closedNativeTableDefault(const QString& source,int fieldType) {
+    const QMap<int,QString> types{{1,"BOOLEAN"},{2,"INTEGER1"},{3,"INTEGER2"},{4,"INTEGER4"},{5,"CURRENCY_REAL"},{6,"SINGLE_REAL"},{7,"DOUBLE"},{10,"TEXT"},{12,"TEXT"}};
+    if(!types.contains(fieldType)||source.isEmpty()||source.size()>255||!source.isValidUtf16()||source.contains(QChar::Null)||source.contains('\r')||source.contains('\n'))
+        throw VbaRuntimeError(3251,"Native table scalar default requires a supported field and bounded expression");
+    auto expression=source.trimmed();if(expression.startsWith('='))expression=expression.mid(1).trimmed();
+    const auto value=evaluateVbaTableDefaultExpression(expression.toUtf8().toStdString());
+    if(value.kind==VbaValue::Kind::Null)return "NULL";
+    if(value.kind!=VbaValue::Kind::Number&&value.kind!=VbaValue::Kind::Boolean&&value.kind!=VbaValue::Kind::Text&&value.kind!=VbaValue::Kind::Currency&&value.kind!=VbaValue::Kind::Decimal)
+        throw VbaRuntimeError(3251,"Native table default expression must produce a scalar non-Date value");
+    if(fieldType==5){
+        const auto currency=convertCurrency(value);(void)currencyToRealStorage(currency);
+        return QString::fromStdString(currency.asText());
+    }
+    const auto stored=sqlFieldValue(value,types.value(fieldType));
+    if(stored.isNull())return "NULL";
+    if(stored.metaType().id()==QMetaType::QString){
+        auto text=stored.toString();if(text.size()>255||!text.isValidUtf16()||text.contains(QChar::Null)||text.contains('\r')||text.contains('\n'))
+            throw VbaRuntimeError(3251,"Native table default text result exceeds its bounded length");
+        return "'"+text.replace("'","''")+"'";
+    }
+    if(stored.metaType().id()==QMetaType::Double||stored.metaType().id()==QMetaType::Float)return QString::number(stored.toDouble(),'g',17);
+    return QString::number(stored.toLongLong());
+}
+struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource; };
 using TableSchemaReader=std::function<QVector<TableSchemaColumn>()>;
 using NativeFieldSetter=std::function<TableSchemaReader(const QString&,std::string_view,const VbaValue&)>;
 std::shared_ptr<VbaObject> makeNativeFieldProperties(TableSchemaReader reader,QString field,NativeFieldSetter setter={},std::function<VbaValue(std::string_view)> intrinsic={});
 std::optional<QString> nativeFieldDefaultExpression(const TableSchemaColumn& field) {
     if(field.dateDefaultSource)return field.dateDefaultSource;
+    if(field.scalarDefaultSource)return field.scalarDefaultSource;
     if(provenDaoFieldType(field.type)==11 || field.sourceType==11) return {};
     if(!field.hasDefault || (field.generatorAttributes==17 && field.nativeAttributes && (*field.nativeAttributes&16))) return QString{};
     if(field.type=="CURRENCY_TICKS") {
@@ -483,7 +509,7 @@ QString nativeStoredFieldDefault(const TableSchemaColumn& column) {
     if(column.sourceType==8) if(const auto clock=nativeDateDefaultExpression(column.storedDefault)) return *clock;
     if(column.literalDefault.isEmpty()) throw VbaRuntimeError(3251,"DAO: Nonliteral default reconstruction unsupported");
     if(column.sourceType==5 && column.nativeAttributes && column.type=="CURRENCY_REAL") {
-        const auto expression=nativeFieldDefaultExpression(column);if(!expression) throw VbaRuntimeError(3251,"DAO: Currency default reconstruction unavailable");return *expression;
+        return column.literalDefault=="NULL"?QString("Null"):QString::fromStdString(convertCurrency(VbaValue::string(column.literalDefault.toStdString())).asText());
     }
     return column.literalDefault;
 }
@@ -578,6 +604,24 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
                     }
                     if(origin=="DAO_NATIVE" && object.contains("native_validation_rule")) {const auto rule=object.value("native_validation_rule");if(!rule.isString() || !nativeFieldValidationAllowed(code,object.value("native_date_canonical").toBool())) throw VbaRuntimeError(3251,"DAO: Native ValidationRule declaration invalid");column.validationRule=rule.toString();(void)nativeFieldValidationPredicate(code,column.validationRule,quote(column.name),column.validationStrictNull);}
                     if(origin=="DAO_NATIVE" && object.contains("native_date_canonical")) {const auto canonical=object.value("native_date_canonical");if(!canonical.isBool() || code!=8) throw VbaRuntimeError(3251,"DAO: Native Date storage declaration invalid");column.canonicalDate=canonical.toBool();}
+                    if(object.contains("native_scalar_default_source")) {
+                        const auto authored=object.value("native_scalar_default_source");
+                        if(origin!="DAO_NATIVE"||!authored.isString()||!column.nativeAttributes||!column.hasDefault||column.literalDefault.isEmpty())
+                            throw VbaRuntimeError(3251,"DAO: Native scalar default source lacks owned literal storage");
+                        const auto expression=authored.toString();
+                        const auto literal=closedNativeTableDefault(expression,code);
+                        const auto expected=code==5?nativeCurrencyDefaultSql(literal):accessLiteralDefaultSql(literal).value_or(QString{});
+                        if(expected.isEmpty())throw VbaRuntimeError(3251,"DAO: Native scalar default literal unavailable");
+                        // Both operands are restricted literal SQL, not the
+                        // authored expression or other arbitrary schema SQL.
+                        QSqlQuery proof(db);if(!proof.exec("SELECT "+expected+","+column.literalDefault)||!proof.next())queryFailure(proof);
+                        const auto first=proof.value(0),second=proof.value(1);proof.finish();
+                        const bool equal=first.isNull()?second.isNull():!second.isNull()&&
+                            ((code==10||code==12)?first.metaType().id()==QMetaType::QString&&second.metaType().id()==QMetaType::QString&&first.toString()==second.toString():
+                            first.metaType().id()!=QMetaType::QString&&second.metaType().id()!=QMetaType::QString&&first.toDouble()==second.toDouble());
+                        if(!equal)throw VbaRuntimeError(3251,"DAO: Authored scalar default disagrees with physical literal");
+                        column.scalarDefaultSource=expression;
+                    }
                     if(origin=="DAO_NATIVE"&&object.contains("native_date_default_source")) {
                         const auto source=object.value("native_date_default_source");const auto expression=source.toString();
                         if(!source.isString()||expression.isEmpty()||expression.size()>255||expression.contains(QChar(0))||!expression.isValidUtf16()||code!=8||!column.canonicalDate.value_or(false)||!column.hasDefault)
@@ -3418,7 +3462,7 @@ public:
         if(key=="attributes") return VbaValue::longInteger(attributes_);
         if(key=="required") return VbaValue::logical(required_);
         if(key=="allowzerolength" && (type_==10 || type_==12)) return VbaValue::logical(allowZeroLength_);
-        if(key=="defaultvalue") return VbaValue::string(default_.toStdString());
+        if(key=="defaultvalue") return VbaValue::string(scalarDefaultSource_.value_or(default_).toStdString());
         if(key=="validationtext") return VbaValue::string(validationText_.toStdString());
         if(key=="validationrule") return VbaValue::string(validationRule_.toStdString());
         throw VbaRuntimeError(3251,"DAO: Detached field property unsupported");
@@ -3429,7 +3473,7 @@ public:
         const auto value=scalarVbaValue(raw);if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null schema field property");
         const auto key=lower(name);
         if(key=="name") {name_=text(value.asText());return;}
-        if(key=="type") {type_=static_cast<int>(coerceVbaModuleValue(value,"integer").number);
+        if(key=="type") {const auto next=static_cast<int>(coerceVbaModuleValue(value,"integer").number);if(scalarDefaultSource_&&next!=type_)throw VbaRuntimeError(3251,"DAO: Clear the calculated default before changing the field type");type_=next;
             if(type_!=10) {const DetachedField intrinsic(owner_,name_,type_,0);size_=intrinsic.size_;}
             attributes_=(type_==10 || type_==11 || type_==12) ? 2 : 1;return;}
         if(key=="size") {const auto size=static_cast<int>(coerceVbaModuleValue(value,"long").number);if(type_==10) size_=size;return;}
@@ -3441,18 +3485,23 @@ public:
         if(key=="validationtext") {const auto message=text(value.asText());if(message.size()>255 || message.contains(QChar(0)) || !message.isValidUtf16() || (!message.isEmpty() && ((attributes_&16) || !nativeFieldValidationAllowed(type_,canonicalDate_)))) throw VbaRuntimeError(3251,"DAO: ValidationText requires a native numeric, canonical Date, Text or Memo non-counter field and at most255 valid characters");validationText_=message;return;}
         if(key=="validationrule") {const auto rule=text(value.asText()).trimmed();if(!rule.isEmpty() && ((attributes_&16) || !nativeFieldValidationAllowed(type_,canonicalDate_))) throw VbaRuntimeError(3251,"DAO: ValidationRule requires native numeric, canonical Date, Text or Memo non-counter fields");const bool strict=!rule.isEmpty()&&type_>=1&&type_<=8&&(validationStrictNull_||rule!=validationRule_);(void)nativeFieldValidationPredicate(type_,rule,schemaJetName(name_),strict);validationRule_=rule;validationStrictNull_=strict;return;}
         if(key=="defaultvalue") {
-            const auto token=text(value.asText());if(type_==5&&!token.isEmpty())(void)nativeCurrencyDefaultSql(token);
+            const auto token=text(value.asText());
             const bool dateSource=type_==8&&!token.isEmpty()&&(nativeDateDefaultSql(token)||nativeDateLiteralSql(token));
-            if(!token.isEmpty()&&!accessLiteralDefaultSql(token)&&!dateSource)throw VbaRuntimeError(3251,"DAO: Field default requires a supported literal or Date expression");
             if(dateSource&&canonicalDate_&&(token.size()>255||token.contains(QChar(0))||!token.isValidUtf16()))throw VbaRuntimeError(3251,"DAO: Native Date default source exceeds its bounded length");
+            QString literal=token;std::optional<QString> scalarSource;
+            if(!token.isEmpty()&&!accessLiteralDefaultSql(token)&&!dateSource) {
+                if(attributes_&16)throw VbaRuntimeError(3251,"DAO: AutoNumber cannot have a calculated default");
+                literal=closedNativeTableDefault(token,type_);scalarSource=token;
+            }
+            if(type_==5&&!literal.isEmpty())(void)nativeCurrencyDefaultSql(literal);
             dateDefaultSource_=dateSource&&canonicalDate_?std::optional<QString>{token}:std::nullopt;
-            default_=token;return;
+            scalarDefaultSource_=scalarSource;default_=literal;return;
         }
         throw VbaRuntimeError(3251,"DAO: Detached field assignment unsupported");
     }
     QJsonObject metadata() const {
         const auto source=type_==1 ? "BOOLEAN" : type_==2 ? "TINYINT" : type_==3 ? "SMALLINT" : type_==4 ? "INT" : type_==5 ? "CURRENCY" : type_==6 ? "SINGLE" : type_==7 ? "DOUBLE" : type_==8 ? "DATETIME" : type_==10 ? "VARCHAR" : type_==11 ? "BLOB" : "MEMO";
-        auto object=QJsonObject{{"name",name_},{"source_type",source},{"source_origin","DAO_NATIVE"},{"source_size",type_==10 ? size_ : 0},{"native_attributes",attributes_},{"native_required",required_}};if(type_==10 || type_==12) object.insert("native_allow_zero_length",allowZeroLength_);if(type_==8) {object.insert("native_date_canonical",canonicalDate_);if(dateDefaultSource_)object.insert("native_date_default_source",*dateDefaultSource_);}if(!validationRule_.isEmpty()) {object.insert("native_validation_rule",validationRule_);if(validationStrictNull_)object.insert("native_validation_strict_null",true);}if(!validationText_.isEmpty()) object.insert("native_validation_text",validationText_);if(caption_) {object.insert("native_caption",*caption_);object.insert("native_caption_id",captionIdentity_);}if(description_) {object.insert("native_description",*description_);object.insert("native_description_id",descriptionIdentity_);}if(format_) {object.insert("native_format",*format_);object.insert("native_format_id",formatIdentity_);}return object;
+        auto object=QJsonObject{{"name",name_},{"source_type",source},{"source_origin","DAO_NATIVE"},{"source_size",type_==10 ? size_ : 0},{"native_attributes",attributes_},{"native_required",required_}};if(scalarDefaultSource_)object.insert("native_scalar_default_source",*scalarDefaultSource_);if(type_==10 || type_==12) object.insert("native_allow_zero_length",allowZeroLength_);if(type_==8) {object.insert("native_date_canonical",canonicalDate_);if(dateDefaultSource_)object.insert("native_date_default_source",*dateDefaultSource_);}if(!validationRule_.isEmpty()) {object.insert("native_validation_rule",validationRule_);if(validationStrictNull_)object.insert("native_validation_strict_null",true);}if(!validationText_.isEmpty()) object.insert("native_validation_text",validationText_);if(caption_) {object.insert("native_caption",*caption_);object.insert("native_caption_id",captionIdentity_);}if(description_) {object.insert("native_description",*description_);object.insert("native_description_id",descriptionIdentity_);}if(format_) {object.insert("native_format",*format_);object.insert("native_format_id",formatIdentity_);}return object;
     }
     QString definition(bool storedDateLiteral=false) const {
         if(name_.isEmpty() || name_.trimmed()!=name_ || name_.size()>64 || name_.contains(QChar(0)) || !name_.isValidUtf16()) throw VbaRuntimeError(5,"DAO: Invalid field name");
@@ -3470,6 +3519,8 @@ public:
         case 11:type="BLOB";break;case 12:type="TEXT";break;
         default:throw VbaRuntimeError(3251,"DAO: Field type is not supported for native creation");
         }
+        if(scalarDefaultSource_&&type_==10&&default_.startsWith("'")&&default_.mid(1,default_.size()-2).replace("''","'").size()>size_)
+            throw VbaRuntimeError(3163,"DAO: Calculated default exceeds Text capacity");
         auto result=schemaJetName(name_)+" "+type+(required_ ? " NOT NULL" : "");
         if(type_==5 && !default_.isEmpty()) result+=" DEFAULT "+nativeCurrencyDefaultSql(default_);
         else if(type_==8 && nativeDateDefaultSql(default_)) result+=" DEFAULT ("+*nativeDateDefaultSql(default_)+")";
@@ -3487,7 +3538,7 @@ public:
         if(!validationRule_.isEmpty()) result+=" CHECK (linaccess_jet_validation("+nativeFieldValidationPredicate(type_,validationRule_,column,validationStrictNull_)+(validationText_.isEmpty() ? QString{} : ",'"+QString(validationText_).replace("'","''")+"'")+"))";
         return result;
     }
-    std::shared_ptr<VbaObject> attachedField_;std::shared_ptr<DetachedTableState> owner_;QString name_;int type_{},size_{},attributes_{};bool required_{},appended_{},allowZeroLength_{true},canonicalDate_{true},validationStrictNull_{};QString default_,validationRule_,validationText_;std::optional<QString> dateDefaultSource_,caption_,description_,format_;QString captionIdentity_,descriptionIdentity_,formatIdentity_;
+    std::shared_ptr<VbaObject> attachedField_;std::shared_ptr<DetachedTableState> owner_;QString name_;int type_{},size_{},attributes_{};bool required_{},appended_{},allowZeroLength_{true},canonicalDate_{true},validationStrictNull_{};QString default_,validationRule_,validationText_;std::optional<QString> dateDefaultSource_,scalarDefaultSource_,caption_,description_,format_;QString captionIdentity_,descriptionIdentity_,formatIdentity_;
 };
 class DetachedFields final : public VbaObject {
 public:
@@ -4567,9 +4618,9 @@ TableSchemaReader updateNativeFieldPropertiesImpl(QSqlDatabase db,const QString&
     if(*column.nativeAttributes&16) throw VbaRuntimeError(3251,"DAO: Counter property alteration requires dedicated migration");
     if(evaluated.contains("name")) {if(evaluated.size()!=1) throw VbaRuntimeError(3251,"DAO: Rename must be a separate field operation");if(evaluated.value("name").kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null field name");return renameNativeField(db,table,column,text(evaluated.value("name").asText()));}
     auto owner=std::make_shared<DetachedTableState>();owner->db=db;owner->workspace=workspace;owner->name=table;
-    DetachedField field(owner,column.name,column.sourceType,column.sourceSize);field.attributes_=*column.nativeAttributes;field.required_=*column.required;field.allowZeroLength_=column.allowZeroLength.value_or(true);field.canonicalDate_=column.canonicalDate.value_or(false);field.validationRule_=column.validationRule;field.validationText_=column.validationText;field.validationStrictNull_=column.validationStrictNull;field.dateDefaultSource_=column.dateDefaultSource;
+    DetachedField field(owner,column.name,column.sourceType,column.sourceSize);field.attributes_=*column.nativeAttributes;field.required_=*column.required;field.allowZeroLength_=column.allowZeroLength.value_or(true);field.canonicalDate_=column.canonicalDate.value_or(false);field.validationRule_=column.validationRule;field.validationText_=column.validationText;field.validationStrictNull_=column.validationStrictNull;field.dateDefaultSource_=column.dateDefaultSource;field.scalarDefaultSource_=column.scalarDefaultSource;
     const QMap<int,QString> numericTypes{{1,"BOOLEAN"},{2,"INTEGER1"},{3,"INTEGER2"},{4,"INTEGER4"},{5,"CURRENCY_REAL"},{6,"SINGLE_REAL"},{7,"REAL"}};
-    if(evaluated.contains("datatype")) {if(evaluated.size()!=1 || !numericTypes.contains(column.sourceType)) throw VbaRuntimeError(3251,"DAO: Numeric type conversion must be a separate native numeric field operation");const int type=static_cast<int>(coerceVbaModuleValue(evaluated.value("datatype"),"long").asNumber());if(!numericTypes.contains(type)) throw VbaRuntimeError(3251,"DAO: Numeric target type unsupported");field.type_=type;}
+    if(evaluated.contains("datatype")) {if(column.scalarDefaultSource)throw VbaRuntimeError(3251,"DAO: Clear the calculated default before changing the field type");if(evaluated.size()!=1 || !numericTypes.contains(column.sourceType)) throw VbaRuntimeError(3251,"DAO: Numeric type conversion must be a separate native numeric field operation");const int type=static_cast<int>(coerceVbaModuleValue(evaluated.value("datatype"),"long").asNumber());if(!numericTypes.contains(type)) throw VbaRuntimeError(3251,"DAO: Numeric target type unsupported");field.type_=type;}
     const auto lossless=[&](const QVariant& value) {if(value.isNull()) return;const auto type=value.metaType().id();if(type!=QMetaType::Int && type!=QMetaType::LongLong && type!=QMetaType::Double && type!=QMetaType::Float && type!=QMetaType::Bool) throw VbaRuntimeError(3251,"DAO: Non-numeric value/default prevents numeric type conversion");const auto converted=sqlFieldValue(fromSql(value),numericTypes.value(field.type_));if(std::bit_cast<quint64>(value.toDouble())!=std::bit_cast<quint64>(converted.toDouble())) throw VbaRuntimeError(3251,"DAO: Numeric type conversion would change a value or default");};
     if(column.hasDefault) field.default_=nativeStoredFieldDefault(column);
     for(auto it=evaluated.cbegin();it!=evaluated.cend();++it) {
@@ -4578,7 +4629,7 @@ TableSchemaReader updateNativeFieldPropertiesImpl(QSqlDatabase db,const QString&
     }
     if(evaluated.contains("datatype") && !field.default_.isEmpty()) {QSqlQuery value(db);if(!value.exec("SELECT "+*accessLiteralDefaultSql(field.default_)) || !value.next()) queryFailure(value);lossless(value.value(0));if(field.type_==5 && !value.value(0).isNull()) field.default_=QString::fromStdString(qtFieldValue(value.value(0),"CURRENCY_REAL").asText());}
     (void)field.definition();
-    if(evaluated.contains("defaultvalue") && !field.default_.isEmpty() && !(field.type_==8 && nativeDateDefaultSql(field.default_))) {
+    if(evaluated.contains("defaultvalue") && !field.scalarDefaultSource_ && !field.default_.isEmpty() && !(field.type_==8 && nativeDateDefaultSql(field.default_))) {
         QSqlQuery literal(db);if(!literal.exec("SELECT "+*(field.type_==8 && nativeDateLiteralSql(field.default_) ? nativeDateLiteralSql(field.default_) : accessLiteralDefaultSql(field.default_))) || !literal.next()) queryFailure(literal);const auto scalar=literal.value(0);literal.finish();
         if(field.type_==11 && !scalar.isNull()) throw VbaRuntimeError(3251,"DAO: Binary fields support only Null defaults");
         const auto stored=sqlFieldValue(fromSql(scalar),column.type);
@@ -4590,7 +4641,7 @@ TableSchemaReader updateNativeFieldPropertiesImpl(QSqlDatabase db,const QString&
     }
     if(field.type_==10 && !field.default_.isEmpty()) {QSqlQuery literal(db);if(!literal.exec("SELECT "+*accessLiteralDefaultSql(field.default_)) || !literal.next()) queryFailure(literal);if(!literal.value(0).isNull() && literal.value(0).toString().size()>field.size_) throw VbaRuntimeError(3163,"DAO: Existing default exceeds new Text capacity");}
     const auto oldDefault=nativeStoredFieldDefault(column);
-    if(field.type_==column.sourceType && field.required_==*column.required && field.size_==(field.type_==10 ? column.sourceSize : static_cast<int>(fixedDaoFieldSize(field.type_).number)) && field.default_==oldDefault && field.dateDefaultSource_==column.dateDefaultSource && field.validationRule_==column.validationRule && field.validationStrictNull_==column.validationStrictNull && field.validationText_==column.validationText && field.allowZeroLength_==column.allowZeroLength.value_or(true) && (!evaluated.contains("allowzerolength") || column.allowZeroLength.has_value())) return currentNativeFieldReader(db,table);
+    if(field.type_==column.sourceType && field.required_==*column.required && field.size_==(field.type_==10 ? column.sourceSize : static_cast<int>(fixedDaoFieldSize(field.type_).number)) && field.default_==oldDefault && field.dateDefaultSource_==column.dateDefaultSource && field.scalarDefaultSource_==column.scalarDefaultSource && field.validationRule_==column.validationRule && field.validationStrictNull_==column.validationStrictNull && field.validationText_==column.validationText && field.allowZeroLength_==column.allowZeroLength.value_or(true) && (!evaluated.contains("allowzerolength") || column.allowZeroLength.has_value())) return currentNativeFieldReader(db,table);
     checkReservedCounterSchemaAction(db);
     NativeSchemaSettings settings(db);settings.begin(false);
     QSqlQuery query(db);const auto savepoint="la_field_properties_"+QUuid::createUuid().toString(QUuid::Id128);
@@ -4604,7 +4655,7 @@ TableSchemaReader updateNativeFieldPropertiesImpl(QSqlDatabase db,const QString&
     query.prepare("SELECT definition FROM main._la_table_schema WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);if(!query.exec() || !query.next()) throw VbaRuntimeError(3251,"DAO: Native field metadata unavailable");
     const auto originalMetadataValue=query.value(0);const auto originalMetadata=originalMetadataValue.toByteArray();if(query.next()) throw VbaRuntimeError(3251,"DAO: Native field metadata ambiguous");query.finish();
     auto metadata=QJsonDocument::fromJson(originalMetadata).array();bool found=false;
-    for(int i=0;i<metadata.size();++i) {auto object=metadata[i].toObject();if(object.value("name").toString().compare(column.name,Qt::CaseInsensitive)==0) {if(object.value("source_origin").toString()!="DAO_NATIVE") throw VbaRuntimeError(3251,"DAO: Original field alteration unsupported");object.insert("native_required",field.required_);if(field.type_!=column.sourceType) {object.insert("source_type",field.metadata().value("source_type"));object.insert("source_size",0);}if(field.dateDefaultSource_)object.insert("native_date_default_source",*field.dateDefaultSource_);else object.remove("native_date_default_source");if(!field.validationRule_.isEmpty()) object.insert("native_validation_rule",field.validationRule_);else object.remove("native_validation_rule");if(field.validationStrictNull_)object.insert("native_validation_strict_null",true);else object.remove("native_validation_strict_null");if(!field.validationText_.isEmpty()) object.insert("native_validation_text",field.validationText_);else object.remove("native_validation_text");if(field.type_==10 || field.type_==12) object.insert("native_allow_zero_length",field.allowZeroLength_);if(field.type_==10) object.insert("source_size",field.size_);metadata[i]=object;found=true;break;}}
+    for(int i=0;i<metadata.size();++i) {auto object=metadata[i].toObject();if(object.value("name").toString().compare(column.name,Qt::CaseInsensitive)==0) {if(object.value("source_origin").toString()!="DAO_NATIVE") throw VbaRuntimeError(3251,"DAO: Original field alteration unsupported");object.insert("native_required",field.required_);if(field.type_!=column.sourceType) {object.insert("source_type",field.metadata().value("source_type"));object.insert("source_size",0);}if(field.dateDefaultSource_)object.insert("native_date_default_source",*field.dateDefaultSource_);else object.remove("native_date_default_source");if(field.scalarDefaultSource_)object.insert("native_scalar_default_source",*field.scalarDefaultSource_);else object.remove("native_scalar_default_source");if(!field.validationRule_.isEmpty()) object.insert("native_validation_rule",field.validationRule_);else object.remove("native_validation_rule");if(field.validationStrictNull_)object.insert("native_validation_strict_null",true);else object.remove("native_validation_strict_null");if(!field.validationText_.isEmpty()) object.insert("native_validation_text",field.validationText_);else object.remove("native_validation_text");if(field.type_==10 || field.type_==12) object.insert("native_allow_zero_length",field.allowZeroLength_);if(field.type_==10) object.insert("source_size",field.size_);metadata[i]=object;found=true;break;}}
     if(!found) throw VbaRuntimeError(3251,"DAO: Native field declaration missing");
     NativeFieldChange change;if(field.type_!=column.sourceType) change.type=field.type_;change.required=field.required_;change.allowZeroLength=field.allowZeroLength_;if(field.type_==10) change.size=field.size_;change.defaultValue=field.default_;change.validationRule=field.validationRule_;change.validationStrictNull=field.validationStrictNull_;change.validationText=field.validationText_;
     if(workspace->tableFieldRevisions.value(table.toCaseFolded())==std::numeric_limits<quint64>::max()) throw VbaRuntimeError(6,"DAO: Field schema revision overflow");
@@ -5315,7 +5366,7 @@ QMap<QString,QVariant> nativeTableLiteralDefaults(QSqlDatabase database,const QS
     if(shadow.next()) throw VbaRuntimeError(3251,"Native defaults have a TEMP shadow"); shadow.finish();
     return literalDefaultValues(database,readTableSchemaColumns(database,canonical));
 }
-QMap<QString,QVariant> nativeTableDateDefaults(QSqlDatabase database,const QString& table) {
+static QMap<QString,QVariant> nativeTableBufferedDefaults(QSqlDatabase database,const QString& table,bool calculated) {
     workspaceState(database)->check();if(!nativeTableNames(database).contains(table,Qt::CaseInsensitive)) return {};
     QSqlQuery shadow(database);shadow.prepare("SELECT 1 FROM temp.sqlite_schema WHERE type IN ('table','view') AND (name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE)");shadow.addBindValue(table);if(!shadow.exec()) queryFailure(shadow);if(shadow.next()) throw VbaRuntimeError(3251,"Native Date defaults have a TEMP shadow");shadow.finish();
     // A table without SQL defaults needs no default evaluation or DAO field
@@ -5323,7 +5374,15 @@ QMap<QString,QVariant> nativeTableDateDefaults(QSqlDatabase database,const QStri
     // checked native datasheet from creating rows whose values are supplied.
     QSqlQuery defaults(database);if(!defaults.exec("PRAGMA main.table_info("+quote(table)+")")) queryFailure(defaults);
     bool hasDefaults=false;while(defaults.next()) hasDefaults|=!defaults.value(4).isNull();defaults.finish();if(!hasDefaults) return {};
-    const auto columns=readTableSchemaColumns(database,table);QVector<TableSchemaColumn> dates;for(const auto& column:columns) if(column.sourceType==8 || column.type.contains("DATE",Qt::CaseInsensitive)) dates.append(column);return literalDefaultValues(database,dates,true);
+    const auto columns=readTableSchemaColumns(database,table);QVector<TableSchemaColumn> selected;
+    for(const auto& column:columns)if(column.sourceType==8||column.type.contains("DATE",Qt::CaseInsensitive)||(calculated&&column.scalarDefaultSource))selected.append(column);
+    return literalDefaultValues(database,selected,true);
+}
+QMap<QString,QVariant> nativeTableDateDefaults(QSqlDatabase database,const QString& table) {
+    return nativeTableBufferedDefaults(database,table,false);
+}
+QMap<QString,QVariant> nativeTableCalculatedAndDateDefaults(QSqlDatabase database,const QString& table) {
+    return nativeTableBufferedDefaults(database,table,true);
 }
 std::shared_ptr<VbaObject> makeDaoEngine(QSqlDatabase database) {
     const auto state=workspaceState(database); auto value=state->engine.lock();
