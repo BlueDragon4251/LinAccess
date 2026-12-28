@@ -2,6 +2,7 @@
 #include "native_stored_form.hpp"
 #include <QScopeGuard>
 #include <QSqlError>
+#include <QUuid>
 #include <optional>
 
 namespace linaccess {
@@ -11,6 +12,7 @@ struct NativeStartupFormSetting {
     QString form;
     std::optional<QString> revision;
     bool valid=true;
+    QString identity; // stable native property identity; empty for legacy v1
 };
 
 inline NativeStartupFormSetting readNativeStartupForm(QSqlDatabase db,bool allowInvalid=false) {
@@ -29,16 +31,23 @@ inline NativeStartupFormSetting readNativeStartupForm(QSqlDatabase db,bool allow
     const auto document=QJsonDocument::fromJson(bytes.toUtf8(),&error);
     const auto value=document.object();
     const auto form=value.value("form").toString();
-    if(error.error!=QJsonParseError::NoError || !document.isObject() || value.size()!=2 ||
-       !value.value("version").isDouble() || value.value("version").toDouble()!=1 ||
-       !value.value("form").isString() || form.isEmpty() || form.size()>255 || form.contains(QChar::Null)) {
+    const auto version=value.value("version");
+    const auto identity=value.value("identity").toString();
+    const auto uuid=QUuid::fromString(identity);
+    const bool legacy=version.isDouble() && version.toDouble()==1 && value.size()==2 && !form.isEmpty();
+    const bool native=version.isDouble() && version.toDouble()==2 && value.size()==3 &&
+        value.value("identity").isString() && !uuid.isNull() && uuid.toString(QUuid::WithoutBraces)==identity;
+    if(error.error!=QJsonParseError::NoError || !document.isObject() || (!legacy && !native) ||
+       !value.value("form").isString() || form.size()>255 || form.contains(QChar::Null)) {
         if(allowInvalid) return {{},bytes,false};
         throw VbaRuntimeError(5,"Ungültige native Startoptionen");
     }
-    return {form,bytes};
+    return {form,bytes,true,native ? identity : QString{}};
 }
 
-inline void saveNativeStartupForm(QSqlDatabase db,const NativeStartupFormSetting& expected,QString name) {
+// An explicit DAO blank setting still exists as a property; the native GUI
+// clearing/deleting action retains its established remove-setting behavior.
+inline void saveNativeStartupForm(QSqlDatabase db,const NativeStartupFormSetting& expected,QString name,bool retainBlank=false) {
     QSqlQuery query(db);
     if(!query.exec("SAVEPOINT linaccess_startup_setting")) throw VbaRuntimeError(3146,"Startoptionen konnten nicht gesperrt werden");
     auto rollback=qScopeGuard([&] {query.finish();query.exec("ROLLBACK TO linaccess_startup_setting");query.exec("RELEASE linaccess_startup_setting");});
@@ -50,13 +59,14 @@ inline void saveNativeStartupForm(QSqlDatabase db,const NativeStartupFormSetting
         if(form->parameterized) throw VbaRuntimeError(3251,"Startformulare mit Parametereingabe werden noch nicht unterstützt");
         name=form->name;
     }
-    if(name.isEmpty() && !expected.revision) {if(!query.exec("RELEASE linaccess_startup_setting")) throw VbaRuntimeError(3146,"Startoptionen konnten nicht abgeschlossen werden");rollback.dismiss();return;}
-    if(name.isEmpty()) {
+    if(name.isEmpty() && !retainBlank && !expected.revision) {if(!query.exec("RELEASE linaccess_startup_setting")) throw VbaRuntimeError(3146,"Startoptionen konnten nicht abgeschlossen werden");rollback.dismiss();return;}
+    if(name.isEmpty() && !retainBlank) {
         if(!query.prepare("DELETE FROM main._la_objects WHERE kind='project_settings' AND name='startup' AND definition=?"))
             throw VbaRuntimeError(3146,"Startoptionen konnten nicht vorbereitet werden");
         query.addBindValue(*expected.revision);
     } else {
-        const auto data=QString::fromUtf8(QJsonDocument(QJsonObject{{"version",1},{"form",name}}).toJson(QJsonDocument::Compact));
+        const auto identity=expected.identity.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : expected.identity;
+        const auto data=QString::fromUtf8(QJsonDocument(QJsonObject{{"version",2},{"form",name},{"identity",identity}}).toJson(QJsonDocument::Compact));
         if(expected.revision) {
             if(!query.prepare("UPDATE main._la_objects SET definition=? WHERE kind='project_settings' AND name='startup' AND definition=?"))
                 throw VbaRuntimeError(3146,"Startoptionen konnten nicht vorbereitet werden");

@@ -1,5 +1,6 @@
 #include "dao_database.hpp"
 #include "native_dependency_repair.hpp"
+#include "native_project_startup.hpp"
 #include "dao_attachment_recordset.hpp"
 #include "vba_currency.hpp"
 #include "vba_calendar.hpp"
@@ -4245,7 +4246,116 @@ private:
     std::shared_ptr<WorkspaceState> workspace_;
 };
 
-class Database final : public VbaObject {
+QString nativeStartupValue(const VbaValue& value) {
+    const auto scalar=scalarVbaValue(value);
+    if(scalar.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"DAO: Null StartupForm");
+    const auto name=text(coerceVbaModuleValue(scalar,"string").asText());
+    if(name.size()>255 || name.contains(QChar::Null))throw VbaRuntimeError(5,"DAO: Invalid StartupForm name");
+    return name;
+}
+class NativeStartupProperty final : public VbaObject {
+public:
+    NativeStartupProperty(QSqlDatabase db,std::shared_ptr<WorkspaceState> workspace,QString pending)
+        :db_(std::move(db)),workspace_(std::move(workspace)),rollback_(workspace_->rollbackRevision),pending_(std::move(pending)){}
+    NativeStartupProperty(QSqlDatabase db,std::shared_ptr<WorkspaceState> workspace,NativeStartupFormSetting saved)
+        :db_(std::move(db)),workspace_(std::move(workspace)),rollback_(workspace_->rollbackRevision),saved_(std::move(saved)){}
+    std::string_view className() const override {return "Property";}
+    bool isNativeType(std::string_view type) const override {return type=="dao.property";}
+    bool hasScalarDefault() const override {return true;}
+    VbaValue scalarValue() override {return member("Value",{});}
+    void assignDefaultMember(const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(!args.empty())throw VbaRuntimeError(450,"DAO: Scalar property takes no indices");assign("Value",value);
+    }
+    VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
+        if(!args.empty())throw VbaRuntimeError(450,"DAO: Property takes no arguments");check();
+        const auto current=saved_ ? std::optional<NativeStartupFormSetting>(readChecked()) : std::nullopt;
+        const auto key=lower(name);
+        if(key=="name")return VbaValue::string("StartupForm");
+        if(key=="type")return VbaValue::integer(10);
+        if(key=="value")return VbaValue::string((current ? current->form : pending_).toStdString());
+        if(key=="inherited")return VbaValue::logical(false);
+        throw VbaRuntimeError(3251,"DAO: StartupForm property member unsupported");
+    }
+    void assign(std::string_view name,const VbaValue& value) override {
+        check();if(lower(name)!="value")throw VbaRuntimeError(383,"DAO: Property metadata is read-only");
+        // Resolve an arbitrary scalar default before rechecking the live
+        // property and connection, since evaluating it can run VBA.
+        const auto draft=nativeStartupValue(value);check();
+        if(!saved_){pending_=draft;return;}
+        const auto current=readChecked();if(!connectionUpdatable(db_))throw VbaRuntimeError(3027,"DAO: Database is read-only");
+        saveNativeStartupForm(db_,current,draft,true);saved_=readNativeStartupForm(db_);
+    }
+    bool matches(const NativeStartupFormSetting& current) const {
+        return saved_ && current.revision && rollback_==workspace_->rollbackRevision &&
+            (saved_->identity.isEmpty() ? current.identity.isEmpty() && saved_->revision==current.revision : saved_->identity==current.identity);
+    }
+    void attach(const std::shared_ptr<WorkspaceState>& target) {
+        check();
+        if(target!=workspace_ || saved_)throw VbaRuntimeError(3219,"DAO: Unattached property from this database required");
+        if(!connectionUpdatable(db_))throw VbaRuntimeError(3027,"DAO: Database is read-only");
+        const auto existing=readNativeStartupForm(db_);
+        if(existing.revision)throw VbaRuntimeError(3367,"DAO: StartupForm property already exists");
+        saveNativeStartupForm(db_,existing,pending_,true);saved_=readNativeStartupForm(db_);
+    }
+private:
+    void check() const {
+        workspace_->check();if(rollback_!=workspace_->rollbackRevision)throw VbaRuntimeError(3420,"DAO: StartupForm property requires lookup after Rollback");
+    }
+    NativeStartupFormSetting readChecked() const {
+        const auto current=readNativeStartupForm(db_);
+        if(!matches(current))throw VbaRuntimeError(3420,"DAO: StartupForm property identity replaced");
+        return current;
+    }
+    QSqlDatabase db_;std::shared_ptr<WorkspaceState> workspace_;quint64 rollback_{};
+    QString pending_;std::optional<NativeStartupFormSetting> saved_;
+};
+class NativeDatabaseProperties final : public VbaObject {
+public:
+    NativeDatabaseProperties(QSqlDatabase db,std::shared_ptr<WorkspaceState> workspace,std::shared_ptr<VbaObject> owner)
+        :db_(std::move(db)),workspace_(std::move(workspace)),owner_(std::move(owner)),
+         intrinsic_(std::make_shared<CatalogProperties>(owner_,CatalogProperties::Names{{"Name",10},{"Connect",10},{"Transactions",1},{"Updatable",1},{"RecordsAffected",4}})){}
+    std::string_view className() const override {return "Properties";}
+    bool isNativeType(std::string_view type) const override {return type=="dao.properties";}
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        const auto key=lower(name);
+        if(key=="item")return VbaArgumentSignature{{"Index"},1};
+        if(key=="append")return VbaArgumentSignature{{"Object"},1};
+        if(key=="delete")return VbaArgumentSignature{{"Name"},1};
+        return {};
+    }
+    VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
+        workspace_->check();const auto key=lower(name);
+        if(key=="append"){
+            if(args.size()!=1 || args[0].kind!=VbaValue::Kind::Object)throw VbaRuntimeError(450,"DAO: Properties.Append requires a created Property");
+            const auto startup=std::dynamic_pointer_cast<NativeStartupProperty>(args[0].object);
+            if(!startup)throw VbaRuntimeError(3251,"DAO: Only StartupForm database property creation is implemented");
+            startup->attach(workspace_);startup_=startup;return {};
+        }
+        if(key!="item" && key!="delete")return intrinsic_->member(name,args);
+        if(args.size()!=1 || args[0].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"DAO: One property name is required");
+        const auto requested=scalarVbaValue(args[0]);workspace_->check();
+        if(requested.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"DAO: Null property name");
+        if(requested.kind!=VbaValue::Kind::Text || lower(requested.text)!="startupform")return intrinsic_->member(name,{requested});
+        const auto current=readNativeStartupForm(db_);if(!current.revision)throw VbaRuntimeError(3270,"DAO: StartupForm property not found");
+        if(key=="delete"){
+            if(!connectionUpdatable(db_))throw VbaRuntimeError(3027,"DAO: Database is read-only");
+            saveNativeStartupForm(db_,current,{});startup_.reset();return {};
+        }
+        auto property=startup_.lock();if(!property || !property->matches(current)){
+            property=std::make_shared<NativeStartupProperty>(db_,workspace_,current);startup_=property;
+        }
+        return VbaValue::reference(property);
+    }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="item")throw VbaRuntimeError(438,"DAO: Unsupported indexed property assignment");member("Item",args).object->assign("Value",value);
+    }
+    std::vector<VbaValue> enumerate() override {return intrinsic_->enumerate();}
+private:
+    QSqlDatabase db_;std::shared_ptr<WorkspaceState> workspace_;std::shared_ptr<VbaObject> owner_,intrinsic_;
+    std::weak_ptr<NativeStartupProperty> startup_;
+};
+
+class Database final : public VbaObject,public std::enable_shared_from_this<Database> {
 public:
     std::string_view className() const override { return "Database"; }
     bool isNativeType(std::string_view type) const override { return type.starts_with("dao.") && type.substr(4)==lower(className()); }
@@ -4257,7 +4367,7 @@ public:
         if (key=="createquerydef") return VbaArgumentSignature{{"Name","SQLText"},1};
         if(key=="createrelation") return VbaArgumentSignature{{"Name","Table","ForeignTable","Attributes"},0};
         if(key=="createtabledef") return VbaArgumentSignature{{"Name","Attributes","SourceTableName","Connect"},0};
-        if (key=="tabledefs" || key=="relations" || key=="recordsets") return VbaArgumentSignature{{"Index"},0};
+        if (key=="tabledefs" || key=="relations" || key=="recordsets" || key=="properties") return VbaArgumentSignature{{"Index"},0};
         if (key=="querydefs") return VbaArgumentSignature{{"Index"},0};
         return {};
     }
@@ -4268,6 +4378,12 @@ public:
         if(key=="updatable") {if(!args.empty()) throw VbaRuntimeError(450,"DAO: Database.Updatable takes no arguments");return VbaValue::logical(connectionUpdatable(db_));}
         if (key=="transactions" && args.empty()) return VbaValue::logical(true);
         if (key=="name" && args.empty()) return VbaValue::string(db_.databaseName().toUtf8().toStdString());
+        if(key=="connect" && args.empty())return VbaValue::string("");
+        if(key=="properties"){
+            if(args.size()>1)throw VbaRuntimeError(450,"DAO: Properties takes at most one name");
+            auto collection=properties_.lock();if(!collection){collection=std::make_shared<NativeDatabaseProperties>(db_,workspace_,shared_from_this());properties_=collection;}
+            return args.empty() || args[0].kind==VbaValue::Kind::Missing ? VbaValue::reference(collection) : collection->member("Item",args);
+        }
         if(key=="recordsets") {
             auto collection=recordsets_.lock();if(!collection){collection=std::make_shared<NativeRecordsets>(workspace_);recordsets_=collection;}
             return args.empty()||(args.size()==1&&args[0].kind==VbaValue::Kind::Missing)?VbaValue::reference(collection):collection->member("Item",args);
@@ -4293,7 +4409,19 @@ public:
             for(std::size_t i=0;i<args.size();++i) if(args[i].kind!=VbaValue::Kind::Missing) {const auto value=scalarVbaValue(args[i]);if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null relation argument");if(i<3) values[i]=text(value.asText());else attributes=static_cast<quint32>(static_cast<qint32>(coerceVbaModuleValue(value,"long").number));}
             return VbaValue::reference(std::make_shared<DetachedRelation>(db_,values[0],values[1],values[2],attributes));
         }
-        if(key=="createproperty") {if(args.size()<3 || args.size()>4) throw VbaRuntimeError(450,"DAO: CreateProperty requires Name,Type,Value");const auto key=nativeTextPropertyKey(text(scalarVbaValue(args[0]).asText()));if(coerceVbaModuleValue(scalarVbaValue(args[1]),"long").asNumber()!=10 || (args.size()==4 && args[3].kind!=VbaValue::Kind::Missing && coerceVbaModuleValue(scalarVbaValue(args[3]),"boolean").truthy())) throw VbaRuntimeError(3251,"DAO: Only non-DDL native Caption/Description/Format Text properties are implemented");return VbaValue::reference(std::make_shared<DetachedTextProperty>(key,nativeTextPropertyValue(key,args[2])));}
+        if(key=="createproperty") {
+            if(args.size()<3 || args.size()>4)throw VbaRuntimeError(450,"DAO: CreateProperty requires Name,Type,Value");
+            const auto requested=scalarVbaValue(args[0]);if(requested.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"DAO: Null property name");
+            const auto rawName=text(requested.asText());
+            if(coerceVbaModuleValue(scalarVbaValue(args[1]),"long").asNumber()!=10 || (args.size()==4 && args[3].kind!=VbaValue::Kind::Missing && coerceVbaModuleValue(scalarVbaValue(args[3]),"boolean").truthy()))
+                throw VbaRuntimeError(3251,"DAO: Only non-DDL native StartupForm/Caption/Description/Format Text properties are implemented");
+            if(rawName.compare("StartupForm",Qt::CaseInsensitive)==0){
+                const auto pending=nativeStartupValue(args[2]);workspace_->check();
+                return VbaValue::reference(std::make_shared<NativeStartupProperty>(db_,workspace_,pending));
+            }
+            const auto property=nativeTextPropertyKey(rawName);
+            return VbaValue::reference(std::make_shared<DetachedTextProperty>(property,nativeTextPropertyValue(property,args[2])));
+        }
         if(key=="createtabledef") {
             if(args.size()>4) throw VbaRuntimeError(450,"DAO: CreateTableDef argument count");
             QString tableName;
@@ -4365,11 +4493,20 @@ public:
         if (key=="recordsaffected" && args.empty()) return longCount(affected_);
         throw std::runtime_error("DAO: Database member unsupported");
     }
-    void assign(std::string_view name,const VbaValue& value) override {workspace_->check();if(lower(name)=="updatable") throw VbaRuntimeError(383,"DAO: Database.Updatable is read-only");VbaObject::assign(name,value);}
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="properties" || args.size()!=1)throw VbaRuntimeError(438,"DAO: Indexed database property assignment unsupported");
+        member("Properties",args).object->assign("Value",value);
+    }
+    void assign(std::string_view name,const VbaValue& value) override {
+        workspace_->check();const auto key=lower(name);
+        if(key=="updatable" || key=="name" || key=="connect" || key=="transactions" || key=="recordsaffected")
+            throw VbaRuntimeError(383,"DAO: Native Database metadata is read-only");
+        VbaObject::assign(name,value);
+    }
 private:
     QSqlDatabase db_;
     std::weak_ptr<TableDefinitions> tableDefinitions_;
-    std::weak_ptr<VbaObject> relations_,recordsets_;
+    std::weak_ptr<VbaObject> relations_,recordsets_,properties_;
     std::shared_ptr<VbaObject> queryDefinitions_;
     std::shared_ptr<WorkspaceState> workspace_;
     qlonglong affected_{};

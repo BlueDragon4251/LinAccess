@@ -4548,8 +4548,9 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     // Rename a configured startup form and preserve that exact setting in the
     // same mutation. A running form cannot be renamed or deleted.
     linaccess::saveNativeStartupForm(db,{},"Entry copy");
+    const auto startupIdentity=linaccess::readNativeStartupForm(db).identity;assert(!startupIdentity.isEmpty());
     commands->member("Rename",{VbaValue::string("Entry renamed"),VbaValue::integer(2),VbaValue::string("Entry copy")});
-    assert(definition("form","Entry copy").isEmpty() && definition("form","Entry renamed")==formDef && linaccess::readNativeStartupForm(db).form=="Entry renamed");
+    assert(definition("form","Entry copy").isEmpty() && definition("form","Entry renamed")==formDef && linaccess::readNativeStartupForm(db).form=="Entry renamed" && linaccess::readNativeStartupForm(db).identity==startupIdentity);
     open("form","Entry renamed");auto live=locate("Entry renamed");
     assert(window.renameDatabaseObject("Blocked",2,"Entry renamed").value("error").toInt()==3251);
     assert(window.deleteDatabaseObject(2,"Entry renamed").value("error").toInt()==3251);
@@ -4643,6 +4644,79 @@ void testNativeStartupForm(MainWindow& window,QSqlDatabase db) {
         editor->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText("Private Sub Form_Load()\nCurrentDb.Execute \"INSERT INTO startup_trace VALUES(2)\"\nEnd Sub\n");
         editor->findChild<QPushButton*>("native-form-save")->click();
     });action(window,"+ Formular")->trigger();
+    {
+        using namespace linaccess;
+        auto native=makeDaoDatabase(db);auto props=native->member("Properties",{}).object;
+        const auto arg=[](const char* value){return VbaValue::string(value);};
+        const auto get=[&](const char* name){return props->member("Item",{arg(name)}).object;};
+        const auto error=[](const std::function<void()>& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& e){actual=e.number;}assert(actual==expected);};
+        assert(get("Name")->scalarValue().asText()==path.toStdString()&&get("Connect")->scalarValue().asText().empty());
+        assert(get("Transactions")->scalarValue().truthy()&&get("Updatable")->scalarValue().truthy());
+        assert(get("RecordsAffected")->member("Type",{}).asNumber()==4);
+        error([&]{get("Name")->assign("Value",arg("other"));},383);
+        error([&]{props->member("Count",{});},3251);
+        error([&]{get("StartupForm");},3270);
+        // Existing v1 configuration remains readable and is upgraded only
+        // by a successful explicit property write. Blank is a real property.
+        assert(sql.exec(R"SQL(INSERT INTO main._la_objects VALUES('project_settings','startup','{"version":1,"form":"Native start"}'))SQL"));sql.finish();
+        auto legacy=get("StartupForm");assert(legacy->scalarValue().asText()=="Native start"&&readNativeStartupForm(db).identity.isEmpty());
+        legacy->assign("Value",arg(""));assert(legacy->scalarValue().asText().empty()&&!readNativeStartupForm(db).identity.isEmpty());
+        props->member("Delete",{arg("StartupForm")});error([&]{legacy->scalarValue();},3420);
+        error([&]{get("StartupForm");},3270);
+        // Actual Access 2003 style VBA: create, append, default indexed
+        // assignment. This only changes future startup, never opens a form.
+        NativeStandardModuleHost host(&window,db,[] {});
+        const auto result=executeVbaProcedure(R"VBA(Sub ConfigureStartup()
+Dim database As DAO.Database
+Dim props As DAO.Properties
+Dim entry As DAO.Property
+Set database=CurrentDb
+Set props=database.Properties
+Set entry=database.CreateProperty(Name:="StartupForm",Type:=dbText,Value:="")
+If entry.Name<>"StartupForm" Or entry.Type<>dbText Then Err.Raise 5
+props.Append Object:=entry
+If CStr(database.Properties("StartupForm"))<>"" Then Err.Raise 5
+database.Properties("StartupForm")="Native start"
+If entry.Value<>"Native start" Or CStr(props("StartupForm"))<>"Native start" Then Err.Raise 5
+End Sub
+)VBA","ConfigureStartup",host);
+        if(result.status!=VbaExecutionStatus::Completed)std::cerr<<"DAO StartupForm VBA error "<<result.errorNumber<<" line "<<result.line<<" "<<result.explanation<<"\n";
+        assert(result.status==VbaExecutionStatus::Completed);
+        auto held=get("StartupForm");const auto initial=readNativeStartupForm(db);
+        assert(initial.form=="Native start"&&!initial.identity.isEmpty()&&held->scalarValue().asText()=="Native start");
+        assert(sql.exec("SELECT count(*) FROM startup_trace")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
+        assert(!AccessFormPreview::projectObjectLoaded(db,AccessDocumentKind::Form,"Native start"));
+        error([&]{held->assign("Value",arg("Missing native form"));},2102);
+        assert(readNativeStartupForm(db).revision==initial.revision);
+        error([&]{held->assign("Value",VbaValue{});},94);
+        auto duplicate=native->member("CreateProperty",{arg("StartupForm"),VbaValue::integer(10),arg("Native start")}).object;
+        error([&]{props->member("Append",{VbaValue::reference(duplicate)});},3367);
+        // A failed append must leave the detached value usable.
+        assert(duplicate->scalarValue().asText()=="Native start");
+        auto workspace=makeDaoEngine(db)->defaultMember({VbaValue::integer(0)},true).object;
+        workspace->member("BeginTrans",{});held->assign("Value",arg(""));assert(readNativeStartupForm(db).form.isEmpty()&&held->scalarValue().asText().empty());
+        workspace->member("Rollback",{});assert(readNativeStartupForm(db).revision==initial.revision);error([&]{held->scalarValue();},3420);
+        auto fresh=get("StartupForm");assert(fresh->scalarValue().asText()=="Native start");
+        props->member("Delete",{arg("StartupForm")});error([&]{fresh->scalarValue();},3420);
+        auto replacement=native->member("CreateProperty",{arg("startupform"),VbaValue::integer(10),arg("Native start")}).object;
+        props->member("Append",{VbaValue::reference(replacement)});
+        assert(readNativeStartupForm(db).identity!=initial.identity&&replacement->scalarValue().asText()=="Native start");
+        error([&]{fresh->scalarValue();},3420);
+        error([&]{props->member("Append",{VbaValue::reference(replacement)});},3219);
+        {
+            auto foreign=QSqlDatabase::addDatabase("QSQLITE","native-startup-foreign");foreign.setDatabaseName(path);
+            foreign.setConnectOptions("QSQLITE_OPEN_READONLY");assert(foreign.open());
+            auto other=makeDaoDatabase(foreign);auto foreignProps=other->member("Properties",{}).object;
+            auto foreignSetting=foreignProps->member("Item",{arg("StartupForm")}).object;
+            assert(!foreignProps->member("Item",{arg("Updatable")}).object->scalarValue().truthy()&&foreignSetting->scalarValue().asText()=="Native start");
+            error([&]{foreignSetting->assign("Value",arg(""));},3027);
+            auto detached=other->member("CreateProperty",{arg("StartupForm"),VbaValue::integer(10),arg("")}).object;
+            error([&]{props->member("Append",{VbaValue::reference(detached)});},3219);
+            assert(replacement->scalarValue().asText()=="Native start");detached.reset();foreignSetting.reset();foreignProps.reset();other.reset();foreign.close();
+        }
+        QSqlDatabase::removeDatabase("native-startup-foreign");
+        props->member("Delete",{arg("StartupForm")});assert(!readNativeStartupForm(db).revision);
+    }
     const auto options=[&](const QString& wanted,bool save,const QString& previous=QString{}) {
         auto* option=window.findChild<QAction*>("native-project-startup");assert(option);
         // Exercise the real Tools menu update, not an always-enabled command.
@@ -4657,6 +4731,11 @@ void testNativeStartupForm(MainWindow& window,QSqlDatabase db) {
         option->trigger();
     };
     options("Native start",true);
+    {
+        auto database=linaccess::makeDaoDatabase(db);
+        auto property=database->member("Properties",{linaccess::VbaValue::string("StartupForm")}).object;
+        assert(property->scalarValue().asText()=="Native start");
+    }
     options("",false,"Native start");
     const auto setMacro=[&](const QJsonArray& actions) {
         QSqlQuery q(db);assert(q.prepare("INSERT INTO main._la_objects VALUES('macro','AutoExec',?) ON CONFLICT(kind,name) DO UPDATE SET definition=excluded.definition"));
@@ -4710,6 +4789,32 @@ void testNativeStartupForm(MainWindow& window,QSqlDatabase db) {
     mismatch.start();openProject(window,path);mismatch.stop();
     assert(stale && window.property("la_startup_macro_status").toString()=="completed" && window.property("la_startup_form_status").toString()=="failed" &&
         sequence()==QList<int>({1,2,3,2,4}));
+    // A genuine DAO-created property must drive the next trusted open
+    // without an intervening GUI save, and its explicit blank must persist.
+    assert(sql.exec("DELETE FROM main._la_objects WHERE kind='macro' AND name='AutoExec'"));sql.finish();
+    {
+        using namespace linaccess;
+        NativeStandardModuleHost host(&window,db,[] {});
+        const auto result=executeVbaProcedure(R"VBA(Sub SetStartup()
+Dim database As DAO.Database
+Dim prop As DAO.Property
+Set database=CurrentDb
+Set prop=database.CreateProperty("StartupForm",dbText,"Native start")
+database.Properties.Append prop
+End Sub
+)VBA","SetStartup",host);
+        assert(result.status==VbaExecutionStatus::Completed);
+        assert(readNativeStartupForm(db).form=="Native start"&&sequence()==QList<int>({1,2,3,2,4}));
+    }
+    openProject(window,path);
+    assert(window.property("la_startup_form_status").toString()=="opened"&&sequence()==QList<int>({1,2,3,2,4,2}));
+    {
+        auto database=linaccess::makeDaoDatabase(db);
+        database->member("Properties",{linaccess::VbaValue::string("StartupForm")}).object->assign("Value",linaccess::VbaValue::string(""));
+    }
+    openProject(window,path);
+    assert(window.property("la_startup_form_status").toString()=="none"&&sequence()==QList<int>({1,2,3,2,4,2}));
+    assert(linaccess::readNativeStartupForm(db).revision&&linaccess::readNativeStartupForm(db).form.isEmpty());
     openProject(window,original);
 }
 
