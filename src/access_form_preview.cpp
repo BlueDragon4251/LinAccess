@@ -688,7 +688,22 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::recordsetSnapshot() {
     if (layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"Report has no form recordset");
     if (!dataSourceAvailable_) throw linaccess::VbaRuntimeError(3146,"Form record source unavailable");
     if (dataTruncated_) throw linaccess::VbaRuntimeError(3035,"Form recordset is incomplete");
-    if (!recordsetSnapshot_) recordsetSnapshot_=linaccess::makeDaoSnapshot(db_,dataColumns_,dataTypes_,recordRows_,rowIds_);
+    if(!recordsetSnapshot_) {
+        QString metadataSource;
+        if(directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!physicalFormTable_.isEmpty()&&layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0) {
+            // Do not infer metadata from a query name, a shadow table or a
+            // schema changed since the rows were loaded.
+            QSqlQuery proof(db_);
+            if(proof.exec("PRAGMA main.schema_version")&&proof.next()&&proof.value(0).toLongLong()==loadedPhysicalSchemaVersion_) {
+                proof.finish();
+                if(proof.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view'))")) {
+                    proof.addBindValue(physicalFormTable_);proof.addBindValue(physicalFormTable_);
+                    if(proof.exec()&&proof.next())metadataSource=proof.value(0).toString();proof.finish();
+                }
+            }
+        }
+        recordsetSnapshot_=linaccess::makeDaoSnapshot(db_,dataColumns_,dataTypes_,recordRows_,rowIds_,metadataSource);
+    }
     return recordsetSnapshot_;
 }
 void AccessFormPreview::checkLiveRecordsetEditSource(bool adding) const {

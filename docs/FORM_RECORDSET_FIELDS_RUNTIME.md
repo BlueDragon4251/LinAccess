@@ -30,3 +30,31 @@ source rejection, closure, read-only SELECT rows and actual BLOB/partial bytes.
 Validation results and any correction are recorded in handoff/progress. F054/F160
 remain open for full editable recordsets, concurrency/locks and Access oracle.
 No new CTest or catalog ID is introduced.
+
+## Owned physical field metadata in live recordsets and clones
+
+The read-only limitation above has since been narrowed by the documented
+direct physical Edit/AddNew/Delete and LongBinary scopes in
+FORM_RECORDSET_CLONE_RUNTIME.md. Independently positioned clones remain
+read-only. A new complete physical-table snapshot can now capture proven own
+native field declarations in addition to the actual stored rows.
+
+The metadata source is accepted only for an unambiguous main physical table
+directly bound to the form, not a query or linked subform, with the same
+SQLite schema version as the loaded rows, no TEMP shadow, and an exact
+ordered column/type match. Only owned native field declarations supply
+SourceTable, SourceField, Type, Size, Required, AllowZeroLength, DefaultValue,
+ValidationRule and ValidationText. No imported, unknown, projected or
+attachment field declaration is fabricated. Existing generic snapshots do
+not gain physical provenance. Field properties remain read-only; the live
+facade does not hand out a writable TableDef or property collection.
+
+Live metadata reads are tied to the same snapshot family as the field.
+Requery after a genuine rule change replaces that family; previously held
+live fields refuse with 3420, newly acquired fields report the new rule,
+and earlier independent clones retain the captured old metadata and rows.
+Actual tests cover native Text size/Required/AllowZeroLength, numeric
+validation/default/source, exact Currency defaults, VBA field-property
+reads, read-only assignment refusal, the old/new snapshot distinction and
+an unowned BLOB whose provenance and rule remain unsupported. No live
+Access 11.0 oracle or complete F054/F160 claim.

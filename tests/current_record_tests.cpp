@@ -265,6 +265,12 @@ End
     const QByteArray code=R"VBA(Sub AddViaVba()
 Dim r As DAO.Recordset
 Set r=Me.Recordset
+If r.Fields("qty").ValidationRule<>">=0" Then Err.Raise 5
+If r.Fields("qty").DefaultValue<>"2" Then Err.Raise 5
+If r.Fields("label").Size<>20 Then Err.Raise 5
+If Not r.Fields("label").Required Then Err.Raise 5
+If r.Fields("label").AllowZeroLength Then Err.Raise 5
+If r.Fields("qty").SourceTable<>"add_rows" Then Err.Raise 5
 r.AddNew
 r!label="third"
 r.Fields("qty").Value=5
@@ -278,6 +284,17 @@ End Sub
     const auto count=[&](int n){assert(other.exec("SELECT count(*) FROM add_rows")&&other.next()&&other.value(0).toInt()==n);other.finish();};
     assert(form.hasDataSource()&&root->item("label").asText()=="first");const auto originalId=root->item("id").asNumber();
     clone->member("MoveFirst",{});expect(3021,[&]{live->member("LastModified",{});});
+    for(const auto& cursor:{live,clone}) {
+        auto label=cursor->member("Fields",{VbaValue::string("label")}).object;
+        auto qty=cursor->member("Fields",{VbaValue::string("qty")}).object;
+        auto money=cursor->member("Fields",{VbaValue::string("money")}).object;
+        assert(label->member("Type",{}).asNumber()==10&&label->member("Size",{}).asNumber()==20);
+        assert(label->member("Required",{}).truthy()&&!label->member("AllowZeroLength",{}).truthy());
+        assert(qty->member("SourceTable",{}).asText()=="add_rows"&&qty->member("SourceField",{}).asText()=="qty");
+        assert(qty->member("ValidationRule",{}).asText()==">=0"&&qty->member("DefaultValue",{}).asText()=="2");
+        assert(money->member("Type",{}).asNumber()==5&&money->member("DefaultValue",{}).asText()=="1.2345");
+        expect(383,[&]{qty->assign("ValidationRule",VbaValue::string(""));});
+    }
     live->member("AddNew",{});assert(live->member("EditMode",{}).asNumber()==2&&live->item("label").kind==VbaValue::Kind::Null&&live->item("qty").asNumber()==2&&live->item("money").currencyUnits==12345);
     const auto newId=live->item("id").asNumber();assert(newId>originalId&&root->item("id").asNumber()==originalId);
     expect(3164,[&]{live->assignItem("id",VbaValue::longInteger(99));});live->assignItem("label",VbaValue::string("second"));live->assignItem("qty",VbaValue::longInteger(-1));
@@ -295,7 +312,16 @@ End Sub
     root->assign("Filter",VbaValue::string("qty>=0"));root->assign("FilterOn",VbaValue::logical(true));expect(3251,[&]{root->member("Recordset",{}).object->member("AddNew",{});});
     root->assign("FilterOn",VbaValue::logical(false));expect(3021,[&]{live->member("LastModified",{});});
     root->assign("OrderBy",VbaValue::string("qty DESC"));root->assign("OrderByOn",VbaValue::logical(true));expect(3251,[&]{root->member("Recordset",{}).object->member("AddNew",{});});
-    root->assign("OrderByOn",VbaValue::logical(false));assert(form.close());clone->member("Close",{});clone.reset();
+    root->assign("OrderByOn",VbaValue::logical(false));
+    auto previousField=live->member("Fields",{VbaValue::string("qty")}).object;
+    assert(previousField->member("ValidationRule",{}).asText()==">=0");
+    auto definition=database->member("TableDefs",{VbaValue::string("add_rows")}).object;
+    definition->member("Fields",{VbaValue::string("qty")}).object->assign("ValidationRule",VbaValue::string(">=1"));
+    root->member("Requery",{});
+    expect(3420,[&]{previousField->member("ValidationRule",{});});
+    assert(live->member("Fields",{VbaValue::string("qty")}).object->member("ValidationRule",{}).asText()==">=1");
+    assert(clone->member("Fields",{VbaValue::string("qty")}).object->member("ValidationRule",{}).asText()==">=0");count(3);
+    assert(form.close());clone->member("Close",{});clone.reset();
     auto emptyLayout=source;emptyLayout.replace("add_rows","empty_add");emptyLayout.replace("AllowEdits =-1","AllowEdits =0");
     AccessFormPreview empty("first direct DAO row",emptyLayout,{},db);empty.show();QApplication::processEvents();
     auto emptyRoot=makePreviewFormObject(empty),emptyLive=emptyRoot->member("Recordset",{}).object;
@@ -411,6 +437,8 @@ End Sub
     auto unknownRoot=makePreviewFormObject(unknown),unknownLive=unknownRoot->member("Recordset",{}).object;
     unknownLive->member("Edit",{});auto unknownPayload=unknownLive->member("Fields",{VbaValue::string("payload")}).object;
     assert(!unknownPayload->member("DataUpdatable",{}).truthy());
+    error(3251,[&]{unknownPayload->member("SourceTable",{});});
+    error(3251,[&]{unknownPayload->member("ValidationRule",{});});
     error(3164,[&]{unknownPayload->assign("Value",bytes);});error(3164,[&]{unknownPayload->member("AppendChunk",{bytes});});
     unknownLive->assignItem("qty",VbaValue::longInteger(2));unknownLive->member("Update",{});
     assert(other.exec("SELECT qty,hex(payload) FROM unowned_binary WHERE id=1")&&other.next()&&other.value(0).toInt()==2&&other.value(1).toString()=="ABCD");other.finish();

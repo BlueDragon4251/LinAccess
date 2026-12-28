@@ -1198,7 +1198,9 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
             }
             if(key=="dataupdatable") return linaccess::VbaValue::logical(false);
             if(key=="value" || key=="fieldsize" || key=="getchunk") positionSnapshot(checked(),snapshot_);
-            else if(key!="name" && key!="type" && key!="size" && key!="ordinalposition" && key!="attributes" && key!="dataupdatable")
+            else if(key!="name" && key!="type" && key!="size" && key!="ordinalposition" && key!="attributes" && key!="dataupdatable" &&
+                    key!="sourcefield" && key!="sourcetable" && key!="defaultvalue" && key!="required" && key!="allowzerolength" &&
+                    key!="validationrule" && key!="validationtext")
                 throw linaccess::VbaRuntimeError(3251,"Direct form recordset field operation unsupported");
             return field_->member(name,scalars);
         }

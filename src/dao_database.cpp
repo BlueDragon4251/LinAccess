@@ -767,10 +767,34 @@ public:
         reload();
         data_->cursors.insert(this);
     }
-    Recordset(QSqlDatabase db,QStringList columns,QMap<QString,QString> types,QVector<QVariantList> rows,QVector<QVariant> ids)
+    Recordset(QSqlDatabase db,QStringList columns,QMap<QString,QString> types,QVector<QVariantList> rows,QVector<QVariant> ids,const QString& physicalMetadataSource={})
         : db_(std::move(db)),readOnly_(true),frozen_(true) {
         data_->workspace=workspaceState(db_); data_->rollbackRevision=data_->workspace->rollbackRevision;
         data_->columns=std::move(columns); data_->types=std::move(types); data_->rows=std::move(rows); data_->ids=std::move(ids);
+        // Only a full physical form source may supply declaration metadata.
+        // Capture owned fields with their original projection; generic query
+        // and control snapshots still have no proven physical provenance.
+        if(!physicalMetadataSource.isEmpty()) {
+            const auto schema=readTableSchemaColumns(db_,physicalMetadataSource);
+            bool exact=schema.size()==data_->columns.size();
+            for(int i=0;exact&&i<schema.size();++i)
+                exact=schema[i].name==data_->columns[i]&&data_->types.value(schema[i].name.toCaseFolded())==schema[i].type;
+            if(exact) {
+                data_->fieldOrigins.resize(schema.size());
+                for(int i=0;i<schema.size();++i) {
+                    const auto& field=schema[i];if(!field.nativeAttributes||field.sourceType<=0||field.sourceType==101)continue;
+                    const auto key=field.name.toCaseFolded();
+                    data_->fieldOrigins[i]={physicalMetadataSource,field.name};
+                    data_->daoTypes.insert(key,field.sourceType);
+                    const auto size=field.sourceType==10?(field.sourceSize>0?field.sourceSize:-1):static_cast<int>(fixedDaoFieldSize(field.sourceType).number);
+                    data_->definitionSizes.insert(key,size);
+                    if(const auto expression=nativeFieldDefaultExpression(field))data_->defaultExpressions.insert(key,*expression);
+                    if(field.required)data_->requiredFields.insert(key,*field.required);
+                    if(field.allowZeroLength)data_->allowZeroLengthFields.insert(key,*field.allowZeroLength);
+                    data_->validationRules.insert(key,field.validationRule);data_->validationTexts.insert(key,field.validationText);
+                }
+            }
+        }
         for (qsizetype i=0;i<data_->rows.size();++i) data_->bookmarks.append(data_->nextBookmark++);
         data_->cursors.insert(this);
     }
@@ -1311,7 +1335,7 @@ public:
     }
     VbaValue fieldOrigin(const QString& name,bool table) const {
         (void)fieldType(name);
-        if(frozen_ || (table && recordsetType_ && *recordsetType_==1)) throw VbaRuntimeError(3251,"DAO: Field source metadata is not proven for this cursor kind");
+        if(table && recordsetType_ && *recordsetType_==1 && !frozen_) throw VbaRuntimeError(3251,"DAO: Field source metadata is not proven for this cursor kind");
         const auto origin=data_->fieldOrigins.value(column(name));
         if(origin.first.isEmpty() || origin.second.isEmpty()) throw VbaRuntimeError(3251,"DAO: Physical field origin is unavailable or ambiguous");
         return VbaValue::string((table ? origin.first : origin.second).toStdString());
@@ -5257,8 +5281,8 @@ void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid
     recordset->beginFormRowEdit(columns,observed);recordset->member("CancelUpdate",{});recordset->deleteScopedFormRow(loadedIds,loadedRows);
 }
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
-                                        const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids) {
-    return std::make_shared<Recordset>(std::move(database),columns,types,rows,ids);
+                                        const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,const QString& physicalMetadataSource) {
+    return std::make_shared<Recordset>(std::move(database),columns,types,rows,ids,physicalMetadataSource);
 }
 void refreshDaoSnapshot(const std::shared_ptr<VbaObject>& recordset,const QStringList& columns,
                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,
