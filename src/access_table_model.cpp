@@ -687,7 +687,7 @@ void AccessTableModel::checkRecordAppend(const QVector<QVector<QVariant>>& rows,
     info.finish();
 
     std::shared_ptr<VbaObject> fields;
-    std::optional<QMap<QString,QVariant>> literals;
+    std::optional<QMap<QString,QVariant>> literals;std::optional<QSet<QString>> strictNullFields;
     SqliteExecutionBudget budget(db);
     for(int column=0;column<table.count();++column) {
         if(isGeneratedColumn(column)) continue;
@@ -717,7 +717,8 @@ void AccessTableModel::checkRecordAppend(const QVector<QVector<QVariant>>& rows,
             }
             const auto rule=QString::fromStdString(field->member("ValidationRule",{}).asText());
             if(!rule.isEmpty()) {
-                predicate=nativeFieldValidationPredicate(type,rule,"candidate");
+                if(!strictNullFields)strictNullFields=nativeFieldValidationStrictNulls(db,tableName());
+                predicate=nativeFieldValidationPredicate(type,rule,"candidate",strictNullFields->contains(key));
                 validationText=QString::fromStdString(field->member("ValidationText",{}).asText());
             }
         }

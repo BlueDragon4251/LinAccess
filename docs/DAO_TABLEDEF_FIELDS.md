@@ -460,13 +460,15 @@ GUI/DAO2/2 (6.26s), app built; see DAO_RELATIONS_RUNTIME.md.456/384/72 unchanged
 Own numeric non-counter fields support a bounded ValidationRule in DAO and the
 field designer, on creation and through atomic existing-field property changes.
 The accepted grammar is explicit numeric comparisons (=, <>, <, <=, >, >=)
-joined by And/Or, or Between lower And upper. And has higher precedence than Or.
-Up to16 comparison terms and255 UTF-16 units are accepted; finite invariant
+or Between lower And upper, Is Null and Is Not Null, joined by And/Or.
+And has higher precedence than Or. Up to 16 terms and 2048 UTF-16 units are accepted; finite invariant
 numeric constants only. Functions, field references, subqueries, arbitrary SQL,
 locale-dependent text, date/text rules and parentheses refuse3251.
 
 Rules become real SQLite CHECK constraints through an owned deterministic
-validation function. Null satisfies this field rule; Required is independent.
+validation function. Newly created or changed numeric rules reject unknown
+results unless the rule permits Null; Required is independent. Previously saved
+numeric rules retain their historical behavior until explicitly changed.
 SQL, DAO, datasheet and form saves therefore share storage enforcement rather
 than relying on a designer-only warning. Violations report3317. A failed
 multirow SQL statement remains atomic. Editing a rule checks existing rows during
@@ -524,7 +526,8 @@ Date()/Now()/Time(). Constants use the shared Date parser/storage conversion;
 clock limits evaluate at the actual validation operation. Canonical timestamp
 storage supplies calendar order for these comparisons. Old/imported Date storage
 is not silently upgraded. Date ValidationText, property changes, rename and the
-field designer use the same constraint path. Null remains independent of Required.
+field designer use the same constraint path. New and explicitly changed rules
+reject Null unless permitted by the rule; Required remains independent.
 Regional/two-digit literals, subsecond values, general functions/expressions and
 exact Access event/timing equivalence remain open. GUI/DAO2/2 (7.08s), app built;
 no new CTest target/full-suite claim;456/384/72 unchanged.
@@ -549,3 +552,32 @@ and general Access ALTER COLUMN semantics remain unsupported. This is a native
 designer operation within F014/F080/F121, not general Jet DDL/type parity.
 
 Existing GUI/DAO2/2 passed (6.94s), app built; no new CTest target/full-suite claim.
+
+
+## Access 2003 field validation and Null
+
+Numeric (including Currency) and canonical Date rules now support Is Null,
+Is Not Null and Between terms joined by And/Or, using the same physical
+validation path for DAO, SQL and typed grid append. A newly authored or changed
+rule rejects an unknown comparison result, even if Required is False; an
+explicit Or Is Null permits Null unless Required independently forbids it.
+ValidationRule accepts up to 2048 UTF-16 units, within the existing bounded
+grammar and term/list limits; ValidationText remains limited to 255.
+
+Old native numeric and Date rules used a SQL CHECK that treated unknown as
+success. New or explicitly changed own rules persist a strict-null metadata bit
+and a matching physical predicate. Unchanged rules, unrelated property changes
+and schema rebuilds retain the old behavior and stored rows. A failed tightening
+rolls back both physical schema and metadata. No source MDB rule is rewritten.
+The official Access 2003 reference is the
+[ValidationRule property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173474(v=office.11)).
+No live Access 11.0 comparison was available.
+
+Actual DAO/SQL checks test omitted Date, explicit Null numeric and Currency,
+failed updates, typed-grid rejection without a dirty draft, explicit Null
+permission, Is Null/Is Not Null and failed rule tightening. A synthetic physical
+old-schema fixture reproduces the pre-change check and metadata, preserves
+existing Null rows through a message-only or unchanged-rule save, rejects a
+non-null-only rule atomically and persists the new explicit Null rule.
+GUI, form current-record and Currency document checks also pass. General
+expressions, imported rules and exact Access event parity remain open.

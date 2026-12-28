@@ -13,7 +13,7 @@ namespace linaccess {
 // No identifiers, subqueries, calls, locale-dependent numbers or implicit SQL.
 inline QString nativeNumericValidationPredicate(QString rule,const QString& column,bool currency=false) {
     if(rule.isEmpty()) return {};
-    if(rule.size()>255 || rule.contains(QChar(0))) throw VbaRuntimeError(3251,"Native numeric ValidationRule exceeds the supported shape");
+    if(rule.size()>2048 || rule.contains(QChar(0))) throw VbaRuntimeError(3251,"Native numeric ValidationRule exceeds the supported shape");
     const QString number=QStringLiteral(R"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)");
     const auto literal=[currency](const QString& token) {
         if(currency) {
@@ -24,14 +24,20 @@ inline QString nativeNumericValidationPredicate(QString rule,const QString& colu
         bool valid=false;const auto value=token.toDouble(&valid);if(!valid || !std::isfinite(value)) throw VbaRuntimeError(3251,"ValidationRule numeric literal is not representable");return QString::number(value,'g',17);};
     const QRegularExpression between("^\\s*Between\\s+("+number+")\\s+And\\s+("+number+")\\s*$",QRegularExpression::CaseInsensitiveOption);
     const auto bounds=between.match(rule);if(bounds.hasMatch()) return "("+column+">="+literal(bounds.captured(1))+" AND "+column+"<="+literal(bounds.captured(2))+")";
-    const QRegularExpression term("\\G\\s*(>=|<=|<>|=|>|<)\\s*("+number+")\\s*(?:(And|Or)\\s+|$)",QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression term("\\G\\s*(?:(>=|<=|<>|=|>|<)\\s*("+number+")|Between\\s+("+number+")\\s+And\\s+("+number+")|(Is\\s+Not\\s+Null|Is\\s+Null))\\s*(?:(And|Or)\\s+|$)",QRegularExpression::CaseInsensitiveOption);
     QStringList parts;qsizetype offset=0;int terms=0;bool connector=false;
-    while(offset<rule.size()) {const auto match=term.match(rule,offset);if(!match.hasMatch() || match.capturedStart()!=offset || ++terms>16) throw VbaRuntimeError(3251,"Native ValidationRule requires numeric comparisons joined by And/Or");parts.append(column+match.captured(1)+literal(match.captured(2)));connector=!match.captured(3).isEmpty();if(connector) parts.append(match.captured(3).toUpper());offset=match.capturedEnd();}
+    while(offset<rule.size()) {
+        const auto match=term.match(rule,offset);if(!match.hasMatch() || match.capturedStart()!=offset || ++terms>16)throw VbaRuntimeError(3251,"Native ValidationRule requires numeric comparisons, Between or Is Null joined by And/Or");
+        if(!match.captured(1).isEmpty())parts.append(column+match.captured(1)+literal(match.captured(2)));
+        else if(!match.captured(3).isEmpty())parts.append("("+column+">="+literal(match.captured(3))+" AND "+column+"<="+literal(match.captured(4))+")");
+        else parts.append("("+column+" "+match.captured(5).simplified().toUpper()+")");
+        connector=!match.captured(6).isEmpty();if(connector)parts.append(match.captured(6).toUpper());offset=match.capturedEnd();
+    }
     if(parts.isEmpty() || connector) throw VbaRuntimeError(3251,"Native ValidationRule comparison is incomplete");return "("+parts.join(' ')+")";
 }
 inline QString nativeDateValidationPredicate(QString rule,const QString& column) {
     if(rule.isEmpty()) return {};
-    if(rule.size()>255 || rule.contains(QChar(0))) throw VbaRuntimeError(3251,"Native Date ValidationRule exceeds the supported shape");
+    if(rule.size()>2048 || rule.contains(QChar(0))) throw VbaRuntimeError(3251,"Native Date ValidationRule exceeds the supported shape");
     const QString atom=QStringLiteral(R"((?:#[^#]+#|(?:Date|Now|Time)\s*\(\s*\)))");
     const auto value=[](QString token) {
         if(const auto clock=nativeDateDefaultSql(token)) return *clock;
@@ -40,9 +46,15 @@ inline QString nativeDateValidationPredicate(QString rule,const QString& column)
     };
     const QRegularExpression between("^\\s*Between\\s+("+atom+")\\s+And\\s+("+atom+")\\s*$",QRegularExpression::CaseInsensitiveOption);
     const auto bounds=between.match(rule);if(bounds.hasMatch()) return "("+column+">="+value(bounds.captured(1))+" AND "+column+"<="+value(bounds.captured(2))+")";
-    const QRegularExpression term("\\G\\s*(>=|<=|<>|=|>|<)\\s*("+atom+")\\s*(?:(And|Or)\\s+|$)",QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression term("\\G\\s*(?:(>=|<=|<>|=|>|<)\\s*("+atom+")|Between\\s+("+atom+")\\s+And\\s+("+atom+")|(Is\\s+Not\\s+Null|Is\\s+Null))\\s*(?:(And|Or)\\s+|$)",QRegularExpression::CaseInsensitiveOption);
     QStringList parts;qsizetype offset=0;int terms=0;bool connector=false;
-    while(offset<rule.size()) {const auto match=term.match(rule,offset);if(!match.hasMatch() || match.capturedStart()!=offset || ++terms>16) throw VbaRuntimeError(3251,"Native Date ValidationRule requires Date comparisons joined by And/Or");parts.append(column+match.captured(1)+value(match.captured(2)));connector=!match.captured(3).isEmpty();if(connector) parts.append(match.captured(3).toUpper());offset=match.capturedEnd();}
+    while(offset<rule.size()) {
+        const auto match=term.match(rule,offset);if(!match.hasMatch() || match.capturedStart()!=offset || ++terms>16)throw VbaRuntimeError(3251,"Native Date ValidationRule requires Date comparisons, Between or Is Null joined by And/Or");
+        if(!match.captured(1).isEmpty())parts.append(column+match.captured(1)+value(match.captured(2)));
+        else if(!match.captured(3).isEmpty())parts.append("("+column+">="+value(match.captured(3))+" AND "+column+"<="+value(match.captured(4))+")");
+        else parts.append("("+column+" "+match.captured(5).simplified().toUpper()+")");
+        connector=!match.captured(6).isEmpty();if(connector)parts.append(match.captured(6).toUpper());offset=match.capturedEnd();
+    }
     if(parts.isEmpty() || connector) throw VbaRuntimeError(3251,"Native Date ValidationRule comparison is incomplete");return "("+parts.join(' ')+")";
 }
 // Field-level Text/Memo validation uses an implied operand, not arbitrary
@@ -50,7 +62,7 @@ inline QString nativeDateValidationPredicate(QString rule,const QString& column)
 // bounded Access wildcard implementation used by queries handles Like.
 inline QString nativeTextValidationPredicate(QString rule,const QString& column) {
     if(rule.isEmpty())return {};
-    if(rule.size()>255 || rule.contains(QChar(0)) || !rule.isValidUtf16())
+    if(rule.size()>2048 || rule.contains(QChar(0)) || !rule.isValidUtf16())
         throw VbaRuntimeError(3251,"Native text ValidationRule exceeds the supported shape");
     const QString quoted=QStringLiteral(R"lit((?:"(?:[^"]|"")*"|'(?:[^']|'')*'))lit");
     const auto decode=[](QString token) {
@@ -94,9 +106,13 @@ inline QString nativeTextValidationPredicate(QString rule,const QString& column)
 inline bool nativeFieldValidationAllowed(int type,bool canonicalDate) {
     return (type>=1 && type<=7) || (type==8 && canonicalDate) || type==10 || type==12;
 }
-inline QString nativeFieldValidationPredicate(int type,const QString& rule,const QString& column) {
+inline QString nativeFieldValidationPredicate(int type,const QString& rule,const QString& column,bool strictNull=false) {
     if(type==10 || type==12)return nativeTextValidationPredicate(rule,column);
-    return type==8 ? nativeDateValidationPredicate(rule,column) : nativeNumericValidationPredicate(rule,column,type==5);
+    const auto predicate=type==8 ? nativeDateValidationPredicate(rule,column) : nativeNumericValidationPredicate(rule,column,type==5);
+    // Previous native projects explicitly retain their historical CHECK
+    // shape. Newly authored numeric/date rules follow Access 2003: UNKNOWN
+    // is not a successful field validation unless the rule accepts Null.
+    return strictNull&&!predicate.isEmpty() ? "COALESCE(("+predicate+"),0)" : predicate;
 }
 
 }

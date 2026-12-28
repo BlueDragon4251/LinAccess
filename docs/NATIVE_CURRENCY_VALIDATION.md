@@ -1,7 +1,7 @@
 # Native Currency ValidationRule and ValidationText
 
 Native Currency fields support the existing bounded numeric comparison grammar:
-comparisons joined by And/Or, or Between. Rule bounds must be explicit decimal
+comparisons, Between, Is Null and Is Not Null joined by And/Or. Rule bounds must be explicit decimal
 literals with at most four places and within the existing exact native Currency
 storage range. They pass through the same Currency conversion/storage codec as
 the actual field values; predicates compare the corresponding exact REAL
@@ -11,8 +11,9 @@ contract does not cover complete Jet expression or Currency range semantics.
 
 Creation, attached field changes, persisted metadata reading and the actual field
 editor share that contract. ValidationText supplies the existing checked SQL
-constraint error message. NULL behavior uses the existing validation predicate
-implementation; Required remains an independent field constraint. Table rebuilds
+constraint error message. New or explicitly changed rules reject unknown
+results unless the rule permits Null; older rules retain their prior behavior.
+Required remains an independent field constraint. Table rebuilds
 retain field rules/messages and use the existing row identity/value digest and
 savepoint checks. A tighter rule violated by existing rows fails atomically.
 

@@ -3,7 +3,7 @@
 Native DAO Text and Memo fields now support bounded field-level ValidationRule
 expressions: equality, inequality, Like, Not Like, In, Not In, Is Null and
 Is Not Null, with And/Or. Quoted literal operands are decoded and escaped; this
-is not arbitrary SQL or VBA. Rules are limited to 255 UTF-16 code units, 16
+is not arbitrary SQL or VBA. Rules are limited to 2048 UTF-16 code units, 16
 terms and 16 values per In list. Like uses the existing Access ANSI-89 wildcard
 grammar, including literal percent and underscore, rather than treating those
 as SQL wildcards. Equality is ASCII case-insensitive, not complete Jet
@@ -15,9 +15,9 @@ migration remain open.
 Access 2003 describes explicit Or Is Null permission for a field with a
 validation requirement, separately from Required and AllowZeroLength. New
 Text/Memo rules therefore reject an unknown (NULL) comparison result unless
-the expression explicitly accepts NULL. The existing numeric and Date rules
-still retain their prior NULL acceptance semantics; that difference remains
-a compatibility gap rather than a silent migration of existing databases.
+the expression explicitly accepts NULL. Newly authored numeric and canonical
+Date rules now enforce the same policy; old numeric/Date rules retain their
+original behavior until explicitly changed. See DAO_TABLEDEF_FIELDS.md.
 
 Primary references: [Access 2003 ValidationRule property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173474(v=office.11))
 and [Access 2003 validation rule guidance](https://learn.microsoft.com/en-us/previous-versions/office/aa196551(v=office.11)).

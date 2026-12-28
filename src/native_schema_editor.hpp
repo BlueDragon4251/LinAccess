@@ -2,6 +2,7 @@
 #include "vba_expression.hpp"
 #include <QSqlDatabase>
 #include <QMap>
+#include <QSet>
 #include <QString>
 #include <optional>
 namespace linaccess {
@@ -9,6 +10,7 @@ struct NativeFieldDisplayProperties {std::optional<QString> caption,description;
 // Only declared exact Decimal columns with the matching physical constraint.
 QMap<QString,QPair<int,int>> nativeTableDecimalTypes(QSqlDatabase database,const QString& table);
 QMap<QString,NativeFieldDisplayProperties> nativeTableFieldDisplayProperties(QSqlDatabase database,const QString& table);
+QSet<QString> nativeFieldValidationStrictNulls(QSqlDatabase database,const QString& table);
 // True only for an owned native Currency declaration with exact supported storage.
 bool nativeFieldHasExactCurrencyStorage(QSqlDatabase database,const QString& table,const QString& field);
 // True only for an owned native Date declaration with canonical storage.
