@@ -52,7 +52,7 @@ inline QString nativeReportFooterFormat(const QJsonValue& value,const QString& e
     for(const auto& sample:samples)(void)formatAccessValue(sample,mask.toUtf8().toStdString(),true);
     return mask;
 }
-struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1},keepTogether{};bool footerRunningSum{};QString footerFormat;};
+struct NativeReportGroupDefinition {QString field;bool descending{},header{true};QString footer;bool repeatHeader{};int groupOn{},groupInterval{1},keepTogether{};bool footerRunningSum{};QString footerFormat;int headerForceNewPage{},footerForceNewPage{};};
 inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue& value,const QStringList& columns,const QVector<QString>& types={},std::optional<int> dateGrouping={}) {
     if(value.isUndefined()) return {};
     if(!value.isArray() || value.toArray().size()>10) throw VbaRuntimeError(3251,"Native report grouping requires at most ten levels");
@@ -86,8 +86,18 @@ inline QVector<NativeReportGroupDefinition> nativeReportGroups(const QJsonValue&
         if(!keepValue.isUndefined() && (!keepValue.isDouble() || keepValue.toDouble()!=keepTogether || keepTogether<0 || keepTogether>2))
             throw VbaRuntimeError(5,"Invalid report group KeepTogether setting");
         if((groupOn || keepTogether) && !item.value("header").toBool(true) && expression.isEmpty()) throw VbaRuntimeError(5,"Grouping mode or KeepTogether requires a group header or footer");
-        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat,groupOn,groupInterval,keepTogether,footerRunning,footerFormat});
+        const auto pageBreak=[&](const char* key) {
+            const auto v=item.value(key);const int n=v.isUndefined()?0:v.toInt(-1);
+            if(!v.isUndefined()&&(!v.isDouble()||v.toDouble()!=n||n<0||n>3))throw VbaRuntimeError(5,"Invalid report group ForceNewPage");
+            return n;
+        };
+        const int headerBreak=pageBreak("header_force_new_page"),footerBreak=pageBreak("footer_force_new_page");
+        if((headerBreak&&!item.value("header").toBool(true))||(footerBreak&&expression.isEmpty()))throw VbaRuntimeError(5,"Group page break requires its actual header or footer");
+        groups.append({field,item.value("descending").toBool(),item.value("header").toBool(true),expression,repeat,groupOn,groupInterval,keepTogether,footerRunning,footerFormat,headerBreak,footerBreak});
     }
+    bool hasBreak=false,hasConflict=false;
+    for(const auto& group:groups){hasBreak=hasBreak||group.headerForceNewPage||group.footerForceNewPage;hasConflict=hasConflict||group.keepTogether||group.repeatHeader;}
+    if(hasBreak&&hasConflict)throw VbaRuntimeError(3251,"Group page breaks with repeating or kept-together groups are not yet supported");
     return groups;
 }
 }

@@ -223,7 +223,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 || (key=="CanGrow" && accessBoolean(value,false) && current.type!="Section"
                     && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0)))
                 || ((key=="RunningSum" && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0))) && value!="0")
-                || ((key=="ForceNewPage" && current.type!="Section" && current.type!="FormHeader" && current.type!="FormFooter") && value!="0")
+                || ((key=="ForceNewPage" && current.type!="Section" && current.type!="FormHeader" && current.type!="FormFooter" && current.breakSection<0) && value!="0")
                 || ((key=="OnFormat" || key=="OnPrint" || key=="OnPage") && !value.isEmpty())
                 || (key=="Columns" && value!="1"))
                 form.reportPrintLimitations.append(key);
@@ -260,6 +260,10 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             if(!valid || setting<0 || setting>3) throw std::runtime_error("Invalid report page header/footer setting");
             if(key.compare("PageHeader",Qt::CaseInsensitive)==0) form.reportPageHeader=setting;else form.reportPageFooter=setting;
             continue;
+        }
+        if(current.breakSection>=0 && key=="ForceNewPage") {
+            bool valid=false;const int setting=value.toInt(&valid);if(!valid||setting<0||setting>3)throw std::runtime_error("Invalid report group ForceNewPage");
+            form.reportGroupSections[current.breakSection].forceNewPage=setting;continue;
         }
         if(current.breakSection>=0 && current.type=="BreakHeader" && key=="RepeatSection") {
             form.reportGroupSections[current.breakSection].repeatHeader=accessBoolean(value,false);continue;

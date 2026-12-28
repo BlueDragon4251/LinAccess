@@ -1469,6 +1469,23 @@ public:
         const int setting=linaccess::sqlFieldValue(scalar,"INTEGER1").toInt();
         if(setting>3) throw linaccess::VbaRuntimeError(5,"ForceNewPage setting out of range");
         if(flags==setting) return;
+        if(setting) {
+            auto candidate=preview.layout_;
+            if(section_=="Section")candidate.detailForceNewPage=setting;
+            for(auto& band:candidate.reportGroupSections)if(band.section==section_)band.forceNewPage=setting;
+            const bool groupedBreak=std::any_of(candidate.reportGroupSections.cbegin(),candidate.reportGroupSections.cend(),[](const auto& band){return band.forceNewPage!=0;});
+            if(groupedBreak) {
+                bool incompatible=candidate.detailForceNewPage!=0;
+                for(const auto& band:candidate.reportGroupSections)incompatible=incompatible||band.repeatHeader||
+                    (band.forceNewPage&&(!band.levelProven||candidate.sectionHeights.value(band.section)<=0));
+                for(const auto& group:candidate.reportGroups)incompatible=incompatible||group.keepTogether.value_or(0)!=0;
+                // The Open event runs before source columns are loaded.
+                // Structural checks apply immediately; the renderer will
+                // prove the complete typed group plan once records load.
+                if(incompatible||(preview.opened_&&!linaccess::nativeReportGrouping(candidate,preview.dataColumns_,preview.dataTypes_,{},preview.dataColumnTypes_)))
+                    throw linaccess::VbaRuntimeError(3251,"Group page break context unsupported");
+            }
+        }
         flags=setting;
         refresh(preview);
     }
@@ -1487,6 +1504,7 @@ private:
             if(section_=="Section") return preview.layout_.detailForceNewPage;
             if(section_=="FormHeader") return preview.layout_.reportHeaderForceNewPage;
             if(section_=="FormFooter") return preview.layout_.reportFooterForceNewPage;
+            for(auto& band:preview.layout_.reportGroupSections)if(band.section==section_&&band.levelProven)return band.forceNewPage;
         }
         throw linaccess::VbaRuntimeError(3251,"ForceNewPage requires a supported report body section");
     }

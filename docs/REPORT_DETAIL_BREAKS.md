@@ -31,3 +31,33 @@ sets/resets header/detail/footer breaks; real mainwindow design/save/reopen/prev
 checks both exposed selections. No additional CTest target or catalog point.
 
 Reference: [Microsoft Section.ForceNewPage](https://learn.microsoft.com/en-us/office/vba/api/access.section.forcenewpage).
+
+## Proven group-section page breaks (2026-12-28)
+
+Imported and owned report group headers and footers now support the same
+ForceNewPage 0–3 settings as the report body. The native grouping designer
+stores independent header/footer modes and requires the actual corresponding
+section. The renderer applies an explicit before-break to the band and an
+after-break to the following body band, including the first detail after a
+group header and the next group after a footer. Consecutive breaks on a
+fresh body page coalesce; an after-break with no later body content does not
+introduce an empty trailing page. A group before-break after a nonempty
+report title starts that group on a new page.
+
+The actual report Section object exposes group ForceNewPage reads and
+writes, including during Report_Open. Structural validity is checked before
+mutation; the typed group plan is verified when source rows load. Combinations
+with repeating headers, nonzero group KeepTogether, nonzero detail
+ForceNewPage, or zero-height group sections still refuse pending a reliable
+precedence/blank-page reference. Page-header/footer ForceNewPage remains
+unsupported, as documented. Missing group definitions in original reports
+are not inferred or fabricated.
+
+Real SQL rows, generated preview and PDF tests verify eight header/footer
+combinations using independent page counts and unique per-row/group-total
+markers; designer validation rejects conflict and preserves selected modes;
+actual Report_Open VBA sets the group sections and produces the expected
+three-page report. This is native behavior for a proven grouping scope,
+not a complete Access renderer or event-order comparison.
+
+Reference: [Access 2003 ForceNewPage](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195895(v=office.11)).

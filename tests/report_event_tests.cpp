@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include "native_report_group_designer.hpp"
 #include <QTableWidget>
+#include <QCheckBox>
 #include "vba_calendar.hpp"
 #include "original_bound_value.hpp"
 #include "access_form_objects.hpp"
@@ -308,6 +309,71 @@ End)BAND");
         const auto groupOwner=makePreviewFormObject(grouped);
         for(int index:{5,6,7,8}) {const auto section=groupOwner->member("Section",{linaccess::VbaValue::integer(index)}).object;assert(groupOwner->member("Section",{section->member("Name",{})}).object==section && section->member("Parent",{}).object==groupOwner);}
         const auto restoredSummary=makePreviewControlsObject(grouped)->member("Item",{linaccess::VbaValue::string("native_report_summary")}).object->member("Value",{});assert(restoredSummary.asText()=="REPORT:2.1024:8:ROW33:ROW11");assert(grouped.close());
+        // A report title, two genuine group scopes and distinct row/total
+        // markers make each requested page boundary independently visible.
+        assert(query.exec("CREATE TABLE native_group_page_rows(group_key TEXT,marker TEXT,qty INTEGER)"));
+        assert(query.exec("INSERT INTO native_group_page_rows VALUES('GAHEADER','AROW1',1),('GAHEADER','AROW2',2),('GBHEADER','BROW1',4),('GBHEADER','BROW2',5)"));query.finish();
+        QJsonObject breakDefinition{{"sql","SELECT group_key,marker,qty FROM native_group_page_rows ORDER BY qty"},{"title","GROUP_TITLE"},{"groups",QJsonArray{QJsonObject{{"field","group_key"},{"header",true},{"footer_expression","=\"TOTAL_\" & CStr(Sum([qty]))"}}}}};
+        QTimer::singleShot(0,[] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-report-group-designer");
+            auto* table=dialog->findChild<QTableWidget*>("native-report-groups-list");assert(table&&table->rowCount()==1);
+            auto* header=qobject_cast<QComboBox*>(table->cellWidget(0,10));auto* footer=qobject_cast<QComboBox*>(table->cellWidget(0,11));auto* repeat=qobject_cast<QCheckBox*>(table->cellWidget(0,4));assert(header&&footer&&repeat);
+            header->setCurrentIndex(header->findData(1));footer->setCurrentIndex(footer->findData(2));repeat->setChecked(true);
+            auto* ok=dialog->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(QDialogButtonBox::Ok);ok->click();assert(dialog->isVisible());
+            repeat->setChecked(false);ok->click();
+        });
+        auto breakGroups=linaccess::editNativeReportGroups(nullptr,db,breakDefinition.value("sql").toString(),breakDefinition.value("groups").toArray(),[]{});
+        assert(breakGroups&&breakGroups->size()==1&&(*breakGroups)[0].toObject().value("header_force_new_page").toInt()==1&&(*breakGroups)[0].toObject().value("footer_force_new_page").toInt()==2);
+        breakDefinition.insert("groups",*breakGroups);
+        struct BreakCase {int head,foot,pages,aRows,bRows,aTotal,bTotal;};
+        for(const auto flags:std::vector<BreakCase>{{0,0,1,0,0,0,0},{1,0,3,1,2,1,2},{2,0,3,1,2,1,2},{3,0,5,2,4,2,4},{0,1,3,0,1,1,2},{0,2,2,0,1,0,1},{0,3,4,0,2,1,3},{1,2,3,1,2,1,2}}) {
+            auto definition=breakDefinition;auto groups=definition.value("groups").toArray();auto group=groups[0].toObject();group.insert("header_force_new_page",flags.head);group.insert("footer_force_new_page",flags.foot);groups[0]=group;definition.insert("groups",groups);
+            const auto packet=linaccess::nativeStoredReport("Group page breaks",definition,db);
+            const auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(packet.layout));assert(layout.reportGroupSections.size()==2);
+            assert(layout.reportGroupSections[0].header&&layout.reportGroupSections[0].forceNewPage==flags.head&&!layout.reportGroupSections[1].header&&layout.reportGroupSections[1].forceNewPage==flags.foot);
+            AccessFormPreview report("Group page breaks",packet.layout,{},db,nullptr,false,{},std::nullopt,0,-1,packet.recordSource);
+            auto* preview=report.findChild<QPrintPreviewWidget*>("access-report-pages");assert(preview);
+            if(preview->pageCount()!=flags.pages)std::cerr<<"Group break "<<flags.head<<"/"<<flags.foot<<" expected "<<flags.pages<<" got "<<preview->pageCount()<<std::endl;
+            assert(preview->pageCount()==flags.pages);
+            const auto pdf=output.filePath("group-breaks.pdf");assert(report.exportReportPdf(pdf));
+            if(!groupTextTool.isEmpty()) {
+                QProcess read;read.start(groupTextTool,{"-layout",pdf,"-"});assert(read.waitForFinished(10000)&&read.exitCode()==0);
+                const auto text=QString::fromUtf8(read.readAllStandardOutput()).normalized(QString::NormalizationForm_KC);const auto pages=text.split(QChar(12));
+                for(const auto* marker:{"AROW1","AROW2","BROW1","BROW2","TOTAL_3","TOTAL_9"}) assert(text.count(marker)==1);
+                assert(pages[flags.aRows].contains("AROW1")&&pages[flags.aRows].contains("AROW2")&&pages[flags.bRows].contains("BROW1")&&pages[flags.bRows].contains("BROW2"));
+                assert(pages[flags.aTotal].contains("TOTAL_3")&&pages[flags.bTotal].contains("TOTAL_9")&&pages[0].contains("GROUP_TITLE"));
+            }
+            const auto owner=makePreviewFormObject(report);const auto head=owner->member("Section",{linaccess::VbaValue::integer(5)}).object,foot=owner->member("Section",{linaccess::VbaValue::integer(6)}).object;
+            assert(head->member("ForceNewPage",{}).asNumber()==flags.head&&foot->member("ForceNewPage",{}).asNumber()==flags.foot);
+            if(!flags.head&&!flags.foot){
+                head->assign("ForceNewPage",linaccess::VbaValue::integer(1));assert(preview->pageCount()==3);
+                foot->assign("ForceNewPage",linaccess::VbaValue::integer(2));assert(preview->pageCount()==3&&foot->member("ForceNewPage",{}).asNumber()==2);
+                int rejected=0;try{head->assign("RepeatSection",linaccess::VbaValue::logical(true));}catch(const linaccess::VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251&&!head->member("RepeatSection",{}).boolean);
+                head->assign("ForceNewPage",linaccess::VbaValue::integer(0));foot->assign("ForceNewPage",linaccess::VbaValue::integer(0));assert(preview->pageCount()==1);
+            }
+            assert(report.close());
+        }
+        {
+            auto definition=breakDefinition;auto groups=definition.value("groups").toArray();auto group=groups[0].toObject();group.remove("header_force_new_page");group.remove("footer_force_new_page");groups[0]=group;definition.insert("groups",groups);
+            const auto packet=linaccess::nativeStoredReport("Open event group breaks",definition,db);
+            auto source=packet.layout;source.replace("Begin Report\n","Begin Report\nOnOpen =\"[Event Procedure]\"\n");
+            const QByteArray code=R"VBA(Sub Report_Open(Cancel As Integer)
+Me.Section(5).ForceNewPage = 1
+Me.Section(6).ForceNewPage = 2
+End Sub)VBA";
+            AccessFormPreview report("Open event group breaks",source,code,db,nullptr,false,{},std::nullopt,0,-1,packet.recordSource);
+            assert(report.eventResult("OnOpen")&&report.eventResult("OnOpen")->status==linaccess::VbaExecutionStatus::Completed);
+            assert(report.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==3);
+            assert(report.exportReportPdf(output.filePath("open-group-breaks.pdf"))&&report.close());
+        }
+        // Unsupported combinations and malformed or non-existent sections
+        // fail rather than losing a user's requested page break.
+        for(int variant=0;variant<4;++variant){
+            auto definition=breakDefinition;auto groups=definition.value("groups").toArray();auto group=groups[0].toObject();
+            if(variant==0)group.insert("keep_together",1);if(variant==1)group.insert("repeat_header",true);
+            if(variant==2)group.insert("header",false);if(variant==3)group.insert("footer_force_new_page",4);
+            groups[0]=group;definition.insert("groups",groups);bool refused=false;try{(void)linaccess::nativeStoredReport("Invalid group break",definition,db);}catch(const linaccess::VbaRuntimeError&){refused=true;}assert(refused);
+        }
         auto unsupportedGrouped=groupedPacket.layout;unsupportedGrouped.replace("GroupOn =0","GroupOn =1");AccessFormPreview intervalGroup("Unsupported group interval",unsupportedGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(intervalGroup.hasDataSource());assert(!intervalGroup.exportReportPdf(groupedPdf));assert(groupedBytes.open(QIODevice::ReadOnly) && groupedBytes.readAll()==previousGrouped);groupedBytes.close();assert(intervalGroup.close());
         auto unprovenGrouped=groupedPacket.layout;unprovenGrouped.replace("GroupOn =0\n","");AccessFormPreview unprovenGroup("Unproven group metadata",unprovenGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(unprovenGroup.hasDataSource());assert(!unprovenGroup.exportReportPdf(groupedPdf) && unprovenGroup.close());
         // A genuine Report_Open may explicitly configure existing group levels.

@@ -720,13 +720,15 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         return true;
     };
     bool pendingBodyBreak=(layout_.reportHeaderForceNewPage&2)!=0;
+    QMap<QString,int> groupBreaks;for(const auto& band:layout_.reportGroupSections)groupBreaks.insert(band.section,band.forceNewPage);
     const auto appendGroup=[&](const QString& section,int row,QPair<int,int> scope) {
         const int size=height(section);if(section.isEmpty() || size==0) return true;
-        if(pendingBodyBreak && y>bodyTop) {finishPage();if(!startPage(row)) return false;}pendingBodyBreak=false;
+        const int force=groupBreaks.value(section);
+        if((pendingBodyBreak||(force&1)) && y>bodyTop) {finishPage();if(!startPage(row)) return false;}pendingBodyBreak=false;
         if(size>pageHeight-bodyTop-footer) return false;
         if(y+size>pageHeight-footer) {finishPage();if(!startPage(row)) return false;}
         if(pageHeight<=header+footer || size>pageHeight-bodyTop-footer) return false;
-        append(section,y,row,scope);y+=size;return true;
+        append(section,y,row,scope);y+=size;pendingBodyBreak=(force&2)!=0;return true;
     };
     const auto closeGroups=[&](int row) {
         for(int level=grouping->levels.size()-1;level>=0;--level) if(grouping->ranges[level][row].second==row+1) {
@@ -742,7 +744,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if(!appendGroup(grouping->levels[level].header,row+1,grouping->ranges[level][row])) return false;
             if(!grouping->levels[level].header.isEmpty()) activeHeaders[level]=grouping->ranges[level][row];
         }
-        if((layout_.detailForceNewPage&1) && y>bodyTop) {finishPage();if(!startPage(row+1)) return false;}
+        if((pendingBodyBreak||(layout_.detailForceNewPage&1)) && y>bodyTop) {finishPage();if(!startPage(row+1)) return false;}
+        pendingBodyBreak=false;
         const int size=detailHeights[row];
         if(pageHeight<=header+footer) return false;
         if(y+size>pageHeight-footer && y>bodyTop && ((keepSmallDetail && size<=pageHeight-bodyTop-footer) || (explicitDetailKeep && storedDetailKeep))) {finishPage();if(!startPage(row+1))return false;}

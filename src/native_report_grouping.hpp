@@ -123,6 +123,15 @@ inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFor
         plan.levels.append(level);
     }
     if(sections.size()!=layout.reportGroupSections.size()) return {};
+    bool hasBreak=false,hasConflict=layout.detailForceNewPage!=0;
+    for(const auto& band:layout.reportGroupSections){
+        if(band.forceNewPage<0||band.forceNewPage>3||(band.forceNewPage&&layout.sectionHeights.value(band.section)<=0))return {};
+        hasBreak=hasBreak||band.forceNewPage;hasConflict=hasConflict||band.repeatHeader;
+    }
+    for(const auto& level:plan.levels)hasConflict=hasConflict||level.keepTogether;
+    // Keep/repeat/detail-break precedence needs an independent Access
+    // oracle. Refuse rather than silently ignoring any requested setting.
+    if(hasBreak&&hasConflict)return {};
     if(plan.levels.isEmpty()) return plan;
     if(rows.size()>1000000/plan.levels.size()) throw VbaRuntimeError(3251,"Report group key bound exceeded");
     QVector<QVector<VbaValue>> keys;keys.reserve(rows.size());qsizetype textBytes=0;

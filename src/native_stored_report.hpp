@@ -152,9 +152,11 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         lines<<"Begin Label"<<"Name ="+quoted(unique("label_"+columns[i]))<<"Caption ="+quoted(captions.value(columns[i].toCaseFolded()).toString(columns[i]))
             <<"Left ="+QString::number(detailGeometry.fields[i].x())<<"Width ="+QString::number(detailGeometry.fields[i].width())<<"Height =300"<<"End";
     lines<<"End";
+    if(force>0)for(const auto& group:groups)if(group.headerForceNewPage||group.footerForceNewPage)throw VbaRuntimeError(3251,"Group and detail page breaks cannot yet be combined");
     for(int level=0;level<groups.size();++level) if(groups[level].header) {
-        const auto& group=groups[level];lines<<"Begin BreakHeader"<<"Name ="+quoted(unique("native_group_header_section_"+QString::number(level)))<<"BreakLevel ="+QString::number(level)<<"Height =450"<<"KeepTogether =-1"<<"RepeatSection ="+QString::number(group.repeatHeader ? -1 : 0)
-            <<"Begin TextBox"<<"Name ="+quoted(unique("native_group_header_"+QString::number(level)))<<"ControlSource ="+quoted("["+group.field+"]")
+        const auto& group=groups[level];lines<<"Begin BreakHeader"<<"Name ="+quoted(unique("native_group_header_section_"+QString::number(level)))<<"BreakLevel ="+QString::number(level)<<"Height =450"<<"KeepTogether =-1"<<"RepeatSection ="+QString::number(group.repeatHeader ? -1 : 0);
+        if(group.headerForceNewPage)lines<<"ForceNewPage ="+QString::number(group.headerForceNewPage);
+        lines<<"Begin TextBox"<<"Name ="+quoted(unique("native_group_header_"+QString::number(level)))<<"ControlSource ="+quoted("["+group.field+"]")
             <<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"FontWeight =700";
         if(const auto format=formats.value(group.field.toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native report group Format");lines<<"Format ="+quoted(format.toString());}
         lines<<"End"<<"End";
@@ -175,8 +177,9 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     }
     lines<<"End";
     for(int level=groups.size()-1;level>=0;--level) if(!groups[level].footer.isEmpty()) {
-        lines<<"Begin BreakFooter"<<"Name ="+quoted(unique("native_group_footer_section_"+QString::number(level)))<<"BreakLevel ="+QString::number(level)<<"Height =450"<<"KeepTogether =-1"
-            <<"Begin TextBox"<<"Name ="+quoted(unique("native_group_footer_"+QString::number(level)))<<"ControlSource ="+quoted(groups[level].footer);
+        lines<<"Begin BreakFooter"<<"Name ="+quoted(unique("native_group_footer_section_"+QString::number(level)))<<"BreakLevel ="+QString::number(level)<<"Height =450"<<"KeepTogether =-1";
+        if(groups[level].footerForceNewPage)lines<<"ForceNewPage ="+QString::number(groups[level].footerForceNewPage);
+        lines<<"Begin TextBox"<<"Name ="+quoted(unique("native_group_footer_"+QString::number(level)))<<"ControlSource ="+quoted(groups[level].footer);
         if(groups[level].footerRunningSum)lines<<"RunningSum =2";
         if(!groups[level].footerFormat.isEmpty())lines<<"Format ="+quoted(groups[level].footerFormat);
         lines<<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"FontWeight =700"<<"End"<<"End";
