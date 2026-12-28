@@ -209,6 +209,7 @@ private:
     friend class PreviewSectionObject;
     friend class PreviewReportGroupObject;
     friend class PreviewRecordsetObject;
+    friend class PreviewWritableCloneObject;
     friend class PreviewRecordFieldObject;
     friend class PreviewFormsObject;
     friend class PreviewControlsObject;

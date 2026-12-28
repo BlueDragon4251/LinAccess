@@ -8,8 +8,9 @@ Current-event navigation path. Separate property reads return separate cursors.
 
 The property takes no arguments and is read-only (450 / 383). Reports, unavailable
 sources, truncated results and closed forms retain the existing explicit errors.
-Clones are read-only: this does not implement editable Form.Recordset or writable
-query support. Supported existing Clone/Find/Fields/Move/Bookmark behavior and DAO
+The initial clone implementation was read-only. Bounded independent editing of
+clean direct physical forms is documented below; other clone sources remain
+read-only. Supported existing Clone/Find/Fields/Move/Bookmark behavior and DAO
 transaction restrictions apply. A Requery starts a new bookmark family; already
 held clones keep their prior snapshot. Independently held clones can outlive the
 form, while new property access through the closed form fails 2450.
@@ -672,3 +673,38 @@ dependent remain refused before deletion. This does not claim full Access
 description](https://learn.microsoft.com/en-us/cpp/mfc/reference/cdaodatabase-class)
 for declarative cascade behavior; an Access 11.0 execution oracle remains
 open.
+
+
+## Independent direct Form.RecordsetClone Edit/Update
+
+A direct writable flat form with an actual primary key and complete
+unfiltered/unordered physical record source now returns an independent clone
+with a scoped native DAO existing-row edit buffer. The underlying read
+cursor retains the native snapshot and shared bookmark family. Edit selects
+the clone's own physical row; it does not navigate the live form. The
+separate buffer supports fields by name/ordinal, ordinary Value/bang access,
+Update, CancelUpdate, EditMode and its own LastModified bookmark. The
+RecordsetClone property itself remains read-only. Unsupported sources such
+as filtered or query forms, linked forms, read-only forms and keyless
+tables retain their previous read-only snapshot behavior.
+
+A successful update refreshes the exact edited row in the shared snapshot
+while other cursor positions and form selection remain unchanged. The form
+controls reload only when the edited row is the currently displayed row.
+The native scoped editor checks the physical stored row; the clone also
+rechecks its target bookmark, typed observed row, source generation and
+the absence of a pending live form/control edit. A conflicting independent
+clone or peer edit is refused without overwriting the newer stored value.
+A stale held clone can still read its earlier snapshot and close, but
+cannot write through a replaced form source. CancelUpdate and Close discard
+only the independent buffer. Movement on that clone with a pending edit
+is explicitly refused rather than silently discarding it.
+
+The actual form regression uses two independent positioned cursors, a
+separate SQL connection and genuine VBA RecordsetClone FindFirst/Edit/
+Field.Value/Update/Close. It verifies noncurrent row writes, retained
+bookmarks and live selection, a dirty form refusal, two conflicting clone
+buffers, peer conflict, current-row control refresh and stale-source refusal.
+The adapter is not a full native dynaset, does not yet support clone AddNew
+or Delete, and is not an Access 11.0 event-order oracle. Access 2003 reference:
+[RecordsetClone property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173229(v=office.11)).

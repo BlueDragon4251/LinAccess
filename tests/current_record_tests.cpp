@@ -219,6 +219,88 @@ End Sub
     assert(form.close());peer.close();db.close();
 }
 
+static void testNativeWritableIndependentFormClone() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("writable-form-clone.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","writable-form-clone");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","writable-form-clone-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("CREATE TABLE clone_rows(id INTEGER PRIMARY KEY,qty INTEGER NOT NULL CHECK(qty>=0),label TEXT)"));
+    assert(sql.exec("INSERT INTO clone_rows VALUES(1,1,'first'),(2,2,'second'),(3,3,'third')"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="clone_rows"
+AllowEdits =-1
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+Top =800
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub CloneEditViaVba()
+Dim r As DAO.Recordset
+Set r=Me.RecordsetClone
+r.FindFirst "id=3"
+r.Edit
+r!qty=30
+r.Fields("label").Value="VBA clone saved"
+r.Update
+r.Close
+End Sub
+)VBA";
+    AccessFormPreview form("Writable independent clone",source,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object,second=root->member("RecordsetClone",{}).object;
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Independent clone expected %d got %d",expected,actual);assert(actual==expected);};
+    const auto verify=[&](int id,int qty,const QString& label){other.prepare("SELECT qty,label FROM clone_rows WHERE id=?");other.addBindValue(id);assert(other.exec()&&other.next()&&other.value(0).toInt()==qty&&other.value(1).toString()==label);other.finish();};
+    assert(form.hasDataSource()&&clone->member("Updatable",{}).truthy()&&live->item("id").asNumber()==1);
+    clone->member("FindFirst",{VbaValue::string("id=2")});second->member("FindFirst",{VbaValue::string("id=2")});
+    const auto bookmark=clone->member("Bookmark",{}),liveBookmark=live->member("Bookmark",{});
+    auto qty=clone->member("Fields",{VbaValue::string("qty")}).object;
+    assert(clone->member("Fields",{}).object->enumerate().size()==3&&!qty->member("DataUpdatable",{}).truthy());
+    clone->member("Edit",{});assert(clone->member("EditMode",{}).asNumber()==1&&qty->member("DataUpdatable",{}).truthy());
+    error(3164,[&]{clone->assignItem("id",VbaValue::longInteger(9));});
+    qty->assign("Value",VbaValue::longInteger(20));clone->assignItem("label",VbaValue::string("clone pending"));
+    error(2501,[&]{clone->member("MoveNext",{});});error(2501,[&]{clone->assign("Bookmark",liveBookmark);});
+    assert(clone->item("qty").asNumber()==20&&second->item("qty").asNumber()==2&&live->item("id").asNumber()==1&&root->item("qty").asNumber()==1);verify(2,2,"second");
+    // A user control draft must never be saved or overwritten by the
+    // noncurrent clone. Cancel only the form draft, then commit the clone.
+    root->objectMember("qty",{}).object->assign("Value",VbaValue::longInteger(8));assert(form.hasUnsavedChanges());
+    error(2501,[&]{clone->member("Update",{});});verify(2,2,"second");root->member("Undo",{});
+    clone->member("Update",{});verify(2,20,"clone pending");
+    assert(clone->member("Bookmark",{}).bytes==bookmark.bytes&&clone->member("LastModified",{}).bytes==bookmark.bytes&&second->item("qty").asNumber()==20&&live->member("Bookmark",{}).bytes==liveBookmark.bytes&&root->item("qty").asNumber()==1);
+    // Two independent buffers on one physical row must not overwrite each
+    // other; the second retains its pending edit until explicitly cancelled.
+    clone->member("Edit",{});second->member("Edit",{});clone->assignItem("qty",VbaValue::longInteger(21));second->assignItem("qty",VbaValue::longInteger(22));
+    clone->member("Update",{});error(3197,[&]{second->member("Update",{});});second->member("CancelUpdate",{});verify(2,21,"clone pending");
+    // Independent database mutation after Edit is also refused.
+    clone->member("Edit",{});clone->assignItem("qty",VbaValue::longInteger(23));assert(other.exec("UPDATE clone_rows SET qty=24 WHERE id=2"));other.finish();
+    error(3197,[&]{clone->member("Update",{});});clone->member("CancelUpdate",{});verify(2,24,"clone pending");
+    root->member("Refresh",{});assert(clone->item("qty").asNumber()==24&&root->item("id").asNumber()==1);
+    std::vector<VbaValue> args;const auto execution=form.executeProcedure("CloneEditViaVba",args);assert(execution.status==VbaExecutionStatus::Completed);
+    verify(3,30,"VBA clone saved");assert(root->item("id").asNumber()==1&&live->member("Bookmark",{}).bytes==liveBookmark.bytes);
+    clone->assign("Bookmark",liveBookmark);clone->member("Edit",{});clone->assignItem("qty",VbaValue::longInteger(11));clone->member("Update",{});
+    assert(root->item("qty").asNumber()==11&&live->item("qty").asNumber()==11);verify(1,11,"first");
+    root->member("Requery",{});error(3420,[&]{clone->member("Edit",{});});assert(clone->item("qty").asNumber()==11);
+    clone->member("Close",{});assert(form.close());second->member("Close",{});peer.close();db.close();
+}
+
 static void testNativeLiveRecordsetAdd() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-add.sqlite");
@@ -1450,6 +1532,7 @@ int main(int argc,char** argv) {
     assert(sql.exec("CREATE TABLE positions(position INTEGER,type INTEGER)"));
     testNativeObservedWrites();
     testNativeLiveRecordsetEdit();
+    testNativeWritableIndependentFormClone();
     testNativeLiveRecordsetAdd();
     testNativeLiveRecordsetDelete();
     testNativeLiveRecordsetBinary();

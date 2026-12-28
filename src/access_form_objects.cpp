@@ -60,6 +60,7 @@
 #include <QWidget>
 #include <QFileInfo>
 #include <QSqlQuery>
+#include <QSqlIndex>
 #include <QSqlError>
 #include <QTabWidget>
 #include <QTabBar>
@@ -1174,6 +1175,182 @@ private:
     }
     QString owner_;bool pages_{};
 };
+// Preserve the native snapshot cursor/bookmark family for reads and
+// navigation. The optional writer belongs to this independent clone only;
+// it never implements editing by moving the live form cursor.
+class PreviewWritableCloneObject final : public linaccess::VbaObject {
+    using Value=linaccess::VbaValue;
+    using Object=linaccess::VbaObject;
+    using Error=linaccess::VbaRuntimeError;
+    static bool equalRow(const QVariantList& a,const QVariantList& b) {
+        if(a.size()!=b.size())return false;
+        for(int i=0;i<a.size();++i)if(a[i].isNull()!=b[i].isNull()||(!a[i].isNull()&&(a[i].metaType()!=b[i].metaType()||a[i]!=b[i])))return false;
+        return true;
+    }
+    struct State {
+        QPointer<AccessFormPreview> form;
+        std::shared_ptr<Object> snapshot,cursor,editor;
+        std::optional<Value> target,lastModified;
+        QVariantList observed;
+        qlonglong identity{};
+        AccessFormPreview& checkedForm() const {
+            auto* p=form.data();
+            if(!p||p->closed_||p->closing_||p->openCancelled_||p->recordsetSnapshot()!=snapshot)
+                throw Error(3420,"Form clone's writable source was replaced");
+            if(!eligible(*p))throw Error(3251,"Form clone requires a clean direct unfiltered physical form");
+            if(p->formRecordsetEditor_)throw Error(2501,"Complete the live form Recordset draft before writing its clone");
+            p->checkLiveRecordsetEditSource(false,true);
+            return *p;
+        }
+        qsizetype position(AccessFormPreview& preview,const Value& bookmark) const {
+            const auto at=linaccess::daoBookmarkPosition(snapshot,bookmark);
+            if(at<0||at>=preview.recordRows_.size()||at>=preview.rowIds_.size())throw Error(3420,"Form clone row observation unavailable");
+            return at;
+        }
+        void begin() {
+            if(editor)throw Error(3219,"Form clone already has a pending edit");
+            auto& p=checkedForm();const auto bookmark=cursor->member("Bookmark",{});const auto at=position(p,bookmark);
+            bool valid=false;const auto id=p.rowIds_[at].toLongLong(&valid);if(!valid)throw Error(3251,"Form clone physical row identity unavailable");
+            const auto row=p.recordRows_[at];auto writer=linaccess::makeDaoFormRowEditor(p.db_,p.physicalFormTable_,id,p.dataColumns_,row);
+            // Do not publish a buffer until the physical observation and
+            // complete source proof have succeeded.
+            target=bookmark;identity=id;observed=row;editor=std::move(writer);
+        }
+        qsizetype checkedPosition() const {
+            if(!editor||!target)throw Error(3219,"No pending form clone edit");
+            auto& p=checkedForm();const auto at=position(p,*target);
+            if(cursor->member("Bookmark",{}).bytes!=target->bytes)throw Error(3420,"Form clone edit cursor changed");
+            if(p.rowIds_[at].toLongLong()!=identity||!equalRow(p.recordRows_[at],observed))
+                throw Error(3197,"Form clone's observed row changed; CancelUpdate required");
+            return at;
+        }
+        std::shared_ptr<Object> checkedEditor() const { (void)checkedPosition();return editor; }
+        void discard(){editor.reset();target.reset();observed.clear();}
+        void update(){
+            const auto at=checkedPosition();auto& p=*form;const auto bookmark=*target;
+            const auto row=linaccess::updateDaoFormRowEditor(editor);
+            // The physical write completed: never retry because of a
+            // subsequent view refresh. All cursors retain their positions.
+            discard();lastModified=bookmark;
+            p.recordRows_[at]=row;
+            linaccess::refreshDaoSnapshot(snapshot,p.dataColumns_,p.dataTypes_,p.recordRows_,p.rowIds_,{});
+            if(p.currentRecordIndex_==at+1){p.loadRecord();if(p.status_)p.status_->setText("Datensatz über DAO-Klon gespeichert.");}
+        }
+        bool updatable() const {
+            auto* p=form.data();return p&&!p->closed_&&!p->closing_&&!p->openCancelled_&&p->recordsetSnapshot()==snapshot&&eligible(*p);
+        }
+    };
+    class Field final : public Object {
+        std::shared_ptr<State> state_;
+        std::shared_ptr<Object> field_;
+        std::string name() const { return field_->member("Name",{}).asText(); }
+    public:
+        Field(std::shared_ptr<State> state,std::shared_ptr<Object> field):state_(std::move(state)),field_(std::move(field)){}
+        std::string_view className() const override{return "Field";}
+        bool isNativeType(std::string_view type) const override{return field_->isNativeType(type);}
+        bool hasScalarDefault() const override{return true;}
+        Value scalarValue() override{return member("Value",{});}
+        std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view method) const override{return field_->argumentSignature(method);}
+        Value member(std::string_view key,const std::vector<Value>& args) override {
+            const auto k=text(key).toCaseFolded();
+            if(state_->editor&&(k=="value"||k=="fieldsize"||k=="getchunk"||k=="appendchunk"||k=="dataupdatable")){
+                auto writer=state_->checkedEditor();const auto field=name();
+                if(k=="dataupdatable"){if(!args.empty())throw Error(450,"DataUpdatable takes no arguments");return Value::logical(linaccess::daoFormRowEditorFieldWritable(writer,text(field)));}
+                return writer->member("Fields",{Value::string(field)}).object->member(key,args);
+            }
+            return field_->member(key,args);
+        }
+        void assign(std::string_view key,const Value& value) override{
+            if(text(key).compare("Value",Qt::CaseInsensitive)!=0||!state_->editor){field_->assign(key,value);return;}
+            auto writer=state_->checkedEditor();const auto field=name();
+            if(!linaccess::daoFormRowEditorFieldWritable(writer,text(field)))throw Error(3164,"Form clone field is not editable");
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(state_->checkedEditor()!=writer)throw Error(3420,"Form clone edit changed during assignment");
+            writer->member("Fields",{Value::string(field)}).object->assign("Value",scalar);
+        }
+        void assignDefaultMember(const std::vector<Value>& args,const Value& value) override{
+            if(!args.empty())throw Error(450,"DAO Field assignment takes no indices");assign("Value",value);
+        }
+    };
+    class Fields final : public Object {
+        std::shared_ptr<State> state_;
+        std::shared_ptr<Object> fields_;
+    public:
+        Fields(std::shared_ptr<State> state,std::shared_ptr<Object> fields):state_(std::move(state)),fields_(std::move(fields)){}
+        std::string_view className() const override{return "Fields";}
+        bool isNativeType(std::string_view type) const override{return fields_->isNativeType(type);}
+        std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view method) const override{return fields_->argumentSignature(method);}
+        Value member(std::string_view key,const std::vector<Value>& args) override{
+            auto result=fields_->member(key,args);
+            if(text(key).compare("Item",Qt::CaseInsensitive)==0&&result.object)return Value::reference(std::make_shared<Field>(state_,result.object));
+            return result;
+        }
+        Value item(std::string_view name) override{return member("Item",{Value::string(std::string(name))});}
+        std::shared_ptr<void> enumerationGuard() override{return fields_->enumerationGuard();}
+        std::vector<Value> enumerate() override{
+            auto result=fields_->enumerate();for(auto& field:result)if(field.object)field=Value::reference(std::make_shared<Field>(state_,field.object));return result;
+        }
+    };
+    std::shared_ptr<State> state_;
+public:
+    static bool eligible(const AccessFormPreview& p){
+        return p.layout_.kind==linaccess::AccessDocumentKind::Form&&p.layout_.allowEdits&&p.directTable_&&p.dataSourceAvailable_&&
+            !p.layout_.nativeQueryUpdateOnly&&!p.layout_.dataEntry&&!p.linkedSubform_&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
+            !p.filterOn_&&!p.orderByOn_&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
+    }
+    PreviewWritableCloneObject(QPointer<AccessFormPreview> form,std::shared_ptr<Object> snapshot,std::shared_ptr<Object> cursor)
+        :state_(std::make_shared<State>()){state_->form=form;state_->snapshot=std::move(snapshot);state_->cursor=std::move(cursor);}
+    std::string_view className() const override{return "Recordset";}
+    bool isNativeType(std::string_view type) const override{return state_->cursor->isNativeType(type);}
+    std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view method) const override{return state_->cursor->argumentSignature(method);}
+    std::optional<linaccess::VbaArgumentSignature> defaultArgumentSignature() const override{return state_->cursor->defaultArgumentSignature();}
+    Value member(std::string_view key,const std::vector<Value>& args) override {
+        const auto k=text(key).toCaseFolded();
+        if(k=="fields") {
+            if(args.empty()||(args.size()==1&&args[0].kind==Value::Kind::Missing))
+                return Value::reference(std::make_shared<Fields>(state_,state_->cursor->member("Fields",{}).object));
+            auto field=state_->cursor->member("Fields",args);
+            return Value::reference(std::make_shared<Field>(state_,field.object));
+        }
+        if(k=="edit"||k=="update"||k=="cancelupdate"||k=="editmode"||k=="lastmodified"||k=="updatable"||k=="close"||k=="clone") {
+            if(!args.empty())throw Error(450,"Form clone operation takes no arguments");
+            if(k=="edit"){state_->begin();return {};}
+            if(k=="update"){state_->update();return {};}
+            if(k=="cancelupdate"&&state_->editor){state_->discard();return {};}
+            if(k=="editmode"&&state_->editor)return Value::integer(1);
+            if(k=="lastmodified"&&state_->lastModified){(void)state_->cursor->member("EditMode",{});(void)linaccess::daoBookmarkPosition(state_->cursor,*state_->lastModified);return *state_->lastModified;}
+            if(k=="updatable"){const auto native=state_->cursor->member(key,args);return state_->updatable()?Value::logical(true):native;}
+            if(k=="close"){state_->discard();return state_->cursor->member(key,args);}
+            if(k=="clone"){
+                if(state_->editor)throw Error(2501,"Complete or cancel the clone draft before cloning");
+                return Value::reference(std::make_shared<PreviewWritableCloneObject>(state_->form,state_->snapshot,state_->cursor->member(key,args).object));
+            }
+        }
+        if(state_->editor&&(k.startsWith("move")||k.startsWith("find")||k=="seek"||k=="requery"||k=="getrows"||k=="delete"||k=="addnew"))
+            throw Error(2501,"Complete or cancel the clone draft before changing its cursor");
+        return state_->cursor->member(key,args);
+    }
+    Value defaultMember(const std::vector<Value>& args,bool reference) override{
+        if(args.size()!=1)throw Error(450,"Recordset requires one field index");
+        auto field=member("Fields",args);return reference?field:field.object->scalarValue();
+    }
+    Value item(std::string_view name) override{return defaultMember({Value::string(std::string(name))},false);}
+    Value objectItem(std::string_view name) override{return defaultMember({Value::string(std::string(name))},true);}
+    void assignDefaultMember(const std::vector<Value>& args,const Value& value) override{
+        if(args.size()!=1)throw Error(450,"Recordset field assignment requires one index");
+        member("Fields",args).object->assign("Value",value);
+    }
+    void assignItem(std::string_view name,const Value& value) override{assignDefaultMember({Value::string(std::string(name))},value);}
+    void assignIndexedMember(std::string_view key,const std::vector<Value>& args,const Value& value) override{
+        if(text(key).compare("Fields",Qt::CaseInsensitive)!=0)throw Error(438,"Unsupported indexed clone assignment");
+        assignDefaultMember(args,value);
+    }
+    void assign(std::string_view key,const Value& value) override{
+        if(state_->editor)throw Error(2501,"Complete or cancel the clone draft before changing its cursor");
+        state_->cursor->assign(key,value);
+    }
+};
+
 class PreviewRecordsetObject final : public linaccess::VbaObject, private PreviewObjectBase {
     static void requireSnapshot(AccessFormPreview& preview,const std::shared_ptr<linaccess::VbaObject>& snapshot) {
         if(preview.recordsetSnapshot()!=snapshot) throw linaccess::VbaRuntimeError(3420,"Form recordset field source was replaced");
@@ -1765,7 +1942,12 @@ public:
             return linaccess::coerceVbaModuleValue(linaccess::VbaValue::numeric(preview.layout_.recordsetType),"byte");
         }
         if (key == "recordsource") return linaccess::VbaValue::string(bytes(preview.layout_.recordSource));
-        if (key=="recordsetclone") return preview.recordsetSnapshot()->member("Clone",{});
+        if (key=="recordsetclone") {
+            auto snapshot=preview.recordsetSnapshot();auto clone=snapshot->member("Clone",{});
+            if(PreviewWritableCloneObject::eligible(preview))
+                return linaccess::VbaValue::reference(std::make_shared<PreviewWritableCloneObject>(&preview,snapshot,clone.object));
+            return clone;
+        }
         if (key=="recordset") {
             (void)preview.recordsetSnapshot();
             return linaccess::VbaValue::reference(std::make_shared<PreviewRecordsetObject>(preview));
