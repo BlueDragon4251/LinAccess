@@ -726,7 +726,7 @@ public:
         const auto key=lower(name);
         if (key=="findfirst" || key=="findlast" || key=="findnext" || key=="findprevious")
             return VbaArgumentSignature{{"Criteria"},1};
-        if (key=="move") return VbaArgumentSignature{{"Rows","Start"},1};
+        if (key=="move") return VbaArgumentSignature{{"Rows","StartBookmark"},1};
         if (key=="seek") return VbaArgumentSignature{{"Comparison","Key1","Key2","Key3","Key4","Key5","Key6","Key7","Key8","Key9","Key10"},2};
         if (key=="getrows") return VbaArgumentSignature{{"NumRows"},0};
         if (key=="openrecordset") return VbaArgumentSignature{{"Type"},0};
@@ -917,23 +917,26 @@ public:
             find(key,text(args[0].asText())); return {};
         }
         if (key=="move") {
-            if (args.empty() || args.size()>2) throw VbaRuntimeError(450,"DAO: Move requires Rows and optional Start");
+            if (args.empty() || args.size()>2 || args[0].kind==VbaValue::Kind::Missing) throw VbaRuntimeError(450,"DAO: Move requires Rows and optional StartBookmark");
+            const bool hasStart=args.size()==2 && args[1].kind!=VbaValue::Kind::Missing;
             const auto pendingMode=mode_;const auto revision=data_->revision;
             if (args[0].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Invalid Null movement");
             const auto distance=sqlFieldValue(args[0],"INTEGER4").toLongLong();
-            if(recordsetType_==8 && (distance<=0 || args.size()!=1))
+            if(recordsetType_==8 && (distance<=0 || hasStart))
                 throw VbaRuntimeError(3251,"DAO: Forward-only Move requires positive Rows without Start");
-            const auto origin=args.size()==2 ? bookmarkPosition(args[1]) : position_;
+            const auto origin=hasStart ? bookmarkPosition(args[1]) : position_;
             checkTransaction();if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset closed during movement evaluation");
             if(mode_!=pendingMode || data_->revision!=revision) throw VbaRuntimeError(3219,"DAO: Recordset changed during movement evaluation");
-            const bool fromDeleted=deleted_.has_value() && args.size()==1;
+            const bool fromDeleted=deleted_.has_value() && !hasStart;
             if(!fromDeleted && (data_->rows.empty() || (origin<0 && distance<=0) || (origin>=data_->rows.size() && distance>=0)))
                 throw VbaRuntimeError(3021,"DAO: No current record");
             if(fromDeleted && distance==0) throw VbaRuntimeError(3021,"DAO: Deleted position has no current record");
             const auto destination=static_cast<qlonglong>(origin)+distance-(fromDeleted && distance>0 ? 1 : 0);
             // Jet's bare Move 0 during dynaset AddNew exposes a canceled row with Null fields.
-            const bool bareDynasetAddMove=recordsetType_==2 && mode_==Mode::Add && args.size()==1 && distance==0;
-            navigate(static_cast<qsizetype>(std::clamp<qlonglong>(destination,-1,data_->rows.size())),
+            const bool bareDynasetAddMove=recordsetType_==2 && mode_==Mode::Add && !hasStart && distance==0;
+            const auto target=static_cast<qsizetype>(std::clamp<qlonglong>(destination,-1,data_->rows.size()));
+            if(distance==0 && !bareDynasetAddMove) refreshMoveZero(target);
+            navigate(target,
                      bareDynasetAddMove ? SamePosition::Reject : SamePosition::Discard,
                      distance>0 ? 1 : distance<0 ? -1 : 0);
             noMatch_=false;
@@ -1388,6 +1391,54 @@ private:
         data_->populatedPrefix=0;
         while(data_->populatedPrefix<data_->bookmarks.size() && data_->populatedBookmarks.contains(data_->bookmarks[data_->populatedPrefix]))
             ++data_->populatedPrefix;
+    }
+    void refreshMoveZero(qsizetype target) {
+        // A live, direct physical table/dynaset can reread one keyed record.
+        // Do not turn a snapshot into a live cursor, refresh other rows or
+        // change membership/order (a query projection requires its own proof).
+        if(!table_ || queryBased_ || frozen_ || (recordsetType_!=1 && recordsetType_!=2)
+            || !data_->attachmentOrigins.isEmpty() || target<0 || target>=data_->rows.size()) return;
+        checkPhysicalSource();
+        const auto primary=db_.primaryIndex(source_);
+        if(primary.count()==0) return; // No proven logical key in this scope.
+        if(physicalRowIdentity(db_,source_)!=data_->rowIdentity)
+            throw VbaRuntimeError(3420,"DAO: Physical row identity changed; Requery required");
+        QStringList keys;
+        for(int i=0;i<primary.count();++i)keys.append(primary.fieldName(i));
+        if(!indexName_.isEmpty()) {
+            const auto index=checkedRecordsetIndex(db_,source_,indexName_);
+            if(!data_->selectedIndex || index!=*data_->selectedIndex)
+                throw VbaRuntimeError(3251,"DAO: Index changed; Requery is required");
+            for(const auto& field:index.fields)if(!keys.contains(field,Qt::CaseInsensitive))keys.append(field);
+        }
+        // Keep the observed primary and selected index keys in the SELECT
+        // itself. A changed key or missing row cannot attach the old token
+        // to an ambiguous record or leave an indexed snapshot misordered.
+        QStringList fields;QVariantList observed,bindings;
+        for(const auto& key:keys) {
+            if(!data_->columns.contains(key,Qt::CaseInsensitive))
+                throw VbaRuntimeError(3420,"DAO: Recordset key changed; Requery required");
+            fields.append(quote(key));observed.append(data_->rows[target][column(key)]);
+        }
+        const auto predicate=observedRecordPredicate(fields,observed,bindings);
+        SqliteExecutionBudget budget(db_);QSqlQuery query(db_);
+        if(!query.prepare("SELECT * FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+predicate))queryFailure(query);
+        query.addBindValue(data_->ids[target]);for(const auto& value:bindings)query.addBindValue(value);
+        if(!query.exec())queryFailure(query);
+        if(!query.next()) {if(query.lastError().isValid())queryFailure(query);throw VbaRuntimeError(3197,"DAO: Current record or index key changed; Requery required");}
+        if(query.record().count()!=data_->columns.size())throw VbaRuntimeError(3420,"DAO: Recordset field schema changed; Requery required");
+        QVariantList row;
+        for(int i=0;i<query.record().count();++i) {
+            if(query.record().fieldName(i)!=data_->columns[i])throw VbaRuntimeError(3420,"DAO: Recordset field schema changed; Requery required");
+            row.append(query.value(i));
+        }
+        if(query.next())throw VbaRuntimeError(3251,"DAO: Row refresh identity is ambiguous");
+        if(query.lastError().isValid())queryFailure(query);
+        query.finish();
+        // Publish only the validated raw row. Other clones see the new
+        // stored value, but their independent Edit observations are not
+        // rewritten. Their eventual UPDATE still detects stale values.
+        data_->rows[target]=std::move(row);++data_->revision;
     }
     void navigate(qsizetype target,SamePosition samePosition=SamePosition::Reject,int emptyDirection=0) {
         checkTransaction();if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");

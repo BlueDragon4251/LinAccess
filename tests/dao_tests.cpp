@@ -1686,6 +1686,95 @@ End Sub
     }
     QSqlDatabase::removeDatabase("dao-optimistic-secondary");QSqlDatabase::removeDatabase("dao-optimistic-primary");
 }
+void testNativeMoveZeroRefresh() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("move-zero.linaccess");
+    {
+        auto db=QSqlDatabase::addDatabase("QSQLITE","dao-refresh-primary");db.setDatabaseName(path);assert(db.open());
+        auto other=QSqlDatabase::addDatabase("QSQLITE","dao-refresh-secondary");other.setDatabaseName(path);assert(other.open());
+        QSqlQuery sql(db),external(other);
+        assert(sql.exec("CREATE TABLE refresh_rows(id INTEGER PRIMARY KEY,label TEXT COLLATE NOCASE,qty INTEGER4 NOT NULL,amount CURRENCY_TICKS,payload BLOB,note TEXT)"));
+        assert(sql.exec("INSERT INTO refresh_rows VALUES(1,'Alpha',10,12345,X'',NULL),(2,'Bravo',20,67890,X'01','text')"));
+        sql.finish();
+        auto database=makeDaoDatabase(db);
+        const auto open=[&](int type){return database->member("OpenRecordset",{VbaValue::string("refresh_rows"),VbaValue::integer(type)}).object;};
+        const auto error=[](const std::function<void()>& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& e){actual=e.number;}assert(actual==expected);};
+        const auto zero=VbaValue::longInteger(0);
+        auto rows=open(2),snapshot=open(4);const auto bookmark=rows->member("Bookmark",{});
+        auto clone=rows->member("Clone",{}).object;clone->member("MoveFirst",{});clone->member("Edit",{});clone->assignItem("qty",VbaValue::longInteger(999));
+        assert(external.exec("UPDATE refresh_rows SET label='ALPHA',qty=11,amount=9223372036854775807,payload=X'00FF',note='' WHERE id=1"));
+        assert(external.exec("UPDATE refresh_rows SET qty=22 WHERE id=2"));assert(external.exec("INSERT INTO refresh_rows VALUES(3,'Charlie',30,3,X'',NULL)"));external.finish();
+        rows->member("Move",{zero});
+        assert(rows->item("id").asNumber()==1&&rows->item("label").asText()=="ALPHA"&&rows->item("qty").asNumber()==11);
+        assert(rows->item("amount").currencyUnits==std::numeric_limits<qint64>::max()&&rows->item("payload").bytes==std::vector<unsigned char>({0,255}));
+        assert(rows->item("note").kind==VbaValue::Kind::Text&&rows->item("note").asText().empty());
+        assert(rows->member("Bookmark",{}).bytes==bookmark.bytes&&rows->member("RecordCount",{}).asNumber()==1);
+        assert(clone->item("qty").asNumber()==999&&clone->member("EditMode",{}).asNumber()==1);
+        error([&]{clone->member("Update",{});},3197);clone->member("CancelUpdate",{});assert(clone->item("qty").asNumber()==11);
+        rows->member("Edit",{});rows->assignItem("qty",VbaValue::longInteger(77));
+        assert(external.exec("UPDATE refresh_rows SET qty=12 WHERE id=1"));external.finish();rows->member("Move",{zero});
+        assert(rows->member("EditMode",{}).asNumber()==0&&rows->item("qty").asNumber()==12&&clone->item("qty").asNumber()==12);
+        snapshot->member("Move",{zero});assert(snapshot->item("qty").asNumber()==10);snapshot->member("Close",{});
+        rows->member("MoveLast",{});assert(rows->member("RecordCount",{}).asNumber()==2&&rows->item("id").asNumber()==2&&rows->item("qty").asNumber()==20);
+        rows->member("Move",{zero,VbaValue::missing()});assert(rows->item("qty").asNumber()==22);
+        rows->member("Edit",{});rows->assignItem("qty",VbaValue::longInteger(88));
+        assert(external.exec("UPDATE refresh_rows SET qty=13 WHERE id=1"));external.finish();
+        rows->member("Move",{zero,bookmark});
+        assert(rows->item("qty").asNumber()==13&&rows->member("EditMode",{}).asNumber()==0&&rows->member("Bookmark",{}).bytes==bookmark.bytes);
+        assert(clone->item("qty").asNumber()==13);clone->member("Close",{});rows->member("Close",{});
+        // A selected index uses actual DAO-owned metadata rather than
+        // inventing an Access index identity from an arbitrary SQLite index.
+        auto definition=database->member("CreateTableDef",{VbaValue::string("refresh_indexed")}).object;
+        for(const auto* name:{"id","qty","label"}) {
+            const bool label=QString(name)=="label";
+            auto field=definition->member("CreateField",{VbaValue::string(name),VbaValue::integer(label?10:4),VbaValue::longInteger(label?32:0)}).object;
+            field->assign("Required",VbaValue::logical(true));definition->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+        }
+        const auto addIndex=[&](const char* name,const char* key,bool primary){
+            auto index=definition->member("CreateIndex",{VbaValue::string(name)}).object;
+            if(primary)index->assign("Primary",VbaValue::logical(true));
+            auto field=index->member("CreateField",{VbaValue::string(key)}).object;
+            index->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+            definition->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+        };
+        addIndex("PrimaryKey","id",true);addIndex("ByQty","qty",false);
+        database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(definition)});
+        database->member("Execute",{VbaValue::string("INSERT INTO refresh_indexed VALUES(1,13,'Alpha'),(2,22,'Bravo')")});
+        auto table=database->member("OpenRecordset",{VbaValue::string("refresh_indexed"),VbaValue::integer(1)}).object;
+        table->assign("Index",VbaValue::string("ByQty"));table->member("MoveFirst",{});
+        assert(table->item("id").asNumber()==1);
+        installJetSqlFunctions(other);
+        assert(external.exec("UPDATE refresh_indexed SET label='Alpha updated' WHERE id=1"));external.finish();table->member("Move",{zero});assert(table->item("label").asText()=="Alpha updated");
+        table->member("Edit",{});table->assignItem("qty",VbaValue::longInteger(15));
+        assert(external.exec("UPDATE refresh_indexed SET qty=14 WHERE id=1"));external.finish();
+        error([&]{table->member("Move",{zero});},3197);assert(table->member("EditMode",{}).asNumber()==1&&table->item("qty").asNumber()==15);
+        table->member("CancelUpdate",{});table->member("Close",{});
+        auto deleted=open(2);deleted->member("MoveNext",{});assert(deleted->item("id").asNumber()==2);
+        deleted->member("Edit",{});deleted->assignItem("qty",VbaValue::longInteger(99));
+        assert(external.exec("DELETE FROM refresh_rows WHERE id=2"));external.finish();
+        error([&]{deleted->member("Move",{zero});},3197);assert(deleted->member("EditMode",{}).asNumber()==1&&deleted->item("qty").asNumber()==99);
+        deleted->member("CancelUpdate",{});deleted->member("Requery",{});deleted->member("MoveLast",{});assert(deleted->member("RecordCount",{}).asNumber()==2);deleted->member("Close",{});
+        Host host(db);const auto actual=executeVbaProcedure(R"VBA(Sub RefreshCurrent()
+Dim r As DAO.Recordset
+Set r=CurrentDb.OpenRecordset("refresh_rows",dbOpenDynaset)
+If r!qty<>13 Then Err.Raise 5
+CurrentDb.Execute "UPDATE refresh_rows SET qty=16 WHERE id=1"
+Dim bm As Variant
+bm=r.Bookmark
+r.MoveNext
+r.Move Rows:=0, StartBookmark:=bm
+If r!qty<>16 Then Err.Raise 5
+r.Move Rows:=0
+If r!qty<>16 Then Err.Raise 5
+r.Close
+End Sub
+)VBA","RefreshCurrent",host);
+        if(actual.status!=VbaExecutionStatus::Completed)std::cerr<<"Move 0 VBA error="<<actual.errorNumber<<" line="<<actual.line<<"\n";
+        assert(actual.status==VbaExecutionStatus::Completed);
+        assert(sql.exec("SELECT count(*),sum(qty) FROM refresh_rows")&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toInt()==46);sql.finish();
+    }
+    QSqlDatabase::removeDatabase("dao-refresh-secondary");QSqlDatabase::removeDatabase("dao-refresh-primary");
+}
 void testNativeRecordsetPopulation() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-population");db.setDatabaseName(":memory:");assert(db.open());
@@ -4090,6 +4179,7 @@ int main(int argc, char** argv) {
     testOwnedQueryRename();
     testDaoGetRows();
     testNativeOptimisticRecordset();
+    testNativeMoveZeroRefresh();
     testNativeRecordsetPopulation();
     testForwardOnlyDao();
     testNativeRecordsetsCollection();

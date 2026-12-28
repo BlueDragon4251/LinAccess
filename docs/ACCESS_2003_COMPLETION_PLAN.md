@@ -127,3 +127,12 @@ the development branch seeds the new key after the complete tests, package
 and installed checks. There is no per-commit archive or additional CI job.
 Measure the hit rate and wall time in the subsequent regular build before
 claiming an improvement.
+
+The v2 seed run 52279472814 restored v1, with 62/204 cache hits in
+each Linux lane. The next two complete regular runs 52284189936 and
+52285484525 restored the exact v2 key in all three lanes, with
+80/204 and 79/204 hits respectively. Build times differed by source and
+runner (325/436/345 s and 296/381/331 s in Ubuntu/Debian 12/Debian 13
+order); cache reuse improved, but wall-clock speed is not an isolated
+single-variable comparison. All 49 tests and installed-package checks
+passed on all three distributions in those measured runs.

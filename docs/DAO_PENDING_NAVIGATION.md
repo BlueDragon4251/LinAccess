@@ -66,3 +66,39 @@ Public DAO contracts (not an Access2003 execution oracle):
 https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-move-method-dao
 https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-edit-method-dao
 https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-addnew-method-dao
+
+## Current-row refresh using Move 0
+
+A direct local table-type Recordset or dynaset with a proven primary key
+now rereads the target physical row when Move 0 is called, including using
+a valid StartBookmark. No full Requery runs: the loaded membership/order,
+current bookmark family, other rows and clone positions are retained.
+The actual main-schema row identity, old primary-key storage and any
+selected index-key storage are checked together using a bounded SELECT.
+This avoids silently attaching the old token to a missing row or a changed
+key/order. A missing row or changed key refuses with native stale-record
+error 3197, preserving the caller's pending edit; exact Access 2003 error
+precedence in those concurrent cases still needs reference validation.
+
+On a successful refresh the shared stored row changes, then the existing
+navigation path discards the caller's Edit/AddNew buffer as appropriate.
+Other clones' independent Edit observations are not changed, so their
+stale updates still fail. No source write is made. Read-only snapshot
+and forward-only, frozen/form adapters, editable query projections,
+unproven-key tables and attachment-backed sources retain their previous
+bounded behavior. The measured bare dynaset AddNew/Move 0 exceptional
+state remains explicitly guarded. External delete/reinsert with the same
+SQLite identity and logical key, query-membership/index reordering beyond
+this bounded path, and complete Access 2003 concurrency are not claimed.
+
+The actual DAO method accepts the documented named StartBookmark argument
+and treats an omitted optional bookmark as absent. The native regression
+uses two real SQLite connections, exact Currency, NULL/empty text/BLOB,
+unchanged other rows, stable bookmarks, a static snapshot, stale clone
+draft, DAO-created index, missing row and actual VBA using Move 0 and
+named arguments. The pre-fix test demonstrates stale values; the patched
+six targeted CTests pass without modifying original fixture files.
+
+Reference: [DAO Recordset.Move](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-move-method-dao).
+The existing Access 11.0 navigation observations above are separate from
+the newly tested native concurrency behavior.
