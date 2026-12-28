@@ -31,3 +31,27 @@ authorization. The last grouped 48/48/package evidence covers 992d082; later ori
 checks are recorded separately in PROGRESS.md.
 
 Reference: https://learn.microsoft.com/en-us/office/vba/api/access.form.dataentry
+
+## Scoped live Form.Recordset in a direct entry session
+
+A native flat, unfiltered and unordered direct DataEntry form with
+AllowAdditions now supports real live DAO Recordset.AddNew, Edit, Update,
+CancelUpdate and Delete under the form's existing permissions. Every
+loaded physical identity must match the complete set of rows committed
+in this entry session; newly committed DAO inserts add their actual
+identity to the session, and successful DAO deletes remove it. Ordinary
+Requery keeps only the session's surviving records. A stale membership
+set after independent deletion refuses further DAO writes instead of
+broadening scope. Deleting a row retains the normal deleted-position
+marker until navigation, and the original rows hidden by DataEntry are
+not treated as editable session records.
+
+The scoped runtime requires an ordinary direct keyed source, no active
+filter/sort or linked child, and no arbitrary table triggers or
+self-referencing mutation cascades that could affect unobserved pre-entry
+rows. Clone write support, filtered/ordered or query-backed entry
+sessions, external rowid reuse and Access 11 event/cursor equivalence
+remain separate. Actual form VBA and native DAO tests create, edit,
+cancel, delete and requery a session including exact Currency, verify
+unrelated existing rows, refuse a trigger and an externally invalidated
+session, and restore pre-existing visibility on leaving DataEntry.

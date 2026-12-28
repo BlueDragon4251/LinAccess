@@ -1751,8 +1751,57 @@ static void testGoToRecordBoundaries(QSqlDatabase db) {
     assert(sql.exec("DROP TABLE limited_navigation"));
 }
 
+static void testDataEntryLiveRecordset() {
+    using namespace linaccess;
+    QTemporaryDir tmp;assert(tmp.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","entry-live-recordset");db.setDatabaseName(tmp.filePath("entry.sqlite"));assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE entry_dao_probe(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT,amount CURRENCY_TICKS DEFAULT 1234)"));
+    assert(sql.exec("INSERT INTO entry_dao_probe(label) VALUES('old first'),('old second')"));sql.finish();
+    const auto packet=nativeStoredForm("Entry DAO",{{"table","entry_dao_probe"},{"fields",QJsonArray{"id","label","amount"}},
+        {"form_options",NativeFormOptions{true,true,true,true}.definition()},
+        {"vba", "Sub AddFirst()\nDim rs As DAO.Recordset\nSet rs=Me.Recordset\nrs.AddNew\nrs!label=\"first DAO\"\nrs.Update\nEnd Sub\n"}},db);
+    const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual==expected);};
+    {
+        AccessFormPreview preview(packet.name,packet.layout,packet.code,db);preview.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);auto live=root->member("Recordset",{}).object;
+        assert(preview.hasDataSource()&&root->member("DataEntry",{}).truthy()&&live->member("RecordCount",{}).asNumber()==0);
+        std::vector<VbaValue> args;assert(preview.executeProcedure("AddFirst",args).status==VbaExecutionStatus::Completed);
+        assert(live->item("id").asNumber()==3&&live->item("label").asText()=="first DAO"&&live->item("amount").currencyUnits==1234);
+        assert(live->member("RecordCount",{}).asNumber()==1&&live->member("LastModified",{}).bytes==live->member("Bookmark",{}).bytes);
+        auto clone=root->member("RecordsetClone",{}).object;assert(!clone->member("Updatable",{}).truthy());
+        live->member("AddNew",{});live->assignItem("label",VbaValue::string("second DAO"));live->assignItem("amount",VbaValue::currency(9007199254740993LL));live->member("Update",{});
+        assert(live->member("RecordCount",{}).asNumber()==2&&live->item("id").asNumber()==3);
+        live->assign("Bookmark",live->member("LastModified",{}));assert(live->item("id").asNumber()==4&&live->item("amount").currencyUnits==9007199254740993LL);
+        root->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==2&&live->item("id").asNumber()==4);
+        live->member("MoveFirst",{});assert(live->item("id").asNumber()==3);
+        live->member("Edit",{});live->assignItem("label",VbaValue::string("cancelled"));live->member("CancelUpdate",{});assert(live->item("label").asText()=="first DAO");
+        live->member("Edit",{});live->assignItem("label",VbaValue::string("edited DAO"));live->member("Update",{});assert(live->item("id").asNumber()==3&&live->item("label").asText()=="edited DAO");
+        live->member("MoveLast",{});assert(live->item("id").asNumber()==4);live->member("Delete",{});
+        fail([&]{(void)live->item("label");},3167);
+        root->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==1&&live->item("id").asNumber()==3);
+        assert(sql.exec("SELECT id,label,amount FROM entry_dao_probe ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="old first"&&sql.value(2).toLongLong()==1234&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="old second"&&sql.next()&&sql.value(0).toInt()==3&&sql.value(1).toString()=="edited DAO"&&!sql.next());sql.finish();
+        // An external session-row deletion must not silently expand the
+        // entry write scope to an unobserved, pre-entry physical row.
+        assert(sql.exec("DELETE FROM entry_dao_probe WHERE id=3"));sql.finish();root->member("Requery",{});
+        assert(live->member("RecordCount",{}).asNumber()==0);fail([&]{live->member("AddNew",{});},3251);
+        root->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==2);
+        assert(preview.close());
+    }
+    {
+        AccessFormPreview preview(packet.name,packet.layout,packet.code,db);
+        auto root=makePreviewFormObject(preview);auto live=root->member("Recordset",{}).object;
+        assert(preview.hasDataSource()&&live->member("RecordCount",{}).asNumber()==0);
+        assert(sql.exec("CREATE TEMP TRIGGER hidden_entry_trigger AFTER INSERT ON entry_dao_probe BEGIN UPDATE entry_dao_probe SET label='wrong' WHERE id=1; END"));sql.finish();
+        fail([&]{live->member("AddNew",{});},3251);
+        assert(sql.exec("SELECT label FROM entry_dao_probe WHERE id=1")&&sql.next()&&sql.value(0).toString()=="old first");sql.finish();
+        assert(sql.exec("DROP TRIGGER temp.hidden_entry_trigger"));sql.finish();
+        assert(preview.close());
+    }
+    db.close();
+}
 int main(int argc,char** argv) {
-    QApplication app(argc,argv); using linaccess::VbaValue;
+    QApplication app(argc,argv);
+    testDataEntryLiveRecordset(); using linaccess::VbaValue;
     auto db=QSqlDatabase::addDatabase("QSQLITE","current-record"); db.setDatabaseName(":memory:"); assert(db.open()); QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));
     assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,label TEXT)")); assert(sql.exec("INSERT INTO records VALUES(10,'first'),(20,'second'),(30,'third')"));

@@ -748,11 +748,43 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
     if(formRecordsetDeletedOrdinal_)throw VbaRuntimeError(3167,"Current form Recordset row was deleted");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||(!adding&&!layout_.allowEdits)||(adding&&!layout_.allowAdditions)||
-       !directTable_||layout_.dataEntry||(linkedSubform_&&((adding&&!linkedSubform_->addNew)||(!adding&&!queryEdit&&!linkedSubform_->deleteExisting)||!linkedSubform_->editExisting||!linkedValue_))||dataTruncated_||
+       !directTable_||(linkedSubform_&&((adding&&!linkedSubform_->addNew)||(!adding&&!queryEdit&&!linkedSubform_->deleteExisting)||!linkedSubform_->editExisting||!linkedValue_))||dataTruncated_||
        currentRecordIndex_<0||(!adding&&currentRecordIndex_==0)||(adding&&currentRecordIndex_==0&&!recordRows_.isEmpty())||
        currentRecordIndex_>recordRows_.size()||rowIds_.size()!=recordRows_.size()||saving_||loading_||navigating_||
        refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
         throw VbaRuntimeError(3251,"Direct form Recordset edit requires a clean writable physical-source form");
+    if(layout_.dataEntry) {
+        // The displayed source is a session-specific subset, not the whole
+        // physical table. Permit only a flat direct table and prove every
+        // visible row is one of this session's own committed identities.
+        if(!layout_.allowAdditions||layout_.nativeQueryUpdateOnly||linkedSubform_||
+           !subforms_.isEmpty()||filterOn_||orderByOn_||rowIds_.size()!=dataEntryRows_.size())
+            throw VbaRuntimeError(3251,"DataEntry Recordset writes require a complete direct-table entry session");
+        QSet<qlonglong> seen;
+        for(const auto& item:rowIds_){
+            bool valid=false;const auto id=item.toLongLong(&valid);
+            if(!valid||!dataEntryRows_.contains(id)||seen.contains(id))
+                throw VbaRuntimeError(3420,"DataEntry row identity no longer belongs to this session");
+            seen.insert(id);
+        }
+        // A native Access table has no arbitrary SQL triggers. Refuse them
+        // and self-referencing mutation cascades here: unobserved pre-entry
+        // rows must not be changed indirectly by a scoped DAO operation.
+        QSqlQuery trigger(db_);
+        if(!trigger.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=? COLLATE NOCASE UNION ALL SELECT 1 FROM temp.sqlite_schema WHERE type='trigger' AND tbl_name=? COLLATE NOCASE LIMIT 1"))
+            throw VbaRuntimeError(3146,"DataEntry trigger proof unavailable");
+        trigger.addBindValue(physicalFormTable_);trigger.addBindValue(physicalFormTable_);
+        if(!trigger.exec())throw VbaRuntimeError(3146,"DataEntry trigger proof failed");
+        if(trigger.next())throw VbaRuntimeError(3251,"DataEntry Recordset writes with table triggers are not supported");
+        trigger.finish();
+        QSqlQuery relation(db_);if(!relation.exec("PRAGMA main.foreign_key_list("+sqlIdentifier(physicalFormTable_)+")"))
+            throw VbaRuntimeError(3146,"DataEntry relation proof unavailable");
+        while(relation.next())if(relation.value(2).toString().compare(physicalFormTable_,Qt::CaseInsensitive)==0){
+            for(const int col:{5,6})if(!QSet<QString>{"NO ACTION","RESTRICT"}.contains(relation.value(col).toString().toUpper()))
+                throw VbaRuntimeError(3251,"DataEntry Recordset writes with self-referencing cascades are not supported");
+        }
+        if(relation.lastError().isValid())throw VbaRuntimeError(3146,"DataEntry relation proof failed");
+    }
     if(!subformErrors_.isEmpty())throw VbaRuntimeError(3251,"Form DAO edit requires every linked child to be available");
     if(!subforms_.isEmpty()) {
         // A direct master may edit an existing row or append a new row
@@ -1001,6 +1033,7 @@ void AccessFormPreview::updateLiveRecordsetEdit() {
     // to be replayed as a pending draft if a UI refresh subsequently fails.
     formRecordsetEditor_.reset();formRecordsetEditSnapshot_.reset();formRecordsetEditIndex_=0;formRecordsetAdding_=false;
     if(adding) {
+        if(layout_.dataEntry)dataEntryRows_.insert(added.rowid);
         rowIds_.append(QVariant::fromValue(added.rowid));recordRows_.append(added.values);
         const QSignalBlocker blocked(recordSelector_);recordSelector_->addItem("Datensatz "+QString::number(recordRows_.size()));
         if(index==0){currentRecordIndex_=1;recordSelector_->setCurrentIndex(1);}
@@ -1167,6 +1200,7 @@ void AccessFormPreview::deleteLiveRecordsetCurrent() {
     };
     if(verifyChildren)verifyChildren(false);
     linaccess::deleteDaoFormRow(db_,physicalFormTable_,id,dataColumns_,recordRows_.at(index-1),rowIds_,recordRows_,membershipPredicate,masterPredicate,verifyChildren);
+    if(layout_.dataEntry)dataEntryRows_.remove(id);
     // Keep an explicit deleted cursor position, not a different stored row
     // or the new-entry slot. The next actual navigation clears the marker.
     recordRows_.removeAt(index-1);rowIds_.removeAt(index-1);formRecordsetDeletedOrdinal_=index;currentRecordIndex_=-1;
