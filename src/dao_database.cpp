@@ -718,6 +718,7 @@ private:
     std::shared_ptr<Recordset> owner_;
     QString name_;
 };
+VbaValue nativeRecordValidationProperty(QSqlDatabase db,const QString& table,bool message);
 class Recordset final : public VbaObject, public std::enable_shared_from_this<Recordset> {
 public:
     std::string_view className() const override { return "Recordset"; }
@@ -1005,6 +1006,10 @@ public:
             return VbaValue::integer(static_cast<std::int16_t>(*recordsetType_));
         }
         require(args.empty(), "DAO: Unexpected Recordset arguments");
+        if(key=="validationrule" || key=="validationtext") {
+            if(frozen_ || queryBased_ || !table_ || recordsetType_!=1)throw VbaRuntimeError(3251,"DAO: Record validation metadata requires a physical table-type Recordset");
+            checkPhysicalSource();return nativeRecordValidationProperty(db_,source_,key=="validationtext");
+        }
         if (key=="bookmark") {current();return bookmarkAt(position_);}
         if (key=="lastmodified") {
             if(readOnly_) throw VbaRuntimeError(3251,"DAO: LastModified requires an editable recordset");
@@ -1119,6 +1124,9 @@ public:
         if(lower(name)=="index") {
             if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");checkTransaction();if(!table_ || recordsetType_!=1) throw VbaRuntimeError(3251,"DAO: Index requires a table-type Recordset");if(mode_!=Mode::Browse) throw VbaRuntimeError(3219,"DAO: Pending edit");const auto revision=data_->revision;const auto scalar=scalarVbaValue(value);checkTransaction();if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset closed during index evaluation");if(mode_!=Mode::Browse || revision!=data_->revision) throw VbaRuntimeError(3219,"DAO: Recordset changed during index evaluation");if(scalar.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null index name");
             const auto requested=text(scalar.asText());std::optional<NativeRecordsetIndex> next;if(!requested.isEmpty()) next=checkedRecordsetIndex(db_,source_,requested);const auto name=next ? next->name : QString{};if(name==indexName_ && next==data_->selectedIndex) return;if(data_->cursors.size()!=1) throw VbaRuntimeError(3251,"DAO: Change Index before creating clones or after closing them");const auto old=indexName_;const auto id=position_>=0 && position_<data_->ids.size() ? data_->ids[position_] : QVariant{};indexName_=name;try {reload(false);if(!id.isNull()) position_=data_->ids.indexOf(id);}catch(...) {indexName_=old;throw;}return;
+        }
+        if(lower(name)=="validationrule" || lower(name)=="validationtext") {
+            (void)member(name,{});throw VbaRuntimeError(383,"DAO: Recordset validation properties are read-only");
         }
         if(lower(name)=="name") {if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");checkTransaction();throw VbaRuntimeError(383,"DAO: Recordset.Name is read-only");}
         if(lower(name)=="restartable") {
@@ -2858,44 +2866,62 @@ QVector<NativeRecordRuleColumn> recordRuleColumns(const QVector<TableSchemaColum
     }
     return result;
 }
-// Only comparisons of fields in this table and explicit Null checks. No
-// arbitrary SQL, functions, external references, or coercion of Currency.
+// Bounded local field comparisons, typed literals, parentheses and explicit
+// Null checks. Preserve the earlier ungrouped field comparison SQL exactly
+// so rules stored by the original native implementation can still rebuild.
 QString recordValidationClause(const NativeRecordRule& rule,const QVector<NativeRecordRuleColumn>& columns,QString* renamedRule=nullptr,const QString& renameFrom={},const QString& renameTo={}) {
     checkRecordRuleText(rule);if(rule.rule.isEmpty())return {};
     const QString identifier=QStringLiteral(R"ID((?:\[(?:[^\]]|\]\])+\]|[A-Za-z_][A-Za-z0-9_]*))ID");
-    const QRegularExpression term("\\G\\s*("+identifier+")\\s*(?:(<=|>=|<>|=|<|>)\\s*("+identifier+")|(Is\\s+Not\\s+Null|Is\\s+Null))\\s*(?:(And|Or)\\s+|$)",QRegularExpression::CaseInsensitiveOption);
+    const QString quoted=QStringLiteral(R"LIT((?:"(?:[^"]|"")*"|'(?:[^']|'')*'))LIT");
+    const QString number=QStringLiteral(R"NUM([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)NUM");
+    const QRegularExpression term("\\G\\s*("+identifier+")\\s*(?:(<=|>=|<>|=|<|>|Not\\s+Like|Like)\\s*("+quoted+"|#[^#]+#|"+number+"|"+identifier+")|(Is\\s+Not\\s+Null|Is\\s+Null))",QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression logical("\\G(And|Or)(?=\\s|\\(|\\[)",QRegularExpression::CaseInsensitiveOption);
     const auto resolve=[&](QString token) {
         if(token.startsWith('['))token=token.mid(1,token.size()-2).replace("]]","]");
         for(const auto& column:columns) if(column.name.compare(token,Qt::CaseInsensitive)==0)return column;
         throw VbaRuntimeError(3265,"DAO: Record ValidationRule field not found");
     };
-    QStringList parts,rewritten;qsizetype offset=0;bool connector=false;int count=0;
+    QStringList parts,rewritten;qsizetype offset=0;bool operand=true;int count=0,depth=0;
     const auto ref=[&](const NativeRecordRuleColumn& c){return schemaJetName(c.name.compare(renameFrom,Qt::CaseInsensitive)==0 ? renameTo : c.name);};
+    const auto syntax=[](){throw VbaRuntimeError(3251,"DAO: Record ValidationRule requires local field/literal comparisons, Is Null and balanced And/Or groups");};
     while(offset<rule.rule.size()) {
+        while(offset<rule.rule.size() && rule.rule[offset].isSpace())++offset;
+        if(offset==rule.rule.size())break;
+        const auto ch=rule.rule[offset];
+        if(operand && ch=='(') {if(++depth>8)syntax();parts.append("(");rewritten.append("(");++offset;continue;}
+        if(!operand) {
+            if(ch==')') {if(depth<=0)syntax();--depth;parts.append(")");rewritten.append(")");++offset;continue;}
+            const auto connector=logical.match(rule.rule,offset);if(!connector.hasMatch() || connector.capturedStart()!=offset)syntax();
+            parts.append(connector.captured(1).toUpper());rewritten.append(connector.captured(1).toUpper());operand=true;offset=connector.capturedEnd();continue;
+        }
         const auto match=term.match(rule.rule,offset);
-        if(!match.hasMatch() || match.capturedStart()!=offset || ++count>32)
-            throw VbaRuntimeError(3251,"DAO: Record ValidationRule requires local field comparisons or Is Null joined by And/Or");
+        if(!match.hasMatch() || match.capturedStart()!=offset || ++count>32)syntax();
         const auto lhs=resolve(match.captured(1));const auto left=schemaJetName(lhs.name);
         if(!match.captured(2).isEmpty()) {
-            const auto operation=match.captured(2);const auto rhs=resolve(match.captured(3));const auto right=schemaJetName(rhs.name);
-            const auto ordinary=[](int type){return type==2 || type==3 || type==4 || type==6 || type==7;};
-            const auto string=[](int type){return type==10 || type==12;};
-            if(string(lhs.type) && string(rhs.type) && (operation=="=" || operation=="<>")) {
-                const auto call="linaccess_jet_text_rule_equal("+left+","+right+")";
-                parts.append(operation=="<>" ? "(NOT "+call+")" : call);
-            } else if((ordinary(lhs.type)&&ordinary(rhs.type)) || (lhs.type==5&&rhs.type==5) ||
-                (lhs.type==1&&rhs.type==1) || (lhs.type==8&&rhs.type==8&&lhs.canonicalDate&&rhs.canonicalDate)) {
-                parts.append("("+left+operation+right+")");
-            } else throw VbaRuntimeError(3251,"DAO: Record ValidationRule field comparison types unsupported");
-            rewritten.append(ref(lhs)+operation+ref(rhs));
+            const auto operation=match.captured(2).simplified().toUpper();const auto atom=match.captured(3);const auto first=atom.front();
+            if(first=='"' || first=='\'' || first=='#' || first.isDigit() || first=='+' || first=='-' || first=='.') {
+                if(!nativeFieldValidationAllowed(lhs.type,lhs.canonicalDate))throw VbaRuntimeError(3251,"DAO: Record ValidationRule literal comparison type unsupported");
+                parts.append(nativeFieldValidationPredicate(lhs.type,operation+" "+atom,left));rewritten.append(ref(lhs)+" "+operation+" "+atom);
+            } else {
+                const auto rhs=resolve(atom);const auto right=schemaJetName(rhs.name);
+                const auto ordinary=[](int type){return type==2 || type==3 || type==4 || type==6 || type==7;};
+                const auto string=[](int type){return type==10 || type==12;};
+                if(string(lhs.type) && string(rhs.type) && (operation=="=" || operation=="<>")) {
+                    const auto call="linaccess_jet_text_rule_equal("+left+","+right+")";
+                    parts.append(operation=="<>" ? "(NOT "+call+")" : call);
+                } else if(operation!="LIKE" && operation!="NOT LIKE" && ((ordinary(lhs.type)&&ordinary(rhs.type)) || (lhs.type==5&&rhs.type==5) ||
+                    (lhs.type==1&&rhs.type==1) || (lhs.type==8&&rhs.type==8&&lhs.canonicalDate&&rhs.canonicalDate))) {
+                    parts.append("("+left+operation+right+")");
+                } else throw VbaRuntimeError(3251,"DAO: Record ValidationRule field comparison types unsupported");
+                rewritten.append(ref(lhs)+operation+ref(rhs));
+            }
         } else {
             const auto operation=match.captured(4).simplified().toUpper();
             parts.append("("+left+" "+operation+")");rewritten.append(ref(lhs)+" "+operation);
         }
-        connector=!match.captured(5).isEmpty();if(connector){parts.append(match.captured(5).toUpper());rewritten.append(match.captured(5).toUpper());}
-        offset=match.capturedEnd();
+        operand=false;offset=match.capturedEnd();
     }
-    if(parts.isEmpty() || connector)throw VbaRuntimeError(3251,"DAO: Incomplete record ValidationRule");
+    if(parts.isEmpty() || operand || depth!=0)syntax();
     if(renamedRule)*renamedRule=rewritten.join(' ');
     const auto predicate="COALESCE(("+parts.join(' ')+"),0)";
     auto message=rule.message;message.replace("'","''");
@@ -2910,6 +2936,10 @@ NativeRecordRule readNativeRecordRule(QSqlDatabase db,const QString& table) {
     const auto o=QJsonDocument::fromJson(stored).object();if(o.value("version").toInt()!=1 || !o.value("rule").isString() || !o.value("text").isString())throw VbaRuntimeError(3251,"DAO: Invalid record validation declaration");
     NativeRecordRule result{o.value("rule").toString(),o.value("text").toString()};checkRecordRuleText(result);
     (void)recordValidationClause(result,recordRuleColumns(readTableSchemaColumns(db,table)));return result;
+}
+VbaValue nativeRecordValidationProperty(QSqlDatabase db,const QString& table,bool message) {
+    (void)recordRuleColumns(readTableSchemaColumns(db,table));
+    const auto value=readNativeRecordRule(db,table);return VbaValue::string((message?value.message:value.rule).toStdString());
 }
 void writeNativeRecordRule(QSqlDatabase db,const QString& table,const NativeRecordRule& rule) {
     checkRecordRuleText(rule);
@@ -2960,8 +2990,7 @@ public:
         }
         if(key=="validationrule" || key=="validationtext") {
             if(!args.empty()) throw VbaRuntimeError(450,"DAO: Record validation property takes no arguments");
-            (void)recordRuleColumns(readTableSchemaColumns(db_,name_));
-            const auto value=readNativeRecordRule(db_,name_);return VbaValue::string((key=="validationrule"?value.rule:value.message).toStdString());
+            return nativeRecordValidationProperty(db_,name_,key=="validationtext");
         }
         if(key=="recordcount") {
             if(!args.empty()) throw VbaRuntimeError(450,"DAO: RecordCount takes no arguments");

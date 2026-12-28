@@ -59,3 +59,39 @@ Verification on the local Release build:
   target the observed next position without changing the application behavior.
 - All four original MDB/Bridge fixture checksums match.
 No new catalogue/CTest identity; F015/F055/F057/F121 remain broader scopes.
+
+## Grouped rules, typed literals and table-type Recordset properties
+
+The subsequent scoped implementation extends the record predicate with
+balanced parentheses (up to eight nested levels) and typed literal operands.
+Comparisons reuse the checked native field conversion: numeric literals,
+exact Currency, quoted Text/Memo equality, inequality and Access Like masks,
+and canonical ISO Date literals. Literal evaluation does not accept arbitrary
+functions or SQL. Existing ungrouped field comparison checks retain their
+generated SQL shape. Field rename rewrites resolved field identifiers, not
+literal text. Full Jet grammar (including general unary NOT, function calls,
+all operators and all locale formats), imported rule metadata, dynaset and
+snapshot validation-property inference, and exact Access 11.0 NULL/error
+semantics are still outside this implementation.
+
+Recordset.ValidationRule and ValidationText now inherit the native table's
+stored declaration for an actual physical table-type DAO Recordset only.
+They are read-only; snapshot/frozen/projected and unproven imported
+properties still refuse. The legacy DAO behavior is documented in
+[Microsoft's later DAO reference](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-validationrule-property-dao);
+this is not a separate Access 2003 executable comparison.
+
+The new DAO regression covers actual nested grouped conditions combining
+case-insensitive Text field equality, literal status and Like, canonical
+Date literals, exact Currency comparisons including adjacent high values
+549755813887.9998 and .9999, zero, explicit Null, invalid date/pattern/
+precision/grouping and injection rejection. Direct SQL invalid writes fail;
+the approved stored values retain their independently decoded exact Currency
+units. A referenced field rename leaves a literal containing its original
+name unchanged, and the next reconstruction and valid update succeed.
+The real table-type Recordset exposes both properties and refuses assignment;
+the snapshot refuses inference. Local five existing tests passed in 92.47 s
+(mainwindow_documents 45.03, form_current_record 1.30, dao_execution 11.34,
+access_query_model 0.92, access_2003_layouts 33.88). Initial focused DAO
+test passed in 12.66 s. Four original fixture checksums unchanged.
+No catalogue or CTest identity is reclassified as complete.

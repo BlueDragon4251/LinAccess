@@ -4075,6 +4075,53 @@ End Sub
     database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("RenamedBookings")});
     assert(sql.exec("SELECT COUNT(*) FROM _la_table_validation")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
 }
+void testGroupedNativeRecordValidation() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-grouped-record-validation");db.setDatabaseName(":memory:");assert(db.open());
+    auto database=makeDaoDatabase(db),table=database->member("CreateTableDef",{VbaValue::string("CostRecords")}).object;
+    const auto add=[&](const char* name,int type){auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::longInteger(type==10?20:0)}).object;table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});};
+    add("Status",10);add("ConfirmedStatus",10);add("Amount",5);add("Limit",5);add("Stamp",8);
+    const auto rule=R"RULE((Status="closed" And ConfirmedStatus=Status And (Amount>0.0000 And Amount<=Limit) And Stamp>=#2025-01-01#) Or (Status Like "draft Status*" And Amount Is Null))RULE";
+    table->assign("ValidationText",VbaValue::string("Kostenregel"));
+    table->assign("ValidationRule",VbaValue::string(rule));database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    auto execute=[&](const char* action){database->member("Execute",{VbaValue::string(action)});};
+    auto error=[](const std::function<void()>& operation,int expected){int n=0;try{operation();}catch(const VbaRuntimeError& e){n=e.number;}assert(n==expected);};
+    execute("INSERT INTO CostRecords VALUES('CLOSED','closed',0.0001,0.0002,#2025-01-01#)");
+    execute("INSERT INTO CostRecords VALUES('closed','CLOSED',549755813887.9998,549755813887.9999,#2025-02-01#)");
+    execute("INSERT INTO CostRecords VALUES('DRAFT Status next',NULL,NULL,NULL,NULL)");
+    error([&]{execute("INSERT INTO CostRecords VALUES('closed','closed',0.0000,0.0002,#2025-01-01#)");},3317);
+    error([&]{execute("INSERT INTO CostRecords VALUES('closed','closed',549755813887.9999,549755813887.9998,#2025-01-01#)");},3317);
+    error([&]{execute("INSERT INTO CostRecords VALUES('closed','wrong',0.0001,0.0002,#2025-01-01#)");},3317);
+    error([&]{execute("INSERT INTO CostRecords VALUES('closed','closed',0.0001,0.0002,#2024-12-31#)");},3317);
+    error([&]{execute("INSERT INTO CostRecords VALUES('draft Status',NULL,0.0001,NULL,NULL)");},3317);
+    error([&]{execute("INSERT INTO CostRecords VALUES(NULL,NULL,NULL,NULL,NULL)");},3317);
+    error([&]{table->assign("ValidationRule",VbaValue::string("(Status=\"closed\" Or"));},3251);
+    error([&]{table->assign("ValidationRule",VbaValue::string("(Status=\"closed\"))"));},3251);
+    error([&]{table->assign("ValidationRule",VbaValue::string("Amount>1.00001"));},3251);
+    error([&]{table->assign("ValidationRule",VbaValue::string("Stamp>=#2025-02-30#"));},3251);
+    error([&]{table->assign("ValidationRule",VbaValue::string("Status Like \"[x\""));},93);
+    error([&]{table->assign("ValidationRule",VbaValue::string("Amount>=Limit And (Status=\"closed\") /*not a rule*/"));},3251);
+    assert(table->member("ValidationRule",{}).asText()==rule);
+    // Renaming the field must not rewrite a string literal containing the
+    // old field name, and a subsequent rebuild must keep the grouped rule.
+    auto status=table->member("Fields",{VbaValue::string("Status")}).object;status->assign("Name",VbaValue::string("State"));
+    table->assign("ValidationText",VbaValue::string("Neue Kostenregel"));
+    assert(table->member("ValidationRule",{}).asText().find("[State]")!=std::string::npos);
+    assert(table->member("ValidationRule",{}).asText().find("draft Status*")!=std::string::npos);
+    execute("UPDATE CostRecords SET [State]='DRAFT Status again' WHERE Amount Is Null");
+    auto records=database->member("OpenRecordset",{VbaValue::string("CostRecords"),VbaValue::integer(1)}).object;
+    assert(records->member("ValidationRule",{}).asText()==table->member("ValidationRule",{}).asText());
+    assert(records->member("ValidationText",{}).asText()=="Neue Kostenregel");
+    error([&]{records->assign("ValidationRule",VbaValue::string(""));},383);
+    records->member("Close",{});
+    auto snapshot=database->member("OpenRecordset",{VbaValue::string("CostRecords"),VbaValue::integer(4)}).object;
+    error([&]{snapshot->member("ValidationRule",{});},3251);snapshot->member("Close",{});
+    error([&]{execute("UPDATE CostRecords SET Amount=0 WHERE [State]='closed'");},3317);
+    QSqlQuery sql(db);assert(sql.exec("SELECT Amount FROM CostRecords WHERE Amount IS NOT NULL ORDER BY Amount")&&sql.next()&&qtFieldValue(sql.value(0),"CURRENCY_REAL").currencyUnits==1);
+    assert(sql.next()&&qtFieldValue(sql.value(0),"CURRENCY_REAL").currencyUnits==5497558138879998LL&&!sql.next());sql.finish();
+    assert(sql.exec("SELECT count(*) FROM CostRecords")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+}
+
 void testNativeTextValidation() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-text-validation");db.setDatabaseName(":memory:");assert(db.open());
@@ -4287,6 +4334,7 @@ int main(int argc, char** argv) {
     testNativeNumericTypeChanges();
     testNativeDateValidation();
     testNativeRecordValidation();
+    testGroupedNativeRecordValidation();
     testNativeTextValidation();
     testNativeFieldOrder();
     testNativeNumericValidation();
