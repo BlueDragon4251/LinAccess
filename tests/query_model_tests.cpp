@@ -542,6 +542,26 @@ int main(int argc, char** argv) {
         query.finish();
     }
 
+    // Access 2003 exports digit-underscore-letter relation names without
+    // brackets. Use an independent synthetic nested join to prove that
+    // both unquoted relation and qualified column names resolve normally.
+    assert(query.exec("CREATE TABLE [3_parent](id INTEGER4 PRIMARY KEY,portions INTEGER4)"));
+    assert(query.exec("CREATE TABLE [33_child](id INTEGER4 PRIMARY KEY,parent_id INTEGER4,nutrient_id INTEGER4,amount DOUBLE)"));
+    assert(query.exec("INSERT INTO [3_parent] VALUES(1,2),(2,4)"));
+    assert(query.exec("INSERT INTO [33_child] VALUES(10,1,1,50),(20,2,2,100)"));query.finish();
+    const QString digitNames="SELECT 3_parent.id AS 2_result,33_child.id AS item,33_child.amount*2_nutrients.value/3_parent.portions AS total FROM 3_parent INNER JOIN (2_nutrients INNER JOIN 33_child ON 2_nutrients.id=33_child.nutrient_id) ON 3_parent.id=33_child.parent_id ORDER BY 3_parent.id";
+    int missingDigitSource=0;
+    try{model.execute(db,digitNames);}catch(const linaccess::VbaRuntimeError& error){missingDigitSource=error.number;}
+    assert(missingDigitSource==3078&&model.rowCount()==0);
+    assert(query.exec("CREATE TABLE [2_nutrients](id INTEGER4 PRIMARY KEY,value DOUBLE)"));
+    assert(query.exec("INSERT INTO [2_nutrients] VALUES(1,2),(2,3)"));query.finish();
+    model.execute(db,digitNames);assert(model.rowCount()==2&&model.headerData(0,Qt::Horizontal).toString()=="2_result"
+        &&model.index(0,0).data().toInt()==1&&model.index(0,1).data().toInt()==10&&model.index(0,2).data().toDouble()==50
+        &&model.index(1,0).data().toInt()==2&&model.index(1,1).data().toInt()==20&&model.index(1,2).data().toDouble()==75);
+    model.execute(db,"SELECT 1e3+0.5 AS numeric_value, 2.5e-2 AS exponent_value, '3_parent' AS literal_value");
+    assert(model.index(0,0).data().toDouble()==1000.5&&model.index(0,1).data().toDouble()==0.025&&model.index(0,2).data().toString()=="3_parent");
+    assert(query.exec("DROP TABLE [33_child]"));assert(query.exec("DROP TABLE [2_nutrients]"));assert(query.exec("DROP TABLE [3_parent]"));query.finish();
+
     model.execute(db,"SELECT 2/4 AS ratio,CDbl(6)*2/4+1 AS mixed,CLng(3)/CLng(4) AS integers,(NULL^2)/CDbl(0) AS empty");
     assert(model.index(0,0).data().toDouble()==0.5 && model.index(0,1).data().toDouble()==4 && model.index(0,2).data().toDouble()==0.75 && model.index(0,3).data().isNull());
     for(int column=0;column<4;++column) assert(model.fieldSqlType(column)=="DOUBLE");

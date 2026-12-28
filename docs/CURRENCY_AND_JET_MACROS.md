@@ -69,3 +69,28 @@ improvement, not a guarantee of query latency on every computer. The
 original receipt GUI filter, selected and empty reprint paths and safe
 GroupInterval output refusal remain covered. No original query, fixture or
 safety limit was changed.
+
+### Original Keksrezepte parent form and digit-prefixed relation names
+
+The Access 2003 query lexer accepts unbracketed contiguous
+digit-underscore-letter identifiers (for example the original exported
+`3_tbl_Rezepte` and `33_tbl_ZutatenRezept`), quoting them internally.
+The independent nested-join regression checks missing-source detection,
+qualified names, a result alias, correct arithmetic/results, unaffected
+numeric exponents and unchanged quoted literals. Native SQLite numeric
+tokenization is not changed.
+
+The real Bridge test now imports both original Jet 4 tables into a disposable
+project (with the verified MDB source hash), reads the exact original
+`3_frm_Rezepte` layout and VBA artifacts and opens it in the native project
+window. Its unchanged Form_Open runs to completion, maximizes the form and
+selects the fourth and last real recipe. The selected ID and recipe-name
+control match the independently read physical row, and neither table is
+modified. Existing source-only inventory verification remains intact.
+The 33_qry_ZutatenRezept original query now reaches the accurate missing
+table diagnostic (3078 for 2_tbl_Nährwerte), rather than failing before
+source resolution on the numbered names. The other original subform
+depends on the absent 333_qry_NährwerteProRezProPerson saved query (3265).
+Both linked controls explicitly refuse to expose unavailable child forms.
+No nutrient data or missing query has been fabricated; this is parent form
+execution, not full original recipe editing or nutrient-calculation parity.

@@ -177,6 +177,21 @@ QVector<Token> tokenize(const QString& sql,bool nativeIdentifiers=false,bool exp
             if (i<sql.size() && sql[i]=='$') ++i;
             result.append({Token::Word,sql.mid(start,i-start)});
         } else if (ch.isDigit() || (ch=='.' && i+1<sql.size() && sql[i+1].isDigit())) {
+            // Access 2003 may export unbracketed names such as 3_tbl_Rezepte
+            // and 33_tbl_ZutatenRezept. Recognize this unambiguous contiguous
+            // digit-underscore-letter form before numeric lexing. Quote it
+            // as an identifier, not as a numeric token plus an alias.
+            // Decimal/scientific literals and native SQLite numeric syntax
+            // retain the existing tokenization.
+            if(!nativeIdentifiers && ch.isDigit()) {
+                auto split=i;
+                while(split<sql.size()&&sql[split].isDigit())++split;
+                if(split+1<sql.size()&&sql[split]=='_'&&sql[split+1].isLetter()) {
+                    auto end=split+2;
+                    while(end<sql.size()&&(sql[end].isLetterOrNumber()||sql[end]=='_'))++end;
+                    result.append({Token::Identifier,sql.mid(i,end-i)});i=end;continue;
+                }
+            }
             const auto start = i++;
             while (i < sql.size() && (sql[i].isDigit() || sql[i] == '.')) ++i;
             if (i < sql.size() && (sql[i] == 'e' || sql[i] == 'E')) {

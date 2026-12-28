@@ -302,10 +302,14 @@ if(BUILD_TESTING)
             target_sources(linaccess_real_bridge_tests PRIVATE
                  src/access_form_import.hpp)
             target_include_directories(linaccess_real_bridge_tests PRIVATE src)
-            target_link_libraries(linaccess_real_bridge_tests PRIVATE linaccess_runtime linaccess_data Qt6::Widgets Qt6::Sql)
+            target_link_libraries(linaccess_real_bridge_tests PRIVATE linaccess_forms linaccess_runtime linaccess_data Qt6::Widgets Qt6::Sql)
             add_test(NAME real_access_bridge
                 COMMAND linaccess_real_bridge_tests "${LINACCESS_REAL_BRIDGE_DIR}" 26 4 1 19 2 0)
             set_tests_properties(real_access_bridge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+            if(LINACCESS_REAL_MDB_FILE AND EXISTS "${LINACCESS_REAL_MDB_FILE}")
+                set_property(TEST real_access_bridge APPEND PROPERTY ENVIRONMENT
+                    "LINACCESS_RECIPE_MDB=${LINACCESS_REAL_MDB_FILE}")
+            endif()
         endif()
         set(LINACCESS_COMPLEX_BRIDGE_DIR "" CACHE PATH "Optional trusted complex real Access Bridge export directory")
         if(LINACCESS_COMPLEX_BRIDGE_DIR AND EXISTS "${LINACCESS_COMPLEX_BRIDGE_DIR}/manifest.json")
@@ -319,7 +323,7 @@ if(BUILD_TESTING)
                      src/vba_expression.hpp
                      src/access_form_import.hpp)
                 target_include_directories(linaccess_real_bridge_tests PRIVATE src)
-                target_link_libraries(linaccess_real_bridge_tests PRIVATE linaccess_runtime linaccess_data Qt6::Widgets Qt6::Sql)
+                target_link_libraries(linaccess_real_bridge_tests PRIVATE linaccess_forms linaccess_runtime linaccess_data Qt6::Widgets Qt6::Sql)
             endif()
             add_executable(linaccess_vba_corpus_audit tests/vba_corpus_audit.cpp
                    )
