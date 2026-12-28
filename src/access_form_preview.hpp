@@ -219,7 +219,8 @@ private:
     friend class PreviewControlObject;
     friend class PreviewItemsSelectedObject;
     bool requeryFocusedListControl();
-    void requeryControl(std::string_view name);
+    struct ValueListMutation {int index;bool adding,headingOnly;};
+    void requeryControl(std::string_view name,std::optional<ValueListMutation> mutation={});
     void endRowSourceCallback(const QString& name);
     void endRowSourceCallbacks();
 

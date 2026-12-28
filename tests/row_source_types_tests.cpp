@@ -1,3 +1,4 @@
+#include "access_list_box.hpp"
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_value_list.hpp"
@@ -653,6 +654,54 @@ End Sub
         pick->assign("RowSource",VbaValue::string("Title;alpha;Alpha;other"));reject("alpha",3251);
         int recordsetError=0;try{pick->member("Recordset",{});}catch(const VbaRuntimeError& failure){recordsetError=failure.number;}assert(recordsetError==3251);
         assert(!controlForm.hasUnsavedChanges()&&controlForm.close());
+    }
+    for(int mode:{0,1,2,3}) {
+        // Same bound key in two different rows: selection identity must be
+        // remapped by the known insertion/deletion ordinal, not by value.
+        const auto kind=mode==0?QByteArray("ComboBox"):QByteArray("ListBox");
+        const auto source=QByteArray("Begin Form\nBegin Section\nBegin ")+kind+
+            "\nName =\"pick\"\nColumnCount =2\nBoundColumn =1\nColumnWidths =\"0;2000\"\nRowSourceType =\"Value List\"\n"+
+            (mode==1||mode==2?QByteArray("MultiSelect =")+QByteArray::number(mode)+"\n":QByteArray{})+
+            "Width =3000\nHeight =900\nEnd\nEnd\nEnd";
+        const QByteArray code=R"VBA(Sub ShiftRows()
+Me.pick.AddItem Item:="new;inserted;ignored;also ignored", Index:=1
+Me.pick.RemoveItem Index:=2
+Me.pick.AddItem "tail"
+End Sub
+)VBA";
+        AccessFormPreview controlForm(QString("selected mutation %1").arg(mode),source,code,db);controlForm.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(controlForm);auto pick=root->member("Controls",{VbaValue::string("pick")}).object;
+        pick->assign("RowSource",VbaValue::string("same;first;middle;remove;same;second;last;end"));
+        auto* combo=controlForm.findChild<QComboBox*>("access-control-pick");
+        auto* list=dynamic_cast<AccessListBox*>(controlForm.findChild<QTreeView*>("access-control-pick"));
+        if(mode==0){
+            assert(combo);combo->setCurrentIndex(2);assert(combo->currentText()=="second");
+        }else{
+            assert(list);if(mode!=3)pick->assignIndexedMember("Selected",{VbaValue::integer(0)},VbaValue::logical(true));
+            pick->assignIndexedMember("Selected",{VbaValue::integer(2)},VbaValue::logical(true));
+            assert(list->selectedRows()==(mode==3?QVector<int>{2}:QVector<int>{0,2}));
+        }
+        std::vector<VbaValue> args;assert(controlForm.executeProcedure("ShiftRows",args).status==VbaExecutionStatus::Completed);
+        assert(pick->member("ListCount",{}).asNumber()==5);
+        assert(pick->member("Column",{VbaValue::integer(1),VbaValue::integer(1)}).asText()=="inserted");
+        assert(pick->member("Column",{VbaValue::integer(1),VbaValue::integer(2)}).asText()=="second");
+        assert(pick->member("Column",{VbaValue::integer(0),VbaValue::integer(4)}).asText()=="tail");
+        assert(pick->member("Column",{VbaValue::integer(1),VbaValue::integer(4)}).kind==VbaValue::Kind::Null);
+        if(mode==0)assert(combo->currentIndex()==2&&combo->currentText()=="second"&&pick->member("Value",{}).asText()=="same");
+        else if(mode==3)assert(list->selectedRows()==QVector<int>{2}&&list->currentIndex().row()==2&&pick->member("Value",{}).asText()=="same");
+        else assert(list->selectedRows()==QVector<int>({0,2})&&pick->member("ItemsSelected",{}).object->member("Count",{}).asNumber()==2);
+        // Insert before every selected row, remove an unselected duplicate
+        // or other row, and then refuse removal of the actual selected row.
+        pick->member("AddItem",{VbaValue::string("prefix;first"),VbaValue::integer(0)});
+        if(mode==0)assert(combo->currentIndex()==3&&combo->currentText()=="second");
+        else assert(list->selectedRows()==(mode==3?QVector<int>{3}:QVector<int>{1,3}));
+        const auto before=pick->member("RowSource",{}).asText();
+        QPointer<QAbstractItemModel> previous=combo?combo->model():list->model();
+        int problem=0;try{pick->member("RemoveItem",{VbaValue::integer(3)});}catch(const VbaRuntimeError& error){problem=error.number;}
+        assert(problem==3251&&pick->member("RowSource",{}).asText()==before&&previous==(combo?combo->model():list->model()));
+        if(mode==0)assert(combo->currentIndex()==3&&combo->currentText()=="second");
+        else assert(list->selectedRows()==(mode==3?QVector<int>{3}:QVector<int>{1,3}));
+        assert(!root->member("Dirty",{}).truthy()&&controlForm.close());
     }
     // Query-backed ListBox can represent a genuinely large result while
     // refusing either bounded resource limit before changing its live model.

@@ -179,3 +179,25 @@ recovery tests assert exact End counts. A callback that navigates to another
 physical record while supplying a value is rejected; its navigation is not
 pretended to have rolled back, and the new record is not silently assigned
 the rejected callback value.
+
+### Value List mutation with unmodified selection
+
+Access 2003 documents that AddItem uses the leftmost ColumnCount cells
+of its semicolon-delimited input, pads missing cells, and ignores extra
+strings. The native method now adds exactly one row even if valid extra
+cells follow. Empty input and unrepresentable single-Null-only sources
+remain outside the bounded behavior.
+
+In a known single-row insertion or removal, the loaded native ComboBox
+and single-/multi-select ListBox can retain selected rows (including
+duplicate bound values), shifted by their original ordinal rather than
+reselecting the first equal value. Before exchanging the model, every
+selected/focused surviving row is compared against the exact candidate
+row, preserving Null and text distinctions. Current selection survives
+the mutation without a synthetic record edit; simple-mode ordinary
+Requery without a known mutation remains guarded. Removal of the
+selected/focused row, active combo popup, ordinal-bound source and
+reentrant validation remain explicit limitations. This is native
+identity preservation, not an Access 11 selection-event oracle.
+
+[Access 2003 AddItem reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220779(v=office.11)).

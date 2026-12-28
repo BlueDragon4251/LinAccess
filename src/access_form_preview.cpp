@@ -4612,7 +4612,7 @@ void AccessFormPreview::endRowSourceCallbacks() {
     const auto names=rowSourceCallbackEnds_.keys();
     for(const auto& name:names)try{endRowSourceCallback(name);}catch(const std::exception& error){if(status_)status_->setText(QString::fromUtf8(error.what()));}
 }
-void AccessFormPreview::requeryControl(std::string_view name) {
+void AccessFormPreview::requeryControl(std::string_view name,std::optional<ValueListMutation> mutation) {
     const auto target = QString::fromUtf8(name.data(),name.size());
     if (auto* child=subforms_.value(target.toCaseFolded()).data()) {
         if (child->closed_) throw linaccess::VbaRuntimeError(2455,"Subform is closed");
@@ -4642,7 +4642,7 @@ void AccessFormPreview::requeryControl(std::string_view name) {
     auto* combo = qobject_cast<QComboBox*>(widget);
     auto* list=dynamic_cast<AccessListBox*>(widget);
     if (!combo && !list) throw linaccess::VbaRuntimeError(438,"Requery for this control type is unsupported");
-    if(list && list->multiSelectMode()==1 && !list->selectedRows().isEmpty()) throw linaccess::VbaRuntimeError(3251,"Simple-mode selection preservation on Requery is not implemented");
+    if(list && list->multiSelectMode()==1 && !list->selectedRows().isEmpty()&&!mutation) throw linaccess::VbaRuntimeError(3251,"Simple-mode selection preservation on Requery is not implemented");
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     const auto key=target.toCaseFolded();
     const bool replacingCallback=rowSourceCallbackEnds_.contains(key);
@@ -4743,6 +4743,39 @@ void AccessFormPreview::requeryControl(std::string_view name) {
         if(custom){widths.resize(control.columnCount);const auto specified=linaccess::nativeColumnWidths(control.columnWidths);for(int i=0;i<widths.size();++i)widths[i]=customWidths.value(i,-1)<0?specified.value(i,-1):customWidths[i];}
         const bool editing=combo && combo->isEditable() && combo->lineEdit()->isModified();
         const auto draft=combo ? combo->currentText() : QString{};
+        // A known single-row Value List mutation is not a general Requery.
+        // Match every selected/focused old row against its precise new
+        // ordinal before publishing the replacement model; never select
+        // by caption or by the first of several duplicate bound values.
+        QVector<int> preservedRows;int preservedCurrent=-1;
+        const bool preserve=mutation&&widget->property("la_rows_loaded").toBool();
+        if(mutation&&!values)throw linaccess::VbaRuntimeError(3251,"Selection remapping requires a Value List mutation");
+        if(preserve){
+            const auto* oldModel=list?list->model():combo->model();
+            if(!oldModel)throw linaccess::VbaRuntimeError(3251,"Value List source model is unavailable");
+            const int oldCount=oldModel->rowCount(),at=mutation->index;
+            if(mutation->headingOnly ? oldCount!=0||!result.rows.isEmpty() : at<0||at>oldCount||(!mutation->adding&&at==oldCount)||result.rows.size()!=oldCount+(mutation->adding?1:-1))
+                throw linaccess::VbaRuntimeError(3251,"Value List mutation row identity changed");
+            const auto sameRow=[](const QVariantList& left,const QVariantList& right){
+                if(left.size()!=right.size())return false;
+                for(int i=0;i<left.size();++i)if(left[i].isNull()!=right[i].isNull()||(!left[i].isNull()&&left[i].toString()!=right[i].toString()))return false;
+                return true;
+            };
+            const auto map=[&](int row){
+                if(row<0)return -1;
+                if(row>=oldCount||(!mutation->adding&&row==at))
+                    throw linaccess::VbaRuntimeError(3251,"Removing a selected or focused Value List row requires reference validation");
+                const int next=row+(mutation->adding&&row>=at?1:!mutation->adding&&row>at?-1:0);
+                if(next<0||next>=result.rows.size()||!sameRow(oldModel->index(row,0).data(Qt::UserRole+1).toList(),result.rows[next]))
+                    throw linaccess::VbaRuntimeError(3251,"Value List mutation cannot preserve the existing row");
+                return next;
+            };
+            if(list){
+                for(const auto row:list->selectedRows())preservedRows.append(map(row));
+                if(!preservedRows.isEmpty())preservedCurrent=map(list->currentIndex().row());
+            }else if(!editing)preservedCurrent=map(combo->currentIndex());
+        }
+
         QVariant old;
         try { old=linaccess::sqlFieldValue(getFieldValue(target.toStdString()),""); }
         catch (const linaccess::VbaRuntimeError& error) {
@@ -4809,6 +4842,18 @@ void AccessFormPreview::requeryControl(std::string_view name) {
                 // search form could use for opening or printing a receipt.
                 setText(widget,QString{},true);widget->setProperty("la_null",true);lostUnboundSelection=true;
             }
+        }
+        if(preserve){
+            if(list && (!preservedRows.isEmpty()||preservedCurrent>=0)){
+                const QSignalBlocker selectionBlocked(list->selectionModel());
+                list->selectionModel()->clearSelection();
+                for(const auto row:preservedRows)list->setRowSelected(row,true);
+                // Current/focus row may be different from the selected rows
+                // in multi-select mode. Restore it without altering selection.
+                if(preservedCurrent>=0)list->selectionModel()->setCurrentIndex(list->model()->index(preservedCurrent,qMax(0,displayColumn)),QItemSelectionModel::NoUpdate);
+                else list->selectionModel()->setCurrentIndex({},QItemSelectionModel::NoUpdate);
+                if(!preservedRows.isEmpty())lostUnboundSelection=false;
+            }else if(combo&&preservedCurrent>=0&&!editing)combo->setCurrentIndex(preservedCurrent);
         }
         if (combo && combo->isEditable()) combo->lineEdit()->setModified(editing);
         applyForeColor(widget,control);

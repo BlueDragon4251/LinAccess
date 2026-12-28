@@ -292,8 +292,10 @@ public:
             if(args.empty() || args.size()>(adding ? 2u : 1u)) throw linaccess::VbaRuntimeError(450,"Invalid list mutation arguments");
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form || preview.updatingControl_.compare(name_,Qt::CaseInsensitive)==0)
                 throw linaccess::VbaRuntimeError(3251,"List mutation requires a stable native Form context");
-            if((combo && combo->view()->isVisible()) || (list && !list->selectedRows().isEmpty()))
-                throw linaccess::VbaRuntimeError(3251,"List mutation with active popup or list selection requires reference validation");
+            if(combo && combo->view()->isVisible())
+                throw linaccess::VbaRuntimeError(3251,"List mutation with active popup requires reference validation");
+            if(preview.validatingControl_.compare(name_,Qt::CaseInsensitive)==0)
+                throw linaccess::VbaRuntimeError(2115,"List source cannot change during BeforeUpdate");
             for(auto& definition:preview.layout_.controls) if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 const auto type=definition.rowSourceType.toCaseFolded();
                 if(type!="value list" && type!="wertliste") throw linaccess::VbaRuntimeError(3251,"List mutation requires Value List row source");
@@ -333,7 +335,10 @@ public:
                     const auto item=text(linaccess::coerceVbaModuleValue(value,"string").asText());
                     if(item.isEmpty()) throw linaccess::VbaRuntimeError(3251,"Empty AddItem semantics require reference validation");
                     const auto added=linaccess::parseAccessValueList(item,definition.columnCount).rows;
-                    if(added.size()!=1) throw linaccess::VbaRuntimeError(5,"AddItem requires one row");
+                    // Access 2003 AddItem uses the leftmost ColumnCount
+                    // cells of its input; extra semicolon-delimited strings
+                    // must not create additional selectable rows.
+                    if(added.isEmpty()) throw linaccess::VbaRuntimeError(5,"AddItem requires one row");
                     if(rows.size()>=10000) throw linaccess::VbaRuntimeError(3035,"Control row limit exceeded");
                     rows.insert(headingRows+index,added.front());
                 } else {
@@ -350,7 +355,7 @@ public:
                     throw linaccess::VbaRuntimeError(3251,"Single Null list-row serialization requires reference validation");
                 const auto previous=definition.rowSource;
                 definition.rowSource=cells.join(';');
-                try { preview.requeryControl(bytes(name_)); }
+                try { preview.requeryControl(bytes(name_),AccessFormPreview::ValueListMutation{static_cast<int>(index),adding,adding&&definition.columnHeads&&headingRows==0}); }
                 catch(...) { definition.rowSource=previous; throw; }
                 return {};
             }
