@@ -963,6 +963,20 @@ template<int Mode> void dateFieldDefault(sqlite3_context* context,int,sqlite3_va
     try {const auto now=QDateTime::currentDateTime();if(!now.isValid()) throw VbaRuntimeError(3251,"Native clock unavailable");const auto date=Mode==2 ? QString("1899-12-30") : now.date().toString(Qt::ISODate);const auto time=Mode==0 ? QString("00:00:00") : now.time().toString("HH:mm:ss");returnText(context,date+" "+time);}catch(const VbaRuntimeError& failure) {functionError(context,failure);}catch(...) {api().error(context,"Native clock unavailable",-1);}
 }
 
+void dateFieldOffset(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
+    auto& native=api();
+    try {
+        if(count!=3||native.type(args[0])!=SQLITE_TEXT||native.type(args[1])!=SQLITE_INTEGER||native.type(args[2])!=SQLITE_TEXT)
+            throw VbaRuntimeError(3251,"Native DateAdd default requires a checked interval, integer and clock");
+        const auto interval=scalarText(args[0]).toLower();const auto amount=native.integer(args[1]);
+        const static QSet<QString> supported{"yyyy","q","m","y","d","ww","w","h","n","s"};
+        if(!supported.contains(interval)||amount<-99999||amount>99999)throw VbaRuntimeError(3251,"Native DateAdd default interval unsupported");
+        const auto date=vbaDateValue(VbaValue::string(scalarText(args[2]).toStdString()));
+        const auto result=vbaCalendarFunction("dateadd",{VbaValue::string(interval.toStdString()),VbaValue::longInteger(static_cast<int>(amount)),date});
+        returnText(context,sqlFieldValue(result,"DATETIME").toString());
+    }catch(const VbaRuntimeError& failure){functionError(context,failure);}catch(...){native.error(context,"Native DateAdd default failed",-1);}
+}
+
 void nonemptyText(sqlite3_context* context,int,sqlite3_value** args) noexcept {
     auto& native=api();try {
         if(native.type(args[0])==SQLITE_NULL) {native.integerResult(context,1);return;}
@@ -1548,6 +1562,7 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_default_date",0,&dateFieldDefault<0>,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_default_now",0,&dateFieldDefault<1>,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_default_time",0,&dateFieldDefault<2>,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
+    ensure("linaccess_jet_default_dateadd",3,&dateFieldOffset,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_nonempty_text",1,&nonemptyText,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_validation",2,&fieldValidation,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_validation",1,&fieldValidation,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);

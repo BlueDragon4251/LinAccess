@@ -88,7 +88,7 @@ inline QString nativeNumericValidationPredicate(QString rule,const QString& colu
 inline QString nativeDateValidationPredicate(QString rule,const QString& column) {
     if(rule.isEmpty())return {};
     if(rule.size()>2048||rule.contains(QChar(0)))throw VbaRuntimeError(3251,"Native Date ValidationRule exceeds the supported shape");
-    const QString atom=QStringLiteral(R"((?:#[^#]+#|(?:Date|Now|Time)\s*\(\s*\)|(?:DateSerial|TimeSerial)\s*\(\s*[+-]?[0-9]{1,5}\s*,\s*[+-]?[0-9]{1,5}\s*,\s*[+-]?[0-9]{1,5}\s*\)))");
+    const QString atom=QStringLiteral(R"lit((?:#[^#]+#|(?:Date|Now|Time)\s*\(\s*\)|(?:DateSerial|TimeSerial)\s*\(\s*[+-]?[0-9]{1,5}\s*,\s*[+-]?[0-9]{1,5}\s*,\s*[+-]?[0-9]{1,5}\s*\)|DateAdd\s*\(\s*"(?:yyyy|q|m|y|d|ww|w|h|n|s)"\s*,\s*[+-]?[0-9]{1,5}\s*,\s*(?:Date|Now|Time)\s*\(\s*\)\s*\)))lit");
     const auto value=[](QString token) {
         if(const auto clock=nativeDateDefaultSql(token))return *clock;
         if(const auto literal=nativeDateLiteralSql(token))return *literal;

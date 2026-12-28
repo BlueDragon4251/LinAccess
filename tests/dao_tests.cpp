@@ -4409,6 +4409,39 @@ void testNativeDateConstructorDefaults() {
     sql.prepare("UPDATE _la_table_schema SET definition=? WHERE table_name='CalendarDefaults'");sql.addBindValue(metadata);assert(sql.exec());sql.finish();
     assert(table->member("Fields",{VbaValue::string("Stamp")}).object->member("DefaultValue",{}).asText()=="DateSerial(2024,2,28)");
 }
+void testNativeRelativeDateDefaults() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-relative-date-default");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("RelativeDates")}).object;
+    const auto add=[&](const char* name,const std::string& defaultValue,const std::string& rule) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(8)}).object;
+        field->assign("DefaultValue",VbaValue::string(defaultValue));if(!rule.empty())field->assign("ValidationRule",VbaValue::string(rule));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    };
+    const std::string due=R"DEFAULT(= DateAdd ("d",7, Date()))DEFAULT";
+    add("Due",due,R"RULE(Between DateAdd("d",6,Date()) And DateAdd("d",8,Date()))RULE");
+    add("Moment",R"DEFAULT(DateAdd("h",-2,Now()))DEFAULT","");
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    auto field=table->member("Fields",{VbaValue::string("Due")}).object;assert(field->member("DefaultValue",{}).asText()==due);
+    const auto execute=[&](const std::string& query){dao->member("Execute",{VbaValue::string(query)});};
+    const auto error=[](const std::function<void()>& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==expected);};
+    const auto before=QDateTime::currentDateTime();execute("INSERT INTO RelativeDates DEFAULT VALUES");const auto after=QDateTime::currentDateTime();
+    assert(sql.exec("SELECT Due,Moment FROM RelativeDates")&&sql.next());const auto originalDue=sql.value(0).toString();const auto originalMoment=QDateTime::fromString(sql.value(1).toString(),"yyyy-MM-dd HH:mm:ss");sql.finish();
+    assert(originalDue==before.date().addDays(7).toString(Qt::ISODate)+" 00:00:00"||originalDue==after.date().addDays(7).toString(Qt::ISODate)+" 00:00:00");
+    assert(originalMoment.isValid()&&originalMoment.toSecsSinceEpoch()>=before.addSecs(-7200).toSecsSinceEpoch()&&originalMoment.toSecsSinceEpoch()<=after.addSecs(-7200).toSecsSinceEpoch());
+    error([&]{execute("INSERT INTO RelativeDates(Due) VALUES(#2000-01-01#)");},3317);
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("RelativeDates")}).object;rows->member("AddNew",{});
+    const auto frozen=sqlFieldValue(rows->item("Due"),"DATETIME").toString();
+    const auto frozenMoment=sqlFieldValue(rows->item("Moment"),"DATETIME").toString();rows->member("Update",{});
+    assert(sql.exec("SELECT Due,Moment FROM RelativeDates ORDER BY rowid DESC LIMIT 1")&&sql.next()&&sql.value(0).toString()==frozen&&sql.value(1).toString()==frozenMoment);sql.finish();rows->member("Close",{});
+    for(const auto* value:{R"DEFAULT(DateAdd("bad",7,Date()))DEFAULT",R"DEFAULT(DateAdd("d",Rnd(),Date()))DEFAULT",R"DEFAULT(DateAdd("d",1.5,Date()))DEFAULT",R"DEFAULT(DateAdd("d",7,Other()))DEFAULT"})
+        error([&]{field->assign("DefaultValue",VbaValue::string(value));},3251);
+    assert(field->member("DefaultValue",{}).asText()==due);
+    field->assign("DefaultValue",VbaValue::string(R"DEFAULT(DateAdd("d",6,Date()))DEFAULT"));execute("INSERT INTO RelativeDates DEFAULT VALUES");
+    assert(sql.exec("SELECT Due FROM RelativeDates ORDER BY rowid")&&sql.next()&&sql.value(0).toString()==originalDue&&sql.next()&&sql.value(0).toString()==frozen&&sql.next()&&sql.value(0).toString()==QDate::currentDate().addDays(6).toString(Qt::ISODate)+" 00:00:00");sql.finish();
+    error([&]{field->assign("ValidationRule",VbaValue::string(R"RULE(>=DateAdd("d",9,Date()))RULE"));},3317);
+    assert(sql.exec("SELECT count(*) FROM RelativeDates")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+}
 void testNativeDateRelations() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-relations");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("PRAGMA foreign_keys=ON"));auto database=linaccess::makeDaoDatabase(db);
     for(const auto* name:{"DateParent","DateChild"}) {auto table=database->member("CreateTableDef",{VbaValue::string(name)}).object;table->member("Fields",{}).object->member("Append",{table->member("CreateField",{VbaValue::string("KeyValue"),VbaValue::integer(8)})});if(QString(name)=="DateParent") {auto key=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;key->assign("Primary",VbaValue::logical(true));key->member("Fields",{}).object->member("Append",{key->member("CreateField",{VbaValue::string("KeyValue")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(key)});}else {auto clock=table->member("CreateField",{VbaValue::string("Moment"),VbaValue::integer(8)}).object;clock->assign("DefaultValue",VbaValue::string("Now()"));table->member("Fields",{}).object->member("Append",{VbaValue::reference(clock)});table->member("Fields",{}).object->member("Append",{table->member("CreateField",{VbaValue::string("Payload"),VbaValue::integer(11)})});}database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});assert(linaccess::nativeFieldHasCanonicalDateStorage(db,name,"KeyValue"));}
@@ -4532,6 +4565,7 @@ int main(int argc, char** argv) {
     testGroupedNativeFieldValidation();
     testNativeAccessDateLiterals();
     testNativeDateConstructorDefaults();
+    testNativeRelativeDateDefaults();
     testNativeDateRelations();
     testNativeDateDefaults();
     testNativeSingleRelations();

@@ -2767,10 +2767,10 @@ void MainWindow::newTable() {
             if(type=="TEXT") {bool valid=false;size=grid->item(row,4)->text().trimmed().toInt(&valid);if(!valid || size<1 || size>255) {messageError(&dialog,"Für Textfelder eine Feldgröße von 1 bis 255 eingeben.");return;}}
             const auto required=grid->item(row,2)->text().trimmed().toLower();
             if(required!="ja" && required!="nein" && !required.isEmpty()) { messageError(&dialog,"Pflichtfeld muss ja oder nein sein"); return; }
-            const auto token=grid->item(row,3)->text().trimmed(); QString defaultSql;
-            if(type=="DATE" && linaccess::nativeDateDefaultSql(token)) defaultSql=" DEFAULT "+token;
+            const auto token=grid->item(row,3)->text().trimmed(); QString defaultSql;bool authoredDate=false;
+            if(type=="DATE" && linaccess::nativeDateDefaultSql(token)) {defaultSql=" DEFAULT "+token;authoredDate=true;}
             else if(!token.isEmpty()) {
-                std::optional<QString> literal;try {if(type=="DATE") literal=linaccess::nativeDateLiteralSql(token);if(!literal) literal=linaccess::accessLiteralDefaultSql(token);}catch(const linaccess::VbaRuntimeError&) {messageError(&dialog,"Datum-Standardwert als gültiges ISO- oder US-Datum eingeben, etwa #2026-11-08# oder #11/8/2026#.");return;}
+                std::optional<QString> literal;try {if(type=="DATE") {literal=linaccess::nativeDateLiteralSql(token);authoredDate=literal.has_value();}if(!literal) literal=linaccess::accessLiteralDefaultSql(token);}catch(const linaccess::VbaRuntimeError&) {messageError(&dialog,"Datum-Standardwert als gültiges ISO- oder US-Datum eingeben, etwa #2026-11-08# oder #11/8/2026#.");return;}
                 if(!literal || token.size()>255) { messageError(&dialog,"Standardwert: Literal mit höchstens 255 Zeichen eingeben; allgemeine Ausdrücke sind noch nicht unterstützt."); return; }
                 QSqlQuery value(db_);
                 if(!value.exec("SELECT "+*literal) || !value.next()) { messageError(&dialog,"Standardwert konnte nicht gelesen werden."); return; }
@@ -2801,7 +2801,7 @@ void MainWindow::newTable() {
                 }
                 defaultSql=" DEFAULT "+defaultSql;
             }
-            fields.append({field,type,defaultSql.isEmpty() ? QString{} : defaultSql.mid(9),required=="ja",size,qobject_cast<QCheckBox*>(grid->cellWidget(row,5))->isChecked()});
+            fields.append({field,type,authoredDate?token:defaultSql.isEmpty() ? QString{} : defaultSql.mid(9),required=="ja",size,qobject_cast<QCheckBox*>(grid->cellWidget(row,5))->isChecked()});
         }
         if(fields.isEmpty() && !automaticKey->isChecked()) { messageError(&dialog,"Mindestens ein Feld anlegen"); return; }
         try {
