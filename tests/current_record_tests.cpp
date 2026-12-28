@@ -1768,7 +1768,7 @@ static void testDataEntryLiveRecordset() {
         std::vector<VbaValue> args;assert(preview.executeProcedure("AddFirst",args).status==VbaExecutionStatus::Completed);
         assert(live->item("id").asNumber()==3&&live->item("label").asText()=="first DAO"&&live->item("amount").currencyUnits==1234);
         assert(live->member("RecordCount",{}).asNumber()==1&&live->member("LastModified",{}).bytes==live->member("Bookmark",{}).bytes);
-        auto clone=root->member("RecordsetClone",{}).object;assert(!clone->member("Updatable",{}).truthy());
+        auto clone=root->member("RecordsetClone",{}).object;assert(clone->member("Updatable",{}).truthy());
         live->member("AddNew",{});live->assignItem("label",VbaValue::string("second DAO"));live->assignItem("amount",VbaValue::currency(9007199254740993LL));live->member("Update",{});
         assert(live->member("RecordCount",{}).asNumber()==2&&live->item("id").asNumber()==3);
         live->assign("Bookmark",live->member("LastModified",{}));assert(live->item("id").asNumber()==4&&live->item("amount").currencyUnits==9007199254740993LL);
@@ -1796,6 +1796,39 @@ static void testDataEntryLiveRecordset() {
         assert(sql.exec("SELECT label FROM entry_dao_probe WHERE id=1")&&sql.next()&&sql.value(0).toString()=="old first");sql.finish();
         assert(sql.exec("DROP TRIGGER temp.hidden_entry_trigger"));sql.finish();
         assert(preview.close());
+    }
+    {
+        const auto packetClone=nativeStoredForm("Entry DAO clone",{{"table","entry_dao_probe"},{"fields",QJsonArray{"id","label","amount"}},
+            {"form_options",NativeFormOptions{true,true,true,true}.definition()},
+            {"vba", "Sub AddThroughClone()\nDim rs As DAO.Recordset\nSet rs=Me.RecordsetClone\nrs.AddNew\nrs!label=\"clone first\"\nrs.Update\nrs.Bookmark=rs.LastModified\nrs.Edit\nrs!label=\"clone edited\"\nrs.Update\nrs.Close\nEnd Sub\n"}},db);
+        AccessFormPreview preview(packetClone.name,packetClone.layout,packetClone.code,db);preview.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);auto live=root->member("Recordset",{}).object;
+        auto initial=root->member("RecordsetClone",{}).object;
+        assert(initial->member("Updatable",{}).truthy()&&initial->member("BOF",{}).truthy()&&root->member("NewRecord",{}).truthy());
+        std::vector<VbaValue> args;assert(preview.executeProcedure("AddThroughClone",args).status==VbaExecutionStatus::Completed);
+        assert(root->member("NewRecord",{}).truthy()&&live->member("RecordCount",{}).asNumber()==1);
+        auto clone=root->member("RecordsetClone",{}).object;clone->member("MoveFirst",{});
+        const auto first=clone->member("Bookmark",{});assert(clone->item("label").asText()=="clone edited");
+        clone->member("AddNew",{});clone->assignItem("label",VbaValue::string("clone second"));
+        clone->assignItem("amount",VbaValue::currency(9007199254740993LL));clone->member("Update",{});
+        assert(root->member("NewRecord",{}).truthy()&&clone->member("Bookmark",{}).bytes==first.bytes&&live->member("RecordCount",{}).asNumber()==2);
+        clone->assign("Bookmark",clone->member("LastModified",{}));assert(clone->item("amount").currencyUnits==9007199254740993LL);
+        clone->member("Edit",{});clone->assignItem("label",VbaValue::string("cancelled"));clone->member("CancelUpdate",{});assert(clone->item("label").asText()=="clone second");
+        clone->member("Delete",{});assert(root->member("NewRecord",{}).truthy()&&live->member("RecordCount",{}).asNumber()==1);
+        root->assign("Bookmark",first);assert(live->item("label").asText()=="clone edited");
+        live->member("AddNew",{});live->assignItem("label",VbaValue::string("mixed live"));live->member("Update",{});
+        root->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==2&&live->item("label").asText()=="clone edited");
+        fail([&]{clone->member("AddNew",{});},3420);clone->member("Close",{});
+        auto current=root->member("RecordsetClone",{}).object;current->member("MoveLast",{});assert(current->item("label").asText()=="mixed live");
+        assert(sql.exec("CREATE TEMP TRIGGER hidden_clone_trigger AFTER DELETE ON entry_dao_probe BEGIN UPDATE entry_dao_probe SET label='wrong' WHERE id=1; END"));sql.finish();
+        fail([&]{current->member("Delete",{});},3251);
+        assert(sql.exec("DROP TRIGGER temp.hidden_clone_trigger"));sql.finish();
+        current->member("Delete",{});assert(live->member("RecordCount",{}).asNumber()==1&&live->item("label").asText()=="clone edited");
+        assert(sql.exec("SELECT label FROM entry_dao_probe ORDER BY id")&&sql.next()&&sql.value(0).toString()=="old first"&&sql.next()&&sql.value(0).toString()=="old second"&&sql.next()&&sql.value(0).toString()=="clone edited"&&!sql.next());sql.finish();
+        const auto activeId=live->item("id").asNumber();
+        assert(sql.exec("DELETE FROM entry_dao_probe WHERE id="+QString::number(activeId,'f',0)));sql.finish();root->member("Requery",{});
+        auto stale=root->member("RecordsetClone",{}).object;fail([&]{stale->member("AddNew",{});},3251);
+        root->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==2);assert(preview.close());
     }
     db.close();
 }

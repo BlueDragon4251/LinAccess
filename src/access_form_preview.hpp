@@ -98,7 +98,7 @@ private:
     void updateLiveRecordsetEdit();
     void cancelLiveRecordsetEdit();
     void deleteLiveRecordsetCurrent();
-    void checkLiveRecordsetEditSource(bool adding=false,bool queryEdit=false) const;
+    void checkLiveRecordsetEditSource(bool adding=false,bool queryEdit=false,bool independentEntryCursor=false) const;
     void verifyLiveLinkedChildObservations(const QSet<QString>& emptiedTables={}) const;
     QVector<int> liveRecordsetPhysicalOrder() const;
     linaccess::VbaValue evalExpression(std::string_view expression);

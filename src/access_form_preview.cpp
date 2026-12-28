@@ -743,13 +743,16 @@ QVector<int> AccessFormPreview::liveRecordsetPhysicalOrder() const {
     if(seen.size()!=dataColumns_.size())throw linaccess::VbaRuntimeError(3251,"Form DAO query projection is incomplete");
     return order;
 }
-void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit) const {
+void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit,bool independentEntryCursor) const {
     using linaccess::VbaRuntimeError;
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
     if(formRecordsetDeletedOrdinal_)throw VbaRuntimeError(3167,"Current form Recordset row was deleted");
+    // Only the independently positioned flat entry clone may write while
+    // the live form is still on its unsaved, clean new-record slot.
+    const bool entryClone=independentEntryCursor&&layout_.dataEntry;
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||(!adding&&!layout_.allowEdits)||(adding&&!layout_.allowAdditions)||
        !directTable_||(linkedSubform_&&((adding&&!linkedSubform_->addNew)||(!adding&&!queryEdit&&!linkedSubform_->deleteExisting)||!linkedSubform_->editExisting||!linkedValue_))||dataTruncated_||
-       currentRecordIndex_<0||(!adding&&currentRecordIndex_==0)||(adding&&currentRecordIndex_==0&&!recordRows_.isEmpty())||
+       currentRecordIndex_<0||(!entryClone&&currentRecordIndex_==0&&(!adding||!recordRows_.isEmpty()))||
        currentRecordIndex_>recordRows_.size()||rowIds_.size()!=recordRows_.size()||saving_||loading_||navigating_||
        refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
         throw VbaRuntimeError(3251,"Direct form Recordset edit requires a clean writable physical-source form");

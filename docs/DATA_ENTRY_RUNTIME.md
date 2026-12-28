@@ -49,9 +49,29 @@ not treated as editable session records.
 The scoped runtime requires an ordinary direct keyed source, no active
 filter/sort or linked child, and no arbitrary table triggers or
 self-referencing mutation cascades that could affect unobserved pre-entry
-rows. Clone write support, filtered/ordered or query-backed entry
-sessions, external rowid reuse and Access 11 event/cursor equivalence
+rows. Filtered/ordered or query-backed entry sessions, external rowid
+reuse and Access 11 event/cursor equivalence
 remain separate. Actual form VBA and native DAO tests create, edit,
 cancel, delete and requery a session including exact Currency, verify
 unrelated existing rows, refuse a trigger and an externally invalidated
 session, and restore pre-existing visibility on leaving DataEntry.
+
+
+## Independent DAO RecordsetClone
+
+The same direct-table entry scope supports an independently positioned
+writable RecordsetClone, including AddNew on a fresh empty session,
+Edit/Update/CancelUpdate and Delete. The first clone insert does not
+navigate the live form away from its blank new-record slot. A clone can
+explicitly select its LastModified bookmark and edit other saved session
+rows even while the live form remains on that clean slot. Live form
+drafts and stale clone generations still refuse writes. Inserts and
+deletes update the shared entry membership only after the physical
+operation succeeds, so Requery and mixed live/clone operations retain
+the same scope. Existing rows outside the session remain untouched.
+
+Actual native form VBA and DAO tests verify independent bookmarks,
+exact Currency, mixed live/clone operations, cancellation, hidden-row
+trigger refusal, stale snapshots and external invalidation. The same
+limits on entry membership, direct flat sources and form permissions
+apply. This does not claim Windows Access 11 cursor/event equivalence.

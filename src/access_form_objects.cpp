@@ -1207,7 +1207,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             if(!eligible(*p))throw Error(3251,"Form clone requires a proven clean flat writable form source");
             if(p->formRecordsetEditor_)throw Error(2501,"Complete the live form Recordset draft before writing its clone");
             if(deleting&&!p->layout_.allowDeletions)throw Error(2046,"Form clone deletion is disabled");
-            p->checkLiveRecordsetEditSource(add,!deleting);
+            p->checkLiveRecordsetEditSource(add,!deleting,true);
             return *p;
         }
         qsizetype position(AccessFormPreview& preview,const Value& bookmark) const {
@@ -1263,6 +1263,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             if(adding) {
                 auto& p=checkedAddition();const auto inserted=linaccess::updateDaoFormRowAdder(editor,p.rowIds_);
                 discard();lastModified.reset();
+                if(p.layout_.dataEntry)p.dataEntryRows_.insert(inserted.rowid);
                 p.rowIds_.append(QVariant::fromValue(inserted.rowid));p.recordRows_.append(inserted.values);
                 {
                     const QSignalBlocker blocked(p.recordSelector_);
@@ -1293,6 +1294,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             const auto master=p.linkedRecordsetMasterPredicate();
             const auto membership=master.isEmpty()?QString{}:p.queryWritePredicate_.isEmpty()?master:"("+p.queryWritePredicate_+") AND "+master;
             linaccess::deleteDaoFormRow(p.db_,p.physicalFormTable_,id,p.dataColumns_,p.recordRows_[at],p.rowIds_,p.recordRows_,membership,master);
+            if(p.layout_.dataEntry)p.dataEntryRows_.remove(id);
             p.recordRows_.removeAt(at);p.rowIds_.removeAt(at);
             p.formRecordsetNoMatch_.reset();
             if(old==ordinal){p.formRecordsetDeletedOrdinal_=ordinal;p.currentRecordIndex_=-1;}
@@ -1368,7 +1370,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
 public:
     static bool eligible(const AccessFormPreview& p){
         return p.layout_.kind==linaccess::AccessDocumentKind::Form&&p.layout_.allowEdits&&p.directTable_&&p.dataSourceAvailable_&&
-            !p.layout_.dataEntry&&(!p.linkedSubform_||(p.linkedSubform_->editExisting&&p.linkedValue_))&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
+            (!p.layout_.dataEntry||(p.layout_.allowAdditions&&!p.layout_.nativeQueryUpdateOnly&&!p.linkedSubform_&&!p.filterOn_&&!p.orderByOn_))&&(!p.linkedSubform_||(p.linkedSubform_->editExisting&&p.linkedValue_))&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
             (p.layout_.nativeQueryUpdateOnly||(!p.filterOn_&&!p.orderByOn_))&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
     }
     PreviewWritableCloneObject(QPointer<AccessFormPreview> form,std::shared_ptr<Object> snapshot,std::shared_ptr<Object> cursor)
