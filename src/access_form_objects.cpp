@@ -1265,10 +1265,17 @@ public:
             auto collection=std::make_shared<LiveFields>(preview,snapshot);
             return arguments.empty() || (arguments.size()==1 && arguments[0].kind==linaccess::VbaValue::Kind::Missing) ? linaccess::VbaValue::reference(collection) : collection->member("Item",arguments);
         }
-        if(key=="edit" || key=="update" || key=="cancelupdate" || key=="editmode") {
+        if(key=="edit" || key=="addnew" || key=="update" || key=="cancelupdate" || key=="editmode" || key=="lastmodified") {
             if(!arguments.empty())throw linaccess::VbaRuntimeError(450,"Live Recordset edit operation takes no arguments");
-            if(key=="editmode")return linaccess::VbaValue::integer(preview.formRecordsetEditor_?1:0);
+            if(key=="editmode")return linaccess::VbaValue::integer(preview.formRecordsetEditor_?(preview.formRecordsetAdding_?2:1):0);
+            if(key=="lastmodified") {
+                if(!preview.formRecordsetLastModified_||preview.formRecordsetLastModifiedSnapshot_.lock()!=snapshot)
+                    throw linaccess::VbaRuntimeError(3021,"No current live Recordset modification bookmark");
+                (void)linaccess::daoBookmarkPosition(snapshot,*preview.formRecordsetLastModified_);
+                return *preview.formRecordsetLastModified_;
+            }
             if(key=="edit")preview.beginLiveRecordsetEdit();
+            else if(key=="addnew")preview.beginLiveRecordsetAdd();
             else if(key=="update")preview.updateLiveRecordsetEdit();
             else preview.cancelLiveRecordsetEdit();
             return {};
@@ -1291,6 +1298,7 @@ public:
         const bool move=key=="movefirst"||key=="movelast"||key=="movenext"||key=="moveprevious"||key=="move";
         if(find||move) {
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"Form recordset navigation requires a form");
+            if(preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(2501,"Complete or cancel the live DAO buffer before moving");
             const auto origin=preview.currentRecordIndex_;
             auto args=arguments;
             if(find) {
@@ -1334,7 +1342,9 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview=checked();const auto key=text(name).toCaseFolded();
+        if(key=="lastmodified" || key=="editmode")throw linaccess::VbaRuntimeError(383,"Form Recordset property is read-only");
         if(key=="bookmark" || key=="absoluteposition") {
+            if(preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(2501,"Complete or cancel the live DAO buffer before moving");
             auto snapshot=preview.recordsetSnapshot();const auto origin=preview.currentRecordIndex_;
             auto bookmark=linaccess::scalarVbaValue(value);
             auto& current=checked();requireSnapshot(current,snapshot);

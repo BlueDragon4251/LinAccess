@@ -734,7 +734,7 @@ public:
         if (key=="fields") return VbaArgumentSignature{{"Index"},0};
         return {};
     }
-    Recordset(QSqlDatabase db, QString source, bool snapshot, QMap<QString,QVariant> bindings = {},AccessQueryPlan plan={},int cursorKind=0,bool requestedReadOnly=false,std::optional<qlonglong> formRow={})
+    Recordset(QSqlDatabase db, QString source, bool snapshot, QMap<QString,QVariant> bindings = {},AccessQueryPlan plan={},int cursorKind=0,bool requestedReadOnly=false,std::optional<qlonglong> formRow={},bool formAdd=false)
         : db_(std::move(db)), source_(std::move(source)), bindings_(std::move(bindings)), readOnly_(snapshot || cursorKind==8 || requestedReadOnly),strictReadOnly_(cursorKind==8 || requestedReadOnly), recordsetType_(cursorKind ? cursorKind : snapshot ? 4 : 2),queryPlan_(std::move(plan)) {
         data_->workspace=workspaceState(db_); data_->rollbackRevision=data_->workspace->rollbackRevision;
         openingName_=queryPlan_.source.isEmpty() ? source_ : queryPlan_.source.left(256);
@@ -752,10 +752,11 @@ public:
         }
         if(table_ && nativeTableNames(db_).contains(source_,Qt::CaseInsensitive)) tableGeneration_=data_->workspace->tableGenerations.value(source_.toCaseFolded());
         readOnly_ |= !table_ || !connectionUpdatable(db_) || aceSnapshotReadOnly(db_,source_);
-        if(formRow) {
-            if(readOnly_ || !table_ || queryBased_ || recordsetType_!=2 || !tableGeneration_)throw VbaRuntimeError(3251,"DAO: Direct native form edit source unavailable");
+        if(formRow || formAdd) {
+            if((formRow&&formAdd)||readOnly_ || !table_ || queryBased_ || recordsetType_!=2 || !tableGeneration_)throw VbaRuntimeError(3251,"DAO: Direct native form edit source unavailable");
             if(!sqlite3_get_autocommit(data_->workspace->connection))throw VbaRuntimeError(3251,"DAO: Direct form row edit requires no enclosing transaction");
-            formRow_=formRow;queryWhere_=physicalRowIdentity(db_,source_)+"="+QString::number(*formRow);
+            formRow_=formRow;formAdding_=formAdd;
+            queryWhere_=formAdd ? QString("0") : physicalRowIdentity(db_,source_)+"="+QString::number(*formRow);
         }
         reload();
         data_->cursors.insert(this);
@@ -789,33 +790,48 @@ public:
         if(!proof.exec())queryFailure(proof);if(!proof.next())throw VbaRuntimeError(3197,"DAO: Form row changed before Edit; refresh first");
         proof.finish();member("Edit",{});pending_=observed;editObservation_->values=observed;data_->rows[0]=observed;
     }
-    bool formFieldWritable(const QString& name) const {
-        return formRow_ && !closed_ && mode_==Mode::Edit && formWritableFields_.contains(name.toCaseFolded());
+    void beginFormRowAdd(const QStringList& columns) {
+        if(!formAdding_||!data_->rows.isEmpty()||columns!=data_->columns||!data_->attachmentOrigins.isEmpty())
+            throw VbaRuntimeError(3251,"DAO: Form row addition source unavailable");
+        const auto primary=db_.primaryIndex(source_);if(primary.isEmpty())throw VbaRuntimeError(3251,"DAO: Form row addition requires a proven primary key");
+        const auto generated=generatedAccessColumns(db_,source_);
+        for(int i=0;i<primary.count();++i){const auto name=primary.fieldName(i);(void)column(name);formKeyNames_.append(name);formKeyFields_.append(quote(name));}
+        for(const auto& name:columns){const auto key=name.toCaseFolded();if(!generated.contains(key)&&!binaryFieldType(data_->types.value(key)))formWritableFields_.insert(key);}
+        member("AddNew",{});
     }
-    QVariantList updateFormRow() {
-        checkTransaction();if(!formRow_ || mode_!=Mode::Edit || data_->cursors.size()!=1)throw VbaRuntimeError(3251,"DAO: No direct form row edit");
+    bool formFieldWritable(const QString& name) const {
+        return !closed_&&((formRow_&&mode_==Mode::Edit)||(formAdding_&&mode_==Mode::Add))&&formWritableFields_.contains(name.toCaseFolded());
+    }
+    DaoFormAddedRow updateScopedFormRow(const QVector<QVariant>& previousIds={}) {
+        checkTransaction();const bool adding=formAdding_&&mode_==Mode::Add;
+        if((!adding&&(!formRow_||mode_!=Mode::Edit)) || data_->cursors.size()!=1)throw VbaRuntimeError(3251,"DAO: No direct form row edit");
+        QVariantList expectedKey=formKeyValues_;
+        if(adding)for(const auto& key:formKeyNames_){const auto value=pending_.value(column(key));if(value.isNull())throw VbaRuntimeError(3314,"DAO: New form row requires its complete primary key");expectedKey.append(value);}
         // Do not publish a form snapshot from an inner savepoint that a
         // caller can roll back later. Outer transaction reconciliation is
         // a separate scope; refuse before changing either data or draft.
         if(!sqlite3_get_autocommit(data_->workspace->connection))throw VbaRuntimeError(3251,"DAO: Direct form row Update requires no enclosing transaction");
         const auto original=*data_;const auto pending=pending_;const auto observation=editObservation_;
         const auto changed=changed_,chunks=chunkFields_;const auto position=position_;const auto last=lastModified_;
-        const auto deleted=deleted_;const auto empty=emptyBoundary_;const auto noMatch=noMatch_;
+        const auto deleted=deleted_;const auto empty=emptyBoundary_;const auto noMatch=noMatch_;const auto previousWhere=queryWhere_;const auto previousMode=mode_;
         QSqlQuery control(db_);const auto point="la_form_dao_edit_"+QUuid::createUuid().toString(QUuid::Id128);
         if(!control.exec("SAVEPOINT "+point))queryFailure(control);bool committed=false;
         const auto rollback=qScopeGuard([&]{
             if(!committed){control.exec("ROLLBACK TO "+point);control.exec("RELEASE "+point);
                 *data_=original;pending_=pending;editObservation_=observation;changed_=changed;chunkFields_=chunks;position_=position;
-                lastModified_=last;deleted_=deleted;emptyBoundary_=empty;noMatch_=noMatch;mode_=Mode::Edit;}
+                lastModified_=last;deleted_=deleted;emptyBoundary_=empty;noMatch_=noMatch;mode_=previousMode;queryWhere_=previousWhere;}
         });
         update();
-        if(data_->rows.size()!=1 || data_->ids.size()!=1 || data_->ids.first().toLongLong()!=*formRow_ || data_->columns!=original.columns)
+        if(data_->rows.size()!=1 || data_->ids.size()!=1 || (!adding&&data_->ids.first().toLongLong()!=*formRow_) || data_->columns!=original.columns)
             throw VbaRuntimeError(3197,"DAO: Form row identity or projection changed during Update");
-        QVariantList keyBindings;const auto keyPredicate=observedRecordPredicate(formKeyFields_,formKeyValues_,keyBindings);
+        const auto id=data_->ids.first().toLongLong();
+        if(adding&&std::any_of(previousIds.cbegin(),previousIds.cend(),[&](const QVariant& old){return old.toLongLong()==id;}))
+            throw VbaRuntimeError(3197,"DAO: New form row reused a cached record identity; Requery required");
+        QVariantList keyBindings;const auto keyPredicate=observedRecordPredicate(formKeyFields_,expectedKey,keyBindings);
         QSqlQuery proof(db_);if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+keyPredicate))queryFailure(proof);
-        proof.addBindValue(*formRow_);for(const auto& value:keyBindings)proof.addBindValue(value);if(!proof.exec())queryFailure(proof);
+        proof.addBindValue(id);for(const auto& value:keyBindings)proof.addBindValue(value);if(!proof.exec())queryFailure(proof);
         if(!proof.next())throw VbaRuntimeError(3197,"DAO: Form row key changed during Update");proof.finish();
-        const auto result=data_->rows.first();if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;return result;
+        DaoFormAddedRow result{id,data_->rows.first()};if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;return result;
     }
     bool catalogOpen() const {return catalogued_&&!closed_;}
     const std::optional<QString>& catalogName() const {return openingName_;}
@@ -1386,7 +1402,7 @@ public:
         if(!connectionUpdatable(db_)) throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
         if (closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
         require(mode_ != Mode::Browse, "DAO: Edit or AddNew required");
-        if(formRow_&&!formFieldWritable(name))throw VbaRuntimeError(3164,"DAO: Direct form field is not editable");
+        if((formRow_||formAdding_)&&!formFieldWritable(name))throw VbaRuntimeError(3164,"DAO: Direct form field is not editable");
         const auto index = column(name);
         if(mode_==Mode::Add && value.kind==VbaValue::Kind::Null && !pending_[index].isNull()
             && generatedAccessColumns(db_,source_).contains(physicalField(name).toCaseFolded())) return;
@@ -1817,6 +1833,7 @@ private:
         // QSQLITE's QVariant lastInsertId can be null for the valid rowid zero.
         // Read the actual connection value without treating zero as absence.
         if (adding) id=QVariant::fromValue<qlonglong>(sqlite3_last_insert_rowid(data_->workspace->connection));
+        if(adding&&formAdding_)queryWhere_=data_->rowIdentity+"="+QString::number(id.toLongLong());
         if(!adding && position_>=0 && position_<data_->ids.size()) data_->ids[position_]=id;
         mode_ = Mode::Browse; pending_.clear(); editObservation_.reset(); changed_.clear(); chunkFields_.clear();
         reload(false);
@@ -1836,8 +1853,8 @@ private:
     bool table_{}, readOnly_{}, strictReadOnly_{}, closed_{}, frozen_{},noMatch_{},cloneCounted_{},queryBased_{},catalogued_{};
     std::optional<int> recordsetType_; // Opening kind, independent of write capability; unknown for host-only frozen adapters.
     std::optional<quint64> tableGeneration_;
-    std::optional<qlonglong> formRow_;
-    QSet<QString> formWritableFields_;QStringList formKeyFields_;QVariantList formKeyValues_;
+    std::optional<qlonglong> formRow_;bool formAdding_{};
+    QSet<QString> formWritableFields_;QStringList formKeyFields_,formKeyNames_;QVariantList formKeyValues_;
     std::optional<VbaValue> lastModified_;
     std::optional<QPair<QVariant,QVariant>> deleted_;
     int emptyBoundary_{};
@@ -5168,7 +5185,14 @@ bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,cons
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);return native&&native->formFieldWritable(field);
 }
 QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor) {
-    const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form editor required");return native->updateFormRow();
+    const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form editor required");return native->updateScopedFormRow().values;
+}
+std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QString& table,const QStringList& columns) {
+    auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,std::nullopt,true);
+    recordset->beginFormRowAdd(columns);return recordset;
+}
+DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds) {
+    const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form add buffer required");return native->updateScopedFormRow(previousIds);
 }
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
                                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids) {

@@ -182,6 +182,8 @@ End Sub
     expect(3317,[&]{live->member("Update",{});});assert(live->member("EditMode",{}).asNumber()==1&&live->item("qty").asNumber()==-1);verify(1,0,10001);
     live->assignItem("qty",VbaValue::longInteger(3));root->member("Recordset",{}).object->member("Update",{});
     assert(live->member("EditMode",{}).asNumber()==0&&root->item("qty").asNumber()==3&&clone->item("qty").asNumber()==3);verify(3,0,10001);
+    assert(live->member("LastModified",{}).bytes==live->member("Bookmark",{}).bytes);
+    expect(383,[&]{live->assign("LastModified",live->member("Bookmark",{}));});
     live->member("Edit",{});qty->assign("Value",VbaValue::longInteger(4));assert(!form.close());live->member("CancelUpdate",{});assert(root->item("qty").asNumber()==3&&live->item("qty").asNumber()==3);verify(3,0,10001);
     // A user draft created separately during a DAO edit is never overwritten.
     live->member("Edit",{});qty->assign("Value",VbaValue::longInteger(4));root->objectMember("qty",{}).object->assign("Value",VbaValue::longInteger(9));
@@ -210,6 +212,103 @@ End Sub
     expect(3251,[&]{live->member("Update",{});});peerValue();assert(live->item("qty").asNumber()==10&&root->item("qty").asNumber()==7);
     workspace->member("CommitTrans",{});peerValue();live->member("CancelUpdate",{});verify(7,0,12345);
     assert(form.close());peer.close();db.close();
+}
+
+static void testNativeLiveRecordsetAdd() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-add.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","direct-form-add");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","direct-form-add-peer");peer.setDatabaseName(path);assert(peer.open());
+    QSqlQuery sql(db),other(peer);auto database=makeDaoDatabase(db);
+    const auto makeTable=[&](const char* name){
+        auto table=database->member("CreateTableDef",{VbaValue::string(name)}).object;
+        auto id=table->member("CreateField",{VbaValue::string("id"),VbaValue::integer(4)}).object;id->assign("Attributes",VbaValue::longInteger(16));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});
+        auto label=table->member("CreateField",{VbaValue::string("label"),VbaValue::integer(10),VbaValue::longInteger(20)}).object;label->assign("Required",VbaValue::logical(true));label->assign("AllowZeroLength",VbaValue::logical(false));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(label)});
+        auto qty=table->member("CreateField",{VbaValue::string("qty"),VbaValue::integer(4)}).object;qty->assign("DefaultValue",VbaValue::string("2"));qty->assign("ValidationRule",VbaValue::string(">=0"));qty->assign("ValidationText",VbaValue::string("Menge positiv"));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(qty)});
+        auto money=table->member("CreateField",{VbaValue::string("money"),VbaValue::integer(5)}).object;money->assign("DefaultValue",VbaValue::string("1.2345"));table->member("Fields",{}).object->member("Append",{VbaValue::reference(money)});
+        auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});
+        table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    };
+    makeTable("add_rows");makeTable("empty_add");
+    database->member("Execute",{VbaValue::string("INSERT INTO add_rows(label) VALUES('first')")});
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="add_rows"
+AllowEdits =-1
+AllowAdditions =-1
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+Top =400
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =800
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub AddViaVba()
+Dim r As DAO.Recordset
+Set r=Me.Recordset
+r.AddNew
+r!label="third"
+r.Fields("qty").Value=5
+r.Update
+r.Bookmark=r.LastModified
+End Sub
+)VBA";
+    AccessFormPreview form("direct DAO form add",source,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+    const auto expect=[](int code,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}if(actual!=code)qWarning("Direct AddNew expected error %d, observed %d",code,actual);assert(actual==code);};
+    const auto count=[&](int n){assert(other.exec("SELECT count(*) FROM add_rows")&&other.next()&&other.value(0).toInt()==n);other.finish();};
+    assert(form.hasDataSource()&&root->item("label").asText()=="first");const auto originalId=root->item("id").asNumber();
+    clone->member("MoveFirst",{});expect(3021,[&]{live->member("LastModified",{});});
+    live->member("AddNew",{});assert(live->member("EditMode",{}).asNumber()==2&&live->item("label").kind==VbaValue::Kind::Null&&live->item("qty").asNumber()==2&&live->item("money").currencyUnits==12345);
+    const auto newId=live->item("id").asNumber();assert(newId>originalId&&root->item("id").asNumber()==originalId);
+    expect(3164,[&]{live->assignItem("id",VbaValue::longInteger(99));});live->assignItem("label",VbaValue::string("second"));live->assignItem("qty",VbaValue::longInteger(-1));
+    expect(2501,[&]{live->member("MoveNext",{});});expect(3317,[&]{live->member("Update",{});});count(1);
+    assert(live->member("EditMode",{}).asNumber()==2&&live->item("qty").asNumber()==-1&&root->item("id").asNumber()==originalId);
+    live->assignItem("qty",VbaValue::longInteger(3));root->member("Recordset",{}).object->member("Update",{});count(2);
+    assert(root->item("id").asNumber()==originalId&&clone->member("RecordCount",{}).asNumber()==2&&clone->item("label").asText()=="first");
+    const auto inserted=live->member("LastModified",{});assert(inserted.bytes==root->member("Recordset",{}).object->member("LastModified",{}).bytes);
+    live->assign("Bookmark",inserted);assert(root->item("id").asNumber()==newId&&root->item("label").asText()=="second"&&root->item("qty").asNumber()==3);
+    clone->member("MoveLast",{});assert(clone->item("money").currencyUnits==12345);
+    live->member("AddNew",{});const auto canceled=live->item("id").asNumber();live->assignItem("label",VbaValue::string("discard"));live->member("CancelUpdate",{});count(2);
+    assert(root->item("label").asText()=="second"&&live->member("LastModified",{}).bytes==inserted.bytes);
+    std::vector<VbaValue> none;const auto actual=form.executeProcedure("AddViaVba",none);assert(actual.status==VbaExecutionStatus::Completed);
+    assert(root->item("id").asNumber()>canceled&&root->item("label").asText()=="third"&&root->item("qty").asNumber()==5);count(3);
+    root->assign("Filter",VbaValue::string("qty>=0"));root->assign("FilterOn",VbaValue::logical(true));expect(3251,[&]{root->member("Recordset",{}).object->member("AddNew",{});});
+    root->assign("FilterOn",VbaValue::logical(false));expect(3021,[&]{live->member("LastModified",{});});
+    root->assign("OrderBy",VbaValue::string("qty DESC"));root->assign("OrderByOn",VbaValue::logical(true));expect(3251,[&]{root->member("Recordset",{}).object->member("AddNew",{});});
+    root->assign("OrderByOn",VbaValue::logical(false));assert(form.close());clone->member("Close",{});clone.reset();
+    auto emptyLayout=source;emptyLayout.replace("add_rows","empty_add");emptyLayout.replace("AllowEdits =-1","AllowEdits =0");
+    AccessFormPreview empty("first direct DAO row",emptyLayout,{},db);empty.show();QApplication::processEvents();
+    auto emptyRoot=makePreviewFormObject(empty),emptyLive=emptyRoot->member("Recordset",{}).object;
+    assert(empty.hasDataSource()&&emptyLive->member("RecordCount",{}).asNumber()==0);
+    const auto emptyCount=[&](int count){assert(other.exec("SELECT count(*) FROM empty_add")&&other.next()&&other.value(0).toInt()==count);other.finish();};
+    auto workspace=makeDaoEngine(db);workspace->member("BeginTrans",{});expect(3251,[&]{emptyLive->member("AddNew",{});});emptyCount(0);workspace->member("Rollback",{});emptyRoot->member("Requery",{});
+    emptyLive->member("AddNew",{});const auto abortedId=emptyLive->item("id").asNumber();emptyLive->assignItem("label",VbaValue::string("not saved"));workspace->member("BeginTrans",{});
+    expect(3251,[&]{emptyLive->member("Update",{});});emptyCount(0);assert(emptyLive->member("EditMode",{}).asNumber()==2);
+    workspace->member("CommitTrans",{});emptyLive->member("CancelUpdate",{});emptyCount(0);
+    emptyLive->member("AddNew",{});assert(emptyLive->item("id").asNumber()>abortedId);emptyLive->assignItem("label",VbaValue::string("only"));emptyLive->member("Update",{});
+    assert(emptyLive->member("RecordCount",{}).asNumber()==1&&emptyRoot->item("label").asText()=="only"&&emptyLive->member("LastModified",{}).kind==VbaValue::Kind::ByteArray);
+    assert(other.exec("SELECT count(*) FROM empty_add")&&other.next()&&other.value(0).toInt()==1);other.finish();assert(empty.close());
+    peer.close();db.close();
 }
 
 static void testWholeRecordValidation(QSqlDatabase db) {
@@ -328,6 +427,7 @@ int main(int argc,char** argv) {
     assert(sql.exec("CREATE TABLE positions(position INTEGER,type INTEGER)"));
     testNativeObservedWrites();
     testNativeLiveRecordsetEdit();
+    testNativeLiveRecordsetAdd();
     testWholeRecordValidation(db);
     testGoToRecordBoundaries(db);
     {

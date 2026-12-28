@@ -161,3 +161,62 @@ access_2003_layouts 37.97. All four original MDB/Bridge fixture checksums
 match. The earlier statement that direct live field writes/Edit were
 unsupported is superseded only for this bounded native existing-row scope.
 F160/F055 remain broader requirements; no new CTest or catalogue count.
+
+## Direct live DAO AddNew and LastModified
+
+The live form Recordset now also supports AddNew with explicit Update or
+CancelUpdate, EditMode 2, and LastModified. The native DAO cursor starts
+with an empty physical selection on the real table; existing native defaults,
+Date and Currency conversion, AutoNumber reservation and validation are
+used rather than invented UI defaults. The DAO draft is shared between
+repeated Form.Recordset reads. AutoNumber and binary writes remain refused
+in this scope; non-generator scalar fields, including a manual primary
+key, use the actual native DAO field write path.
+
+Only a clean, unfiltered, unordered, bounded direct physical-table form
+with AllowAdditions and a proven non-NULL new primary-key tuple is supported.
+Existing-record editing may be disabled (AllowEdits No) while adding is
+allowed. A caller-owned transaction is refused before either reservation or
+physical Update. The real DAO insert and its one-row reload are checked
+inside one savepoint: the resolved inserted rowid and exact key must refer
+to the new row, not a replaced or previously cached record. Failed validation
+or identity proof retains the draft and rolls back any insert; CancelUpdate
+discards it without inserting and existing allocator reservation semantics
+are retained.
+
+Successful AddNew appends the single verified physical row to the loaded
+form membership and snapshot clones, without re-reading other records.
+An existing displayed record remains current. LastModified is the exact
+new bookmark in the live snapshot family, so code can explicitly navigate
+to the inserted row. In an empty form the native adapter displays the first
+saved row. Successful existing-row Edit also supplies LastModified, and
+the property and EditMode are read-only. Cancel does not replace the previous
+successful modification bookmark; Requery starts a new family, so a stale
+LastModified is refused. Pending live AddNew/Edit now rejects relative
+movement, Find and Bookmark/AbsolutePosition even at a boundary before
+the draft can be discarded or the displayed record changed. The actual
+native addition capability has been expanded; live Delete, filtered/sorted
+addition, writable query/linked forms, general transaction reconciliation
+and exact Access 11.0 form-event parity remain open.
+
+References: [Access 2003 Form.Recordset](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173231(v=office.11)),
+[later DAO AddNew](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset2-addnew-method-dao),
+and [later DAO LastModified](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-lastmodified-property-dao).
+The latter legacy DAO references describe the previous current row and
+the LastModified bookmark; they are not an executable Access 2003 oracle.
+
+The native bound-form test uses real AutoNumber, required Text, numeric
+validation and exact Currency/defaults; independent peer queries verify no
+row before Update or after failed validation/Cancel, and the actual new rows
+after success. Tests cover generated-field rejection, correcting a retained
+draft, snapshot clone membership, actual VBA AddNew/bang/Fields/Update/
+Bookmark, skipped canceled AutoNumber reservation, filtered and sorted
+refusal, first row in an initially empty form with AllowEdits No, and real
+Workspace BeginTrans/Rollback and BeginTrans/Commit refusal with a peer
+read of unchanged counts. Initial coverage found a pending AddNew MoveNext
+at the old boundary returning 2105 instead of the pending-buffer refusal;
+the actual navigation guard was corrected to reject 2501 before movement.
+Final four existing Release CTests passed in 99.35 s:
+mainwindow_documents 48.20, form_current_record 2.24, dao_execution 12.73,
+access_2003_layouts 36.17. All four original MDB/Bridge fixture checksums
+match; no additional CTest or catalogue count. F160/F055 remain broader.

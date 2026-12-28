@@ -90,10 +90,11 @@ private:
     QString controlEventPrefix(const QString& name) const;
     std::shared_ptr<linaccess::VbaObject> recordsetSnapshot();
     void beginLiveRecordsetEdit();
+    void beginLiveRecordsetAdd();
     std::shared_ptr<linaccess::VbaObject> checkedLiveRecordsetEditor();
     void updateLiveRecordsetEdit();
     void cancelLiveRecordsetEdit();
-    void checkLiveRecordsetEditSource() const;
+    void checkLiveRecordsetEditSource(bool adding=false) const;
     linaccess::VbaValue evalExpression(std::string_view expression);
     static bool supportsControlFont(const linaccess::AccessVisualControl& control);
     void applyControlFont(QWidget* widget,const linaccess::AccessVisualControl& control);
@@ -284,7 +285,9 @@ private:
     QVector<QVariant> rowIds_;
     std::shared_ptr<linaccess::VbaObject> recordsetSnapshot_;
     std::shared_ptr<linaccess::VbaObject> formRecordsetEditor_,formRecordsetEditSnapshot_;
-    int formRecordsetEditIndex_{};
+    int formRecordsetEditIndex_{};bool formRecordsetAdding_{};
+    std::weak_ptr<linaccess::VbaObject> formRecordsetLastModifiedSnapshot_;
+    std::optional<linaccess::VbaValue> formRecordsetLastModified_;
     std::weak_ptr<linaccess::VbaObject> formRecordsetNoMatch_;
     int renderedControls_{};
     bool dataSourceAvailable_{};
