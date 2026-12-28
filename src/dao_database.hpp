@@ -18,6 +18,12 @@ qlonglong nativeTransferText(QSqlDatabase database,const std::vector<VbaValue>& 
 qlonglong nativeTransferDatabase(QSqlDatabase database,const std::vector<VbaValue>& arguments);
 std::shared_ptr<VbaObject> makeDaoDatabase(QSqlDatabase database);
 std::shared_ptr<VbaObject> makeDaoEngine(QSqlDatabase database);
+// Isolated physical one-row DAO edit for a clean direct-table form. It
+// never exposes a writable snapshot or selects another row on conflict.
+std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QString& table,qlonglong rowid,
+    const QStringList& columns,const QVariantList& observed);
+bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field);
+QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor);
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
                                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids={});
 void refreshDaoSnapshot(const std::shared_ptr<VbaObject>& recordset,const QStringList& columns,

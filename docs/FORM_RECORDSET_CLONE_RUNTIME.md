@@ -99,3 +99,65 @@ draft paths explicitly refuse. The three existing local CTests passed in
 access_2003_layouts 41.56); the extended keyless/BLOB layout test passed
 again in 44.11 s. All four original MDB/Bridge fixture checksums match.
 F160 remains a broader open requirement; no new CTest or catalogue count.
+
+## Direct live Recordset existing-row DAO Edit/Update
+
+A clean writable direct physical-table form with a complete current row,
+stable rowid and non-NULL primary key now supports explicit Recordset.Edit,
+Update, CancelUpdate and EditMode. The separate edit buffer belongs to the
+form, so repeated property reads expose the same pending DAO edit. The
+existing native typed Field.Value path is used by named/ordinal Fields,
+default members and bang notation. Only writable non-key scalar fields
+are in scope; primary-key, generator, binary write, attachment, new row,
+projected-query, linked/subform and read-only form edits remain refused.
+DataUpdatable identifies writable fields in the active supported edit.
+Direct assignments outside Edit remain unavailable.
+
+The private native DAO cursor restricts retrieval and mutation to the
+original physical rowid; before Edit, exact observed raw field values must
+match in the actual table. The usual DAO optimistic Update uses that same
+observation, not a silently refreshed value. One checked savepoint wraps
+Update plus verification of the same original key and projection; if a
+trigger changes the row identity, the write and trigger effects are rolled
+back and the DAO draft is retained. The bound control draft and separate DAO
+buffer are not conflated: invalid or conflicting Update preserves the DAO
+draft; ordinary form navigation, Save, Refresh, Requery and close refuse
+while it is pending. A user control draft created meanwhile is not silently
+saved or discarded. The explicit CancelUpdate discards only the DAO buffer.
+On a successful Update the actual returned current row replaces only that
+form snapshot row, held clones see the committed values, and controls
+refresh without inventing a form-control AfterUpdate or Current event.
+
+Enclosing transactions are deliberately not supported in this slice.
+Both Edit and Update refuse before mutation when a caller-owned SQLite/
+DAO Workspace transaction is active, including one started after Edit. This
+avoids publishing a bound form snapshot that an outer Rollback can later
+discard. General transaction/reconciliation behavior and exact Windows
+Access 11.0 form-event parity remain explicit open work.
+
+References: [Access 2003 Form.Recordset](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173231(v=office.11)),
+[later legacy DAO Update](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-update-method-dao),
+and [later Workspace transaction documentation](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/workspace-begintrans-method-dao).
+The latter references do not constitute an Access 2003 executable oracle.
+
+The actual form regression uses a real native table with field ValidationRule,
+custom error 3317, exact Currency, a real bound GUI, two SQLite connections
+and actual VBA Set r=Me.Recordset / Edit / bang and Fields assignment /
+Update. It checks values before and after independent physical writes,
+held-clone synchronization, primary-key refusal, pending navigation/
+close/refusal, invalid and stale Update preserving drafts, stale Edit,
+CancelUpdate, user control draft isolation, and a real trigger-induced
+key change that rolls back both row and trigger. Default Workspace
+BeginTrans/Rollback and BeginTrans/Commit cases test both blocked Edit and
+blocked Update after an Edit begun outside the transaction; peer data remains
+the original committed value and the pending DAO draft stays correctable.
+
+Initial DAO CTest passed; the first real form test needed the existing Jet
+SQL callbacks initialized on the independent raw peer connection in the
+fixture. The targeted rerun passed, then 3/3 GUI/form CTests passed in
+115.06 s. Final local Release four CTests passed in 112.12 s:
+mainwindow_documents 59.13, form_current_record 1.73, dao_execution 13.29,
+access_2003_layouts 37.97. All four original MDB/Bridge fixture checksums
+match. The earlier statement that direct live field writes/Edit were
+unsupported is superseded only for this bounded native existing-row scope.
+F160/F055 remain broader requirements; no new CTest or catalogue count.

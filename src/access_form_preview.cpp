@@ -691,6 +691,51 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::recordsetSnapshot() {
     if (!recordsetSnapshot_) recordsetSnapshot_=linaccess::makeDaoSnapshot(db_,dataColumns_,dataTypes_,recordRows_,rowIds_);
     return recordsetSnapshot_;
 }
+void AccessFormPreview::checkLiveRecordsetEditSource() const {
+    using linaccess::VbaRuntimeError;
+    if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form||!layout_.allowEdits||!directTable_||layout_.nativeQueryUpdateOnly||
+       layout_.dataEntry||linkedSubform_||!subforms_.isEmpty()||dataTruncated_||currentRecordIndex_<=0||
+       currentRecordIndex_>recordRows_.size()||rowIds_.size()!=recordRows_.size()||saving_||loading_||navigating_||
+       refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
+        throw VbaRuntimeError(3251,"Direct form Recordset edit requires a clean writable physical-source form");
+    if(dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
+        throw VbaRuntimeError(2501,"Save or undo the form's control draft before editing its Recordset");
+    checkPhysicalRecordSource();QSqlQuery schema(db_);
+    if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)
+        throw VbaRuntimeError(3420,"Form source schema changed; use Requery");
+}
+void AccessFormPreview::beginLiveRecordsetEdit() {
+    using linaccess::VbaRuntimeError;
+    if(formRecordsetEditor_)throw VbaRuntimeError(3219,"Form Recordset edit already in progress");
+    checkLiveRecordsetEditSource();const auto snapshot=recordsetSnapshot();const auto position=currentRecordIndex_;
+    bool valid=false;const auto id=rowIds_.at(position-1).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3251,"Form row identity unavailable");
+    auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,dataColumns_,recordRows_.at(position-1));
+    formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;
+}
+std::shared_ptr<linaccess::VbaObject> AccessFormPreview::checkedLiveRecordsetEditor() {
+    using linaccess::VbaRuntimeError;
+    if(!formRecordsetEditor_)throw VbaRuntimeError(3219,"Form Recordset.Edit required");
+    if(formRecordsetEditSnapshot_!=recordsetSnapshot()||formRecordsetEditIndex_!=currentRecordIndex_)
+        throw VbaRuntimeError(3420,"Form Recordset edit source changed; CancelUpdate required");
+    checkLiveRecordsetEditSource();return formRecordsetEditor_;
+}
+void AccessFormPreview::updateLiveRecordsetEdit() {
+    auto editor=checkedLiveRecordsetEditor();const auto index=formRecordsetEditIndex_;
+    const auto row=linaccess::updateDaoFormRowEditor(editor);
+    // DAO's physical Update has finished successfully, so never allow it
+    // to be replayed as a pending draft if a UI refresh subsequently fails.
+    formRecordsetEditor_.reset();formRecordsetEditSnapshot_.reset();formRecordsetEditIndex_=0;
+    recordRows_[index-1]=row;formRecordsetNoMatch_.reset();
+    linaccess::refreshDaoSnapshot(recordsetSnapshot_,dataColumns_,dataTypes_,recordRows_,rowIds_,{});
+    loadRecord();if(status_)status_->setText("Datensatz über DAO gespeichert.");
+}
+void AccessFormPreview::cancelLiveRecordsetEdit() {
+    if(!formRecordsetEditor_)throw linaccess::VbaRuntimeError(3219,"No pending Form Recordset edit");
+    // Discard only the separately staged DAO buffer. Never save or undo
+    // a user's unrelated bound-control edits as a side effect.
+    formRecordsetEditor_.reset();formRecordsetEditSnapshot_.reset();formRecordsetEditIndex_=0;
+}
 QString AccessFormPreview::controlMemberName(const QString& name) const {
     if (controls_.contains(name.toCaseFolded())) return name;
     QString resolved;
@@ -2720,7 +2765,7 @@ void AccessFormPreview::refreshExistingRecords(bool currentOnly) {
     if(layout_.kind!=linaccess::AccessDocumentKind::Form)throw VbaRuntimeError(438,"Refresh requires a form");
     if(refreshingRecords_||loading_||closing_||closed_||openCancelled_||recordCommandRunning_||!opened_)
         throw VbaRuntimeError(3251,"Form Refresh is unavailable during the current operation");
-    if(dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
+    if(formRecordsetEditor_||dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
         throw VbaRuntimeError(2501,"Form Refresh requires an unchanged record");
     if(!directTable_||!dataSourceAvailable_||layout_.dataEntry||linkedSubform_||
        !subforms_.isEmpty()||dataTruncated_||currentRecordIndex_<=0||rowIds_.size()!=recordRows_.size()||dataColumns_.isEmpty())
@@ -3342,6 +3387,7 @@ QVariant AccessFormPreview::boundFieldSqlValue(const linaccess::VbaValue& value,
 bool AccessFormPreview::saveRecord() {
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     if (saving_ || recordCommandRunning_ || insertionEventRunning_) return false;
+    if(formRecordsetEditor_){if(status_)status_->setText("DAO-Bearbeitung zuerst mit Update oder CancelUpdate abschließen.");return false;}
     QScopedValueRollback<bool> saving(saving_,true);
     // Child saves have their own checked SQL boundary; do not claim a
     // later failed save rolled them back or silently replay them on retry.

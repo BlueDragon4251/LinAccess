@@ -2,6 +2,8 @@
 #include "access_form_objects.hpp"
 #include "access_table_model.hpp"
 #include "dao_database.hpp"
+#include "vba_qt_value.hpp"
+#include "jet_sql_functions.hpp"
 #include <QComboBox>
 #include <QTemporaryDir>
 #include <QTableView>
@@ -101,6 +103,113 @@ End
         model.revertRow(0);view.close();
     }
     QSqlDatabase::removeDatabase("observed-peer");QSqlDatabase::removeDatabase("observed-form");
+}
+
+static void testNativeLiveRecordsetEdit() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-edit.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","direct-form-edit");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","direct-form-edit-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);auto database=makeDaoDatabase(db),table=database->member("CreateTableDef",{VbaValue::string("edit_rows")}).object;
+    for(const auto& [name,type]:{std::pair{"id",4},std::pair{"qty",4},std::pair{"money",5}}) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type)}).object;
+        if(std::string_view(name)=="qty"){field->assign("ValidationRule",VbaValue::string(">=0"));field->assign("ValidationText",VbaValue::string("Menge positiv"));}
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));
+    index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});
+    table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    database->member("Execute",{VbaValue::string("INSERT INTO edit_rows VALUES(1,1,1.0001)")});database->member("Execute",{VbaValue::string("INSERT INTO edit_rows VALUES(2,2,2.0002)")});
+    assert(sql.exec("CREATE TABLE edit_audit(id INTEGER)"));
+    assert(sql.exec("CREATE TRIGGER edit_rekey AFTER UPDATE ON edit_rows WHEN NEW.qty=77 BEGIN UPDATE edit_rows SET id=11 WHERE id=NEW.id; END"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="edit_rows"
+OrderBy ="id ASC"
+OrderByOn =-1
+AllowEdits =-1
+AllowAdditions =0
+AfterUpdate ="[Event Procedure]"
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="money"
+ControlSource ="money"
+Top =800
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Form_AfterUpdate()
+CurrentDb.Execute "INSERT INTO edit_audit VALUES(1)"
+End Sub
+Sub EditViaVba()
+Dim r As DAO.Recordset
+Set r=Me.Recordset
+r.Edit
+r!qty=7
+r.Fields("money").Value=CCur("1.2345")
+Me.Recordset.Update
+End Sub
+)VBA";
+    AccessFormPreview form("direct DAO form edit",source,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+    auto qty=live->member("Fields",{VbaValue::string("qty")}).object;clone->member("MoveFirst",{});
+    const auto expect=[](int code,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual==code);};
+    const auto verify=[&](int quantity,int audits,std::int64_t amount) {assert(sql.exec("SELECT qty,money,(SELECT count(*) FROM edit_audit) FROM edit_rows WHERE id=1")&&sql.next()&&sql.value(0).toInt()==quantity&&qtFieldValue(sql.value(1),"CURRENCY_REAL").currencyUnits==amount&&sql.value(2).toInt()==audits);sql.finish();};
+    assert(form.hasDataSource()&&root->item("id").asNumber()==1&&clone->item("qty").asNumber()==1);
+    expect(3251,[&]{qty->assign("Value",VbaValue::longInteger(3));});
+    live->member("Edit",{});assert(live->member("EditMode",{}).asNumber()==1&&qty->member("DataUpdatable",{}).truthy());
+    expect(3164,[&]{live->assignItem("id",VbaValue::longInteger(4));});
+    live->assignItem("qty",VbaValue::longInteger(-1));
+    assert(root->item("qty").asNumber()==1&&live->item("qty").asNumber()==-1&&!form.hasUnsavedChanges()&&clone->item("qty").asNumber()==1);
+    expect(2501,[&]{live->member("MoveNext",{});});expect(2501,[&]{root->member("Refresh",{});});
+    expect(2501,[&]{root->member("Requery",{});});
+    expect(3317,[&]{live->member("Update",{});});assert(live->member("EditMode",{}).asNumber()==1&&live->item("qty").asNumber()==-1);verify(1,0,10001);
+    live->assignItem("qty",VbaValue::longInteger(3));root->member("Recordset",{}).object->member("Update",{});
+    assert(live->member("EditMode",{}).asNumber()==0&&root->item("qty").asNumber()==3&&clone->item("qty").asNumber()==3);verify(3,0,10001);
+    live->member("Edit",{});qty->assign("Value",VbaValue::longInteger(4));assert(!form.close());live->member("CancelUpdate",{});assert(root->item("qty").asNumber()==3&&live->item("qty").asNumber()==3);verify(3,0,10001);
+    // A user draft created separately during a DAO edit is never overwritten.
+    live->member("Edit",{});qty->assign("Value",VbaValue::longInteger(4));root->objectMember("qty",{}).object->assign("Value",VbaValue::longInteger(9));
+    assert(form.hasUnsavedChanges()&&root->item("qty").asNumber()==9);expect(2501,[&]{live->member("Update",{});});
+    live->member("CancelUpdate",{});assert(form.hasUnsavedChanges()&&root->item("qty").asNumber()==9);root->member("Undo",{});verify(3,0,10001);
+    assert(other.exec("UPDATE edit_rows SET qty=5 WHERE id=1"));other.finish();
+    expect(3197,[&]{live->member("Edit",{});});assert(live->member("EditMode",{}).asNumber()==0);
+    live->member("Move",{VbaValue::longInteger(0)});assert(root->item("qty").asNumber()==5);live->member("Edit",{});live->assignItem("qty",VbaValue::longInteger(6));
+    assert(other.exec("UPDATE edit_rows SET qty=8 WHERE id=1"));other.finish();expect(3197,[&]{live->member("Update",{});});
+    assert(live->item("qty").asNumber()==6&&live->member("EditMode",{}).asNumber()==1);verify(8,0,10001);live->member("CancelUpdate",{});live->member("Move",{VbaValue::longInteger(0)});
+    // The trigger changes the physical key after the UPDATE. The scoped
+    // savepoint must roll back both mutation and trigger, retaining the edit.
+    live->member("Edit",{});live->assignItem("qty",VbaValue::longInteger(77));expect(3197,[&]{live->member("Update",{});});
+    assert(live->member("EditMode",{}).asNumber()==1&&live->item("qty").asNumber()==77&&root->item("qty").asNumber()==8);verify(8,0,10001);
+    assert(sql.exec("SELECT count(*) FROM edit_rows WHERE id=11")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();live->member("CancelUpdate",{});
+    std::vector<VbaValue> none;const auto actual=form.executeProcedure("EditViaVba",none);assert(actual.status==VbaExecutionStatus::Completed);
+    assert(root->item("qty").asNumber()==7&&clone->item("qty").asNumber()==7&&live->member("EditMode",{}).asNumber()==0);verify(7,0,12345);
+    // Outer Workspace transactions are not yet reconciled with bound form
+    // snapshots. Refuse both Edit and an Update whose caller opened a
+    // transaction after Edit. Independent peer observes the original.
+    clone->member("Close",{});clone.reset();auto workspace=makeDaoEngine(db);
+    const auto peerValue=[&]{assert(other.exec("SELECT qty FROM edit_rows WHERE id=1")&&other.next()&&other.value(0).toInt()==7);other.finish();};
+    workspace->member("BeginTrans",{});expect(3251,[&]{live->member("Edit",{});});peerValue();workspace->member("Rollback",{});
+    assert(root->item("qty").asNumber()==7);root->member("Requery",{});
+    live->member("Edit",{});live->assignItem("qty",VbaValue::longInteger(10));workspace->member("BeginTrans",{});
+    expect(3251,[&]{live->member("Update",{});});peerValue();assert(live->item("qty").asNumber()==10&&root->item("qty").asNumber()==7);
+    workspace->member("CommitTrans",{});peerValue();live->member("CancelUpdate",{});verify(7,0,12345);
+    assert(form.close());peer.close();db.close();
 }
 
 static void testWholeRecordValidation(QSqlDatabase db) {
@@ -218,6 +327,7 @@ int main(int argc,char** argv) {
     assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,label TEXT)")); assert(sql.exec("INSERT INTO records VALUES(10,'first'),(20,'second'),(30,'third')"));
     assert(sql.exec("CREATE TABLE positions(position INTEGER,type INTEGER)"));
     testNativeObservedWrites();
+    testNativeLiveRecordsetEdit();
     testWholeRecordValidation(db);
     testGoToRecordBoundaries(db);
     {

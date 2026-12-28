@@ -1181,14 +1181,26 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
                 for(auto& argument:scalars) argument=linaccess::scalarVbaValue(argument);
             } else if(!arguments.empty()) throw linaccess::VbaRuntimeError(450,"Field property takes no arguments");
             requireSnapshot(checked(),snapshot_);
-            if(key=="dataupdatable") return linaccess::VbaValue::logical(false); // This facade deliberately has no field-write path.
+            if(preview.formRecordsetEditor_ && (key=="value" || key=="fieldsize" || key=="getchunk" || key=="dataupdatable")) {
+                auto editor=preview.checkedLiveRecordsetEditor();const auto name=field_->member("Name",{}).asText();
+                if(key=="dataupdatable")return linaccess::VbaValue::logical(linaccess::daoFormRowEditorFieldWritable(editor,text(name)));
+                return editor->member("Fields",{linaccess::VbaValue::string(name)}).object->member(key.toStdString(),scalars);
+            }
+            if(key=="dataupdatable") return linaccess::VbaValue::logical(false);
             if(key=="value" || key=="fieldsize" || key=="getchunk") positionSnapshot(checked(),snapshot_);
             else if(key!="name" && key!="type" && key!="size" && key!="ordinalposition" && key!="attributes" && key!="dataupdatable")
                 throw linaccess::VbaRuntimeError(3251,"Direct form recordset field operation unsupported");
             return field_->member(name,scalars);
         }
-        void assign(std::string_view,const linaccess::VbaValue&) override {
-            requireSnapshot(checked(),snapshot_);throw linaccess::VbaRuntimeError(3251,"Direct form recordset fields are read-only");
+        void assign(std::string_view name,const linaccess::VbaValue& value) override {
+            auto& preview=checked();requireSnapshot(preview,snapshot_);
+            if(text(name).compare("Value",Qt::CaseInsensitive)!=0)throw linaccess::VbaRuntimeError(383,"Direct form recordset field metadata is read-only");
+            if(!preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(3251,"Form Recordset.Edit required before field assignment");
+            auto editor=preview.checkedLiveRecordsetEditor();const auto field=field_->member("Name",{}).asText();
+            if(!linaccess::daoFormRowEditorFieldWritable(editor,text(field)))throw linaccess::VbaRuntimeError(3164,"Form Recordset field is not editable");
+            const auto scalar=linaccess::scalarVbaValue(value);auto& current=checked();requireSnapshot(current,snapshot_);
+            if(current.checkedLiveRecordsetEditor()!=editor)throw linaccess::VbaRuntimeError(3420,"Form Recordset edit changed during assignment");
+            editor->member("Fields",{linaccess::VbaValue::string(field)}).object->assign("Value",scalar);
         }
         void assignDefaultMember(const std::vector<linaccess::VbaValue>& args,const linaccess::VbaValue& value) override {
             if(!args.empty()) throw linaccess::VbaRuntimeError(450,"Field default assignment takes no indices");assign("Value",value);
@@ -1235,6 +1247,15 @@ public:
         if(args.size()!=1) throw linaccess::VbaRuntimeError(450,"Recordset default field requires one index");
         auto field=member("Fields",args);return reference ? field : field.object->scalarValue();
     }
+    void assignDefaultMember(const std::vector<linaccess::VbaValue>& args,const linaccess::VbaValue& value) override {
+        if(args.size()!=1)throw linaccess::VbaRuntimeError(450,"Recordset requires one field index");
+        member("Fields",args).object->assign("Value",value);
+    }
+    void assignItem(std::string_view name,const linaccess::VbaValue& value) override {assignDefaultMember({linaccess::VbaValue::string(std::string(name))},value);}
+    void assignIndexedMember(std::string_view name,const std::vector<linaccess::VbaValue>& args,const linaccess::VbaValue& value) override {
+        if(text(name).compare("Fields",Qt::CaseInsensitive)!=0)throw linaccess::VbaRuntimeError(438,"Unsupported indexed Form Recordset assignment");
+        assignDefaultMember(args,value);
+    }
     linaccess::VbaValue item(std::string_view name) override {return member("Fields",{linaccess::VbaValue::string(std::string(name))}).object->scalarValue();}
     linaccess::VbaValue objectItem(std::string_view name) override {return member("Fields",{linaccess::VbaValue::string(std::string(name))});}
     linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& arguments) override {
@@ -1243,6 +1264,14 @@ public:
         if(key=="fields") {
             auto collection=std::make_shared<LiveFields>(preview,snapshot);
             return arguments.empty() || (arguments.size()==1 && arguments[0].kind==linaccess::VbaValue::Kind::Missing) ? linaccess::VbaValue::reference(collection) : collection->member("Item",arguments);
+        }
+        if(key=="edit" || key=="update" || key=="cancelupdate" || key=="editmode") {
+            if(!arguments.empty())throw linaccess::VbaRuntimeError(450,"Live Recordset edit operation takes no arguments");
+            if(key=="editmode")return linaccess::VbaValue::integer(preview.formRecordsetEditor_?1:0);
+            if(key=="edit")preview.beginLiveRecordsetEdit();
+            else if(key=="update")preview.updateLiveRecordsetEdit();
+            else preview.cancelLiveRecordsetEdit();
+            return {};
         }
         if (key=="clone" || key=="recordcount" || key=="bookmarkable") return snapshot->member(name,arguments);
         if (key=="bookmark") {
