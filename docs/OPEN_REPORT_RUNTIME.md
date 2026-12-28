@@ -104,3 +104,24 @@ The Access 2003 [Open Event reference](https://learn.microsoft.com/en-us/previou
 distinguishes form query-before-Open from report query-after-Open. The native
 implementation follows that ordering; exact Access 11.0 system parameter
 dialog timing and complete event/output parity still need reference testing.
+
+### Original Kassa selected-receipt button
+
+The native fixture now presses the unchanged original
+`SF_ReNrSearchPrintout` button on `frm_mehrereKriterienReDruck`, through an
+ordinary project window, both for a selected receipt and after a no-match
+search. The exact original `Report_DruckBonReSearch.Report_Open` execution
+is observed by source digest. The original handler catches the missing
+GroupInterval output error; no printer dialog opens and invoice header/detail
+counts are unchanged. The existing independent receipt-source and 14 bound
+cell assertions remain in place. Clearing the search does not restore a
+stale receipt selection. This is safe output refusal, not successful physical
+printing or complete report metadata reconstruction.
+
+The focused original fixture completed with both button paths in a local
+optimized Release build with temporary phase timing (no budget change).
+On the same slower local environment the existing 14,131-row initial query
+sometimes reaches the unchanged five-second execution budget before the
+button is reached; one complete execution measured 4.59 s total, of which
+4.52 s was SQL execution. This remains a performance issue to investigate;
+no test or execution limit was relaxed.

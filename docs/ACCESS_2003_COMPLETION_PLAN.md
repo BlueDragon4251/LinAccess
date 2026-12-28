@@ -118,3 +118,12 @@ matrix. These are observed build-step reductions of approximately
 runner conditions and cache hits differ. The complete 3-test and 46-test
 partitions, native package and installed-backend checks passed on all
 three runners. [Verified matrix](https://github.com/BlueDragon4251/LinAccess/actions/runs/52183808080).
+
+### Bounded compiler cache refresh
+
+The three existing per-distro 300 MB compiler caches use a new stable v2
+key with a corresponding v1 restore fallback. Only a successful push on
+the development branch seeds the new key after the complete tests, package
+and installed checks. There is no per-commit archive or additional CI job.
+Measure the hit rate and wall time in the subsequent regular build before
+claiming an improvement.

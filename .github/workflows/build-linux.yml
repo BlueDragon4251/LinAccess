@@ -46,7 +46,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-cache/compiler
-          key: linaccess-ccache-v1-${{ runner.arch }}-ubuntu24
+          key: linaccess-ccache-v2-${{ runner.arch }}-ubuntu24
+          restore-keys: |
+            linaccess-ccache-v1-${{ runner.arch }}-ubuntu24
       - name: Configure
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
@@ -60,15 +62,6 @@ jobs:
           ccache --zero-stats
           bash ./scripts/build-portable.sh build
           ccache --show-stats
-      - name: Seed bounded compiler cache
-        if: steps.compiler-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: .ci-cache/compiler
-          # Stable per-distro key avoids one new archive per commit. Ccache
-          # itself checks the compiler contents, flags and source inputs.
-          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
       - name: Restore pinned Jackcess dependency
         id: jackcess-cache
         uses: actions/cache/restore@v4
@@ -97,6 +90,15 @@ jobs:
           /usr/bin/linaccess --check-sql-backend
           xvfb-run -a ./scripts/check-installed-project-gui.sh /usr/bin/linaccess "$PWD/build/linaccess-authored-demo.linaccess"
           (cd fixtures && sha256sum -c SHA256SUMS)
+      - name: Seed bounded compiler cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/development/access-compatibility' && steps.compiler-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-cache/compiler
+          # Stable per-distro key avoids one new archive per commit. Ccache
+          # itself checks the compiler contents, flags and source inputs.
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
       - name: Upload native DEB
         uses: actions/upload-artifact@v4
         with:
@@ -137,7 +139,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-cache/compiler
-          key: linaccess-ccache-v1-${{ runner.arch }}-${{ matrix.label }}
+          key: linaccess-ccache-v2-${{ runner.arch }}-${{ matrix.label }}
+          restore-keys: |
+            linaccess-ccache-v1-${{ runner.arch }}-${{ matrix.label }}
       - name: Configure native Qt application
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
@@ -151,15 +155,6 @@ jobs:
           ccache --zero-stats
           bash ./scripts/build-portable.sh build
           ccache --show-stats
-      - name: Seed bounded compiler cache
-        if: steps.compiler-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: .ci-cache/compiler
-          # Stable per-distro key avoids one new archive per commit. Ccache
-          # itself checks the compiler contents, flags and source inputs.
-          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
       - name: Restore pinned Jackcess dependency
         id: jackcess-cache
         uses: actions/cache/restore@v4
@@ -188,6 +183,15 @@ jobs:
           /usr/bin/linaccess --check-sql-backend
           xvfb-run -a ./scripts/check-installed-project-gui.sh /usr/bin/linaccess "$PWD/build/linaccess-authored-demo.linaccess"
           (cd fixtures && sha256sum -c SHA256SUMS)
+      - name: Seed bounded compiler cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/development/access-compatibility' && steps.compiler-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-cache/compiler
+          # Stable per-distro key avoids one new archive per commit. Ccache
+          # itself checks the compiler contents, flags and source inputs.
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
       - name: Upload Debian package
         uses: actions/upload-artifact@v4
         with:
