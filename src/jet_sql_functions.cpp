@@ -966,11 +966,13 @@ template<int Mode> void dateFieldDefault(sqlite3_context* context,int,sqlite3_va
 void dateFieldOffset(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
     auto& native=api();
     try {
-        if(count!=3||native.type(args[0])!=SQLITE_TEXT||native.type(args[1])!=SQLITE_INTEGER||native.type(args[2])!=SQLITE_TEXT)
-            throw VbaRuntimeError(3251,"Native DateAdd default requires a checked interval, integer and clock");
+        if(count!=3||native.type(args[0])!=SQLITE_TEXT||native.type(args[1])!=SQLITE_INTEGER)
+            throw VbaRuntimeError(3251,"Native DateAdd requires a checked interval, integer and canonical Date");
         const auto interval=scalarText(args[0]).toLower();const auto amount=native.integer(args[1]);
         const static QSet<QString> supported{"yyyy","q","m","y","d","ww","w","h","n","s"};
-        if(!supported.contains(interval)||amount<-99999||amount>99999)throw VbaRuntimeError(3251,"Native DateAdd default interval unsupported");
+        if(!supported.contains(interval)||amount<-99999||amount>99999)throw VbaRuntimeError(3251,"Native DateAdd interval unsupported");
+        if(native.type(args[2])==SQLITE_NULL){native.nullResult(context);return;}
+        if(native.type(args[2])!=SQLITE_TEXT)throw VbaRuntimeError(3251,"Native DateAdd requires a canonical Date operand");
         const auto date=vbaDateValue(VbaValue::string(scalarText(args[2]).toStdString()));
         const auto result=vbaCalendarFunction("dateadd",{VbaValue::string(interval.toStdString()),VbaValue::longInteger(static_cast<int>(amount)),date});
         returnText(context,sqlFieldValue(result,"DATETIME").toString());

@@ -127,3 +127,24 @@ GUI/DAO2/2 (7.98s), app built; no new target or full-suite claim.
 Exact non-NULL Decimal numeric literal defaults now use the bounded encoded
 path in [EXACT_DECIMAL_DEFAULTS.md](EXACT_DECIMAL_DEFAULTS.md). General
 Decimal default expressions and native field property editing remain open.
+
+## Bounded Access date expressions and native duplication (2026-12-28)
+
+Native Date defaults and field rules accept explicit US month/day/four-digit
+year literals (optional time and AM/PM), time-only literals, the existing
+ISO literals, and constant DateSerial/TimeSerial with checked integer
+arguments. DateAdd accepts a supported literal interval, a bounded signed
+integer and Date(), Now() or Time(). Date()/Now() +/- a bounded whole number
+of days uses the same calendar offset. No arbitrary expression evaluation,
+two-digit years, locale guesses, fractional offsets or external references
+are added. Native field metadata preserves the authored source text after
+the physical default is verified; old native schemas without that proof
+retain canonical readback. The New Table UI retains the authored Date
+expression rather than only its evaluated literal.
+
+Actual DAO, datasheet and bound-form tests establish that new-record defaults
+are evaluated and saved as typed date values, including relative defaults.
+The existing native table copy operation retains both constant and relative
+default expressions, old rows and validation; changing only the copy affects
+only future copied records, not the source. These are native tests, not a
+Windows Access 11 expression timing or general MDB import parity claim.

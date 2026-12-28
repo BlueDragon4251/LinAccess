@@ -1133,6 +1133,60 @@ End Sub
     assert(sql.exec("SELECT count(*) FROM validation_audit WHERE event='current' AND id=2")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();assert(form.close());
 }
 
+static void testWholeRecordCalendarValidation(QSqlDatabase db) {
+    using namespace linaccess;
+    auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("validated_deliveries")}).object;
+    for(const char* name:{"id","ordered","shipped"}) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(std::string_view(name)=="id"?4:8)}).object;
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));
+    index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+    table->assign("ValidationText",VbaValue::string("Lieferfrist ungueltig"));
+    table->assign("ValidationRule",VbaValue::string(R"RULE(Not(shipped<ordered Or shipped>ordered+30) And shipped<=DateAdd("m",1,ordered))RULE"));
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    dao->member("Execute",{VbaValue::string("INSERT INTO validated_deliveries VALUES(1,#2024-01-31#,#2024-02-01#)")});
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="validated_deliveries"
+AllowEdits =-1
+AllowAdditions =0
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="ordered"
+ControlSource ="ordered"
+Top =400
+Width =2800
+Height =300
+End
+Begin TextBox
+Name ="shipped"
+ControlSource ="shipped"
+Top =800
+Width =2800
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview form("Delivery dates",source,{},db);form.show();QApplication::processEvents();
+    auto* ordered=form.findChild<QLineEdit*>("access-control-ordered");auto* shipped=form.findChild<QLineEdit*>("access-control-shipped");
+    auto* save=form.findChild<QPushButton*>("access-save-record");auto* status=form.findChild<QLabel*>("access-record-status");
+    assert(form.hasDataSource()&&ordered&&shipped&&save&&status);
+    shipped->setFocus();shipped->selectAll();QTest::keyClicks(shipped,"2024-03-01 00:00:00");ordered->setFocus();QApplication::processEvents();
+    assert(form.hasUnsavedChanges());QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(form.hasUnsavedChanges()&&status->text().contains("Lieferfrist ungueltig"));
+    QSqlQuery sql(db);assert(sql.exec("SELECT shipped FROM validated_deliveries WHERE id=1")&&sql.next()&&sql.value(0).toString()=="2024-02-01 00:00:00");sql.finish();
+    shipped->setFocus();shipped->selectAll();QTest::keyClicks(shipped,"2024-02-29 00:00:00");ordered->setFocus();QApplication::processEvents();
+    QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(!form.hasUnsavedChanges());
+    assert(sql.exec("SELECT shipped FROM validated_deliveries WHERE id=1")&&sql.next()&&sql.value(0).toString()=="2024-02-29 00:00:00");sql.finish();assert(form.close());
+}
+
 static void testGoToRecordBoundaries(QSqlDatabase db) {
     using linaccess::VbaValue;
     const auto reject=[](const auto& commands,const std::vector<VbaValue>& args,int expected) {
@@ -1183,6 +1237,7 @@ int main(int argc,char** argv) {
     testNativeFullQueryRecordsetLifecycle();
     testNativeLinkedDaoRecordsetEdit();
     testWholeRecordValidation(db);
+    testWholeRecordCalendarValidation(db);
     testGoToRecordBoundaries(db);
     {
         const QByteArray buttons=R"FORM(Begin Form

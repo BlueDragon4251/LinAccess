@@ -3095,7 +3095,22 @@ QString recordValidationClause(const NativeRecordRule& rule,const QVector<Native
     const QString identifier=QStringLiteral(R"ID((?:\[(?:[^\]]|\]\])+\]|[A-Za-z_][A-Za-z0-9_]*))ID");
     const QString quoted=QStringLiteral(R"LIT((?:"(?:[^"]|"")*"|'(?:[^']|'')*'))LIT");
     const QString number=QStringLiteral(R"NUM([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)NUM");
-    const QRegularExpression term("\\G\\s*("+identifier+")\\s*(?:(<=|>=|<>|=|<|>|Not\\s+Like|Like)\\s*("+quoted+"|#[^#]+#|"+number+"|"+identifier+")|(Is\\s+Not\\s+Null|Is\\s+Null))",QRegularExpression::CaseInsensitiveOption);
+    // Explicit, closed calendar grammar. Never send authored expressions
+    // directly to SQLite; the bounded offset call contains resolved names.
+    const QString interval=QStringLiteral(R"lit("(?:yyyy|q|m|y|d|ww|w|h|n|s)")lit");
+    const QString integer=QStringLiteral(R"([+-]?[0-9]{1,5})");
+    const QString clock=QStringLiteral(R"((?:Date|Now|Time)\s*\(\s*\))");
+    const QString clockArithmetic=QStringLiteral(R"((?:Date|Now)\s*\(\s*\)\s*[+-]\s*[0-9]{1,5})");
+    const QString constructor=QStringLiteral(R"((?:DateSerial|TimeSerial)\s*\(\s*[+-]?[0-9]{1,5}\s*,\s*[+-]?[0-9]{1,5}\s*,\s*[+-]?[0-9]{1,5}\s*\))");
+    const QString dateAddPrefix="DateAdd\\s*\\(\\s*"+interval+"\\s*,\\s*"+integer+"\\s*,\\s*";
+    const QString dateExpression="(?:"+clockArithmetic+"|"+clock+"|"+constructor+"|"+dateAddPrefix+clock+"\\s*\\))";
+    const QString fieldArithmetic=identifier+"\\s*[+-]\\s*[0-9]{1,5}";
+    const QString fieldAdd=dateAddPrefix+identifier+"\\s*\\)";
+    const QRegularExpression dateToken("^"+dateExpression+"$",QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression daysToken("^("+identifier+")\\s*([+-])\\s*([0-9]{1,5})$",QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression addToken("^DateAdd\\s*\\(\\s*\"(yyyy|q|m|y|d|ww|w|h|n|s)\"\\s*,\\s*("+integer+")\\s*,\\s*("+identifier+")\\s*\\)$",QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression term("\\G\\s*("+identifier+")\\s*(?:(<=|>=|<>|=|<|>|Not\\s+Like|Like)\\s*("+dateExpression+"|"+fieldAdd+"|"+fieldArithmetic+"|"+quoted+"|#[^#]+#|"+number+"|"+identifier+")|(Is\\s+Not\\s+Null|Is\\s+Null))(?=\\s*(?:And\\b|Or\\b|\\)|$))",QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression negate(R"(\GNot\s*(?=\())",QRegularExpression::CaseInsensitiveOption);
     const QRegularExpression logical("\\G(And|Or)(?=\\s|\\(|\\[)",QRegularExpression::CaseInsensitiveOption);
     const auto resolve=[&](QString token) {
         if(token.startsWith('['))token=token.mid(1,token.size()-2).replace("]]","]");
@@ -3110,6 +3125,10 @@ QString recordValidationClause(const NativeRecordRule& rule,const QVector<Native
         if(offset==rule.rule.size())break;
         const auto ch=rule.rule[offset];
         if(operand && ch=='(') {if(++depth>8)syntax();parts.append("(");rewritten.append("(");++offset;continue;}
+        if(operand) {
+            const auto negated=negate.match(rule.rule,offset);
+            if(negated.hasMatch()&&negated.capturedStart()==offset){parts.append("NOT");rewritten.append("NOT");offset=negated.capturedEnd();continue;}
+        }
         if(!operand) {
             if(ch==')') {if(depth<=0)syntax();--depth;parts.append(")");rewritten.append(")");++offset;continue;}
             const auto connector=logical.match(rule.rule,offset);if(!connector.hasMatch() || connector.capturedStart()!=offset)syntax();
@@ -3120,7 +3139,22 @@ QString recordValidationClause(const NativeRecordRule& rule,const QVector<Native
         const auto lhs=resolve(match.captured(1));const auto left=schemaJetName(lhs.name);
         if(!match.captured(2).isEmpty()) {
             const auto operation=match.captured(2).simplified().toUpper();const auto atom=match.captured(3);const auto first=atom.front();
-            if(first=='"' || first=='\'' || first=='#' || first.isDigit() || first=='+' || first=='-' || first=='.') {
+            const auto days=daysToken.match(atom),added=addToken.match(atom);
+            if(days.hasMatch()||added.hasMatch()) {
+                const auto rhs=resolve(days.hasMatch()?days.captured(1):added.captured(3));
+                if(lhs.type!=8||rhs.type!=8||!lhs.canonicalDate||!rhs.canonicalDate||operation=="LIKE"||operation=="NOT LIKE")
+                    throw VbaRuntimeError(3251,"DAO: Record validation calendar offsets require canonical Date fields");
+                const auto intervalName=days.hasMatch()?QString("d"):added.captured(1).toLower();
+                const int amount=days.hasMatch()?days.captured(3).toInt()*(days.captured(2)=="-"?-1:1):added.captured(2).toInt();
+                parts.append("("+left+operation+"linaccess_jet_default_dateadd('"+intervalName+"',"+QString::number(amount)+","+schemaJetName(rhs.name)+"))");
+                const auto right=days.hasMatch()?ref(rhs)+" "+days.captured(2)+" "+days.captured(3):
+                    "DateAdd(\""+added.captured(1)+"\","+added.captured(2)+","+ref(rhs)+")";
+                rewritten.append(ref(lhs)+operation+right);
+            } else if(dateToken.match(atom).hasMatch()) {
+                if(lhs.type!=8||!lhs.canonicalDate||operation=="LIKE"||operation=="NOT LIKE")
+                    throw VbaRuntimeError(3251,"DAO: Record validation calendar expressions require a canonical Date field");
+                parts.append(nativeFieldValidationPredicate(lhs.type,operation+" "+atom,left));rewritten.append(ref(lhs)+" "+operation+" "+atom);
+            } else if(first=='"' || first=='\'' || first=='#' || first.isDigit() || first=='+' || first=='-' || first=='.') {
                 if(!nativeFieldValidationAllowed(lhs.type,lhs.canonicalDate))throw VbaRuntimeError(3251,"DAO: Record ValidationRule literal comparison type unsupported");
                 parts.append(nativeFieldValidationPredicate(lhs.type,operation+" "+atom,left));rewritten.append(ref(lhs)+" "+operation+" "+atom);
             } else {

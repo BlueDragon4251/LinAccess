@@ -4075,6 +4075,54 @@ End Sub
     database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("RenamedBookings")});
     assert(sql.exec("SELECT COUNT(*) FROM _la_table_validation")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
 }
+void testNativeRecordCalendarValidation() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-record-calendar-validation");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("Deliveries")}).object;
+    for(const auto* name:{"OrderDate","ShipDate","Qty"}) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(std::string_view(name)=="Qty"?4:8)}).object;
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    const auto rule=R"RULE((Not(ShipDate<OrderDate Or ShipDate>OrderDate+30) And ShipDate<=DateAdd("m",1,OrderDate) And OrderDate>=DateSerial(2024,1,1) And Qty>0) Or ShipDate Is Null)RULE";
+    table->assign("ValidationText",VbaValue::string("Lieferfrist ungueltig"));
+    table->assign("ValidationRule",VbaValue::string(rule));dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    const auto run=[&](const std::string& statement){dao->member("Execute",{VbaValue::string(statement)});};
+    const auto error=[](const std::function<void()>& operation,int expected,const std::string& message={}){int number=0;std::string actual;try{operation();}catch(const VbaRuntimeError& failure){number=failure.number;actual=failure.what();}if(number!=expected)std::cerr<<"Calendar rule expected "<<expected<<" got "<<number<<" "<<actual<<std::endl;assert(number==expected);if(!message.empty())assert(message==actual);};
+    run("INSERT INTO Deliveries VALUES(#2024-01-31#,#2024-02-29#,1)");
+    run("INSERT INTO Deliveries VALUES(#2024-01-31#,NULL,1)");
+    run("INSERT INTO Deliveries VALUES(NULL,NULL,1)");
+    error([&]{run("INSERT INTO Deliveries VALUES(#2024-01-31#,#2024-03-01#,1)");},3317,"Lieferfrist ungueltig");
+    error([&]{run("INSERT INTO Deliveries VALUES(#2024-01-31#,#2024-01-30#,1)");},3317);
+    error([&]{run("INSERT INTO Deliveries VALUES(NULL,#2024-02-01#,1)");},3317);
+    error([&]{run("INSERT INTO Deliveries VALUES(#2023-12-31#,#2024-01-01#,1)");},3317);
+    error([&]{run("INSERT INTO Deliveries VALUES(#2024-01-31#,#2024-02-01#,0)");},3317);
+    for(const auto* bad:{"ShipDate>Qty+1","Qty>OrderDate+1","ShipDate>OrderDate+0.5","ShipDate>OrderDate+100000","ShipDate>DateAdd(\"d\",1,OrderDate)+1","ShipDate>DateAdd(\"bad\",1,OrderDate)","ShipDate>OrderDate+1; DELETE FROM Deliveries"})
+        error([&]{table->assign("ValidationRule",VbaValue::string(bad));},3251);
+    assert(table->member("ValidationRule",{}).asText()==rule);
+    // Renaming both references must preserve the physical offset, the
+    // old rows, and the complete validation condition.
+    table->member("Fields",{VbaValue::string("OrderDate")}).object->assign("Name",VbaValue::string("Order Date"));
+    const auto renamed=table->member("ValidationRule",{}).asText();
+    assert(renamed.find("[Order Date] + 30")!=std::string::npos&&renamed.find("DateAdd(\"m\",1,[Order Date])")!=std::string::npos);
+    error([&]{run("UPDATE Deliveries SET ShipDate=#2024-03-01# WHERE ShipDate Is Not Null");},3317,"Lieferfrist ungueltig");
+    assert(sql.exec("SELECT ShipDate FROM Deliveries WHERE ShipDate Is Not Null")&&sql.next()&&sql.value(0).toString()=="2024-02-29 00:00:00"&&!sql.next());sql.finish();
+    assert(copyNativeTable(db,"Deliveries","DeliveriesCopy")=="DeliveriesCopy");
+    auto copy=dao->member("TableDefs",{VbaValue::string("DeliveriesCopy")}).object;
+    assert(copy->member("ValidationRule",{}).asText()==renamed);
+    error([&]{run("INSERT INTO DeliveriesCopy VALUES(#2024-01-31#,#2024-03-01#,1)");},3317);
+    copy->assign("ValidationRule",VbaValue::string(R"RULE(ShipDate <= [Order Date]+60 Or ShipDate Is Null)RULE"));
+    run("INSERT INTO DeliveriesCopy VALUES(#2024-01-31#,#2024-03-01#,1)");
+    assert(sql.exec("SELECT (SELECT count(*) FROM Deliveries),(SELECT count(*) FROM DeliveriesCopy)")&&sql.next()&&sql.value(0).toInt()==3&&sql.value(1).toInt()==4);sql.finish();
+    // Also use the real local clock in a separate native record rule,
+    // with values derived without a fixed-date assumption.
+    auto live=dao->member("CreateTableDef",{VbaValue::string("LiveDelivery")}).object;
+    live->member("Fields",{}).object->member("Append",{live->member("CreateField",{VbaValue::string("Stamp"),VbaValue::integer(8)})});
+    live->assign("ValidationRule",VbaValue::string(R"RULE(Stamp>=Date()-1 And Stamp<=DateAdd("d",1,Date()))RULE"));
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(live)});
+    const auto today=QDate::currentDate();
+    run("INSERT INTO LiveDelivery VALUES(#"+today.toString(Qt::ISODate).toStdString()+"#)");
+    error([&]{run("INSERT INTO LiveDelivery VALUES(#"+today.addDays(-3).toString(Qt::ISODate).toStdString()+"#)");},3317);
+}
 void testGroupedNativeRecordValidation() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-grouped-record-validation");db.setDatabaseName(":memory:");assert(db.open());
@@ -4593,6 +4641,7 @@ int main(int argc, char** argv) {
     testNativeNumericTypeChanges();
     testNativeDateValidation();
     testNativeRecordValidation();
+    testNativeRecordCalendarValidation();
     testGroupedNativeRecordValidation();
     testNativeTextValidation();
     testNativeFieldOrder();

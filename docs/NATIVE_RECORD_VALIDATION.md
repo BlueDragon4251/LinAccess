@@ -95,3 +95,23 @@ the snapshot refuses inference. Local five existing tests passed in 92.47 s
 access_query_model 0.92, access_2003_layouts 33.88). Initial focused DAO
 test passed in 12.66 s. Four original fixture checksums unchanged.
 No catalogue or CTest identity is reclassified as complete.
+
+## Date offsets and negated record conditions (2026-12-28)
+
+A checked canonical Date field can now be compared with another canonical Date
+field plus/minus an explicit whole-day integer or DateAdd with an explicit
+supported interval, bounded signed integer and local Date field. The latter
+uses the existing native calendar rollover semantics. The right operand may
+also be one of the bounded native clock or constant Date constructor
+expressions supported by field validation. Negation of a balanced group
+preserves SQL unknown until the final record-level acceptance check. Invalid
+types, arbitrary functions, malformed expressions and unbounded offsets
+refuse rather than being evaluated as source SQL. The existing physical
+checks for unchanged simple expressions retain their previous generated shape.
+
+Real native DAO and bound-form tests cover month end and leap day, explicit
+null acceptance, custom error messages, rejection of an invalid delivery date,
+retention and correction of the form's draft, field rename of both offset
+references and independent copied rules. This corresponds to the practical
+cross-field date-offset example in [Microsoft's validation-rule guide](https://support.microsoft.com/en-us/access/restrict-data-input-by-using-validation-rules).
+It is not a general expression or exact Access 11.0 executable comparison.
