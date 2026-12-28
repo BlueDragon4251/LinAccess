@@ -706,12 +706,33 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::recordsetSnapshot() {
     }
     return recordsetSnapshot_;
 }
-void AccessFormPreview::checkLiveRecordsetEditSource(bool adding) const {
+QVector<int> AccessFormPreview::liveRecordsetPhysicalOrder() const {
+    QVector<int> order;
+    if(!layout_.nativeQueryUpdateOnly) {
+        for(int i=0;i<dataColumns_.size();++i)order.append(i);
+        return order;
+    }
+    const auto physical=db_.record(physicalFormTable_);
+    if(queryWriteVisibleFields_!=dataColumns_||queryWritePhysicalFields_.size()!=physical.count()||dataColumns_.size()!=physical.count())
+        throw linaccess::VbaRuntimeError(3251,"Form DAO query edit requires the complete physical projection");
+    QSet<int> seen;
+    for(int i=0;i<physical.count();++i) {
+        int position=-1;
+        for(int at=0;at<queryWritePhysicalFields_.size();++at)
+            if(queryWritePhysicalFields_[at].compare(physical.fieldName(i),Qt::CaseInsensitive)==0) {
+                if(position>=0)throw linaccess::VbaRuntimeError(3251,"Form DAO query projection is ambiguous");position=at;
+            }
+        if(position<0||seen.contains(position))throw linaccess::VbaRuntimeError(3251,"Form DAO query projection is incomplete");
+        seen.insert(position);order.append(position);
+    }
+    return order;
+}
+void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit) const {
     using linaccess::VbaRuntimeError;
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
     if(formRecordsetDeletedOrdinal_)throw VbaRuntimeError(3167,"Current form Recordset row was deleted");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||(!adding&&!layout_.allowEdits)||(adding&&!layout_.allowAdditions)||
-       !directTable_||layout_.nativeQueryUpdateOnly||layout_.dataEntry||linkedSubform_||!subforms_.isEmpty()||dataTruncated_||
+       !directTable_||(layout_.nativeQueryUpdateOnly&&(!queryEdit||adding))||layout_.dataEntry||linkedSubform_||!subforms_.isEmpty()||dataTruncated_||
        currentRecordIndex_<0||(!adding&&currentRecordIndex_==0)||(adding&&currentRecordIndex_==0&&!recordRows_.isEmpty())||
        currentRecordIndex_>recordRows_.size()||rowIds_.size()!=recordRows_.size()||saving_||loading_||navigating_||
        refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
@@ -720,16 +741,25 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding) const {
         throw VbaRuntimeError(3251,"Direct form Recordset AddNew requires an unfiltered unordered bounded form source");
     if(dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
         throw VbaRuntimeError(2501,"Save or undo the form's control draft before editing its Recordset");
-    checkPhysicalRecordSource();QSqlQuery schema(db_);
-    if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)
+    checkPhysicalRecordSource();
+    if(layout_.nativeQueryUpdateOnly) {
+        if(!queryWritePredicate_.isEmpty()||!queryWriteOrdering_.isEmpty()||recordParameters_||filterOn_||orderByOn_)
+            throw VbaRuntimeError(3251,"Form DAO query edit requires an unfiltered unordered non-parameterized source");
+        (void)liveRecordsetPhysicalOrder();
+    }
+    QSqlQuery schema(db_);
+    const auto loadedVersion=layout_.nativeQueryUpdateOnly?queryWriteSchemaVersion_:loadedPhysicalSchemaVersion_;
+    if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedVersion)
         throw VbaRuntimeError(3420,"Form source schema changed; use Requery");
 }
 void AccessFormPreview::beginLiveRecordsetEdit() {
     using linaccess::VbaRuntimeError;
     if(formRecordsetEditor_)throw VbaRuntimeError(3219,"Form Recordset edit already in progress");
-    checkLiveRecordsetEditSource();const auto snapshot=recordsetSnapshot();const auto position=currentRecordIndex_;
+    checkLiveRecordsetEditSource(false,true);const auto snapshot=recordsetSnapshot();const auto position=currentRecordIndex_;
     bool valid=false;const auto id=rowIds_.at(position-1).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3251,"Form row identity unavailable");
-    auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,dataColumns_,recordRows_.at(position-1));
+    const auto order=liveRecordsetPhysicalOrder();QStringList fields;QVariantList observed;
+    for(const int visible:order){fields.append(physicalFormField(dataColumns_[visible]));observed.append(recordRows_.at(position-1).at(visible));}
+    auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed);
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=false;
 }
 void AccessFormPreview::beginLiveRecordsetAdd() {
@@ -744,12 +774,20 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::checkedLiveRecordsetEdi
     if(!formRecordsetEditor_)throw VbaRuntimeError(3219,"Form Recordset.Edit required");
     if(formRecordsetEditSnapshot_!=recordsetSnapshot()||formRecordsetEditIndex_!=currentRecordIndex_)
         throw VbaRuntimeError(3420,"Form Recordset edit source changed; CancelUpdate required");
-    checkLiveRecordsetEditSource(formRecordsetAdding_);return formRecordsetEditor_;
+    checkLiveRecordsetEditSource(formRecordsetAdding_,!formRecordsetAdding_);return formRecordsetEditor_;
 }
 void AccessFormPreview::updateLiveRecordsetEdit() {
     auto editor=checkedLiveRecordsetEditor();const auto index=formRecordsetEditIndex_;const bool adding=formRecordsetAdding_;
+    const auto order=liveRecordsetPhysicalOrder();
     linaccess::DaoFormAddedRow added;QVariantList row;
-    if(adding)added=linaccess::updateDaoFormRowAdder(editor,rowIds_);else row=linaccess::updateDaoFormRowEditor(editor);
+    if(adding)added=linaccess::updateDaoFormRowAdder(editor,rowIds_);
+    else {
+        const auto physical=linaccess::updateDaoFormRowEditor(editor);
+        // The scoped DAO editor has already checked exact projection, keys,
+        // identity and result size before commit. Map back to visible order.
+        row=physical;
+        for(int i=0;i<order.size();++i)row[order[i]]=physical[i];
+    }
     // DAO's physical Update has finished successfully, so never allow it
     // to be replayed as a pending draft if a UI refresh subsequently fails.
     formRecordsetEditor_.reset();formRecordsetEditSnapshot_.reset();formRecordsetEditIndex_=0;formRecordsetAdding_=false;

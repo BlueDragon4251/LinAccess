@@ -1180,7 +1180,7 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
             if(key=="appendchunk") {
                 if(scalars.size()!=1)throw linaccess::VbaRuntimeError(450,"AppendChunk requires Val");
                 if(!preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(3251,"Form Recordset.Edit or AddNew required before AppendChunk");
-                auto editor=preview.checkedLiveRecordsetEditor();const auto field=field_->member("Name",{}).asText();
+                auto editor=preview.checkedLiveRecordsetEditor();const auto field=preview.physicalFormField(text(field_->member("Name",{}).asText())).toStdString();
                 if(!linaccess::daoFormRowEditorFieldWritable(editor,text(field)))throw linaccess::VbaRuntimeError(3164,"Form Recordset field is not editable");
                 const auto scalar=linaccess::scalarVbaValue(scalars[0]);auto& current=checked();requireSnapshot(current,snapshot_);
                 if(current.checkedLiveRecordsetEditor()!=editor)throw linaccess::VbaRuntimeError(3420,"Form Recordset edit changed during AppendChunk");
@@ -1192,7 +1192,7 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
             } else if(!arguments.empty()) throw linaccess::VbaRuntimeError(450,"Field property takes no arguments");
             requireSnapshot(checked(),snapshot_);
             if(preview.formRecordsetEditor_ && (key=="value" || key=="fieldsize" || key=="getchunk" || key=="dataupdatable")) {
-                auto editor=preview.checkedLiveRecordsetEditor();const auto name=field_->member("Name",{}).asText();
+                auto editor=preview.checkedLiveRecordsetEditor();const auto name=preview.physicalFormField(text(field_->member("Name",{}).asText())).toStdString();
                 if(key=="dataupdatable")return linaccess::VbaValue::logical(linaccess::daoFormRowEditorFieldWritable(editor,text(name)));
                 return editor->member("Fields",{linaccess::VbaValue::string(name)}).object->member(key.toStdString(),scalars);
             }
@@ -1208,7 +1208,7 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
             auto& preview=checked();requireSnapshot(preview,snapshot_);
             if(text(name).compare("Value",Qt::CaseInsensitive)!=0)throw linaccess::VbaRuntimeError(383,"Direct form recordset field metadata is read-only");
             if(!preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(3251,"Form Recordset.Edit required before field assignment");
-            auto editor=preview.checkedLiveRecordsetEditor();const auto field=field_->member("Name",{}).asText();
+            auto editor=preview.checkedLiveRecordsetEditor();const auto field=preview.physicalFormField(text(field_->member("Name",{}).asText())).toStdString();
             if(!linaccess::daoFormRowEditorFieldWritable(editor,text(field)))throw linaccess::VbaRuntimeError(3164,"Form Recordset field is not editable");
             const auto scalar=linaccess::scalarVbaValue(value);auto& current=checked();requireSnapshot(current,snapshot_);
             if(current.checkedLiveRecordsetEditor()!=editor)throw linaccess::VbaRuntimeError(3420,"Form Recordset edit changed during assignment");

@@ -95,7 +95,8 @@ private:
     void updateLiveRecordsetEdit();
     void cancelLiveRecordsetEdit();
     void deleteLiveRecordsetCurrent();
-    void checkLiveRecordsetEditSource(bool adding=false) const;
+    void checkLiveRecordsetEditSource(bool adding=false,bool queryEdit=false) const;
+    QVector<int> liveRecordsetPhysicalOrder() const;
     linaccess::VbaValue evalExpression(std::string_view expression);
     static bool supportsControlFont(const linaccess::AccessVisualControl& control);
     void applyControlFont(QWidget* widget,const linaccess::AccessVisualControl& control);

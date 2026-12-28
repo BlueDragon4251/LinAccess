@@ -4,6 +4,9 @@
 #include "dao_database.hpp"
 #include "vba_qt_value.hpp"
 #include "jet_sql_functions.hpp"
+#include "native_stored_form.hpp"
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QComboBox>
 #include <QTemporaryDir>
 #include <QTableView>
@@ -445,6 +448,81 @@ End Sub
     assert(unknown.close());peer.close();db.close();
 }
 
+static void testNativeLiveQueryRecordsetEdit() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-query-edit.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","direct-query-form");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","direct-query-form-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("CREATE TABLE dao_query_rows(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS,qty INTEGER,note TEXT)"));
+    assert(sql.exec("INSERT INTO dao_query_rows VALUES(1,9007199254740993,1,'first'),(2,20001,2,'other')"));sql.finish();
+    const QString source="SELECT note AS [Label],qty AS [Count],amount AS [Cost],id AS [Key] FROM dao_query_rows";
+    const auto packetFor=[&](const QString& name,const QString& select,const QJsonArray& fields){
+        return nativeStoredForm(name,QJsonObject{{"table",select},{"fields",fields},{"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);
+    };
+    const QJsonArray fields{"Label","Count","Cost","Key"};
+    const auto packet=packetFor("Full alias DAO query",source,fields);
+    const QByteArray code=R"VBA(Sub EditQueryViaVba()
+Dim r As DAO.Recordset
+Set r=Me.Recordset
+r.Edit
+r.Fields("Label").Value="vba label"
+r!Count=8
+r.Update
+End Sub
+)VBA";
+    AccessFormPreview form(packet.name,packet.layout,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Direct query expected %d, got %d",expected,actual);assert(actual==expected);};
+    const auto read=[&](int qty,qlonglong amount,const QString& note) {
+        assert(other.exec("SELECT amount,qty,note FROM dao_query_rows WHERE id=1")&&other.next()&&other.value(0).toLongLong()==amount&&other.value(1).toInt()==qty&&other.value(2).toString()==note);other.finish();
+    };
+    assert(form.hasDataSource());live->member("FindFirst",{VbaValue::string("Key=1")});clone->member("FindFirst",{VbaValue::string("Key=1")});
+    assert(root->item("Key").asNumber()==1&&live->item("Cost").currencyUnits==9007199254740993LL);
+    auto label=live->member("Fields",{VbaValue::string("Label")}).object;
+    auto cost=live->member("Fields",{VbaValue::string("Cost")}).object;
+    error(3251,[&]{live->member("AddNew",{});});error(2046,[&]{live->member("Delete",{});});
+    live->member("Edit",{});assert(label->member("DataUpdatable",{}).truthy()&&cost->member("DataUpdatable",{}).truthy());
+    error(3164,[&]{live->assignItem("Key",VbaValue::longInteger(3));});
+    label->assign("Value",VbaValue::string("mapped note"));cost->assign("Value",VbaValue::currency(9007199254740995LL));live->assignItem("Count",VbaValue::longInteger(5));
+    assert(root->item("Label").asText()=="first"&&clone->item("Label").asText()=="first");read(1,9007199254740993LL,"first");
+    live->member("Update",{});read(5,9007199254740995LL,"mapped note");
+    assert(root->item("Key").asNumber()==1&&root->item("Label").asText()=="mapped note"&&root->item("Count").asNumber()==5&&clone->item("Cost").currencyUnits==9007199254740995LL);
+    assert(live->member("LastModified",{}).bytes==live->member("Bookmark",{}).bytes);
+    live->member("Edit",{});label->assign("Value",VbaValue::string("pending"));
+    assert(other.exec("UPDATE dao_query_rows SET qty=7 WHERE id=1"));other.finish();
+    error(3197,[&]{live->member("Update",{});});read(7,9007199254740995LL,"mapped note");live->member("CancelUpdate",{});
+    root->member("Requery",{});live->member("FindFirst",{VbaValue::string("Key=1")});
+    std::vector<VbaValue> none;const auto viaVba=form.executeProcedure("EditQueryViaVba",none);assert(viaVba.status==VbaExecutionStatus::Completed);
+    read(8,9007199254740995LL,"vba label");assert(root->item("Label").asText()=="vba label");
+    assert(other.exec("SELECT amount,qty,note FROM dao_query_rows WHERE id=2")&&other.next()&&other.value(0).toLongLong()==20001&&other.value(1).toInt()==2&&other.value(2).toString()=="other");other.finish();
+    assert(form.close());clone->member("Close",{});
+    for(const auto& select:{source+" WHERE id=1",source+" ORDER BY id",QString("SELECT id AS [Key], note AS [Label] FROM dao_query_rows")}) {
+        const auto restrictedFields=select.startsWith("SELECT id")?QJsonArray{"Key","Label"}:fields;
+        auto restricted=packetFor("Restricted query",select,restrictedFields);
+        AccessFormPreview refusal(restricted.name,restricted.layout,restricted.code,db);refusal.show();QApplication::processEvents();
+        assert(refusal.hasDataSource());auto cursor=makePreviewFormObject(refusal)->member("Recordset",{}).object;
+        error(3251,[&]{cursor->member("Edit",{});});
+        assert(refusal.close());
+    }
+    // A saved query is re-proved before committing a pending DAO buffer.
+    assert(sql.exec("CREATE TABLE alternate_query_rows(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS,qty INTEGER,note TEXT)"));
+    assert(sql.exec("INSERT INTO alternate_query_rows VALUES(1,1111,1,'untouched')"));sql.finish();
+    auto dao=makeDaoDatabase(db);
+    auto saved=dao->member("CreateQueryDef",{VbaValue::string("SavedDaoAlias"),VbaValue::string(source.toStdString())}).object;
+    const auto savedPacket=packetFor("Saved alias form","SavedDaoAlias",fields);
+    AccessFormPreview savedForm(savedPacket.name,savedPacket.layout,savedPacket.code,db);savedForm.show();QApplication::processEvents();
+    auto savedRoot=makePreviewFormObject(savedForm),savedLive=savedRoot->member("Recordset",{}).object;
+    assert(savedForm.hasDataSource());savedLive->member("FindFirst",{VbaValue::string("Key=1")});savedLive->member("Edit",{});
+    savedLive->assignItem("Label",VbaValue::string("wrong source"));
+    auto alternate=source;alternate.replace("dao_query_rows","alternate_query_rows");
+    saved->assign("SQL",VbaValue::string(alternate.toStdString()));
+    error(3420,[&]{savedLive->member("Update",{});});read(8,9007199254740995LL,"vba label");
+    assert(other.exec("SELECT note FROM alternate_query_rows WHERE id=1")&&other.next()&&other.value(0).toString()=="untouched");other.finish();
+    savedLive->member("CancelUpdate",{});saved->assign("SQL",VbaValue::string(source.toStdString()));savedRoot->member("Requery",{});
+    assert(savedForm.close());peer.close();db.close();
+}
+
 static void testNativeLiveRecordsetDelete() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-delete.sqlite");
@@ -711,6 +789,7 @@ int main(int argc,char** argv) {
     testNativeLiveRecordsetAdd();
     testNativeLiveRecordsetDelete();
     testNativeLiveRecordsetBinary();
+    testNativeLiveQueryRecordsetEdit();
     testWholeRecordValidation(db);
     testGoToRecordBoundaries(db);
     {

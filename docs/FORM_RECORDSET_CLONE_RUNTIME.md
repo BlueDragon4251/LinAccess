@@ -324,3 +324,31 @@ refusal, mixed operations, independent peer conflict, committed clone values,
 AddNew with two chunks and bookmark navigation. An ordinary unowned BLOB
 remains unchanged while an allowed scalar edit succeeds. No new import format,
 OLE document editing, live Access 11.0 oracle or full F160 claim.
+
+## Complete physical alias-query form Recordset edits
+
+Explicitly native-writable query forms now permit the scoped direct existing-row
+DAO Edit/Update/CancelUpdate path when their query is an unfiltered unordered
+nonparameterized selection of every physical field exactly once, including
+reordered columns and aliases. The existing query-write proof is revalidated
+before beginning and completing an edit, with no TEMP shadow, unchanged schema
+and exact physical row identity. The physical projection is mapped from the
+loaded visible values into the table's actual field order before constructing
+the existing checked row buffer. Pending fields are routed by their proven
+physical identities; after successful Update the checked result is mapped to
+the original visible order, preserving current record and snapshot membership.
+
+Primary-key writes, incomplete projections, extra filters/orders, WHERE or ORDER
+BY in the query, parameterized/linked forms and direct query AddNew/Delete remain
+refused in this slice. No omitted physical value is invented; unowned BLOB and
+all prior dirty-control, exact-row and transaction rules remain in force.
+
+Actual Linux GUI/DAO tests edit an unordered four-column alias projection with
+a Currency value beyond double precision, a differently named count and text
+field, reject primary-key edits, verify pending/current/clone separation and
+the independent physical rows, reject a concurrent conflicting peer edit and
+run genuine VBA through the alias fields. Filtered, ordered and partial query
+forms refuse the scope. Changing the saved query source to a different
+physical table during a pending edit refuses Update with 3420, changes neither
+table and permits CancelUpdate/Requery. Full F160/Access 2003 parity and
+general projected/linked queries remain open.
