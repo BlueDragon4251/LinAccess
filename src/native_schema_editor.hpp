@@ -18,5 +18,7 @@ bool nativeFieldHasCanonicalDateStorage(QSqlDatabase database,const QString& tab
 // Existing values are never truncated or filled.
 // Designer operation: numeric non-counter fields, exact values/defaults only.
 void changeNativeNumericFieldType(QSqlDatabase database,const QString& table,const QString& field,int type);
+// Atomically replace one native table record rule and its message.
+void updateNativeTableValidation(QSqlDatabase database,const QString& table,const QString& rule,const QString& message);
 void updateNativeFieldProperties(QSqlDatabase database,const QString& table,const QString& field,const QMap<QString,VbaValue>& properties);
 }

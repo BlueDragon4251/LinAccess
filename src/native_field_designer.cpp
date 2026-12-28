@@ -61,11 +61,17 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     propertyLayout->addWidget(new QLabel("Datum/Uhrzeit: #ISO-Datum#, Date(), Now() oder Time() als Standardwert.",propertyPage));
     propertyLayout->addWidget(new QLabel("Neue Standardwerte gelten für neue Datensätze; vorhandene Werte werden nicht ersetzt.",propertyPage));
     auto* apply=new QPushButton("Eigenschaften speichern",propertyPage);apply->setObjectName("native-field-property-save");propertyLayout->addWidget(apply);tabs->addTab(propertyPage,"Eigenschaften");
+    auto* recordPage=new QWidget(tabs);auto* recordLayout=new QVBoxLayout(recordPage);auto* recordForm=new QFormLayout;
+    auto* recordRule=new QLineEdit(recordPage);recordRule->setObjectName("native-table-validation");recordRule->setMaxLength(2048);recordRule->setPlaceholderText("EndDate > StartDate");recordForm->addRow("Datensatz-Gültigkeitsregel",recordRule);
+    auto* recordMessage=new QLineEdit(recordPage);recordMessage->setObjectName("native-table-validation-text");recordMessage->setMaxLength(255);recordForm->addRow("Fehlermeldung",recordMessage);recordLayout->addLayout(recordForm);
+    auto* recordHelp=new QLabel("Vergleiche von Feldern derselben Tabelle, auch Is Null und And/Or. Die Regel wird beim Speichern des Datensatzes geprüft.",recordPage);recordHelp->setWordWrap(true);recordLayout->addWidget(recordHelp);
+    auto* recordSave=new QPushButton("Tabellenregel speichern",recordPage);recordSave->setObjectName("native-table-validation-save");recordLayout->addWidget(recordSave);recordLayout->addStretch();
+    const int recordTab=tabs->addTab(recordPage,"Tabellenregel");tabs->setTabEnabled(recordTab,false);
     auto* status=new QLabel(&dialog);status->setWordWrap(true);layout->addWidget(status);
     auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);layout->addWidget(close);QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     std::shared_ptr<VbaObject> table,selectedField;bool catalogValid=true,allNative=false;int selectedType=0;
     const auto error=[&](const std::exception& problem) {QMessageBox::warning(&dialog,"Feld konnte nicht geändert werden",QString::fromUtf8(problem.what()));};
-    const auto disable=[&] {catalogValid=false;append->setEnabled(false);remove->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);move->setEnabled(false);position->setEnabled(false);changeType->setEnabled(false);targetType->setEnabled(false);saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyFormat->setEnabled(false);propertyFormat->clear();list->setEnabled(false);};
+    const auto disable=[&] {catalogValid=false;append->setEnabled(false);remove->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);move->setEnabled(false);position->setEnabled(false);changeType->setEnabled(false);targetType->setEnabled(false);saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyFormat->setEnabled(false);propertyFormat->clear();recordSave->setEnabled(false);tabs->setTabEnabled(recordTab,false);list->setEnabled(false);};
     const auto property=[](const std::shared_ptr<VbaObject>& field,const char* member) {try {return field->member(member,{});}catch(const VbaRuntimeError& problem) {if(problem.number!=3251) throw;return VbaValue::empty();}};
     const auto reload=[&] {
         const auto previous=list->currentRow()>=0 && list->item(list->currentRow(),0) ? list->item(list->currentRow(),0)->text() : QString{};
@@ -81,7 +87,7 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
             if(code==11 || code==12) displayedSize="Variabel";else if(capacity.kind==VbaValue::Kind::Number) displayedSize=QString::number(static_cast<int>(capacity.number))+(code==10 ? " Zeichen" : " Byte");
             entries.append({{fieldName,typeNames.value(code,"Nicht verfügbar"),displayedSize,mandatory.kind==VbaValue::Kind::Boolean ? (mandatory.boolean ? "ja" : "nein") : "Nicht verfügbar",initial.kind==VbaValue::Kind::Text ? QString::fromStdString(initial.text) : "Nicht verfügbar",rule.kind==VbaValue::Kind::Text ? QString::fromStdString(rule.text) : "Nicht verfügbar"},protectedFields.contains(fieldName.toCaseFolded())});
         }
-        allNative=native;append->setEnabled(allNative);list->setRowCount(0);int selection=0;
+        allNative=native;tabs->setTabEnabled(recordTab,allNative);append->setEnabled(allNative);list->setRowCount(0);int selection=0;
         for(const auto& entry:entries) {const int row=list->rowCount();list->insertRow(row);for(int column=0;column<entry.values.size();++column) list->setItem(row,column,new QTableWidgetItem(entry.values[column]));list->item(row,0)->setData(Qt::UserRole,entry.protectedField);if(entry.values[0]==previous) selection=row;}
         if(list->rowCount()) list->setCurrentCell(selection,0);
     };
@@ -113,6 +119,21 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     QObject::connect(type,&QComboBox::currentIndexChanged,&dialog,[&] {const int code=type->currentData().toInt();validation->setEnabled(code==1 || code==2 || code==3 || code==4 || code==5 || code==6 || code==7 || code==8 || code==10 || code==12);validationText->setEnabled(validation->isEnabled());size->setEnabled(code==10);allowZero->setEnabled(type->currentData().toInt()==10 || type->currentData().toInt()==12);});
     const auto refreshAfterCommit=[&](const QString& message) {status->setText(message);try {reload();updateDelete();}catch(const std::exception& problem) {disable();QMessageBox::warning(&dialog,"Änderung gespeichert",message+"\nDie Feldliste konnte nicht neu geladen werden: "+QString::fromUtf8(problem.what()));}};
     const auto storedFailure=[&](const DaoStoredSchemaChange& problem) {disable();status->setText("Änderung gespeichert. Bitte das Projekt neu öffnen.");QMessageBox::warning(&dialog,"Änderung gespeichert",status->text()+"\n"+QString::fromUtf8(problem.what()));};
+    const auto loadRecordRule=[&] {
+        if(!catalogValid || !allNative)return;
+        try {
+            recordRule->setText(QString::fromStdString(table->member("ValidationRule",{}).asText()));
+            recordMessage->setText(QString::fromStdString(table->member("ValidationText",{}).asText()));
+            recordSave->setEnabled(true);
+        } catch(const std::exception& problem) {recordSave->setEnabled(false);error(problem);}
+    };
+    QObject::connect(tabs,&QTabWidget::currentChanged,&dialog,[&](int index){if(index==recordTab)loadRecordRule();});
+    QObject::connect(recordSave,&QPushButton::clicked,&dialog,[&] {
+        if(!catalogValid || !allNative || !recordSave->isEnabled())return;
+        try {updateNativeTableValidation(database,tableName,recordRule->text(),recordMessage->text());}
+        catch(const DaoStoredSchemaChange& problem) {storedFailure(problem);return;}catch(const std::exception& problem) {error(problem);return;}
+        refreshAfterCommit("Datensatz-Gültigkeitsregel gespeichert.");loadRecordRule();loadProperties();
+    });
     QObject::connect(append,&QPushButton::clicked,&dialog,[&] {
         if(!catalogValid) return;const auto fieldName=name->text().trimmed();
         try {const auto code=type->currentData().toInt();auto field=table->member("CreateField",{VbaValue::string(fieldName.toStdString()),VbaValue::integer(static_cast<std::int16_t>(code)),VbaValue::longInteger(code==10 ? size->value() : 0)}).object;

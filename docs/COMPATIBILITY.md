@@ -8600,3 +8600,9 @@ Native Text-/Memo-Gültigkeitsregeln: NATIVE_TEXT_VALIDATION.md. Begrenzte
 Literale, Like/In und Is Null mit And/Or werden im DAO und im Feldentwurf
 als echte native Feldregeln geprüft; vollständige Jet-Ausdrücke, Kollation
 und Tabellenregeln bleiben offen.
+
+Native Datensatz-Gültigkeitsregeln: NATIVE_RECORD_VALIDATION.md. Begrenzte
+feldübergreifende Vergleiche im DAO und Tabellenentwurf werden durch echte
+Tabellenbedingungen beim Speichern durchgesetzt. Das gebundene Formular
+behält bei ungültigen Werten den Entwurf und erlaubt die Korrektur vor dem
+erfolgreichen Speichern und Datensatzwechsel.

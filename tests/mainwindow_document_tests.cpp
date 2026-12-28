@@ -6141,7 +6141,18 @@ int main(int argc,char** argv) {
             dialog->findChild<QLineEdit*>("native-field-property-default")->setText("2.0001");dialog->findChild<QPushButton*>("native-field-property-save")->click();assert(dialog->findChild<QLineEdit*>("native-field-property-default")->text()=="2.0001");assert(values.exec("SELECT COUNT(*) FROM authored_defaults WHERE ui_currency=1.25") && values.next() && values.value(0).toInt()==2);values.finish();
             assert(!values.exec("UPDATE authored_defaults SET ui_currency=2.0002") && values.lastError().databaseText().contains("Währungsgrenze"));values.finish();
             phase("Currency field validation");
-            QTimer::singleShot(0,dialog,[] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->button(QMessageBox::Yes)->click();});dialog->findChild<QPushButton*>("native-field-delete")->click();assert(list->rowCount()==6);dialog->reject();
+            QTimer::singleShot(0,dialog,[] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->button(QMessageBox::Yes)->click();});dialog->findChild<QPushButton*>("native-field-delete")->click();assert(list->rowCount()==6);
+            auto* fieldTabs=dialog->findChild<QTabWidget*>("native-field-editor-tabs");assert(fieldTabs->count()==3 && fieldTabs->isTabEnabled(2));fieldTabs->setCurrentIndex(2);
+            auto* recordRule=dialog->findChild<QLineEdit*>("native-table-validation");auto* recordMessage=dialog->findChild<QLineEdit*>("native-table-validation-text");auto* saveRecord=dialog->findChild<QPushButton*>("native-table-validation-save");assert(recordRule && recordMessage && saveRecord && saveRecord->isEnabled());
+            recordRule->setText("qty>sample");recordMessage->setText("Menge und Probe prüfen");saveRecord->click();
+            assert(recordRule->text()=="qty>sample" && !values.exec("UPDATE authored_defaults SET qty=0") && values.lastError().databaseText().contains("Menge und Probe prüfen"));values.finish();
+            // The GUI applies both properties together; a failed tighter rule must not replace the message.
+            recordRule->setText("qty<sample");recordMessage->setText("Nicht gespeichert");
+            QTimer::singleShot(0,dialog,[] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->accept();});saveRecord->click();
+            auto recordTable=linaccess::makeDaoDatabase(db)->member("TableDefs",{linaccess::VbaValue::string("authored_defaults")}).object;
+            assert(recordTable->member("ValidationRule",{}).asText()=="qty>sample" && recordTable->member("ValidationText",{}).asText()=="Menge und Probe prüfen");
+            recordRule->clear();recordMessage->clear();saveRecord->click();assert(recordTable->member("ValidationRule",{}).asText().empty());
+            phase("record validation");dialog->reject();
         });
         auto* editFields=window.findChild<QAction*>("native-table-fields-edit");assert(editFields);editFields->trigger();phase("after-field-editor");
         assert(authored.exec("SELECT COUNT(*) FROM authored_defaults WHERE qty=7 AND label='ui value'") && authored.next() && authored.value(0).toInt()==2);authored.finish();

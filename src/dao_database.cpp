@@ -156,7 +156,7 @@ void removeDroppedTableMetadata(QSqlDatabase db,const QStringList& before) {
             QSqlQuery relations(db);relations.prepare("SELECT 1 FROM main._la_access_relations WHERE child_table=? COLLATE NOCASE OR parent_table=? COLLATE NOCASE");relations.addBindValue(name);relations.addBindValue(name);
             if(!relations.exec()) queryFailure(relations);if(relations.next()) throw VbaRuntimeError(3251,"DAO: Remove dependent relations before dropping/renaming a table");
         }
-        for(const auto& metadata:{QString("_la_counter_sequences"),QString("_la_counter32_sequences"),QString("_la_counter32_steps"),QString("_la_table_schema"),QString("_la_access_indexes")}) {
+        for(const auto& metadata:{QString("_la_counter_sequences"),QString("_la_counter32_sequences"),QString("_la_counter32_steps"),QString("_la_table_schema"),QString("_la_access_indexes"),QString("_la_table_validation")}) {
             if(!catalog.contains(metadata,Qt::CaseInsensitive)) continue;
             QSqlQuery query(db);
             if(!added.isEmpty()) {
@@ -2843,6 +2843,86 @@ private:
     NativeIndexReader reader_; QSqlDatabase db_;QString table_;std::function<NativeIndexReader()> refresher_;QMap<QString,std::weak_ptr<NativeIndex>> objects_;
 };
 
+struct NativeRecordRule {QString rule,message;bool operator==(const NativeRecordRule&) const = default;};
+struct NativeRecordRuleColumn {QString name;int type{};bool canonicalDate{};};
+QString schemaJetName(QString name);
+void checkRecordRuleText(const NativeRecordRule& rule) {
+    if(rule.rule.size()>2048 || rule.message.size()>255 || rule.rule.contains(QChar(0)) || rule.message.contains(QChar(0)) ||
+        !rule.rule.isValidUtf16() || !rule.message.isValidUtf16()) throw VbaRuntimeError(3251,"DAO: Record validation property exceeds its supported bound");
+}
+QVector<NativeRecordRuleColumn> recordRuleColumns(const QVector<TableSchemaColumn>& columns) {
+    QVector<NativeRecordRuleColumn> result;
+    for(const auto& column:columns) {
+        if(!column.nativeAttributes || !column.required) throw VbaRuntimeError(3251,"DAO: Record validation requires complete native field declarations");
+        result.append({column.name,column.sourceType,column.canonicalDate.value_or(false)});
+    }
+    return result;
+}
+// Only comparisons of fields in this table and explicit Null checks. No
+// arbitrary SQL, functions, external references, or coercion of Currency.
+QString recordValidationClause(const NativeRecordRule& rule,const QVector<NativeRecordRuleColumn>& columns,QString* renamedRule=nullptr,const QString& renameFrom={},const QString& renameTo={}) {
+    checkRecordRuleText(rule);if(rule.rule.isEmpty())return {};
+    const QString identifier=QStringLiteral(R"ID((?:\[(?:[^\]]|\]\])+\]|[A-Za-z_][A-Za-z0-9_]*))ID");
+    const QRegularExpression term("\\G\\s*("+identifier+")\\s*(?:(<=|>=|<>|=|<|>)\\s*("+identifier+")|(Is\\s+Not\\s+Null|Is\\s+Null))\\s*(?:(And|Or)\\s+|$)",QRegularExpression::CaseInsensitiveOption);
+    const auto resolve=[&](QString token) {
+        if(token.startsWith('['))token=token.mid(1,token.size()-2).replace("]]","]");
+        for(const auto& column:columns) if(column.name.compare(token,Qt::CaseInsensitive)==0)return column;
+        throw VbaRuntimeError(3265,"DAO: Record ValidationRule field not found");
+    };
+    QStringList parts,rewritten;qsizetype offset=0;bool connector=false;int count=0;
+    const auto ref=[&](const NativeRecordRuleColumn& c){return schemaJetName(c.name.compare(renameFrom,Qt::CaseInsensitive)==0 ? renameTo : c.name);};
+    while(offset<rule.rule.size()) {
+        const auto match=term.match(rule.rule,offset);
+        if(!match.hasMatch() || match.capturedStart()!=offset || ++count>32)
+            throw VbaRuntimeError(3251,"DAO: Record ValidationRule requires local field comparisons or Is Null joined by And/Or");
+        const auto lhs=resolve(match.captured(1));const auto left=schemaJetName(lhs.name);
+        if(!match.captured(2).isEmpty()) {
+            const auto operation=match.captured(2);const auto rhs=resolve(match.captured(3));const auto right=schemaJetName(rhs.name);
+            const auto ordinary=[](int type){return type==2 || type==3 || type==4 || type==6 || type==7;};
+            const auto string=[](int type){return type==10 || type==12;};
+            if(string(lhs.type) && string(rhs.type) && (operation=="=" || operation=="<>")) {
+                const auto call="linaccess_jet_text_rule_equal("+left+","+right+")";
+                parts.append(operation=="<>" ? "(NOT "+call+")" : call);
+            } else if((ordinary(lhs.type)&&ordinary(rhs.type)) || (lhs.type==5&&rhs.type==5) ||
+                (lhs.type==1&&rhs.type==1) || (lhs.type==8&&rhs.type==8&&lhs.canonicalDate&&rhs.canonicalDate)) {
+                parts.append("("+left+operation+right+")");
+            } else throw VbaRuntimeError(3251,"DAO: Record ValidationRule field comparison types unsupported");
+            rewritten.append(ref(lhs)+operation+ref(rhs));
+        } else {
+            const auto operation=match.captured(4).simplified().toUpper();
+            parts.append("("+left+" "+operation+")");rewritten.append(ref(lhs)+" "+operation);
+        }
+        connector=!match.captured(5).isEmpty();if(connector){parts.append(match.captured(5).toUpper());rewritten.append(match.captured(5).toUpper());}
+        offset=match.capturedEnd();
+    }
+    if(parts.isEmpty() || connector)throw VbaRuntimeError(3251,"DAO: Incomplete record ValidationRule");
+    if(renamedRule)*renamedRule=rewritten.join(' ');
+    const auto predicate="COALESCE(("+parts.join(' ')+"),0)";
+    auto message=rule.message;message.replace("'","''");
+    return "CHECK (linaccess_jet_validation("+predicate+(message.isEmpty()?QString{}:",'"+message+"'")+"))";
+}
+NativeRecordRule readNativeRecordRule(QSqlDatabase db,const QString& table) {
+    QSqlQuery query(db);if(!query.exec("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='_la_table_validation'"))queryFailure(query);
+    if(!query.next())return {};query.finish();
+    query.prepare("SELECT definition FROM main._la_table_validation WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+    if(!query.exec())queryFailure(query);if(!query.next())return {};
+    const auto stored=query.value(0).toByteArray();if(stored.size()>16000 || query.next())throw VbaRuntimeError(3251,"DAO: Invalid record validation metadata");
+    const auto o=QJsonDocument::fromJson(stored).object();if(o.value("version").toInt()!=1 || !o.value("rule").isString() || !o.value("text").isString())throw VbaRuntimeError(3251,"DAO: Invalid record validation declaration");
+    NativeRecordRule result{o.value("rule").toString(),o.value("text").toString()};checkRecordRuleText(result);
+    (void)recordValidationClause(result,recordRuleColumns(readTableSchemaColumns(db,table)));return result;
+}
+void writeNativeRecordRule(QSqlDatabase db,const QString& table,const NativeRecordRule& rule) {
+    checkRecordRuleText(rule);
+    QSqlQuery query(db);
+    if(rule.rule.isEmpty() && rule.message.isEmpty()) {
+        if(db.tables().contains("_la_table_validation")) {query.prepare("DELETE FROM main._la_table_validation WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);if(!query.exec())queryFailure(query);}
+        return;
+    }
+    if(!query.exec("CREATE TABLE IF NOT EXISTS main._la_table_validation(table_name TEXT PRIMARY KEY COLLATE NOCASE,definition TEXT NOT NULL)"))queryFailure(query);
+    query.prepare("INSERT INTO main._la_table_validation(table_name,definition) VALUES(?,?) ON CONFLICT(table_name) DO UPDATE SET definition=excluded.definition");query.addBindValue(table);
+    query.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"rule",rule.rule},{"text",rule.message}}).toJson(QJsonDocument::Compact));if(!query.exec())queryFailure(query);
+}
+void setNativeRecordRule(QSqlDatabase db,const QString& table,const NativeRecordRule& rule);
 quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QString& renamed);
 class TableDefinition final : public VbaObject, public std::enable_shared_from_this<TableDefinition> {
 public:
@@ -2867,7 +2947,7 @@ public:
         if (!valid()) throw VbaRuntimeError(3420,"DAO: TableDef is unavailable");
         const auto key=lower(name);
         if(key=="properties") {
-            static const CatalogProperties::Names names{{"Name",10},{"Attributes",4},{"Connect",10},{"SourceTableName",10},{"Updatable",1},{"RecordCount",4}};
+            static const CatalogProperties::Names names{{"Name",10},{"Attributes",4},{"Connect",10},{"SourceTableName",10},{"Updatable",1},{"RecordCount",4},{"ValidationRule",10},{"ValidationText",10}};
             return CatalogProperties::get(shared_from_this(),properties_,names,args);
         }
         if (key=="name") {
@@ -2877,6 +2957,11 @@ public:
         if(key=="updatable") {if(!args.empty()) throw VbaRuntimeError(450,"DAO: Updatable takes no arguments");return VbaValue::logical(connectionUpdatable(db_) && !aceSnapshotReadOnly(db_,name_));}
         if(key=="attributes" || key=="connect" || key=="sourcetablename") {
             if(!args.empty()) throw VbaRuntimeError(450,"DAO: Local TableDef property takes no arguments");for(const auto& column:readTableSchemaColumns(db_,name_)) if(!column.nativeAttributes || !column.required) throw VbaRuntimeError(3251,"DAO: Local TableDef declaration not proven");return key=="attributes" ? VbaValue::longInteger(0) : VbaValue::string("");
+        }
+        if(key=="validationrule" || key=="validationtext") {
+            if(!args.empty()) throw VbaRuntimeError(450,"DAO: Record validation property takes no arguments");
+            (void)recordRuleColumns(readTableSchemaColumns(db_,name_));
+            const auto value=readNativeRecordRule(db_,name_);return VbaValue::string((key=="validationrule"?value.rule:value.message).toStdString());
         }
         if(key=="recordcount") {
             if(!args.empty()) throw VbaRuntimeError(450,"DAO: RecordCount takes no arguments");
@@ -2953,6 +3038,11 @@ public:
         if(lower(name)=="name") {
             const auto scalar=scalarVbaValue(value);if(!valid()) throw VbaRuntimeError(3420,"DAO: Table identity changed while evaluating its new name");if(scalar.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null table name");auto renamed=text(scalar.asText());const auto generation=renameExistingNativeTable(db_,name_,renamed);name_=std::move(renamed);generation_=generation;fields_.reset();indexes_.reset();return;
         }
+        if(lower(name)=="validationrule" || lower(name)=="validationtext") {
+            const auto scalar=scalarVbaValue(value);if(!valid())throw VbaRuntimeError(3420,"DAO: Table changed during validation assignment");if(scalar.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"DAO: Null record validation property");
+            auto rule=readNativeRecordRule(db_,name_);if(lower(name)=="validationrule")rule.rule=text(scalar.asText()).trimmed();else rule.message=text(scalar.asText());
+            setNativeRecordRule(db_,name_,rule);return;
+        }
         if(lower(name)=="recordcount") throw VbaRuntimeError(383,"DAO: TableDef.RecordCount is read-only");
         VbaObject::assign(name,value);
     }
@@ -2986,7 +3076,7 @@ QString nativeCurrencyDefaultSql(QString token) {
 
 struct DetachedTableState {
     QSqlDatabase db;std::shared_ptr<WorkspaceState> workspace;QString name;
-    std::shared_ptr<TableDefinition> attached,existing;
+    std::shared_ptr<TableDefinition> attached,existing;NativeRecordRule recordRule;
 };
 class DetachedField final : public VbaObject,public std::enable_shared_from_this<DetachedField> {
 public:
@@ -3231,6 +3321,7 @@ public:
         if(state_->attached) return state_->attached->member(name,args);
         if(args.empty() && (key=="attributes" || key=="connect" || key=="sourcetablename")) return key=="attributes" ? VbaValue::longInteger(0) : VbaValue::string("");
         if(key=="name" && args.empty()) return VbaValue::string(state_->name.toStdString());
+        if(args.empty() && (key=="validationrule" || key=="validationtext"))return VbaValue::string((key=="validationrule"?state_->recordRule.rule:state_->recordRule.message).toStdString());
         if(key=="fields") return args.empty() ? VbaValue::reference(fields_) : fields_->member("Item",args);
         if(key=="indexes") return args.empty() ? VbaValue::reference(indexes_) : indexes_->member("Item",args);
         if(key=="createindex") {
@@ -3249,8 +3340,9 @@ public:
         throw VbaRuntimeError(3251,"DAO: Detached TableDef member unsupported");
     }
     void assign(std::string_view name,const VbaValue& raw) override {
-        state_->workspace->check();if(state_->attached) {state_->attached->assign(name,raw);return;}const auto key=lower(name);if(key!="name" && key!="attributes" && key!="connect" && key!="sourcetablename") throw VbaRuntimeError(383,"DAO: TableDef property is read-only");
+        state_->workspace->check();if(state_->attached) {state_->attached->assign(name,raw);return;}const auto key=lower(name);if(key!="name" && key!="attributes" && key!="connect" && key!="sourcetablename" && key!="validationrule" && key!="validationtext") throw VbaRuntimeError(383,"DAO: TableDef property is read-only");
         const auto value=scalarVbaValue(raw);state_->workspace->check();if(state_->attached) {state_->attached->assign(name,value);return;}if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null TableDef property");if(key=="name") {state_->name=text(value.asText());return;}
+        if(key=="validationrule" || key=="validationtext") {auto rule=state_->recordRule;if(key=="validationrule")rule.rule=text(value.asText()).trimmed();else rule.message=text(value.asText());checkRecordRuleText(rule);state_->recordRule=std::move(rule);return;}
         if(key=="attributes" ? coerceVbaModuleValue(value,"long").number!=0 : !value.asText().empty()) throw VbaRuntimeError(3251,"DAO: Linked/system TableDef creation is not implemented");
     }
     void append(QSqlDatabase db) {
@@ -3288,6 +3380,8 @@ public:
             QStringList columns;for(int i=0;i<index.columns.size();++i) columns.append(schemaJetName(index.columns[i])+(index.descending[i] ? " DESC" : " ASC"));
             definitions.append("PRIMARY KEY ("+columns.join(',')+")");
         }
+        QVector<NativeRecordRuleColumn> ruleColumns;for(const auto& field:fields_->fields_)ruleColumns.append({field->name_,field->type_,field->canonicalDate_});
+        const auto validation=recordValidationClause(state_->recordRule,ruleColumns);if(!validation.isEmpty())definitions.append(validation);
         QSqlQuery query(db);const auto savepoint="la_schema_builder_"+QUuid::createUuid().toString(QUuid::Id128);
         if(!query.exec("SAVEPOINT "+savepoint)) queryFailure(query);
         bool completed=false;const auto rollback=qScopeGuard([&] {if(!completed) {query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);}});
@@ -3307,6 +3401,7 @@ public:
         if(!query.exec("CREATE TABLE IF NOT EXISTS main._la_table_schema(table_name TEXT PRIMARY KEY,definition TEXT NOT NULL)")) queryFailure(query);
         query.prepare("INSERT INTO main._la_table_schema(table_name,definition) VALUES(?,?)");query.addBindValue(name);query.addBindValue(QJsonDocument(metadata).toJson(QJsonDocument::Compact));
         if(!query.exec()) queryFailure(query);
+        writeNativeRecordRule(db,name,state_->recordRule);
         (void)readNativeIndexCatalog(db,name);
         const auto attached=std::make_shared<TableDefinition>(db,name);
         QVector<std::shared_ptr<VbaObject>> fieldBindings,indexBindings;
@@ -3833,9 +3928,9 @@ void checkNativeForeignKeys(QSqlDatabase db) {
     QSqlQuery query(db);if(!query.exec("PRAGMA main.foreign_key_check")) queryFailure(query);
     if(query.next()) throw VbaRuntimeError(3251,"DAO: Existing rows violate a foreign-key constraint");if(query.lastError().isValid()) queryFailure(query);
 }
-void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVector<NativeRelationData>& before,const QVector<NativeRelationData>& after,const QMap<QString,NativeFieldChange>& changes={},const std::optional<QVector<AccessSourceIndex>>& replacementIndexes={},const QString& counterDestination={},const QStringList& reorderedColumns={},const QString& appendedCounter={},const QString& copyDestination={}) {
+void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVector<NativeRelationData>& before,const QVector<NativeRelationData>& after,const QMap<QString,NativeFieldChange>& changes={},const std::optional<QVector<AccessSourceIndex>>& replacementIndexes={},const QString& counterDestination={},const QStringList& reorderedColumns={},const QString& appendedCounter={},const QString& copyDestination={},const std::optional<NativeRecordRule>& replacementRule={}) {
     refuseAceSnapshotMutation(db,table);
-    if(!copyDestination.isEmpty() && (!before.isEmpty() || !after.isEmpty() || !changes.isEmpty() || replacementIndexes || !reorderedColumns.isEmpty() || !appendedCounter.isEmpty() || counterDestination!=copyDestination))
+    if(!copyDestination.isEmpty() && (!before.isEmpty() || !after.isEmpty() || !changes.isEmpty() || replacementIndexes || !reorderedColumns.isEmpty() || !appendedCounter.isEmpty() || counterDestination!=copyDestination || replacementRule))
         throw VbaRuntimeError(3251,"DAO: Standalone table copy requires unchanged native schema");
     SqliteExecutionBudget budget(db,100000000,30000);
     checkNativeForeignKeys(db);
@@ -3870,6 +3965,11 @@ void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVect
     const auto primaryClause=[](const AccessSourceIndex& index) {QStringList fields;for(int i=0;i<index.columns.size();++i) fields.append(schemaJetName(index.columns[i])+(index.descending[i] ? " DESC" : " ASC"));return "PRIMARY KEY ("+fields.join(',')+")";};
     for(const auto& index:indexes) if(index.source.kind==1) definitions.append(primaryClause(index.source));
     for(const auto& index:following) if(index.kind==1) modifiedDefinitions.append(primaryClause(index));
+    const auto currentRule=readNativeRecordRule(db,table);const auto desiredRule=replacementRule.value_or(currentRule);
+    auto beforeRuleColumns=recordRuleColumns(columns),afterRuleColumns=beforeRuleColumns;
+    for(auto& column:afterRuleColumns)if(changes.contains(column.name.toCaseFolded()) && changes.value(column.name.toCaseFolded()).type)column.type=*changes.value(column.name.toCaseFolded()).type;
+    const auto oldCheck=recordValidationClause(currentRule,beforeRuleColumns),newCheck=recordValidationClause(desiredRule,afterRuleColumns);
+    if(!oldCheck.isEmpty())definitions.append(oldCheck);if(!newCheck.isEmpty())modifiedDefinitions.append(newCheck);
     const auto makeSql=[&](const QString& target,const QVector<NativeRelationData>& relations,const QStringList& columns) {
         auto parts=columns;
         for(const auto& relation:relations) if(relation.child.compare(table,Qt::CaseInsensitive)==0 && !(relation.attributes&2)) {
@@ -3914,6 +4014,20 @@ void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVect
     checkNativeForeignKeys(db);
 }
 
+void setNativeRecordRule(QSqlDatabase db,const QString& table,const NativeRecordRule& rule) {
+    const auto workspace=workspaceState(db);const auto columns=recordRuleColumns(readTableSchemaColumns(db,table));
+    (void)recordValidationClause(rule,columns);const auto previous=readNativeRecordRule(db,table);if(previous==rule)return;
+    checkReservedCounterSchemaAction(db);NativeSchemaSettings settings(db);settings.begin(false);
+    QSqlQuery query(db);const auto savepoint="la_record_validation_"+QUuid::createUuid().toString(QUuid::Id128);
+    if(!query.exec("SAVEPOINT "+savepoint))queryFailure(query);bool completed=false;
+    const auto rollback=qScopeGuard([&]{if(!completed){query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);}});
+    if(!(readNativeRecordRule(db,table)==previous))throw VbaRuntimeError(3251,"DAO: Record validation changed before edit");
+    auto catalog=std::make_shared<NativeRelationCatalog>(db);const auto relations=catalog->read(table);
+    rebuildNativeRelationTable(db,table,relations,relations,{},{},{},{},{},{},rule);
+    writeNativeRecordRule(db,table,rule);if(!(readNativeRecordRule(db,table)==rule))throw VbaRuntimeError(3251,"DAO: Record validation metadata verification failed");
+    if(!query.exec("RELEASE "+savepoint))queryFailure(query);completed=true;
+    if(!settings.restore())throw DaoStoredSchemaChange("DAO: Record validation stored; connection settings failed to restore, reopen the project");
+}
 void appendNativeCounter(QSqlDatabase db,const QString& table,const QString& column) {
     if(!generatedAccessColumns(db,table).isEmpty()) throw VbaRuntimeError(3090,"DAO: Table already has an AutoNumber field");
     const auto normalized=column.toCaseFolded();
@@ -4016,7 +4130,7 @@ quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QSt
         const auto& index=item.source;QStringList fields;for(int i=0;i<index.columns.size();++i) fields.append(quote(index.columns[i])+(index.descending[i] ? " DESC" : " ASC"));
         if(!query.exec("DROP INDEX main."+quote(table+"_"+index.name)) || !query.exec(QString("CREATE ")+((index.flags&1) ? "UNIQUE " : "")+"INDEX main."+quote(renamed+"_"+index.name)+" ON "+quote(renamed)+" ("+fields.join(',')+")")) queryFailure(query);
     }
-    for(const auto& storage:{QString("_la_table_schema"),QString("_la_counter32_sequences"),QString("_la_counter32_steps"),QString("_la_counter_sequences")}) if(db.tables().contains(storage)) {
+    for(const auto& storage:{QString("_la_table_schema"),QString("_la_counter32_sequences"),QString("_la_counter32_steps"),QString("_la_counter_sequences"),QString("_la_table_validation")}) if(db.tables().contains(storage)) {
         query.prepare("UPDATE main."+quote(storage)+" SET table_name=? WHERE table_name=? COLLATE NOCASE");query.addBindValue(renamed);query.addBindValue(table);if(!query.exec()) queryFailure(query);if(storage=="_la_table_schema" && query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"DAO: Native table declaration changed during rename");
     }
     query.prepare("UPDATE main._la_access_indexes SET table_name=?,definition=? WHERE table_name=? COLLATE NOCASE AND definition=?");query.addBindValue(renamed);query.addBindValue(QString::fromUtf8(nextIndexes));query.addBindValue(table);query.addBindValue(previousIndexes);if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"DAO: Index metadata changed during rename");
@@ -4037,6 +4151,8 @@ TableSchemaReader renameNativeField(QSqlDatabase db,const QString& table,const T
     }
     if(renamed.compare("rowid",Qt::CaseInsensitive)==0 || renamed.compare("_rowid_",Qt::CaseInsensitive)==0 || renamed.compare("oid",Qt::CaseInsensitive)==0) throw VbaRuntimeError(3251,"DAO: Rename cannot shadow row identity");
     if(renamed==column.name) return currentNativeFieldReader(db,table);
+    auto recordRule=readNativeRecordRule(db,table);
+    if(!recordRule.rule.isEmpty()) {QString renamedRule;(void)recordValidationClause(recordRule,recordRuleColumns(columns),&renamedRule,column.name,renamed);recordRule.rule=renamedRule;}
     checkReservedCounterSchemaAction(db);NativeSchemaSettings settings(db);settings.begin(false);
     QSqlQuery query(db);const auto savepoint="la_field_rename_"+QUuid::createUuid().toString(QUuid::Id128);
     if(!query.exec("SAVEPOINT "+savepoint)) queryFailure(query);bool completed=false;const auto rollback=qScopeGuard([&] {if(!completed) {query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);}});
@@ -4061,11 +4177,13 @@ TableSchemaReader renameNativeField(QSqlDatabase db,const QString& table,const T
     }
     if(workspace->tableFieldRevisions.value(table.toCaseFolded())==std::numeric_limits<quint64>::max()) throw VbaRuntimeError(6,"DAO: Field schema revision overflow");
     if(!query.exec("ALTER TABLE main."+quote(table)+" RENAME COLUMN "+quote(column.name)+" TO "+quote(renamed))) queryFailure(query);
+    writeNativeRecordRule(db,table,recordRule);
     for(const auto& item:metadata) {query.prepare("UPDATE main."+quote(item.table)+" SET definition=? WHERE table_name=? COLLATE NOCASE AND definition=?");query.addBindValue(item.replacement);query.addBindValue(table);query.addBindValue(item.previous);if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"DAO: Rename metadata changed during write");}
     if(db.tables().contains("_la_access_relations")) for(const auto& side:{QString("parent"),QString("child")}) {
         query.prepare("UPDATE main._la_access_relations SET "+side+"_column=? WHERE "+side+"_table=? COLLATE NOCASE AND "+side+"_column=? COLLATE NOCASE");query.addBindValue(renamed);query.addBindValue(table);query.addBindValue(column.name);if(!query.exec()) queryFailure(query);
     }
     if(nativeTableValueDigest(db,table,nextNames)!=digest) throw VbaRuntimeError(3251,"DAO: Rename changed stored values/row identity");
+    if(!(readNativeRecordRule(db,table)==recordRule))throw VbaRuntimeError(3251,"DAO: Record rule rename verification failed");
     (void)readTableSchemaColumns(db,table);(void)readNativeIndexCatalog(db,table);(void)catalog->read(table);checkNativeForeignKeys(db);auto reader=currentNativeFieldReader(db,table);(void)reader();
     if(!query.exec("RELEASE "+savepoint)) queryFailure(query);completed=true;++workspace->tableFieldRevisions[table.toCaseFolded()];
     if(!settings.restore()) throw DaoStoredSchemaChange("DAO: Field rename stored; connection settings failed to restore, reopen the project");return reader;
@@ -4714,7 +4832,7 @@ QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& 
     // A deleted/recreated or externally edited name must not inherit stale
     // field/index/counter metadata, including a step on an otherwise empty
     // destination. All catalog writes below are exclusive.
-    for(const auto* storage:{"_la_table_schema","_la_access_indexes","_la_counter32_sequences","_la_counter32_steps","_la_counter_sequences"}) if(db.tables().contains(storage,Qt::CaseInsensitive)) {
+    for(const auto* storage:{"_la_table_schema","_la_access_indexes","_la_counter32_sequences","_la_counter32_steps","_la_counter_sequences","_la_table_validation"}) if(db.tables().contains(storage,Qt::CaseInsensitive)) {
         query.prepare("SELECT 1 FROM main."+quote(storage)+" WHERE table_name=? COLLATE NOCASE");query.addBindValue(destination);
         if(!query.exec()) queryFailure(query);if(query.next()) throw VbaRuntimeError(3251,"DAO: Destination has orphaned table metadata");query.finish();
     }
@@ -4779,6 +4897,7 @@ QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& 
     for(auto step=steps.cbegin();step!=steps.cend();++step) {
         query.prepare("INSERT INTO main._la_counter32_steps VALUES(?,?,?)");query.addBindValue(destination);query.addBindValue(step.key());query.addBindValue(step.value());if(!query.exec()) queryFailure(query);
     }
+    writeNativeRecordRule(db,destination,readNativeRecordRule(db,table));
     copyDatasheetPageCatalog(db,"table",table,destination);
     if(nativeTableValueDigest(db,destination,names)!=digest || nativeTableValueDigest(db,table,names)!=digest) throw VbaRuntimeError(3251,"DAO: Native table copy changed row values or identities");
     (void)readTableSchemaColumns(db,destination);(void)readNativeIndexCatalog(db,destination);verifyNativeCopyCounterTriggers(db,destination,counters);checkNativeForeignKeys(db);
@@ -4809,6 +4928,9 @@ std::optional<QString> nativeDateLiteralSql(const QString& expression) {
 }
 void changeNativeNumericFieldType(QSqlDatabase db,const QString& table,const QString& field,int type) {
     (void)updateNativeFieldPropertiesImpl(db,table,field,{{"datatype",VbaValue::longInteger(type)}});
+}
+void updateNativeTableValidation(QSqlDatabase db,const QString& table,const QString& rule,const QString& message) {
+    setNativeRecordRule(db,table,{rule.trimmed(),message});
 }
 void updateNativeFieldProperties(QSqlDatabase db,const QString& table,const QString& field,const QMap<QString,VbaValue>& properties) {
     (void)updateNativeFieldPropertiesImpl(db,table,field,properties);

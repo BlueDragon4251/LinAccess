@@ -1,6 +1,8 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_table_model.hpp"
+#include "dao_database.hpp"
+#include <QComboBox>
 #include <QTemporaryDir>
 #include <QTableView>
 #include <QMessageBox>
@@ -101,6 +103,80 @@ End
     QSqlDatabase::removeDatabase("observed-peer");QSqlDatabase::removeDatabase("observed-form");
 }
 
+static void testWholeRecordValidation(QSqlDatabase db) {
+    using namespace linaccess;
+    auto database=makeDaoDatabase(db),table=database->member("CreateTableDef",{VbaValue::string("validated_records")}).object;
+    for(const char* name:{"id","lowerbound","upperbound"}) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(4)}).object;
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));
+    index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});
+    table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+    table->assign("ValidationText",VbaValue::string("Obergrenze muss groesser sein"));
+    table->assign("ValidationRule",VbaValue::string("upperbound>lowerbound"));
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE validation_audit(event TEXT,id INT)"));
+    assert(sql.exec("INSERT INTO validated_records VALUES(1,1,3),(2,5,7)"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="validated_records"
+OrderBy ="id ASC"
+OrderByOn =-1
+AllowEdits =-1
+AllowAdditions =0
+AfterUpdate ="[Event Procedure]"
+OnCurrent ="[Event Procedure]"
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="lowerbound"
+ControlSource ="lowerbound"
+Top =400
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="upperbound"
+ControlSource ="upperbound"
+Top =800
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Form_AfterUpdate()
+CurrentDb.Execute "INSERT INTO validation_audit VALUES('saved'," & CLng(Me.id) & ")"
+End Sub
+Sub Form_Current()
+CurrentDb.Execute "INSERT INTO validation_audit VALUES('current'," & CLng(Me.id) & ")"
+End Sub
+)VBA";
+    AccessFormPreview form("Whole record rule",source,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form);auto* low=form.findChild<QLineEdit*>("access-control-lowerbound");auto* high=form.findChild<QLineEdit*>("access-control-upperbound");
+    auto* save=form.findChild<QPushButton*>("access-save-record");auto* select=form.findChild<QComboBox*>("access-record-selector");auto* status=form.findChild<QLabel*>("access-record-status");
+    assert(form.hasDataSource()&&low&&high&&save&&select&&status&&root->item("id").asNumber()==1);
+    const int firstIndex=select->currentIndex();assert(firstIndex>=0 && firstIndex+1<select->count());
+    assert(sql.exec("DELETE FROM validation_audit"));sql.finish();
+    low->setFocus();low->selectAll();QTest::keyClicks(low,"4");high->setFocus();QApplication::processEvents();
+    assert(high->hasFocus()&&form.hasUnsavedChanges()&&root->item("lowerbound").asNumber()==4);
+    QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(form.hasUnsavedChanges()&&root->item("id").asNumber()==1&&root->item("lowerbound").asNumber()==4&&status->text().contains("Obergrenze muss groesser sein"));
+    select->setCurrentIndex(firstIndex+1);QApplication::processEvents();
+    assert(form.hasUnsavedChanges()&&root->item("id").asNumber()==1&&select->currentIndex()==firstIndex);
+    assert(sql.exec("SELECT lowerbound,upperbound,(SELECT count(*) FROM validation_audit) FROM validated_records WHERE id=1")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toInt()==3&&sql.value(2).toInt()==0);sql.finish();
+    high->setFocus();high->selectAll();QTest::keyClicks(high,"6");low->setFocus();QApplication::processEvents();
+    QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(!form.hasUnsavedChanges());assert(sql.exec("SELECT lowerbound,upperbound,(SELECT count(*) FROM validation_audit WHERE event='saved' AND id=1) FROM validated_records WHERE id=1")&&sql.next()&&sql.value(0).toInt()==4&&sql.value(1).toInt()==6&&sql.value(2).toInt()==1);sql.finish();
+    select->setCurrentIndex(firstIndex+1);QApplication::processEvents();assert(root->item("id").asNumber()==2);
+    assert(sql.exec("SELECT count(*) FROM validation_audit WHERE event='current' AND id=2")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();assert(form.close());
+}
+
 static void testGoToRecordBoundaries(QSqlDatabase db) {
     using linaccess::VbaValue;
     const auto reject=[](const auto& commands,const std::vector<VbaValue>& args,int expected) {
@@ -142,6 +218,7 @@ int main(int argc,char** argv) {
     assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,label TEXT)")); assert(sql.exec("INSERT INTO records VALUES(10,'first'),(20,'second'),(30,'third')"));
     assert(sql.exec("CREATE TABLE positions(position INTEGER,type INTEGER)"));
     testNativeObservedWrites();
+    testWholeRecordValidation(db);
     testGoToRecordBoundaries(db);
     {
         const QByteArray buttons=R"FORM(Begin Form

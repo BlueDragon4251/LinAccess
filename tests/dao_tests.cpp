@@ -4017,6 +4017,64 @@ void testNativeNumericTypeChanges() {
     database->member("Execute",{VbaValue::string("UPDATE NumberTypes SET Measured=300 WHERE ID=1")});error([&] {linaccess::changeNativeNumericFieldType(db,"NumberTypes","Measured",2);},6);database->member("Execute",{VbaValue::string("UPDATE NumberTypes SET Measured=7 WHERE ID=1")});field=table->member("Fields",{VbaValue::string("Measured")}).object;field->assign("DefaultValue",VbaValue::string("0.1"));error([&] {linaccess::changeNativeNumericFieldType(db,"NumberTypes","Measured",6);},3251);field->assign("DefaultValue",VbaValue::string("7"));error([&] {database->member("Execute",{VbaValue::string("UPDATE NumberTypes SET Measured=-1")});},3317);assert(table->member("Indexes",{}).object->member("Count",{}).asNumber()==1);assert(sql.exec("SELECT value FROM _la_counter32_sequences WHERE table_name='NumberTypes'") && sql.next() && sql.value(0).toInt()==2);sql.finish();database->member("Execute",{VbaValue::string("INSERT INTO NumberTypes DEFAULT VALUES")});assert(sql.exec("SELECT ID,Measured FROM NumberTypes WHERE ID=3") && sql.next() && sql.value(1).toDouble()==7);sql.finish();
 }
 
+void testNativeRecordValidation() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-record-validation");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);auto database=makeDaoDatabase(db);
+    auto table=database->member("CreateTableDef",{VbaValue::string("Bookings")}).object;
+    const auto add=[&](const char* name,int type) {auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type)}).object;table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});};
+    add("StartDate",8);add("EndDate",8);add("MinValue",4);add("Max Value",4);
+    const auto rule="EndDate > StartDate And [Max Value]>=MinValue";
+    table->assign("ValidationText",VbaValue::string("Zeitraum oder Bereich ungueltig"));
+    table->assign("ValidationRule",VbaValue::string(rule));assert(table->member("ValidationRule",{}).asText()==rule);
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    auto execute=[&](const char* action){database->member("Execute",{VbaValue::string(action)});};
+    auto error=[](const std::function<void()>& operation,int expected,const std::string& message={}) {int n=0;std::string actual;try{operation();}catch(const VbaRuntimeError& e){n=e.number;actual=e.what();}assert(n==expected);if(!message.empty())assert(actual==message);};
+    execute("INSERT INTO Bookings VALUES(#2025-01-01#,#2025-01-02#,1,2)");
+    error([&]{execute("INSERT INTO Bookings VALUES(#2025-01-02#,#2025-01-01#,1,2)");},3317,"Zeitraum oder Bereich ungueltig");
+    error([&]{execute("INSERT INTO Bookings VALUES(#2025-01-01#,#2025-01-02#,3,2)");},3317);
+    error([&]{execute("INSERT INTO Bookings VALUES(#2025-01-01#,NULL,1,2)");},3317);
+    error([&]{table->assign("ValidationRule",VbaValue::string("MinValue>[Max Value]"));},3317);
+    assert(table->member("ValidationRule",{}).asText()==rule);
+    error([&]{table->assign("ValidationRule",VbaValue::string("StartDate>=MinValue"));},3251);
+    error([&]{table->assign("ValidationRule",VbaValue::string("MissingField>MinValue"));},3265);
+    error([&]{table->assign("ValidationRule",VbaValue::string("EndDate>StartDate; DELETE FROM Bookings"));},3251);
+    auto rows=database->member("OpenRecordset",{VbaValue::string("Bookings")}).object;
+    rows->member("MoveFirst",{});rows->member("Edit",{});rows->assignItem("Max Value",VbaValue::longInteger(0));
+    error([&]{rows->member("Update",{});},3317);assert(rows->item("Max Value").asNumber()==0);
+    rows->assignItem("Max Value",VbaValue::longInteger(3));rows->member("Update",{});rows->member("Close",{});
+    table->assign("ValidationRule",VbaValue::string("EndDate > StartDate And [Max Value]>=MinValue Or EndDate Is Null"));
+    execute("INSERT INTO Bookings VALUES(#2025-01-01#,NULL,1,2)");
+    auto field=table->member("Fields",{VbaValue::string("Max Value")}).object;field->assign("Name",VbaValue::string("UpperLimit"));
+    assert(table->member("ValidationRule",{}).asText().find("[UpperLimit]")!=std::string::npos);
+    table->assign("ValidationText",VbaValue::string("Bereich pruefen"));
+    error([&]{execute("UPDATE Bookings SET UpperLimit=0 WHERE EndDate Is Not Null");},3317,"Bereich pruefen");
+    table->assign("Name",VbaValue::string("RenamedBookings"));
+    assert(table->member("ValidationText",{}).asText()=="Bereich pruefen");
+    error([&]{execute("UPDATE RenamedBookings SET UpperLimit=0 WHERE EndDate Is Not Null");},3317);
+    assert(copyNativeTable(db,"RenamedBookings","BookingsCopy")=="BookingsCopy");
+    auto copy=database->member("TableDefs",{VbaValue::string("BookingsCopy")}).object;
+    assert(copy->member("ValidationRule",{}).asText()==table->member("ValidationRule",{}).asText());
+    error([&]{execute("UPDATE BookingsCopy SET UpperLimit=0 WHERE EndDate Is Not Null");},3317);
+    copy->assign("ValidationRule",VbaValue::string(""));
+    execute("UPDATE BookingsCopy SET UpperLimit=0");
+    assert(sql.exec("SELECT COUNT(*) FROM RenamedBookings WHERE UpperLimit>0")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+    Host host(db);const auto actual=executeVbaProcedure(R"VBA(Sub RecordValidation()
+Dim t As DAO.TableDef
+Set t=CurrentDb.TableDefs("RenamedBookings")
+If t.ValidationText<>"Bereich pruefen" Then Err.Raise 5
+On Error Resume Next
+CurrentDb.Execute "UPDATE RenamedBookings SET UpperLimit=0 WHERE EndDate Is Not Null"
+Dim validationError As Long
+validationError=Err.Number
+On Error GoTo 0
+If validationError<>3317 Then Err.Raise 5
+End Sub
+)VBA","RecordValidation",host);assert(actual.status==VbaExecutionStatus::Completed);
+    database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("BookingsCopy")});
+    database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("RenamedBookings")});
+    assert(sql.exec("SELECT COUNT(*) FROM _la_table_validation")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
+}
 void testNativeTextValidation() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-text-validation");db.setDatabaseName(":memory:");assert(db.open());
@@ -4228,6 +4286,7 @@ int main(int argc, char** argv) {
     testNativeTransferText();
     testNativeNumericTypeChanges();
     testNativeDateValidation();
+    testNativeRecordValidation();
     testNativeTextValidation();
     testNativeFieldOrder();
     testNativeNumericValidation();
