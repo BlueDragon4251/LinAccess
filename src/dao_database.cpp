@@ -787,7 +787,7 @@ public:
         }
         for(const auto& name:columns) {
             const auto key=name.toCaseFolded();
-            if(!protectedKeys.contains(key)&&!generated.contains(key)&&!binaryFieldType(data_->types.value(key)))formWritableFields_.insert(key);
+            if(!protectedKeys.contains(key)&&!generated.contains(key)&&(!binaryFieldType(data_->types.value(key))||formOwnBinaryField(name)))formWritableFields_.insert(key);
         }
         QStringList fields;for(const auto& field:columns)fields.append(quote(field));
         QVariantList bindings;const auto exact=observedRecordPredicate(fields,observed,bindings);
@@ -802,8 +802,16 @@ public:
         const auto primary=db_.primaryIndex(source_);if(primary.isEmpty())throw VbaRuntimeError(3251,"DAO: Form row addition requires a proven primary key");
         const auto generated=generatedAccessColumns(db_,source_);
         for(int i=0;i<primary.count();++i){const auto name=primary.fieldName(i);(void)column(name);formKeyNames_.append(name);formKeyFields_.append(quote(name));}
-        for(const auto& name:columns){const auto key=name.toCaseFolded();if(!generated.contains(key)&&!binaryFieldType(data_->types.value(key)))formWritableFields_.insert(key);}
+        for(const auto& name:columns){const auto key=name.toCaseFolded();if(!generated.contains(key)&&(!binaryFieldType(data_->types.value(key))||(!formKeyNames_.contains(name,Qt::CaseInsensitive)&&formOwnBinaryField(name))))formWritableFields_.insert(key);}
         member("AddNew",{});
+    }
+    // Only own native LongBinary fields may be written through this form
+    // buffer. Imported OLE/attachment storage is not inferred from BLOB.
+    bool formOwnBinaryField(const QString& name) const {
+        for(const auto& field:readTableSchemaColumns(db_,source_))
+            if(field.name.compare(name,Qt::CaseInsensitive)==0)
+                return field.nativeAttributes.has_value()&&field.sourceType==11&&field.type=="BLOB";
+        return false;
     }
     bool formFieldWritable(const QString& name) const {
         return !closed_&&((formRow_&&mode_==Mode::Edit)||(formAdding_&&mode_==Mode::Add))&&formWritableFields_.contains(name.toCaseFolded());
@@ -1423,6 +1431,8 @@ public:
             ? coerceVbaModuleValue(value,"single") : value;
     }
     void appendBinaryChunk(const QString& name,const VbaValue& argument) {
+        checkTransaction();
+        if((formRow_||formAdding_)&&!formFieldWritable(name))throw VbaRuntimeError(3164,"DAO: Direct form field is not editable");
         if(!connectionUpdatable(db_)) throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
         const auto type=fieldType(name);
         if(!binaryFieldType(type) || mode_==Mode::Browse)
@@ -1455,6 +1465,7 @@ public:
         if(chunkFields_.contains(index)) throw VbaRuntimeError(3251,"Mixed AppendChunk and binary Value assignment is unsupported");
         if(value.kind==VbaValue::Kind::ByteArray) {
             if(!binaryFieldType(type)) throw VbaRuntimeError(13,"Byte array requires a binary field");
+            if((formRow_||formAdding_)&&value.bytes.size()>16*1024*1024)throw VbaRuntimeError(3251,"Direct form binary value exceeds native buffer bound");
             if(value.bytes.size()>static_cast<std::size_t>(std::numeric_limits<qsizetype>::max()))
                 throw VbaRuntimeError(6,"Binary field length overflow");
             pending_[index]=value.bytes.empty() ? QByteArray("",0)

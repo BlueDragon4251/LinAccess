@@ -296,3 +296,31 @@ Access 2003 relationship parity. Final expanded four Release CTests passed
 in 96.21 s (mainwindow_documents 45.98, form_current_record 1.98,
 dao_execution 11.38, access_2003_layouts 36.85); all original fixture hashes
 remain unchanged.
+
+## Owned native LongBinary form recordset edits
+
+The direct scoped physical-row Edit and AddNew buffers now permit Byte() or
+Null Value assignment and Field.AppendChunk on proven own native LongBinary
+fields. A plain or imported BLOB declaration is not sufficient proof; its
+write capability remains refused, and ACE attachment sources remain outside
+the supported edit path. Existing protected-key, generator, clean-control,
+schema, exact-row and transaction guards still apply. AddNew does not permit a
+binary primary-key assignment. Direct form whole binary values and combined
+chunks share the 16 MiB per-field buffer bound. Mixing Value assignment with
+AppendChunk in one field edit refuses rather than silently replacing data.
+
+FieldSize/GetChunk retain their previously supported stored-row-only behavior.
+The separate pending Byte() buffer can be observed through Field.Value; live
+form controls and independently held snapshot clones retain the committed bytes
+until Update succeeds. CancelUpdate and failed validation or a stale peer
+observation do not write pending bytes. On successful Update, the existing
+snapshot family is refreshed with the checked committed row; AddNew preserves
+the current record and publishes LastModified.
+
+Actual native tests cover C++ DAO field assignment and genuine VBA named
+AppendChunk arguments using a Byte() from GetChunk, high and zero bytes,
+empty BLOB versus SQL Null, bound validation rollback, oversized-buffer
+refusal, mixed operations, independent peer conflict, committed clone values,
+AddNew with two chunks and bookmark navigation. An ordinary unowned BLOB
+remains unchanged while an allowed scalar edit succeeds. No new import format,
+OLE document editing, live Access 11.0 oracle or full F160 claim.

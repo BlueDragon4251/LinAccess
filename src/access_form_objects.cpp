@@ -1177,6 +1177,15 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
             auto& preview=checked();requireSnapshot(preview,snapshot_);
             const auto key=text(name).toCaseFolded();
             auto scalars=arguments;
+            if(key=="appendchunk") {
+                if(scalars.size()!=1)throw linaccess::VbaRuntimeError(450,"AppendChunk requires Val");
+                if(!preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(3251,"Form Recordset.Edit or AddNew required before AppendChunk");
+                auto editor=preview.checkedLiveRecordsetEditor();const auto field=field_->member("Name",{}).asText();
+                if(!linaccess::daoFormRowEditorFieldWritable(editor,text(field)))throw linaccess::VbaRuntimeError(3164,"Form Recordset field is not editable");
+                const auto scalar=linaccess::scalarVbaValue(scalars[0]);auto& current=checked();requireSnapshot(current,snapshot_);
+                if(current.checkedLiveRecordsetEditor()!=editor)throw linaccess::VbaRuntimeError(3420,"Form Recordset edit changed during AppendChunk");
+                return editor->member("Fields",{linaccess::VbaValue::string(field)}).object->member("AppendChunk",{scalar});
+            }
             if(key=="getchunk") {
                 if(scalars.size()!=2) throw linaccess::VbaRuntimeError(450,"GetChunk requires Offset and Bytes");
                 for(auto& argument:scalars) argument=linaccess::scalarVbaValue(argument);

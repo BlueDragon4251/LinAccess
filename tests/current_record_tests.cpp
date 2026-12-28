@@ -311,6 +311,112 @@ End Sub
     peer.close();db.close();
 }
 
+static void testNativeLiveRecordsetBinary() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-binary.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","direct-form-binary");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","direct-form-binary-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("binary_rows")}).object;
+    for(const auto& [name,type]:{std::pair{"id",4},std::pair{"qty",4},std::pair{"payload",11}}) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type)}).object;
+        if(std::string_view(name)=="id")field->assign("Attributes",VbaValue::longInteger(16));
+        if(std::string_view(name)=="qty"){field->assign("DefaultValue",VbaValue::string("1"));field->assign("ValidationRule",VbaValue::string(">=0"));}
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));
+    index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});
+    table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    assert(sql.exec("INSERT INTO binary_rows(qty,payload) VALUES(1,X'00ff42'),(2,X'0102')"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="binary_rows"
+AllowEdits =-1
+AllowAdditions =-1
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub WriteBinary()
+Dim r As DAO.Recordset, f As DAO.Field, a() As Byte, b() As Byte
+Set r=Me.Recordset
+Set f=r.Fields("payload")
+a=f.GetChunk(0,1)
+b=f.GetChunk(1,2)
+b(0)=7
+r.Edit
+f.AppendChunk Val:=a
+f.AppendChunk Val:=b
+r.Update
+If f.FieldSize<>3 Then Err.Raise 5
+End Sub
+)VBA";
+    AccessFormPreview form("direct DAO binary",source,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+    auto payload=live->member("Fields",{VbaValue::string("payload")}).object;
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Direct binary expected %d, got %d",expected,actual);assert(actual==expected);};
+    const auto read=[&](int id,const QByteArray& bytes,bool null=false){
+        other.prepare("SELECT payload,typeof(payload) FROM binary_rows WHERE id=?");other.addBindValue(id);
+        assert(other.exec()&&other.next()&&other.value(0).isNull()==null);
+        if(!null)assert(other.value(1).toString()=="blob"&&other.value(0).toByteArray()==bytes);other.finish();
+    };
+    assert(form.hasDataSource()&&root->item("id").asNumber()==1);clone->member("MoveFirst",{});
+    const auto bytes=VbaValue::byteArray({0,255,66});assert(payload->member("Value",{}).bytes==bytes.bytes&&payload->member("FieldSize",{}).asNumber()==3);
+    error(3251,[&]{payload->member("AppendChunk",{bytes});});
+    live->member("Edit",{});assert(payload->member("DataUpdatable",{}).truthy());
+    error(3251,[&]{payload->assign("Value",VbaValue::string("not bytes"));});
+    const auto excessive=VbaValue::byteArray(std::vector<unsigned char>(16*1024*1024+1,0xff));
+    error(3251,[&]{payload->assign("Value",excessive);});error(3251,[&]{payload->member("AppendChunk",{excessive});});
+    assert(payload->member("Value",{}).bytes==bytes.bytes);
+    payload->assign("Value",VbaValue::byteArray({1,0,254}));error(3251,[&]{payload->member("AppendChunk",{bytes});});
+    live->assignItem("qty",VbaValue::longInteger(-1));error(3317,[&]{live->member("Update",{});});
+    read(1,QByteArray::fromHex("00ff42"));assert(payload->member("Value",{}).bytes==VbaValue::byteArray({1,0,254}).bytes);
+    assert(clone->item("payload").bytes==bytes.bytes);live->member("CancelUpdate",{});read(1,QByteArray::fromHex("00ff42"));
+    std::vector<VbaValue> none;const auto viaVba=form.executeProcedure("WriteBinary",none);assert(viaVba.status==VbaExecutionStatus::Completed);
+    read(1,QByteArray::fromHex("000742"));assert(clone->item("payload").bytes==VbaValue::byteArray({0,7,66}).bytes);
+    live->member("Edit",{});payload->member("AppendChunk",{VbaValue::byteArray({})});
+    error(3251,[&]{payload->assign("Value",bytes);});live->member("Update",{});read(1,QByteArray("",0));
+    assert(payload->member("Value",{}).kind==VbaValue::Kind::ByteArray&&payload->member("Value",{}).bytes.empty());
+    live->member("Edit",{});payload->assign("Value",VbaValue{});live->member("Update",{});read(1,{},true);
+    assert(payload->member("Value",{}).kind==VbaValue::Kind::Null);
+    live->member("Edit",{});payload->assign("Value",bytes);
+    assert(other.exec("UPDATE binary_rows SET payload=X'99' WHERE id=1"));other.finish();
+    error(3197,[&]{live->member("Update",{});});read(1,QByteArray::fromHex("99"));live->member("CancelUpdate",{});live->member("Move",{VbaValue::longInteger(0)});
+    // AddNew uses the same scoped binary buffer; appending does not move
+    // the current form record and only the committed row is published.
+    live->member("AddNew",{});const auto id=static_cast<int>(live->item("id").asNumber());
+    payload->member("AppendChunk",{VbaValue::byteArray({0,1})});payload->member("AppendChunk",{VbaValue::byteArray({255})});
+    assert(root->item("id").asNumber()==1&&clone->member("RecordCount",{}).asNumber()==2);
+    live->member("Update",{});read(id,QByteArray::fromHex("0001ff"));assert(root->item("id").asNumber()==1&&clone->member("RecordCount",{}).asNumber()==3);
+    live->assign("Bookmark",live->member("LastModified",{}));assert(root->item("id").asNumber()==id&&payload->member("FieldSize",{}).asNumber()==3);read(2,QByteArray::fromHex("0102"));
+    clone->member("Close",{});assert(form.close());
+    // A normal BLOB declaration without owned native LongBinary metadata
+    // must not silently acquire a write capability (e.g. imported OLE).
+    assert(sql.exec("CREATE TABLE unowned_binary(id INTEGER PRIMARY KEY,qty INTEGER,payload BLOB)"));
+    assert(sql.exec("INSERT INTO unowned_binary VALUES(1,1,X'abcd')"));sql.finish();
+    auto unknownSource=source;unknownSource.replace("binary_rows","unowned_binary");
+    AccessFormPreview unknown("unowned binary",unknownSource,{},db);unknown.show();QApplication::processEvents();
+    auto unknownRoot=makePreviewFormObject(unknown),unknownLive=unknownRoot->member("Recordset",{}).object;
+    unknownLive->member("Edit",{});auto unknownPayload=unknownLive->member("Fields",{VbaValue::string("payload")}).object;
+    assert(!unknownPayload->member("DataUpdatable",{}).truthy());
+    error(3164,[&]{unknownPayload->assign("Value",bytes);});error(3164,[&]{unknownPayload->member("AppendChunk",{bytes});});
+    unknownLive->assignItem("qty",VbaValue::longInteger(2));unknownLive->member("Update",{});
+    assert(other.exec("SELECT qty,hex(payload) FROM unowned_binary WHERE id=1")&&other.next()&&other.value(0).toInt()==2&&other.value(1).toString()=="ABCD");other.finish();
+    assert(unknown.close());peer.close();db.close();
+}
+
 static void testNativeLiveRecordsetDelete() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-delete.sqlite");
@@ -576,6 +682,7 @@ int main(int argc,char** argv) {
     testNativeLiveRecordsetEdit();
     testNativeLiveRecordsetAdd();
     testNativeLiveRecordsetDelete();
+    testNativeLiveRecordsetBinary();
     testWholeRecordValidation(db);
     testGoToRecordBoundaries(db);
     {
