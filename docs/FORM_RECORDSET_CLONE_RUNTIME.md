@@ -589,3 +589,26 @@ value change, correct master save and retained child bookmark, and an
 empty linked child set. A read-only child does not become editable as a
 side effect. The original source tables and unrelated children are not
 recreated.
+
+## AddNew on a linked master
+
+The same direct physical master scope now supports DAO AddNew. If an
+existing master is selected, the current link and child snapshots remain
+selected during and after a successful append. The old linked child
+observations are checked before insertion and inside the same savepoint,
+so a master insertion trigger that transfers an observed child rolls back
+the new master and leaves the staged AddNew correctable. Explicit
+LastModified navigation selects the new master and relinks its children.
+
+An initially empty master is also supported when the proven children have
+no persisted master tuple and no visible rows. Their own AddNew is refused
+until the first master is saved; after the successful first master insert
+the normal linked source is loaded, and the child can add its first record
+with the fixed master key. Foreign/unlinked records never appear merely
+because the parent begins an addition.
+
+Actual SQL and VBA tests verify the rollback, correct append, retained old
+master/child bookmark, a second VBA AddNew, explicit new-master selection,
+and first persisted master/child records with an unrelated child preserved.
+Master deletion and complex arbitrary/nested linked sources remain outside
+this scope.

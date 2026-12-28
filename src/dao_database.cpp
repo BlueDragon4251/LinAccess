@@ -5439,8 +5439,8 @@ std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QStri
     auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,std::nullopt,true);
     recordset->beginFormRowAdd(columns,fixedFields,membershipPredicate);return recordset;
 }
-DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds) {
-    const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form add buffer required");return native->updateScopedFormRow(previousIds);
+DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds,const std::function<void()>& verifyLinkedRows) {
+    const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form add buffer required");return native->updateScopedFormRow(previousIds,verifyLinkedRows);
 }
 void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid,const QStringList& columns,const QVariantList& observed,
     const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,const QString& membershipPredicate,const QString& masterPredicate) {

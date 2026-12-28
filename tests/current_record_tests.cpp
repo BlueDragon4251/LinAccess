@@ -958,12 +958,23 @@ static void testNativeReadonlyLinkedMasterDaoEdit() {
     assert(sql.exec("INSERT INTO readonly_child VALUES('a:1',1,'O''Brien','A1'),('a:1',2,'O''Brien','A2'),('a:1',3,'other','B1')"));
     assert(sql.exec("CREATE TRIGGER readonly_master_key_move AFTER UPDATE ON readonly_master WHEN NEW.label='move link' BEGIN UPDATE readonly_master SET category='other' WHERE id=NEW.id; END"));
     assert(sql.exec("CREATE TRIGGER readonly_master_child_move AFTER UPDATE ON readonly_master WHEN NEW.label='move readonly child' BEGIN UPDATE readonly_child SET parent_code='other' WHERE k='a:1' AND n=2; END"));
+    assert(sql.exec("CREATE TRIGGER readonly_master_insert_move AFTER INSERT ON readonly_master WHEN NEW.label='insert moves child' BEGIN UPDATE readonly_child SET parent_code='other' WHERE k='a:1' AND n=2; END"));
     assert(sql.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));sql.finish();
     const QJsonObject childDef{{"table","readonly_child"},{"fields",QJsonArray{"k","n","parent_code","note"}}};
     sql.prepare("INSERT INTO _la_objects VALUES('form','Readonly child',?)");sql.addBindValue(QString::fromUtf8(QJsonDocument(childDef).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
     const QJsonObject linked{{"type","Subform"},{"name","ReadonlyLinked"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","Readonly child"},{"link_master_field","category"},{"link_child_field","parent_code"}};
     const auto packet=nativeStoredForm("Readonly master form",QJsonObject{{"table","readonly_master"},{"fields",QJsonArray{"id","category","label"}},{"controls",QJsonArray{linked}}},db);
-    AccessFormPreview parent(packet.name,packet.layout,packet.code,db);parent.show();QApplication::processEvents();
+    const QByteArray code=R"VBA(Sub AddMasterViaVba()
+Dim r As DAO.Recordset
+Set r=Me.Recordset
+r.AddNew
+r!id=5
+r!category="vba"
+r!label="VBA master added"
+r.Update
+End Sub
+)VBA";
+    AccessFormPreview parent(packet.name,packet.layout,code,db);parent.show();QApplication::processEvents();
     auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-ReadonlyLinked"));auto* select=parent.findChild<QComboBox*>("access-record-selector");
     assert(child&&child->hasDataSource()&&select&&select->currentIndex()==1);
     auto parentRoot=makePreviewFormObject(parent),master=parentRoot->member("Recordset",{}).object,childRoot=makePreviewFormObject(*child),live=childRoot->member("Recordset",{}).object;
@@ -986,7 +997,49 @@ static void testNativeReadonlyLinkedMasterDaoEdit() {
     assert(master->item("id").asNumber()==3&&live->member("RecordCount",{}).asNumber()==0);
     master->member("Edit",{});master->assignItem("label",VbaValue::string("empty parent saved"));master->member("Update",{});
     assert(other.exec("SELECT label FROM readonly_master WHERE id=3")&&other.next()&&other.value(0).toString()=="empty parent saved");other.finish();
-    assert(live->member("RecordCount",{}).asNumber()==0&&parent.close());peer.close();db.close();
+    assert(live->member("RecordCount",{}).asNumber()==0);
+    // Appending a master preserves the presently selected master and its
+    // children. A trigger must not transfer the old child rowset as a
+    // side effect of the new master insertion.
+    select->setCurrentIndex(1);QApplication::processEvents();master=parentRoot->member("Recordset",{}).object;live=childRoot->member("Recordset",{}).object;
+    live->member("FindFirst",{VbaValue::string("n=2")});const auto beforeAddChild=live->member("Bookmark",{});
+    master->member("AddNew",{});master->assignItem("id",VbaValue::longInteger(4));master->assignItem("category",VbaValue::string("new"));master->assignItem("label",VbaValue::string("insert moves child"));
+    error(3197,[&]{master->member("Update",{});});
+    assert(other.exec("SELECT (SELECT count(*) FROM readonly_master WHERE id=4),(SELECT count(*) FROM readonly_child WHERE n=2 AND parent_code='O''Brien')")&&other.next()&&other.value(0).toInt()==0&&other.value(1).toInt()==1);other.finish();
+    assert(parentRoot->item("id").asNumber()==1&&live->item("n").asNumber()==2);
+    master->assignItem("label",VbaValue::string("new master saved"));master->member("Update",{});
+    assert(parentRoot->item("id").asNumber()==1&&master->member("RecordCount",{}).asNumber()==4&&live->member("Bookmark",{}).bytes==beforeAddChild.bytes&&live->item("n").asNumber()==2);
+    const auto newBookmark=master->member("LastModified",{});
+    std::vector<VbaValue> args;assert(parent.executeProcedure("AddMasterViaVba",args).status==VbaExecutionStatus::Completed);
+    assert(parentRoot->item("id").asNumber()==1&&master->member("RecordCount",{}).asNumber()==5&&live->item("n").asNumber()==2);
+    master->assign("Bookmark",newBookmark);live=childRoot->member("Recordset",{}).object;
+    assert(parentRoot->item("id").asNumber()==4&&live->member("RecordCount",{}).asNumber()==0&&parent.close());
+    assert(other.exec("SELECT label FROM readonly_master WHERE id=5")&&other.next()&&other.value(0).toString()=="VBA master added");other.finish();peer.close();db.close();
+}
+
+static void testNativeLinkedDaoFirstMaster() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("first-linked-master.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","first-linked-master");db.setDatabaseName(path);assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE first_master(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(sql.exec("CREATE TABLE first_child(id INTEGER PRIMARY KEY,parent_id INTEGER NOT NULL,note TEXT)"));
+    assert(sql.exec("INSERT INTO first_child VALUES(99,999,'foreign row')"));
+    assert(sql.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));sql.finish();
+    const QJsonObject childDef{{"table","first_child"},{"fields",QJsonArray{"id","parent_id","note"}},{"form_options",NativeFormOptions{true,true,true,false}.definition()}};
+    sql.prepare("INSERT INTO _la_objects VALUES('form','First child',?)");sql.addBindValue(QString::fromUtf8(QJsonDocument(childDef).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    const QJsonObject linked{{"type","Subform"},{"name","FirstLinked"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","First child"},{"link_master_field","id"},{"link_child_field","parent_id"},{"link_edit_existing",true},{"link_add_new",true},{"link_delete_existing",true}};
+    const auto packet=nativeStoredForm("First master form",QJsonObject{{"table","first_master"},{"fields",QJsonArray{"id","label"}},{"controls",QJsonArray{linked}}},db);
+    AccessFormPreview parent(packet.name,packet.layout,packet.code,db);parent.show();QApplication::processEvents();
+    auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-FirstLinked"));assert(parent.hasDataSource()&&child&&child->hasDataSource());
+    auto parentRoot=makePreviewFormObject(parent),master=parentRoot->member("Recordset",{}).object,childRoot=makePreviewFormObject(*child),live=childRoot->member("Recordset",{}).object;
+    assert(master->member("RecordCount",{}).asNumber()==0&&live->member("RecordCount",{}).asNumber()==0);
+    int rejected=0;try{live->member("AddNew",{});}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+    master->member("AddNew",{});master->assignItem("id",VbaValue::longInteger(10));master->assignItem("label",VbaValue::string("first master"));
+    assert(live->member("RecordCount",{}).asNumber()==0&&sql.exec("SELECT count(*) FROM first_master")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
+    master->member("Update",{});assert(master->member("RecordCount",{}).asNumber()==1&&parentRoot->item("id").asNumber()==10);
+    live=childRoot->member("Recordset",{}).object;assert(live->member("RecordCount",{}).asNumber()==0);
+    live->member("AddNew",{});assert(live->item("parent_id").asNumber()==10);live->assignItem("id",VbaValue::longInteger(1));live->assignItem("note",VbaValue::string("first linked row"));live->member("Update",{});
+    assert(childRoot->item("id").asNumber()==1&&sql.exec("SELECT parent_id,note FROM first_child ORDER BY id")&&sql.next()&&sql.value(0).toInt()==10&&sql.value(1).toString()=="first linked row"&&sql.next()&&sql.value(0).toInt()==999&&sql.value(1).toString()=="foreign row"&&!sql.next());sql.finish();assert(parent.close());db.close();
 }
 
 static void testNativeLiveRecordsetDelete() {
@@ -1314,6 +1367,7 @@ int main(int argc,char** argv) {
     testNativeFullQueryRecordsetLifecycle();
     testNativeLinkedDaoRecordsetEdit();
     testNativeReadonlyLinkedMasterDaoEdit();
+    testNativeLinkedDaoFirstMaster();
     testWholeRecordValidation(db);
     testWholeRecordCalendarValidation(db);
     testGoToRecordBoundaries(db);
