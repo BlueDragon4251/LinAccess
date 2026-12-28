@@ -588,6 +588,79 @@ End Sub
     hiddenRoot->member("Requery",{});assert(hiddenLive->member("RecordCount",{}).asNumber()==1);assert(hiddenForm.close());peer.close();db.close();
 }
 
+static void testNativeParameterizedQueryRecordsetEdit() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-parameter-query.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","direct-param-form");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","direct-param-form-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("CREATE TABLE dao_params(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS,qty INTEGER,note TEXT)"));
+    assert(sql.exec("INSERT INTO dao_params VALUES(1,9007199254740993,2,'first'),(2,9007199254740992,1,'neighbor'),(3,9223372036854775807,3,'O''Brien'),(4,NULL,0,'null')"));sql.finish();
+    const auto packetFor=[&](const QString& name,const QString& source,const QJsonArray& fields){
+        return nativeStoredForm(name,QJsonObject{{"table",source},{"fields",fields},{"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);
+    };
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Direct parameters expected %d, got %d",expected,actual);assert(actual==expected);};
+    const auto verify=[&](int id,int quantity,const QVariant& amount,const QString& note) {
+        other.prepare("SELECT qty,amount,note FROM dao_params WHERE id=?");other.addBindValue(id);
+        assert(other.exec()&&other.next()&&other.value(0).toInt()==quantity&&other.value(1)==amount&&other.value(2).toString()==note);other.finish();
+    };
+    const QString moneySql="PARAMETERS minimum Currency; SELECT note AS [Label],amount AS [Cost],id AS [Key] FROM dao_params WHERE amount>=minimum ORDER BY id";
+    const auto moneyPacket=packetFor("Parameterized Currency DAO",moneySql,QJsonArray{"Label","Cost","Key"});
+    const auto moneyPlan=compileAccessQuery(moneySql);
+    NativeDocumentParameters moneyParams{moneyPlan.source,{{"minimum",QStringLiteral("900719925474.0993")}}};
+    {
+        AccessFormPreview unavailable(moneyPacket.name,moneyPacket.layout,moneyPacket.code,db);
+        assert(!unavailable.hasDataSource()&&unavailable.dataSourceErrorNumber()==3061);assert(unavailable.close());
+    }
+    {
+        AccessFormPreview money(moneyPacket.name,moneyPacket.layout,moneyPacket.code,db,nullptr,false,{}, {},0,-1,{},moneyParams);
+        money.show();QApplication::processEvents();auto root=makePreviewFormObject(money),live=root->member("Recordset",{}).object;
+        assert(money.hasDataSource()&&live->member("RecordCount",{}).asNumber()==2);
+        live->member("FindFirst",{VbaValue::string("Key=1")});assert(live->item("Cost").currencyUnits==9007199254740993LL);
+        live->member("Edit",{});live->assignItem("Label",VbaValue::string("currency saved"));live->assignItem("Cost",VbaValue::currency(9007199254740992LL));
+        error(3251,[&]{live->member("Update",{});});verify(1,2,QVariant::fromValue(9007199254740993LL),"first");
+        assert(live->item("Cost").currencyUnits==9007199254740992LL&&root->item("Label").asText()=="first");
+        live->assignItem("Cost",VbaValue::currency(9007199254740993LL));live->member("Update",{});
+        verify(1,2,QVariant::fromValue(9007199254740993LL),"currency saved");verify(2,1,QVariant::fromValue(9007199254740992LL),"neighbor");
+        assert(root->item("Label").asText()=="currency saved");assert(money.close());
+    }
+    {
+        auto nullParams=moneyParams;nullParams.values["minimum"]=QVariant{};
+        AccessFormPreview empty(moneyPacket.name,moneyPacket.layout,moneyPacket.code,db,nullptr,false,{}, {},0,-1,{},nullParams);
+        auto live=makePreviewFormObject(empty)->member("Recordset",{}).object;
+        assert(empty.hasDataSource()&&live->member("RecordCount",{}).asNumber()==0);
+        error(3251,[&]{live->member("Edit",{});});assert(empty.close());
+    }
+    const QString textSql="PARAMETERS wanted Text; SELECT id,qty,note FROM dao_params WHERE note=wanted";
+    const auto textPacket=packetFor("Parameterized text DAO",textSql,QJsonArray{"id","qty","note"});
+    const auto textPlan=compileAccessQuery(textSql);NativeDocumentParameters textParams{textPlan.source,{{"wanted",QStringLiteral("O'Brien")}}};
+    AccessFormPreview textForm(textPacket.name,textPacket.layout,textPacket.code,db,nullptr,false,{}, {},0,-1,{},textParams);textForm.show();QApplication::processEvents();
+    auto textRoot=makePreviewFormObject(textForm),textLive=textRoot->member("Recordset",{}).object;
+    assert(textForm.hasDataSource()&&textLive->member("RecordCount",{}).asNumber()==1&&textRoot->item("id").asNumber()==3);
+    textLive->member("Edit",{});textLive->assignItem("qty",VbaValue::longInteger(6));textLive->assignItem("note",VbaValue::string("other"));
+    error(3251,[&]{textLive->member("Update",{});});verify(3,3,QVariant::fromValue(9223372036854775807LL),"O'Brien");
+    textLive->assignItem("note",VbaValue::string("O'Brien"));textLive->member("Update",{});verify(3,6,QVariant::fromValue(9223372036854775807LL),"O'Brien");assert(textForm.close());
+    const QString integerSql="PARAMETERS minimum Long; SELECT note AS [qty],id AS [Key] FROM dao_params WHERE qty>=minimum ORDER BY dao_params.qty DESC";
+    const auto integerPacket=packetFor("Parameterized integer DAO",integerSql,QJsonArray{"qty","Key"});
+    const auto integerPlan=compileAccessQuery(integerSql);NativeDocumentParameters integerParams{integerPlan.source,{{"minimum",2}}};
+    const QByteArray code=R"VBA(Sub ParameterEdit()
+Dim r As DAO.Recordset
+Set r=Me.Recordset
+r.Edit
+r.Fields("qty").Value="parameter saved"
+r.Update
+End Sub
+)VBA";
+    AccessFormPreview integer(integerPacket.name,integerPacket.layout,code,db,nullptr,false,{}, {},0,-1,{},integerParams);integer.show();QApplication::processEvents();
+    auto integerRoot=makePreviewFormObject(integer),integerLive=integerRoot->member("Recordset",{}).object;
+    assert(integer.hasDataSource()&&integerLive->member("RecordCount",{}).asNumber()==2);
+    integerLive->member("FindFirst",{VbaValue::string("Key=1")});
+    std::vector<VbaValue> none;const auto viaVba=integer.executeProcedure("ParameterEdit",none);assert(viaVba.status==VbaExecutionStatus::Completed);
+    verify(1,2,QVariant::fromValue(9007199254740993LL),"parameter saved");
+    verify(2,1,QVariant::fromValue(9007199254740992LL),"neighbor");verify(3,6,QVariant::fromValue(9223372036854775807LL),"O'Brien");
+    assert(integerRoot->item("qty").asText()=="parameter saved"&&integer.close());peer.close();db.close();
+}
+
 static void testNativeLiveRecordsetDelete() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-delete.sqlite");
@@ -855,6 +928,7 @@ int main(int argc,char** argv) {
     testNativeLiveRecordsetDelete();
     testNativeLiveRecordsetBinary();
     testNativeLiveQueryRecordsetEdit();
+    testNativeParameterizedQueryRecordsetEdit();
     testWholeRecordValidation(db);
     testGoToRecordBoundaries(db);
     {

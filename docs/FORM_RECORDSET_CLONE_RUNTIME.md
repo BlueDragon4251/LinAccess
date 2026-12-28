@@ -397,3 +397,24 @@ numeric qty supplies the WHERE and ORDER BY. Triggers changing that hidden
 field cause the same rollback; normal alias text update succeeds. A stale
 physical row no longer satisfying WHERE refuses Edit, and actual Requery
 returns the new membership. No live Access 11.0 oracle or full F160 claim.
+
+## Proven parameterized query form edits
+
+The direct scoped query Edit/Update can also use the existing manually bound
+typed query parameter contract. It does not substitute undeclared values:
+the loaded query definition and its parameter source/values are re-proved by
+the existing query-write proof, including when rebuilding the physical sort
+field mapping. The resulting exact checked predicate is used by the same
+pre-edit and post-trigger membership checks. Missing or unsupported bindings
+remain refused; a Null parameter producing no matching row cannot be edited.
+Additional form-level filter/order overlays and query AddNew/Delete remain
+outside the supported direct scope.
+
+Actual DAO/form tests cover exact Currency parameter comparisons for adjacent
+values beyond Double precision, atomic refusal of a one-tick predicate exit,
+successful corrected update and unchanged excluded neighbor. A quoted Text
+parameter allows a qualifying integer update but refuses changing the matching
+text to a nonmatching value. An integer parameter with a hidden physical
+predicate/sort column whose name collides with a visible Text alias supports
+genuine VBA through that alias, preserving the physical numeric field and
+other rows. No live Access 11.0 oracle or complete F160 claim.

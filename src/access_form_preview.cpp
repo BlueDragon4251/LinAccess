@@ -747,8 +747,8 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
         throw VbaRuntimeError(2501,"Save or undo the form's control draft before editing its Recordset");
     checkPhysicalRecordSource();
     if(layout_.nativeQueryUpdateOnly) {
-        if(recordParameters_||filterOn_||orderByOn_)
-            throw VbaRuntimeError(3251,"Form DAO query edit requires a non-parameterized source without additional form filter/order");
+        if(filterOn_||orderByOn_)
+            throw VbaRuntimeError(3251,"Form DAO query edit requires a source without additional form filter/order");
         (void)liveRecordsetPhysicalOrder();
     }
     QSqlQuery schema(db_);
@@ -766,7 +766,7 @@ void AccessFormPreview::beginLiveRecordsetEdit() {
     QStringList stableSortFields;
     if(layout_.nativeQueryUpdateOnly&&!queryWriteOrdering_.isEmpty()) {
         QVector<QPair<int,Qt::SortOrder>> sort;QVector<linaccess::AccessQueryColumn> projection;QString predicate;
-        const auto table=linaccess::editableAccessQueryTable(db_,queryWriteSql_,&predicate,&sort,&projection);
+        const auto table=linaccess::editableAccessQueryTable(db_,queryWriteSql_,&predicate,&sort,&projection,recordParameters_?&recordParameters_->values:nullptr);
         if(table!=physicalFormTable_||predicate!=queryWritePredicate_)throw VbaRuntimeError(3420,"Form query sort source changed");
         const auto schema=db_.record(table);
         for(const auto& item:sort) {
