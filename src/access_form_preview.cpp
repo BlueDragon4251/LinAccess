@@ -713,8 +713,8 @@ QVector<int> AccessFormPreview::liveRecordsetPhysicalOrder() const {
         return order;
     }
     const auto physical=db_.record(physicalFormTable_);
-    if(queryWriteVisibleFields_!=dataColumns_||queryWritePhysicalFields_.size()!=physical.count()||dataColumns_.size()!=physical.count())
-        throw linaccess::VbaRuntimeError(3251,"Form DAO query edit requires the complete physical projection");
+    if(queryWriteVisibleFields_!=dataColumns_||queryWritePhysicalFields_.size()!=dataColumns_.size()||dataColumns_.isEmpty()||dataColumns_.size()>physical.count())
+        throw linaccess::VbaRuntimeError(3251,"Form DAO query edit requires a proven physical projection");
     QSet<int> seen;
     for(int i=0;i<physical.count();++i) {
         int position=-1;
@@ -722,9 +722,13 @@ QVector<int> AccessFormPreview::liveRecordsetPhysicalOrder() const {
             if(queryWritePhysicalFields_[at].compare(physical.fieldName(i),Qt::CaseInsensitive)==0) {
                 if(position>=0)throw linaccess::VbaRuntimeError(3251,"Form DAO query projection is ambiguous");position=at;
             }
-        if(position<0||seen.contains(position))throw linaccess::VbaRuntimeError(3251,"Form DAO query projection is incomplete");
-        seen.insert(position);order.append(position);
+        if(position>=0) {
+            if(seen.contains(position))throw linaccess::VbaRuntimeError(3251,"Form DAO query projection is ambiguous");
+            seen.insert(position);
+        }
+        order.append(position);
     }
+    if(seen.size()!=dataColumns_.size())throw linaccess::VbaRuntimeError(3251,"Form DAO query projection is incomplete");
     return order;
 }
 void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit) const {
@@ -758,8 +762,8 @@ void AccessFormPreview::beginLiveRecordsetEdit() {
     checkLiveRecordsetEditSource(false,true);const auto snapshot=recordsetSnapshot();const auto position=currentRecordIndex_;
     bool valid=false;const auto id=rowIds_.at(position-1).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3251,"Form row identity unavailable");
     const auto order=liveRecordsetPhysicalOrder();QStringList fields;QVariantList observed;
-    for(const int visible:order){fields.append(physicalFormField(dataColumns_[visible]));observed.append(recordRows_.at(position-1).at(visible));}
-    auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed);
+    for(const int visible:order)if(visible>=0){fields.append(physicalFormField(dataColumns_[visible]));observed.append(recordRows_.at(position-1).at(visible));}
+    auto editor=linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly);
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=false;
 }
 void AccessFormPreview::beginLiveRecordsetAdd() {
@@ -785,8 +789,8 @@ void AccessFormPreview::updateLiveRecordsetEdit() {
         const auto physical=linaccess::updateDaoFormRowEditor(editor);
         // The scoped DAO editor has already checked exact projection, keys,
         // identity and result size before commit. Map back to visible order.
-        row=physical;
-        for(int i=0;i<order.size();++i)row[order[i]]=physical[i];
+        row=recordRows_.at(index-1);
+        for(int i=0;i<order.size();++i)if(order[i]>=0)row[order[i]]=physical[i];
     }
     // DAO's physical Update has finished successfully, so never allow it
     // to be replayed as a pending draft if a UI refresh subsequently fails.

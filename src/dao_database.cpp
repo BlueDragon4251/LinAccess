@@ -798,27 +798,36 @@ public:
         for (qsizetype i=0;i<data_->rows.size();++i) data_->bookmarks.append(data_->nextBookmark++);
         data_->cursors.insert(this);
     }
-    void beginFormRowEdit(const QStringList& columns,const QVariantList& observed) {
+    void beginFormRowEdit(const QStringList& columns,const QVariantList& observed,bool allowProjection=false) {
         if(!formRow_ || data_->rows.size()!=1 || data_->ids.size()!=1 || data_->ids.first().toLongLong()!=*formRow_ ||
-           columns!=data_->columns || observed.size()!=columns.size() || !data_->attachmentOrigins.isEmpty())
+           (!allowProjection&&columns!=data_->columns) || columns.isEmpty() || observed.size()!=columns.size() || !data_->attachmentOrigins.isEmpty())
             throw VbaRuntimeError(3197,"DAO: Form row observation is unavailable or changed");
+        // The form observed only its projected fields. Capture the hidden
+        // physical values at Edit, then prove this entire mixed baseline
+        // against the same row. Only projected fields are writable.
+        auto baseline=data_->rows.first();QSet<int> visible;
+        for(int i=0;i<columns.size();++i) {
+            const int at=column(columns[i]);
+            if(visible.contains(at))throw VbaRuntimeError(3251,"DAO: Form projection repeats a physical field");
+            visible.insert(at);baseline[at]=observed[i];
+        }
         const auto primary=db_.primaryIndex(source_);if(primary.isEmpty())throw VbaRuntimeError(3251,"DAO: Form row edit requires a proven primary key");
         const auto generated=generatedAccessColumns(db_,source_);QSet<QString> protectedKeys;
         for(int i=0;i<primary.count();++i) {
             const auto field=primary.fieldName(i);const auto at=column(field);
-            if(observed[at].isNull())throw VbaRuntimeError(3251,"DAO: Form row primary key value unavailable");
-            protectedKeys.insert(field.toCaseFolded());formKeyNames_.append(field);formKeyFields_.append(quote(field));formKeyValues_.append(observed[at]);
+            if(!visible.contains(at)||baseline[at].isNull())throw VbaRuntimeError(3251,"DAO: Form row primary key value unavailable");
+            protectedKeys.insert(field.toCaseFolded());formKeyNames_.append(field);formKeyFields_.append(quote(field));formKeyValues_.append(baseline[at]);
         }
         for(const auto& name:columns) {
             const auto key=name.toCaseFolded();
             if(!protectedKeys.contains(key)&&!generated.contains(key)&&(!binaryFieldType(data_->types.value(key))||formOwnBinaryField(name)))formWritableFields_.insert(key);
         }
-        QStringList fields;for(const auto& field:columns)fields.append(quote(field));
-        QVariantList bindings;const auto exact=observedRecordPredicate(fields,observed,bindings);
+        QStringList fields;for(const auto& field:data_->columns)fields.append(quote(field));
+        QVariantList bindings;const auto exact=observedRecordPredicate(fields,baseline,bindings);
         QSqlQuery proof(db_);if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+exact))queryFailure(proof);
         proof.addBindValue(*formRow_);for(const auto& binding:bindings)proof.addBindValue(binding);
         if(!proof.exec())queryFailure(proof);if(!proof.next())throw VbaRuntimeError(3197,"DAO: Form row changed before Edit; refresh first");
-        proof.finish();member("Edit",{});pending_=observed;editObservation_->values=observed;data_->rows[0]=observed;
+        proof.finish();member("Edit",{});pending_=baseline;editObservation_->values=baseline;data_->rows[0]=baseline;
     }
     void beginFormRowAdd(const QStringList& columns) {
         if(!formAdding_||!data_->rows.isEmpty()||columns!=data_->columns||!data_->attachmentOrigins.isEmpty())
@@ -5258,9 +5267,9 @@ QStringList renameNativeQueryAndDirectSources(QSqlDatabase db,const QString& old
     QStringList repaired;native->renameOwned(VbaValue::string(newName.toStdString()),&repaired);return repaired;
 }
 std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QString& table,qlonglong rowid,
-    const QStringList& columns,const QVariantList& observed) {
+    const QStringList& columns,const QVariantList& observed,bool allowProjection) {
     auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,rowid);
-    recordset->beginFormRowEdit(columns,observed);return recordset;
+    recordset->beginFormRowEdit(columns,observed,allowProjection);return recordset;
 }
 bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);return native&&native->formFieldWritable(field);

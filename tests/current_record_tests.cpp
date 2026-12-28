@@ -497,9 +497,8 @@ End Sub
     read(8,9007199254740995LL,"vba label");assert(root->item("Label").asText()=="vba label");
     assert(other.exec("SELECT amount,qty,note FROM dao_query_rows WHERE id=2")&&other.next()&&other.value(0).toLongLong()==20001&&other.value(1).toInt()==2&&other.value(2).toString()=="other");other.finish();
     assert(form.close());clone->member("Close",{});
-    for(const auto& select:{source+" WHERE id=1",source+" ORDER BY id",QString("SELECT id AS [Key], note AS [Label] FROM dao_query_rows")}) {
-        const auto restrictedFields=select.startsWith("SELECT id")?QJsonArray{"Key","Label"}:fields;
-        auto restricted=packetFor("Restricted query",select,restrictedFields);
+    for(const auto& select:{source+" WHERE id=1",source+" ORDER BY id"}) {
+        auto restricted=packetFor("Restricted query",select,fields);
         AccessFormPreview refusal(restricted.name,restricted.layout,restricted.code,db);refusal.show();QApplication::processEvents();
         assert(refusal.hasDataSource());auto cursor=makePreviewFormObject(refusal)->member("Recordset",{}).object;
         error(3251,[&]{cursor->member("Edit",{});});
@@ -520,7 +519,44 @@ End Sub
     error(3420,[&]{savedLive->member("Update",{});});read(8,9007199254740995LL,"vba label");
     assert(other.exec("SELECT note FROM alternate_query_rows WHERE id=1")&&other.next()&&other.value(0).toString()=="untouched");other.finish();
     savedLive->member("CancelUpdate",{});saved->assign("SQL",VbaValue::string(source.toStdString()));savedRoot->member("Requery",{});
-    assert(savedForm.close());peer.close();db.close();
+    assert(savedForm.close());
+    // A partial projection must never populate hidden columns with Null,
+    // a default, stale form data or values from a different row.
+    assert(sql.exec("ALTER TABLE dao_query_rows ADD COLUMN payload BLOB"));
+    assert(sql.exec("UPDATE dao_query_rows SET payload=X'00ff42' WHERE id=1"));sql.finish();
+    const auto partial=packetFor("Partial alias DAO query","SELECT note AS [qty],id AS [Key] FROM dao_query_rows",QJsonArray{"qty","Key"});
+    const QByteArray partialCode=R"VBA(Sub EditCollidingAlias()
+Dim r As DAO.Recordset
+Set r=Me.Recordset
+r.Edit
+r.Fields("qty").Value="vba partial"
+r.Update
+End Sub
+)VBA";
+    AccessFormPreview partialForm(partial.name,partial.layout,partialCode,db);partialForm.show();QApplication::processEvents();
+    auto partialRoot=makePreviewFormObject(partialForm),partialLive=partialRoot->member("Recordset",{}).object,partialClone=partialRoot->member("RecordsetClone",{}).object;
+    assert(partialForm.hasDataSource());partialLive->member("FindFirst",{VbaValue::string("Key=1")});partialClone->member("FindFirst",{VbaValue::string("Key=1")});
+    // Hidden fields edited before Edit are read fresh and preserved.
+    assert(other.exec("UPDATE dao_query_rows SET qty=11,amount=9007199254740997 WHERE id=1"));other.finish();
+    partialLive->member("Edit",{});error(3164,[&]{partialLive->assignItem("Key",VbaValue::longInteger(3));});
+    error(3265,[&]{partialLive->member("Fields",{VbaValue::string("amount")});});
+    partialLive->assignItem("qty",VbaValue::string("partial edit"));
+    partialLive->member("Update",{});read(11,9007199254740997LL,"partial edit");
+    assert(partialRoot->item("Key").asNumber()==1&&partialRoot->item("qty").asText()=="partial edit"&&partialClone->item("qty").asText()=="partial edit");
+    assert(other.exec("SELECT hex(payload) FROM dao_query_rows WHERE id=1")&&other.next()&&other.value(0).toString()=="00FF42");other.finish();
+    // A hidden-field change after Edit invalidates the whole observation.
+    partialLive->member("Edit",{});partialLive->assignItem("qty",VbaValue::string("conflict"));
+    assert(other.exec("UPDATE dao_query_rows SET qty=12,payload=X'0099' WHERE id=1"));other.finish();
+    error(3197,[&]{partialLive->member("Update",{});});read(12,9007199254740997LL,"partial edit");
+    assert(other.exec("SELECT hex(payload) FROM dao_query_rows WHERE id=1")&&other.next()&&other.value(0).toString()=="0099");other.finish();
+    partialLive->member("CancelUpdate",{});partialRoot->member("Requery",{});
+    partialLive->member("FindFirst",{VbaValue::string("Key=1")});
+    const auto collisionResult=partialForm.executeProcedure("EditCollidingAlias",none);assert(collisionResult.status==VbaExecutionStatus::Completed);
+    read(12,9007199254740997LL,"vba partial");
+    assert(other.exec("SELECT hex(payload) FROM dao_query_rows WHERE id=1")&&other.next()&&other.value(0).toString()=="0099");other.finish();
+    assert(partialRoot->item("qty").asText()=="vba partial");assert(partialForm.close());partialClone->member("Close",{});
+    error(3251,[&]{(void)packetFor("Missing primary key","SELECT note AS [Label] FROM dao_query_rows",QJsonArray{"Label"});});
+    peer.close();db.close();
 }
 
 static void testNativeLiveRecordsetDelete() {

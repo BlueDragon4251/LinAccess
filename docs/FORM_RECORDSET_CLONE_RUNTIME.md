@@ -352,3 +352,24 @@ forms refuse the scope. Changing the saved query source to a different
 physical table during a pending edit refuses Update with 3420, changes neither
 table and permits CancelUpdate/Requery. Full F160/Access 2003 parity and
 general projected/linked queries remain open.
+
+## Partial physical query projections
+
+The unordered, unfiltered, nonparameterized query-edit slice also accepts
+distinct physical subsets that include every primary-key field. Visible
+fields are anchored to their actual form-loaded values, while the isolated
+physical DAO editor captures unprojected values freshly at Edit. Before any
+buffer is opened the exact complete baseline is checked against the same
+physical row. The existing Update guard proves that full baseline again and
+assigns only changed, projected, non-key fields. Hidden changes before Edit
+are preserved; a conflicting hidden change after Edit returns 3197 without
+writing the pending buffer. The resulting row is projected back to the same
+visible order with no hidden data inserted into the form or clone.
+
+Actual partial alias tests preserve the exact hidden Currency, integer and
+BLOB data across independent peer changes, reject missing primary keys and
+absent/readonly fields, and distinguish a visible Text alias named qty from
+the hidden physical numeric qty. A genuine VBA Fields("qty").Value assignment
+changes only physical note, not the hidden qty, with Currency and byte
+observations unchanged. Filtered, ordered, parameterized, linked queries and
+query AddNew/Delete remain outside this scoped direct edit path.
