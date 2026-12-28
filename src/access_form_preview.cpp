@@ -748,7 +748,7 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
     if(formRecordsetDeletedOrdinal_)throw VbaRuntimeError(3167,"Current form Recordset row was deleted");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||(!adding&&!layout_.allowEdits)||(adding&&!layout_.allowAdditions)||
-       !directTable_||layout_.dataEntry||(linkedSubform_&&((adding&&!linkedSubform_->addNew)||(!adding&&!queryEdit)||!linkedSubform_->editExisting||!linkedValue_))||!subforms_.isEmpty()||dataTruncated_||
+       !directTable_||layout_.dataEntry||(linkedSubform_&&((adding&&!linkedSubform_->addNew)||(!adding&&!queryEdit&&!linkedSubform_->deleteExisting)||!linkedSubform_->editExisting||!linkedValue_))||!subforms_.isEmpty()||dataTruncated_||
        currentRecordIndex_<0||(!adding&&currentRecordIndex_==0)||(adding&&currentRecordIndex_==0&&!recordRows_.isEmpty())||
        currentRecordIndex_>recordRows_.size()||rowIds_.size()!=recordRows_.size()||saving_||loading_||navigating_||
        refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
@@ -769,8 +769,8 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
             // projection: all physical fields, unaliased and in order, and
             // no query predicate. A query ORDER BY only determines the
             // current snapshot; DAO AddNew appends until Requery.
-            const bool linkedAdd=adding&&linkedSubform_&&linkedSubform_->addNew&&linkedValue_;
-            if((!linkedAdd&&(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_))||
+            const bool linkedWrite=linkedSubform_&&linkedValue_&&((adding&&linkedSubform_->addNew)||(!adding&&linkedSubform_->deleteExisting));
+            if((!linkedWrite&&(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_))||
                queryWritePhysicalFields_!=dataColumns_||queryWriteVisibleFields_!=dataColumns_||
                order.size()!=dataColumns_.size())
                 throw VbaRuntimeError(3251,"Form DAO query AddNew/Delete requires full unfiltered physical fields");
@@ -898,7 +898,19 @@ void AccessFormPreview::deleteLiveRecordsetCurrent() {
     if(!layout_.allowDeletions)throw VbaRuntimeError(2046,"Form Recordset deletion is disabled");
     checkLiveRecordsetEditSource();const int index=currentRecordIndex_;const auto snapshot=recordsetSnapshot();
     bool valid=false;const auto id=rowIds_.at(index-1).toLongLong(&valid);if(!valid)throw VbaRuntimeError(3251,"Form row identity unavailable");
-    linaccess::deleteDaoFormRow(db_,physicalFormTable_,id,dataColumns_,recordRows_.at(index-1),rowIds_,recordRows_);
+    QString masterPredicate,membershipPredicate;
+    if(linkedSubform_) {
+        const auto& link=*linkedSubform_;QStringList masterPredicates;
+        if(!linkedValue_||linkedValue_->size()!=link.pairs.size())throw VbaRuntimeError(3420,"Linked DAO master proof unavailable");
+        for(int i=0;i<link.pairs.size();++i) {
+            const auto& pair=link.pairs[i];auto literal=linkedValue_->at(i).toString();
+            if(pair.text){literal.replace("'","''");literal="'"+literal+"'";}
+            masterPredicates.append(sqlIdentifier(pair.master)+" COLLATE BINARY IS "+literal);
+        }
+        masterPredicate="EXISTS(SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+masterPredicates.join(" AND ")+")";
+        membershipPredicate=queryWritePredicate_.isEmpty()?masterPredicate:"("+queryWritePredicate_+") AND "+masterPredicate;
+    }
+    linaccess::deleteDaoFormRow(db_,physicalFormTable_,id,dataColumns_,recordRows_.at(index-1),rowIds_,recordRows_,membershipPredicate,masterPredicate);
     // Keep an explicit deleted cursor position, not a different stored row
     // or the new-entry slot. The next actual navigation clears the marker.
     recordRows_.removeAt(index-1);rowIds_.removeAt(index-1);formRecordsetDeletedOrdinal_=index;currentRecordIndex_=-1;

@@ -517,3 +517,27 @@ master switches retain distinct child memberships. The composite quoted
 text/integer master fixture also prepopulates both link components and
 verifies the exact stored tuple. No complete Access 2003 positioning/event
 parity is claimed.
+
+## Linked child Delete
+
+An explicitly deletion-enabled native linked flat child also supports
+direct DAO Recordset.Delete with its full checked physical projection.
+The selected child is proven to belong to the persisted master before the
+isolated Delete; after deletion and its triggers, the same master tuple
+must still exist independently (including deleting its last child). Every
+other cached child must retain the exact original physical row/primary
+key tuple AND still satisfy the mandatory link. Deleting the master
+refuses with 3251, and removing or moving a surviving cached child
+refuses with 3197. Both roll back before publication. Successful Delete
+retains the existing deleted cursor marker instead of implicitly moving
+to another row or to a new-entry slot.
+
+Actual linked-form tests delete a child via genuine VBA and verify the
+deleted cursor and clone behavior, reject an AFTER DELETE trigger that
+moves another linked child to a different master, reject deletion of the
+master by another trigger, and delete the last child of an otherwise
+persisted master with actual Requery BOF/EOF and unchanged other
+membership. The quoted composite text/integer master fixture also deletes
+its newly inserted child while retaining both masters and the other
+master's child. This is a scoped programmatic DAO operation, not a claim
+of full Access UI Delete event or positioning parity.

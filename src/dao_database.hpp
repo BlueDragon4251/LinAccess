@@ -30,7 +30,8 @@ std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QStri
     const QMap<QString,QVariant>& fixedFields={},const QString& membershipPredicate={});
 DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds);
 void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid,const QStringList& columns,const QVariantList& observed,
-    const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows);
+    const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,
+    const QString& membershipPredicate={},const QString& masterPredicate={});
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
                                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids={},
                                         const QString& physicalMetadataSource={},const QStringList& physicalMetadataFields={});

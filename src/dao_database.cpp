@@ -916,7 +916,7 @@ public:
         }
         DaoFormAddedRow result{id,data_->rows.first()};if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;return result;
     }
-    void deleteScopedFormRow(const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows) {
+    void deleteScopedFormRow(const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,const QString& masterPredicate={}) {
         checkTransaction();if(!formRow_||mode_!=Mode::Browse||data_->cursors.size()!=1)throw VbaRuntimeError(3251,"DAO: No direct form row deletion source");
         if(loadedIds.size()!=loadedRows.size()||loadedIds.isEmpty()||loadedIds.size()>10000)throw VbaRuntimeError(3251,"DAO: Form deletion membership unavailable");
         QSet<qlonglong> seen;for(const auto& item:loadedIds){bool valid=false;const auto id=item.toLongLong(&valid);if(!valid||seen.contains(id))throw VbaRuntimeError(3251,"DAO: Form deletion requires unique loaded identities");seen.insert(id);}
@@ -937,12 +937,18 @@ public:
         // other loaded row still has its original exact physical/key tuple
         // before publishing, otherwise roll back the whole deletion.
         SqliteExecutionBudget budget(db_);
+        if(!masterPredicate.isEmpty()) {
+            if(!proof.exec("SELECT 1 WHERE "+masterPredicate))queryFailure(proof);
+            if(!proof.next())throw VbaRuntimeError(3251,"DAO: Linked master unavailable after Delete; rolled back");
+            proof.finish();
+        }
+        const auto membership=formMembershipPredicate_.isEmpty()?QString{}:" AND ("+formMembershipPredicate_+")";
         for(qsizetype i=0;i<loadedIds.size();++i) {
             const auto id=loadedIds[i].toLongLong();if(id==*formRow_)continue;
             const auto& row=loadedRows[i];if(row.size()!=data_->columns.size())throw VbaRuntimeError(3251,"DAO: Form loaded projection unavailable");
             QVariantList keys,bindings;for(const auto& name:formKeyNames_){const auto value=row.value(column(name));if(value.isNull())throw VbaRuntimeError(3251,"DAO: Form loaded primary key unavailable");keys.append(value);}
             const auto predicate=observedRecordPredicate(formKeyFields_,keys,bindings);
-            if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+predicate))queryFailure(proof);
+            if(!proof.prepare("SELECT 1 FROM main."+quote(source_)+" WHERE "+data_->rowIdentity+"=?"+predicate+membership))queryFailure(proof);
             proof.addBindValue(id);for(const auto& value:bindings)proof.addBindValue(value);if(!proof.exec())queryFailure(proof);
             if(!proof.next()){if(proof.lastError().isValid())queryFailure(proof);throw VbaRuntimeError(3197,"DAO: Another loaded form row was deleted or rekeyed; Delete rolled back");}
             proof.finish();
@@ -5321,9 +5327,10 @@ DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,c
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form add buffer required");return native->updateScopedFormRow(previousIds);
 }
 void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid,const QStringList& columns,const QVariantList& observed,
-    const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows) {
+    const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,const QString& membershipPredicate,const QString& masterPredicate) {
     auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,rowid);
-    recordset->beginFormRowEdit(columns,observed);recordset->member("CancelUpdate",{});recordset->deleteScopedFormRow(loadedIds,loadedRows);
+    recordset->beginFormRowEdit(columns,observed,!membershipPredicate.isEmpty(),membershipPredicate);
+    recordset->member("CancelUpdate",{});recordset->deleteScopedFormRow(loadedIds,loadedRows,masterPredicate);
 }
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
                                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,const QString& physicalMetadataSource,const QStringList& physicalMetadataFields) {
