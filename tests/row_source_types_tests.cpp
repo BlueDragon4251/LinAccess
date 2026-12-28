@@ -555,6 +555,36 @@ End Sub
         int recordsetError=0;try{pick->member("Recordset",{});}catch(const VbaRuntimeError& failure){recordsetError=failure.number;}assert(recordsetError==3251);
         assert(!controlForm.hasUnsavedChanges()&&controlForm.close());
     }
+    // Query-backed ListBox can represent a genuinely large result while
+    // refusing either bounded resource limit before changing its live model.
+    assert(query.exec("CREATE TABLE large_list_source(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(query.exec("WITH RECURSIVE seq(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM seq WHERE id<65535) INSERT INTO large_list_source SELECT id,'item' FROM seq"));query.finish();
+    const QByteArray largeSource=R"FORM(Begin Form
+Begin Section
+Begin ListBox
+Name ="large"
+RowSourceType ="Table/Query"
+RowSource ="SELECT id,label FROM large_list_source WHERE id<=15000 ORDER BY id"
+ColumnCount =2
+ColumnHeads =-1
+Width =3000
+Height =900
+End
+End
+End
+)FORM";
+    AccessFormPreview large("large bounded ListBox",largeSource,{},db);
+    auto largeControl=makePreviewFormObject(large)->objectMember("large",{}).object;
+    auto* largeView=large.findChild<QTreeView*>("access-control-large");assert(largeView);
+    assert(largeControl->member("ListCount",{}).asNumber()==15001&&largeView->model()->rowCount()==15000);
+    assert(largeControl->member("ItemData",{VbaValue::longInteger(14999)}).asNumber()==15000);
+    QPointer<QAbstractItemModel> priorModel=largeView->model();
+    const auto priorSource=largeControl->member("RowSource",{}).asText();
+    number=0;try{largeControl->assign("RowSource",VbaValue::string("SELECT id,label FROM large_list_source ORDER BY id"));}catch(const VbaRuntimeError& error){number=error.number;}
+    assert(number==3035&&priorModel&&largeView->model()==priorModel&&largeControl->member("RowSource",{}).asText()==priorSource);
+    number=0;try{largeControl->assign("ColumnCount",VbaValue::longInteger(40));}catch(const VbaRuntimeError& error){number=error.number;}
+    assert(number==3035&&largeView->model()==priorModel&&largeControl->member("ColumnCount",{}).asNumber()==2&&largeControl->member("ListCount",{}).asNumber()==15001&&!large.hasUnsavedChanges());
+    assert(large.close());
     testCurrencyRowSources(db);
     testCustomListCallbacks(db);
 }

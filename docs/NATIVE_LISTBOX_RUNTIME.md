@@ -42,3 +42,9 @@ exact Windows click/validation/focus order, all row-limit/locale semantics,
 background styling, accessibility and real window-manager/print fidelity remain
 open. Native reports share the visible read-only view; this does not prove full
 Access report pagination or printing compatibility.
+
+The original receipt-search form requires more than 10,000 rows. The
+[query-backed ListBox extension](ORIGINAL_RECEIPT_SEARCH.md) raises this
+bounded native limit with a row/cell cap, typed hidden fields, and actual
+original Kassa search evidence. ComboBox and other row-source limits
+are unchanged.

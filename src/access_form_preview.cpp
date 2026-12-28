@@ -4121,7 +4121,16 @@ void AccessFormPreview::requeryControl(std::string_view name) {
                 result.columns=QStringList{"Field"};
                 for (const auto& name:linaccess::accessQueryColumns(db_,plan)) result.rows.append(QVariantList{name});
             } else result = linaccess::executeAccessQueryPlan(db_,plan,linaccess::bindAccessQueryParameters(plan,{}));
-            if (result.rows.size()>10000) throw linaccess::VbaRuntimeError(3035,"Control row limit exceeded");
+            // The original receipt-search ListBox can exceed ten thousand
+            // rows. Keep query-backed list boxes bounded by both row count
+            // and actual source/display cells; no truncation or hidden tail.
+            // ComboBox, value-list, callback and Field List limits are unchanged.
+            if(list && !fields) {
+                const auto maxColumns=qMax<qsizetype>(result.columns.size(),control.columnCount);
+                constexpr qsizetype maxListRows=65534,maxListCells=500000;
+                if(result.rows.size()>maxListRows||maxColumns<1||result.rows.size()>maxListCells/maxColumns)
+                    throw linaccess::VbaRuntimeError(3035,"Native query ListBox row/cell limit exceeded");
+            } else if(result.rows.size()>10000) throw linaccess::VbaRuntimeError(3035,"Control row limit exceeded");
         }
         if (control.boundColumn<0 || control.columnCount<1 || control.columnCount>255 || (!result.columns.empty() && control.boundColumn>result.columns.size()))
             throw linaccess::VbaRuntimeError(5,"Invalid row source column configuration");

@@ -1,5 +1,6 @@
 #include "vba_debugger.hpp"
 #include "access_form_preview.hpp"
+#include "access_list_box.hpp"
 #include "original_bound_value.hpp"
 #include "access_format.hpp"
 #include "access_form_objects.hpp"
@@ -31,6 +32,7 @@
 #include <QMenu>
 #include <QToolBar>
 #include <QTimer>
+#include <QTest>
 #include <QApplication>
 #include <QMessageBox>
 #include <QRegularExpression>
@@ -561,6 +563,97 @@ void testOriginalTextAlignment(const QDir&,const QJsonArray&);
 void testOriginalForeColor(const QDir&,const QJsonArray&);
 void testOriginalBackgrounds(const QDir&,const QJsonArray&);
 void testOriginalOpenReport(const QDir&,const QJsonArray&,QSqlDatabase);
+
+void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,QSqlDatabase db) {
+    const auto readArtifact=[&](const QString& kind,const QString& name){
+        QByteArray bytes;for(const auto& item:objects){
+            const auto artifact=item.toObject();
+            if(artifact["kind"].toString()!=kind||artifact["name"].toString()!=name)continue;
+            assert(bytes.isEmpty());QFile source(directory.filePath(artifact["file"].toString()));
+            assert(source.open(QIODevice::ReadOnly));bytes=source.readAll();
+            assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
+        }
+        assert(!bytes.isEmpty());return bytes;
+    };
+    std::vector<linaccess::VbaValue> noArguments;
+    // The original receipt-search form lists actual invoice detail
+    // records, exceeding the earlier arbitrary 10,000-row list limit.
+    // Compare its unmodified DataSearch SQL and native widget against
+    // an independent physical grouped join count, without printing row contents.
+    const auto searchLayout=readArtifact("form","frm_mehrereKriterienReDruck");
+    const auto searchCode=readArtifact("vba","Form_frm_mehrereKriterienReDruck");
+    const QString physicalJoin=" FROM tblRechnungskopf h LEFT JOIN tblBuchungstyp b ON b.BuTyp_ID=h.BuTyp LEFT JOIN tblAdressen a ON a.AdressenID_P=h.Adressen_ID INNER JOIN tblRechnungenDetails d ON d.ReNr=h.ReNr INNER JOIN tblArtikel i ON i.ArtikelNr=d.ArtikelNr";
+    // The original saved query GROUP BY collapses equal detail tuples.
+    // The customer's displayed name is determined by its unique address ID;
+    // check that dependency rather than relying on the translated IIf.
+    QSqlQuery addressProof(db);
+    assert(addressProof.exec("SELECT count(*) FROM (SELECT AdressenID_P FROM tblAdressen GROUP BY AdressenID_P HAVING count(*)>1)")&&addressProof.next()&&addressProof.value(0).toInt()==0);addressProof.finish();
+    const QString groups=" GROUP BY h.Datum,h.Adressen_ID,h.ReNr,h.BuTyp,b.Art,h.Summe,h.gegeben,h.[zurück],d.ArtikelNr,d.Bezeichnung,d.Preis,d.Menge,i.STGNr";
+    const auto invoiceCount=[&](const QString& filter=QString{},const QString& value=QString{}){
+        QSqlQuery check(db);assert(check.prepare("SELECT count(*) FROM (SELECT 1"+physicalJoin+filter+groups+")"));
+        if(!filter.isEmpty())check.addBindValue(value);assert(check.exec()&&check.next());return check.value(0).toLongLong();
+    };
+    const auto initialRows=invoiceCount();assert(initialRows>10000&&initialRows<=65534);
+    int searchDialogs=0;QTimer dismissSearch;dismissSearch.setInterval(1);
+    QObject::connect(&dismissSearch,&QTimer::timeout,[&]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){++searchDialogs;const auto code=QRegularExpression("^[ ]*([0-9]{1,6})\\b").match(box->text());std::cerr<<"Receipt search dialog numeric code="<<(code.hasMatch()?code.captured(1).toInt():0)<<"\n";box->accept();}});
+    dismissSearch.start();
+    AccessFormPreview search("frm_mehrereKriterienReDruck",searchLayout,searchCode,db);
+    search.show();QApplication::setActiveWindow(&search);QApplication::processEvents();
+    auto searchRoot=makePreviewFormObject(search);
+    auto searchList=searchRoot->objectMember("lst_search",{}).object;
+    auto* list=dynamic_cast<AccessListBox*>(search.findChild<QTreeView*>("access-control-lst_search"));
+    const auto openedSearch=search.eventResult("OnOpen");
+    std::cerr<<"Original receipt search: source rows="<<initialRows<<", displayed="<<(list?list->rowCount():-1)<<", dialogs="<<searchDialogs<<", open status="<<(openedSearch?static_cast<int>(openedSearch->status):-1)<<", open error="<<(openedSearch?openedSearch->errorNumber:0)<<", open line="<<(openedSearch?openedSearch->line:0)<<", list error="<<(list?list->property("la_rows_error").toInt():0)<<"\n";
+    assert(openedSearch&&openedSearch->status==linaccess::VbaExecutionStatus::Completed&&searchDialogs==0&&list&&list->rowCount()==initialRows);
+    assert(searchList->member("ColumnCount",{}).asNumber()==4&&searchList->member("ListCount",{}).asNumber()==initialRows+1);
+    assert(searchList->member("ColumnWidths",{}).asText()=="3cm; 6cm; 6cm; 10cm"&&list->model()->columnCount()==4);
+    const auto* bon=search.findChild<QPushButton*>("access-control-SF_ReNrSearchPrintout");
+    const auto* a4=search.findChild<QPushButton*>("access-control-SF_ReNrSearchPrintout2");
+    assert(bon&&a4&&!bon->isHidden()&&a4->isHidden());
+    auto option=searchRoot->objectMember("Rahmen31",{}).object;
+    option->assign("Value",linaccess::VbaValue::integer(2));
+    const auto printChoice=search.executeProcedure("Form_Current",noArguments);
+    assert(printChoice.status==linaccess::VbaExecutionStatus::Completed&&bon->isHidden()&&!a4->isHidden());
+    QString invoice;
+    for(int row=0;row<list->rowCount();++row){
+        const auto candidate=list->rowValues(row).value(0).toString();
+        if(QRegularExpression("^[0-9]+$").match(candidate).hasMatch()){invoice=candidate;break;}
+    }
+    assert(!invoice.isEmpty());
+    const auto filteredRows=invoiceCount(" WHERE CAST(h.ReNr AS TEXT) LIKE ?","%"+invoice+"%");
+    assert(filteredRows>0&&filteredRows<initialRows);
+    // The current original layout has no btn_Search control. Use its
+    // real bound Feld3 AfterUpdate event rather than inventing a button.
+    auto* filterEdit=search.findChild<QLineEdit*>("access-control-Feld3");
+    auto* nextEdit=search.findChild<QLineEdit*>("access-control-Feld4");assert(filterEdit&&nextEdit);
+    filterEdit->setFocus();QApplication::processEvents();filterEdit->selectAll();QTest::keyClicks(filterEdit,invoice);
+    nextEdit->setFocus();QApplication::processEvents();
+    const auto searchUpdate=search.eventResult("control:Feld3:AfterUpdate");
+    assert(searchUpdate&&searchUpdate->status==linaccess::VbaExecutionStatus::Completed);
+    std::cerr<<"Original receipt search filter: expected="<<filteredRows<<", displayed="<<list->rowCount()<<", dialogs="<<searchDialogs<<"\n";
+    assert(searchDialogs==0&&list->rowCount()==filteredRows&&searchList->member("ListCount",{}).asNumber()==filteredRows+1);
+    for(int row=0;row<list->rowCount();++row)assert(list->rowValues(row).value(0).toString().contains(invoice));
+    assert(!search.hasUnsavedChanges()&&invoiceCount()==initialRows&&search.close());dismissSearch.stop();
+}
+
+void testReceiptSearchOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
+    QTemporaryDir temporary;assert(temporary.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","original-receipt-search-focused");db.setDatabaseName(temporary.filePath("copy.linaccess"));assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));
+    QFile source(mdb);assert(source.open(QIODevice::ReadOnly));QCryptographicHash hash(QCryptographicHash::Sha256);assert(hash.addData(&source));const auto expected=hash.result().toHex();source.close();
+    for(const auto* name:{"tblRechnungskopf","tblBuchungstyp","tblAdressen","tblRechnungenDetails","tblArtikel"})
+        assert(linaccess::importJet4Table(db,mdb,name,name,false,expected)>0);
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,status TEXT,format TEXT)"));
+    for(const auto& item:objects){const auto artifact=item.toObject();
+        if(artifact["kind"]!="query"||artifact["name"]!="qryRechnungenSearchPrint")continue;
+        QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
+        assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
+        assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES(?,?,?)"));
+        query.addBindValue(artifact["kind"].toString());query.addBindValue(artifact["name"].toString());query.addBindValue(bytes);assert(query.exec());query.finish();
+    }
+    testOriginalReceiptSearch(directory,objects,db);
+    db.close();
+}
 
 void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     QTimer acknowledge;
@@ -1446,7 +1539,9 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             assert(widget&&widget->isEnabled()==expected&&widget->isHidden()!=expected);
         }
         assert(countArticles()==before&&article.close());
+
     }
+    testOriginalReceiptSearch(directory,objects,db);
     testOriginalTextAlignment(directory,objects);
     testOriginalForeColor(directory,objects);
     testOriginalBackgrounds(directory,objects);
