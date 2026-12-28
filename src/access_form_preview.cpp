@@ -748,11 +748,45 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
     if(formRecordsetDeletedOrdinal_)throw VbaRuntimeError(3167,"Current form Recordset row was deleted");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||(!adding&&!layout_.allowEdits)||(adding&&!layout_.allowAdditions)||
-       !directTable_||layout_.dataEntry||(linkedSubform_&&((adding&&!linkedSubform_->addNew)||(!adding&&!queryEdit&&!linkedSubform_->deleteExisting)||!linkedSubform_->editExisting||!linkedValue_))||!subforms_.isEmpty()||dataTruncated_||
+       !directTable_||layout_.dataEntry||(linkedSubform_&&((adding&&!linkedSubform_->addNew)||(!adding&&!queryEdit&&!linkedSubform_->deleteExisting)||!linkedSubform_->editExisting||!linkedValue_))||dataTruncated_||
        currentRecordIndex_<0||(!adding&&currentRecordIndex_==0)||(adding&&currentRecordIndex_==0&&!recordRows_.isEmpty())||
        currentRecordIndex_>recordRows_.size()||rowIds_.size()!=recordRows_.size()||saving_||loading_||navigating_||
        refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
         throw VbaRuntimeError(3251,"Direct form Recordset edit requires a clean writable physical-source form");
+    if(!subformErrors_.isEmpty())throw VbaRuntimeError(3251,"Form DAO edit requires every linked child to be available");
+    if(!subforms_.isEmpty()) {
+        // Only a clean existing direct physical master with complete
+        // writable linked child projections is admitted by this scope.
+        // Master AddNew/Delete, readonly queries and nested links remain
+        // separate operations with independent reconciliation requirements.
+        if(adding||!queryEdit||layout_.nativeQueryUpdateOnly||linkedSubform_||filterOn_||orderByOn_)
+            throw VbaRuntimeError(3251,"DAO master form edit requires a direct unfiltered existing master row");
+        for(const auto& child:subforms_) {
+            if(!child||!child->linkedSubform_||!child->linkedSubform_->editExisting||!child->linkedValue_||
+               !child->subforms_.isEmpty()||!child->subformErrors_.isEmpty()||!child->opened_||child->closed_||child->closing_||
+               child->openCancelled_||!child->dataSourceAvailable_||child->dataTruncated_||child->formRecordsetDeletedOrdinal_||
+               !child->layout_.nativeQueryUpdateOnly||child->filterOn_||child->orderByOn_||
+               child->queryWritePhysicalFields_!=child->dataColumns_||child->queryWriteVisibleFields_!=child->dataColumns_||
+               child->rowIds_.size()!=child->recordRows_.size()||child->dataColumns_.isEmpty())
+                throw VbaRuntimeError(3251,"DAO master edit requires proven complete linked child rowsets");
+            if(child->dirty_||child->formRecordsetEditor_||child->insertionStarted_||!child->pendingControls_.isEmpty()||
+               !child->bufferedTextControls_.isEmpty()||!child->recordFieldEdits_.isEmpty()||child->saving_||child->loading_||
+               child->navigating_||child->recordCommandRunning_||!child->validatingControl_.isEmpty())
+                throw VbaRuntimeError(2501,"Complete the linked child draft before editing or updating the master Recordset");
+            const auto& link=*child->linkedSubform_;
+            const auto verified=linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField,true,link.addNew,link.deleteExisting);
+            if(link.masterTable!=physicalFormTable_||link.childTable!=child->physicalFormTable_||link.querySource!=child->layout_.recordSource||
+               verified.querySource!=link.querySource||verified.pairs!=link.pairs||child->linkedValue_->size()!=link.pairs.size()||
+               db_.record(link.childTable).count()!=child->dataColumns_.size())
+                throw VbaRuntimeError(3420,"Linked master/child source changed; reopen the form");
+            for(int i=0;i<link.pairs.size();++i) {
+                const auto& pair=link.pairs[i];const int field=columnIndex(pair.master,dataColumns_);
+                if(field<0)throw VbaRuntimeError(3420,"Linked master key unavailable");
+                const auto key=linaccess::checkedLinkedMasterValue(recordRows_.at(currentRecordIndex_-1).value(field),pair.text);
+                if(!key||*key!=child->linkedValue_->at(i))throw VbaRuntimeError(3420,"Linked child no longer belongs to the current master");
+            }
+        }
+    }
     if(adding&&(filterOn_||orderByOn_||recordRows_.size()>=10000))
         throw VbaRuntimeError(3251,"Direct form Recordset AddNew requires an unfiltered unordered bounded form source");
     if(dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
@@ -865,7 +899,46 @@ void AccessFormPreview::updateLiveRecordsetEdit() {
     linaccess::DaoFormAddedRow added;QVariantList row;
     if(adding)added=linaccess::updateDaoFormRowAdder(editor,rowIds_);
     else {
-        const auto physical=linaccess::updateDaoFormRowEditor(editor);
+        std::function<void()> verifyChildren;
+        if(!subforms_.isEmpty())verifyChildren=[this] {
+            using linaccess::VbaRuntimeError;
+            // Use the child's existing full physical projection, captured
+            // linked tuple and immutable row identities, not a second VBA
+            // event or guessed query. Both the pre-update and in-savepoint
+            // proof must see the same cached rows and membership.
+            for(const auto& child:subforms_) {
+                const auto& link=*child->linkedSubform_;
+                QHash<qlonglong,int> positions;for(int i=0;i<child->rowIds_.size();++i){
+                    bool valid=false;const auto id=child->rowIds_[i].toLongLong(&valid);
+                    if(!valid||positions.contains(id)||child->recordRows_[i].size()!=child->dataColumns_.size())
+                        throw VbaRuntimeError(3420,"Linked child row identity unavailable");
+                    positions.insert(id,i);
+                }
+                QStringList fields{sqlIdentifier(child->physicalRowIdentity())},predicates;
+                for(const auto& name:child->queryWritePhysicalFields_)fields.append(sqlIdentifier(name));
+                for(const auto& pair:link.pairs)predicates.append(sqlIdentifier(pair.child)+" COLLATE BINARY IS ?");
+                linaccess::SqliteExecutionBudget budget(db_);QSqlQuery proof(db_);
+                if(!proof.prepare("SELECT "+fields.join(',')+" FROM main."+sqlIdentifier(link.childTable)+" WHERE "+predicates.join(" AND ")+" LIMIT 10001"))
+                    throw VbaRuntimeError(3146,"Linked child observation unavailable");
+                for(const auto& key:*child->linkedValue_)proof.addBindValue(key);
+                if(!proof.exec())throw VbaRuntimeError(3146,"Linked child observation failed");
+                QSet<qlonglong> seen;
+                while(proof.next()){
+                    bool valid=false;const auto id=proof.value(0).toLongLong(&valid);
+                    if(!valid||!positions.contains(id)||seen.contains(id))throw VbaRuntimeError(3197,"Linked children changed; master Update rolled back");
+                    seen.insert(id);const auto& observed=child->recordRows_[positions.value(id)];
+                    for(int column=0;column<observed.size();++column){
+                        const auto actual=proof.value(column+1),expected=observed[column];
+                        if(actual.isNull()!=expected.isNull()||(!actual.isNull()&&(actual.metaType()!=expected.metaType()||actual!=expected)))
+                            throw VbaRuntimeError(3197,"Linked child values changed; master Update rolled back");
+                    }
+                }
+                if(proof.lastError().isValid())throw VbaRuntimeError(3146,"Linked child observation interrupted");
+                if(seen.size()!=positions.size())throw VbaRuntimeError(3197,"Linked child membership changed; master Update rolled back");
+            }
+        };
+        if(verifyChildren)verifyChildren();
+        const auto physical=linaccess::updateDaoFormRowEditor(editor,verifyChildren);
         // The scoped DAO editor has already checked exact projection, keys,
         // identity and result size before commit. Map back to visible order.
         row=recordRows_.at(index-1);
@@ -3505,7 +3578,7 @@ void AccessFormPreview::checkPhysicalRecordSource(bool forceLinkedDaoProof) cons
         if(verified.querySource!=link.querySource || verified.pairs!=link.pairs)throw linaccess::VbaRuntimeError(3420,"Linked key definition changed; reopen the parent");
         const AccessFormPreview* parent=nullptr;for(auto* widget=parentWidget();widget;widget=widget->parentWidget())if((parent=dynamic_cast<const AccessFormPreview*>(widget)))break;
         if(!parent || !parent->dataSourceAvailable_ || parent->layout_.recordSource.trimmed()!=link.masterTable || !linkedValue_)throw linaccess::VbaRuntimeError(3420,"Linked master is unavailable");
-        if(forceLinkedDaoProof&&(parent->dirty_||parent->formRecordsetEditor_||parent->insertionStarted_||!parent->pendingControls_.isEmpty()||!parent->bufferedTextControls_.isEmpty()||!parent->recordFieldEdits_.isEmpty()))
+        if(parent->formRecordsetEditor_||(forceLinkedDaoProof&&(parent->dirty_||parent->insertionStarted_||!parent->pendingControls_.isEmpty()||!parent->bufferedTextControls_.isEmpty()||!parent->recordFieldEdits_.isEmpty())))
             throw linaccess::VbaRuntimeError(2501,"Complete the master form draft before DAO child editing");
         const int row=parent->currentRecordIndex_-1;
         if(row<0 || row>=parent->recordRows_.size())throw linaccess::VbaRuntimeError(3420,"Linked master is not persisted");

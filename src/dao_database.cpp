@@ -892,7 +892,7 @@ public:
     bool formFieldWritable(const QString& name) const {
         return !closed_&&((formRow_&&mode_==Mode::Edit)||(formAdding_&&mode_==Mode::Add))&&formWritableFields_.contains(name.toCaseFolded());
     }
-    DaoFormAddedRow updateScopedFormRow(const QVector<QVariant>& previousIds={}) {
+    DaoFormAddedRow updateScopedFormRow(const QVector<QVariant>& previousIds={},const std::function<void()>& verifyLinkedRows={}) {
         checkTransaction();const bool adding=formAdding_&&mode_==Mode::Add;
         if((!adding&&(!formRow_||mode_!=Mode::Edit)) || data_->cursors.size()!=1)throw VbaRuntimeError(3251,"DAO: No direct form row edit");
         QVariantList expectedKey=formKeyValues_;
@@ -931,6 +931,11 @@ public:
             if(!proof.next())throw VbaRuntimeError(3251,"DAO: Form query membership or sort key changed; Update rolled back");
             proof.finish();
         }
+        // The parent form may have independently observed linked rowsets.
+        // Perform that bounded SQL-only proof inside the same savepoint,
+        // before publishing the master update or allowing a trigger's
+        // changes to invalidate those children.
+        if(verifyLinkedRows)verifyLinkedRows();
         DaoFormAddedRow result{id,data_->rows.first()};if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;return result;
     }
     void deleteScopedFormRow(const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows,const QString& masterPredicate={}) {
@@ -5423,8 +5428,8 @@ std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QStr
 bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);return native&&native->formFieldWritable(field);
 }
-QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor) {
-    const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form editor required");return native->updateScopedFormRow().values;
+QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor,const std::function<void()>& verifyLinkedRows) {
+    const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form editor required");return native->updateScopedFormRow({},verifyLinkedRows).values;
 }
 std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QString& table,const QStringList& columns,const QMap<QString,QVariant>& fixedFields,const QString& membershipPredicate) {
     auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,std::nullopt,true);

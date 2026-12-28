@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QVariant>
 #include <QVector>
+#include <functional>
 
 namespace linaccess {
 // SQLite-backed subset of DAO. Unsupported members throw; original MDBs are
@@ -24,7 +25,7 @@ std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QStr
     const QStringList& columns,const QVariantList& observed,bool allowProjection=false,
     const QString& membershipPredicate={},const QStringList& stableSortFields={},const QStringList& protectedFields={});
 bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field);
-QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor);
+QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor,const std::function<void()>& verifyLinkedRows={});
 struct DaoFormAddedRow {qlonglong rowid{};QVariantList values;};
 std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QString& table,const QStringList& columns,
     const QMap<QString,QVariant>& fixedFields={},const QString& membershipPredicate={});

@@ -791,6 +791,7 @@ static void testNativeLinkedDaoRecordsetEdit() {
     assert(sql.exec("INSERT INTO linked_dao_master VALUES(1,'first'),(2,'second'),(3,'empty')"));
     assert(sql.exec("INSERT INTO linked_dao_child VALUES(1,1,'A1'),(2,1,'A2'),(3,2,'B1')"));
     assert(sql.exec("CREATE TRIGGER linked_dao_trigger AFTER UPDATE ON linked_dao_child WHEN NEW.note='remove master' BEGIN DELETE FROM linked_dao_master WHERE id=NEW.parent_id; END"));
+    assert(sql.exec("CREATE TRIGGER linked_dao_master_transfer AFTER UPDATE ON linked_dao_master WHEN NEW.label='move child' BEGIN UPDATE linked_dao_child SET parent_id=2 WHERE id=1; END"));
     assert(sql.exec("CREATE TRIGGER linked_dao_insert AFTER INSERT ON linked_dao_child WHEN NEW.note='wrong link' BEGIN UPDATE linked_dao_child SET parent_id=2 WHERE id=NEW.id; END"));
     assert(sql.exec("CREATE TRIGGER linked_dao_delete_transfer AFTER DELETE ON linked_dao_child WHEN OLD.id=2 BEGIN UPDATE linked_dao_child SET parent_id=2 WHERE id=1; END"));
     assert(sql.exec("CREATE TRIGGER linked_dao_delete_master AFTER DELETE ON linked_dao_child WHEN OLD.id=5 BEGIN DELETE FROM linked_dao_master WHERE id=OLD.parent_id; END"));
@@ -799,7 +800,14 @@ static void testNativeLinkedDaoRecordsetEdit() {
     sql.prepare("INSERT INTO _la_objects VALUES('form','DAO child',?)");sql.addBindValue(QString::fromUtf8(QJsonDocument(childDef).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
     const QJsonObject linkedControl{{"type","Subform"},{"name","LinkedDAO"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","DAO child"},{"link_master_field","id"},{"link_child_field","parent_id"},{"link_edit_existing",true},{"link_add_new",true},{"link_delete_existing",true}};
     const auto packet=nativeStoredForm("DAO master form",QJsonObject{{"table","linked_dao_master"},{"fields",QJsonArray{"id","label"}},{"controls",QJsonArray{linkedControl}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);
-    const QByteArray code=R"VBA(Sub ChildEditViaVba()
+    const QByteArray code=R"VBA(Sub ParentEditViaVba()
+Dim r As DAO.Recordset
+Set r=Me.Recordset
+r.Edit
+r!label="VBA master"
+r.Update
+End Sub
+Sub ChildEditViaVba()
 Dim r As DAO.Recordset
 Set r=Me.Controls("LinkedDAO").Form.Recordset
 r.Edit
@@ -830,6 +838,31 @@ End Sub
     };
     live->member("FindFirst",{VbaValue::string("id=1")});clone->member("FindFirst",{VbaValue::string("id=1")});
     assert(live->item("parent_id").asNumber()==1&&childRoot->item("note").asText()=="A1");
+    auto masterLive=parentRoot->member("Recordset",{}).object,masterClone=parentRoot->member("RecordsetClone",{}).object;
+    masterClone->member("MoveFirst",{});
+    const auto verifyMaster=[&](const QString& label){assert(other.exec("SELECT label FROM linked_dao_master WHERE id=1")&&other.next()&&other.value(0).toString()==label);other.finish();};
+    live->member("Edit",{});error(2501,[&]{masterLive->member("Edit",{});});live->member("CancelUpdate",{});
+    masterLive->member("Edit",{});assert(!masterLive->member("Fields",{VbaValue::string("id")}).object->member("DataUpdatable",{}).truthy());
+    error(3164,[&]{masterLive->assignItem("id",VbaValue::longInteger(2));});
+    error(2501,[&]{live->member("Edit",{});});
+    masterLive->assignItem("label",VbaValue::string("move child"));error(3197,[&]{masterLive->member("Update",{});});
+    verifyMaster("first");verify(1,1,"A1");assert(masterLive->item("label").asText()=="move child"&&parentRoot->item("label").asText()=="first");
+    // A changed physical child cannot be silently ignored even before the
+    // master writes; its independent peer edit remains intact.
+    assert(other.exec("UPDATE linked_dao_child SET note='peer changed' WHERE id=2"));other.finish();
+    masterLive->assignItem("label",VbaValue::string("master saved"));error(3197,[&]{masterLive->member("Update",{});});verifyMaster("first");verify(2,1,"peer changed");
+    assert(other.exec("UPDATE linked_dao_child SET note='A2' WHERE id=2"));other.finish();
+    live->member("FindFirst",{VbaValue::string("id=2")});
+    const auto childBookmark=live->member("Bookmark",{});masterLive->member("Update",{});verifyMaster("master saved");
+    assert(parentRoot->item("label").asText()=="master saved"&&masterClone->item("label").asText()=="master saved");
+    assert(live->item("id").asNumber()==2&&live->member("Bookmark",{}).bytes==childBookmark.bytes&&childRoot->item("note").asText()=="A2");verify(1,1,"A1");
+    masterLive->member("Edit",{});masterLive->assignItem("label",VbaValue::string("pending again"));
+    childRoot->objectMember("note",{}).object->assign("Value",VbaValue::string("child draft"));
+    error(2501,[&]{masterLive->member("Update",{});});verifyMaster("master saved");verify(2,1,"A2");
+    masterLive->member("CancelUpdate",{});assert(childRoot->item("note").asText()=="child draft");childRoot->member("Undo",{});
+    std::vector<VbaValue> parentArguments;assert(parent.executeProcedure("ParentEditViaVba",parentArguments).status==VbaExecutionStatus::Completed);
+    verifyMaster("VBA master");assert(live->item("id").asNumber()==2&&childRoot->item("note").asText()=="A2");
+    live->member("FindFirst",{VbaValue::string("id=1")});
     parentRoot->objectMember("label",{}).object->assign("Value",VbaValue::string("pending master"));
     error(2501,[&]{live->member("Edit",{});});parentRoot->member("Undo",{});
     live->member("Edit",{});assert(!live->member("Fields",{VbaValue::string("parent_id")}).object->member("DataUpdatable",{}).truthy());

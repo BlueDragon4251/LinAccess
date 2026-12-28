@@ -541,3 +541,32 @@ membership. The quoted composite text/integer master fixture also deletes
 its newly inserted child while retaining both masters and the other
 master's child. This is a scoped programmatic DAO operation, not a claim
 of full Access UI Delete event or positioning parity.
+
+## Editing a proven master form with linked children (2026-12-28)
+
+An existing unfiltered direct physical master form can now stage DAO Edit
+and Update on its non-key fields while flat, editable native linked children
+are loaded. Each link must be proven against the current persisted full
+master primary key and complete child physical projection. Missing, nested,
+unproven or read-only linked sources, master AddNew/Delete and additional
+master filter/order remain separate scopes. A pending child draft or DAO
+buffer refuses master Edit/Update; a child DAO edit or linked child save
+cannot proceed while the master's DAO buffer is pending. Cancelling the
+master buffer never saves or discards a separately staged child draft.
+
+Before Update and inside the same DAO savepoint, a SQL-only observation of
+each fixed linked tuple verifies the complete cached child identities,
+actual typed cell values and membership. A concurrent child change refuses
+before the master write; an update trigger that moves, deletes or changes a
+loaded child causes the parent update and its trigger effects to roll back.
+The staged master edit remains correctable. A successful non-key master
+update leaves the linked tuple unchanged, so the existing child selection,
+bookmark and Recordset family remain intact rather than being unnecessarily
+requeried.
+
+The actual linked-form regression tests the trigger rollback and independent
+peer edit, both draft guards, a successful correction, retained child
+bookmark and updated parent/clone data, and an actual parent VBA Recordset
+Edit/Update. Existing child edit/add/delete and composite-key checks are
+retained. This is native bounded behavior, not a complete Access 2003
+recordset or multi-form transaction oracle.
