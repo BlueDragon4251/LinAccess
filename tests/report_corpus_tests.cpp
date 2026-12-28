@@ -633,6 +633,24 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     std::cerr<<"Original receipt search filter: expected="<<filteredRows<<", displayed="<<list->rowCount()<<", dialogs="<<searchDialogs<<"\n";
     assert(searchDialogs==0&&list->rowCount()==filteredRows&&searchList->member("ListCount",{}).asNumber()==filteredRows+1);
     for(int row=0;row<list->rowCount();++row)assert(list->rowValues(row).value(0).toString().contains(invoice));
+    // A real selection is the value the original print and drill-down
+    // handlers would read. A new search with no matching row must clear it.
+    list->scrollTo(list->model()->index(0,0));list->setFocus();QApplication::processEvents();
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualRect(list->model()->index(0,0)).center());QApplication::processEvents();
+    assert(searchList->member("Value",{}).asText()==list->rowValues(0).value(0).toString());
+    auto* textFilter=search.findChild<QLineEdit*>("access-control-Feld1");assert(textFilter);
+    const QString unmatched="LinAccessReceiptNoMatch7A9";
+    QSqlQuery noMatch(db);assert(noMatch.prepare("SELECT count(*)"+physicalJoin+" WHERE CAST(h.ReNr AS TEXT) LIKE ? AND d.Bezeichnung LIKE ?"));
+    noMatch.addBindValue("%"+invoice+"%");noMatch.addBindValue("%"+unmatched+"%");
+    assert(noMatch.exec()&&noMatch.next()&&noMatch.value(0).toInt()==0);noMatch.finish();
+    textFilter->setFocus();QApplication::processEvents();textFilter->selectAll();QTest::keyClicks(textFilter,unmatched);nextEdit->setFocus();QApplication::processEvents();
+    assert(search.eventResult("control:Feld1:AfterUpdate")&&search.eventResult("control:Feld1:AfterUpdate")->status==linaccess::VbaExecutionStatus::Completed);
+    assert(searchDialogs==0&&list->rowCount()==0&&searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null&&!list->currentIndex().isValid());
+    // Clearing that criterion via the native edit path restores the
+    // previous number filter, without silently restoring the old selection.
+    textFilter->setFocus();QApplication::processEvents();textFilter->selectAll();QTest::keyClick(textFilter,Qt::Key_Backspace);nextEdit->setFocus();QApplication::processEvents();
+    assert(searchDialogs==0&&list->rowCount()==filteredRows&&searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
+    std::cerr<<"Original receipt search: actual selection clears on no-match and remains clear after filter reset\n";
     assert(!search.hasUnsavedChanges()&&invoiceCount()==initialRows&&search.close());dismissSearch.stop();
 }
 

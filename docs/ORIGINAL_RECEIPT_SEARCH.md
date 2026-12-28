@@ -40,3 +40,18 @@ Archived Access 2003 reference:
 and [ItemData](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196159(v=office.11)).
 Original receipt print output, exact Access 11.0 filtering/locale comparison,
 and remaining original workflow dependencies are separate acceptance work.
+
+The actual original search test also selects a genuine returned receipt row
+through the visible ListBox. The original Feld1 AfterUpdate adds a second
+criterion with independently verified zero matches. A successful requery
+that excludes the selected key now clears an unbound single-select list's
+Value to Null; it cannot expose the old receipt number to a later original
+open/print handler. Clearing the criterion through the original keyboard
+edit and AfterUpdate restores the prior search results without implicitly
+restoring the previous selection. A separate native bound/unbound test
+verifies the corresponding bound list keeps its stored field value and
+never makes the record dirty merely because the available choices change.
+
+The archived Access 2003 [Value](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173476(v=office.11))
+property associates list Value with the selected bound-column item. Exact
+Windows selection retention for every source type remains to be compared.

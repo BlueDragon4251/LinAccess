@@ -682,6 +682,45 @@ End
     number=0;try{largeControl->assign("ColumnCount",VbaValue::longInteger(40));}catch(const VbaRuntimeError& error){number=error.number;}
     assert(number==3035&&largeView->model()==priorModel&&largeControl->member("ColumnCount",{}).asNumber()==2&&largeControl->member("ListCount",{}).asNumber()==15001&&!large.hasUnsavedChanges());
     assert(large.close());
+    const QByteArray protectedSelection=R"FORM(Begin Form
+RecordSource ="records"
+Begin Section
+Begin ListBox
+Name ="unboundPick"
+RowSourceType ="Table/Query"
+RowSource ="SELECT id,name FROM choices ORDER BY id"
+ColumnCount =2
+Width =3000
+Height =900
+End
+Begin ListBox
+Name ="boundPick"
+ControlSource ="choice"
+RowSourceType ="Table/Query"
+RowSource ="SELECT id,name FROM choices ORDER BY id"
+ColumnCount =2
+Top =1000
+Width =3000
+Height =900
+End
+End
+End
+)FORM";
+    AccessFormPreview selection("List selection identity",protectedSelection,{},db);
+    selection.show();QApplication::setActiveWindow(&selection);QApplication::processEvents();
+    auto selectionRoot=makePreviewFormObject(selection);
+    auto unbound=selectionRoot->objectMember("unboundPick",{}).object,bound=selectionRoot->objectMember("boundPick",{}).object;
+    auto* unboundView=selection.findChild<QTreeView*>("access-control-unboundPick");auto* boundView=selection.findChild<QTreeView*>("access-control-boundPick");assert(unboundView&&boundView);
+    assert(unbound->member("ListCount",{}).asNumber()==4&&bound->member("Value",{}).asNumber()==2);
+    QTest::mouseClick(unboundView->viewport(),Qt::LeftButton,Qt::NoModifier,unboundView->visualRect(unboundView->model()->index(1,0)).center());
+    assert(unbound->member("Value",{}).asNumber()==2&&!selection.hasUnsavedChanges());
+    const auto excludes=VbaValue::string("SELECT id,name FROM choices WHERE id<>2 ORDER BY id");
+    unbound->assign("RowSource",excludes);bound->assign("RowSource",excludes);
+    assert(!unboundView->currentIndex().isValid()&&unbound->member("Value",{}).kind==VbaValue::Kind::Null);
+    assert(!boundView->currentIndex().isValid()&&bound->member("Value",{}).asNumber()==2&&!selection.hasUnsavedChanges());
+    unbound->assign("RowSource",VbaValue::string("SELECT id,name FROM choices ORDER BY id"));
+    assert(unbound->member("Value",{}).kind==VbaValue::Kind::Null&&!unboundView->currentIndex().isValid()&&selection.close());
+    assert(query.exec("SELECT choice FROM records WHERE id=1")&&query.next()&&query.value(0).toInt()==2);query.finish();
     testCurrencyRowSources(db);
     testCustomListCallbacks(db);
 }

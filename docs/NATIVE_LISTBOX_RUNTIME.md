@@ -48,3 +48,11 @@ The original receipt-search form requires more than 10,000 rows. The
 bounded native limit with a row/cell cap, typed hidden fields, and actual
 original Kassa search evidence. ComboBox and other row-source limits
 are unchanged.
+
+After successful RowSource replacement or Requery, an unbound single-select
+ListBox clears Value when its former selected key is absent from the newly
+loaded model. A bound ListBox preserves its stored field value even if that
+value is excluded from the available choices. The selection loss does not
+write a record or synthesize an update event. Failure to load a candidate
+retains the existing respective failure behavior. Actual native and original
+receipt-search tests cover this distinction; see ORIGINAL_RECEIPT_SEARCH.md.

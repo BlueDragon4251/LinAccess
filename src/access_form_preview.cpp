@@ -4207,7 +4207,16 @@ void AccessFormPreview::requeryControl(std::string_view name) {
         }
         if (editing) {
             combo->setCurrentIndex(-1); combo->setEditText(draft); combo->setProperty("la_null",false);
-        } else { setText(widget,old.toString(),old.isNull()); widget->setProperty("la_null",old.isNull()); }
+        } else {
+            setText(widget,old.toString(),old.isNull()); widget->setProperty("la_null",old.isNull());
+            if(list&&!list->multiSelectMode()&&control.controlSource.trimmed().isEmpty()&&!old.isNull()&&!list->currentIndex().isValid()){
+                // An unbound selection is an actual row, not a retained
+                // database field. A successful new result that no longer
+                // contains the old key must not leave a stale Value that a
+                // search form could use for opening or printing a receipt.
+                setText(widget,QString{},true);widget->setProperty("la_null",true);
+            }
+        }
         if (combo && combo->isEditable()) combo->lineEdit()->setModified(editing);
         applyForeColor(widget,control);
         if(list && list->multiSelectMode()) { pendingControls_.remove(target); editOriginals_.remove(target); }
