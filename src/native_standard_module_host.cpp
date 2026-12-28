@@ -9,6 +9,7 @@
 #include "vba_analyzer.hpp"
 #include "access_format.hpp"
 #include "dao_database.hpp"
+#include "native_output_to.hpp"
 #include "native_input_box.hpp"
 #include "native_access_file_dialog.hpp"
 #include "native_access_echo.hpp"
@@ -110,6 +111,7 @@ public:
         if(key=="runmacro") return VbaArgumentSignature{{"MacroName","RepeatCount","RepeatExpression"},1};
         if(key=="transferdatabase") return VbaArgumentSignature{{"TransferType","DatabaseType","DatabaseName","ObjectType","Source","Destination","StructureOnly","StoreLogin"},0};
         if(key=="transfertext") return VbaArgumentSignature{{"TransferType","SpecificationName","TableName","FileName","HasFieldNames","HTMLTableName","CodePage"},0};
+        if(key=="outputto") return VbaArgumentSignature{{"ObjectType","ObjectName","OutputFormat","OutputFile","AutoStart","TemplateFile","Encoding"},4};
         if(key=="runsql") return VbaArgumentSignature{{"SQLStatement","UseTransaction"},1};
         if(key=="opentable") return VbaArgumentSignature{{"TableName","View","DataMode"},1};
         if(key=="openmodule") return VbaArgumentSignature{{"ModuleName","ProcedureName"},0};
@@ -156,6 +158,7 @@ public:
         std::vector<VbaValue> values;for(const auto& argument:args) {values.push_back(scalarVbaValue(argument));host.check();}
         if(key=="transferdatabase"){(void)nativeTransferDatabase(db_,values);host.check();return VbaValue::empty();}
         if(key=="transfertext"){(void)nativeTransferText(db_,values);host.check();return VbaValue::empty();}
+        if(key=="outputto"){(void)nativeOutputTo(db_,values);host.check();return VbaValue::empty();}
         const auto number=[&](std::size_t index,int fallback) {return index>=values.size() || values[index].kind==VbaValue::Kind::Missing ? fallback : static_cast<int>(coerceVbaModuleValue(values[index],"long").number);};
         const auto target=[&] {if(values.empty() || values[0].kind==VbaValue::Kind::Missing) throw VbaRuntimeError(450,"Object name is required");return QString::fromStdString(coerceVbaModuleValue(values[0],"string").asText());};
         if(key=="maximize" || key=="minimize" || key=="restore") {if(!values.empty()) throw VbaRuntimeError(450,"Window command takes no arguments");auto result=nativeProjectWindowState(db_,owner_,key);host.check();return result;}

@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QFile>
 #include "dao_database.hpp"
+#include "native_output_to.hpp"
 #include "native_schema_editor.hpp"
 #include "vba_array.hpp"
 #include "vba_decimal.hpp"
@@ -3978,6 +3979,44 @@ void testNativeTransferText() {
     write(path,"Label\n\"😀\"\n");assert(transfer(0,"SourceRows",path)==1);const auto previous=read(legacy);refuses([&]{(void)transfer(2,"SourceRows",legacy,1252);});assert(read(legacy)==previous);
     database.reset();db.close();
 }
+void testNativeHtmlExport() {
+    using namespace linaccess;
+    QTemporaryDir tmp;assert(tmp.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-html");db.setDatabaseName(tmp.filePath("html-project.linaccess"));assert(db.open());
+    auto dao=makeDaoDatabase(db);QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE HtmlRows(id INTEGER PRIMARY KEY,Label TEXT,Amount CURRENCY_TICKS,Active BOOLEAN,WhenAt DATETIME)"));
+    assert(sql.prepare("INSERT INTO HtmlRows VALUES(1,?,9007199254740993,-1,'2026-12-28 12:34:56')"));sql.addBindValue(QString::fromUtf8("<script>x</script> & \"é €\""));assert(sql.exec());
+    assert(sql.exec("INSERT INTO HtmlRows VALUES(2,'',-1,0,'2026-01-02'),(3,NULL,0,NULL,NULL)"));sql.finish();
+    (void)dao->member("CreateQueryDef",{VbaValue::string("HtmlQuery"),VbaValue::string("SELECT Label AS [Name & value], Amount AS [Cost] FROM HtmlRows WHERE id<=2 ORDER BY id")});
+    (void)dao->member("CreateQueryDef",{VbaValue::string("HtmlAction"),VbaValue::string("UPDATE HtmlRows SET Label='bad'")});
+    (void)dao->member("CreateQueryDef",{VbaValue::string("HtmlParam"),VbaValue::string("PARAMETERS p Long; SELECT id FROM HtmlRows WHERE id=p")});
+    const auto tableFile=tmp.filePath("table.html"),queryFile=tmp.filePath("query.htm"),legacy=tmp.filePath("legacy.html"),sentinel=tmp.filePath("unchanged.html");
+    const auto read=[](const QString& name){QFile file(name);assert(file.open(QIODevice::ReadOnly));return file.readAll();};
+    const auto write=[](const QString& name,const QByteArray& bytes){QFile file(name);assert(file.open(QIODevice::WriteOnly|QIODevice::Truncate)&&file.write(bytes)==bytes.size());};
+    const auto output=[&](int type,const char* name,const QString& path,const char* format="HTML (*.html)",bool autoStart=false){return nativeOutputTo(db,{VbaValue::integer(type),VbaValue::string(name),VbaValue::string(format),VbaValue::string(path.toStdString()),VbaValue::logical(autoStart)});};
+    const auto text=[&](const QString& path,int codePage,bool header){return nativeTransferText(db,{VbaValue::integer(8),VbaValue::string(""),VbaValue::string("HtmlRows"),VbaValue::string(path.toStdString()),VbaValue::logical(header),VbaValue::missing(),VbaValue::longInteger(codePage)});};
+    assert(output(0,"HtmlRows",tableFile)==3);
+    const auto html=read(tableFile);
+    assert(html.contains("<meta charset=\"utf-8\">")&&html.contains("<th>Label</th>")&&html.contains("&lt;script&gt;x&lt;/script&gt; &amp; &quot;é €&quot;")&&!html.contains("<script>"));
+    assert(html.contains("900719925474.0993")&&html.contains("-0.0001")&&html.contains("2026-12-28 12:34:56")&&html.contains("<td></td>")&&html.contains("<td data-null=\"true\"></td>"));
+    assert(output(1,"HtmlQuery",queryFile,"HTML (*.htm; *.html)")==2);
+    const auto query=read(queryFile);assert(query.contains("<th>Name &amp; value</th>")&&query.contains("<th>Cost</th>")&&!query.contains("<th>id</th>")&&query.contains("900719925474.0993"));
+    assert(text(legacy,1252,false)==3);const auto old=read(legacy);assert(old.contains("windows-1252")&&old.contains(char(0x80))&&!old.contains("<th>"));
+    write(sentinel,"unchanged");
+    const auto error=[&](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==expected&&read(sentinel)=="unchanged");};
+    error(3265,[&]{(void)output(1,"HtmlRows",sentinel);});error(3265,[&]{(void)output(0,"HtmlQuery",sentinel);});
+    error(3251,[&]{(void)output(1,"HtmlAction",sentinel);});error(3251,[&]{(void)output(1,"HtmlParam",sentinel);});
+    error(3251,[&]{(void)output(0,"HtmlRows",sentinel,"Rich Text Format (*.rtf)");});
+    error(3251,[&]{(void)output(0,"HtmlRows",sentinel,"HTML (*.html)",true);});
+    error(3251,[&]{(void)nativeOutputTo(db,{VbaValue::integer(0),VbaValue::string("HtmlRows"),VbaValue::string("HTML (*.html)"),VbaValue::string(sentinel.toStdString()),VbaValue::logical(false),VbaValue::string("template.html")});});
+    error(3251,[&]{(void)nativeOutputTo(db,{VbaValue::integer(0),VbaValue::string("HtmlRows"),VbaValue::string("HTML (*.html)"),VbaValue::string(sentinel.toStdString()),VbaValue::logical(false),VbaValue::missing(),VbaValue::integer(1)});});
+    const auto wrongSuffix=tmp.filePath("wrong.csv");write(wrongSuffix,"protected");error(75,[&]{(void)output(0,"HtmlRows",wrongSuffix);});assert(read(wrongSuffix)=="protected");
+    const auto symlink=tmp.filePath("database-link.html");assert(QFile::link(db.databaseName(),symlink));error(75,[&]{(void)output(0,"HtmlRows",symlink);});
+    assert(sql.exec("SELECT count(*),sum(CASE WHEN Label='bad' THEN 1 ELSE 0 END) FROM HtmlRows")&&sql.next()&&sql.value(0).toInt()==3&&sql.value(1).toInt()==0);sql.finish();
+    assert(sql.prepare("INSERT INTO HtmlRows(id,Label) VALUES(4,?)"));sql.addBindValue(QString::fromUtf8("emoji 😀"));assert(sql.exec());sql.finish();
+    int failure=0;try{(void)text(legacy,1252,true);}catch(const VbaRuntimeError& e){failure=e.number;}assert(failure==3251&&read(legacy)==old);
+    assert(output(0,"HtmlRows",tableFile)==4&&read(tableFile).contains("emoji 😀"));
+    dao.reset();db.close();
+}
 void testNativePercentPosition() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-percent-position");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("CREATE TABLE ProgressRows(id INTEGER PRIMARY KEY,note TEXT)"));assert(sql.exec("INSERT INTO ProgressRows VALUES(1,'one'),(2,'two'),(3,'three'),(4,'four'),(5,'five')"));sql.finish();auto dao=linaccess::makeDaoDatabase(db);
     const auto error=[](const std::function<void()>& operation,int expected){int number=0;try{operation();}catch(const linaccess::VbaRuntimeError& failure){number=failure.number;}assert(number==expected);};
@@ -4721,6 +4760,7 @@ int main(int argc, char** argv) {
     testNativeTextIndexSeek();
     testNativePercentPosition();
     testNativeTransferText();
+    testNativeHtmlExport();
     testNativeNumericTypeChanges();
     testNativeDateValidation();
     testNativeRecordValidation();

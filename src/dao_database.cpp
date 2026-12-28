@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include "native_output_to.hpp"
 #include <filesystem>
 #include <iterator>
 #include <cmath>
@@ -5341,17 +5342,61 @@ QByteArray transferEncode(const QString& value,int codePage) {
     if(codePage==65001)return value.toUtf8();QByteArray bytes;bytes.reserve(value.size());for(QChar ch:value){const ushort u=ch.unicode();if(u>0 && (u<0x80 || (u>=0xa0 && u<=0xff)))bytes.append(static_cast<char>(u));else {const auto it=std::find(std::begin(cp1252High),std::end(cp1252High),u);if(u==0 || it==std::end(cp1252High))throw VbaRuntimeError(3251,"TransferText: value is not representable in Windows-1252");bytes.append(static_cast<char>(0x80+(it-std::begin(cp1252High))));}}return bytes;
 }
 QString transferCsvQuote(QString value) {value.replace('"',"\"\"");return '"'+value+'"';}
-QString transferExportCell(const QVariant& raw,const QString& type) {
+struct TransferScalar {QString value;bool csvQuote{};};
+TransferScalar transferExportScalar(const QVariant& raw,const QString& type) {
     if(type.contains("BLOB",Qt::CaseInsensitive) || type=="DECIMAL_EXACT")throw VbaRuntimeError(3251,"TransferText: binary or exact Decimal export is not implemented");
     if(raw.isNull())return {};
     if(raw.metaType().id()==QMetaType::QByteArray)throw VbaRuntimeError(3251,"TransferText: binary export is not implemented");
-    if(type=="CURRENCY_TICKS" || type=="CURRENCY_REAL")return QString::fromStdString(qtFieldValue(raw,type).asText());
-    if(type.contains("DATE",Qt::CaseInsensitive))return transferCsvQuote(sqlFieldValue(qtFieldValue(raw,type),"DATETIME").toString());
-    if(type.contains("BOOL",Qt::CaseInsensitive))return qtFieldValue(raw,type).truthy()?"True":"False";
-    if(raw.metaType().id()==QMetaType::QString)return transferCsvQuote(raw.toString());
-    if(raw.metaType().id()==QMetaType::Double || raw.metaType().id()==QMetaType::Float){const auto number=raw.toDouble();if(!std::isfinite(number))throw VbaRuntimeError(6,"TransferText: invalid numeric result");return QString::number(number,'g',17);}
-    if(raw.metaType().id()==QMetaType::Int || raw.metaType().id()==QMetaType::LongLong)return QString::number(raw.toLongLong());
+    if(type=="CURRENCY_TICKS" || type=="CURRENCY_REAL")return {QString::fromStdString(qtFieldValue(raw,type).asText()),false};
+    if(type.contains("DATE",Qt::CaseInsensitive))return {sqlFieldValue(qtFieldValue(raw,type),"DATETIME").toString(),true};
+    if(type.contains("BOOL",Qt::CaseInsensitive))return {qtFieldValue(raw,type).truthy()?"True":"False",false};
+    if(raw.metaType().id()==QMetaType::QString)return {raw.toString(),true};
+    if(raw.metaType().id()==QMetaType::Double || raw.metaType().id()==QMetaType::Float){const auto number=raw.toDouble();if(!std::isfinite(number))throw VbaRuntimeError(6,"TransferText: invalid numeric result");return {QString::number(number,'g',17),false};}
+    if(raw.metaType().id()==QMetaType::Int || raw.metaType().id()==QMetaType::LongLong)return {QString::number(raw.toLongLong()),false};
     throw VbaRuntimeError(3251,"TransferText: result type is not supported");
+}
+QString transferExportCell(const QVariant& raw,const QString& type) {
+    const auto scalar=transferExportScalar(raw,type);return scalar.csvQuote?transferCsvQuote(scalar.value):scalar.value;
+}
+QByteArray transferHtml(const AccessQueryResult& result,const QString& title,bool header,int codePage) {
+    if(result.columns.isEmpty()||result.rows.size()*result.columns.size()>transferCellLimit)
+        throw VbaRuntimeError(3035,"HTML export exceeds the cell limit");
+    for(int i=0;i<result.columns.size();++i){
+        const auto type=result.columnTypes.value(i,result.types.value(result.columns[i].toCaseFolded()));
+        if(type.contains("BLOB",Qt::CaseInsensitive)||type=="DECIMAL_EXACT")
+            throw VbaRuntimeError(3251,"HTML export does not support binary or exact Decimal fields");
+    }
+    QByteArray output;
+    const auto append=[&](const QString& text){
+        const auto bytes=transferEncode(text,codePage);
+        if(output.size()+bytes.size()>transferByteLimit)throw VbaRuntimeError(3035,"HTML export exceeds output size limit");
+        output+=bytes;
+    };
+    append(QString("<!doctype html>\n<html><head><meta charset=\"%1\"><title>%2</title>"
+                   "<style>table{border-collapse:collapse}th,td{border:1px solid #999;padding:4px 8px;white-space:pre-wrap;text-align:left}th{background:#eee}</style>"
+                   "</head><body><h1>%2</h1><table>\n").arg(codePage==65001?"utf-8":"windows-1252",title.toHtmlEscaped()));
+    if(header){
+        append("<thead><tr>");
+        for(const auto& column:result.columns)append("<th>"+column.toHtmlEscaped()+"</th>");
+        append("</tr></thead>\n");
+    }
+    append("<tbody>\n");
+    for(const auto& row:result.rows){
+        if(row.size()!=result.columns.size())throw VbaRuntimeError(3251,"HTML export result shape changed");
+        append("<tr>");
+        for(int i=0;i<row.size();++i){
+            const auto scalar=transferExportScalar(row[i],result.columnTypes.value(i,result.types.value(result.columns[i].toCaseFolded())));
+            append(row[i].isNull()?"<td data-null=\"true\"></td>":"<td>"+scalar.value.toHtmlEscaped()+"</td>");
+        }
+        append("</tr>\n");
+    }
+    append("</tbody></table></body></html>\n");
+    return output;
+}
+void writeAtomicHtml(const QFileInfo& file,const QByteArray& output) {
+    QSaveFile target(file.absoluteFilePath());target.setDirectWriteFallback(false);
+    if(!target.open(QIODevice::WriteOnly)||target.write(output)!=output.size()||!target.commit())
+        throw VbaRuntimeError(75,"HTML export could not atomically write destination");
 }
 VbaValue transferImportValue(const CsvField& cell,const TableSchemaColumn& field) {
     if(!cell.quoted && cell.value.empty())return {};
@@ -5389,17 +5434,19 @@ qlonglong nativeTransferText(QSqlDatabase db,const std::vector<VbaValue>& argume
     const auto arg=[&](size_t i){return i<arguments.size()?scalarVbaValue(arguments[i]):VbaValue::missing();};
     const auto str=[&](size_t i){const auto value=arg(i);if(value.kind==VbaValue::Kind::Missing || value.kind==VbaValue::Kind::Empty)return QString{};if(value.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"TransferText requires text arguments");const auto decoded=QString::fromUtf8(value.text);if(decoded.toUtf8().toStdString()!=value.text || decoded.contains(QChar::Null))throw VbaRuntimeError(13,"TransferText invalid text argument");return decoded;};
     const auto operation=arg(0);if(operation.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"TransferText invalid Null type");const int mode=operation.kind==VbaValue::Kind::Missing?0:sqlFieldValue(operation,"INTEGER4").toInt();
-    if(mode!=0 && mode!=2)throw VbaRuntimeError(3251,"TransferText supports delimited import/export only");if(!str(1).isEmpty() || !str(5).isEmpty())throw VbaRuntimeError(3251,"TransferText saved specifications or HTML are unsupported");
+    if(mode!=0 && mode!=2 && mode!=8)throw VbaRuntimeError(3251,"TransferText supports delimited import/export or HTML export only");if(!str(1).isEmpty() || !str(5).isEmpty())throw VbaRuntimeError(3251,"TransferText saved specifications or named HTML table arguments are unsupported");
     const auto requested=str(2),path=str(3);if(requested.isEmpty() || path.isEmpty() || path.contains(QChar::Null) || requested.contains(QChar::Null) || requested.size()>255)throw VbaRuntimeError(5,"TransferText requires valid object and file names");
     const auto headerArg=arg(4);if(headerArg.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"TransferText invalid Null header");const bool header=headerArg.kind!=VbaValue::Kind::Missing && coerceVbaModuleValue(headerArg,"boolean").boolean;
     const auto pageArg=arg(6);if(pageArg.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"TransferText invalid Null code page");const int codePage=pageArg.kind==VbaValue::Kind::Missing?65001:sqlFieldValue(pageArg,"INTEGER4").toInt();if(codePage!=65001 && codePage!=1252)throw VbaRuntimeError(3251,"TransferText supports UTF-8 or Windows-1252 code pages");
-    QFileInfo file(path);if((file.suffix().compare("csv",Qt::CaseInsensitive)!=0 && file.suffix().compare("txt",Qt::CaseInsensitive)!=0) || file.isSymLink() || (file.exists() && !file.isFile()))throw VbaRuntimeError(75,"TransferText requires an ordinary .csv or .txt file");
+    QFileInfo file(path);const auto suffix=file.suffix().toCaseFolded();const bool validSuffix=mode==8?(suffix=="htm"||suffix=="html"):(suffix=="csv"||suffix=="txt");
+    if(!validSuffix || file.isSymLink() || (file.exists() && !file.isFile()))throw VbaRuntimeError(75,"TransferText requires an ordinary file with the requested format extension");
     const QFileInfo project(db.databaseName());if(file.exists() && project.exists()){std::error_code ec;const bool same=std::filesystem::equivalent(QFile::encodeName(file.absoluteFilePath()).constData(),QFile::encodeName(project.absoluteFilePath()).constData(),ec);if(same || ec)throw VbaRuntimeError(75,"TransferText must not overwrite or read the database file");}
     workspaceState(db)->check();QString table;for(const auto& item:nativeTableNames(db))if(item.compare(requested,Qt::CaseInsensitive)==0){table=item;break;}
-    if(mode==2) {
+    if(mode==2||mode==8) {
         QString source;if(!table.isEmpty()){(void)readTableSchemaColumns(db,table);auto escaped=table;source="SELECT * FROM ["+escaped.replace("]","]]")+"]";}else source=accessQuerySource(db,requested);
         const auto plan=compileAccessQuery(source);if(!plan.parameters.isEmpty() || !plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))throw VbaRuntimeError(3251,"TransferText export requires a named parameter-free SELECT or table");
         const auto result=executeAccessQueryPlan(db,plan,{});if(result.columns.isEmpty() || result.rows.size()*result.columns.size()>transferCellLimit)throw VbaRuntimeError(3035,"TransferText export exceeds the cell limit");
+        if(mode==8){writeAtomicHtml(file,transferHtml(result,table.isEmpty()?requested:table,header,codePage));return result.rows.size();}
         for(const auto& type:result.columnTypes)if(type.contains("BLOB",Qt::CaseInsensitive)||type=="DECIMAL_EXACT")throw VbaRuntimeError(3251,"TransferText: binary or exact Decimal export is not implemented");
         QByteArray output;const auto line=[&](const QStringList& values){const auto bytes=transferEncode(values.join(',')+"\r\n",codePage);if(output.size()+bytes.size()>transferByteLimit)throw VbaRuntimeError(3035,"TransferText output exceeds size limit");output+=bytes;};
         if(header){QStringList fields;for(const auto& column:result.columns)fields.append(transferCsvQuote(column));line(fields);}for(const auto& row:result.rows){QStringList values;for(int i=0;i<row.size();++i)values.append(transferExportCell(row[i],result.columnTypes.value(i,result.types.value(result.columns[i].toCaseFolded()))));line(values);}
@@ -5420,6 +5467,42 @@ qlonglong nativeTransferText(QSqlDatabase db,const std::vector<VbaValue>& argume
         {SqliteExecutionBudget budget(db);for(size_t row=header?1:0;row<records.size();++row){if(records[row].size()!=static_cast<size_t>(selected.size()))throw VbaRuntimeError(13,"TransferText row has wrong column count");for(int i=0;i<selected.size();++i)insert.bindValue(i,sqlFieldValue(transferImportValue(records[row][i],selected[i]),selected[i].type));if(!insert.exec())queryFailure(insert);insert.finish();++rows;}}
         if(!control.exec("RELEASE "+savepoint))queryFailure(control);active=false;counters.complete(true);return rows;
     }catch(...){if(active){const bool reverted=control.exec("ROLLBACK TO "+savepoint),released=control.exec("RELEASE "+savepoint);active=false;if(!reverted || !released)throw VbaRuntimeError(3146,"TransferText rollback failed; reopen project");counters.complete(false);}throw;}
+}
+qlonglong nativeOutputTo(QSqlDatabase db,const std::vector<VbaValue>& arguments) {
+    if(arguments.size()<4||arguments.size()>7)throw VbaRuntimeError(450,"OutputTo requires an explicit object, format and file");
+    const auto arg=[&](size_t i){return i<arguments.size()?scalarVbaValue(arguments[i]):VbaValue::missing();};
+    const auto string=[&](size_t i){const auto value=arg(i);if(value.kind==VbaValue::Kind::Missing||value.kind==VbaValue::Kind::Empty)return QString{};if(value.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"OutputTo requires text arguments");const auto text=QString::fromUtf8(value.text);if(text.toUtf8().toStdString()!=value.text||text.contains(QChar::Null))throw VbaRuntimeError(13,"OutputTo invalid text argument");return text;};
+    const auto kind=arg(0);if(kind.kind==VbaValue::Kind::Missing||kind.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"OutputTo object type is unavailable");
+    const int type=sqlFieldValue(kind,"INTEGER4").toInt();
+    if(type!=0&&type!=1)throw VbaRuntimeError(3251,"OutputTo supports named tables and queries only");
+    const auto requested=string(1),format=string(2),path=string(3);
+    if(requested.isEmpty()||requested.size()>255||path.isEmpty())throw VbaRuntimeError(5,"OutputTo requires an explicit object and destination");
+    if(format.compare("HTML (*.html)",Qt::CaseInsensitive)!=0&&format.compare("HTML (*.htm; *.html)",Qt::CaseInsensitive)!=0)
+        throw VbaRuntimeError(3251,"OutputTo supports native HTML format only");
+    const auto autoStart=arg(4);if(autoStart.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"OutputTo invalid Null AutoStart");
+    if(autoStart.kind!=VbaValue::Kind::Missing&&autoStart.kind!=VbaValue::Kind::Empty&&coerceVbaModuleValue(autoStart,"boolean").truthy())
+        throw VbaRuntimeError(3251,"OutputTo AutoStart is unsupported");
+    if(!string(5).isEmpty())throw VbaRuntimeError(3251,"OutputTo templates are unsupported");
+    const auto encoding=arg(6);if(encoding.kind!=VbaValue::Kind::Missing&&encoding.kind!=VbaValue::Kind::Empty)
+        throw VbaRuntimeError(3251,"OutputTo supports the native default UTF-8 encoding only");
+    const QFileInfo file(path);const auto suffix=file.suffix().toCaseFolded();
+    if(!file.isAbsolute()||(suffix!="htm"&&suffix!="html")||file.isSymLink()||(file.exists()&&!file.isFile()))
+        throw VbaRuntimeError(75,"OutputTo requires an explicit ordinary .htm or .html path");
+    const QFileInfo project(db.databaseName());if(file.exists()&&project.exists()){
+        std::error_code ec;const bool same=std::filesystem::equivalent(QFile::encodeName(file.absoluteFilePath()).constData(),QFile::encodeName(project.absoluteFilePath()).constData(),ec);
+        if(same||ec)throw VbaRuntimeError(75,"OutputTo must not overwrite the database file");
+    }
+    workspaceState(db)->check();QString source,title=requested;
+    if(type==0){
+        QString table;for(const auto& item:nativeTableNames(db))if(item.compare(requested,Qt::CaseInsensitive)==0){table=item;break;}
+        if(table.isEmpty())throw VbaRuntimeError(3265,"OutputTo table not found");
+        (void)readTableSchemaColumns(db,table);title=table;source="SELECT * FROM ["+table.replace("]","]]")+"]";
+    } else source=accessQuerySource(db,requested);
+    const auto plan=compileAccessQuery(source);
+    if(!plan.parameters.isEmpty()||!plan.makeTable.isEmpty()||!plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
+        throw VbaRuntimeError(3251,"OutputTo requires a named parameter-free SELECT or table");
+    const auto result=executeAccessQueryPlan(db,plan,{});
+    writeAtomicHtml(file,transferHtml(result,title,true,65001));return result.rows.size();
 }
 std::shared_ptr<VbaObject> makeDaoDatabase(QSqlDatabase database) {
     return std::make_shared<Database>(std::move(database));
