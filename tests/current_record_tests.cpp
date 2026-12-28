@@ -1048,6 +1048,66 @@ End Sub
     assert(parent.close());peer.close();db.close();
 }
 
+static void testNativeLinkedMasterCascadeDelete() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("cascade-linked-master.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","cascade-linked-master");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","cascade-linked-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("PRAGMA foreign_keys=ON"));assert(sql.exec("PRAGMA foreign_keys")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    assert(sql.exec("CREATE TABLE cascade_master(id INTEGER PRIMARY KEY NOT NULL,code TEXT NOT NULL,label TEXT,UNIQUE(id,code))"));
+    assert(sql.exec("CREATE TABLE cascade_child(id INTEGER PRIMARY KEY,parent_id INTEGER NOT NULL REFERENCES cascade_master(id) ON DELETE CASCADE,note TEXT)"));
+    assert(sql.exec("CREATE TABLE cascade_readonly(k TEXT NOT NULL,n INTEGER NOT NULL,parent_id INTEGER NOT NULL,parent_code TEXT NOT NULL,payload BLOB,PRIMARY KEY(k,n),FOREIGN KEY(parent_id,parent_code) REFERENCES cascade_master(id,code) ON DELETE CASCADE)"));
+    assert(sql.exec("INSERT INTO cascade_master VALUES(1,'O''Brien','first'),(2,'other','second'),(3,'empty','third')"));
+    assert(sql.exec("INSERT INTO cascade_child VALUES(11,1,'bad cascade'),(12,1,'A2'),(21,2,'B1')"));
+    assert(sql.exec("INSERT INTO cascade_readonly VALUES('a:1',1,1,'O''Brien',x'0102'),('a:1',2,1,'O''Brien',x'0304'),('b',1,2,'other',x'05ff')"));
+    assert(sql.exec("CREATE TRIGGER cascade_changes_outside AFTER DELETE ON cascade_child WHEN OLD.note='bad cascade' BEGIN UPDATE cascade_child SET note='changed by cascade' WHERE id=21; END"));
+    assert(sql.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));sql.finish();
+    const auto addForm=[&](const QString& name,const QJsonObject& body){
+        sql.prepare("INSERT INTO _la_objects VALUES('form',?,?)");sql.addBindValue(name);sql.addBindValue(QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    };
+    addForm("Cascade child",QJsonObject{{"table","cascade_child"},{"fields",QJsonArray{"id","parent_id","note"}},{"form_options",NativeFormOptions{true,true,true,false}.definition()}});
+    addForm("Cascade readonly",QJsonObject{{"table","cascade_readonly"},{"fields",QJsonArray{"k","n","parent_id","parent_code"}}});
+    const QJsonObject writable{{"type","Subform"},{"name","CascadeWritable"},{"left",300},{"top",2200},{"width",7600},{"height",7000},{"source_object","Cascade child"},{"link_master_field","id"},{"link_child_field","parent_id"},{"link_edit_existing",true},{"link_add_new",true},{"link_delete_existing",true}};
+    const QJsonObject readonly{{"type","Subform"},{"name","CascadeReadonly"},{"left",8200},{"top",2200},{"width",7600},{"height",7000},{"source_object","Cascade readonly"},{"link_master_field","id;code"},{"link_child_field","parent_id;parent_code"}};
+    const auto packet=nativeStoredForm("Cascade master form",QJsonObject{{"table","cascade_master"},{"fields",QJsonArray{"id","code","label"}},{"controls",QJsonArray{writable,readonly}},{"form_options",NativeFormOptions{true,true,true,false}.definition()}},db);
+    const auto code=R"VBA(Sub DeleteCascadeViaVba()
+Me.Recordset.Delete
+End Sub
+)VBA";
+    AccessFormPreview parent(packet.name,packet.layout,code,db);parent.show();QApplication::processEvents();
+    auto* a=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-CascadeWritable"));
+    auto* b=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-CascadeReadonly"));
+    assert(parent.hasDataSource()&&a&&a->hasDataSource()&&b&&b->hasDataSource());
+    auto parentRoot=makePreviewFormObject(parent),aroot=makePreviewFormObject(*a),broot=makePreviewFormObject(*b);
+    auto master=parentRoot->member("Recordset",{}).object,child=aroot->member("Recordset",{}).object,ro=broot->member("Recordset",{}).object;
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;qWarning("Cascade expected %d got %d: %s",expected,actual,failure.what());}assert(actual==expected);};
+    assert(master->item("id").asNumber()==1&&child->member("RecordCount",{}).asNumber()==2&&ro->member("RecordCount",{}).asNumber()==2);
+    child->member("FindFirst",{VbaValue::string("id=11")});ro->member("FindFirst",{VbaValue::string("n=2")});
+    const auto childBookmark=child->member("Bookmark",{}),roBookmark=ro->member("Bookmark",{});
+    const auto verify=[&](int masterCount,int childCount,int roCount){
+        assert(other.exec("SELECT (SELECT count(*) FROM cascade_master WHERE id=1),(SELECT count(*) FROM cascade_child WHERE parent_id=1),(SELECT count(*) FROM cascade_readonly WHERE parent_id=1),(SELECT note FROM cascade_child WHERE id=21),(SELECT hex(payload) FROM cascade_readonly WHERE parent_id=2)")&&other.next());
+        assert(other.value(0).toInt()==masterCount&&other.value(1).toInt()==childCount&&other.value(2).toInt()==roCount&&other.value(3).toString()=="B1"&&other.value(4).toString()=="05FF");other.finish();
+    };
+    assert(sql.exec("PRAGMA foreign_keys=OFF"));assert(sql.exec("PRAGMA foreign_keys")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
+    error(3251,[&]{master->member("Delete",{});});verify(1,2,2);
+    assert(sql.exec("PRAGMA foreign_keys=ON"));assert(sql.exec("PRAGMA foreign_keys")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    error(3197,[&]{master->member("Delete",{});});verify(1,2,2);
+    assert(master->item("id").asNumber()==1&&child->member("Bookmark",{}).bytes==childBookmark.bytes&&ro->member("Bookmark",{}).bytes==roBookmark.bytes);
+    child->member("Edit",{});child->assignItem("note",VbaValue::string("safe cascade"));child->member("Update",{});
+    std::vector<VbaValue> args;assert(parent.executeProcedure("DeleteCascadeViaVba",args).status==VbaExecutionStatus::Completed);
+    verify(0,0,0);error(3167,[&]{master->item("id");});assert(master->member("RecordCount",{}).asNumber()==2);
+    master->member("MoveFirst",{});child=aroot->member("Recordset",{}).object;ro=broot->member("Recordset",{}).object;
+    assert(master->item("id").asNumber()==2&&child->member("RecordCount",{}).asNumber()==1&&child->item("id").asNumber()==21&&ro->member("RecordCount",{}).asNumber()==1);
+    // A real deeper cascade is not covered by the flat observations.
+    assert(sql.exec("CREATE TABLE cascade_grandchild(id INTEGER PRIMARY KEY,child_id INTEGER REFERENCES cascade_child(id) ON DELETE CASCADE)"));
+    assert(sql.exec("INSERT INTO cascade_grandchild VALUES(100,21)"));sql.finish();
+    parentRoot->member("Requery",{});master=parentRoot->member("Recordset",{}).object;master->member("FindFirst",{VbaValue::string("id=2")});
+    error(3251,[&]{master->member("Delete",{});});
+    assert(other.exec("SELECT (SELECT count(*) FROM cascade_master WHERE id=2),(SELECT count(*) FROM cascade_child WHERE id=21),(SELECT count(*) FROM cascade_grandchild WHERE id=100)")&&other.next()&&other.value(0).toInt()==1&&other.value(1).toInt()==1&&other.value(2).toInt()==1);other.finish();
+    assert(master->item("id").asNumber()==2&&parent.close());peer.close();db.close();
+}
+
 static void testNativeLinkedDaoFirstMaster() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("first-linked-master.sqlite");
@@ -1398,6 +1458,7 @@ int main(int argc,char** argv) {
     testNativeFullQueryRecordsetLifecycle();
     testNativeLinkedDaoRecordsetEdit();
     testNativeReadonlyLinkedMasterDaoEdit();
+    testNativeLinkedMasterCascadeDelete();
     testNativeLinkedDaoFirstMaster();
     testWholeRecordValidation(db);
     testWholeRecordCalendarValidation(db);

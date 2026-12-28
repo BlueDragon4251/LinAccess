@@ -757,9 +757,8 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(!subforms_.isEmpty()) {
         // A direct master may edit an existing row or append a new row
         // while retaining a proven child observation, or delete an
-        // existing master whose proven children are all empty. Arbitrary
-        // child queries, nonempty master deletion and nested links remain
-        // separate operations.
+        // existing master with an exact verified relation proof. Arbitrary
+        // child queries and nested links remain separate operations.
         if(layout_.nativeQueryUpdateOnly||linkedSubform_||filterOn_||orderByOn_)
             throw VbaRuntimeError(3251,"DAO master form operation requires a direct unfiltered master");
         const bool firstMaster=adding&&currentRecordIndex_==0&&recordRows_.isEmpty();
@@ -769,8 +768,6 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
                child->openCancelled_||!child->dataSourceAvailable_||child->dataTruncated_||child->formRecordsetDeletedOrdinal_||
                child->filterOn_||child->orderByOn_||child->dataColumns_.isEmpty())
                 throw VbaRuntimeError(3251,"DAO master edit requires proven complete linked child rowsets");
-            if(!adding&&!queryEdit&&!child->recordRows_.isEmpty())
-                throw VbaRuntimeError(3251,"DAO master Delete with nonempty linked children requires separate verified cascade semantics");
             if(child->dirty_||child->formRecordsetEditor_||child->insertionStarted_||!child->pendingControls_.isEmpty()||
                !child->bufferedTextControls_.isEmpty()||!child->recordFieldEdits_.isEmpty()||child->saving_||child->loading_||
                child->navigating_||child->recordCommandRunning_||!child->validatingControl_.isEmpty())
@@ -909,7 +906,7 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::checkedLiveRecordsetEdi
         throw VbaRuntimeError(3420,"Form Recordset edit source changed; CancelUpdate required");
     checkLiveRecordsetEditSource(formRecordsetAdding_,!formRecordsetAdding_);return formRecordsetEditor_;
 }
-void AccessFormPreview::verifyLiveLinkedChildObservations() const {
+void AccessFormPreview::verifyLiveLinkedChildObservations(const QSet<QString>& emptiedTables) const {
     using linaccess::VbaRuntimeError;
     // Use the child's existing full physical projection, captured
     // linked tuple and immutable row identities, not a second VBA
@@ -945,7 +942,8 @@ void AccessFormPreview::verifyLiveLinkedChildObservations() const {
             return result;
         };
         QHash<QString,int> positions;
-        for(int i=0;i<child->recordRows_.size();++i) {
+        const bool emptied=emptiedTables.contains(link.childTable.toCaseFolded());
+        for(int i=0;!emptied&&i<child->recordRows_.size();++i) {
             if(child->recordRows_[i].size()!=child->dataColumns_.size())throw VbaRuntimeError(3420,"Linked child row observation unavailable");
             QString key;
             if(editable){bool valid=false;const auto id=child->rowIds_[i].toLongLong(&valid);if(!valid)throw VbaRuntimeError(3420,"Linked child row identity unavailable");key="R"+QString::number(id);}
@@ -1032,36 +1030,144 @@ void AccessFormPreview::deleteLiveRecordsetCurrent() {
         masterPredicate="EXISTS(SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+masterPredicates.join(" AND ")+")";
         membershipPredicate=queryWritePredicate_.isEmpty()?masterPredicate:"("+queryWritePredicate_+") AND "+masterPredicate;
     }
-    std::function<void(bool)> verifyChildren;if(!subforms_.isEmpty())verifyChildren=[this](bool afterWrite){
-        if(!afterWrite) {
-            // An empty displayed child is not proof of an empty database
-            // relation. Until exact cascade mappings are supported, refuse
-            // any inbound delete action capable of changing another row.
-            linaccess::SqliteExecutionBudget budget(db_);
-            QSqlQuery schema(db_);QStringList tables;
-            if(!schema.exec("SELECT name FROM main.sqlite_schema WHERE type='table' LIMIT 1001"))
-                throw VbaRuntimeError(3146,"Linked master relation catalog unavailable");
-            while(schema.next()){
-                tables.append(schema.value(0).toString());
-                if(tables.size()>1000)throw VbaRuntimeError(3251,"Linked master relation catalog exceeds bounded scope");
-            }
-            if(schema.lastError().isValid())throw VbaRuntimeError(3146,"Linked master relation catalog interrupted");
-            schema.finish();int inspected=0;
-            for(const auto& table:tables) {
-                if(!schema.exec("PRAGMA main.foreign_key_list("+sqlIdentifier(table)+")"))
-                    throw VbaRuntimeError(3146,"Linked master relation mapping unavailable");
-                while(schema.next()){
-                    if(++inspected>10000)throw VbaRuntimeError(3251,"Linked master relation mapping exceeds bounded scope");
-                    if(schema.value(2).toString().compare(physicalFormTable_,Qt::CaseInsensitive)!=0)continue;
-                    const auto action=schema.value(6).toString().toUpper();
-                    if(action!="NO ACTION"&&action!="RESTRICT")
-                        throw VbaRuntimeError(3251,"DAO master Delete requires verified cascading relation semantics");
+    QSet<QString> cascading;
+    QHash<QString,QVector<QVariantList>> outside;
+    const auto outsideRows=[this](const AccessFormPreview& child,int& remainingRows,qint64& remainingBytes){
+        const auto& link=*child.linkedSubform_;const auto physical=db_.record(link.childTable);
+        if(physical.count()!=child.dataColumns_.size()||physical.count()==0||!child.linkedValue_)
+            throw VbaRuntimeError(3251,"Cascading child requires its complete physical projection");
+        QString identity;
+        for(const auto* name:{"rowid","_rowid_","oid"}) {
+            bool shadowed=false;for(int i=0;i<physical.count();++i)shadowed=shadowed||physical.fieldName(i).compare(name,Qt::CaseInsensitive)==0;
+            if(!shadowed){QSqlQuery probe(db_);if(probe.prepare("SELECT "+sqlIdentifier(link.childTable)+'.'+sqlIdentifier(name)+" FROM main."+sqlIdentifier(link.childTable)+" LIMIT 0")){identity=name;break;}}
+        }
+        if(identity.isEmpty())throw VbaRuntimeError(3251,"Cascading child needs a proven physical row identity");
+        QStringList fields{sqlIdentifier(identity)},predicates;
+        for(int i=0;i<physical.count();++i){
+            const auto name=physical.fieldName(i);if(columnIndex(name,child.dataColumns_)<0)throw VbaRuntimeError(3251,"Cascading child projection is incomplete");
+            fields.append(sqlIdentifier(name));
+        }
+        for(const auto& pair:link.pairs)predicates.append(sqlIdentifier(pair.child)+" COLLATE BINARY IS ?");
+        linaccess::SqliteExecutionBudget budget(db_);QSqlQuery proof(db_);
+        if(!proof.prepare("SELECT "+fields.join(',')+" FROM main."+sqlIdentifier(link.childTable)+" WHERE NOT ("+predicates.join(" AND ")+") ORDER BY "+sqlIdentifier(identity)+" LIMIT 10001"))
+            throw VbaRuntimeError(3146,"Cascading child outside observation unavailable");
+        for(const auto& key:*child.linkedValue_)proof.addBindValue(key);
+        if(!proof.exec())throw VbaRuntimeError(3146,"Cascading child observation failed");
+        QVector<QVariantList> rows;
+        while(proof.next()){
+            if(--remainingRows<0)throw VbaRuntimeError(3251,"Cascading child outside observation exceeds row limit");
+            QVariantList row;
+            for(int i=0;i<fields.size();++i){
+                const auto value=proof.value(i);const auto type=value.metaType().id();
+                remainingBytes-=32;
+                if(!value.isNull()){
+                    if(type==QMetaType::QString)remainingBytes-=qint64(value.toString().size())*2;
+                    else if(type==QMetaType::QByteArray)remainingBytes-=value.toByteArray().size();
                 }
-                if(schema.lastError().isValid())throw VbaRuntimeError(3146,"Linked master relation mapping interrupted");
-                schema.finish();
+                if(remainingBytes<0)throw VbaRuntimeError(3251,"Cascading child outside observation exceeds byte limit");
+                row.append(value);
+            }
+            rows.append(row);
+        }
+        if(proof.lastError().isValid())throw VbaRuntimeError(3146,"Cascading child observation interrupted");
+        return rows;
+    };
+    std::function<void(bool)> verifyChildren;if(!subforms_.isEmpty())verifyChildren=[this,&cascading,&outside,&outsideRows](bool afterWrite){
+        if(!afterWrite) {
+            // FK declarations are database-wide, not a list of the currently
+            // displayed child rows. Match each mutating incoming relation by
+            // its complete explicit mapping, never merely by table name.
+            struct Edge {QString child,parent,action;QMap<int,QPair<QString,QString>> pairs;};
+            QVector<Edge> edges;bool enforced=false;
+            {
+                linaccess::SqliteExecutionBudget budget(db_);
+                QSqlQuery schema(db_);QStringList tables;
+                if(!schema.exec("PRAGMA foreign_keys")||!schema.next())throw VbaRuntimeError(3146,"Foreign-key enforcement unavailable");
+                enforced=schema.value(0).toInt()==1;schema.finish();
+                if(!schema.exec("SELECT name FROM main.sqlite_schema WHERE type='table' LIMIT 1001"))
+                    throw VbaRuntimeError(3146,"Linked master relation catalog unavailable");
+                while(schema.next()){
+                    tables.append(schema.value(0).toString());
+                    if(tables.size()>1000)throw VbaRuntimeError(3251,"Linked master relation catalog exceeds bounded scope");
+                }
+                if(schema.lastError().isValid())throw VbaRuntimeError(3146,"Linked master relation catalog interrupted");
+                schema.finish();int inspected=0;
+                for(const auto& table:tables) {
+                    if(!schema.exec("PRAGMA main.foreign_key_list("+sqlIdentifier(table)+")"))
+                        throw VbaRuntimeError(3146,"Linked master relation mapping unavailable");
+                    QMap<int,Edge> grouped;
+                    while(schema.next()){
+                        if(++inspected>10000)throw VbaRuntimeError(3251,"Linked master relation mapping exceeds bounded scope");
+                        const auto action=schema.value(6).toString().toUpper();
+                        if(action=="NO ACTION"||action=="RESTRICT")continue;
+                        const int key=schema.value(0).toInt(),seq=schema.value(1).toInt();
+                        const auto target=schema.value(2).toString();
+                        auto& edge=grouped[key];
+                        if(edge.pairs.isEmpty()){edge.child=table;edge.parent=target;edge.action=action;}
+                        if(edge.parent!=target||edge.action!=action||edge.pairs.contains(seq))
+                            throw VbaRuntimeError(3251,"Ambiguous cascading relation mapping");
+                        edge.pairs.insert(seq,{schema.value(3).toString(),schema.value(4).toString()});
+                    }
+                    if(schema.lastError().isValid())throw VbaRuntimeError(3146,"Linked master relation mapping interrupted");
+                    schema.finish();for(const auto& edge:grouped)edges.append(edge);
+                }
+            }
+            cascading.clear();outside.clear();
+            for(const auto& edge:edges){
+                if(edge.parent.compare(physicalFormTable_,Qt::CaseInsensitive)!=0)continue;
+                if(!enforced||edge.action!="CASCADE")throw VbaRuntimeError(3251,"DAO master Delete requires an enforced explicit cascade");
+                const AccessFormPreview* matched=nullptr;
+                for(const auto& child:subforms_){
+                    const auto& link=*child->linkedSubform_;
+                    if(link.childTable.compare(edge.child,Qt::CaseInsensitive)!=0)continue;
+                    if(matched||link.pairs.size()!=edge.pairs.size())throw VbaRuntimeError(3251,"Ambiguous cascading child mapping");
+                    for(int i=0;i<edge.pairs.size();++i){
+                        if(!edge.pairs.contains(i))throw VbaRuntimeError(3251,"Incomplete cascading relation mapping");
+                        const auto pair=edge.pairs.value(i);int found=0;
+                        for(const auto& p:link.pairs)if(p.child.compare(pair.first,Qt::CaseInsensitive)==0&&p.master.compare(pair.second,Qt::CaseInsensitive)==0)++found;
+                        if(found!=1)throw VbaRuntimeError(3251,"Cascading relation does not match the displayed child link");
+                    }
+                    matched=child;
+                }
+                const auto key=edge.child.toCaseFolded();
+                if(!matched||cascading.contains(key))throw VbaRuntimeError(3251,"DAO master Delete has an undisplayed or duplicate cascading relation");
+                cascading.insert(key);
+            }
+            for(const auto& edge:edges)if(cascading.contains(edge.parent.toCaseFolded()))
+                throw VbaRuntimeError(3251,"Nested cascading relations require separate proof");
+            int remainingRows=10000;qint64 remainingBytes=32*1024*1024;
+            for(const auto& child:subforms_) {
+                const auto key=child->linkedSubform_->childTable.toCaseFolded();
+                if(!cascading.contains(key)){
+                    if(!child->recordRows_.isEmpty())throw VbaRuntimeError(3251,"Nonempty linked child has no verified cascade");
+                    continue;
+                }
+                outside.insert(key,outsideRows(*child,remainingRows,remainingBytes));
+            }
+            verifyLiveLinkedChildObservations();
+        } else {
+            // Let the actual foreign key perform the cascade. Verify no
+            // linked row remains and every outside physical row is unchanged.
+            verifyLiveLinkedChildObservations(cascading);
+            int remainingRows=10000;qint64 remainingBytes=32*1024*1024;
+            for(const auto& child:subforms_){
+                const auto key=child->linkedSubform_->childTable.toCaseFolded();
+                if(!cascading.contains(key))continue;
+                const auto actual=outsideRows(*child,remainingRows,remainingBytes);
+                const auto previous=outside.constFind(key);
+                if(previous==outside.cend())throw VbaRuntimeError(3420,"Cascade outside observation unavailable");
+                const auto& expected=previous.value();
+                if(actual.size()!=expected.size())throw VbaRuntimeError(3197,"Cascade changed unrelated child membership; Delete rolled back");
+                for(int row=0;row<actual.size();++row){
+                    if(actual[row].size()!=expected[row].size())throw VbaRuntimeError(3197,"Cascade changed unrelated child projection; Delete rolled back");
+                    for(int col=0;col<actual[row].size();++col){
+                        const auto a=actual[row][col],b=expected[row][col];
+                        if(a.isNull()!=b.isNull()||(!a.isNull()&&(a.metaType()!=b.metaType()||a!=b)))
+                            throw VbaRuntimeError(3197,"Cascade changed unrelated child values; Delete rolled back");
+                    }
+                }
             }
         }
-        verifyLiveLinkedChildObservations();
     };
     if(verifyChildren)verifyChildren(false);
     linaccess::deleteDaoFormRow(db_,physicalFormTable_,id,dataColumns_,recordRows_.at(index-1),rowIds_,recordRows_,membershipPredicate,masterPredicate,verifyChildren);
@@ -3468,6 +3574,10 @@ void AccessFormPreview::loadRecord() {
         }
         if(child->linkedValue_!=master) {
             if(child->dirty_||child->formRecordsetEditor_) {child->status_->setText("Hauptdatensatz geändert: Entwurf erhalten; zum ursprünglichen Datensatz zurückkehren oder Änderung rückgängig machen.");continue;}
+            // A different master tuple starts a different child rowset.
+            // Do not preserve the old new-record slot (notably after a
+            // deleted master temporarily leaves the child unlinked).
+            child->currentRecordIndex_=-1;
             child->linkedValue_=master;
             if(link.editExisting)for(int i=0;i<link.pairs.size();++i)child->recordParameters_->values[link.pairs[i].parameter]=master?master->at(i):QVariant{};
             child->loadRecords();

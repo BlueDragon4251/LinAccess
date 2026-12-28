@@ -615,10 +615,11 @@ Complex arbitrary/nested linked sources remain outside this scope.
 ## Delete on a linked master
 
 A clean direct physical master with proven empty linked child rowsets may
-now be deleted. Inbound declared foreign-key actions other than RESTRICT
-and NO ACTION are refused until their full mappings can be verified; an
-empty visible child cannot establish that an undisplayed dependent would
-survive a cascade. The bounded schema check and child observations run
+now be deleted. The initial empty-child deletion scope refused inbound
+declared foreign-key actions other than RESTRICT and NO ACTION; an empty
+visible child cannot establish that an undisplayed dependent would survive a
+cascade. The explicitly verified cascade extension below supersedes only
+that blanket refusal for the supported mappings. The bounded schema check and child observations run
 before the physical write inside the same DAO savepoint. The child
 observations are repeated after the write; a newly introduced orphan or
 changed membership rolls back the deletion and its trigger effects.
@@ -630,5 +631,44 @@ Tests exercise a real hidden cascading dependent with enforcement enabled,
 a trigger introducing an orphan, successful corrected VBA Delete, and
 navigation to the remaining linked rows. A separate native DAO test checks
 the actual callback order and post-write rollback for Edit, AddNew and
-Delete, including retry. Nonempty master deletion and cascading actions
-remain outside this bounded scope; this is not full Access 2003 parity.
+Delete, including retry.
+
+### Explicit flat cascade deletion
+
+A clean master may also delete nonempty proven linked physical rowsets if
+the actual writer enforces foreign keys and every mutating incoming relation
+is an explicit, complete ON DELETE CASCADE mapping to exactly one displayed
+child table. Relation IDs and all field pairs are inspected; a table name
+alone cannot authorize the cascade. Unmapped or duplicate relations,
+SET actions, disabled enforcement and deeper mutating relationships are
+refused. Nonempty children without a verified cascade are still refused.
+
+Before the write inside the DAO savepoint, the complete loaded child tuples
+are verified and the outside rows of each cascading child are captured by
+physical row identity and all physical fields. A shared bound of 10000 rows
+and 32 MiB limits outside observations. SQLite itself executes the declared
+cascade. Before release, the old tuples must be empty and every outside
+row must retain its identity, typed cells and membership. A trigger changing
+an unrelated child causes error 3197 and rolls back both the master and
+child writes. This is a bounded proof of displayed child tables and their
+declared cascade edges, not an unrestricted oracle for arbitrary trigger
+side effects across other tables.
+
+A different accepted master tuple starts a new child cursor. In particular,
+after a deleted master leaves a writable child temporarily unlinked,
+selecting another master with records now selects the first actual child,
+rather than preserving a blank new-record slot. A same-tuple selection and
+separately staged drafts remain protected.
+
+The native regression uses two real enforced foreign keys (an editable
+single-key child and a read-only composite integer/text child), binary
+payload in the latter, disabled enforcement refusal, actual trigger rollback
+and a corrected child edit followed by real VBA Me.Recordset.Delete.
+Independent SQL checks prove deletion of both linked rowsets, preservation
+of unrelated rows and exact bytes, the deleted cursor and navigation to a
+remaining master. A genuine grandchild cascade and the previous hidden
+dependent remain refused before deletion. This does not claim full Access
+2003 cascade or event-order parity. See the [Microsoft Jet DAO relation
+description](https://learn.microsoft.com/en-us/cpp/mfc/reference/cdaodatabase-class)
+for declarative cascade behavior; an Access 11.0 execution oracle remains
+open.
