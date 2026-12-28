@@ -50,6 +50,7 @@ void testAllowEdits();
 void testCheckboxClose();
 void testControlDefaults();
 void testCalendarControlDefaults();
+void testControlDefaultReferences();
 void testTextAlignment();
 void testForeColor();
 void testControlBackgrounds();
@@ -71,6 +72,7 @@ void testFormEvents() {
     testCheckboxClose();
     testControlDefaults();
     testCalendarControlDefaults();
+    testControlDefaultReferences();
     testTextAlignment();
     testForeColor();
     testControlBackgrounds();
@@ -2195,6 +2197,101 @@ End
     form->assign("Dirty",VbaValue::logical(false));
     assert(sql.exec("SELECT morning,moment,fixed FROM dates WHERE label='saved'")&&sql.next());
     assert(asDate(sql.value(0).toString())==morning.asNumber()&&asDate(sql.value(1).toString())==moment.asNumber()&&asDate(sql.value(2).toString())==fixed.asNumber());sql.finish();
+    assert(preview.close());
+}
+
+void testControlDefaultReferences() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","control-default-references");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE refdefaults(id INTEGER PRIMARY KEY AUTOINCREMENT,base INTEGER,derived INTEGER,caption TEXT,label TEXT)"));
+    assert(sql.exec("INSERT INTO refdefaults(base,derived,caption,label) VALUES(9,18,'existing','first')"));sql.finish();
+    // Exported control order deliberately differs from actual tab order.
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="refdefaults"
+Begin Section
+Begin TextBox
+Name ="Derived"
+ControlSource ="derived"
+DefaultValue ="=[BaseInput]*2"
+TabIndex =2
+Top =400
+End
+Begin TextBox
+Name ="BaseInput"
+ControlSource ="base"
+DefaultValue ="=Round(3.5,0)"
+TabIndex =1
+End
+Begin TextBox
+Name ="CaptionValue"
+ControlSource ="caption"
+DefaultValue ="=UCase(\"mix\") & CStr([Derived])"
+TabIndex =3
+Top =800
+End
+Begin TextBox
+Name ="LabelValue"
+ControlSource ="label"
+TabIndex =4
+Top =1200
+End
+Begin TextBox
+Name ="RefText"
+DefaultValue ="=[SeedText] & \"!\""
+TabIndex =20
+Top =1600
+End
+Begin TextBox
+Name ="SeedText"
+DefaultValue ="=UCase(Trim(\" ab \"))"
+TabIndex =19
+Top =2000
+End
+Begin TextBox
+Name ="InvalidForward"
+DefaultValue ="=[LateText]"
+TabIndex =21
+Top =2400
+End
+Begin TextBox
+Name ="LateText"
+DefaultValue ="\"late\""
+TabIndex =22
+Top =2800
+End
+Begin TextBox
+Name ="UnknownRef"
+DefaultValue ="=[Unknown]"
+TabIndex =23
+Top =3200
+End
+Begin TextBox
+Name ="QuotedText"
+DefaultValue ="\"[not ref]\""
+TabIndex =24
+Top =3600
+End
+Begin TextBox
+Name ="CrossBound"
+DefaultValue ="=[BaseInput]"
+TabIndex =25
+Top =4000
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("reference defaults",source,{},db);
+    auto root=makePreviewFormObject(preview);
+    assert(preview.hasDataSource()&&root->item("BaseInput").asNumber()==9&&root->item("Derived").asNumber()==18&&root->item("CaptionValue").asText()=="existing");
+    assert(root->item("SeedText").asText()=="AB"&&root->item("RefText").asText()=="AB!"&&root->item("QuotedText").asText()=="[not ref]");
+    for(const auto* name:{"InvalidForward","UnknownRef","CrossBound"}) {
+        int error=0;try{(void)root->item(name);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    }
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(selector);selector->setCurrentIndex(0);
+    assert(root->item("BaseInput").asNumber()==4&&root->item("Derived").asNumber()==8&&root->item("CaptionValue").asText()=="MIX8"&&!preview.hasUnsavedChanges());
+    assert(sql.exec("SELECT count(*) FROM refdefaults")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    root->objectMember("LabelValue",{}).object->assign("Value",VbaValue::string("saved"));root->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT base,derived,caption FROM refdefaults WHERE label='saved'")&&sql.next()&&sql.value(0).toInt()==4&&sql.value(1).toInt()==8&&sql.value(2).toString()=="MIX8");sql.finish();
     assert(preview.close());
 }
 

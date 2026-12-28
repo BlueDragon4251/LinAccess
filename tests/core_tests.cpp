@@ -16,6 +16,7 @@ void testVbaDebugger();
 #include "vba_debugger.hpp"
 #include <algorithm>
 #include "vba_expression.hpp"
+#include "vba_default_bindings.hpp"
 #include "vba_like.hpp"
 #include "vba_array.hpp"
 
@@ -1131,10 +1132,17 @@ void testCalendarFunctions() {
     assert(evaluateVbaClosedDefaultExpression("DateDiff(\"d\",#2024-02-28#,DateSerial(2024,3,1))").asNumber()==2);
     assert(evaluateVbaClosedDefaultExpression("DatePart(\"m\",DateAdd(\"m\",2,#2024-11-30#))").asNumber()==1);
     assert(evaluateVbaClosedDefaultExpression("DateAdd(\"d\",1,Null)").kind==VbaValue::Kind::Null);
+    assert(evaluateVbaClosedDefaultExpression("Round(2.5,0)").asNumber()==2);
+    assert(evaluateVbaClosedDefaultExpression("Nz(Null,7)").asNumber()==7);
+    assert(evaluateVbaClosedDefaultExpression("UCase(Trim(\" ab \")) & Right(\"420\",2)").asText()=="AB20");
+    assert(evaluateVbaClosedDefaultExpression("CCur(\"900719925474.0993\")").currencyUnits==9007199254740993LL);
+    assert(evaluateVbaClosedDefaultExpression("IIf(IsNumeric(\"12\"),CLng(\"12\"),0)").asNumber()==12);
+    const VbaVariables bound{{"__la_default_ref_0",VbaValue::currency(9007199254740993LL)}};
+    assert(evaluateVbaBoundDefaultExpression("__la_default_ref_0+CCur(\"0.0001\")",bound).currencyUnits==9007199254740994LL);
     for(const auto* expression:{"DLookup(\"x\",\"y\")","DateAdd(\"d\",1,Me!stamp)","DateAdd(\"d\",1,UserFunction())","Timer()","DateAdd(\"d\",1,CurrentDb.OpenRecordset(\"x\"))"}){
         int rejected=0;try{(void)evaluateVbaClosedDefaultExpression(expression);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
     }
-    for(const auto* expression:{"DateAdd(\"d\",1,#2024-01-01#)","Date()","Now()"}){
+    for(const auto* expression:{"DateAdd(\"d\",1,#2024-01-01#)","Date()","Now()","CStr(1)"}){
         int rejected=0;try{(void)evaluateVbaClosedConstantExpression(expression);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
     }
     assert(eval("CStr(DateSerial(Day:=0,Year:=2024,Month:=3))").asText()=="2024-02-29");

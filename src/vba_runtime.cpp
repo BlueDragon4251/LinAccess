@@ -515,7 +515,10 @@ VbaValue constantExpression(const std::string& expression,const VbaVariables& va
     // The compile-time Const/Enum/Optional argument scanner is unchanged.
     static const std::unordered_set<std::string> defaultFunctions{
         "date","time","now","dateserial","timeserial","dateadd","datediff","datepart",
-        "year","month","day","hour","minute","second","weekday","cdate","datevalue","timevalue"};
+        "year","month","day","hour","minute","second","weekday","cdate","datevalue","timevalue",
+        "cstr","cint","clng","ccur","csng","cdbl","cbool","cbyte","cdec",
+        "abs","sgn","int","fix","round","len","left","right","mid","trim","ltrim","rtrim",
+        "ucase","lcase","replace","instr","instrrev","isnull","isnumeric","iif","nz"};
     for(std::size_t i=0;i<expression.size();) {
         const auto ch=static_cast<unsigned char>(expression[i]);
         if(std::isspace(ch)) { ++i; continue; }
@@ -2027,6 +2030,16 @@ VbaValue evaluateVbaClosedConstantExpression(std::string_view expression) {
 VbaValue evaluateVbaClosedDefaultExpression(std::string_view expression) {
     if(expression.size()>1020)throw VbaRuntimeError(5,"Default expression exceeds bounded UTF-8 length");
     return constantExpression(std::string(expression),{},VbaCompareMode::Binary,{},true);
+}
+VbaValue evaluateVbaBoundDefaultExpression(std::string_view expression,const VbaVariables& values) {
+    if(expression.size()>4096||values.size()>64)throw VbaRuntimeError(5,"Default reference expression exceeds bounded length");
+    for(const auto& [name,value]:values) {
+        if(!name.starts_with("__la_default_ref_")||(value.kind!=VbaValue::Kind::Null&&value.kind!=VbaValue::Kind::Number&&
+           value.kind!=VbaValue::Kind::Text&&value.kind!=VbaValue::Kind::Boolean&&value.kind!=VbaValue::Kind::Currency&&
+           value.kind!=VbaValue::Kind::Date&&value.kind!=VbaValue::Kind::Decimal))
+            throw VbaRuntimeError(3251,"Default reference requires a known scalar control value");
+    }
+    return constantExpression(std::string(expression),values,VbaCompareMode::Binary,{},true);
 }
 VbaValue coerceVbaModuleValue(const VbaValue& value,std::string_view type) {
     if(type.ends_with("()")) {

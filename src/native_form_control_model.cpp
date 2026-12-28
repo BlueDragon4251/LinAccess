@@ -101,7 +101,6 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(defaultValue.size()>255 || format.size()>1024) throw VbaRuntimeError(5,"Native default/format property exceeds its limit");
         if(!defaultValue.isEmpty()) {
             if(type=="Label" || type=="CommandButton" || tab || page || subform || source.startsWith('=')) throw VbaRuntimeError(5,"This control has no editable default value");
-            (void)nativeControlDefaultLiteral(defaultValue);
         }
         if((!format.isEmpty() || !inputMask.isEmpty()) && type!="TextBox") throw VbaRuntimeError(5,"Format and InputMask require a TextBox");
         if(!inputMask.isEmpty() && inputMask.compare("Password",Qt::CaseInsensitive)!=0) throw VbaRuntimeError(3251,"Only native Password input masks are implemented");
@@ -112,6 +111,33 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         const auto flag=[&](const QString& key,bool fallback) {const auto value=object.value(key);if(value.isUndefined()) return fallback;if(!value.isBool()) throw VbaRuntimeError(13,"Native control state requires a Boolean");return value.toBool();};
         const bool visible=flag("visible",true),enabled=flag("enabled",true),locked=flag("locked",false),tabStop=flag("tab_stop",type!="Label" && !page);
         const int tabIndex=integer("tab_index",type=="Label" || page ? 0 : ordinal,0);
+        if(!defaultValue.isEmpty()) {
+            const auto resolve=[&](const QString& reference)->std::optional<VbaValue>{
+                if(type!="TextBox"||!container.isEmpty()||reference.compare(name,Qt::CaseInsensitive)==0)return {};
+                int matches=0;bool valid=false;
+                for(int i=0;i<fields.size();++i)if(fields[i].compare(reference,Qt::CaseInsensitive)==0){
+                    ++matches;valid=!source.isEmpty()&&source.compare(fields[i],Qt::CaseInsensitive)!=0&&i<tabIndex;
+                }
+                const auto all=definition.toArray();
+                for(int i=0;i<all.size();++i){
+                    const auto candidate=all[i].toObject();
+                    if(candidate.value("name").toString().compare(reference,Qt::CaseInsensitive)!=0)continue;
+                    ++matches;
+                    const auto candidateSource=candidate.value("control_source").toString();
+                    const auto index=candidate.value("tab_index");
+                    const double candidateIndex=index.isUndefined()?double(fields.size()+i):index.toDouble(-1);
+                    valid=candidate.value("type").toString()=="TextBox"&&candidate.value("container").toString().trimmed().isEmpty()&&
+                        candidateSource.isEmpty()==source.isEmpty()&&!candidateSource.startsWith('=')&&
+                        (source.isEmpty()||candidateSource.compare(source,Qt::CaseInsensitive)!=0)&&
+                        std::isfinite(candidateIndex)&&std::floor(candidateIndex)==candidateIndex&&candidateIndex>=0&&candidateIndex<tabIndex;
+                }
+                // Validate the closed expression shape with a typed Null
+                // placeholder. A real value is evaluated only on form load.
+                if(matches!=1||!valid)return {};
+                return VbaValue{};
+            };
+            (void)nativeControlDefaultLiteral(defaultValue,resolve);
+        }
         if(tabIndex>32767 || ((type=="Label" || page) && (tabStop || tabIndex!=0))) throw VbaRuntimeError(5,"Invalid native tab configuration");
         if(locked && type!="TextBox" && type!="ListBox" && type!="ComboBox") throw VbaRuntimeError(3251,"Locked authoring requires a text or list control");
         const int tabStyle=integer("tab_style",0,0);if(tabStyle>2 || (!tab && object.contains("tab_style")))throw VbaRuntimeError(5,"Tab Style requires a Tab and value 0, 1 or 2");

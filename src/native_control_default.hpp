@@ -1,13 +1,48 @@
 #pragma once
-#include "vba_expression.hpp"
+#include "vba_default_bindings.hpp"
 #include "vba_calendar.hpp"
 #include <QDateTime>
 #include <QString>
 #include <QRegularExpression>
 #include <cmath>
+#include <functional>
+#include <optional>
 namespace linaccess {
-inline VbaValue nativeControlDefaultLiteral(QString expression) {
+using NativeDefaultReferenceResolver=std::function<std::optional<VbaValue>(const QString&)>;
+inline VbaValue nativeControlDefaultLiteral(QString expression,const NativeDefaultReferenceResolver& resolve={}) {
     expression=expression.trimmed(); if(expression.startsWith('=')) expression=expression.mid(1).trimmed();
+    if(expression.size()>255)throw VbaRuntimeError(5,"Default expression exceeds 255 characters");
+    // Only explicit bracketed control names are substituted, never their
+    // displayed text. The isolated evaluator receives typed scalar bindings,
+    // with no live form, database, object or arbitrary function host.
+    if(expression.contains('[')) {
+        QString translated;VbaVariables values;
+        for(int i=0;i<expression.size();) {
+            const auto ch=expression.at(i);
+            if(ch=='"'||(ch=='#'&&(i==0||(!expression.at(i-1).isLetterOrNumber()&&expression.at(i-1)!='_')))) {
+                const auto quote=ch;translated+=ch;++i;
+                while(i<expression.size()){
+                    const auto next=expression.at(i++);translated+=next;
+                    if(next!=quote)continue;
+                    if(quote=='"'&&i<expression.size()&&expression.at(i)=='"'){translated+=expression.at(i++);continue;}
+                    break;
+                }
+                continue;
+            }
+            if(ch!='['){translated+=ch;++i;continue;}
+            const int end=expression.indexOf(']',i+1);
+            if(end<0||!resolve||values.size()>=64||expression.contains("__la_default_ref_",Qt::CaseInsensitive))
+                throw VbaRuntimeError(3251,"Unsupported default control reference");
+            const auto name=expression.mid(i+1,end-i-1);
+            if(name.isEmpty()||name.contains('[')||name.contains(QChar::Null)||name.contains('\n')||name.contains('\r'))
+                throw VbaRuntimeError(3251,"Invalid default control reference");
+            const auto value=resolve(name);
+            if(!value)throw VbaRuntimeError(3251,"Default reference must name an earlier supported control");
+            const auto key="__la_default_ref_"+QString::number(int(values.size()));
+            values.emplace(key.toStdString(),*value);translated+=key;i=end+1;
+        }
+        if(!values.empty())return evaluateVbaBoundDefaultExpression(translated.toUtf8().toStdString(),values);
+    }
     if(expression.compare("Null",Qt::CaseInsensitive)==0) return {};
     if(expression.compare("True",Qt::CaseInsensitive)==0 || expression.compare("Yes",Qt::CaseInsensitive)==0) return linaccess::VbaValue::logical(true);
     if(expression.compare("False",Qt::CaseInsensitive)==0 || expression.compare("No",Qt::CaseInsensitive)==0) return linaccess::VbaValue::logical(false);
@@ -35,7 +70,6 @@ inline VbaValue nativeControlDefaultLiteral(QString expression) {
         for(int i=2;i<=4;++i)args.emplace_back(VbaValue::longInteger(calendarMatch.captured(i).toInt()));
         return vbaCalendarFunction(calendarMatch.captured(1).toCaseFolded().toStdString(),args);
     }
-    if(expression.size()>255)throw VbaRuntimeError(5,"Default expression exceeds 255 characters");
     // Reuse the VBA constant scanner/isolated host. No form fields, user
     // functions, database access or other runtime services are available.
     return evaluateVbaClosedDefaultExpression(expression.toUtf8().toStdString());

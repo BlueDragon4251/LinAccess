@@ -2874,7 +2874,13 @@ void AccessFormPreview::initializeControlDefaults(bool unbound) {
         if(status_) status_->setText("Standardwert nicht verfügbar ("+QString::number(number)+")");
     };
     bool generatedLoaded=false;
-    for(const auto& control:layout_.controls) {
+    QVector<int> order;for(int i=0;i<layout_.controls.size();++i)order.append(i);
+    std::stable_sort(order.begin(),order.end(),[&](int a,int b){
+        const auto& left=layout_.controls[a];const auto& right=layout_.controls[b];
+        return left.section!=right.section?left.section<right.section:left.tabIndex<right.tabIndex;
+    });
+    for(const int at:order) {
+        const auto& control=layout_.controls[at];
         if(control.defaultValue.isEmpty() || !supportsControlDefault(control) || control.controlSource.isEmpty()!=unbound || control.controlSource.startsWith('=')) continue;
         const int column=unbound ? -1 : columnIndex(control.controlSource,dataColumns_);
         if(!unbound && column<0) { failed(control,2465); continue; }
@@ -2887,7 +2893,24 @@ void AccessFormPreview::initializeControlDefaults(bool unbound) {
                 for(const auto& other:layout_.controls) if(columnIndex(other.controlSource,dataColumns_)==column && !other.defaultValue.isEmpty() && other.defaultValue!=control.defaultValue)
                     throw linaccess::VbaRuntimeError(3251,"Conflicting defaults for one field unsupported");
             }
-            const auto value=linaccess::nativeControlDefaultLiteral(control.defaultValue);
+            const auto resolve=[&](const QString& name)->std::optional<linaccess::VbaValue> {
+                if(control.type!="TextBox"||control.tabPageIndex>=0||control.optionGroupIndex>=0)return {};
+                const linaccess::AccessVisualControl* ref=nullptr;
+                for(const auto& candidate:layout_.controls)if(candidate.name.compare(name,Qt::CaseInsensitive)==0){
+                    if(ref)return {};ref=&candidate;
+                }
+                if(!ref||ref==&control||ref->type!="TextBox"||ref->section!=control.section||
+                   ref->tabPageIndex>=0||ref->optionGroupIndex>=0||ref->tabIndex>=control.tabIndex||
+                   ref->controlSource.isEmpty()!=unbound||ref->controlSource.startsWith('='))return {};
+                if(!unbound){
+                    const int sourceColumn=columnIndex(ref->controlSource,dataColumns_);
+                    if(sourceColumn<0||sourceColumn==column)return {};
+                }
+                const auto widget=controls_.value(ref->name.toCaseFolded());
+                if(!widget||widget->property("la_default_error").toInt()!=0)return {};
+                return getFieldValue(ref->name.toUtf8().toStdString());
+            };
+            const auto value=linaccess::nativeControlDefaultLiteral(control.defaultValue,resolve);
             if(unbound) setFieldValue(control.name.toUtf8().toStdString(),value,true);
             else for(const auto& other:layout_.controls) if(columnIndex(other.controlSource,dataColumns_)==column && supportsControlDefault(other))
                 setFieldValue(other.name.toUtf8().toStdString(),value,true);

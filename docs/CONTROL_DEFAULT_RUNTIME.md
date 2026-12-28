@@ -150,3 +150,41 @@ still reject DLookup, the core test rejects arbitrary functions, form and
 database references, and the original pending-edit/error behavior is retained.
 No reference-based, arbitrary user-defined or full locale-dependent
 default-expression parity is claimed.
+
+
+### Scalar functions and ordered same-form control references
+
+The isolated native default-expression evaluator now admits a further
+explicit list of already implemented scalar VBA operations: numeric
+conversions/rounding, selected text functions, IsNull/IsNumeric, IIf and
+Nz. These are form-default expressions, not new compile-time Const/Enum
+grammar; the latter remains closed. The evaluator still refuses arbitrary
+functions, domain/database access, object/member traversal and other
+runtime services. Currency bindings retain their exact units without
+interpolation as displayed strings.
+
+A bracketed control reference such as `=[BaseInput]*2` may now read an
+earlier top-level TextBox on the same form section and same bound/unbound
+pass, with a strictly earlier TabIndex. The values are real typed control
+values evaluated during initialization; a reference is not pasted into
+the expression as executable source. Explicit default evaluation follows
+tab order even when source declaration order differs. Unknown, forward,
+ambiguous, cross-bound, calculated/nested and same-physical-field references
+in this scope are refused. Brackets inside quoted literal text are not
+references. Native authored additional TextBoxes accept this bounded
+earlier-control syntax and retain the authored expression on save/reopen;
+design validation uses a Null placeholder rather than reading a live
+record. The actual scalar value is checked on form initialization.
+
+Tests cover exact high-tick Currency and pure functions, rejection of
+runtime/compile-time calls, reversed declaration order in a native
+imported-layout fixture, real bound and unbound reference values, rejected
+forward/unknown/cross-bound references and literal brackets, actual
+intentional SQL insert, unchanged existing row, and native designer
+rejection of a forward reference followed by successful save/reopen.
+This is the bounded bracketed same-form TextBox scope, not full Access
+expression/locale or cross-form support. Microsoft's [Access 2003
+DefaultValue reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195837(v=office.11))
+also documents qualified Forms references and default inheritance;
+general form lookup and the Windows Access 11.0 execution oracle remain
+open.
