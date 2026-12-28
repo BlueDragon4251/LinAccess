@@ -8595,3 +8595,8 @@ successful refresh dispatches Current. Dirty edits and deleted-row
 placeholders remain explicitly bounded. See [native Refresh scope](FORM_REFRESH_RUNTIME.md).
 OptionGroup.Controls and safe unselected OptionValue remapping are now
 available through genuine native VBA and physical-record regression tests.
+
+Native Text-/Memo-Gültigkeitsregeln: NATIVE_TEXT_VALIDATION.md. Begrenzte
+Literale, Like/In und Is Null mit And/Or werden im DAO und im Feldentwurf
+als echte native Feldregeln geprüft; vollständige Jet-Ausdrücke, Kollation
+und Tabellenregeln bleiben offen.

@@ -1,6 +1,7 @@
 #pragma once
 #include "vba_expression.hpp"
 #include "native_field_defaults.hpp"
+#include "access_query.hpp"
 #include "vba_qt_value.hpp"
 #include "vba_currency.hpp"
 #include <QRegularExpression>
@@ -44,7 +45,57 @@ inline QString nativeDateValidationPredicate(QString rule,const QString& column)
     while(offset<rule.size()) {const auto match=term.match(rule,offset);if(!match.hasMatch() || match.capturedStart()!=offset || ++terms>16) throw VbaRuntimeError(3251,"Native Date ValidationRule requires Date comparisons joined by And/Or");parts.append(column+match.captured(1)+value(match.captured(2)));connector=!match.captured(3).isEmpty();if(connector) parts.append(match.captured(3).toUpper());offset=match.capturedEnd();}
     if(parts.isEmpty() || connector) throw VbaRuntimeError(3251,"Native Date ValidationRule comparison is incomplete");return "("+parts.join(' ')+")";
 }
+// Field-level Text/Memo validation uses an implied operand, not arbitrary
+// SQL or VBA. Every quoted literal is decoded and re-escaped. The same
+// bounded Access wildcard implementation used by queries handles Like.
+inline QString nativeTextValidationPredicate(QString rule,const QString& column) {
+    if(rule.isEmpty())return {};
+    if(rule.size()>255 || rule.contains(QChar(0)) || !rule.isValidUtf16())
+        throw VbaRuntimeError(3251,"Native text ValidationRule exceeds the supported shape");
+    const QString quoted=QStringLiteral(R"lit((?:"(?:[^"]|"")*"|'(?:[^']|'')*'))lit");
+    const auto decode=[](QString token) {
+        const auto delimiter=token.front();QString value=token.mid(1,token.size()-2);
+        value.replace(QString(2,delimiter),QString(delimiter));return value;
+    };
+    const auto quoteLiteral=[](QString value){return "'"+value.replace("'","''")+"'";};
+    const QRegularExpression term("\\G\\s*(?:(Not\\s+Like|Like|<>|=)\\s*("+quoted+")|((?:Not\\s+)?In)\\s*\\(\\s*("+quoted+"(?:\\s*,\\s*"+quoted+")*)\\s*\\)|(Is\\s+Not\\s+Null|Is\\s+Null))\\s*(?:(And|Or)\\s+|$)",QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression literalToken(quoted);
+    QStringList parts;qsizetype offset=0;int terms=0;bool connector=false;
+    const auto equal=[&](const QString& value){return "linaccess_jet_text_rule_equal("+column+","+quoteLiteral(value)+")";};
+    while(offset<rule.size()) {
+        const auto match=term.match(rule,offset);
+        if(!match.hasMatch() || match.capturedStart()!=offset || ++terms>16)
+            throw VbaRuntimeError(3251,"Text ValidationRule requires literal equality, Like, In or Is Null comparisons joined by And/Or");
+        if(!match.captured(1).isEmpty()) {
+            const auto operation=match.captured(1).simplified().toUpper();
+            const auto value=decode(match.captured(2));
+            if(operation=="LIKE" || operation=="NOT LIKE") {
+                const auto pattern=accessLikePattern(value);
+                const auto call="linaccess_jet_text_rule_like("+column+","+quoteLiteral(pattern)+")";
+                parts.append(operation=="NOT LIKE" ? "(NOT "+call+")" : call);
+            } else {
+                const auto call=equal(value);parts.append(operation=="<>" ? "(NOT "+call+")" : call);
+            }
+        } else if(!match.captured(3).isEmpty()) {
+            QStringList calls;auto literals=literalToken.globalMatch(match.captured(4));
+            while(literals.hasNext()) {if(calls.size()>=16)throw VbaRuntimeError(3251,"Text ValidationRule list exceeds 16 values");calls.append(equal(decode(literals.next().captured())));}
+            const auto expression="("+calls.join(" OR ")+")";
+            parts.append(match.captured(3).simplified().compare("NOT IN",Qt::CaseInsensitive)==0 ? "(NOT "+expression+")" : expression);
+        } else {
+            parts.append("("+column+" "+match.captured(5).simplified().toUpper()+")");
+        }
+        connector=!match.captured(6).isEmpty();if(connector)parts.append(match.captured(6).toUpper());offset=match.capturedEnd();
+    }
+    if(parts.isEmpty() || connector)throw VbaRuntimeError(3251,"Text ValidationRule comparison is incomplete");
+    // Access 2003 text field rules require explicit permission for Null.
+    // Unknown (SQL NULL) is therefore not a successful field validation.
+    return "COALESCE(("+parts.join(' ')+"),0)";
+}
+inline bool nativeFieldValidationAllowed(int type,bool canonicalDate) {
+    return (type>=1 && type<=7) || (type==8 && canonicalDate) || type==10 || type==12;
+}
 inline QString nativeFieldValidationPredicate(int type,const QString& rule,const QString& column) {
+    if(type==10 || type==12)return nativeTextValidationPredicate(rule,column);
     return type==8 ? nativeDateValidationPredicate(rule,column) : nativeNumericValidationPredicate(rule,column,type==5);
 }
 

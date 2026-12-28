@@ -738,10 +738,9 @@ void AccessTableModel::checkRecordAppend(const QVector<QVector<QVariant>>& rows,
             const auto value=explicitValue ? row[column] : initial;
             if(value.isNull()) {
                 if(physical.required) throw VbaRuntimeError(3314,"Für das Pflichtfeld "+fieldName.toStdString()+" fehlt ein Wert.");
-                continue;
             }
-            if(capacity && value.toString().size()>capacity) throw VbaRuntimeError(3163,"Der Text überschreitet die Feldgröße von "+fieldName.toStdString()+".");
-            if(nonempty && value.toString().isEmpty()) throw VbaRuntimeError(3315,"Das Feld "+fieldName.toStdString()+" erlaubt keinen leeren Text.");
+            if(!value.isNull() && capacity && value.toString().size()>capacity) throw VbaRuntimeError(3163,"Der Text überschreitet die Feldgröße von "+fieldName.toStdString()+".");
+            if(!value.isNull() && nonempty && value.toString().isEmpty()) throw VbaRuntimeError(3315,"Das Feld "+fieldName.toStdString()+" erlaubt keinen leeren Text.");
             if(!predicate.isEmpty()) {
                 validate.bindValue(0,value);
                 if(!validate.exec() || !validate.next()) throw VbaRuntimeError(3146,"Die Gültigkeitsregel konnte nicht ausgewertet werden.");

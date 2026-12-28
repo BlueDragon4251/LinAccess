@@ -8,6 +8,7 @@
 #include <QObject>
 #include <charconv>
 #include <cmath>
+#include <algorithm>
 #include <cstring>
 #include "vba_runtime.hpp"
 #include "vba_condition.hpp"
@@ -170,6 +171,33 @@ void likeEncoded(sqlite3_context* context,int,sqlite3_value** args) noexcept {
         const auto input=bytes(args[0],4000000);
         native.integerResult(context,nativeSqlClassLike(QString::fromUtf8(input),raw) ? -1 : 0);
     } catch(const VbaRuntimeError& error) {functionError(context,error);}catch(...) {native.error(context,"Jet dynamic LIKE failed",-1);}
+}
+// Dedicated deterministic, bounded schema-rule entry points. Keep the
+// existing query callbacks and their registration policy unchanged.
+QByteArray checkedTextRuleOperand(sqlite3_value* value) {
+    auto& native=api();
+    if(native.type(value)!=SQLITE_TEXT)throw VbaRuntimeError(13,"Text ValidationRule requires text storage");
+    const auto size=native.bytes(value);const auto* bytes=native.text(value);
+    if(size<0 || size>4000000 || (!bytes && size))throw VbaRuntimeError(3251,"Text ValidationRule input exceeds its native bound");
+    const QByteArray text(bytes ? reinterpret_cast<const char*>(bytes) : "",size);
+    if(!text.isValidUtf8() || text.contains('\0'))throw VbaRuntimeError(3251,"Text ValidationRule requires valid UTF-8 without NUL");
+    return text;
+}
+void textRuleEqual(sqlite3_context* context,int,sqlite3_value** args) noexcept {
+    auto& native=api();try {
+        if(native.type(args[0])==SQLITE_NULL || native.type(args[1])==SQLITE_NULL){native.nullResult(context);return;}
+        const auto left=checkedTextRuleOperand(args[0]),right=checkedTextRuleOperand(args[1]);
+        const auto fold=[](unsigned char ch){return ch>='A'&&ch<='Z' ? ch+('a'-'A') : int(ch);};
+        const bool same=left.size()==right.size()&&std::equal(left.cbegin(),left.cend(),right.cbegin(),[&](unsigned char a,unsigned char b){return fold(a)==fold(b);});
+        native.integerResult(context,same ? -1 : 0);
+    }catch(const VbaRuntimeError& error){functionError(context,error);}catch(...){native.error(context,"Text rule equality failed",-1);}
+}
+void textRuleLike(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
+    auto& native=api();try {
+        if(native.type(args[0])==SQLITE_NULL || native.type(args[1])==SQLITE_NULL){native.nullResult(context);return;}
+        (void)checkedTextRuleOperand(args[0]);(void)checkedTextRuleOperand(args[1]);
+        likeEncoded(context,count,args);
+    }catch(const VbaRuntimeError& error){functionError(context,error);}catch(...){native.error(context,"Text rule pattern failed",-1);}
 }
 void objectResult(sqlite3_context* context,const VbaValue& result) {
     auto& native=api();
@@ -1523,6 +1551,8 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_nonempty_text",1,&nonemptyText,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_validation",2,&fieldValidation,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_validation",1,&fieldValidation,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);
+    ensure("linaccess_jet_text_rule_equal",2,&textRuleEqual,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);
+    ensure("linaccess_jet_text_rule_like",2,&textRuleLike,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_text_capacity",2,&textCapacity,nullptr,nullptr,SQLITE_UTF8|SQLITE_DETERMINISTIC|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_lenb",-1,&stringLenB,nullptr,nullptr);
     ensure("linaccess_jet_like_pattern",1,&likePattern,nullptr,nullptr);

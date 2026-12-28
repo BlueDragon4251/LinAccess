@@ -1,6 +1,7 @@
 #include <QLocale>
 #include "native_field_defaults.hpp"
 #include "access_table_import.hpp"
+#include "access_table_model.hpp"
 #include <QDateTime>
 #include <QFile>
 #include "dao_database.hpp"
@@ -4016,6 +4017,76 @@ void testNativeNumericTypeChanges() {
     database->member("Execute",{VbaValue::string("UPDATE NumberTypes SET Measured=300 WHERE ID=1")});error([&] {linaccess::changeNativeNumericFieldType(db,"NumberTypes","Measured",2);},6);database->member("Execute",{VbaValue::string("UPDATE NumberTypes SET Measured=7 WHERE ID=1")});field=table->member("Fields",{VbaValue::string("Measured")}).object;field->assign("DefaultValue",VbaValue::string("0.1"));error([&] {linaccess::changeNativeNumericFieldType(db,"NumberTypes","Measured",6);},3251);field->assign("DefaultValue",VbaValue::string("7"));error([&] {database->member("Execute",{VbaValue::string("UPDATE NumberTypes SET Measured=-1")});},3317);assert(table->member("Indexes",{}).object->member("Count",{}).asNumber()==1);assert(sql.exec("SELECT value FROM _la_counter32_sequences WHERE table_name='NumberTypes'") && sql.next() && sql.value(0).toInt()==2);sql.finish();database->member("Execute",{VbaValue::string("INSERT INTO NumberTypes DEFAULT VALUES")});assert(sql.exec("SELECT ID,Measured FROM NumberTypes WHERE ID=3") && sql.next() && sql.value(1).toDouble()==7);sql.finish();
 }
 
+void testNativeTextValidation() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-text-validation");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);auto database=makeDaoDatabase(db);
+    auto table=database->member("CreateTableDef",{VbaValue::string("TextRules")}).object;
+    auto id=table->member("CreateField",{VbaValue::string("ID"),VbaValue::integer(4)}).object;id->assign("Attributes",VbaValue::longInteger(16));
+    table->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});
+    const auto add=[&](const char* name,int type,const std::string& rule,const char* message,const std::string& defaultValue={}) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::longInteger(type==10?20:0)}).object;
+        field->assign("ValidationText",VbaValue::string(message));field->assign("ValidationRule",VbaValue::string(rule));
+        if(!defaultValue.empty())field->assign("DefaultValue",VbaValue::string(defaultValue));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});return field;
+    };
+    const std::string codeRule=R"RULE(Like "A###" Or Like "literal%_*")RULE";
+    const std::string statusRule=R"RULE(In ("open","closed","O'Brien") Or Is Null)RULE";
+    auto code=add("Code",10,codeRule,"Ungültiger Code","\"A001\"");
+    auto status=add("Status",10,statusRule,"Unbekannter Status");
+    auto memo=add("Notes",12,R"RULE(Not Like "*[0-9]*" Or Is Null)RULE","Keine Ziffern in Notizen");
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    assert(code->member("ValidationRule",{}).asText()==codeRule&&memo->member("ValidationRule",{}).asText()==R"RULE(Not Like "*[0-9]*" Or Is Null)RULE");
+    const auto execute=[&](const char* statement){database->member("Execute",{VbaValue::string(statement)});};
+    const auto error=[](const std::function<void()>& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==expected);};
+    execute("INSERT INTO TextRules DEFAULT VALUES");
+    execute("INSERT INTO TextRules(Code,Status,Notes) VALUES('a123','OPEN','abc')");
+    execute("INSERT INTO TextRules(Code,Status) VALUES('literal%_tail','O''Brien')");
+    error([&]{execute("INSERT INTO TextRules(Code) VALUES(NULL)");},3317);
+    error([&]{execute("INSERT INTO TextRules(Code) VALUES('A12')");},3317);
+    error([&]{execute("INSERT INTO TextRules(Code) VALUES('literalXXtail')");},3317);
+    error([&]{execute("INSERT INTO TextRules(Status) VALUES('other')");},3317);
+    error([&]{execute("INSERT INTO TextRules(Notes) VALUES('abc1')");},3317);
+    assert(sql.exec("SELECT count(*) FROM TextRules")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+    error([&]{code->assign("ValidationRule",VbaValue::string(R"RULE(Like "Z*")RULE"));},3317);
+    assert(code->member("ValidationRule",{}).asText()==codeRule);
+    error([&]{code->assign("ValidationRule",VbaValue::string(R"RULE(Like "A*" ; DELETE FROM TextRules)RULE"));},3251);
+    error([&]{code->assign("ValidationRule",VbaValue::string(R"RULE(Like "[a")RULE"));},93);
+    error([&]{code->assign("ValidationRule",VbaValue::string(R"RULE(Like "A*" Or)RULE"));},3251);
+    auto rows=database->member("OpenRecordset",{VbaValue::string("TextRules")}).object;auto field=rows->member("Fields",{VbaValue::string("Code")}).object;
+    assert(field->member("ValidationRule",{}).asText()==codeRule&&field->member("ValidationText",{}).asText()=="Ungültiger Code");
+    rows->member("MoveFirst",{});rows->member("Edit",{});rows->assignItem("Code",VbaValue::string("bad"));
+    int number=0;std::string message;try{rows->member("Update",{});}catch(const VbaRuntimeError& failure){number=failure.number;message=failure.what();}
+    assert(number==3317&&message=="Ungültiger Code"&&rows->item("Code").asText()=="bad");
+    rows->assignItem("Code",VbaValue::string("A002"));rows->member("Update",{});rows->member("Close",{});
+    // Native table bulk append validates the same predicate before staging.
+    AccessTableModel model(nullptr,db);model.setTable("TextRules");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());
+    int rejected=0;QString reason;QObject::connect(&model,&AccessTableModel::editRejected,&model,[&](int n,const QString& m){rejected=n;reason=m;});
+    const auto count=model.rowCount();
+    assert(!model.setTypedRecordBlock(count,QStringList{"Code"},{{QVariant{}}}));
+    assert(rejected==3317&&reason=="Ungültiger Code"&&!model.isDirty()&&model.rowCount()==count);
+    assert(model.setTypedRecordBlock(count,QStringList{"Code"},{{QString("A777")}})&&model.submitTransactionally());
+    model.clear();
+    code=table->member("Fields",{VbaValue::string("Code")}).object;code->assign("Name",VbaValue::string("CodeValue"));
+    error([&]{execute("INSERT INTO TextRules(CodeValue) VALUES('Awrong')");},3317);
+    status=table->member("Fields",{VbaValue::string("Status")}).object;
+    status->assign("ValidationRule",VbaValue::string(R"RULE(<> "forbidden" And Not In ("bad","wrong") Or Is Null)RULE"));
+    error([&]{execute("UPDATE TextRules SET Status='BAD'");},3317);execute("UPDATE TextRules SET Status='ready' WHERE ID=1");
+    assert(sql.exec("SELECT count(*) FROM TextRules")&&sql.next()&&sql.value(0).toInt()==4);sql.finish();
+    Host host(db);const auto actual=executeVbaProcedure(R"VBA(Sub TextValidation()
+Dim f As DAO.Field
+Set f=CurrentDb.TableDefs("TextRules").Fields("CodeValue")
+If f.ValidationText<>"Ungültiger Code" Then Err.Raise 5
+On Error Resume Next
+CurrentDb.Execute "INSERT INTO TextRules(CodeValue) VALUES('wrong')"
+Dim validationError As Long
+validationError=Err.Number
+On Error GoTo 0
+If validationError<>3317 Then Err.Raise 5
+End Sub
+)VBA","TextValidation",host);
+    assert(actual.status==VbaExecutionStatus::Completed);
+}
 void testNativeDateValidation() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-validation");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);auto database=linaccess::makeDaoDatabase(db);auto table=database->member("CreateTableDef",{VbaValue::string("CheckedDates")}).object;
     auto field=table->member("CreateField",{VbaValue::string("Stamp"),VbaValue::integer(8)}).object;field->assign("DefaultValue",VbaValue::string("Date()"));field->assign("ValidationRule",VbaValue::string("Between #2000-01-01# And #2099-12-31 23:59:59#"));field->assign("ValidationText",VbaValue::string("Datum außerhalb des Bereichs"));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates DEFAULT VALUES")});database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates VALUES(NULL)")});
@@ -4157,6 +4228,7 @@ int main(int argc, char** argv) {
     testNativeTransferText();
     testNativeNumericTypeChanges();
     testNativeDateValidation();
+    testNativeTextValidation();
     testNativeFieldOrder();
     testNativeNumericValidation();
     testNativeDateRelations();
