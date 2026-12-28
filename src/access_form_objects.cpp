@@ -1418,6 +1418,10 @@ public:
             if(height>32767) throw linaccess::VbaRuntimeError(6,"Section Height Integer overflow");
             return linaccess::VbaValue::integer(height);
         }
+        if(key=="visible"||key=="displaywhen") {
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report)throw linaccess::VbaRuntimeError(3251,"Section visibility is supported for reports");
+            return key=="visible"?linaccess::VbaValue::logical(preview.layout_.sectionVisible.value(section_,true)):linaccess::VbaValue::byte(preview.layout_.sectionDisplayWhen.value(section_));
+        }
         if(key=="canshrink")return linaccess::VbaValue::logical(preview.layout_.sectionCanShrink.value(section_));
         if(key=="keeptogether")return linaccess::VbaValue::logical(preview.layout_.sectionKeepTogether.value(section_));
         if(key=="cangrow") {
@@ -1435,9 +1439,26 @@ public:
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview=checked();
         const auto key=text(name).toCaseFolded();
-        if(key!="forcenewpage" && key!="backcolor" && key!="repeatsection") throw linaccess::VbaRuntimeError(3251,"Section mutation unsupported");
+        if(key!="forcenewpage" && key!="backcolor" && key!="repeatsection" && key!="visible" && key!="displaywhen") throw linaccess::VbaRuntimeError(3251,"Section mutation unsupported");
         if(preview.reportAggregateCaching_) throw linaccess::VbaRuntimeError(3251,"Section mutation during rendering unsupported");
         const auto scalar=linaccess::scalarVbaValue(value);
+        if(key=="visible"||key=="displaywhen") {
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report)throw linaccess::VbaRuntimeError(3251,"Section visibility is supported for reports");
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null section visibility");
+            const auto visible=key=="visible"?linaccess::coerceVbaModuleValue(scalar,"boolean").boolean:preview.layout_.sectionVisible.value(section_,true);
+            const int display=key=="displaywhen"?linaccess::sqlFieldValue(scalar,"INTEGER1").toInt():preview.layout_.sectionDisplayWhen.value(section_);
+            if(display>2)throw linaccess::VbaRuntimeError(5,"DisplayWhen setting out of range");
+            if(!visible||display==2) {
+                int force=0;if(section_=="Section")force=preview.layout_.detailForceNewPage;
+                else if(section_=="FormHeader")force=preview.layout_.reportHeaderForceNewPage;
+                else if(section_=="FormFooter")force=preview.layout_.reportFooterForceNewPage;
+                for(const auto& band:preview.layout_.reportGroupSections)if(band.section==section_)force=band.forceNewPage;
+                if(force)throw linaccess::VbaRuntimeError(3251,"Hidden sections with explicit page breaks require reference verification");
+            }
+            if(key=="visible"){if(visible==preview.layout_.sectionVisible.value(section_,true))return;preview.layout_.sectionVisible.insert(section_,visible);}
+            else {if(display==preview.layout_.sectionDisplayWhen.value(section_))return;preview.layout_.sectionDisplayWhen.insert(section_,display);}
+            refresh(preview);return;
+        }
         if(key=="repeatsection") {
             auto& section=groupHeader(preview);
             const bool enabled=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
@@ -1469,6 +1490,8 @@ public:
         const int setting=linaccess::sqlFieldValue(scalar,"INTEGER1").toInt();
         if(setting>3) throw linaccess::VbaRuntimeError(5,"ForceNewPage setting out of range");
         if(flags==setting) return;
+        if(setting&&(!preview.layout_.sectionVisible.value(section_,true)||preview.layout_.sectionDisplayWhen.value(section_)==2))
+            throw linaccess::VbaRuntimeError(3251,"Hidden sections with explicit page breaks require reference verification");
         if(setting) {
             auto candidate=preview.layout_;
             if(section_=="Section")candidate.detailForceNewPage=setting;

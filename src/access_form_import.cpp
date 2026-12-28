@@ -128,6 +128,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,int> templateBackStyles;
     QHash<QString,bool> templateCanGrow,templateCanShrink,templateHideDuplicates;
     QHash<QString,int> templateRunningSum;
+    QHash<QString,int> templateDisplayWhen;
     QHash<QString,int> templateMultiSelect;
     QHash<QString,bool> templateColumnHeads,templateLimitToList;
     QHash<QString,int> templateListRows,templateListWidths;
@@ -188,6 +189,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 item.backStyle=templateBackStyles.value(type,type=="OptionGroup" ? 0 : 1);
                 item.canGrow=templateCanGrow.value(type,false);
                 item.canShrink=templateCanShrink.value(type,false);
+                item.displayWhen=templateDisplayWhen.value(type,0);
                 item.hideDuplicates=templateHideDuplicates.value(type,false);
                 item.runningSum=templateRunningSum.value(type,0);
                 for (auto it=stack.crbegin();it!=stack.crend();++it)
@@ -271,6 +273,11 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         if(current.breakSection>=0 && key=="BreakLevel") {
             bool valid=false;const int level=value.toInt(&valid);if(!valid || level<0 || level>=10) throw std::runtime_error("Invalid group section level");
             form.reportGroupSections[current.breakSection].level=level;form.reportGroupSections[current.breakSection].levelProven=true;continue;
+        }
+        if(key=="DisplayWhen" && (current.controlTemplate||current.control>=0)) {
+            bool valid=false;const int setting=value.toInt(&valid);if(!valid||setting<0||setting>2)throw std::runtime_error("Invalid control DisplayWhen");
+            if(current.controlTemplate)templateDisplayWhen[current.type]=setting;else form.controls[current.control].displayWhen=setting;
+            continue;
         }
         if(key=="RunningSum" && current.type=="TextBox" && (current.controlTemplate || current.control>=0)) {
             bool valid=false;const auto setting=value.toInt(&valid);
@@ -484,6 +491,11 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 if(current.type=="Section") form.detailForceNewPage=setting;
                 else if(current.type=="FormHeader") form.reportHeaderForceNewPage=setting;
                 else form.reportFooterForceNewPage=setting;
+            } else if(key=="Visible") {
+                form.sectionVisible.insert(current.section,accessBoolean(value,true));
+            } else if(key=="DisplayWhen") {
+                bool valid=false;const int setting=value.toInt(&valid);if(!valid||setting<0||setting>2)throw std::runtime_error("Invalid section DisplayWhen");
+                form.sectionDisplayWhen.insert(current.section,setting);
             } else if (key=="CanGrow") {
                 form.sectionCanGrow.insert(current.section,accessBoolean(value,false));
             } else if (key=="CanShrink") {

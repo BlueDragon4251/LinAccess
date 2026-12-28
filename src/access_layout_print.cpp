@@ -385,6 +385,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     for(int level=0;level<grouping->levels.size();++level)
         if(!grouping->levels[level].header.isEmpty() || !grouping->levels[level].footer.isEmpty()) runningGroup=level;
     QMap<QString,QStringList> calculated;
+    const auto sectionOutput=[&](const QString& name){return layout_.sectionVisible.value(name,true)&&layout_.sectionDisplayWhen.value(name)!=2;};
     QStringList growers,shrinkers;QMap<QString,int> hideDupColumns;
     QMap<QString,QPair<int,int>> runningFooters; // control -> group level, physical source column
     auto runningColumnTypes=dataColumnTypes_;runningColumnTypes.resize(dataColumns_.size());
@@ -413,8 +414,10 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             // general page-dependent expressions, their presentation is stable
             // during pagination, including a calculated running source.
             if(control.type!="TextBox" || control.section!="Section" || (!control.runningSum && control.controlSource.trimmed().startsWith('='))) return false;
-            if(control.canGrow)growers.append(control.name.toCaseFolded());
-            if(control.canShrink)shrinkers.append(control.name.toCaseFolded());
+            if(sectionOutput(control.section)&&control.displayWhen!=2) {
+                if(control.canGrow)growers.append(control.name.toCaseFolded());
+                if(control.canShrink)shrinkers.append(control.name.toCaseFolded());
+            }
         }
         if (control.controlSource.trimmed().startsWith('=')) {
             calculated[control.section].append(control.name);
@@ -436,8 +439,9 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         } else return false;
     }
     const auto height=[&](const QString& section) {
-        return qRound(layout_.sectionHeights.value(section)/15.0);
+        return sectionOutput(section)?qRound(layout_.sectionHeights.value(section)/15.0):0;
     };
+    const bool outputDetail=sectionOutput("Section");
     const int detail=height("Section");
     const bool hasReportHeader=height("FormHeader")>0,hasReportFooter=height("FormFooter")>0;
     const bool separateFooter=hasReportFooter && ((layout_.reportPageHeader|layout_.reportPageFooter)&2);
@@ -451,19 +455,20 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     const auto page=printer.pageRect(QPrinter::DevicePixel);
     const int pageHeight=qFloor(page.height()/scaleY);
     if (layout_.width/15.0>page.width()/scaleX || pageHeight<=header+footer
-        || (!recordRows_.isEmpty() && (detail<=0 || detail>3500))
+        || (!recordRows_.isEmpty() && outputDetail && (detail<=0 || detail>3500))
         || height("FormHeader")>pageHeight-header-footer) return false;
-    if((layout_.reportHeaderForceNewPage && height("FormHeader")==0)
+    if((!outputDetail&&layout_.detailForceNewPage)||(layout_.reportHeaderForceNewPage && height("FormHeader")==0)
         || (layout_.reportFooterForceNewPage && height("FormFooter")==0)) return false;
     if (!growers.isEmpty() && layout_.sectionCanGrow.contains("Section") && !layout_.sectionCanGrow.value("Section")) return false;
-    const bool sectionShrink=layout_.sectionCanShrink.value("Section");
+    const bool sectionShrink=outputDetail&&layout_.sectionCanShrink.value("Section");
     if(sectionShrink && shrinkers.isEmpty())return false;
     if(!hideDupColumns.isEmpty()&&(!growers.isEmpty()||!shrinkers.isEmpty()))return false; // Combined duplicate hiding/dynamic flow needs separate Access reference. // Independent empty-section collapse is not yet supported.
-    struct SavedControl { QPointer<QWidget> widget; QRect geometry; bool hidden; };
+    struct SavedControl { QPointer<QWidget> widget; QRect geometry; bool hidden,originalHidden; };
     QMap<QString,SavedControl> saved;
     for (const auto& control:layout_.controls) {
         auto* widget=controls_.value(control.name.toCaseFolded()).data();
-        saved.insert(control.name.toCaseFolded(),{widget,widget->geometry(),widget->isHidden()});
+        const bool originalHidden=widget->isHidden();
+        saved.insert(control.name.toCaseFolded(),{widget,widget->geometry(),originalHidden||control.displayWhen==2||!sectionOutput(control.section),originalHidden});
     }
     const auto resetControls=[&] {
         for (const auto& state:saved) if(state.widget) {
@@ -480,7 +485,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     const auto canvasSize=canvas->size();
     const auto oldBand=canvas->property("la_print_band_rect"),oldColor=canvas->property("la_print_band_color");
     const auto restore=qScopeGuard([&] {
-        resetControls(); canvas->setFixedSize(canvasSize);
+        for(const auto& state:saved)if(state.widget){state.widget->setGeometry(state.geometry);state.widget->setVisible(!state.originalHidden);}
+        canvas->setFixedSize(canvasSize);
         canvas->setProperty("la_print_band_rect",oldBand); canvas->setProperty("la_print_band_color",oldColor);
         reportRunningValues_.clear();
         if(!grouping->levels.isEmpty()) {recordRows_=originalRows;rowIds_=originalIds;recordsetSnapshot_=originalSnapshot;}

@@ -125,7 +125,7 @@ inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFor
     if(sections.size()!=layout.reportGroupSections.size()) return {};
     bool hasBreak=false,hasConflict=layout.detailForceNewPage!=0;
     for(const auto& band:layout.reportGroupSections){
-        if(band.forceNewPage<0||band.forceNewPage>3||(band.forceNewPage&&layout.sectionHeights.value(band.section)<=0))return {};
+        if(band.forceNewPage<0||band.forceNewPage>3||(band.forceNewPage&&(layout.sectionHeights.value(band.section)<=0||!layout.sectionVisible.value(band.section,true)||layout.sectionDisplayWhen.value(band.section)==2)))return {};
         hasBreak=hasBreak||band.forceNewPage;hasConflict=hasConflict||band.repeatHeader;
     }
     for(const auto& level:plan.levels)hasConflict=hasConflict||level.keepTogether;

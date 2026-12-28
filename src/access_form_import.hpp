@@ -99,6 +99,7 @@ struct AccessVisualControl {
     int runningSum{};
     bool tabStop{true};
     int tabIndex{};
+    int displayWhen{}; // 0 always, 1 print only, 2 screen only
 };
 
 enum class AccessDocumentKind { Form, Report };
@@ -137,6 +138,8 @@ struct AccessFormLayout {
     QMap<QString,bool> sectionCanGrow;
     QMap<QString,bool> sectionCanShrink;
     QMap<QString,bool> sectionKeepTogether;
+    QMap<QString,bool> sectionVisible;
+    QMap<QString,int> sectionDisplayWhen;
     int detailForceNewPage{},reportHeaderForceNewPage{},reportFooterForceNewPage{};
     int reportPageHeader{},reportPageFooter{};
     std::optional<int> reportDateGrouping; // No guessed locale for imported reports.

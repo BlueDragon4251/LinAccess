@@ -374,6 +374,121 @@ End Sub)VBA";
             if(variant==2)group.insert("header",false);if(variant==3)group.insert("footer_force_new_page",4);
             groups[0]=group;definition.insert("groups",groups);bool refused=false;try{(void)linaccess::nativeStoredReport("Invalid group break",definition,db);}catch(const linaccess::VbaRuntimeError&){refused=true;}assert(refused);
         }
+        // A report's screen-only control and invisible section must not
+        // disclose their contents in actual PDF output. Print-only controls
+        // remain present, and hidden details still contribute to aggregates.
+        const QByteArray visibilitySource=R"REPORT(Begin Report
+RecordSource ="native_group_page_rows"
+Width =6000
+Begin FormHeader
+Height =600
+Begin Label
+Name ="TitleVisible"
+Caption ="VISIBLE_TITLE"
+Width =3000
+Height =300
+End
+End
+Begin PageHeader
+Height =450
+Visible =0
+Begin Label
+Name ="InvisiblePage"
+Caption ="PAGE_SECRET"
+Width =3000
+Height =300
+End
+End
+Begin Section
+Height =1200
+Begin TextBox
+Name ="RowMarker"
+ControlSource ="marker"
+Width =1800
+Height =300
+End
+Begin Label
+Name ="ScreenMarker"
+Caption ="SCREEN_SECRET"
+DisplayWhen =2
+Left =2000
+Width =2800
+Height =300
+End
+Begin Label
+Name ="PrintMarker"
+Caption ="PRINT_MARKER"
+DisplayWhen =1
+Top =350
+Width =3000
+Height =300
+End
+Begin Label
+Name ="InvisibleControl"
+Caption ="CONTROL_SECRET"
+Visible =0
+Top =700
+Width =3000
+Height =300
+End
+End
+Begin FormFooter
+Height =600
+DisplayWhen =1
+Begin TextBox
+Name ="TotalMarker"
+ControlSource ="=""TOTAL_"" & CStr(Sum([qty]))"
+Width =3000
+Height =300
+End
+End
+Begin PageFooter
+Height =450
+Begin Label
+Name ="PageFooterMarker"
+Caption ="FOOT_MARKER"
+Width =3000
+Height =300
+End
+End
+End)REPORT";
+        const auto visibilityLayout=linaccess::parseAccessFormLayout(QString::fromUtf8(visibilitySource));
+        assert(!visibilityLayout.sectionVisible.value("PageHeader",true)&&visibilityLayout.sectionDisplayWhen.value("FormFooter")==1);
+        for(const auto& item:visibilityLayout.controls){if(item.name=="ScreenMarker")assert(item.displayWhen==2);if(item.name=="PrintMarker")assert(item.displayWhen==1);}
+        AccessFormPreview visibleReport("Report section visibility",visibilitySource,{},db);
+        const auto readPdf=[&](AccessFormPreview& report,const QString& name){
+            const auto path=output.filePath(name);assert(report.exportReportPdf(path));QString text;
+            if(!groupTextTool.isEmpty()){QProcess read;read.start(groupTextTool,{"-layout",path,"-"});assert(read.waitForFinished(10000)&&read.exitCode()==0);text=QString::fromUtf8(read.readAllStandardOutput()).normalized(QString::NormalizationForm_KC);}
+            return text;
+        };
+        auto* screenWidget=visibleReport.findChild<QWidget*>("access-control-ScreenMarker");assert(screenWidget);const bool originalHidden=screenWidget->isHidden();
+        const auto first=readPdf(visibleReport,"report-visibility.pdf");assert(screenWidget->isHidden()==originalHidden);
+        if(!groupTextTool.isEmpty()){
+            assert(first.count("PRINT_MARKER")==4&&first.contains("TOTAL_12")&&first.contains("VISIBLE_TITLE")&&first.contains("FOOT_MARKER"));
+            assert(!first.contains("SCREEN_SECRET")&&!first.contains("PAGE_SECRET")&&!first.contains("CONTROL_SECRET"));
+            for(const auto* row:{"AROW1","AROW2","BROW1","BROW2"})assert(first.count(row)==1);
+        }
+        auto visibilityOwner=makePreviewFormObject(visibleReport);auto pageHeader=visibilityOwner->member("Section",{linaccess::VbaValue::integer(3)}).object,detail=visibilityOwner->member("Section",{linaccess::VbaValue::integer(0)}).object;
+        auto reportFooter=visibilityOwner->member("Section",{linaccess::VbaValue::integer(2)}).object;
+        assert(!pageHeader->member("Visible",{}).boolean&&detail->member("Visible",{}).boolean&&reportFooter->member("DisplayWhen",{}).asNumber()==1);
+        pageHeader->assign("Visible",linaccess::VbaValue::logical(true));detail->assign("Visible",linaccess::VbaValue::logical(false));
+        int visibilityError=0;try{detail->assign("ForceNewPage",linaccess::VbaValue::integer(1));}catch(const linaccess::VbaRuntimeError& error){visibilityError=error.number;}assert(visibilityError==3251);
+        const auto summaryOnly=readPdf(visibleReport,"report-summary-visible.pdf");
+        if(!groupTextTool.isEmpty()){assert(summaryOnly.contains("TOTAL_12")&&summaryOnly.contains("PAGE_SECRET")&&summaryOnly.contains("VISIBLE_TITLE")&&!summaryOnly.contains("PRINT_MARKER"));for(const auto* row:{"AROW1","AROW2","BROW1","BROW2"})assert(!summaryOnly.contains(row));}
+        detail->assign("Visible",linaccess::VbaValue::logical(true));reportFooter->assign("DisplayWhen",linaccess::VbaValue::integer(2));
+        const auto noSummary=readPdf(visibleReport,"report-no-summary.pdf");
+        if(!groupTextTool.isEmpty()){assert(!noSummary.contains("TOTAL_12")&&noSummary.count("PRINT_MARKER")==4&&!noSummary.contains("SCREEN_SECRET"));}
+        assert(visibleReport.close());
+        auto openVisibility=visibilitySource;openVisibility.replace("Begin Report\n","Begin Report\nOnOpen =\"[Event Procedure]\"\n");
+        const QByteArray visibilityCode=R"VBA(Sub Report_Open(Cancel As Integer)
+Me.Section(0).Visible = False
+Me.Section(3).Visible = True
+End Sub)VBA";
+        AccessFormPreview hiddenDetails("Open event visibility",openVisibility,visibilityCode,db);
+        assert(hiddenDetails.eventResult("OnOpen")&&hiddenDetails.eventResult("OnOpen")->status==linaccess::VbaExecutionStatus::Completed);
+        const auto openText=readPdf(hiddenDetails,"report-open-visibility.pdf");if(!groupTextTool.isEmpty())assert(openText.contains("TOTAL_12")&&openText.contains("PAGE_SECRET")&&!openText.contains("AROW1")&&!openText.contains("PRINT_MARKER"));
+        assert(hiddenDetails.close());
+        auto invalidDisplay=visibilitySource;invalidDisplay.replace("DisplayWhen =2","DisplayWhen =3");bool invalidRefused=false;try{(void)linaccess::parseAccessFormLayout(QString::fromUtf8(invalidDisplay));}catch(const std::exception&){invalidRefused=true;}assert(invalidRefused);
         auto unsupportedGrouped=groupedPacket.layout;unsupportedGrouped.replace("GroupOn =0","GroupOn =1");AccessFormPreview intervalGroup("Unsupported group interval",unsupportedGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(intervalGroup.hasDataSource());assert(!intervalGroup.exportReportPdf(groupedPdf));assert(groupedBytes.open(QIODevice::ReadOnly) && groupedBytes.readAll()==previousGrouped);groupedBytes.close();assert(intervalGroup.close());
         auto unprovenGrouped=groupedPacket.layout;unprovenGrouped.replace("GroupOn =0\n","");AccessFormPreview unprovenGroup("Unproven group metadata",unprovenGrouped,{},db,nullptr,false,{},std::nullopt,0,-1,groupedPacket.recordSource);assert(unprovenGroup.hasDataSource());assert(!unprovenGroup.exportReportPdf(groupedPdf) && unprovenGroup.close());
         // A genuine Report_Open may explicitly configure existing group levels.
