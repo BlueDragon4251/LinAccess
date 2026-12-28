@@ -26,7 +26,8 @@ std::shared_ptr<VbaObject> makeDaoFormRowEditor(QSqlDatabase database,const QStr
 bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,const QString& field);
 QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor);
 struct DaoFormAddedRow {qlonglong rowid{};QVariantList values;};
-std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QString& table,const QStringList& columns);
+std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QString& table,const QStringList& columns,
+    const QMap<QString,QVariant>& fixedFields={},const QString& membershipPredicate={});
 DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds);
 void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid,const QStringList& columns,const QVariantList& observed,
     const QVector<QVariant>& loadedIds,const QVector<QVariantList>& loadedRows);

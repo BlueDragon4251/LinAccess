@@ -847,14 +847,22 @@ public:
         if(!proof.exec())queryFailure(proof);if(!proof.next())throw VbaRuntimeError(3197,"DAO: Form row changed before Edit; refresh first");
         proof.finish();member("Edit",{});pending_=baseline;editObservation_->values=baseline;data_->rows[0]=baseline;
     }
-    void beginFormRowAdd(const QStringList& columns) {
+    void beginFormRowAdd(const QStringList& columns,const QMap<QString,QVariant>& fixedFields={},const QString& membershipPredicate={}) {
         if(!formAdding_||!data_->rows.isEmpty()||columns!=data_->columns||!data_->attachmentOrigins.isEmpty())
             throw VbaRuntimeError(3251,"DAO: Form row addition source unavailable");
         const auto primary=db_.primaryIndex(source_);if(primary.isEmpty())throw VbaRuntimeError(3251,"DAO: Form row addition requires a proven primary key");
         const auto generated=generatedAccessColumns(db_,source_);
         for(int i=0;i<primary.count();++i){const auto name=primary.fieldName(i);(void)column(name);formKeyNames_.append(name);formKeyFields_.append(quote(name));}
-        for(const auto& name:columns){const auto key=name.toCaseFolded();if(!generated.contains(key)&&(!binaryFieldType(data_->types.value(key))||(!formKeyNames_.contains(name,Qt::CaseInsensitive)&&formOwnBinaryField(name))))formWritableFields_.insert(key);}
+        QSet<QString> fixedKeys;QMap<int,QVariant> fixed;
+        for(auto it=fixedFields.cbegin();it!=fixedFields.cend();++it) {
+            const auto key=it.key().toCaseFolded();const int at=column(it.key());
+            if(fixedKeys.contains(key)||generated.contains(key)||it.value().isNull())throw VbaRuntimeError(3251,"DAO: Linked new-row key is unavailable");
+            fixedKeys.insert(key);fixed.insert(at,it.value());
+        }
+        for(const auto& name:columns){const auto key=name.toCaseFolded();if(!fixedKeys.contains(key)&&!generated.contains(key)&&(!binaryFieldType(data_->types.value(key))||(!formKeyNames_.contains(name,Qt::CaseInsensitive)&&formOwnBinaryField(name))))formWritableFields_.insert(key);}
+        formMembershipPredicate_=membershipPredicate;
         member("AddNew",{});
+        for(auto it=fixed.cbegin();it!=fixed.cend();++it){pending_[it.key()]=it.value();changed_.insert(it.key());}
     }
     // Only own native LongBinary fields may be written through this form
     // buffer. Imported OLE/attachment storage is not inferred from BLOB.
@@ -5305,9 +5313,9 @@ bool daoFormRowEditorFieldWritable(const std::shared_ptr<VbaObject>& editor,cons
 QVariantList updateDaoFormRowEditor(const std::shared_ptr<VbaObject>& editor) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form editor required");return native->updateScopedFormRow().values;
 }
-std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QString& table,const QStringList& columns) {
+std::shared_ptr<VbaObject> makeDaoFormRowAdder(QSqlDatabase database,const QString& table,const QStringList& columns,const QMap<QString,QVariant>& fixedFields,const QString& membershipPredicate) {
     auto recordset=std::make_shared<Recordset>(std::move(database),table,false,QMap<QString,QVariant>{},AccessQueryPlan{},2,false,std::nullopt,true);
-    recordset->beginFormRowAdd(columns);return recordset;
+    recordset->beginFormRowAdd(columns,fixedFields,membershipPredicate);return recordset;
 }
 DaoFormAddedRow updateDaoFormRowAdder(const std::shared_ptr<VbaObject>& editor,const QVector<QVariant>& previousIds) {
     const auto native=std::dynamic_pointer_cast<Recordset>(editor);if(!native)throw VbaRuntimeError(13,"DAO: Native form add buffer required");return native->updateScopedFormRow(previousIds);

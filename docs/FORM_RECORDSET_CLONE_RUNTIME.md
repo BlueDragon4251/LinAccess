@@ -492,3 +492,28 @@ includes an apostrophe in its key; protected link components, exact
 tuple membership, rollback of deletion of that master and unchanged child of
 the other tuple are verified. No imported missing link definition or Access
 11.0 reference behavior is invented.
+
+## Linked child AddNew
+
+An explicitly insertion-enabled native linked subform can use the full
+physical DAO AddNew buffer with its current persisted master. Each checked
+typed child link component is populated from that master, included in the
+physical INSERT rather than relying on a table default, and made read-only
+for the caller. The existing child query and durable master membership
+predicate are checked after insertion and all triggers, before the protected
+savepoint commits. A redirect to a different master refuses with 3251,
+rolls back the row and retains the pending buffer. Query defaults, generated
+keys, validation, LastModified, independent snapshot clones and parent
+navigation protection retain their prior scope. Linked Delete is still
+outside the supported DAO path.
+
+Actual native linked form tests prove parent-key prefilling, refusal of
+direct link assignment, redirecting INSERT trigger rollback, corrected
+linked insertion, and genuine VBA through a parent's Subform.Form.Recordset.
+A persisted master with zero children has no peer-visible draft and cannot
+be switched while AddNew is pending; after Update the first child is current
+and has a LastModified bookmark and independently accessible clone. Actual
+master switches retain distinct child memberships. The composite quoted
+text/integer master fixture also prepopulates both link components and
+verifies the exact stored tuple. No complete Access 2003 positioning/event
+parity is claimed.

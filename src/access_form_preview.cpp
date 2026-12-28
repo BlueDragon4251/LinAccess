@@ -748,7 +748,7 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
     if(formRecordsetDeletedOrdinal_)throw VbaRuntimeError(3167,"Current form Recordset row was deleted");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||(!adding&&!layout_.allowEdits)||(adding&&!layout_.allowAdditions)||
-       !directTable_||layout_.dataEntry||(linkedSubform_&&(!queryEdit||adding||!linkedSubform_->editExisting||!linkedValue_))||!subforms_.isEmpty()||dataTruncated_||
+       !directTable_||layout_.dataEntry||(linkedSubform_&&((adding&&!linkedSubform_->addNew)||(!adding&&!queryEdit)||!linkedSubform_->editExisting||!linkedValue_))||!subforms_.isEmpty()||dataTruncated_||
        currentRecordIndex_<0||(!adding&&currentRecordIndex_==0)||(adding&&currentRecordIndex_==0&&!recordRows_.isEmpty())||
        currentRecordIndex_>recordRows_.size()||rowIds_.size()!=recordRows_.size()||saving_||loading_||navigating_||
        refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
@@ -769,7 +769,8 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit)
             // projection: all physical fields, unaliased and in order, and
             // no query predicate. A query ORDER BY only determines the
             // current snapshot; DAO AddNew appends until Requery.
-            if(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_||
+            const bool linkedAdd=adding&&linkedSubform_&&linkedSubform_->addNew&&linkedValue_;
+            if((!linkedAdd&&(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_))||
                queryWritePhysicalFields_!=dataColumns_||queryWriteVisibleFields_!=dataColumns_||
                order.size()!=dataColumns_.size())
                 throw VbaRuntimeError(3251,"Form DAO query AddNew/Delete requires full unfiltered physical fields");
@@ -835,7 +836,20 @@ void AccessFormPreview::beginLiveRecordsetAdd() {
     using linaccess::VbaRuntimeError;
     if(formRecordsetEditor_)throw VbaRuntimeError(3219,"Form Recordset edit already in progress");
     checkLiveRecordsetEditSource(true);const auto snapshot=recordsetSnapshot();const auto position=currentRecordIndex_;
-    auto editor=linaccess::makeDaoFormRowAdder(db_,physicalFormTable_,dataColumns_);
+    QMap<QString,QVariant> fixedFields;QString membershipPredicate;
+    if(linkedSubform_) {
+        const auto& link=*linkedSubform_;QStringList masterPredicates;
+        if(!linkedValue_||linkedValue_->size()!=link.pairs.size())throw VbaRuntimeError(3420,"Linked DAO master proof unavailable");
+        for(int i=0;i<link.pairs.size();++i) {
+            const auto& pair=link.pairs[i];const auto value=linkedValue_->at(i);auto literal=value.toString();
+            if(pair.text){literal.replace("'","''");literal="'"+literal+"'";}
+            masterPredicates.append(sqlIdentifier(pair.master)+" COLLATE BINARY IS "+literal);
+            fixedFields.insert(pair.child,value);
+        }
+        const auto master="EXISTS(SELECT 1 FROM main."+sqlIdentifier(link.masterTable)+" WHERE "+masterPredicates.join(" AND ")+")";
+        membershipPredicate=queryWritePredicate_.isEmpty()?master:"("+queryWritePredicate_+") AND "+master;
+    }
+    auto editor=linaccess::makeDaoFormRowAdder(db_,physicalFormTable_,dataColumns_,fixedFields,membershipPredicate);
     formRecordsetEditor_=std::move(editor);formRecordsetEditSnapshot_=snapshot;formRecordsetEditIndex_=position;formRecordsetAdding_=true;
 }
 std::shared_ptr<linaccess::VbaObject> AccessFormPreview::checkedLiveRecordsetEditor() {
