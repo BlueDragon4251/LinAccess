@@ -34,7 +34,7 @@ QString nativeSubformName(QString source) {
     if(source.isEmpty() || source.size()>255 || !source.isValidUtf16() || source.contains(QChar::Null) || source.contains('\n') || source.contains('\r'))throw VbaRuntimeError(5,"Invalid native subform source");
     return source;
 }
-NativeFormControls nativeFormControls(const QJsonValue& definition,const QStringList& fields,const QStringList& schema,const QSet<QString>& procedures) {
+NativeFormControls nativeFormControls(const QJsonValue& definition,const QStringList& fields,const QStringList& schema,const QSet<QString>& procedures,const QString& formName) {
     NativeFormControls result;
     if(fields.size()>255) throw VbaRuntimeError(5,"Native form accepts at most 255 bound fields");
     QSet<QString> used,prefixes;
@@ -136,7 +136,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
                 if(matches!=1||!valid)return {};
                 return VbaValue{};
             };
-            (void)nativeControlDefaultLiteral(defaultValue,resolve);
+            (void)nativeControlDefaultLiteral(defaultValue,resolve,formName);
         }
         if(tabIndex>32767 || ((type=="Label" || page) && (tabStop || tabIndex!=0))) throw VbaRuntimeError(5,"Invalid native tab configuration");
         if(locked && type!="TextBox" && type!="ListBox" && type!="ComboBox") throw VbaRuntimeError(3251,"Locked authoring requires a text or list control");

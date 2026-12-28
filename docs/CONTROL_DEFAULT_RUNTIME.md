@@ -188,3 +188,34 @@ DefaultValue reference](https://learn.microsoft.com/en-us/previous-versions/offi
 also documents qualified Forms references and default inheritance;
 general form lookup and the Windows Access 11.0 execution oracle remain
 open.
+
+
+### Qualified same-form syntax and table-default precedence
+
+The Access 2003 DefaultValue reference demonstrates a qualified Forms
+expression. In the bounded earlier-control scope above, the author can
+now also use `=Forms!frmInvoice!txtShipTo` or bracketed form/control
+names such as `=Forms![Invoice form]![Shipping field]`. The qualifier
+must identify the actual current form object by name, not its caption.
+The expression resolves to the same typed earlier control value, not to
+general Forms/object traversal. Wrong-form names, forward references and
+unavailable controls are refused, including in the native design dialog.
+Quoted literal text remains literal.
+
+The actual native DAO table default is also checked against the documented
+control precedence. A blank form control DefaultValue retains its blank
+property while showing the inherited field default at the new-record
+slot. An explicit control default expression supersedes the table
+default for that bound new record. Runtime changes to the control property
+do not modify an existing row or insert a record merely by displaying
+the default. In the genuine fixture, the two DAO field defaults are 5
+and 7; a form override referring to the earlier inherited 5 adds 4 and
+saves 5/9, while an independent DAO insert still saves 5/7. The existing
+row remains 40/50. Both UI values and SQL storage are verified.
+
+The qualified syntax is tested in an imported-layout form and native
+designer save/reopen, with wrong-caption/wrong-form and forward-reference
+refusals. This extends only the supported same-form earlier TextBox
+scope, not cross-form default lookup, arbitrary runtime expressions or
+Windows Access 11.0 event/reference equivalence. See the [Access 2003
+DefaultValue documentation](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195837(v=office.11)).

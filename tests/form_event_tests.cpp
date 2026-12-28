@@ -1,5 +1,6 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
+#include "dao_database.hpp"
 #include <QApplication>
 #include "vba_source_codec.hpp"
 #include "vba_calendar.hpp"
@@ -51,6 +52,7 @@ void testCheckboxClose();
 void testControlDefaults();
 void testCalendarControlDefaults();
 void testControlDefaultReferences();
+void testControlDefaultInheritance();
 void testTextAlignment();
 void testForeColor();
 void testControlBackgrounds();
@@ -73,6 +75,7 @@ void testFormEvents() {
     testControlDefaults();
     testCalendarControlDefaults();
     testControlDefaultReferences();
+    testControlDefaultInheritance();
     testTextAlignment();
     testForeColor();
     testControlBackgrounds();
@@ -2208,11 +2211,12 @@ void testControlDefaultReferences() {
     // Exported control order deliberately differs from actual tab order.
     const QByteArray source=R"FORM(Begin Form
 RecordSource ="refdefaults"
+Caption ="Different form caption"
 Begin Section
 Begin TextBox
 Name ="Derived"
 ControlSource ="derived"
-DefaultValue ="=[BaseInput]*2"
+DefaultValue ="=Forms![reference defaults]![BaseInput]*2"
 TabIndex =2
 Top =400
 End
@@ -2277,14 +2281,32 @@ DefaultValue ="=[BaseInput]"
 TabIndex =25
 Top =4000
 End
+Begin TextBox
+Name ="QualifiedRef"
+DefaultValue ="=Forms![reference defaults]!SeedText & \"?\""
+TabIndex =26
+Top =4400
+End
+Begin TextBox
+Name ="WrongForm"
+DefaultValue ="=Forms![Different form caption]!SeedText"
+TabIndex =27
+Top =4800
+End
+Begin TextBox
+Name ="QualifiedForward"
+DefaultValue ="=Forms![reference defaults]!SeedText"
+TabIndex =18
+Top =5200
+End
 End
 End
 )FORM";
     AccessFormPreview preview("reference defaults",source,{},db);
     auto root=makePreviewFormObject(preview);
     assert(preview.hasDataSource()&&root->item("BaseInput").asNumber()==9&&root->item("Derived").asNumber()==18&&root->item("CaptionValue").asText()=="existing");
-    assert(root->item("SeedText").asText()=="AB"&&root->item("RefText").asText()=="AB!"&&root->item("QuotedText").asText()=="[not ref]");
-    for(const auto* name:{"InvalidForward","UnknownRef","CrossBound"}) {
+    assert(root->item("SeedText").asText()=="AB"&&root->item("RefText").asText()=="AB!"&&root->item("QuotedText").asText()=="[not ref]"&&root->item("QualifiedRef").asText()=="AB?");
+    for(const auto* name:{"InvalidForward","UnknownRef","CrossBound","WrongForm","QualifiedForward"}) {
         int error=0;try{(void)root->item(name);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
     }
     auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(selector);selector->setCurrentIndex(0);
@@ -2292,6 +2314,62 @@ End
     assert(sql.exec("SELECT count(*) FROM refdefaults")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
     root->objectMember("LabelValue",{}).object->assign("Value",VbaValue::string("saved"));root->assign("Dirty",VbaValue::logical(false));
     assert(sql.exec("SELECT base,derived,caption FROM refdefaults WHERE label='saved'")&&sql.next()&&sql.value(0).toInt()==4&&sql.value(1).toInt()==8&&sql.value(2).toString()=="MIX8");sql.finish();
+    assert(preview.close());
+}
+
+void testControlDefaultInheritance() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","control-default-inheritance");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("inherit_defaults")}).object;
+    for(const auto& [name,type]:{std::pair{"id",4},std::pair{"inherited",4},std::pair{"override_value",4},std::pair{"label",10}}) {
+        std::vector<VbaValue> args{VbaValue::string(name),VbaValue::integer(type)};if(type==10)args.push_back(VbaValue::longInteger(32));
+        auto f=table->member("CreateField",args).object;
+        if(std::string_view(name)=="id")f->assign("Attributes",VbaValue::longInteger(16));
+        if(std::string_view(name)=="inherited")f->assign("DefaultValue",VbaValue::string("5"));
+        if(std::string_view(name)=="override_value")f->assign("DefaultValue",VbaValue::string("7"));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(f)});
+    }
+    auto pk=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;pk->assign("Primary",VbaValue::logical(true));pk->member("Fields",{}).object->member("Append",{pk->member("CreateField",{VbaValue::string("id")})});
+    table->member("Indexes",{}).object->member("Append",{VbaValue::reference(pk)});dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    dao->member("Execute",{VbaValue::string("INSERT INTO inherit_defaults(inherited,override_value,label) VALUES(40,50,'old')")});
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="inherit_defaults"
+Begin Section
+Begin TextBox
+Name ="Inherited"
+ControlSource ="inherited"
+TabIndex =1
+End
+Begin TextBox
+Name ="OverrideValue"
+ControlSource ="override_value"
+TabIndex =2
+Top =400
+End
+Begin TextBox
+Name ="LabelValue"
+ControlSource ="label"
+TabIndex =3
+Top =800
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("precedence form",source,{},db);
+    auto root=makePreviewFormObject(preview);
+    auto inherited=root->objectMember("Inherited",{}).object,explicitDefault=root->objectMember("OverrideValue",{}).object;
+    assert(inherited->member("DefaultValue",{}).asText().empty()&&explicitDefault->member("DefaultValue",{}).asText().empty());
+    explicitDefault->assign("DefaultValue",VbaValue::string("=Forms![precedence form]!Inherited+4"));
+    assert(root->item("Inherited").asNumber()==40&&root->item("OverrideValue").asNumber()==50&&!preview.hasUnsavedChanges());
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(selector);selector->setCurrentIndex(0);
+    assert(root->item("Inherited").asNumber()==5&&root->item("OverrideValue").asNumber()==9&&!preview.hasUnsavedChanges());
+    assert(inherited->member("DefaultValue",{}).asText().empty()&&explicitDefault->member("DefaultValue",{}).asText()=="=Forms![precedence form]!Inherited+4");
+    QSqlQuery sql(db);assert(sql.exec("SELECT count(*) FROM inherit_defaults")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    root->objectMember("LabelValue",{}).object->assign("Value",VbaValue::string("form default"));root->assign("Dirty",VbaValue::logical(false));
+    dao->member("Execute",{VbaValue::string("INSERT INTO inherit_defaults(label) VALUES('dao default')")});
+    assert(sql.exec("SELECT inherited,override_value,label FROM inherit_defaults ORDER BY id")&&sql.next()&&sql.value(0).toInt()==40&&sql.value(1).toInt()==50&&sql.value(2).toString()=="old");
+    assert(sql.next()&&sql.value(0).toInt()==5&&sql.value(1).toInt()==9&&sql.value(2).toString()=="form default");
+    assert(sql.next()&&sql.value(0).toInt()==5&&sql.value(1).toInt()==7&&sql.value(2).toString()=="dao default"&&!sql.next());sql.finish();
     assert(preview.close());
 }
 

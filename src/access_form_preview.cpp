@@ -2910,7 +2910,7 @@ void AccessFormPreview::initializeControlDefaults(bool unbound) {
                 if(!widget||widget->property("la_default_error").toInt()!=0)return {};
                 return getFieldValue(ref->name.toUtf8().toStdString());
             };
-            const auto value=linaccess::nativeControlDefaultLiteral(control.defaultValue,resolve);
+            const auto value=linaccess::nativeControlDefaultLiteral(control.defaultValue,resolve,formName_);
             if(unbound) setFieldValue(control.name.toUtf8().toStdString(),value,true);
             else for(const auto& other:layout_.controls) if(columnIndex(other.controlSource,dataColumns_)==column && supportsControlDefault(other))
                 setFieldValue(other.name.toUtf8().toStdString(),value,true);
