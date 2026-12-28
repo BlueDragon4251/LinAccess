@@ -21,6 +21,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -647,7 +648,59 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     // handlers would read. A new search with no matching row must clear it.
     list->scrollTo(list->model()->index(0,0));list->setFocus();QApplication::processEvents();
     QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualRect(list->model()->index(0,0)).center());QApplication::processEvents();
-    assert(searchList->member("Value",{}).asText()==list->rowValues(0).value(0).toString());
+    const auto selectedInvoice=list->rowValues(0).value(0).toString();
+    assert(searchList->member("Value",{}).asText()==selectedInvoice.toStdString());
+    // The genuine receipt query reads the hidden calculated ReNr control:
+    // =lst_search.column(0). Exercise the source query on the real selection,
+    // not merely the empty/synthetic form-reference lookup.
+    auto calculatedNumber=searchRoot->objectMember("ReNr",{}).object;
+    assert(calculatedNumber->member("Value",{}).asText()==selectedInvoice.toStdString());
+    const auto receiptPlan=linaccess::compileAccessQuery(linaccess::decodeVbaSource(readArtifact("query","qryReNrSearchPrint")));
+    const QString receiptJoin=" FROM tblRechnungskopf h LEFT JOIN tblRechnungenDetails d ON d.ReNr=h.ReNr LEFT JOIN tblAdressen a ON a.AdressenID_P=h.Adressen_ID LEFT JOIN tblPersonal p ON p.PersonalNr=h.PersonalNr LEFT JOIN tblBuchungstyp b ON b.BuTyp_ID=h.BuTyp LEFT JOIN tblArtikel i ON i.ArtikelNr=d.ArtikelNr";
+    QSqlQuery receiptCount(db);assert(receiptCount.prepare("SELECT count(*)"+receiptJoin+" WHERE h.ReNr=?"));receiptCount.addBindValue(selectedInvoice);
+    assert(receiptCount.exec()&&receiptCount.next());const auto expectedReceiptRows=receiptCount.value(0).toLongLong();receiptCount.finish();assert(expectedReceiptRows>0);
+    const auto receipt=linaccess::executeAccessQueryPlan(db,receiptPlan,{});
+    const int receiptKey=receipt.columns.indexOf("ReNr");
+    assert(receiptKey>=0&&receipt.rows.size()==expectedReceiptRows);
+    for(const auto& row:receipt.rows)assert(row.value(receiptKey).toString()==selectedInvoice);
+    std::cerr<<"Original selected receipt query: independently expected="<<expectedReceiptRows<<", actual="<<receipt.rows.size()<<"\n";
+    // Bind the genuine selected-receipt report in preview, with its original
+    // Open/Activate code. Render only to a disposable PDF destination, and
+    // require explicit refusal while the original group data is incomplete.
+    const auto reportLayout=readArtifact("report","DruckBonReSearch");
+    const auto reportCode=readArtifact("vba","Report_DruckBonReSearch");
+    const auto reportDefinition=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(reportLayout));
+    assert(std::any_of(reportDefinition.reportGroups.cbegin(),reportDefinition.reportGroups.cend(),[](const auto& group){return !group.groupInterval.has_value();}));
+    {
+        AccessFormPreview report("DruckBonReSearch",reportLayout,reportCode,db);
+        report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+        const auto openedReport=report.eventResult("OnOpen");
+        assert(report.hasDataSource()&&openedReport&&openedReport->status==linaccess::VbaExecutionStatus::Completed);
+        auto* reportRecords=report.findChild<QComboBox*>("access-record-selector");assert(reportRecords&&reportRecords->count()==expectedReceiptRows+1);
+        auto reportRoot=makePreviewFormObject(report);int boundCells=0;bool boundKey=false,boundAmount=false;
+        for(const auto& control:reportDefinition.controls){
+            const auto field=control.controlSource.trimmed();
+            if(field.isEmpty()||field.startsWith('='))continue;
+            const auto at=receipt.columns.indexOf(field);auto* line=report.findChild<QLineEdit*>("access-control-"+control.name);
+            if(at<0||!line)continue;
+            assert(line->isReadOnly());verifyOriginalBoundText(report,control,line,receipt.rows.front().value(at),receipt.columnTypes.value(at));
+            ++boundCells;
+            if(field=="ReNr"){assert(reportRoot->item(control.name.toStdString()).asText()==selectedInvoice.toStdString());boundKey=true;}
+            if(field=="ArtSumme"&&receipt.columnTypes.value(at)=="CURRENCY_TICKS"){
+                const auto amount=reportRoot->item(control.name.toStdString());
+                assert(amount.kind==linaccess::VbaValue::Kind::Currency&&amount.currencyUnits==receipt.rows.front().value(at).toLongLong());
+                boundAmount=true;
+            }
+        }
+        assert(boundKey&&boundAmount&&boundCells>8);
+        const auto activated=report.eventResult("OnActivate");
+        assert(activated&&activated->status==linaccess::VbaExecutionStatus::Completed);
+        QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("selected-receipt.pdf");
+        assert(!report.exportReportPdf(pdf)&&!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("GroupInterval"));
+        std::cerr<<"Original selected receipt report: bound cells="<<boundCells<<", output refused for missing group metadata\n";
+        assert(report.close());
+    }
+    QApplication::setActiveWindow(&search);QApplication::processEvents();
     auto* textFilter=search.findChild<QLineEdit*>("access-control-Feld1");assert(textFilter);
     const QString unmatched="LinAccessReceiptNoMatch7A9";
     QSqlQuery noMatch(db);assert(noMatch.prepare("SELECT count(*)"+physicalJoin+" WHERE CAST(h.ReNr AS TEXT) LIKE ? AND d.Bezeichnung LIKE ?"));
@@ -656,11 +709,14 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     textFilter->setFocus();QApplication::processEvents();textFilter->selectAll();QTest::keyClicks(textFilter,unmatched);nextEdit->setFocus();QApplication::processEvents();
     assert(search.eventResult("control:Feld1:AfterUpdate")&&search.eventResult("control:Feld1:AfterUpdate")->status==linaccess::VbaExecutionStatus::Completed);
     assert(searchDialogs==0&&list->rowCount()==0&&searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null&&!list->currentIndex().isValid());
+    assert(calculatedNumber->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
+    assert(linaccess::executeAccessQueryPlan(db,receiptPlan,{}).rows.isEmpty());
     // Clearing that criterion via the native edit path restores the
     // previous number filter, without silently restoring the old selection.
     textFilter->setFocus();QApplication::processEvents();textFilter->selectAll();QTest::keyClick(textFilter,Qt::Key_Backspace);nextEdit->setFocus();QApplication::processEvents();
     assert(searchDialogs==0&&list->rowCount()==filteredRows&&searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
-    std::cerr<<"Original receipt search: actual selection clears on no-match and remains clear after filter reset\n";
+    assert(calculatedNumber->member("Value",{}).kind==linaccess::VbaValue::Kind::Null&&linaccess::executeAccessQueryPlan(db,receiptPlan,{}).rows.isEmpty());
+    std::cerr<<"Original receipt search: actual selection and calculated receipt query clear on no-match and remain clear after filter reset\n";
     assert(!search.hasUnsavedChanges()&&invoiceCount()==initialRows&&search.close());dismissSearch.stop();
 }
 
@@ -669,11 +725,11 @@ void testReceiptSearchOnly(const QDir& directory,const QJsonArray& objects,const
     auto db=QSqlDatabase::addDatabase("QSQLITE","original-receipt-search-focused");db.setDatabaseName(temporary.filePath("copy.linaccess"));assert(db.open());
     QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));
     QFile source(mdb);assert(source.open(QIODevice::ReadOnly));QCryptographicHash hash(QCryptographicHash::Sha256);assert(hash.addData(&source));const auto expected=hash.result().toHex();source.close();
-    for(const auto* name:{"tblRechnungskopf","tblBuchungstyp","tblAdressen","tblRechnungenDetails","tblArtikel"})
+    for(const auto* name:{"tblRechnungskopf","tblBuchungstyp","tblAdressen","tblRechnungenDetails","tblArtikel","tblPersonal"})
         assert(linaccess::importJet4Table(db,mdb,name,name,false,expected)>0);
     assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,status TEXT,format TEXT)"));
     for(const auto& item:objects){const auto artifact=item.toObject();
-        if(artifact["kind"]!="query"||artifact["name"]!="qryRechnungenSearchPrint")continue;
+        if(artifact["kind"]!="query"||(artifact["name"]!="qryRechnungenSearchPrint"&&artifact["name"]!="qryReNrSearchPrint"))continue;
         QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
         assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES(?,?,?)"));

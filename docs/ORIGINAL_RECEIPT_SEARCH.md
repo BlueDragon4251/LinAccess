@@ -19,8 +19,8 @@ ListCount are preserved. The synthetic native test verifies 15,000 data rows,
 last-row ItemData, refusal of a 65,535-row candidate and a 600,000-cell
 ColumnCount candidate, including the previous live model and original source.
 
-A focused test imports the five genuine Jet 4 tables required by the original
-query into a new disposable project. All original source bytes are verified
+A focused test imports the six genuine Jet 4 tables required by the original
+search and selected-receipt queries into a new disposable project. All original source bytes are verified
 against the exported manifest. It runs the original form's actual Form_Open
 and DataSearch code, obtains 14,131 visible data rows plus the header, matches
 an independently counted physical grouped SQL join (including the proven
@@ -64,3 +64,24 @@ journal verifies exactly one initial query execution for the unchanged
 original form; prior native setters all reloaded. The genuine search and
 no-match/selection-reset tests still pass. This is measured query count,
 not a wall-clock benchmark.
+
+The focused original test now also imports the genuine `tblPersonal` and
+saved `qryReNrSearchPrint` source. The actual hidden calculated ReNr control
+uses the selected ListBox column. With a real selected receipt, the unchanged
+saved query returns one row, agreeing with the independent physical join;
+the genuine `DruckBonReSearch` report's Open and Activate handlers complete,
+and fourteen read-only bound cells match the selected source row, including
+the receipt identifier and exact Currency amount. No invoice or session is
+created by this check. Output remains explicitly refused because the original
+report export lacks required grouping metadata (including GroupInterval).
+The PDF path now reports that missing metadata before output, as does the
+native print preflight/render path; the test verifies no PDF is created.
+This is evidence of original receipt selection and data binding, not successful
+original printing or complete original workflow execution.
+
+When a successful list requery loses the previous unbound selection, cached
+calculated control values are invalidated and initialized ordinary forms
+refresh their calculated controls without a synthetic data-change event.
+The genuine hidden ReNr becomes Null and the original saved receipt query
+returns no rows on the no-match criterion; clearing the criterion does not
+implicitly reselect the old invoice. All original source hashes remain fixed.

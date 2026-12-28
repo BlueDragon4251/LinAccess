@@ -305,9 +305,14 @@ void AccessFormPreview::buildPrintToolbar(QVBoxLayout* layout) {
 }
 void AccessFormPreview::showDocumentPrintDialog(bool asCommand,const linaccess::NativePrintOutArguments* options) {
     const bool report=layout_.kind==linaccess::AccessDocumentKind::Report;
-    if(report && asCommand) {
+    if(report) {
         const auto missing=missingReportGroupSettings(layout_);
-        if(!missing.isEmpty()) throw linaccess::VbaRuntimeError(3251,missing.toStdString());
+        if(!missing.isEmpty()) {
+            if(asCommand) throw linaccess::VbaRuntimeError(3251,missing.toStdString());
+            setProperty("la_report_output_error",missing);
+            QMessageBox::warning(this,"Bericht drucken",missing);
+            return;
+        }
     }
     QPrinter printer(QPrinter::HighResolution);
     if(report && !applyReportPageLayout(reportPageView_.data(),printer)) {
@@ -366,6 +371,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             || result->status==linaccess::VbaExecutionStatus::Unsupported)) return false;
     if (reportAggregateCaching_ || layout_.kind!=linaccess::AccessDocumentKind::Report || !dataSourceAvailable_
         || dataTruncated_) return false;
+    const auto missing=missingReportGroupSettings(layout_);
+    if(!missing.isEmpty()) {setProperty("la_report_output_error",missing);return false;}
     std::optional<linaccess::NativeReportGroupPlan> grouping;
     try {grouping=linaccess::nativeReportGrouping(layout_,dataColumns_,dataTypes_,recordRows_,dataColumnTypes_);}catch(const std::exception&) {return false;}
     if(!grouping) return false;
@@ -881,6 +888,10 @@ bool AccessFormPreview::exportReportPdf(const QString& path) { return writePdf(p
 bool AccessFormPreview::writePdf(const QString& path,bool report,const QPrinter* settings) {
     setProperty("la_report_output_error",QString{});
     if(openCancelled_ || closed_) return false;
+    if(report) {
+        const auto missing=missingReportGroupSettings(layout_);
+        if(!missing.isEmpty()) {setProperty("la_report_output_error",missing);return false;}
+    }
     if(path.contains(QChar(0)) || QFileInfo(path).isSymLink() || QFileInfo(path).suffix().compare("pdf",Qt::CaseInsensitive)!=0) return false;
     const auto destination=QFileInfo(path).canonicalFilePath(),database=QFileInfo(db_.databaseName()).canonicalFilePath();
     if(!destination.isEmpty() && !database.isEmpty() && destination==database) return false;

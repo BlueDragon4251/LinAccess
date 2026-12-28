@@ -4205,6 +4205,7 @@ void AccessFormPreview::requeryControl(std::string_view name) {
         if(list && widget->property("la_list_source_tooltip").isValid()) {
             widget->setToolTip(widget->property("la_list_source_tooltip").toString()); widget->setProperty("la_list_source_tooltip",QVariant{});
         }
+        bool lostUnboundSelection=false;
         if (editing) {
             combo->setCurrentIndex(-1); combo->setEditText(draft); combo->setProperty("la_null",false);
         } else {
@@ -4214,7 +4215,7 @@ void AccessFormPreview::requeryControl(std::string_view name) {
                 // database field. A successful new result that no longer
                 // contains the old key must not leave a stale Value that a
                 // search form could use for opening or printing a receipt.
-                setText(widget,QString{},true);widget->setProperty("la_null",true);
+                setText(widget,QString{},true);widget->setProperty("la_null",true);lostUnboundSelection=true;
             }
         }
         if (combo && combo->isEditable()) combo->lineEdit()->setModified(editing);
@@ -4222,6 +4223,15 @@ void AccessFormPreview::requeryControl(std::string_view name) {
         if(list && list->multiSelectMode()) { pendingControls_.remove(target); editOriginals_.remove(target); }
         if(finish){rowSourceCallbackEnds_.insert(key,std::move(finish));finish={};}
         replacementPublished=true;
+        if(lostUnboundSelection){
+            // A calculated control can expose the list's selected column to
+            // another saved query (the original receipt-search ReNr is one).
+            // Do not keep its previously cached invoice number after the
+            // selected row disappeared. No synthetic data-change event.
+            calculatedValues_.clear();
+            if(initialized_&&!loading_&&calculatingControls_.isEmpty()&&!closed_&&!openCancelled_&&layout_.kind==linaccess::AccessDocumentKind::Form)
+                refreshCalculatedControls();
+        }
         return;
     }
 }
