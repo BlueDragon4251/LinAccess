@@ -19,6 +19,8 @@
 #include "access_list_box.hpp"
 #include "access_value_list.hpp"
 #include "native_combo_policy.hpp"
+#include "native_column_widths.hpp"
+#include <QHeaderView>
 #include "jet_sql_functions.hpp"
 #include "dao_database.hpp"
 #include <QThread>
@@ -823,6 +825,75 @@ public:
             if (value.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null combo property");
             for (auto& definition : preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 const auto previous=definition;
+                if(key=="columnwidths"||key=="columncount"||key=="columnheads"){
+                    auto* list=dynamic_cast<AccessListBox*>(widget);
+                    const auto sourceType=definition.rowSourceType.trimmed().toCaseFolded();
+                    auto* model=list?qobject_cast<QStandardItemModel*>(list->model()):nullptr;
+                    if(list&&preview.layout_.kind==linaccess::AccessDocumentKind::Form&&list->property("la_rows_loaded").toBool()&&model&&list->selectionModel()&&
+                       (sourceType.isEmpty()||sourceType=="table/query"||sourceType=="tabelle/abfrage")&&model->columnCount()==definition.columnCount){
+                        // A loaded query's row values and column metadata are
+                        // independent of its presentation. Preserve the actual
+                        // cached source, rather than evaluating it again when
+                        // changing display count or widths.
+                        const auto nextWidth=key=="columnwidths"?text(value.asText()):definition.columnWidths;
+                        const auto widths=linaccess::nativeColumnWidths(nextWidth);
+                        const bool nextHeads=key=="columnheads"?linaccess::coerceVbaModuleValue(linaccess::scalarVbaValue(value),"boolean").boolean:definition.columnHeads;
+                        int nextCount=definition.columnCount;
+                        if(key=="columncount"){
+                            const auto number=linaccess::sqlFieldValue(value,"INTEGER").toLongLong();
+                            if(number<1||number>255)throw linaccess::VbaRuntimeError(5,"Invalid ListBox column count");
+                            nextCount=static_cast<int>(number);
+                        }
+                        const auto sourceColumns=list->property("la_row_columns").toStringList();
+                        const auto types=list->property("la_row_types").toStringList();
+                        const auto rows=list->rowCount();
+                        constexpr qsizetype maxListRows=65534,maxListCells=500000;
+                        if(rows>maxListRows||rows>maxListCells/qMax<qsizetype>(nextCount,sourceColumns.size()))
+                            throw linaccess::VbaRuntimeError(3035,"Native query ListBox row/cell limit exceeded");
+                        QVector<QVariantList> cached;QVector<QVariant> bound;
+                        if(nextCount>definition.columnCount){
+                            cached.reserve(rows);bound.reserve(rows);
+                            for(int row=0;row<rows;++row){
+                                const auto values=list->rowValues(row);
+                                if(values.size()!=sourceColumns.size())throw linaccess::VbaRuntimeError(3251,"ListBox source row cache is incomplete");
+                                cached.append(values);bound.append(list->boundData(row));
+                            }
+                        }
+                        const auto selected=list->selectedRows();
+                        const auto currentRow=list->currentIndex().row();
+                        const QSignalBlocker blocked(list),selectionBlocked(list->selectionModel());
+                        if(nextCount!=definition.columnCount){
+                            model->setColumnCount(nextCount);
+                            if(nextCount>definition.columnCount)
+                                for(int row=0;row<rows;++row)for(int column=definition.columnCount;column<nextCount;++column){
+                                    auto* item=new QStandardItem(linaccess::qtFieldText(cached[row].value(column),types.value(column)));
+                                    item->setData(bound[row],Qt::UserRole);item->setData(cached[row],Qt::UserRole+1);model->setItem(row,column,item);
+                                }
+                            auto headings=sourceColumns;while(headings.size()<nextCount)headings.append(QString{});
+                            model->setHorizontalHeaderLabels(headings.mid(0,nextCount));
+                        }
+                        int display=-1;
+                        for(int column=0;column<nextCount;++column){
+                            const auto width=widths.value(column,-1);
+                            list->setColumnHidden(column,width==0);
+                            if(width>0)list->setColumnWidth(column,width);
+                            else if(width<0)list->setColumnWidth(column,list->header()->defaultSectionSize());
+                            if(width!=0&&display<0)display=column;
+                        }
+                        display=qMax(0,display);list->setDisplayColumn(display);
+                        // Column changes can adjust QModelIndex selection.
+                        // Row identities have not changed: restore exactly the
+                        // selected rows without invoking a data-edit event.
+                        if(selected!=list->selectedRows()){
+                            list->selectionModel()->clearSelection();
+                            for(const auto row:selected)list->selectionModel()->select(model->index(row,display),QItemSelectionModel::Select|QItemSelectionModel::Rows);
+                        }
+                        if(currentRow>=0&&currentRow<rows)list->selectionModel()->setCurrentIndex(model->index(currentRow,display),QItemSelectionModel::NoUpdate);
+                        else list->selectionModel()->setCurrentIndex({},QItemSelectionModel::NoUpdate);
+                        list->setHeaderHidden(!nextHeads);list->setProperty("la_header_rows",nextHeads&&!sourceColumns.isEmpty()?1:0);
+                        definition.columnCount=nextCount;definition.columnWidths=nextWidth;definition.columnHeads=nextHeads;return;
+                    }
+                }
                 if (key=="rowsource") definition.rowSource=text(value.asText());
                 if (key=="rowsourcetype") definition.rowSourceType=text(value.asText());
                 if (key=="columnwidths") definition.columnWidths=text(value.asText());

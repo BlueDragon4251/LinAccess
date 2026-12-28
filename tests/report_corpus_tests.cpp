@@ -1,6 +1,7 @@
 #include "vba_debugger.hpp"
 #include "access_form_preview.hpp"
 #include "access_list_box.hpp"
+#include "execution_capabilities.hpp"
 #include "original_bound_value.hpp"
 #include "access_format.hpp"
 #include "access_form_objects.hpp"
@@ -597,6 +598,7 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     int searchDialogs=0;QTimer dismissSearch;dismissSearch.setInterval(1);
     QObject::connect(&dismissSearch,&QTimer::timeout,[&]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){++searchDialogs;const auto code=QRegularExpression("^[ ]*([0-9]{1,6})\\b").match(box->text());std::cerr<<"Receipt search dialog numeric code="<<(code.hasMatch()?code.captured(1).toInt():0)<<"\n";box->accept();}});
     dismissSearch.start();
+    const auto observationsBeforeSearch=linaccess::executionObservations(db);
     AccessFormPreview search("frm_mehrereKriterienReDruck",searchLayout,searchCode,db);
     search.show();QApplication::setActiveWindow(&search);QApplication::processEvents();
     auto searchRoot=makePreviewFormObject(search);
@@ -607,6 +609,14 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     assert(openedSearch&&openedSearch->status==linaccess::VbaExecutionStatus::Completed&&searchDialogs==0&&list&&list->rowCount()==initialRows);
     assert(searchList->member("ColumnCount",{}).asNumber()==4&&searchList->member("ListCount",{}).asNumber()==initialRows+1);
     assert(searchList->member("ColumnWidths",{}).asText()=="3cm; 6cm; 6cm; 10cm"&&list->model()->columnCount()==4);
+    const auto listPlan=linaccess::compileAccessQuery(QString::fromStdString(searchList->member("RowSource",{}).asText()).trimmed());
+    const auto listDigest=QString::fromLatin1(QCryptographicHash::hash((listPlan.source.isEmpty()?listPlan.sql:listPlan.source).toUtf8(),QCryptographicHash::Sha256).toHex());
+    const auto observedListQueries=[&](const QJsonArray& observations){
+        int count=0;for(const auto& item:observations){const auto row=item.toObject();if(row["kind"]=="query"&&row["source_sha256"].toString()==listDigest&&row["status"]=="completed")++count;}return count;
+    };
+    const int executions=observedListQueries(linaccess::executionObservations(db))-observedListQueries(observationsBeforeSearch);
+    std::cerr<<"Original receipt search: observed initial query executions="<<executions<<"\n";
+    assert(executions==1); // RowSource only; count and width are presentation.
     const auto* bon=search.findChild<QPushButton*>("access-control-SF_ReNrSearchPrintout");
     const auto* a4=search.findChild<QPushButton*>("access-control-SF_ReNrSearchPrintout2");
     assert(bon&&a4&&!bon->isHidden()&&a4->isHidden());

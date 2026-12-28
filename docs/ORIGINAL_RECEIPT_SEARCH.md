@@ -55,3 +55,12 @@ never makes the record dirty merely because the available choices change.
 The archived Access 2003 [Value](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173476(v=office.11))
 property associates list Value with the selected bound-column item. Exact
 Windows selection retention for every source type remains to be compared.
+
+The actual original DataSearch makes three consecutive property assignments.
+The loaded query-backed ListBox now changes ColumnCount, ColumnWidths and
+ColumnHeads in presentation only, retaining the actual typed cached result
+instead of reevaluating the source. The existing matching-source execution
+journal verifies exactly one initial query execution for the unchanged
+original form; prior native setters all reloaded. The genuine search and
+no-match/selection-reset tests still pass. This is measured query count,
+not a wall-clock benchmark.

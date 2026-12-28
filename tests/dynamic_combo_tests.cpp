@@ -417,7 +417,10 @@ void testColumnHeads() {
         assert(pick->member("Value",{}).asNumber()==10 && !form.hasUnsavedChanges()); if(combo) combo->hidePopup();
         pick->assign("Value",VbaValue::numeric(20)); QPointer<QAbstractItemModel> previous=view->model();
         pick->assign("ColumnHeads",VbaValue::logical(false));
-        assert(!previous && view->isHeaderHidden() && pick->member("ListCount",{}).asNumber()==2 && pick->member("Value",{}).asNumber()==20 && form.hasUnsavedChanges());
+        // The query-backed ListBox now changes only presentation; the
+        // existing ComboBox path still replaces its popup model. Both
+        // retain the same data, selected key and pending record state.
+        assert((combo ? !previous : previous&&view->model()==previous) && view->isHeaderHidden() && pick->member("ListCount",{}).asNumber()==2 && pick->member("Value",{}).asNumber()==20 && form.hasUnsavedChanges());
         std::vector<VbaValue> none; assert(form.executeProcedure("ShowHeads",none).status==linaccess::VbaExecutionStatus::Completed);
         assert(!view->isHeaderHidden() && pick->member("ListCount",{}).asNumber()==3 && pick->member("Value",{}).asNumber()==20);
         for(const auto& invalid:std::vector<std::pair<VbaValue,int>>{{VbaValue{},94},{VbaValue::string("bad"),13}}) {

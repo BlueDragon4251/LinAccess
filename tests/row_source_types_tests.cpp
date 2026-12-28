@@ -3,6 +3,8 @@
 #include "access_value_list.hpp"
 #include "dao_database.hpp"
 #include "native_stored_form.hpp"
+#include "execution_capabilities.hpp"
+#include <QCryptographicHash>
 #include <QApplication>
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -681,6 +683,31 @@ End
     assert(number==3035&&priorModel&&largeView->model()==priorModel&&largeControl->member("RowSource",{}).asText()==priorSource);
     number=0;try{largeControl->assign("ColumnCount",VbaValue::longInteger(40));}catch(const VbaRuntimeError& error){number=error.number;}
     assert(number==3035&&largeView->model()==priorModel&&largeControl->member("ColumnCount",{}).asNumber()==2&&largeControl->member("ListCount",{}).asNumber()==15001&&!large.hasUnsavedChanges());
+    const auto plan=compileAccessQuery(QString::fromStdString(priorSource).trimmed());
+    const auto digest=QString::fromLatin1(QCryptographicHash::hash((plan.source.isEmpty()?plan.sql:plan.source).toUtf8(),QCryptographicHash::Sha256).toHex());
+    const auto executions=[&]{int n=0;for(const auto& item:executionObservations(db)){const auto row=item.toObject();if(row["kind"]=="query"&&row["source_sha256"].toString()==digest&&row["status"]=="completed")++n;}return n;};
+    const int beforePresentation=executions();assert(beforePresentation>0);
+    // Changing presentation must not rerun this large query. A later
+    // external source modification is observed only by explicit Requery.
+    assert(query.exec("DELETE FROM large_list_source WHERE id=1"));query.finish();
+    largeControl->assign("ColumnCount",VbaValue::longInteger(3));
+    assert(largeView->model()==priorModel&&largeView->model()->columnCount()==3&&largeControl->member("ListCount",{}).asNumber()==15001&&largeControl->member("ItemData",{VbaValue::longInteger(0)}).asNumber()==1);
+    assert(largeView->model()->index(0,1).data().toString()=="item"&&largeView->model()->index(0,2).data().toString().isEmpty());
+    largeControl->assign("ColumnCount",VbaValue::longInteger(1));
+    assert(largeView->model()==priorModel&&largeView->model()->columnCount()==1&&largeControl->member("ListCount",{}).asNumber()==15001);
+    largeControl->assign("ColumnCount",VbaValue::longInteger(2));
+    assert(largeView->model()==priorModel&&largeView->model()->index(0,1).data().toString()=="item");
+    largeControl->assign("ColumnWidths",VbaValue::string("0;3cm"));
+    assert(largeView->model()==priorModel&&largeView->isColumnHidden(0)&&!largeView->isColumnHidden(1)&&largeControl->member("ListCount",{}).asNumber()==15001);
+    assert(largeControl->member("ItemData",{VbaValue::longInteger(0)}).asNumber()==1);
+    number=0;try{largeControl->assign("ColumnWidths",VbaValue::string("invalid"));}catch(const VbaRuntimeError& error){number=error.number;}
+    assert(number==5&&largeView->model()==priorModel&&largeControl->member("ColumnWidths",{}).asText()=="0;3cm"&&largeView->isColumnHidden(0));
+    largeControl->assign("ColumnHeads",VbaValue::logical(false));
+    assert(largeView->model()==priorModel&&largeView->isHeaderHidden()&&largeControl->member("ListCount",{}).asNumber()==15000&&executions()==beforePresentation);
+    largeControl->assign("ColumnHeads",VbaValue::logical(true));
+    assert(largeView->model()==priorModel&&!largeView->isHeaderHidden()&&largeControl->member("ListCount",{}).asNumber()==15001&&executions()==beforePresentation);
+    largeControl->member("Requery",{});
+    assert(largeControl->member("ListCount",{}).asNumber()==15000&&largeControl->member("ItemData",{VbaValue::longInteger(0)}).asNumber()==2&&executions()==beforePresentation+1);
     assert(large.close());
     const QByteArray protectedSelection=R"FORM(Begin Form
 RecordSource ="records"
@@ -714,6 +741,11 @@ End
     assert(unbound->member("ListCount",{}).asNumber()==4&&bound->member("Value",{}).asNumber()==2);
     QTest::mouseClick(unboundView->viewport(),Qt::LeftButton,Qt::NoModifier,unboundView->visualRect(unboundView->model()->index(1,0)).center());
     assert(unbound->member("Value",{}).asNumber()==2&&!selection.hasUnsavedChanges());
+    const QPointer<QAbstractItemModel> unboundModel=unboundView->model(),boundModel=boundView->model();
+    unbound->assign("ColumnCount",VbaValue::longInteger(3));unbound->assign("ColumnWidths",VbaValue::string("0;3cm;0"));
+    bound->assign("ColumnCount",VbaValue::longInteger(3));bound->assign("ColumnWidths",VbaValue::string("0;3cm;0"));
+    assert(unboundView->model()==unboundModel&&boundView->model()==boundModel&&unboundView->currentIndex().row()==1&&boundView->currentIndex().row()==1);
+    assert(unbound->member("Value",{}).asNumber()==2&&bound->member("Value",{}).asNumber()==2&&!selection.hasUnsavedChanges());
     const auto excludes=VbaValue::string("SELECT id,name FROM choices WHERE id<>2 ORDER BY id");
     unbound->assign("RowSource",excludes);bound->assign("RowSource",excludes);
     assert(!unboundView->currentIndex().isValid()&&unbound->member("Value",{}).kind==VbaValue::Kind::Null);

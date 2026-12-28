@@ -107,3 +107,30 @@ https://learn.microsoft.com/en-us/office/vba/api/access.combobox.rowsourcetype
 Native ListRows now retains template/default metadata and drives the actual Qt
 popup cap, with real viewport/scroll/SQL persistence tests. See
 COMBO_LISTROWS_RUNTIME.md for range, conversion and visual-context limits.
+
+## Query-backed ListBox presentation without source reload
+
+For an already loaded ordinary Table/Query ListBox, native ColumnCount,
+ColumnWidths and ColumnHeads updates now act on its current typed row
+cache and view. Hidden source columns remain available in the cached rows;
+increasing display count populates new visual cells from those rows,
+decreasing it retains complete source data, and headings change the header
+and header-inclusive ListCount only. The actual row selection, current
+index and bound value are preserved, with no synthesized record-edit
+event. Invalid settings and the native list row/cell limit refuse before
+model changes. Other row-source types and ComboBox retain their prior
+reload paths.
+
+A large native test changes a physical source row after initial loading and
+exercises all three properties. The existing model, typed first row and
+source result remain intact; the existing query execution observation
+journal confirms no matching SQL execution during presentation updates.
+Explicit Requery observes the physical deletion and adds exactly one
+matching query execution. Actual bound and unbound ListBoxes also retain
+their selected row across count/width updates.
+
+The original Kassa DataSearch sets RowSource, ColumnCount and ColumnWidths.
+In the genuine focused original receipt-search test the observation
+journal now records exactly **one** execution of its initial 14,131-row
+query. Previously each of those three assignments invoked source reload.
+This verifies execution count, not a measured wall-clock speedup.
