@@ -607,3 +607,24 @@ escaped quotes, Null, rollback on tightening, and refusal of malformed,
 overlong/deep or SQL-like expressions. General VBA functions/identifiers,
 arbitrary expressions, imported-rule migration and live Access 11.0
 reference parity remain outside this slice.
+
+## US and time-only Date literals in field rules and defaults
+
+Native canonical Date defaults and validation expressions retain the
+existing ISO literal path and additionally accept four-digit US numeric
+month/day/year literals (optionally with whole-second 24-hour or AM/PM
+time) and time-only literals. Time-only uses the Access Date epoch
+1899-12-30. Midnight/noon are normalized explicitly, and existing ISO
+values continue to have the original stored representation. This is
+consistent with Microsoft's
+[US date syntax for Access SQL](https://learn.microsoft.com/en-us/office/vba/access/concepts/date-time/format-dates-as-u-s-dates-regardless-of-regional-settings);
+the native query and VBA engines already supported US numeric literals.
+Two-digit years, alternate regional day/month order, malformed dates and
+out-of-range clocks are not guessed.
+
+Actual DAO tests exercise canonical persisted US PM, January 2 versus
+February 1, time-only AM/noon/midnight, grouped/date list/range validation,
+wrong-month and leap-date refusal, bad clock ranges, failed tightening
+rollback and preservation of original rows. The field editor and New Table
+dialog share the same literal path. Locale-dependent input/display and
+full Access 11.0 reference comparison remain open.

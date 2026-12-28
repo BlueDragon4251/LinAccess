@@ -4195,7 +4195,7 @@ End Sub
 void testNativeDateValidation() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-validation");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);auto database=linaccess::makeDaoDatabase(db);auto table=database->member("CreateTableDef",{VbaValue::string("CheckedDates")}).object;
     auto field=table->member("CreateField",{VbaValue::string("Stamp"),VbaValue::integer(8)}).object;field->assign("DefaultValue",VbaValue::string("Date()"));field->assign("ValidationRule",VbaValue::string("Between #2000-01-01# And #2099-12-31 23:59:59# Or Is Null"));field->assign("ValidationText",VbaValue::string("Datum außerhalb des Bereichs"));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates DEFAULT VALUES")});database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates VALUES(NULL)")});
-    const auto error=[](const std::function<void()>& operation,int expected) {int number=0;try {operation();}catch(const linaccess::VbaRuntimeError& failure) {number=failure.number;}assert(number==expected);};error([&] {database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates VALUES('1999-12-31')")});},3317);error([&] {field->assign("ValidationRule",VbaValue::string(">=#2026-02-30#"));},3251);error([&] {field->assign("ValidationRule",VbaValue::string(">=#11/08/2026#"));},3251);error([&] {field->assign("ValidationRule",VbaValue::string(">=0"));},3251);
+    const auto error=[](const std::function<void()>& operation,int expected) {int number=0;try {operation();}catch(const linaccess::VbaRuntimeError& failure) {number=failure.number;}assert(number==expected);};error([&] {database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates VALUES('1999-12-31')")});},3317);error([&] {field->assign("ValidationRule",VbaValue::string(">=#2026-02-30#"));},3251);error([&] {field->assign("ValidationRule",VbaValue::string(">=#31/12/2026#"));},3251);error([&] {field->assign("ValidationRule",VbaValue::string(">=0"));},3251);
     field->assign("ValidationRule",VbaValue::string(">=#2000-01-01# And <=Date() Or Is Null"));database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates DEFAULT VALUES")});error([&] {database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates VALUES('9999-12-31')")});},3317);field->assign("ValidationRule",VbaValue::string("<=Now() Or Is Null"));database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates DEFAULT VALUES")});field->assign("DefaultValue",VbaValue::string("Time()"));field->assign("ValidationRule",VbaValue::string(">=#1899-12-30# And <=Now() Or Is Null"));database->member("Execute",{VbaValue::string("INSERT INTO CheckedDates DEFAULT VALUES")});assert(sql.exec("SELECT COUNT(*) FROM CheckedDates WHERE Stamp LIKE '1899-12-30 %'") && sql.next() && sql.value(0).toInt()==1);sql.finish();field->assign("Name",VbaValue::string("WhenValue"));table->assign("Name",VbaValue::string("RenamedCheckedDates"));error([&] {database->member("Execute",{VbaValue::string("INSERT INTO RenamedCheckedDates VALUES('9999-12-31')")});},3317);
 }
 
@@ -4322,6 +4322,40 @@ void testGroupedNativeFieldValidation() {
     assert(sql.exec("SELECT COUNT(*) FROM GroupedFields")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();
 }
 
+void testNativeAccessDateLiterals() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-access-date-literals");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("DateLiterals")}).object;
+    const auto add=[&](const char* name,const char* defaultValue,const char* rule) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(8)}).object;
+        field->assign("DefaultValue",VbaValue::string(defaultValue));
+        if(*rule)field->assign("ValidationRule",VbaValue::string(rule));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    };
+    add("Stamp","#12/31/2003 6:05 PM#","Between #12/31/2003 6:05 PM# And #1/1/2004 12:00 AM#");
+    add("Clock","#7:08 AM#","In (#7:08 AM#,#12:00 AM#,#12:00 PM#)");
+    add("USDate","#1/2/2003#","");
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    const auto execute=[&](const std::string& query){dao->member("Execute",{VbaValue::string(query)});};
+    const auto error=[](const std::function<void()>& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==expected);};
+    execute("INSERT INTO DateLiterals DEFAULT VALUES");
+    assert(sql.exec("SELECT Stamp,Clock,USDate FROM DateLiterals")&&sql.next()&&sql.value(0).toString()=="2003-12-31 18:05:00"&&sql.value(1).toString()=="1899-12-30 07:08:00"&&sql.value(2).toString()=="2003-01-02 00:00:00");sql.finish();
+    execute("INSERT INTO DateLiterals(Stamp,Clock) VALUES(#2004-01-01#,'1899-12-30 00:00:00')");
+    error([&]{execute("INSERT INTO DateLiterals(Stamp) VALUES(#2004-01-12#)");},3317);
+    error([&]{execute("UPDATE DateLiterals SET Clock='1899-12-30 07:09:00'");},3317);
+    auto clock=table->member("Fields",{VbaValue::string("Clock")}).object;
+    clock->assign("DefaultValue",VbaValue::string("=#12:00 PM#"));execute("INSERT INTO DateLiterals DEFAULT VALUES");
+    assert(sql.exec("SELECT count(*) FROM DateLiterals WHERE Clock='1899-12-30 12:00:00'")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    const auto originalDefault=clock->member("DefaultValue",{}).asText();
+    for(const auto* value:{"#2/29/2003#","#31/12/2003#","#12/31/03#","#13:00 PM#","#25:00#","#12:60#","#12:00:60#","#0001-01-01#"})
+        error([&]{clock->assign("DefaultValue",VbaValue::string(value));},3251);
+    assert(clock->member("DefaultValue",{}).asText()==originalDefault);
+    auto stamp=table->member("Fields",{VbaValue::string("Stamp")}).object;
+    error([&]{stamp->assign("ValidationRule",VbaValue::string(">=#12/31/2003 6:06 PM#"));},3317);
+    assert(stamp->member("ValidationRule",{}).asText()=="Between #12/31/2003 6:05 PM# And #1/1/2004 12:00 AM#");
+    assert(sql.exec("SELECT count(*) FROM DateLiterals")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+}
+
 void testNativeDateRelations() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-relations");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("PRAGMA foreign_keys=ON"));auto database=linaccess::makeDaoDatabase(db);
     for(const auto* name:{"DateParent","DateChild"}) {auto table=database->member("CreateTableDef",{VbaValue::string(name)}).object;table->member("Fields",{}).object->member("Append",{table->member("CreateField",{VbaValue::string("KeyValue"),VbaValue::integer(8)})});if(QString(name)=="DateParent") {auto key=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;key->assign("Primary",VbaValue::logical(true));key->member("Fields",{}).object->member("Append",{key->member("CreateField",{VbaValue::string("KeyValue")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(key)});}else {auto clock=table->member("CreateField",{VbaValue::string("Moment"),VbaValue::integer(8)}).object;clock->assign("DefaultValue",VbaValue::string("Now()"));table->member("Fields",{}).object->member("Append",{VbaValue::reference(clock)});table->member("Fields",{}).object->member("Append",{table->member("CreateField",{VbaValue::string("Payload"),VbaValue::integer(11)})});}database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});assert(linaccess::nativeFieldHasCanonicalDateStorage(db,name,"KeyValue"));}
@@ -4443,6 +4477,7 @@ int main(int argc, char** argv) {
     testNativeNumericValidation();
     testNativeNullValidation();
     testGroupedNativeFieldValidation();
+    testNativeAccessDateLiterals();
     testNativeDateRelations();
     testNativeDateDefaults();
     testNativeSingleRelations();

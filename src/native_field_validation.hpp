@@ -92,7 +92,7 @@ inline QString nativeDateValidationPredicate(QString rule,const QString& column)
     const auto value=[](QString token) {
         if(const auto clock=nativeDateDefaultSql(token))return *clock;
         if(const auto literal=nativeDateLiteralSql(token))return *literal;
-        throw VbaRuntimeError(3251,"Date ValidationRule requires an ISO Date literal or Date/Now/Time clock");
+        throw VbaRuntimeError(3251,"Date ValidationRule requires an ISO/US Date or time literal, or Date/Now/Time clock");
     };
     return nativeScalarValidationPredicate(rule,column,atom,value);
 }

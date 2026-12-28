@@ -5158,9 +5158,29 @@ QMap<QString,NativeFieldDisplayProperties> nativeTableFieldDisplayProperties(QSq
 }
 std::optional<QString> nativeDateLiteralSql(const QString& expression) {
     auto token=expression.trimmed();if(token.startsWith('=')) token=token.mid(1).trimmed();
-    static const QRegularExpression shape(R"(^#[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?#$)");
-    if(!shape.match(token).hasMatch()) return {};
-    try {const auto stored=sqlFieldValue(qtFieldValue(token.mid(1,token.size()-2),"DATETIME"),"DATETIME").toString();return "'"+stored+"'";}catch(const VbaRuntimeError&) {throw VbaRuntimeError(3251,"Native Date literal requires a valid ISO whole-second date");}
+    // Keep existing ISO output unchanged; accept explicitly US numeric
+    // date literals and whole-second time literals without a locale guess.
+    static const QRegularExpression iso(R"(^#[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?#$)");
+    static const QRegularExpression us(R"(^#([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})(?:[ \t]+([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?(?:[ \t]+(AM|PM))?)?#$)",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression timeOnly(R"(^#([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?(?:[ \t]+(AM|PM))?#$)",QRegularExpression::CaseInsensitiveOption);
+    const auto clock=[](const QString& hour,const QString& minute,const QString& second,const QString& meridiem) {
+        int h=hour.toInt();const int m=minute.toInt(),s=second.isEmpty()?0:second.toInt();
+        if(!meridiem.isEmpty()) {
+            if(h<1||h>12)throw VbaRuntimeError(3251,"Native Date literal requires a valid 12-hour clock");
+            h=h%12+(meridiem.compare("PM",Qt::CaseInsensitive)==0?12:0);
+        }
+        if(h>23||m>59||s>59)throw VbaRuntimeError(3251,"Native Date literal requires a valid whole-second clock");
+        return QString("%1:%2:%3").arg(h,2,10,QChar('0')).arg(m,2,10,QChar('0')).arg(s,2,10,QChar('0'));
+    };
+    QString normalized;
+    if(iso.match(token).hasMatch())normalized=token.mid(1,token.size()-2);
+    else if(const auto match=us.match(token);match.hasMatch()) {
+        normalized=match.captured(3)+"-"+match.captured(1).rightJustified(2,QChar('0'))+"-"+match.captured(2).rightJustified(2,QChar('0'));
+        if(!match.captured(4).isEmpty())normalized+=" "+clock(match.captured(4),match.captured(5),match.captured(6),match.captured(7));
+    } else if(const auto match=timeOnly.match(token);match.hasMatch()) {
+        normalized="1899-12-30 "+clock(match.captured(1),match.captured(2),match.captured(3),match.captured(4));
+    } else return {};
+    try {const auto stored=sqlFieldValue(qtFieldValue(normalized,"DATETIME"),"DATETIME").toString();return "'"+stored+"'";}catch(const VbaRuntimeError&) {throw VbaRuntimeError(3251,"Native Date literal requires a valid four-digit-year date or whole-second time");}
 }
 void changeNativeNumericFieldType(QSqlDatabase db,const QString& table,const QString& field,int type) {
     (void)updateNativeFieldPropertiesImpl(db,table,field,{{"datatype",VbaValue::longInteger(type)}});
