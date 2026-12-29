@@ -827,6 +827,13 @@ void verifyDecimalCsvContract() {
     assert(!query.exec("INSERT INTO [decimal alias] VALUES(1.25)"));
     query.finish();
 
+    execute("SELECT v AS Precise INTO decimal_owned_copy FROM decimal_csv");
+    const QMap<QString,QPair<int,int>> ownedShapes{{"precise",{28,4}}};
+    auto ownedField=database->member("TableDefs",{VbaValue::string("decimal_owned_copy")}).object->member("Fields",{VbaValue::string("Precise")}).object;
+    assert(ownedField->member("Type",{}).asNumber()==20&&!ownedField->member("Required",{}).truthy()&&ownedField->member("DefaultValue",{}).asText().empty());
+    ownedField->assign("DefaultValue",VbaValue::string("9007199254740993.0002"));ownedField->assign("Required",VbaValue::logical(true));
+    execute("INSERT INTO decimal_owned_copy DEFAULT VALUES");assert(nativeTableDecimalTypes(db,"decimal_owned_copy")==ownedShapes);
+    assert(query.exec("SELECT Precise FROM decimal_owned_copy ORDER BY rowid")&&query.next()&&qtFieldText(query.value(0),"DECIMAL_EXACT")=="9007199254740993.0001"&&query.next()&&qtFieldText(query.value(0),"DECIMAL_EXACT")=="9007199254740993.0002"&&!query.next());query.finish();
     auto parameterized=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string(
         "PARAMETERS [gate] Long; SELECT d.* INTO decimal_empty FROM decimal_csv d WHERE [gate]<>0")}).object;
     parameterized->member("Parameters",{VbaValue::string("gate")}).object->assign("Value",VbaValue::longInteger(0));

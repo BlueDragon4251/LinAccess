@@ -154,7 +154,14 @@ column to be a proven direct field. Each Decimal source must have its own
 checked precision/scale and exact physical constraint. Missing or computed
 shape evidence refuses atomically, even for an empty result.
 The prior Currency/Date paths remain independent. Other properties
-are not copied. Expression-derived type/size, generated AutoNumber semantics,
+are not copied. After every result field's physical metadata and intrinsic
+constraint is proved, a fully typed result with valid native identifiers is
+registered as a new owned table with fresh nullable fields, empty default and
+validation expressions, and empty-string-capable Text/Memo. Ordinary native
+field design, index creation and typed data import can then operate on the
+independent table. Mixed or unproved field outputs remain conservative rather
+than acquiring invented field ownership. The source's field and index metadata
+are never inherited. Expression-derived type/size, generated AutoNumber semantics,
 complex sources, general native field design on these results and exact
 Access 2003 comparison remain open.
 Unaliased supported function projections use their original expression as the native

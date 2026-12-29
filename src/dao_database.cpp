@@ -207,6 +207,7 @@ MakeTableFieldStorage intrinsicMakeTableField(int code,int size,const QString& n
 }
 QVector<MakeTableFieldStorage> makeTableDirectStorage(QSqlDatabase db,const AccessMakeTableSource& select);
 void verifyMakeTableDirectStorage(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& fields);
+void verifyMadeNativeOwnership(QSqlDatabase db,const QString& table,const QJsonArray& metadata);
 QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& directFields) {
     const bool decimal=!select.decimalShapes.isEmpty();
     const bool intrinsic=std::any_of(directFields.cbegin(),directFields.cend(),[](const auto& field){return !field.declaration.isEmpty();});
@@ -290,6 +291,34 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
             if(query.numRowsAffected()!=1)throw VbaRuntimeError(3251,"Typed make-table index metadata already exists");
             query.finish();
             if(intrinsic)verifyMakeTableDirectStorage(db,table,select,directFields);
+        }
+        // Every fully witnessed result field has an independently enforced
+        // physical type/size. It is a newly authored table, not a read-only
+        // representation of its source schema. Promote only complete native
+        // schemas; unknown expression/Counter/Currency/Date fallback fields
+        // must not acquire invented editable field properties.
+        const auto validName=[](const QString& name){return !name.isEmpty()&&name.trimmed()==name&&name.size()<=64&&name.isValidUtf16()&&!name.contains(QChar(0));};
+        if(metadata.size()==select.columns.size()&&validName(table)&&std::all_of(select.columns.cbegin(),select.columns.cend(),validName)) {
+            QJsonArray owned;
+            for(const auto& item:metadata) {
+                auto field=item.toObject();const auto source=field.value("source_type").toString();
+                const bool textual=source=="VARCHAR"||source=="MEMO";
+                field.insert("source_origin","DAO_NATIVE");
+                field.remove("sqlite_type"); // The canonical native metadata reads the current physical declaration.
+                field.insert("native_attributes",textual||source=="BLOB"?2:1);
+                field.insert("native_required",false);
+                if(textual)field.insert("native_allow_zero_length",true);
+                owned.append(field);
+            }
+            const auto original=QJsonDocument(metadata).toJson(QJsonDocument::Compact);
+            query.prepare("UPDATE main._la_table_schema SET definition=? WHERE table_name=? COLLATE NOCASE AND definition=?");
+            query.addBindValue(QJsonDocument(owned).toJson(QJsonDocument::Compact));query.addBindValue(table);query.addBindValue(original);
+            if(!query.exec())queryFailure(query);
+            if(query.numRowsAffected()!=1)throw VbaRuntimeError(3251,"Typed make-table field ownership changed");
+            query.finish();
+            verifyMadeNativeOwnership(db,table,owned);
+            if(intrinsic)verifyMakeTableDirectStorage(db,table,select,directFields);
+            if(decimal&&nativeTableDecimalTypes(db,table)!=expectedShapes)throw VbaRuntimeError(3251,"Decimal make-table ownership changed storage proof");
         }
     }
     return "INSERT INTO "+target+' '+select.sql;
@@ -782,6 +811,19 @@ void verifyMakeTableDirectStorage(QSqlDatabase db,const QString& table,const Acc
         const auto expected=intrinsicMakeTableField(field.sourceType,field.sourceSize,field.name);
         if(field.name!=select.columns[at] || expected.declaration!=fields[at].declaration || expected.sourceType!=fields[at].sourceType || expected.size!=fields[at].size)
             throw VbaRuntimeError(3251,"Typed make-table field metadata changed");
+    }
+}
+void verifyMadeNativeOwnership(QSqlDatabase db,const QString& table,const QJsonArray& metadata) {
+    const auto columns=readTableSchemaColumns(db,table);
+    if(columns.size()!=metadata.size())throw VbaRuntimeError(3251,"Native make-table ownership requires every field");
+    for(qsizetype at=0;at<columns.size();++at) {
+        const auto& column=columns[at];const auto field=metadata[at].toObject();
+        if(column.name!=field.value("name").toString()||!column.nativeAttributes||*column.nativeAttributes!=field.value("native_attributes").toInt()
+            ||!column.required.has_value()||*column.required||column.hasDefault||!column.validationRule.isEmpty()
+            ||!column.validationText.isEmpty()
+            ||column.sourceType<=0||column.generatorAttributes>=0
+            ||((column.sourceType==10||column.sourceType==12)&&!column.allowZeroLength.value_or(false)))
+            throw VbaRuntimeError(3251,"Native make-table fresh field properties are not proven");
     }
 }
 bool hasExactNativeCheck(const QString& sql,const QString& expected) {

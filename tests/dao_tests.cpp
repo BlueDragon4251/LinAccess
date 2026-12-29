@@ -4189,6 +4189,45 @@ void testMakeTableDirectFieldStorage() {
     assert(!q.exec("INSERT INTO TypedCopy(Payload) VALUES('not a blob')"));q.finish();
     fails([&]{make->member("Execute",{});},3010);
     run("SELECT T.* INTO EmptyTyped FROM TypedSource T WHERE LongValue < 0");assert(dao->member("RecordsAffected",{}).asNumber()==0);check("EmptyTyped",false);
+    // A completely typed make-table result is a new, editable native
+    // table, not a read-only copy of its source schema properties.
+    run("SELECT Label,Notes,ByteValue INTO EditableMade FROM TypedSource");
+    const auto editable=[&](){return dao->member("TableDefs",{VbaValue::string("EditableMade")}).object;};
+    const auto localField=[&](const char* name){return editable()->member("Fields",{VbaValue::string(name)}).object;};
+    auto label=localField("Label");
+    assert(label->member("Type",{}).asNumber()==10&&label->member("Size",{}).asNumber()==7);
+    assert(!label->member("Required",{}).truthy()&&label->member("AllowZeroLength",{}).truthy());
+    assert(label->member("DefaultValue",{}).asText().empty()&&label->member("ValidationRule",{}).asText().empty());
+    assert(label->member("Attributes",{}).asNumber()==2);
+    label->assign("Size",VbaValue::longInteger(8));assert(label->member("Size",{}).asNumber()==8);
+    run("INSERT INTO EditableMade(Label,ByteValue) VALUES('12345678',42)");
+    fails([&]{label->assign("Size",VbaValue::longInteger(7));});
+    assert(localField("Label")->member("Size",{}).asNumber()==8);
+    label=localField("Label");label->assign("DefaultValue",VbaValue::string("\"new\""));
+    label->assign("Required",VbaValue::logical(true));label->assign("AllowZeroLength",VbaValue::logical(false));
+    label->assign("Name",VbaValue::string("LocalLabel"));assert(label->member("Name",{}).asText()=="LocalLabel");
+    assert(localField("LocalLabel")->member("Size",{}).asNumber()==8&&localField("LocalLabel")->member("Required",{}).truthy()&&!localField("LocalLabel")->member("AllowZeroLength",{}).truthy());
+    run("INSERT INTO EditableMade DEFAULT VALUES");
+    assert(q.exec("SELECT COUNT(*) FROM EditableMade WHERE LocalLabel='new'")&&q.next()&&q.value(0).toInt()==1);q.finish();
+    fails([&]{run("INSERT INTO EditableMade(LocalLabel) VALUES(NULL)");},3314);
+    fails([&]{run("INSERT INTO EditableMade(LocalLabel) VALUES('')");});
+    // A real native index can be created on the independently authored
+    // table; no source index was inherited.
+    auto idx=editable()->member("CreateIndex",{VbaValue::string("LocalLabelIndex")}).object;
+    idx->member("Fields",{}).object->member("Append",{idx->member("CreateField",{VbaValue::string("LocalLabel")})});
+    editable()->member("Indexes",{}).object->member("Append",{VbaValue::reference(idx)});
+    assert(editable()->member("Indexes",{}).object->member("Count",{}).asNumber()==1);
+    const auto csvPath=tmp.filePath("editable.csv");
+    const auto writeCsv=[&](const QByteArray& data){QFile csv(csvPath);assert(csv.open(QIODevice::WriteOnly|QIODevice::Truncate)&&csv.write(data)==data.size());};
+    const auto appendCsv=[&]{return nativeTransferText(db,{VbaValue::integer(0),VbaValue::string(""),VbaValue::string("EditableMade"),VbaValue::string(csvPath.toStdString()),VbaValue::logical(true),VbaValue::missing(),VbaValue::longInteger(65001)});};
+    writeCsv("LocalLabel,Notes,ByteValue\r\nNéu,from csv,42\r\n");assert(appendCsv()==1);
+    assert(q.exec("SELECT Notes,ByteValue FROM EditableMade WHERE LocalLabel='Néu'")&&q.next()&&q.value(0).toString()=="from csv"&&q.value(1).toInt()==42&&!q.next());q.finish();
+    assert(q.exec("SELECT COUNT(*) FROM EditableMade")&&q.next());const auto beforeCsv=q.value(0).toInt();q.finish();
+    writeCsv("LocalLabel,Notes,ByteValue\r\ngood,first,1\r\n123456789,too long,2\r\n");fails([&]{(void)appendCsv();});
+    assert(q.exec("SELECT COUNT(*) FROM EditableMade")&&q.next()&&q.value(0).toInt()==beforeCsv);q.finish();
+    auto sourceLabel=dao->member("TableDefs",{VbaValue::string("TypedSource")}).object->member("Fields",{VbaValue::string("Label")}).object;
+    assert(sourceLabel->member("Size",{}).asNumber()==7&&sourceLabel->member("Required",{}).truthy()&&!sourceLabel->member("AllowZeroLength",{}).truthy());
+    assert(sourceLabel->member("DefaultValue",{}).asText()=="\"Alpha\""&&!sourceLabel->member("ValidationRule",{}).asText().empty());
     run("SELECT * INTO CopiedAgain FROM TypedCopy WHERE [Short Label]='Alpha'");
     check("CopiedAgain",true);assert(dao->member("RecordsAffected",{}).asNumber()==2);
     fails([&]{run("INSERT INTO CopiedAgain([Short Label]) VALUES('12345678')");},3163);
@@ -4279,6 +4318,8 @@ void testMakeTableDirectFieldStorage() {
     checkSaved("MixedSavedCopy","DirectCopy",7);
     assert(q.exec("SELECT DirectCopy,DerivedCopy FROM MixedSavedCopy")&&q.next()&&q.value(0).toString()=="Alpha"&&q.value(1).toString()=="Alpha!"&&!q.next());q.finish();
     assert(q.exec("INSERT INTO MixedSavedCopy(DerivedCopy) VALUES('not constrained by input capacity')"));
+    fails([&]{dao->member("TableDefs",{VbaValue::string("MixedSavedCopy")}).object->member("Fields",{VbaValue::string("DirectCopy")}).object->assign("Size",VbaValue::longInteger(12));},383);
+
     sourceQuery->assign("SQL",VbaValue::string("SELECT R.Label AS NamedLabel FROM ImportedStorage AS R"));
     const auto makeChanged=dao->member("CreateQueryDef",{VbaValue::string("MakeChangedProjection"),VbaValue::string("SELECT Q.NamedLabel AS CopyLabel INTO ChangedSavedCopy FROM ProjectionBase AS Q")}).object;
     makeChanged->member("Execute",{});
@@ -4322,7 +4363,9 @@ void testMakeTableDirectFieldStorage() {
     detachedMake->member("Parameters",{VbaValue::string("maximum")}).object->assign("Value",VbaValue::longInteger(0));
     detachedMake->member("Execute",{});assert(detachedMake->member("RecordsAffected",{}).asNumber()==0);checkSaved("DetachedSavedCopy","EmptyLabel",5);
     fails([&]{run("INSERT INTO FreshDirectCopy(LabelCopy) VALUES('12345678')");},3163);
-    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");checkSaved("SavedSourceCopy","CopyLabel",7);checkSaved("EmptySavedCopy","EmptyLabel",7);checkSaved("ChangedSavedCopy","CopyLabel",5);checkSaved("RefreshedSavedCopy","CopyLabel",7);checkSaved("RepairedViewCopy","CopyLabel",5);checkSaved("FreshDirectCopy","LabelCopy",7);checkSaved("DetachedSavedCopy","EmptyLabel",5);assert(sourceDigest()==original);
+    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");checkSaved("SavedSourceCopy","CopyLabel",7);checkSaved("EmptySavedCopy","EmptyLabel",7);checkSaved("ChangedSavedCopy","CopyLabel",5);checkSaved("RefreshedSavedCopy","CopyLabel",7);checkSaved("RepairedViewCopy","CopyLabel",5);checkSaved("FreshDirectCopy","LabelCopy",7);checkSaved("DetachedSavedCopy","EmptyLabel",5);
+    assert(localField("LocalLabel")->member("Size",{}).asNumber()==8&&localField("LocalLabel")->member("Required",{}).truthy()&&editable()->member("Indexes",{}).object->member("Count",{}).asNumber()==1);
+    assert(sourceDigest()==original);
     db.close();
 }
 
