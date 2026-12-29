@@ -611,7 +611,7 @@ void observeRecoveredReceiptPdf(AccessFormPreview& report,const QString& pdf,con
         // Diagnostic coverage only: the genuine group recovery must work,
         // but the next independent output guard may still refuse the report.
         const auto classify=[&]{
-            for(const auto* item:{"ReportGroupPlan","ReportControlType","ReportEmbeddedRaster","ReportControlSource","ReportControlSection","ReportControlBounds","ReportControlWidget","ReportPageBounds","ReportPageBreak","ReportUnsupported","GroupInterval","GroupOn","SortOrder","BreakLevel","KeepTogether","GroupHeader","GroupFooter","ForceNewPage","CanGrow","CanShrink","HideDuplicates","Format","Retreat","Print","VBA","Abschnitt","Gruppe","Seite","Ausdruck","Steuerelement","Feld","Summen","Summe","Aggregat","Layout"})
+            for(const auto* item:{"ReportGroupPlan","ReportControlType","ReportLookupSource","ReportLookupValue","ReportLookupLayout","ReportEmbeddedRaster","ReportControlSource","ReportControlSection","ReportControlBounds","ReportControlWidget","ReportPageBounds","ReportPageBreak","ReportUnsupported","GroupInterval","GroupOn","SortOrder","BreakLevel","KeepTogether","GroupHeader","GroupFooter","ForceNewPage","CanGrow","CanShrink","HideDuplicates","Format","Retreat","Print","VBA","Abschnitt","Gruppe","Seite","Ausdruck","Steuerelement","Feld","Summen","Summe","Aggregat","Layout"})
                 if(error.contains(item,Qt::CaseInsensitive))return item;
             return "other";
         };
@@ -781,7 +781,7 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
         const auto activated=report.eventResult("OnActivate");
         assert(activated&&activated->status==linaccess::VbaExecutionStatus::Completed);
         QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("selected-receipt.pdf");
-        if(recovered)observeRecoveredReceiptPdf(report,pdf,"BON");
+        if(recovered){observeRecoveredReceiptPdf(report,pdf,"BON");assert(!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("ReportLookupSource"));}
         else {
             assert(!report.exportReportPdf(pdf)&&!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("GroupInterval"));
             std::cerr<<"Original selected receipt report: bound cells="<<boundCells<<", output refused for missing group metadata\n";
@@ -916,7 +916,7 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
         }
         assert(boundKey&&boundAmount&&bound>8);
         QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("selected-a4.pdf");
-        if(recovered)observeRecoveredReceiptPdf(report,pdf,"A4");
+        if(recovered){observeRecoveredReceiptPdf(report,pdf,"A4");assert(!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("ReportLookupSource"));}
         else {
             assert(!report.exportReportPdf(pdf)&&!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("GroupInterval"));
             std::cerr<<"Original selected A4 report: bound cells="<<bound<<", booking condition hides totals="<<!bookingFour<<", output refused for missing group metadata\n";

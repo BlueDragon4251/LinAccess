@@ -9,6 +9,7 @@
 #include "native_report_running.hpp"
 #include "native_report_grouping.hpp"
 #include "native_report_control_geometry.hpp"
+#include "native_report_combo_lookup.hpp"
 #include "vba_qt_value.hpp"
 #include "vba_runtime.hpp"
 #include "vba_expression.hpp"
@@ -903,9 +904,19 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     for(int i=0;i<dataColumns_.size();++i)if(runningColumnTypes[i].isEmpty())runningColumnTypes[i]=dataTypes_.value(dataColumns_[i].toCaseFolded());
     const bool reportHasRaster=std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.type=="Image";});
     const auto controlFailure=[&](const char* reason){setProperty("la_report_output_error",QString::fromUtf8(reason));return false;};
+    QMap<QString,linaccess::NativeReportLookup> reportLookups;
     for (const auto& control:layout_.controls) {
         if (control.type!="Label" && control.type!="TextBox" && control.type!="Rectangle"
-            && control.type!="Line" && control.type!="Image") return controlFailure("ReportControlType: Nicht unterstützter Steuerelementtyp.");
+            && control.type!="Line" && control.type!="Image" && control.type!="ComboBox") return controlFailure("ReportControlType: Nicht unterstützter Steuerelementtyp.");
+        if(control.type=="ComboBox") {
+            if(detailPrint||detailFormat||groupedEvents||pageBorder)return controlFailure("ReportLookupLayout: Kombinationsfeld mit dynamischen Berichtsereignissen nicht unterstützt.");
+            try{reportLookups.insert(control.name.toCaseFolded(),linaccess::nativeReportComboLookup(db_,control,dataColumns_,runningColumnTypes,recordRows_));}
+            catch(const linaccess::VbaRuntimeError& error){if(error.number==3078||error.number==3265||error.number==3061)return controlFailure("ReportLookupSource: Datenquelle des Kombinationsfelds fehlt.");return controlFailure("ReportLookupValue: Kombinationsfeldquelle oder Schlüssel nicht eindeutig belegt.");}
+            catch(const std::exception&){return controlFailure("ReportLookupValue: Kombinationsfeldquelle nicht vollständig verfügbar.");}
+            const auto* combo=controls_.value(control.name.toCaseFolded()).data();if(!combo)return controlFailure("ReportLookupLayout: Steuerelement fehlt.");
+            for(const auto& other:layout_.controls){if(other.name.compare(control.name,Qt::CaseInsensitive)==0||other.section!=control.section||!other.visible||other.displayWhen==2)continue;
+                const auto* widget=controls_.value(other.name.toCaseFolded()).data();if(widget&&widget->geometry().intersects(combo->geometry()))return controlFailure("ReportLookupLayout: Überlappende Kombinationsfelder werden noch nicht gedruckt.");}
+        }
         if(control.type=="Image") {
             const auto* image=controls_.value(control.name.toCaseFolded()).data();
             if(!image||!image->property("la_report_raster_verified").toBool())return controlFailure("ReportEmbeddedRaster: Nicht unterstütztes eingebettetes Bild.");
@@ -1508,12 +1519,27 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         }
         const int offset=qRound(layout_.sectionOffsets.value(band.section)/15.0)+band.slice;
         const QRect fragment(0,offset,canvas->width(),band.height);
+        struct LookupPaint {QRect rect;QFont font;QColor foreground,background;bool opaque;int alignment;QString text;};
+        QVector<LookupPaint> lookupPaints;
         QVector<NativeReportTextLayout*> clipped;
         const auto clearClips=qScopeGuard([&] { for(auto* text:clipped) text->setReportTextClip({}); });
         for (const auto& control:layout_.controls) {
             const auto state=saved.value(control.name.toCaseFolded());
             const bool duplicate=band.section=="Section"&&band.record>0&&hiddenDuplicates[band.record-1].contains(control.name.toCaseFolded());
             const bool visible=bandVisibility.value(control.name.toCaseFolded(),!state.hidden) && !duplicate && control.section==band.section && state.widget->geometry().intersects(fragment);
+            if(const auto lookup=reportLookups.constFind(control.name.toCaseFolded());lookup!=reportLookups.cend()) {
+                state.widget->setVisible(false); // no editor border, arrows or raw key
+                if(visible){
+                    if(band.record<=0||band.record>recordRows_.size())return false;
+                    try{
+                        const auto caption=lookup->caption(recordRows_[band.record-1].value(lookup->recordColumn));
+                        const int alignment=control.textAlign==2?Qt::AlignHCenter:control.textAlign==3||(control.textAlign==0&&caption.numeric)?Qt::AlignRight:Qt::AlignLeft;
+                        const auto font=state.widget->font();const auto palette=state.widget->palette();
+                        lookupPaints.append({state.widget->geometry().translated(0,-offset),font,control.foreColor?resolveOleColor(*control.foreColor):palette.color(QPalette::Text),control.backColor?resolveOleColor(*control.backColor):QColor(Qt::white),control.backStyle==1,alignment,caption.text});
+                    }catch(const std::exception&){return controlFailure("ReportLookupValue: Berichtsschlüssel nicht verfügbar.");}
+                }
+                continue;
+            }
             state.widget->setVisible(visible);
             if(visible) if(auto* text=dynamic_cast<NativeReportTextLayout*>(state.widget.data())) {
                 text->setReportTextClip(fragment.translated(-state.widget->pos())); clipped.append(text);
@@ -1528,6 +1554,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         if(reportHasRaster)recording.setRenderHint(QPainter::LosslessImageRendering);
         recording.setClipRect(QRect(0,0,canvas->width(),band.height));
         canvas->render(&recording,QPoint(),QRegion(0,offset,canvas->width(),band.height));
+        for(const auto& paint:lookupPaints){recording.save();recording.setClipRect(paint.rect,Qt::IntersectClip);if(paint.opaque)recording.fillRect(paint.rect,paint.background);recording.setFont(paint.font);recording.setPen(paint.foreground);recording.drawText(paint.rect.adjusted(1,0,-1,0),paint.alignment|Qt::AlignVCenter|Qt::TextSingleLine,paint.text);recording.restore();}
         if (!recording.end()) return false;
     }
         // Every source page has now completed its section Print processing,

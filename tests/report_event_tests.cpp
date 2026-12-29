@@ -5,6 +5,7 @@
 #include "native_report_grouping.hpp"
 #include "native_report_metadata.hpp"
 #include "native_report_embedded_raster.hpp"
+#include "native_report_combo_lookup.hpp"
 #include <QtEndian>
 #include <QJsonDocument>
 #include "native_report_group_designer.hpp"
@@ -146,6 +147,63 @@ End
         }
         auto corrupted=picture;put(corrupted,8+108,70);auto broken=layout.controls.front();broken.embeddedPicture=corrupted;assert(linaccess::decodeNativeReportEmbeddedRaster(broken).isNull());broken.embeddedPicture=picture.chopped(1);assert(linaccess::decodeNativeReportEmbeddedRaster(broken).isNull());broken=layout.controls.front();broken.pictureType=1;assert(linaccess::decodeNativeReportEmbeddedRaster(broken).isNull());
         AccessFormPreview invalid("Invalid embedded raster",sourceFor(corrupted),{},db);const auto invalidPdf=output.filePath("invalid.pdf");assert(!invalid.exportReportPdf(invalidPdf)&&!QFileInfo::exists(invalidPdf)&&invalid.close());
+    }
+    {
+        assert(query.exec("CREATE TABLE native_print_lookup(id INTEGER,label TEXT)"));
+        assert(query.exec("INSERT INTO native_print_lookup VALUES(800123,'CAPTION_ALPHA'),(0,'CAPTION_ZERO')"));
+        assert(query.exec("CREATE TABLE native_print_lookup_rows(seq INTEGER,key_id INTEGER,row_tag TEXT)"));
+        assert(query.exec("INSERT INTO native_print_lookup_rows VALUES(1,800123,'ROW_ALPHA'),(2,0,'ROW_ZERO'),(3,NULL,'ROW_NULL')"));query.finish();
+        const QByteArray lookupSource=R"REPORT(Begin Report
+Width =6000
+RecordSource ="SELECT key_id,row_tag FROM native_print_lookup_rows ORDER BY seq"
+Begin Section
+Height =600
+Begin ComboBox
+Name ="LookupKey"
+ControlSource ="key_id"
+RowSourceType ="Table/Query"
+RowSource ="SELECT [native_print_lookup].[id], [native_print_lookup].[label] FROM [native_print_lookup] ORDER BY [native_print_lookup].[id];"
+BoundColumn =1
+ColumnCount =2
+ColumnWidths ="0;1440"
+Width =4200
+Height =300
+End
+Begin TextBox
+Name ="RowTag"
+ControlSource ="row_tag"
+Left =4300
+Width =1500
+Height =300
+End
+End
+End
+)REPORT";
+        const auto parsed=linaccess::parseAccessFormLayout(QString::fromUtf8(lookupSource));assert(parsed.controls.size()==2);
+        const auto lookup=linaccess::nativeReportComboLookup(db,parsed.controls[0],{"key_id"},{"INTEGER"},{{800123},{0},{QVariant{}}});assert(lookup.caption(800123).text=="CAPTION_ALPHA"&&lookup.caption(0).text=="CAPTION_ZERO"&&lookup.caption(QVariant{}).text.isEmpty());
+        auto tableControl=parsed.controls[0];tableControl.rowSource="native_print_lookup";assert(linaccess::nativeReportComboLookup(db,tableControl,{"key_id"},{"INTEGER"},{{800123}}).caption(800123).text=="CAPTION_ALPHA");
+        auto omitted=parsed.controls[0];omitted.columnWidths="0;";assert(linaccess::nativeReportComboLookup(db,omitted,{"key_id"},{"INTEGER"},{{800123}}).caption(800123).text=="CAPTION_ALPHA");
+        auto dbObject=linaccess::makeDaoDatabase(db);
+        dbObject->member("CreateQueryDef",{linaccess::VbaValue::string("NativePrintLookupQuery"),linaccess::VbaValue::string("SELECT id,label FROM native_print_lookup ORDER BY id")});
+        tableControl.rowSource="NativePrintLookupQuery";assert(linaccess::nativeReportComboLookup(db,tableControl,{"key_id"},{"INTEGER"},{{800123}}).caption(800123).text=="CAPTION_ALPHA");
+        AccessFormPreview lookupReport("Read-only report lookup",lookupSource,{},db);
+        const auto owner=makePreviewFormObject(lookupReport);assert(owner->objectMember("LookupKey",{}).object->member("Value",{}).asNumber()==800123);
+        QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("lookup.pdf");assert(lookupReport.exportReportPdf(pdf));
+        assert(owner->objectMember("LookupKey",{}).object->member("Value",{}).asNumber()==800123&&!lookupReport.hasUnsavedChanges());
+        if(const auto reader=QStandardPaths::findExecutable("pdftotext");!reader.isEmpty()){
+            QProcess read;read.start(reader,{"-layout",pdf,"-"});assert(read.waitForFinished(10000)&&read.exitCode()==0);const auto text=QString::fromUtf8(read.readAllStandardOutput());
+            assert(text.count("CAPTION_ALPHA")==1&&text.count("CAPTION_ZERO")==1&&!text.contains("800123")&&text.contains("ROW_ALPHA")&&text.contains("ROW_ZERO")&&text.contains("ROW_NULL"));
+        }
+        QFile saved(pdf);assert(saved.open(QIODevice::ReadOnly));const auto before=saved.readAll();saved.close();
+        const auto unchanged=[&]{assert(!lookupReport.exportReportPdf(pdf)&&saved.open(QIODevice::ReadOnly)&&saved.readAll()==before);saved.close();};
+        assert(query.exec("INSERT INTO native_print_lookup VALUES(800123,'AMBIGUOUS')"));query.finish();unchanged();
+        assert(query.exec("DELETE FROM native_print_lookup WHERE label='AMBIGUOUS'"));query.finish();assert(query.exec("DELETE FROM native_print_lookup WHERE id=800123"));query.finish();unchanged();
+        assert(query.exec("INSERT INTO native_print_lookup VALUES(800123,'CAPTION_ALPHA')"));query.finish();assert(lookupReport.close());
+        for(const auto& change:std::vector<std::pair<QByteArray,QByteArray>>{{"ColumnWidths =\"0;1440\"","ColumnWidths =\"0;0\""},{"ColumnWidths =\"0;1440\"","ColumnWidths =\"1;1440\""},{"BoundColumn =1","BoundColumn =0"},{"[native_print_lookup]","[native_print_lookup_absent]"},{"SELECT [native_print_lookup].[id]","SELECT [native_print_lookup].[id]+0"}}){
+            auto invalidSource=lookupSource;invalidSource.replace(change.first,change.second);AccessFormPreview invalid("Refused report lookup",invalidSource,{},db);const auto target=output.filePath("invalid.pdf");assert(!invalid.exportReportPdf(target)&&!QFileInfo::exists(target)&&invalid.close());
+        }
+        auto mismatch=parsed.controls[0];bool rejected=false;try{(void)linaccess::nativeReportComboLookup(db,mismatch,{"key_id"},{"INTEGER"},{{QString("800123")}});}catch(const linaccess::VbaRuntimeError& error){rejected=error.number==3251;}assert(rejected);
+        assert(query.exec("CREATE TABLE native_print_text_lookup(id TEXT,label TEXT)"));assert(query.exec("INSERT INTO native_print_text_lookup VALUES('ABC','FIRST'),('abc','SECOND')"));query.finish();mismatch.rowSource="native_print_text_lookup";rejected=false;try{(void)linaccess::nativeReportComboLookup(db,mismatch,{"key_id"},{"TEXT"},{{QString("ABC")}});}catch(const linaccess::VbaRuntimeError& error){rejected=error.number==3251;}assert(rejected);
     }
     const QByteArray source = R"REPORT(Begin Report
 Caption ="Report title"

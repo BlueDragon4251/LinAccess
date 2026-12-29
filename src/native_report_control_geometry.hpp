@@ -10,7 +10,7 @@ namespace linaccess {
 // horizontal line can occupy the final pixel at the lower section boundary.
 inline std::optional<QRect> nativeReportControlGeometry(const AccessFormLayout& layout,const AccessVisualControl& control) {
     if(layout.kind!=AccessDocumentKind::Report || !layout.sectionHeights.contains(control.section))return {};
-    if(control.type!="Label"&&control.type!="TextBox"&&control.type!="Rectangle"&&control.type!="Line"&&control.type!="Image")return {};
+    if(control.type!="Label"&&control.type!="TextBox"&&control.type!="Rectangle"&&control.type!="Line"&&control.type!="Image"&&control.type!="ComboBox")return {};
     const qint64 top=layout.sectionOffsets.value(control.section),height=layout.sectionHeights.value(control.section),bottom=top+height;
     const qint64 right=qint64(control.left)+control.width,controlBottom=qint64(control.top)+control.height;
     // An imported label may begin one reference pixel before the left
