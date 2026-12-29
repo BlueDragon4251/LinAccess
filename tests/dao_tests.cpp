@@ -4374,9 +4374,93 @@ void testNativeTableIndexSeek() {
     for(const auto* values:{"30,3,2,NULL,'c'","10,1,2,NULL,'a'","20,3,1,NULL,'b'","40,5,0,NULL,'d'"}) database->member("Execute",{VbaValue::string((QString("INSERT INTO SeekRows VALUES(")+values+")").toStdString())});
     const auto error=[](const std::function<void()>& operation,int expected) {int number=0;try {operation();}catch(const linaccess::VbaRuntimeError& failure) {number=failure.number;}assert(number==expected);};auto rows=database->member("OpenRecordset",{VbaValue::string("SeekRows")}).object;assert(rows->member("Type",{}).asNumber()==1 && rows->member("Index",{}).asText().empty());error([&] {rows->member("Seek",{VbaValue::string("="),VbaValue::integer(3)});},3251);rows->assign("Index",VbaValue::string("bya"));assert(rows->member("Index",{}).asText()=="ByA");rows->member("MoveFirst",{});assert(rows->item("ID").asNumber()==10);rows->member("MoveLast",{});assert(rows->item("ID").asNumber()==40);
     const auto seek=[&](const char* comparison,int value,int id) {rows->member("Seek",{VbaValue::string(comparison),VbaValue::longInteger(value)});assert(!rows->member("NoMatch",{}).truthy() && rows->item("ID").asNumber()==id);};seek("=",3,30);seek(">=",2,30);seek(">",3,40);seek("<",3,10);seek("<=",3,20);const auto bookmark=rows->member("Bookmark",{});rows->member("Seek",{VbaValue::string("="),VbaValue::integer(99)});assert(rows->member("NoMatch",{}).truthy());error([&] {(void)rows->item("ID");},3021);rows->assign("Bookmark",bookmark);assert(rows->item("ID").asNumber()==20 && !rows->member("NoMatch",{}).truthy());error([&] {rows->member("Seek",{VbaValue::string("="),VbaValue::string("3")});},13);
-    rows->assign("Index",VbaValue::string("ByAB"));rows->member("Seek",{VbaValue::string("="),VbaValue::integer(3),VbaValue::integer(1)});assert(rows->item("ID").asNumber()==20);const auto compositeBookmark=rows->member("Bookmark",{});rows->member("Seek",{VbaValue::string("="),VbaValue::integer(3)});assert(rows->member("NoMatch",{}).truthy());rows->assign("Bookmark",compositeBookmark);rows->member("Seek",{VbaValue::string(">="),VbaValue::integer(3)});assert(rows->item("ID").asNumber()==20);rows->member("Seek",{VbaValue::string("<="),VbaValue::integer(3)});assert(rows->item("ID").asNumber()==10);rows->member("Seek",{VbaValue::string(">="),VbaValue::integer(3),VbaValue::missing()});assert(rows->item("ID").asNumber()==20);error([&] {rows->member("Seek",{VbaValue::string("="),VbaValue::integer(3),VbaValue{}});},3251);auto clone=rows->member("Clone",{}).object;assert(clone->member("Index",{}).asText()=="ByAB");clone->member("MoveFirst",{});assert(clone->item("ID").asNumber()==10 && rows->item("ID").asNumber()==20);error([&] {rows->assign("Index",VbaValue::string("ByA"));},3251);clone->member("Close",{});rows->assign("Index",VbaValue::string("DescA"));rows->member("MoveFirst",{});assert(rows->item("ID").asNumber()==40);seek("=",3,30);error([&] {rows->member("Seek",{VbaValue::string(">"),VbaValue::integer(1)});},3251);error([&] {rows->assign("Index",VbaValue::string("Nullable"));},3251);rows->assign("Index",VbaValue::string("TextKey"));rows->member("Seek",{VbaValue::string("="),VbaValue::string("b")});assert(rows->item("ID").asNumber()==20);rows->member("Seek",{VbaValue::string(">="),VbaValue::string("bb")});assert(rows->item("ID").asNumber()==30);rows->member("Seek",{VbaValue::string("<"),VbaValue::string("b")});assert(rows->item("ID").asNumber()==10);rows->member("Seek",{VbaValue::string("="),VbaValue::string("B")});assert(rows->member("NoMatch",{}).truthy());error([&] {rows->assign("Index",VbaValue::string("Missing"));},3265);assert(rows->member("Index",{}).asText()=="TextKey");rows->member("Close",{});
+    rows->assign("Index",VbaValue::string("ByAB"));rows->member("Seek",{VbaValue::string("="),VbaValue::integer(3),VbaValue::integer(1)});assert(rows->item("ID").asNumber()==20);const auto compositeBookmark=rows->member("Bookmark",{});rows->member("Seek",{VbaValue::string("="),VbaValue::integer(3)});assert(rows->member("NoMatch",{}).truthy());rows->assign("Bookmark",compositeBookmark);rows->member("Seek",{VbaValue::string(">="),VbaValue::integer(3)});assert(rows->item("ID").asNumber()==20);rows->member("Seek",{VbaValue::string("<="),VbaValue::integer(3)});assert(rows->item("ID").asNumber()==10);rows->member("Seek",{VbaValue::string(">="),VbaValue::integer(3),VbaValue::missing()});assert(rows->item("ID").asNumber()==20);error([&] {rows->member("Seek",{VbaValue::string("="),VbaValue::integer(3),VbaValue{}});},3251);auto clone=rows->member("Clone",{}).object;assert(clone->member("Index",{}).asText()=="ByAB");clone->member("MoveFirst",{});assert(clone->item("ID").asNumber()==10 && rows->item("ID").asNumber()==20);error([&] {rows->assign("Index",VbaValue::string("ByA"));},3251);clone->member("Close",{});rows->assign("Index",VbaValue::string("DescA"));rows->member("MoveFirst",{});assert(rows->item("ID").asNumber()==40);seek("=",3,30);error([&] {rows->member("Seek",{VbaValue::string(">"),VbaValue::integer(1)});},3251);rows->assign("Index",VbaValue::string("Nullable"));rows->member("Seek",{VbaValue::string("="),VbaValue{}});assert(!rows->member("NoMatch",{}).truthy()&&rows->item("N").kind==VbaValue::Kind::Null);rows->member("Seek",{VbaValue::string(">"),VbaValue{}});assert(rows->member("NoMatch",{}).truthy());rows->assign("Index",VbaValue::string("TextKey"));rows->member("Seek",{VbaValue::string("="),VbaValue::string("b")});assert(rows->item("ID").asNumber()==20);rows->member("Seek",{VbaValue::string(">="),VbaValue::string("bb")});assert(rows->item("ID").asNumber()==30);rows->member("Seek",{VbaValue::string("<"),VbaValue::string("b")});assert(rows->item("ID").asNumber()==10);rows->member("Seek",{VbaValue::string("="),VbaValue::string("B")});assert(rows->member("NoMatch",{}).truthy());error([&] {rows->assign("Index",VbaValue::string("Missing"));},3265);assert(rows->member("Index",{}).asText()=="TextKey");rows->member("Close",{});
     auto tableRows=table->member("OpenRecordset",{}).object;assert(tableRows->member("Type",{}).asNumber()==1);tableRows->member("Close",{});auto dynaset=database->member("OpenRecordset",{VbaValue::string("SeekRows"),VbaValue::integer(2)}).object;error([&] {dynaset->assign("Index",VbaValue::string("ByA"));},3251);dynaset->member("Close",{});error([&] {(void)database->member("OpenRecordset",{VbaValue::string("SELECT * FROM SeekRows"),VbaValue::integer(1)});},3251);
     Host host(db);const auto result=linaccess::executeVbaProcedure("Sub Run()\nDim rs As DAO.Recordset\nSet rs=CurrentDb.OpenRecordset(\"SeekRows\",dbOpenTable)\nrs.Index=\"ByAB\"\nrs.Seek Key2:=1,Comparison:=\"=\",Key1:=3\nIf rs.NoMatch Or rs!ID<>20 Then Err.Raise 5\nrs.Close\nEnd Sub","Run",host);assert(result.status==linaccess::VbaExecutionStatus::Completed);
+}
+
+void testNativeNullableIndexSeek() {
+    using linaccess::VbaValue;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-nullable-index-seek");db.setDatabaseName(":memory:");assert(db.open());
+    auto database=linaccess::makeDaoDatabase(db);auto table=database->member("CreateTableDef",{VbaValue::string("NullableSeek")}).object;
+    for(const auto* name:{"ID","A","N","Label","Payload","Tiny","Small"}) {
+        const auto text=QString(name)=="Label";const auto type=text?10:QString(name)=="Tiny"?2:QString(name)=="Small"?3:4;
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::longInteger(text?8:0)}).object;
+        field->assign("Required",VbaValue::logical(QString(name)!="N"&&!text&&type!=2&&type!=3));
+        if(text)field->assign("AllowZeroLength",VbaValue::logical(true));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    const auto index=[&](const char* name,QStringList fields,bool primary=false,bool unique=false,bool desc=false){
+        auto value=table->member("CreateIndex",{VbaValue::string(name)}).object;
+        if(primary)value->assign("Primary",VbaValue::logical(true));
+        if(unique)value->assign("Unique",VbaValue::logical(true));
+        for(const auto& name:fields){
+            auto field=value->member("CreateField",{VbaValue::string(name.toStdString())}).object;
+            if(desc)field->assign("Attributes",VbaValue::longInteger(1));
+            value->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+        }
+        table->member("Indexes",{}).object->member("Append",{VbaValue::reference(value)});
+    };
+    index("PrimaryKey",{"ID"},true);index("ByANLabel",{"A","N","Label"});index("ByNA",{"N","A"});
+    index("UniqueNullable",{"N","ID"},false,true);index("DescNullable",{"N"},false,false,true);index("BySmallTiny",{"Small","Tiny"});
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    for(const auto* values:{"1,1,NULL,NULL,11","2,1,NULL,'a',12","3,1,3,NULL,13","4,1,3,'',14","5,2,NULL,'b',15","6,2,9,'c',16"})
+        database->member("Execute",{VbaValue::string((QString("INSERT INTO NullableSeek(ID,A,N,Label,Payload) VALUES(")+values+")").toStdString())});
+    auto rows=database->member("OpenRecordset",{VbaValue::string("NullableSeek")}).object;
+    const auto seek=[&](std::vector<VbaValue> args,int id){
+        rows->member("Seek",args);assert(!rows->member("NoMatch",{}).truthy()&&rows->item("ID").asNumber()==id);
+    };
+    const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const linaccess::VbaRuntimeError& error){actual=error.number;}assert(actual==expected);};
+    rows->assign("Index",VbaValue::string("ByANLabel"));
+    const auto one=VbaValue::integer(1),two=VbaValue::integer(2),three=VbaValue::integer(3),null=VbaValue{},eq=VbaValue::string("=");
+    seek({eq,one},1);seek({eq,one,null,null},1);seek({eq,one,null,VbaValue::string("a")},2);
+    seek({eq,one,three},3);seek({eq,one,three,VbaValue::string("")},4);
+    seek({VbaValue::string(">"),one,null,null},2);seek({VbaValue::string("<"),one,three},2);
+    seek({VbaValue::string("<="),one,three,null},3);seek({VbaValue::string(">="),two},5);
+    seek({eq,one,null,VbaValue::string("a")},2);
+    const auto saved=rows->member("Bookmark",{});
+    fail([&]{rows->member("Seek",{eq,one,VbaValue::missing(),VbaValue::string("a")});},3251);
+    fail([&]{rows->member("Seek",{eq,null});},3251);
+    fail([&]{rows->member("Seek",{eq,one,VbaValue::string("3")});},13);
+    fail([&]{rows->member("Seek",{eq,one,null,three});},13);
+    assert(rows->item("ID").asNumber()==2);
+    auto clone=rows->member("Clone",{}).object;
+    clone->member("Seek",{eq,one});assert(clone->item("ID").asNumber()==1&&rows->item("ID").asNumber()==2);
+    clone->member("Close",{});
+    // A selected NULL key must retain a real physical row during Move(0).
+    QSqlQuery sql(db);assert(sql.exec("UPDATE NullableSeek SET Payload=82 WHERE ID=2"));sql.finish();
+    rows->member("Move",{VbaValue::integer(0)});assert(rows->item("Payload").asNumber()==82&&rows->item("N").kind==VbaValue::Kind::Null);
+    rows->member("Seek",{eq,two,three});assert(rows->member("NoMatch",{}).truthy());
+    rows->assign("Bookmark",saved);assert(rows->item("ID").asNumber()==2);
+    rows->assign("Index",VbaValue::string("ByNA"));seek({eq,null,two},5);
+    rows->member("Seek",{eq,null});assert(rows->member("NoMatch",{}).truthy()); // A is required
+    rows->member("Seek",{VbaValue::string(">"),null});assert(!rows->member("NoMatch",{}).truthy()&&rows->item("N").kind==VbaValue::Kind::Null);
+    rows->member("Seek",{VbaValue::string(">"),null,two});assert(!rows->member("NoMatch",{}).truthy()&&rows->item("N").asNumber()==3);
+    fail([&]{rows->assign("Index",VbaValue::string("UniqueNullable"));},3251);
+    fail([&]{rows->assign("Index",VbaValue::string("DescNullable"));},3251);
+    assert(rows->member("Index",{}).asText()=="ByNA"&&rows->item("N").asNumber()==3);
+    rows->member("Requery",{});seek({eq,null,two},5);
+    // Ordinary table edits must reload the actual nullable index order.
+    rows->member("Edit",{});rows->assignItem("N",VbaValue::integer(4));rows->member("Update",{});
+    seek({eq,VbaValue::integer(4),two},5);
+    rows->member("Edit",{});rows->assignItem("N",null);rows->member("Update",{});seek({eq,null,two},5);
+    rows->member("AddNew",{});rows->assignItem("ID",VbaValue::integer(7));rows->assignItem("A",three);rows->assignItem("Payload",VbaValue::integer(17));rows->member("Update",{});
+    seek({eq,null,three},7);rows->member("Delete",{});rows->member("Requery",{});assert(rows->member("RecordCount",{}).asNumber()==6);
+    // Native nullable Byte and Integer storage retains its actual bounds.
+    assert(sql.exec("UPDATE NullableSeek SET Small=-32768,Tiny=255 WHERE ID=1"));sql.finish();
+    assert(sql.exec("UPDATE NullableSeek SET Small=-32768 WHERE ID=2"));sql.finish();
+    assert(sql.exec("UPDATE NullableSeek SET Small=32767,Tiny=0 WHERE ID=3"));sql.finish();
+    rows->assign("Index",VbaValue::string("BySmallTiny"));
+    seek({eq,VbaValue::integer(-32768)},2);seek({eq,VbaValue::integer(-32768),VbaValue::integer(255)},1);
+    seek({VbaValue::string(">"),VbaValue::integer(-32768),VbaValue::integer(255)},3);
+    seek({eq,VbaValue::integer(32767),VbaValue::integer(0)},3);
+    assert(rows->member("Fields",{VbaValue::string("Tiny")}).object->member("Type",{}).asNumber()==2);
+    assert(rows->member("Fields",{VbaValue::string("Small")}).object->member("Type",{}).asNumber()==3);
+    rows->member("Close",{});
+    Host host(db);const auto result=linaccess::executeVbaProcedure(
+        "Sub Run()\nDim rs As DAO.Recordset\nSet rs=CurrentDb.OpenRecordset(\"NullableSeek\",dbOpenTable)\nrs.Index=\"ByANLabel\"\nrs.Seek Comparison:=\"=\",Key1:=1\nIf rs.NoMatch Or rs!ID<>1 Then Err.Raise 5\nrs.Seek Key3:=\"a\",Key2:=Null,Comparison:=\"=\",Key1:=1\nIf rs.NoMatch Or rs!ID<>2 Then Err.Raise 5\nrs.Close\nEnd Sub","Run",host);
+    assert(result.status==linaccess::VbaExecutionStatus::Completed);
+    assert(sql.exec("SELECT COUNT(*),SUM(Payload) FROM NullableSeek")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==151);sql.finish();
 }
 
 void testNativeNumericTypeChanges() {
@@ -5138,6 +5222,7 @@ int main(int argc, char** argv) {
     testNativeFieldDisplayProperties();
     testNativeDateIndexSeek();
     testNativeTableIndexSeek();
+    testNativeNullableIndexSeek();
     testNativeTextIndexSeek();
     testNativePercentPosition();
     testNativeTransferText();

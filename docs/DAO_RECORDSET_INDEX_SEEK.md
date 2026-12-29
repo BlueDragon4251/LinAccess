@@ -81,3 +81,37 @@ empty, deleted or invalid current rows and invalid assignments fail explicitly.
 Cursor clones remain independent and the existing draft navigation rules apply.
 [Microsoft's documented approximate positioning contract](https://learn.microsoft.com/en-us/office/vba/access/concepts/data-access-objects/find-the-current-position-in-a-dao-recordset)
 is the basis, not an Access 11.0 exact percentage/rounding oracle.
+
+## Owned nullable ascending index keys
+
+A native nonunique ascending index with ordinary included Null
+entries now supports nullable Byte/Integer/Long and Short Text
+fields. Source metadata must identify an owned native field whose
+Required property is False, the actual physical field must permit
+Null, and the verified index must be neither Primary, Unique,
+Required, IgnoreNulls nor descending. Existing physical integral
+subtype/range and UTF-8/BINARY Short Text storage proofs are retained.
+
+A supplied Null is accepted for a proven nullable key. Omitted
+trailing keys still become Null, not wildcards; equality can now
+match a real Null key, including a composite key whose following
+fields also match. Native ascending ordering compares Null before
+non-null and continues to the next key when both are Null.
+Missing first/middle keys, explicit Null in a required key,
+wrong typed keys, imported nullable keys, unique nullable
+indexes, descending nullable indexes and additional storage types
+remain outside this scope. No Jet locale or exact duplicate-entry
+selection behavior is inferred.
+
+The regression exercises single-field Null lookup, nullable
+first/middle/trailing composite key positions, omitted suffixes,
+explicit Null vs empty text, forward/backward range lookup, refusal
+without cursor displacement, independent clone position, a real
+Move(0) refresh with a Null indexed field, Requery, edits moving
+between Null/non-null index keys, AddNew/Delete, Byte and Integer
+bounds, actual DAO named VBA arguments and preservation of physical rows.
+See also Microsoft's documented
+[Seek behavior](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset2-seek-method-dao)
+and [omitted trailing keys](https://learn.microsoft.com/en-us/office/vba/access/concepts/data-access-objects/find-a-record-in-a-table-type-dao-recordset).
+These documents guide the bounded native behavior, not a live
+Access 11.0 differential result.
