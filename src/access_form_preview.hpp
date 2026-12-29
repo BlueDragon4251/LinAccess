@@ -272,6 +272,8 @@ private:
     bool changingFilter_{},changingRecordSource_{};
     bool changingDataEntry_{};
     QSet<qlonglong> dataEntryRows_;
+    QString dataEntryQuerySql_,dataEntryQueryTable_;
+    qint64 dataEntryQuerySchemaVersion_{-1};
     QLabel* status_{};
     QMap<QString,QPointer<QWidget>> controls_;
     QMap<QString,std::function<void()>> rowSourceCallbackEnds_;

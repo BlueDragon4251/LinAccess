@@ -749,10 +749,10 @@ bool AccessFormPreview::dataEntryRecordsetSourceEligible() const {
     // with an unfiltered original query; the existing physical-source proof revalidates the
     // actual query and schema before every DAO mutation.
     if(!layout_.allowAdditions||linkedSubform_||!subforms_.isEmpty())return false;
-    if(filterOn_&&(layout_.nativeQueryUpdateOnly||entryFilterPhysicalPredicate_.isEmpty()||entryFilterSql_.isEmpty()||entryFilterIdentityAlias_.isEmpty()))return false;
+    if(filterOn_&&(entryFilterPhysicalPredicate_.isEmpty()||entryFilterSql_.isEmpty()||entryFilterIdentityAlias_.isEmpty()))return false;
     if(!layout_.nativeQueryUpdateOnly&&!orderByOn_&&!filterOn_)return true;
     if(physicalFormTable_.isEmpty())return false;
-    if(layout_.nativeQueryUpdateOnly&&(orderByOn_||!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_||
+    if(layout_.nativeQueryUpdateOnly&&(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_||
        queryWritePhysicalFields_!=dataColumns_||queryWriteVisibleFields_!=dataColumns_))return false;
     // A direct ordered entry session still needs the entire physical row;
     // do not widen the projected edit guard for unrelated direct forms.
@@ -762,7 +762,7 @@ bool AccessFormPreview::dataEntryRecordsetSourceEligible() const {
     return true;
 }
 QString AccessFormPreview::entryFilterMembershipPredicate() const {
-    if(!layout_.dataEntry||layout_.nativeQueryUpdateOnly||!filterOn_)return {};
+    if(!layout_.dataEntry||!filterOn_)return {};
     if(!dataEntryRecordsetSourceEligible())throw linaccess::VbaRuntimeError(3251,"Unproven DataEntry filter");
     return "("+entryFilterPhysicalPredicate_+") AND "+sqlIdentifier(physicalFormTable_)+'.'+sqlIdentifier(recordIdentity_)+
         " IN (SELECT "+sqlIdentifier(entryFilterIdentityAlias_)+" FROM ("+entryFilterSql_+") AS __la_entry_filter)";
@@ -775,7 +775,15 @@ QVector<QVariant> AccessFormPreview::recordsetPreviousIds() const {
 }
 void AccessFormPreview::verifyEntryFilterMembership(std::optional<qlonglong> deleted) const {
     using linaccess::VbaRuntimeError;
-    if(!layout_.dataEntry||layout_.nativeQueryUpdateOnly||!filterOn_)return;
+    if(!layout_.dataEntry||!filterOn_)return;
+    if(!dataEntryRecordsetSourceEligible())throw VbaRuntimeError(3251,"Unproven DataEntry filter");
+    // A saved query may have changed since the view was loaded. Re-witness
+    // the same full unaliased physical query before comparing session rows.
+    if(layout_.nativeQueryUpdateOnly){
+        checkPhysicalRecordSource();
+        if(queryWriteVisibleSql_!=entryFilterSql_||queryWriteIdentityAlias_!=entryFilterIdentityAlias_)
+            throw VbaRuntimeError(3420,"DataEntry query filter proof changed");
+    }
     if(dataEntryRows_.size()>10000)throw VbaRuntimeError(3251,"DataEntry filter session exceeds its bound");
     const auto proof=linaccess::nativeFormQueryWriteProof(db_,"SELECT * FROM ["+QString(physicalFormTable_).replace(']',"]]")+"] WHERE ("+filter_+")");
     if(proof.table!=physicalFormTable_||!proof.completeUnaliased||proof.parameterized||!proof.ordering.isEmpty()||
@@ -897,13 +905,13 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit,
             }
         }
     }
-    if(adding&&(((filterOn_||orderByOn_)&&!(layout_.dataEntry&&!layout_.nativeQueryUpdateOnly))||recordRows_.size()>=10000||(layout_.dataEntry&&dataEntryRows_.size()>=10000)))
+    if(adding&&(((filterOn_||orderByOn_)&&!layout_.dataEntry)||recordRows_.size()>=10000||(layout_.dataEntry&&dataEntryRows_.size()>=10000)))
         throw VbaRuntimeError(3251,"Direct form Recordset AddNew requires an unfiltered unordered bounded form source");
     if(dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
         throw VbaRuntimeError(2501,"Save or undo the form's control draft before editing its Recordset");
     checkPhysicalRecordSource(linkedSubform_.has_value());
     if(layout_.nativeQueryUpdateOnly) {
-        if((adding||!queryEdit)&&(filterOn_||orderByOn_))
+        if((adding||!queryEdit)&&(filterOn_||orderByOn_)&&!layout_.dataEntry)
             throw VbaRuntimeError(3251,"Form DAO query AddNew/Delete requires a source without additional form filter/order");
         if(filterOn_&&(queryWriteVisibleSql_.isEmpty()||queryWriteIdentityAlias_.isEmpty()))
             throw VbaRuntimeError(3420,"Form filter proof unavailable");
@@ -947,7 +955,7 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::makeRecordsetRowEditorA
     const auto order=liveRecordsetPhysicalOrder();QStringList fields;QVariantList observed;
     for(const int visible:order)if(visible>=0){fields.append(physicalFormField(dataColumns_[visible]));observed.append(recordRows_.at(position-1).at(visible));}
     QStringList stableSortFields;QString membershipPredicate=entryFilterMembershipPredicate();
-    if(layout_.nativeQueryUpdateOnly) {
+    if(layout_.nativeQueryUpdateOnly && !(layout_.dataEntry&&filterOn_)) {
         membershipPredicate=queryWritePredicate_;
         if(filterOn_) {
             // Use the already checked visible query, including the form's
@@ -3176,9 +3184,18 @@ void AccessFormPreview::loadRecords() {
     if (!source.isEmpty() && db_.isOpen()) {
         try {
             if(layout_.nativeQueryUpdateOnly) {
-                if(!subforms_.isEmpty() || (layout_.dataEntry && (filterOn_ || orderByOn_)))
-                    throw linaccess::VbaRuntimeError(3251,"Native query update form requires its original flat query without extra filters");
+                if(!subforms_.isEmpty())
+                    throw linaccess::VbaRuntimeError(3251,"Native query update form requires its original flat query");
                 const auto proof=linaccess::nativeFormQueryWriteProof(db_,source,recordParameters_?&recordParameters_->values:nullptr);
+                if(layout_.dataEntry&&(!layout_.nativeQueryFullWrites||proof.parameterized))
+                    throw linaccess::VbaRuntimeError(3251,"Query DataEntry requires the complete unparameterized original source");
+                // A saved QueryDef can be replaced while a form remains
+                // open. Never reinterpret committed entry rowids against a
+                // different query/table/schema merely because Requery loads
+                // another complete projection with coincidentally equal IDs.
+                if(layout_.dataEntry&&layout_.allowAdditions&&!dataEntryRows_.isEmpty()&&
+                   (proof.sql!=dataEntryQuerySql_||proof.table!=dataEntryQueryTable_||proof.schemaVersion!=dataEntryQuerySchemaVersion_))
+                    throw linaccess::VbaRuntimeError(3420,"DataEntry query session source changed; leave DataEntry before reopening");
                 if(proof.parameterized && !recordParameters_) throw linaccess::VbaRuntimeError(3061,"Editable query form requires manual parameter values");
                 if(recordParameters_ && (!proof.parameterized || proof.parameterSource!=recordParameters_->source)) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
                 if(filterOn_ && !proof.completeUnaliased) throw linaccess::VbaRuntimeError(3251,"Additional query-form filters require the complete physical projection");
@@ -3269,10 +3286,14 @@ void AccessFormPreview::loadRecords() {
                     layout_.nativeQueryUpdateOnly?queryWriteOrdering_:QString{};
                 auto statement=plan.sql;
                 if(layout_.nativeQueryUpdateOnly) {queryWriteVisibleSql_=statement;queryWriteIdentityAlias_=identityAlias;}
-                else if(layout_.dataEntry&&filterOn_&&!filter_.trimmed().isEmpty()&&plan.parameters.isEmpty()) {
+                if(layout_.dataEntry&&filterOn_&&!filter_.trimmed().isEmpty()&&plan.parameters.isEmpty()&&
+                    (!layout_.nativeQueryUpdateOnly||(layout_.nativeQueryFullWrites&&queryWritePredicate_.isEmpty()&&!recordParameters_&&
+                        queryWritePhysicalFields_==sortColumns&&queryWriteVisibleFields_==sortColumns))) {
                     // A read-only filter can be more general than a writable
                     // entry scope. Only retain an independent physical proof
-                    // for the deterministic, complete direct-table grammar.
+                    // for the deterministic, complete physical-table grammar.
+                    // A query entry overlay is allowed only on its exact
+                    // original unfiltered full projection.
                     try {
                         const auto entry=linaccess::nativeFormQueryWriteProof(db_,"SELECT * FROM ["+QString(physicalFormTable_).replace(']',"]]")+"] WHERE ("+filter_+")");
                         if(entry.table==physicalFormTable_&&entry.completeUnaliased&&!entry.parameterized&&entry.ordering.isEmpty()&&entry.physicalFields==sortColumns&&!entry.predicate.isEmpty()){
@@ -3311,6 +3332,10 @@ void AccessFormPreview::loadRecords() {
                 if(layout_.nativeQueryUpdateOnly && dataTruncated_) throw linaccess::VbaRuntimeError(3035,"Incomplete editable form query");
                 if(directTable_ && (!layout_.nativeQueryUpdateOnly || layout_.nativeQueryFullWrites || (linkedSubform_ && linkedSubform_->addNew))) tableLiteralDefaults_=linaccess::nativeTableLiteralDefaults(db_,physicalFormTable_);
                 if(linkedSubform_ && layout_.allowAdditions && linkedValue_)for(int i=0;i<linkedSubform_->pairs.size();++i)tableLiteralDefaults_.insert(linkedSubform_->pairs[i].child.toCaseFolded(),linkedValue_->at(i));
+                if(layout_.nativeQueryUpdateOnly&&layout_.dataEntry&&layout_.allowAdditions&&dataEntryRows_.isEmpty()){
+                    dataEntryQuerySql_=queryWriteSql_;dataEntryQueryTable_=physicalFormTable_;
+                    dataEntryQuerySchemaVersion_=queryWriteSchemaVersion_;
+                }
                 dataSourceAvailable_ = true;
             }
         } catch (const std::exception& error) {
@@ -3552,14 +3577,20 @@ void AccessFormPreview::setDataEntryState(bool enabled) {
     if(recordCommandRunning_ || changingRecordSource_ || changingDataEntry_ || changingFilter_ || changingOrder_)
         throw linaccess::VbaRuntimeError(3251,"Reentrant DataEntry transition unsupported");
     const bool bound=!layout_.recordSource.trimmed().isEmpty();
-    if(enabled && layout_.nativeQueryUpdateOnly && (!layout_.nativeQueryFullWrites || filterOn_ || orderByOn_)) throw linaccess::VbaRuntimeError(3251,"Query update form DataEntry requires the original unfiltered source");
+    if(enabled && layout_.nativeQueryUpdateOnly) {
+        if(!layout_.nativeQueryFullWrites||recordParameters_||!queryWritePredicate_.isEmpty())
+            throw linaccess::VbaRuntimeError(3251,"Query update form DataEntry requires the original unfiltered source");
+        checkPhysicalRecordSource();
+    }
     if(enabled && layout_.recordsetType==2) throw linaccess::VbaRuntimeError(3251,"Snapshot does not support DataEntry");
     if(enabled && layout_.allowAdditions && bound && !directTable_) throw linaccess::VbaRuntimeError(3251,"Native DataEntry requires a direct table source");
     if(layout_.dataEntry==enabled && (enabled || (!filterOn_ && !orderByOn_))) return;
     QScopedValueRollback<bool> changing(changingDataEntry_,true);
     if(!saveRecord()) throw linaccess::VbaRuntimeError(2501,"DataEntry save cancelled");
     if(closed_ || openCancelled_) throw linaccess::VbaRuntimeError(2450,"Form closed during DataEntry validation");
+    if(enabled&&layout_.nativeQueryUpdateOnly)checkPhysicalRecordSource();
     layout_.dataEntry=enabled; dataEntryRows_.clear();
+    dataEntryQuerySql_.clear();dataEntryQueryTable_.clear();dataEntryQuerySchemaVersion_=-1;
     if(!enabled) {
         filterOn_=false; orderByOn_=false;
         if(filterToggle_) { const QSignalBlocker blocked(filterToggle_); filterToggle_->setChecked(false); }
@@ -3582,6 +3613,7 @@ void AccessFormPreview::setAdditionPolicy(bool enabled) {
         if(!saveRecord()) throw linaccess::VbaRuntimeError(2501,"Addition policy save cancelled");
         if(closed_ || openCancelled_) throw linaccess::VbaRuntimeError(2450,"Form closed during addition policy validation");
         layout_.allowAdditions=enabled; dataEntryRows_.clear();
+        dataEntryQuerySql_.clear();dataEntryQueryTable_.clear();dataEntryQuerySchemaVersion_=-1;
         if(!enabled && currentRecordIndex_==0) currentRecordIndex_=-1;
         loadRecords(); applyControlStates();
         if(opened_ && initialCurrentDispatched_) (void)formEvent("OnCurrent","Form_Current");
@@ -3595,7 +3627,9 @@ void AccessFormPreview::setAdditionPolicy(bool enabled) {
 
 void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
     if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
-    if(enabled && layout_.nativeQueryUpdateOnly && layout_.dataEntry) throw linaccess::VbaRuntimeError(3251,"Query DataEntry does not support additional sorting");
+    if(enabled && layout_.nativeQueryUpdateOnly && layout_.dataEntry &&
+       (!layout_.nativeQueryFullWrites||recordParameters_||!queryWritePredicate_.isEmpty()))
+        throw linaccess::VbaRuntimeError(3251,"Query DataEntry sorting requires the complete unfiltered original source");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"OrderBy requires a form");
     if(recordCommandRunning_ || (changingRecordSource_ && loading_) || changingOrder_ || changingFilter_) throw linaccess::VbaRuntimeError(3251,"Reentrant record sorting unsupported");
     const bool reload=orderByOn_!=enabled || (enabled && orderBy_!=orderBy);
@@ -3621,7 +3655,10 @@ void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
 
 void AccessFormPreview::setFilterState(const QString& filter,bool enabled) {
     if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
-    if(enabled && layout_.nativeQueryUpdateOnly && (layout_.dataEntry || !linaccess::nativeFormCompleteProjection(db_,layout_.recordSource.trimmed()))) throw linaccess::VbaRuntimeError(3251,"Additional query-form filters require the complete physical projection outside DataEntry");
+    if(enabled && layout_.nativeQueryUpdateOnly &&
+       (!linaccess::nativeFormCompleteProjection(db_,layout_.recordSource.trimmed())||
+        (layout_.dataEntry&&(!layout_.nativeQueryFullWrites||recordParameters_||!queryWritePredicate_.isEmpty()))))
+        throw linaccess::VbaRuntimeError(3251,"Additional query-form filters require the complete physical projection");
     if (recordCommandRunning_ || (changingRecordSource_ && loading_) || changingOrder_) throw linaccess::VbaRuntimeError(3251,"Filter change during record/sort command unsupported");
     const bool reload=filterOn_!=enabled || (enabled && filter_!=filter);
     if (reload && changingFilter_) throw linaccess::VbaRuntimeError(3251,"Reentrant filter change unsupported");

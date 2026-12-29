@@ -175,3 +175,39 @@ deletion, Requery and restoring the session without the filter. It also
 checks an external hidden row becoming visible, an external hidden
 row deletion during a staged edit, and a valid general read filter
 whose function predicate cannot be used for DAO mutations.
+
+## Query-backed entry with additional filter and sort
+
+A complete unaliased physical SELECT, inline or saved, with no original
+WHERE or parameters may now use runtime form Filter/FilterOn and
+OrderBy/OrderByOn in DataEntry. The original source ordering is still
+supported independently. A deterministic filter must prove the same
+physical predicate and actual filtered projection, including the rowid
+column, before and inside the DAO operation. Live and independently
+positioned clone AddNew/Edit/Update/Delete share the session guard;
+matching pre-entry rows remain invisible and untouched, filtered-out
+session rows cannot be changed through the visible DAO cursor, and an
+insert or edit leaving the active filter is rolled back.
+
+Additional form sort fields must remain stable during DAO edits. An
+entry view can be entered with already-active valid filter/sort, and
+leaving DataEntry restores the normal source. More general read filters
+remain usable without claiming mutation proof. Stored designer start
+views, partial or aliased queries, original query predicates/parameters,
+linked children and arbitrary trigger/cascade semantics remain separate.
+
+Committed query entry identities are also bound to the exact original
+query SQL, physical table and main schema version. Requery cannot
+reinterpret old entry rowids against a changed saved QueryDef pointing
+to another full table with the same shape. A schema/source change while
+entry rows exist requires restoration of the original source or leaving
+the entry session; it does not silently expose unrelated rows.
+
+Actual direct-table, inline-query and saved-query tests exercise mixed
+live/clone additions, exact Currency updates, leaving-filter refusal,
+active sort changes, external hidden session membership, deletion,
+entering DataEntry with active overlays and restoration. A saved query
+rerouted to another physical table with an identical rowid is refused
+through both Edit and Requery; restoring its original SQL recovers
+only the committed original entry. Original rows and the coincidental
+other-table row remain unchanged. No Access 11 session oracle claim.

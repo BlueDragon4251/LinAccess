@@ -1838,6 +1838,7 @@ static void testDataEntryLiveRecordset(int sourceMode) {
         root->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==2);assert(preview.close());
     }
     if(sourceMode==2){
+        assert(sql.exec("CREATE TABLE entry_other(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT,amount CURRENCY_TICKS DEFAULT 1234)"));sql.finish();
         assert(savedQuery&&savedQuery->member("SQL",{}).asText()==select.toStdString());
         AccessFormPreview preview(packet.name,packet.layout,packet.code,db);
         const auto root=makePreviewFormObject(preview),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
@@ -1847,6 +1848,20 @@ static void testDataEntryLiveRecordset(int sourceMode) {
         fail([&]{clone->member("AddNew",{});},3420);
         assert(sql.exec("SELECT id,label FROM entry_dao_probe ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="old first"&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="old second"&&!sql.next());sql.finish();
         savedQuery->assign("SQL",VbaValue::string(select.toStdString()));
+        root->member("Requery",{});
+        live->member("AddNew",{});live->assignItem("label",VbaValue::string("own session source"));live->member("Update",{});
+        const auto sessionId=live->item("id").asNumber();
+        assert(sql.exec("INSERT INTO entry_other(id,label) VALUES("+QString::number(sessionId,'f',0)+",'unrelated preexisting')"));sql.finish();
+        // Requery must not reinterpret a saved session's rowid as an old
+        // physical row from a new complete query source of the same shape.
+        savedQuery->assign("SQL",VbaValue::string("SELECT * FROM entry_other"));
+        fail([&]{live->member("Edit",{});},3420);
+        fail([&]{root->member("Requery",{});},3420);
+        assert(!preview.hasDataSource());
+        assert(sql.exec("SELECT id,label FROM entry_other")&&sql.next()&&sql.value(0).toDouble()==sessionId&&sql.value(1).toString()=="unrelated preexisting"&&!sql.next());sql.finish();
+        savedQuery->assign("SQL",VbaValue::string(select.toStdString()));
+        root->member("Requery",{});assert(preview.hasDataSource()&&live->member("RecordCount",{}).asNumber()==1&&live->item("label").asText()=="own session source");
+        live->member("Delete",{});root->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==0);
         assert(preview.close());
     }
     {
@@ -1893,10 +1908,11 @@ static void testDataEntryLiveRecordset(int sourceMode) {
         assert(sql.exec("SELECT amount,label FROM entry_dao_probe WHERE id="+QString::number(zId,'f',0))&&sql.next()&&sql.value(0).toLongLong()==9007199254740993LL&&sql.value(1).toString()=="z entry");sql.finish();
         orderedClone->member("MoveNext",{});assert(orderedClone->item("label").asText()=="m entry");
         orderedClone->member("Edit",{});orderedClone->assignItem("label",VbaValue::string("changed clone sort"));fail([&]{orderedClone->member("Update",{});},3251);orderedClone->member("CancelUpdate",{});
-        if(sourceMode==0){
-            // A real direct-table OrderBy transition keeps the physical
+        {
+            // A real OrderBy overlay transition keeps the physical
             // selection but replaces old independent clone generations.
             root->assign("OrderBy",VbaValue::string("id ASC"));
+            if(!root->member("OrderByOn",{}).truthy())root->assign("OrderByOn",VbaValue::logical(true));
             assert(live->item("id").asNumber()==zId&&root->member("OrderByOn",{}).truthy());
             fail([&]{orderedClone->member("AddNew",{});},3420);orderedClone->member("Close",{});
             live->member("MoveFirst",{});assert(live->item("id").asNumber()==aId);
@@ -1940,10 +1956,6 @@ static void testDataEntryLiveRecordset(int sourceMode) {
             live->member("MoveFirst",{});assert(live->item("id").asNumber()==zId);
             orderedClone=root->member("RecordsetClone",{}).object;orderedClone->member("MoveFirst",{});orderedClone->member("MoveNext",{});
             assert(orderedClone->item("label").asText()=="m entry");
-        }else{
-            root->assign("OrderBy",VbaValue::string("id ASC"));fail([&]{root->assign("OrderByOn",VbaValue::logical(true));},3251);
-            root->assign("Filter",VbaValue::string("id=1"));fail([&]{root->assign("FilterOn",VbaValue::logical(true));},3251);
-            assert(!root->member("OrderByOn",{}).truthy()&&!root->member("FilterOn",{}).truthy());
         }
         orderedClone->member("Delete",{});assert(live->item("id").asNumber()==zId&&live->member("RecordCount",{}).asNumber()==2);
         live->member("Delete",{});root->member("Requery",{});
@@ -1951,13 +1963,24 @@ static void testDataEntryLiveRecordset(int sourceMode) {
         live->member("Delete",{});root->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==0);
         root->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==2);
         assert(sql.exec("SELECT id,label,amount FROM entry_dao_probe ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="old first"&&sql.value(2).toLongLong()==1234&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="old second"&&sql.value(2).toLongLong()==1234&&!sql.next());sql.finish();
+        // Enter DataEntry with an already-active, deterministic form
+        // filter/order overlay. A matching original row must stay hidden.
+        root->assign("OrderBy",VbaValue::string("id DESC"));root->assign("OrderByOn",VbaValue::logical(true));
+        root->assign("Filter",VbaValue::string("id=1"));root->assign("FilterOn",VbaValue::logical(true));
+        assert(live->member("RecordCount",{}).asNumber()==1&&live->item("id").asNumber()==1);
+        root->assign("DataEntry",VbaValue::logical(true));assert(root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&live->member("RecordCount",{}).asNumber()==0);
+        root->assign("Filter",VbaValue::string("label='transition entry'"));
+        live->member("AddNew",{});live->assignItem("label",VbaValue::string("transition entry"));live->member("Update",{});
+        assert(live->member("RecordCount",{}).asNumber()==1&&live->item("label").asText()=="transition entry");
+        live->member("Delete",{});root->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==0);
+        root->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==2);
         assert(orderedPreview.close());
         if(sourceMode!=0)for(const auto* limited:{"SELECT id,label FROM entry_dao_probe","SELECT * FROM entry_dao_probe WHERE id=1"}){
             int refusal=0;try{(void)nativeStoredForm("Unsupported entry query",{{"table",limited},{"fields",QJsonArray{"id","label"}},
                 {"form_options",NativeFormOptions{true,true,true,true}.definition()}},db);}catch(const VbaRuntimeError& error){refusal=error.number;}assert(refusal==3251);
         }
     }
-    if(sourceMode==0){
+    {
         AccessFormPreview preview(packet.name,packet.layout,packet.code,db);
         const auto form=makePreviewFormObject(preview),live=form->member("Recordset",{}).object;
         live->member("AddNew",{});live->assignItem("label",VbaValue::string("hidden entry"));live->member("Update",{});
