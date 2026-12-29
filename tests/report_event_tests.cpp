@@ -71,6 +71,49 @@ void testReportEvents() {
     assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));
     query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('query','ranked',?)");
     query.addBindValue(QByteArray("SELECT TOP 1 id,name FROM records ORDER BY id")); assert(query.exec()); query.finish();
+    {
+        // Real report edge geometry: the Access line begins exactly at the
+        // end of a section; the line may not acquire the 14px form hitbox.
+        const QByteArray edge=R"REPORT(Begin Report
+Width =3993
+RecordSource ="records"
+Begin Section
+Height =900
+Begin Label
+Name ="EdgeLabel"
+Caption ="EDGE_PRINT"
+Width =3993
+Height =285
+End
+Begin Line
+Name ="BottomLine"
+Top =900
+Width =3993
+BorderColor =255
+BorderWidth =2
+End
+End
+End
+)REPORT";
+        auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(edge));assert(layout.controls.size()==2&&layout.controls[1].height==0&&layout.controls[1].lineBorderColor==255);
+        AccessFormPreview report("Exact edge geometry",edge,{},db);
+        auto* line=report.findChild<QWidget*>("access-control-BottomLine");auto* label=report.findChild<QWidget*>("access-control-EdgeLabel");
+        assert(line&&label&&line->geometry()==QRect(0,57,266,3)&&label->geometry()==QRect(0,0,266,19));
+        assert(line->grab().toImage().pixelColor(100,1)==QColor(Qt::red));
+        QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("edge.pdf");
+        assert(report.exportReportPdf(pdf)&&QFileInfo(pdf).size()>0&&report.close());
+        if(const auto rasterTool=QStandardPaths::findExecutable("pdftoppm");!rasterTool.isEmpty()) {
+            QProcess raster;const auto prefix=output.filePath("edge-raster");raster.start(rasterTool,{"-r","96","-png",pdf,prefix});
+            assert(raster.waitForFinished(20000)&&raster.exitCode()==0);QImage image(prefix+"-1.png");assert(!image.isNull());
+            int red=0;for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)if(image.pixelColor(x,y)==QColor(Qt::red))++red;
+            assert(red>=800);
+        }
+        auto outside=edge;outside.replace("Top =900","Top =901");AccessFormPreview invalid("Outside edge",outside,{},db);
+        const auto invalidPdf=output.filePath("invalid.pdf");assert(!invalid.exportReportPdf(invalidPdf)&&!QFileInfo::exists(invalidPdf)&&invalid.close());
+        auto pagebreak=edge;pagebreak.replace("Begin Line\n", "Begin PageBreak\nName =\"HardBreak\"\nTop =900\nEnd\nBegin Line\n");
+        AccessFormPreview limited("Page break not implemented",pagebreak,{},db);
+        assert(!limited.exportReportPdf(invalidPdf)&&limited.property("la_report_output_error").toString().contains("ReportPageBreak")&&limited.close());
+    }
     const QByteArray source = R"REPORT(Begin Report
 Caption ="Report title"
 RecordSource ="ranked"

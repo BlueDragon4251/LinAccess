@@ -125,6 +125,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,QString> templateValidationTexts;
     QHash<QString,int> templateAlignments;
     QHash<QString,qint32> templateForeColors;
+    qint32 templateLineBorderColor{};int templateLineBorderWidth{},templateLineBorderStyle=1,templateLineHeight=0;
     QHash<QString,qint32> templateBackColors;
     QHash<QString,int> templateBackStyles;
     QHash<QString,bool> templateCanGrow,templateCanShrink,templateHideDuplicates;
@@ -160,6 +161,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 breakSection=form.reportGroupSections.size();section=type+"#"+QString::number(breakSection);
                 form.reportGroupSections.append({section,0,type=="BreakHeader"});
             }
+            if(form.kind==AccessDocumentKind::Report && type=="PageBreak" && !section.isEmpty())form.reportPrintLimitations.append("PageBreak");
             int control = -1;
             // The first unnamed Begin inside Form defines the Access defaults
             // for control types; these are not actual instantiated controls.
@@ -167,6 +169,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 control = static_cast<int>(form.controls.size());
                 AccessVisualControl item;
                 item.type = type;
+                if(type=="Line" && form.kind==AccessDocumentKind::Report){item.height=templateLineHeight;item.lineBorderColor=templateLineBorderColor;item.lineBorderWidth=templateLineBorderWidth;item.lineBorderStyle=templateLineBorderStyle;}
                 if(type=="Page") {
                     if(form.kind!=AccessDocumentKind::Form)throw std::runtime_error("Tab pages are supported only in forms");
                     for(auto it=stack.crbegin();it!=stack.crend();++it)if(it->type=="Tab" && it->control>=0){item.tabOwnerIndex=it->control;break;}
@@ -387,6 +390,18 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             if (current.controlTemplate) templateBackStyles[current.type]=style;
             else form.controls[current.control].backStyle=style;
             continue;
+        }
+        if(form.kind==AccessDocumentKind::Report && current.type=="Line" && (current.controlTemplate || current.control>=0)) {
+            if(key=="BorderColor"||key=="BorderWidth"||key=="BorderStyle"||(key=="Height"&&current.controlTemplate)) {
+                bool valid=false;const auto valueLong=value.toLongLong(&valid);
+                if(!valid||valueLong<std::numeric_limits<qint32>::min()||valueLong>std::numeric_limits<qint32>::max())throw std::runtime_error("Invalid report line property");
+                const auto n=static_cast<int>(valueLong);
+                if(key=="Height")templateLineHeight=n;
+                else if(key=="BorderColor") {if(current.controlTemplate)templateLineBorderColor=n;else form.controls[current.control].lineBorderColor=n;}
+                else if(key=="BorderWidth") {if(current.controlTemplate)templateLineBorderWidth=n;else form.controls[current.control].lineBorderWidth=n;}
+                else {if(current.controlTemplate)templateLineBorderStyle=n;else form.controls[current.control].lineBorderStyle=n;}
+                continue;
+            }
         }
         if ((key=="ForeColor" || key=="BackColor") && (current.controlTemplate || current.control>=0)) {
             bool valid=false; const auto color=value.toLongLong(&valid);

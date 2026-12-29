@@ -7,6 +7,7 @@
 #include "native_report_aggregate.hpp"
 #include "native_report_running.hpp"
 #include "native_report_grouping.hpp"
+#include "native_report_control_geometry.hpp"
 #include "vba_qt_value.hpp"
 #include "vba_runtime.hpp"
 #include "vba_expression.hpp"
@@ -747,7 +748,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     try {grouping=linaccess::nativeReportGrouping(layout_,dataColumns_,dataTypes_,recordRows_,dataColumnTypes_);}catch(const std::exception&) {return false;}
     if(!grouping) {setProperty("la_report_output_error","ReportGroupPlan: Gruppierung kann nicht vollständig ausgewertet werden.");return false;}
     for(const auto& limitation:layout_.reportPrintLimitations)
-        if(grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection")) return false;
+        if(limitation!="PageBreak" && (grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection"))) return false;
     const bool pageBorder=!layout_.reportPageBinding.trimmed().isEmpty();
     QString sectionModule=vba_;QVector<PageDrawing> pageDrawings;bool pageUsesTotal=false;
     if(pageBorder){
@@ -889,7 +890,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     QMap<QString,QPair<int,int>> runningFooters; // control -> group level, physical source column
     auto runningColumnTypes=dataColumnTypes_;runningColumnTypes.resize(dataColumns_.size());
     for(int i=0;i<dataColumns_.size();++i)if(runningColumnTypes[i].isEmpty())runningColumnTypes[i]=dataTypes_.value(dataColumns_[i].toCaseFolded());
-    const auto controlFailure=[&](const char* reason){setProperty("la_report_output_error",QString::fromLatin1(reason));return false;};
+    const auto controlFailure=[&](const char* reason){setProperty("la_report_output_error",QString::fromUtf8(reason));return false;};
     for (const auto& control:layout_.controls) {
         if (control.type!="Label" && control.type!="TextBox" && control.type!="Rectangle"
             && control.type!="Line") return controlFailure("ReportControlType: Nicht unterstützter Steuerelementtyp.");
@@ -934,10 +935,16 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         if (const auto* widget=controls_.value(control.name.toCaseFolded()).data()) {
             const int top=qRound(layout_.sectionOffsets.value(control.section)/15.0);
             const int bottom=qRound((layout_.sectionOffsets.value(control.section)+section.value())/15.0);
+            const bool hiddenZero=control.height==0&&control.type!="Line"&&!control.visible&&widget->isHidden()&&!detailPrint&&!detailFormat&&!groupedEvents;
+            // Hidden zero-height fields can still supply logical calculations;
+            // they never receive a fabricated printable minimum height.
+            if(hiddenZero)continue;
+            if(!linaccess::nativeReportControlGeometry(layout_,control))return controlFailure("ReportControlBounds: Ungültige Originalkoordinaten oder Linienart.");
             if (widget->x()<0 || widget->geometry().right()>=qRound(layout_.width/15.0)
                 || widget->y()<top || widget->geometry().bottom()>=bottom) return controlFailure("ReportControlBounds: Steuerelement ausserhalb des Abschnitts.");
         } else return controlFailure("ReportControlWidget: Fehlendes Steuerelement.");
     }
+    if(layout_.reportPrintLimitations.contains("PageBreak"))return controlFailure("ReportPageBreak: Diese Seitenumbruch-Steuerelemente werden noch nicht vollständig unterstützt.");
     const auto height=[&](const QString& section) {
         return sectionOutput(section)?qRound(layout_.sectionHeights.value(section)/15.0):0;
     };

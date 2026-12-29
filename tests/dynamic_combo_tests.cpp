@@ -479,6 +479,9 @@ void testColumnHeads() {
         AccessFormPreview form(QString::fromUtf8(kind),source,{},db);
         form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
         auto root=makePreviewFormObject(form),pick=root->objectMember("pick",{}).object;
+        // A ComboBox creates the real multi-column view lazily on the same
+        // ListCount read or dropdown used by Access callers.
+        assert(pick->member("ListCount",{}).asNumber()==3);
         auto* combo=form.findChild<QComboBox*>("access-control-pick");
         auto* view=combo?qobject_cast<QTreeView*>(combo->view()):form.findChild<QTreeView*>("access-control-pick");
         if(!view || view->model()->rowCount()!=2 || !view->isColumnHidden(0)) {

@@ -609,7 +609,7 @@ void observeRecoveredReceiptPdf(AccessFormPreview& report,const QString& pdf,con
         // Diagnostic coverage only: the genuine group recovery must work,
         // but the next independent output guard may still refuse the report.
         const auto classify=[&]{
-            for(const auto* item:{"ReportGroupPlan","ReportControlType","ReportControlSource","ReportControlSection","ReportControlBounds","ReportControlWidget","ReportPageBounds","ReportUnsupported","GroupInterval","GroupOn","SortOrder","BreakLevel","KeepTogether","GroupHeader","GroupFooter","ForceNewPage","CanGrow","CanShrink","HideDuplicates","Format","Retreat","Print","VBA","Abschnitt","Gruppe","Seite","Ausdruck","Steuerelement","Feld","Summen","Summe","Aggregat","Layout"})
+            for(const auto* item:{"ReportGroupPlan","ReportControlType","ReportControlSource","ReportControlSection","ReportControlBounds","ReportControlWidget","ReportPageBounds","ReportPageBreak","ReportUnsupported","GroupInterval","GroupOn","SortOrder","BreakLevel","KeepTogether","GroupHeader","GroupFooter","ForceNewPage","CanGrow","CanShrink","HideDuplicates","Format","Retreat","Print","VBA","Abschnitt","Gruppe","Seite","Ausdruck","Steuerelement","Feld","Summen","Summe","Aggregat","Layout"})
                 if(error.contains(item,Qt::CaseInsensitive))return item;
             return "other";
         };

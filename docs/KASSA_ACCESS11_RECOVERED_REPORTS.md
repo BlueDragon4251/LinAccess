@@ -32,3 +32,5 @@ This initial candidate is not yet a verified PDF result or printer parity;
 the existing report rendering and Access reference limitations still apply.
 
 The original Access 11 reports omit the level number on one header and one footer. The matched sidecar flags, together with the other explicitly numbered bands, uniquely prove the remaining level. Recovery does not guess when more than one level remains, and conflicts preserve the original incomplete layout. Printing guards remain independent.
+
+Both recovered original band mappings passed actual-source CI. The next BON guard was a horizontal line at the exact bottom of a section, inflated by the interactive minimum widget size. Report controls now use bounded TWIP endpoints and a contained horizontal line at the lower edge uses the final pixels. The synthetic PDF test independently checks a colored line and refusal of a true out-of-bounds line. Original A4 has an embedded EMF image, while both reports have an actual PageBreak control (previously unrecognized). Such page breaks now explicitly prevent full output rather than being silently lost. This does not claim successful original report printing.

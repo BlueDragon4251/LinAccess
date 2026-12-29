@@ -18,6 +18,7 @@
 #include "native_control_default.hpp"
 #include "native_stored_report.hpp"
 #include "native_report_metadata.hpp"
+#include "native_report_control_geometry.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_report_aggregate.hpp"
 #include "native_report_running.hpp"
@@ -118,6 +119,14 @@
 #include <stdexcept>
 
 namespace {
+class AccessReportHorizontalLine final : public QWidget {
+public:
+    AccessReportHorizontalLine(QColor color,bool solid,QWidget* parent):QWidget(parent),color_(color),solid_(solid) {}
+protected:
+    void paintEvent(QPaintEvent*) override {if(solid_){QPainter painter(this);painter.fillRect(rect(),color_);}}
+private:
+    QColor color_;bool solid_;
+};
 class AccessSectionCanvas final : public QWidget {
 public:
     AccessSectionCanvas(int contentWidth,QVector<QPair<QRect,QColor>> backgrounds,QWidget* parent)
@@ -2812,6 +2821,8 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 auto* label=new QLabel("Unterformular nicht verfügbar ("+QString::number(number)+")",canvas);
                 label->setWordWrap(true); widget=label;
             }
+        } else if(control.type=="Line" && layout_.kind==linaccess::AccessDocumentKind::Report && linaccess::nativeReportControlGeometry(layout_,control)) {
+            widget=new AccessReportHorizontalLine(resolveOleColor(control.lineBorderColor),control.lineBorderStyle==1,canvas);
         } else if (control.type == "Rectangle" || control.type == "Line") {
             auto* shape = new QLabel(canvas);
             shape->setFrameShape(control.type == "Rectangle" ? QFrame::Box : QFrame::HLine);
@@ -2870,7 +2881,8 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         if (!dynamic_cast<AccessFormPreview*>(widget)) widget->installEventFilter(this);
         if (auto* combo=qobject_cast<QComboBox*>(widget); combo && combo->isEditable()) combo->lineEdit()->installEventFilter(this);
         if (auto* button=qobject_cast<QPushButton*>(widget)) { button->setAutoDefault(false); button->setDefault(control.type=="CommandButton" && control.defaultButton); }
-        widget->setGeometry(pixels(control.left), pixels(control.top),
+        if(const auto reportGeometry=linaccess::nativeReportControlGeometry(layout_,control))widget->setGeometry(*reportGeometry);
+        else widget->setGeometry(pixels(control.left), pixels(control.top),
                             qMax(12, pixels(control.width)), qMax(14, pixels(control.height)));
         if(control.tabPageIndex>=0 && control.optionGroupIndex<0) {
             const auto& page=layout_.controls[control.tabPageIndex];auto* pageWidget=controls_.value(page.name.toCaseFolded()).data();if(!pageWidget)throw linaccess::VbaRuntimeError(3251,"Tab page is unavailable");
