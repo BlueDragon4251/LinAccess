@@ -6215,6 +6215,15 @@ int main(int argc,char** argv) {
             auto* initial=dialog->findChild<QLineEdit*>("native-field-property-default");assert(initial->isEnabled()&&initial->text()=="-0.0000000000000000000000000001");
             assert(!dialog->findChild<QLineEdit*>("native-field-property-validation")->isEnabled());
             initial->setText("0.1234567890123456789012345678");dialog->findChild<QCheckBox*>("native-field-property-required")->setChecked(true);dialog->findChild<QPushButton*>("native-field-property-save")->click();assert(initial->text()=="0.1234567890123456789012345678");
+            auto* p=dialog->findChild<QSpinBox*>("native-field-property-decimal-precision"),*s=dialog->findChild<QSpinBox*>("native-field-property-decimal-scale");auto* changeShape=dialog->findChild<QPushButton*>("native-field-change-decimal-shape");
+            assert(changeShape->isEnabled()&&p->value()==28&&s->value()==28);s->setValue(27);
+            QTimer::singleShot(0,dialog,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->accept();});changeShape->click();
+            assert(linaccess::nativeTableDecimalTypes(db,"authored_decimal").value("fraction")==qMakePair(28,28));
+            for(int row=0;row<list->rowCount();++row)if(list->item(row,0)->text()=="precise")list->setCurrentCell(row,0);
+            assert(changeShape->isEnabled()&&p->value()==28&&s->value()==4);s->setValue(5);changeShape->click();
+            assert(s->value()==5&&list->item(list->currentRow(),2)->text().contains("Dezimalstellen 5")&&linaccess::nativeTableDecimalTypes(db,"authored_decimal").value("precise")==qMakePair(28,5));
+            s->setValue(3);QTimer::singleShot(0,dialog,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->accept();});changeShape->click();
+            assert(linaccess::nativeTableDecimalTypes(db,"authored_decimal").value("precise")==qMakePair(28,5));
             dialog->reject();
         });linaccess::editNativeFields(&window,db,"authored_decimal");
         assert(authored.exec("SELECT precise,fraction FROM authored_decimal WHERE id=1")&&authored.next()&&linaccess::qtFieldText(authored.value(0),"DECIMAL_EXACT")=="-9007199254740993.0001"&&linaccess::qtFieldText(authored.value(1),"DECIMAL_EXACT")=="-0.0000000000000000000000000001");authored.finish();

@@ -4067,7 +4067,26 @@ void testNativeDesignerDecimal() {
     for(int i=0;i<2;++i)assert(q.next()&&qtFieldText(q.value(0),"DECIMAL_EXACT")=="0.0000000000000000000000000001"&&q.value(1).isNull());assert(!q.next());q.finish();
     assert(q.exec("INSERT INTO DecimalDesigner DEFAULT VALUES"));assert(q.exec("SELECT id,AddedExact,AddedNullable FROM DecimalDesigner ORDER BY id DESC LIMIT 1")&&q.next()&&q.value(0).toInt()==4&&qtFieldText(q.value(1),"DECIMAL_EXACT")=="0.0000000000000000000000000001"&&q.value(2).isNull());q.finish();
     assert(nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes);
-    db.close();assert(db.open());installJetSqlFunctions(db);assert(nativeTableDecimalTypes(db,"DecimalDesigner")==afterShapes&&nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes);
+    // A native shape migration rewrites only the checked definition. Raw
+    // Decimal keys remain identical because they encode value, not shape.
+    const auto beforeShape=physical("DecimalDesigner");
+    refuse([&]{changeNativeDecimalFieldShape(db,"DecimalDesigner","AddedExact",28,27);});
+    refuse([&]{changeNativeDecimalFieldShape(db,"DecimalDesigner","Wide",28,5);});
+    refuse([&]{changeNativeDecimalFieldShape(db,"DecimalDesigner","AddedNullable",0,0);});
+    assert(nativeTableDecimalTypes(db,"DecimalDesigner")==afterShapes&&physical("DecimalDesigner")==beforeShape);
+    changeNativeDecimalFieldShape(db,"DecimalDesigner","AddedNullable",20,6);afterShapes["addednullable"]={20,6};
+    assert(nativeTableDecimalTypes(db,"DecimalDesigner")==afterShapes&&physical("DecimalDesigner")==beforeShape);
+    assert(q.prepare("UPDATE DecimalDesigner SET AddedNullable=? WHERE id=1"));const auto precise=sqlDecimalFieldValue(decimalLiteral("90071992547409.123456"),20,6);q.addBindValue(precise);assert(q.exec());q.finish();
+    refuse([&]{changeNativeDecimalFieldShape(db,"DecimalDesigner","AddedNullable",20,5);});
+    refuse([&]{changeNativeDecimalFieldShape(db,"DecimalDesigner","AddedNullable",19,6);});
+    assert(nativeTableDecimalTypes(db,"DecimalDesigner")==afterShapes);
+    changeNativeDecimalFieldShape(db,"DecimalDesigner","AddedNullable",21,6);afterShapes["addednullable"]={21,6};
+    changeNativeDecimalFieldShape(db,"DecimalDesigner","AddedNullable",21,6); // no-op
+    assert(nativeTableDecimalTypes(db,"DecimalDesigner")==afterShapes&&physical("DecimalDesigner")==beforeShape);
+    assert(q.exec("SELECT AddedNullable FROM DecimalDesigner WHERE id=1")&&q.next()&&q.value(0).toByteArray()==precise.toByteArray());q.finish();
+    assert(copyNativeTable(db,"DecimalDesigner","ShapeCopy")=="ShapeCopy"&&nativeTableDecimalTypes(db,"ShapeCopy")==afterShapes&&physical("ShapeCopy")==beforeShape);
+    assert(q.exec("SELECT AddedNullable FROM ShapeCopy WHERE id=1")&&q.next()&&q.value(0).toByteArray()==precise.toByteArray());q.finish();
+    db.close();assert(db.open());installJetSqlFunctions(db);assert(nativeTableDecimalTypes(db,"DecimalDesigner")==afterShapes&&nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes&&nativeTableDecimalTypes(db,"ShapeCopy")==afterShapes);
     assert(q.exec("SELECT count(*) FROM DecimalDesigner")&&q.next()&&q.value(0).toInt()==3);q.finish();assert(q.exec("SELECT count(*) FROM DecimalDesignerCopy")&&q.next()&&q.value(0).toInt()==3);q.finish();db.close();
 }
 void testExactDecimalDataExchange() {

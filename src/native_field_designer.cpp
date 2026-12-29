@@ -9,6 +9,7 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -57,6 +58,12 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     auto* targetType=new QComboBox(propertyPage);targetType->setObjectName("native-field-property-type");for(const int code:{1,2,3,4,5,6,7}) targetType->addItem(typeNames.value(code),code);propertyForm->addRow("Numerischer Zieldatentyp",targetType);
     targetType->setItemData(targetType->findData(5),currencyRange,Qt::ToolTipRole);
     auto* changeType=new QPushButton("Datentyp verlustfrei ändern",propertyPage);changeType->setObjectName("native-field-change-type");propertyLayout->addWidget(changeType);
+    auto* decimalShapeRow=new QWidget(propertyPage);auto* decimalShapeLayout=new QHBoxLayout(decimalShapeRow);decimalShapeLayout->setContentsMargins(0,0,0,0);
+    auto* propertyPrecision=new QSpinBox(decimalShapeRow);propertyPrecision->setObjectName("native-field-property-decimal-precision");propertyPrecision->setRange(1,28);propertyPrecision->setPrefix("Präzision ");
+    auto* propertyScale=new QSpinBox(decimalShapeRow);propertyScale->setObjectName("native-field-property-decimal-scale");propertyScale->setRange(0,28);propertyScale->setPrefix("Stellen ");
+    auto* changeShape=new QPushButton("Verlustfrei ändern",decimalShapeRow);changeShape->setObjectName("native-field-change-decimal-shape");
+    decimalShapeLayout->addWidget(propertyPrecision);decimalShapeLayout->addWidget(propertyScale);decimalShapeLayout->addWidget(changeShape);decimalShapeRow->setEnabled(false);propertyForm->addRow("Decimal-Größe",decimalShapeRow);
+
     auto* position=new QSpinBox(propertyPage);position->setObjectName("native-field-property-position");position->setRange(0,0);propertyForm->addRow("Feldposition (ab 0)",position);
     auto* move=new QPushButton("Feld verschieben",propertyPage);move->setObjectName("native-field-move");propertyLayout->addWidget(move);
     auto* renameName=new QLineEdit(propertyPage);renameName->setObjectName("native-field-rename-name");renameName->setMaxLength(64);propertyForm->addRow("Neuer Feldname",renameName);
@@ -74,7 +81,7 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);layout->addWidget(close);QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     std::shared_ptr<VbaObject> table,selectedField;bool catalogValid=true,allNative=false;int selectedType=0;
     const auto error=[&](const std::exception& problem) {QMessageBox::warning(&dialog,"Feld konnte nicht geändert werden",QString::fromUtf8(problem.what()));};
-    const auto disable=[&] {catalogValid=false;append->setEnabled(false);remove->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);move->setEnabled(false);position->setEnabled(false);changeType->setEnabled(false);targetType->setEnabled(false);saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyFormat->setEnabled(false);propertyFormat->clear();recordSave->setEnabled(false);tabs->setTabEnabled(recordTab,false);list->setEnabled(false);};
+    const auto disable=[&] {catalogValid=false;append->setEnabled(false);remove->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);move->setEnabled(false);position->setEnabled(false);changeType->setEnabled(false);targetType->setEnabled(false);decimalShapeRow->setEnabled(false);saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyFormat->setEnabled(false);propertyFormat->clear();recordSave->setEnabled(false);tabs->setTabEnabled(recordTab,false);list->setEnabled(false);};
     const auto property=[](const std::shared_ptr<VbaObject>& field,const char* member) {try {return field->member(member,{});}catch(const VbaRuntimeError& problem) {if(problem.number!=3251) throw;return VbaValue::empty();}};
     const auto reload=[&] {
         const auto previous=list->currentRow()>=0 && list->item(list->currentRow(),0) ? list->item(list->currentRow(),0)->text() : QString{};
@@ -98,7 +105,7 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     };
     const auto updateDelete=[&] {const int row=list->currentRow();remove->setEnabled(catalogValid && allNative && row>=0 && row<list->rowCount() && list->rowCount()>1 && list->item(row,0) && !list->item(row,0)->data(Qt::UserRole).toBool());};
     const auto loadProperties=[&] {
-        selectedField.reset();saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyCaption->clear();propertyDescription->clear();changeType->setEnabled(false);targetType->setEnabled(false);move->setEnabled(false);position->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);propertySize->setEnabled(false);propertyRequired->setEnabled(false);propertyZero->setEnabled(false);propertyDefault->setEnabled(false);propertyValidation->setEnabled(false);propertyValidation->clear();propertyValidationText->setEnabled(false);propertyValidationText->clear();const int row=list->currentRow();
+        selectedField.reset();saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyCaption->clear();propertyDescription->clear();changeType->setEnabled(false);targetType->setEnabled(false);decimalShapeRow->setEnabled(false);move->setEnabled(false);position->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);propertySize->setEnabled(false);propertyRequired->setEnabled(false);propertyZero->setEnabled(false);propertyDefault->setEnabled(false);propertyValidation->setEnabled(false);propertyValidation->clear();propertyValidationText->setEnabled(false);propertyValidationText->clear();const int row=list->currentRow();
         if(!catalogValid || row<0 || !list->item(row,0)) {selectedName->clear();return;}
         selectedName->setText(list->item(row,0)->text());renameName->setText(selectedName->text());
         try {
@@ -106,10 +113,15 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
             const auto kind=property(field,"Type"),capacity=property(field,"Size"),mandatory=property(field,"Required"),initial=property(field,"DefaultValue"),attributes=property(field,"Attributes");
             selectedType=kind.kind==VbaValue::Kind::Number ? static_cast<int>(kind.number) : 0;
             const bool movable=allNative && mandatory.kind==VbaValue::Kind::Boolean && attributes.kind==VbaValue::Kind::Number && list->rowCount()>1;position->setRange(0,qMax(0,list->rowCount()-1));position->setValue(row);position->setEnabled(movable);move->setEnabled(movable);
-            const bool decimalProven=selectedType!=20||nativeTableDecimalTypes(database,tableName).contains(selectedName->text().toCaseFolded());
+            const auto shapes=selectedType==20?nativeTableDecimalTypes(database,tableName):QMap<QString,QPair<int,int>>{};
+            const bool decimalProven=selectedType!=20||shapes.contains(selectedName->text().toCaseFolded());
             const bool eligible=decimalProven&&allNative && mandatory.kind==VbaValue::Kind::Boolean && attributes.kind==VbaValue::Kind::Number && !(static_cast<int>(attributes.number)&16) && (selectedType!=10 || capacity.kind==VbaValue::Kind::Number);
             const auto display=nativeTableFieldDisplayProperties(database,tableName).value(selectedName->text().toCaseFolded());propertyCaption->setText(display.caption.value_or(QString{}));propertyDescription->setText(display.description.value_or(QString{}));propertyFormat->setText(display.format.value_or(QString{}));const bool displayEditable=display.nativeOwned;propertyCaption->setEnabled(displayEditable);propertyDescription->setEnabled(displayEditable);propertyFormat->setEnabled(displayEditable);saveDisplay->setEnabled(displayEditable);
             const int numeric=targetType->findData(selectedType);targetType->setCurrentIndex(numeric);targetType->setEnabled(eligible && numeric>=0);changeType->setEnabled(eligible && numeric>=0);
+            if(eligible&&selectedType==20){
+                const auto shape=shapes.value(selectedName->text().toCaseFolded());propertyPrecision->setValue(shape.first);propertyScale->setValue(shape.second);decimalShapeRow->setEnabled(true);
+            }
+
             propertyRequired->setChecked(mandatory.kind==VbaValue::Kind::Boolean && mandatory.boolean);propertyRequired->setEnabled(eligible);
             if(selectedType==10 && capacity.kind==VbaValue::Kind::Number) propertySize->setValue(static_cast<int>(capacity.number));propertySize->setEnabled(eligible && selectedType==10);
             propertyDefault->setText(initial.kind==VbaValue::Kind::Text ? QString::fromStdString(initial.text) : QString{});propertyDefault->setEnabled(eligible && initial.kind==VbaValue::Kind::Text);
@@ -166,6 +178,13 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
         if(!catalogValid || !changeType->isEnabled()) return;const auto fieldName=selectedName->text();
         try {changeNativeNumericFieldType(database,tableName,fieldName,targetType->currentData().toInt());}
         catch(const DaoStoredSchemaChange& problem) {storedFailure(problem);return;}catch(const std::exception& problem) {error(problem);return;}refreshAfterCommit("Datentyp verlustfrei geändert: "+fieldName);
+    });
+    QObject::connect(changeShape,&QPushButton::clicked,&dialog,[&] {
+        if(!catalogValid||!changeShape->isEnabled()||selectedType!=20)return;
+        const auto fieldName=selectedName->text();
+        try {changeNativeDecimalFieldShape(database,tableName,fieldName,propertyPrecision->value(),propertyScale->value());}
+        catch(const DaoStoredSchemaChange& problem) {storedFailure(problem);return;}catch(const std::exception& problem) {error(problem);return;}
+        refreshAfterCommit("Decimal-Größe verlustfrei geändert: "+fieldName);
     });
     QObject::connect(move,&QPushButton::clicked,&dialog,[&] {
         if(!catalogValid || !move->isEnabled()) return;const auto fieldName=selectedName->text();

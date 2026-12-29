@@ -115,8 +115,8 @@ and defaults. An incompatible existing Null, invalid or excess-scale
 default, unproven shape, or disabled constraints rejects the operation
 without committing partial changes. The default can be cleared or
 set to Null only when compatible with the field declaration; numeric
-datatype conversion and precision/scale changes still require a
-separate explicit migration.
+datatype conversion remains separate. Precision/scale changes use the
+explicit lossless designer operation below.
 
 The native tests create an AutoNumber/Text/Decimal table, populate
 high-precision and very small fractional values, delete the highest
@@ -160,3 +160,36 @@ AutoNumber frontier, rejects invalid additions, and checks reopening.
 The desktop operation is not a claim about exact Access 11 backfill
 semantics, arbitrary imported schema changes or unsupported type/shape
 migration.
+
+
+## Lossless Decimal precision and scale changes
+
+The existing-table desktop field editor also exposes a separate
+Decimal shape change action. It shows the current independently verified
+precision/scale, allows precision 1–28 and scale 0–precision, and changes
+the physical constraint and stored field metadata only if the existing
+values and actual encoded default fit the target exactly. No value is
+rounded, converted through Double, or re-encoded to a different
+coefficient. Existing dependent relationships and unproven/imported
+metadata are refused.
+
+The native migration preflights every non-Null exact binary storage
+key (bounded to one million rows) and the existing default, retains
+the original schema comparison, rebuilds within the native migration
+savepoint, and verifies all row identities/value bytes, target
+Decimal CHECK constraints, metadata, indexes and relations before
+commit. The temporary and final table shapes are checked against the
+new declaration, while unchanged Decimal fields retain their original
+declarations. Repeating the current shape is a no-op. Unsupported
+rounding, precision loss, excess scale or invalid source storage leaves
+the old declaration and values intact.
+
+Actual desktop tests reduce precision capacity unsuccessfully, increase
+scale losslessly and verify the updated displayed shape, and reject
+a smaller scale on populated exact fields. Native DAO/SQL tests
+exercise an independent 28-place fractional value, high whole/fraction
+boundary, no-op, invalid precision, a new value using the expanded
+scale, raw-key equality after rebuilding, copying and reopening, and
+unchanged source/defaults. This is native lossless schema editing;
+arbitrary Access SQL/DAO datatype changes and Windows rounding or
+schema-oracle equivalence are not claimed.

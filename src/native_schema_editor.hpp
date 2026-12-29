@@ -29,6 +29,10 @@ void appendDesignerDecimalFieldToExisting(QSqlDatabase database,const QString& t
 // Existing values are never truncated or filled.
 // Designer operation: numeric non-counter fields, exact values/defaults only.
 void changeNativeNumericFieldType(QSqlDatabase database,const QString& table,const QString& field,int type);
+// Native desktop Decimal shape migration, only if every stored value and
+// default fits exactly. No rounding and no generic DAO datatype conversion.
+void changeNativeDecimalFieldShape(QSqlDatabase database,const QString& table,const QString& field,int precision,int scale);
+
 // Atomically replace one native table record rule and its message.
 void updateNativeTableValidation(QSqlDatabase database,const QString& table,const QString& rule,const QString& message);
 void updateNativeFieldProperties(QSqlDatabase database,const QString& table,const QString& field,const QMap<QString,VbaValue>& properties);
