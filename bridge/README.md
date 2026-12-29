@@ -169,3 +169,21 @@ force-pushing. No tokens are requested or stored by the script. Archives over
 Use `-NoUpload` for local export only. A Git failure leaves the ZIP intact.
 `-SelfTest` verifies archive integrity and successive pushes to a disposable
 local bare Git repository without Access or a remote network.
+
+### Recover after an Access reference-test crash
+
+The optional Access 11 reference runs in a separate 32-bit process with a
+90-second bound. Its failure is recorded as unavailable without losing the
+completed database exports. For an already interrupted export, pass the
+specific timestamped output folder (or its `payload` directory):
+
+```powershell
+& "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File .\Export-LinAccessHandoff.ps1 -ResumeExport "C:\path\to\LinAccess-Handoff\timestamp-id"
+```
+
+Recovery does not open Access or rerun the reference. It checks Access 11
+inventory, Bridge manifest and raw MDB SHA-256, copies only the verified
+manifest objects to a fresh output folder, recalculates missing linked
+sources and retains the original interrupted export unchanged. The optional
+`-SkipReference` also allows a fresh export without the reference process.
+An unavailable reference remains explicitly unavailable; it is not a pass.

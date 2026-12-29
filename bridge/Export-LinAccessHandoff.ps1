@@ -9,7 +9,9 @@ A public Git upload is optional (-NoUpload skips it) and requires confirmation.
 param(
     [string[]]$DatabasePath,
     [string]$OutputDirectory = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'LinAccess-Handoff'),
+    [string]$ResumeExport,
     [switch]$NoUpload,
+    [switch]$SkipReference,
     [switch]$SelfTest
 )
 Set-StrictMode -Version Latest
@@ -135,6 +137,92 @@ function Get-AccessInventory([string]$Source, [string]$Destination) {
         if ((HashFile $Source) -ne $fingerprint) { throw 'Inventory source changed unexpectedly.' }
     }
 }
+# Reuse only explicitly selected, completed exports. Every copied file must
+# agree with the original inventory / Bridge manifest and must be an ordinary
+# file inside its database directory. The old payload is never modified.
+function Assert-PlainPath([string]$Path) {
+    $item=Get-Item -LiteralPath $Path -Force
+    if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Reparse points are not accepted in an export.'}
+}
+function Read-CompletedPayload([string]$Root,[string]$CopyTo) {
+    $Root=(Get-Item -LiteralPath $Root).FullName
+    Assert-PlainPath $Root
+    $folders=@(Get-ChildItem -LiteralPath $Root -Directory | Where-Object {$_.Name -match '^database-\d{3,}$'} | Sort-Object Name)
+    if($folders.Count -eq 0){throw 'No completed database export directories found.'}
+    $results=@();$links=@();$blocked=$false
+    foreach($folder in $folders){
+        Assert-PlainPath $folder.FullName
+        $bridge=Join-Path $folder.FullName 'bridge'
+        $manifestPath=Join-Path $bridge 'manifest.json'
+        $inventoryPath=Join-Path $folder.FullName 'access11-inventory.json'
+        foreach($path in @($bridge,$manifestPath,$inventoryPath)){Assert-PlainPath $path}
+        $manifest=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        $inventory=Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json
+        $name=[string]$manifest.source.filename
+        if($manifest.format -ne 'linaccess-bridge-v1' -or $inventory.format -ne 'linaccess-access11-inventory-v1' -or
+            $manifest.access.version -notmatch '^11([.,]|$)' -or $inventory.access_version -notmatch '^11([.,]|$)' -or
+            [IO.Path]::GetFileName($name) -cne $name -or [IO.Path]::GetExtension($name) -ne '.mdb'){throw 'Completed export identity invalid.'}
+        $raw=Join-Path $folder.FullName $name;Assert-PlainPath $raw;$hash=HashFile $raw
+        if($hash -ne $manifest.source.sha256 -or $hash -ne $inventory.source_sha256){throw 'Completed MDB hash mismatch.'}
+        if($inventory.external_or_credential_connection){$blocked=$true}
+        foreach($table in $inventory.tables){
+            if($table.linked -and $table.connection -eq 'local-mdb'){
+                $links+= [ordered]@{database=$name;table=$table.name;source_filename=$table.source_filename}
+            }
+        }
+        $destination=Join-Path $CopyTo $folder.Name
+        $destinationBridge=Join-Path $destination 'bridge'
+        $null=New-Item -ItemType Directory -Path $destinationBridge
+        Copy-Item -LiteralPath $raw -Destination (Join-Path $destination $name)
+        Copy-Item -LiteralPath $inventoryPath -Destination (Join-Path $destination 'access11-inventory.json')
+        Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $destinationBridge 'manifest.json')
+        if((HashFile (Join-Path $destination $name)) -ne $hash -or
+            (HashFile (Join-Path $destination 'access11-inventory.json')) -ne (HashFile $inventoryPath) -or
+            (HashFile (Join-Path $destinationBridge 'manifest.json')) -ne (HashFile $manifestPath)){throw 'Recovered copy hash mismatch.'}
+        $seen=@{}
+        foreach($obj in $manifest.objects){
+            if(!$obj.file){continue}
+            $relative=[string]$obj.file
+            if($relative -notmatch '^objects/[A-Za-z0-9._-]+$' -or $seen.ContainsKey($relative)){throw 'Unexpected or duplicate Bridge object path.'}
+            $seen[$relative]=$true
+            $source=Join-Path $bridge $relative
+            Assert-PlainPath (Split-Path -Parent $source);Assert-PlainPath $source
+            if((HashFile $source) -ne $obj.sha256){throw 'Completed Bridge object hash mismatch.'}
+            $target=Join-Path $destinationBridge $relative
+            $null=New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force
+            Copy-Item -LiteralPath $source -Destination $target
+            if((HashFile $target) -ne $obj.sha256){throw 'Recovered Bridge object hash mismatch.'}
+        }
+        $results+= [ordered]@{folder=$folder.Name;filename=$name;sha256=$hash;objects=@($manifest.objects).Count;failed=@($manifest.objects|Where-Object {$_.status -in @('failed','unavailable')}).Count}
+    }
+    $names=@($results|ForEach-Object {$_.filename})
+    $missing=@($links|Where-Object {$names -notcontains $_.source_filename})
+    return [ordered]@{databases=$results;missing=$missing;blocked=$blocked}
+}
+# Access 2003 can terminate the entire PowerShell host with an unmanaged
+# access violation. Run the optional synthetic reference in its own bounded
+# process. Normal failure / timeout / crash cannot discard the MDB exports.
+function Invoke-IsolatedReference([string]$Script,[string]$WorkRoot,[string]$Destination) {
+    $stdout=Join-Path $WorkRoot 'reference-stdout.json';$stderr=Join-Path $WorkRoot 'reference-stderr.txt'
+    $process=$null
+    try {
+        $exe=Join-Path $PSHOME 'powershell.exe'
+        $process=Start-Process -FilePath $exe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$Script+'"')) -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        if(!$process.WaitForExit(90000)){
+            $process.Kill();$process.WaitForExit();throw 'Reference process timed out.'
+        }
+        if($process.ExitCode -ne 0){throw 'Reference process failed or crashed.'}
+        $reference=Get-Content -LiteralPath $stdout -Raw | ConvertFrom-Json
+        if($reference.access_version -notmatch '^11([.,]|$)'){throw 'Reference version mismatch.'}
+        WriteJson $Destination $reference
+        return 'read'
+    }catch{
+        $exitCode=$null
+        if($null -ne $process -and $process.HasExited){$exitCode=$process.ExitCode}
+        WriteJson $Destination ([ordered]@{status='unavailable';reason='isolated_reference_failed';exit_code=$exitCode;hresult=[int]$_.Exception.HResult})
+        return 'unavailable'
+    }finally{if($null -ne $process){$process.Dispose()}}
+}
 function New-VerifiedArchive([string]$Root,[string]$Archive) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $files = @(Get-ChildItem -LiteralPath $Root -File -Recurse -Force | ForEach-Object {
@@ -235,6 +323,23 @@ if($SelfTest) {
         Publish-Archive $zip $bare $branch $upload 'synthetic-second'
         $paths=@(Invoke-Git $bare @('ls-tree','-r','--name-only',('refs/heads/'+$branch)))
         if($paths.Count -ne 4 -or -not ($paths -contains 'handoffs/synthetic-first/archive.json') -or -not ($paths -contains 'handoffs/synthetic-second/synthetic.zip')){throw 'History-preserving Git upload test failed.'}
+        $previous=Join-Path $test 'previous';$dbdir=Join-Path $previous 'database-001'
+        $bridge=Join-Path $dbdir 'bridge';$objects=Join-Path $bridge 'objects'
+        $null=New-Item -ItemType Directory -Path $objects
+        $raw=Join-Path $dbdir 'synthetic.mdb';[IO.File]::WriteAllText($raw,'synthetic only')
+        $obj=Join-Path $objects '000001_form.txt';[IO.File]::WriteAllText($obj,'test form')
+        $hash=HashFile $raw
+        WriteJson (Join-Path $bridge 'manifest.json') ([ordered]@{format='linaccess-bridge-v1';access=@{version='11.0'};source=@{filename='synthetic.mdb';sha256=$hash};objects=@(@{file='objects/000001_form.txt';sha256=HashFile $obj;status='source_only'})})
+        WriteJson (Join-Path $dbdir 'access11-inventory.json') ([ordered]@{format='linaccess-access11-inventory-v1';source_sha256=$hash;access_version='11.0';external_or_credential_connection=$false;tables=@()})
+        $recovered=Join-Path $test 'recovered';$null=New-Item -ItemType Directory -Path $recovered
+        $summary=Read-CompletedPayload $previous $recovered
+        if($summary.databases.Count -ne 1 -or $summary.databases[0].sha256 -ne $hash -or $summary.blocked){throw 'Recovery self-test failed.'}
+        $null=New-VerifiedArchive $recovered (Join-Path $test 'recovered.zip')
+        [IO.File]::AppendAllText($obj,'tampered')
+        $rejected=$false
+        try{$null=Read-CompletedPayload $previous (Join-Path $test 'reject')}catch{$rejected=$true}
+        if(!$rejected){throw 'Recovery accepted a corrupted Bridge object.'}
+        Write-Host 'Recovered original files, verified ZIP, and rejected changed source.'
         Write-Host 'Archive and two non-forced local Git uploads passed.'
     } finally {Remove-Item -LiteralPath $test -Recurse -Force -ErrorAction SilentlyContinue}
     return
@@ -242,59 +347,68 @@ if($SelfTest) {
 if([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or [IntPtr]::Size -ne 4) {
     throw 'Use 32-bit Windows PowerShell with Microsoft Access 2003 (SysWOW64).'
 }
-if(-not $DatabasePath) {
-    Add-Type -AssemblyName System.Windows.Forms
-    $picker=New-Object Windows.Forms.OpenFileDialog
-    $picker.Filter='Access 2003 databases (*.mdb)|*.mdb'
-    $picker.Multiselect=$true;$picker.Title='Select all TEST databases, including any linked MDB files'
-    if($picker.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) {return}
-    $DatabasePath=@($picker.FileNames);$picker.Dispose()
-}
-$sources=@(foreach($name in $DatabasePath){
-    $path=(Resolve-Path -LiteralPath $name).ProviderPath
-    if(-not (Test-Path -LiteralPath $path -PathType Leaf) -or [IO.Path]::GetExtension($path) -ne '.mdb'){throw 'Only explicitly selected MDB files are accepted.'}
-    $path
-})
-$sources=@($sources | Select-Object -Unique)
-if($sources.Count -eq 0){throw 'No test databases selected.'}
 $id=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
 $work=Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) $id
 $payload=Join-Path $work 'payload';$null=New-Item -ItemType Directory -Path $payload
-$toolsDir=Join-Path $work 'verified-tools';Get-Tools $toolsDir
-$results=@();$blocked=$false;$missing=@();$n=0
-foreach($source in $sources) {
-    $n++;$name=[IO.Path]::GetFileName($source);Write-Host ('Exporting '+$name)
-    $folder=Join-Path $payload ('database-{0:D3}' -f $n);$null=New-Item -ItemType Directory -Path $folder
-    $hash=HashFile $source;$raw=Join-Path $folder $name;Copy-Item -LiteralPath $source -Destination $raw
-    if((HashFile $raw) -ne $hash){throw 'Copied database hash mismatch.'}
-    $inventory=Get-AccessInventory $raw (Join-Path $folder 'access11-inventory.json')
-    if($inventory.external_or_credential_connection){$blocked=$true}
-    foreach($table in $inventory.tables) {
-        if($table.linked -and $table.connection -eq 'local-mdb' -and -not (@($sources | ForEach-Object {[IO.Path]::GetFileName($_)}) -contains $table.source_filename)) {
-            $missing+= [ordered]@{database=$name;table=$table.name;source_filename=$table.source_filename}
-        }
-    }
-    $export=Join-Path $folder 'bridge'
-    & (Join-Path $toolsDir 'Export-LinAccessBridge.ps1') -DatabasePath $raw -OutputDirectory $export -AccessProgId Access.Application.11 -RequiredAccessMajorVersion 11 -IncludeQueryMetadata -IncludeReportMetadata
-    $manifest=Get-Content -LiteralPath (Join-Path $export 'manifest.json') -Raw | ConvertFrom-Json
-    if($manifest.source.sha256 -ne $hash -or $manifest.access.version -notmatch '^11([.,]|$)'){throw 'Bridge/source identity mismatch.'}
-    foreach($obj in $manifest.objects) {
-        if($obj.file) {
-            $objectPath=[IO.Path]::GetFullPath((Join-Path $export $obj.file))
-            if(-not $objectPath.StartsWith($export+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or (HashFile $objectPath) -ne $obj.sha256){throw 'Bridge object checksum or path mismatch.'}
-        }
-    }
-    if((HashFile $source) -ne $hash -or (HashFile $raw) -ne $hash){throw 'An original MDB changed; stop and retry from a closed test database.'}
-    $results += [ordered]@{folder=[IO.Path]::GetFileName($folder);filename=$name;sha256=$hash;objects=@($manifest.objects).Count;failed=@($manifest.objects|Where-Object {$_.status -in @('failed','unavailable')}).Count}
-}
-try {
-    $reference=((& (Join-Path $toolsDir 'Test-LinAccessReference.ps1')) | Out-String) | ConvertFrom-Json
-    if($reference.access_version -notmatch '^11([.,]|$)'){throw 'Reference version mismatch.'}
-    WriteJson (Join-Path $payload 'access11-reference.json') $reference
-    $referenceStatus='read'
-} catch {
-    WriteJson (Join-Path $payload 'access11-reference.json') ([ordered]@{status='unavailable';hresult=[int]$_.Exception.HResult})
+if($ResumeExport){
+    if($DatabasePath){throw 'Choose either ResumeExport or DatabasePath.'}
+    $resume=(Resolve-Path -LiteralPath $ResumeExport).ProviderPath
+    Assert-PlainPath $resume
+    if(Test-Path -LiteralPath (Join-Path $resume 'payload') -PathType Container){$resume=Join-Path $resume 'payload'}
+    $recovered=Read-CompletedPayload $resume $payload
+    $results=$recovered.databases;$missing=$recovered.missing;$blocked=$recovered.blocked
+    Write-Host ('Recovered completed exports: '+$results.Count)
+    WriteJson (Join-Path $payload 'access11-reference.json') ([ordered]@{status='unavailable';reason='resume_without_reference'})
     $referenceStatus='unavailable'
+}else{
+    if(-not $DatabasePath) {
+        Add-Type -AssemblyName System.Windows.Forms
+        $picker=New-Object Windows.Forms.OpenFileDialog
+        $picker.Filter='Access 2003 databases (*.mdb)|*.mdb'
+        $picker.Multiselect=$true;$picker.Title='Select all TEST databases, including any linked MDB files'
+        if($picker.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) {return}
+        $DatabasePath=@($picker.FileNames);$picker.Dispose()
+    }
+    $sources=@(foreach($name in $DatabasePath){
+        $path=(Resolve-Path -LiteralPath $name).ProviderPath
+        if(-not (Test-Path -LiteralPath $path -PathType Leaf) -or [IO.Path]::GetExtension($path) -ne '.mdb'){throw 'Only explicitly selected MDB files are accepted.'}
+        $path
+    })
+    $sources=@($sources | Select-Object -Unique)
+    if($sources.Count -eq 0){throw 'No test databases selected.'}
+    $toolsDir=Join-Path $work 'verified-tools';Get-Tools $toolsDir
+    $results=@();$blocked=$false;$missing=@();$n=0
+    foreach($source in $sources) {
+        $n++;$name=[IO.Path]::GetFileName($source);Write-Host ('Exporting '+$name)
+        $folder=Join-Path $payload ('database-{0:D3}' -f $n);$null=New-Item -ItemType Directory -Path $folder
+        $hash=HashFile $source;$raw=Join-Path $folder $name;Copy-Item -LiteralPath $source -Destination $raw
+        if((HashFile $raw) -ne $hash){throw 'Copied database hash mismatch.'}
+        $inventory=Get-AccessInventory $raw (Join-Path $folder 'access11-inventory.json')
+        if($inventory.external_or_credential_connection){$blocked=$true}
+        foreach($table in $inventory.tables) {
+            if($table.linked -and $table.connection -eq 'local-mdb' -and -not (@($sources | ForEach-Object {[IO.Path]::GetFileName($_)}) -contains $table.source_filename)) {
+                $missing+= [ordered]@{database=$name;table=$table.name;source_filename=$table.source_filename}
+            }
+        }
+        $export=Join-Path $folder 'bridge'
+        & (Join-Path $toolsDir 'Export-LinAccessBridge.ps1') -DatabasePath $raw -OutputDirectory $export -AccessProgId Access.Application.11 -RequiredAccessMajorVersion 11 -IncludeQueryMetadata -IncludeReportMetadata
+        $manifest=Get-Content -LiteralPath (Join-Path $export 'manifest.json') -Raw | ConvertFrom-Json
+        if($manifest.source.sha256 -ne $hash -or $manifest.access.version -notmatch '^11([.,]|$)'){throw 'Bridge/source identity mismatch.'}
+        foreach($obj in $manifest.objects) {
+            if($obj.file) {
+                $objectPath=[IO.Path]::GetFullPath((Join-Path $export $obj.file))
+                if(-not $objectPath.StartsWith($export+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or (HashFile $objectPath) -ne $obj.sha256){throw 'Bridge object checksum or path mismatch.'}
+            }
+        }
+        if((HashFile $source) -ne $hash -or (HashFile $raw) -ne $hash){throw 'An original MDB changed; stop and retry from a closed test database.'}
+        $results += [ordered]@{folder=[IO.Path]::GetFileName($folder);filename=$name;sha256=$hash;objects=@($manifest.objects).Count;failed=@($manifest.objects|Where-Object {$_.status -in @('failed','unavailable')}).Count}
+    }
+    if($SkipReference){
+        WriteJson (Join-Path $payload 'access11-reference.json') ([ordered]@{status='unavailable';reason='skipped_by_request'})
+        $referenceStatus='unavailable'
+    }else{
+        $referenceStatus=Invoke-IsolatedReference (Join-Path $toolsDir 'Test-LinAccessReference.ps1') $work (Join-Path $payload 'access11-reference.json')
+    }
 }
 WriteJson (Join-Path $payload 'handoff.json') ([ordered]@{format='linaccess-handoff-v1';id=$id;tool_revision=$toolRevision;databases=$results;missing_linked_databases=$missing;reference_status=$referenceStatus;external_or_credential_connection=$blocked})
 $archive=Join-Path $work ('LinAccess-Handoff-'+$id+'.zip')
