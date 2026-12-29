@@ -3995,6 +3995,109 @@ QVector<QPair<QString,QString>> joinedMakeTableOrigins(QSqlDatabase db,const QVe
     }
     return result.size()==outputCount?result:QVector<QPair<QString,QString>>{};
 }
+QVector<QString> makeTableDirectProjection(const QVector<Token>& tokens,qsizetype body,qsizetype from,const QString& qualifier) {
+    QVector<QString> fields;auto first=body+1;int depth=0;
+    if(makeTableWord(tokens,first,"DISTINCT")||makeTableWord(tokens,first,"DISTINCTROW")||makeTableWord(tokens,first,"ALL"))++first;
+    for(auto at=first;at<=from;++at) {
+        if(symbol(tokens[at],"("))++depth;
+        else if(symbol(tokens[at],")"))--depth;
+        if(at!=from&&(depth||!symbol(tokens[at],",")))continue;
+        auto projection=tokens.mid(first,at-first);first=at+1;
+        if(projection.size()>=3&&makeTableWord(projection,projection.size()-2,"AS")&&makeTableIdentifier(projection,projection.size()-1))
+            projection.resize(projection.size()-2);
+        fields.append(directMakeTableField(projection,qualifier));
+    }
+    return fields;
+}
+bool sameMakeTableSqlTokens(QVector<Token> left,QVector<Token> right) {
+    if(!left.isEmpty()&&symbol(left.last(),";"))left.removeLast();
+    if(!right.isEmpty()&&symbol(right.last(),";"))right.removeLast();
+    if(left.size()!=right.size())return false;
+    for(qsizetype at=0;at<left.size();++at)
+        if(left[at].kind!=right[at].kind||left[at].value!=right[at].value)return false;
+    return true;
+}
+// A saved QueryDef is not a physical table. Establish the exact current
+// catalog source and installed TEMP view, then prove a single level of
+// direct physical field projections independently of the outer SELECT.
+QVector<QPair<QString,QString>> savedMakeTableOrigins(QSqlDatabase db,const QVector<Token>& outer,
+        qsizetype body,qsizetype from,const QString& relation,const QString& qualifier,
+        const QVector<QPair<QString,QString>>& prepared,qsizetype outputCount) {
+    if(relation.isEmpty())return {};
+    bool owned=false;QString canonical,stored;
+    try{stored=accessQuerySource(db,relation,&canonical,&owned);}
+    catch(const VbaRuntimeError& error){if(error.number==3265)return {};throw;}
+    if(!owned)return {}; // Imported/foreign views are not covered by this proof.
+    const auto plan=compileAccessQuery(stored);
+    if(!plan.parameters.isEmpty()||!plan.makeTable.isEmpty()||!plan.sql.startsWith("SELECT",Qt::CaseInsensitive))
+        throw VbaRuntimeError(3251,"Saved make-table source no longer identifies an executable SELECT");
+    if(plan.hiddenRank||plan.topLimit||plan.daoQueryType!=0||!plan.rightJoinSql.isEmpty())return {};
+    QSqlQuery view(db);
+    view.prepare("SELECT sql FROM temp.sqlite_schema WHERE type='view' AND name=? COLLATE NOCASE "
+                 "AND NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view'))");
+    view.addBindValue(canonical);view.addBindValue(canonical);
+    if(!view.exec())failAccessQuery(view);
+    if(!view.next()||db.driver()->property("la_query_database").toString()!=db.databaseName()
+        ||!db.driver()->property("la_query_views").toStringList().contains(canonical))
+        throw VbaRuntimeError(3251,"Saved make-table source view identity is unavailable");
+    const auto actualSql=view.value(0).toString();if(view.next())throw VbaRuntimeError(3251,"Saved make-table view identity is ambiguous");
+    view.finish();
+    const auto actual=tokenize(actualSql,true);
+    auto viewAt=1;if(makeTableWord(actual,viewAt,"TEMP")||makeTableWord(actual,viewAt,"TEMPORARY"))++viewAt;
+    if(!makeTableWord(actual,0,"CREATE")||!makeTableWord(actual,viewAt,"VIEW")
+        ||!makeTableIdentifier(actual,viewAt+1)||actual[viewAt+1].value!=canonical
+        ||!makeTableWord(actual,viewAt+2,"AS"))
+        throw VbaRuntimeError(3251,"Saved make-table source view declaration changed");
+    const auto resolved=resolveCurrencyQuery(db,plan);
+    if(!sameMakeTableSqlTokens(actual.mid(viewAt+3),tokenize(resolveQueryOrigins(db,resolved.sql),true)))
+        throw VbaRuntimeError(3251,"Saved make-table source SQL changed; refresh the query");
+
+    const auto inner=tokenize(stored);qsizetype innerFrom=-1;int depth=0;
+    if(!makeTableWord(inner,0,"SELECT"))return {};
+    for(qsizetype at=1;at<inner.size();++at) {
+        if(makeTableWord(inner,at,"SELECT")||makeTableWord(inner,at,"JOIN")||makeTableWord(inner,at,"UNION")
+            ||makeTableWord(inner,at,"INTERSECT")||makeTableWord(inner,at,"EXCEPT")
+            ||makeTableWord(inner,at,"GROUP")||makeTableWord(inner,at,"HAVING"))return {};
+        if(symbol(inner[at],"("))++depth;
+        else if(symbol(inner[at],")"))--depth;
+        else if(!depth&&innerFrom<0&&makeTableWord(inner,at,"FROM"))innerFrom=at;
+    }
+    if(innerFrom<0||!makeTableIdentifier(inner,innerFrom+1))return {};
+    const auto innerTable=inner[innerFrom+1].value;
+    if(innerTable.startsWith("_la_",Qt::CaseInsensitive)||innerTable.startsWith("sqlite_",Qt::CaseInsensitive))return {};
+    const auto boundary=[&](qsizetype at){return at>=inner.size()||symbol(inner[at],";")||makeTableWord(inner,at,"WHERE")||makeTableWord(inner,at,"ORDER");};
+    auto next=innerFrom+2;if(makeTableWord(inner,next,"AS"))++next;
+    const auto innerQualifier=!boundary(next)&&makeTableIdentifier(inner,next)?inner[next++].value:innerTable;
+    if(!boundary(next))return {};
+    QSqlQuery physical(db);
+    physical.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
+                     "AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+    physical.addBindValue(innerTable);physical.addBindValue(innerTable);
+    if(!physical.exec())failAccessQuery(physical);if(!physical.next())return {};
+    const auto physicalName=physical.value(0).toString();physical.finish();
+    const auto innerFields=makeTableDirectProjection(inner,0,innerFrom,innerQualifier);
+    const auto viewFields=columnOrigins(db,canonical);
+    if(innerFields.size()!=viewFields.size())return {}; // Inner wildcard/nested expansions remain outside this proof.
+    QVector<QPair<QString,QString>> proven(viewFields.size());
+    for(qsizetype at=0;at<viewFields.size();++at) {
+        const auto& field=viewFields[at];
+        if(field.physicalProven&&field.table==physicalName&&!innerFields[at].isEmpty()
+            &&field.column.compare(innerFields[at],Qt::CaseInsensitive)==0)
+            proven[at]={field.table,field.column};
+    }
+    const auto fields=makeTableDirectProjection(outer,body,from,qualifier);
+    const bool wildcard=fields.size()==1&&fields.front()=="*";
+    if((wildcard&&viewFields.size()!=outputCount)||(!wildcard&&fields.size()!=outputCount))return {};
+    QVector<QPair<QString,QString>> result(outputCount);
+    for(qsizetype at=0;at<outputCount;++at) {
+        qsizetype chosen=-1;
+        if(wildcard)chosen=at;
+        else if(!fields[at].isEmpty())for(qsizetype column=0;column<viewFields.size();++column)
+            if(viewFields[column].label.compare(fields[at],Qt::CaseInsensitive)==0){if(chosen>=0){chosen=-1;break;}chosen=column;}
+        if(chosen>=0&&!proven[chosen].first.isEmpty()&&prepared.value(at)==proven[chosen])result[at]=proven[chosen];
+    }
+    return result;
+}
 bool makeTableReadsDecimal(QSqlDatabase db,const QVector<Token>& tokens,QSet<QString>& seen) {
     QSet<int> relationScopes;
     int depth=0;
@@ -4094,16 +4197,18 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
     if(!directSource) {
         if(!compound && !select.hiddenRank && !select.topLimit && select.daoQueryType==0 && select.rightJoinSql.isEmpty()) {
             result.directOrigins=joinedMakeTableOrigins(db,tokens,body,into,origins,result.columns.size());
+            if(result.directOrigins.isEmpty()&&isBoundary(next))
+                result.directOrigins=savedMakeTableOrigins(db,tokens,body,into,relation,qualifier,origins,result.columns.size());
             if(std::any_of(result.directOrigins.cbegin(),result.directOrigins.cend(),[](const auto& origin){return !origin.first.isEmpty();}))
                 result.sql=storage.sql; // Execute the same prepared source whose origins were witnessed.
         }
         if(decimalOutput) {
-            // The flat joined case is admitted only when EVERY projected
+            // The bounded joined or saved-query case is admitted only when EVERY projected
             // column has verified direct physical lineage. This does not
             // infer a precision or scale for computed or ambiguous outputs.
             if(result.directOrigins.isEmpty() || result.directOrigins.size()!=result.columns.size()
                 || std::any_of(result.directOrigins.cbegin(),result.directOrigins.cend(),[](const auto& origin){return origin.first.isEmpty()||origin.second.isEmpty();}))
-                throw VbaRuntimeError(3251,"Decimal joined make-table requires all direct physical fields");
+                throw VbaRuntimeError(3251,"Decimal indirect make-table requires all direct physical fields");
             QMap<QString,QMap<QString,QPair<int,int>>> shapes;
             QMap<QString,QMap<QString,QString>> sourceTypes;
             result.decimalShapes.resize(result.columns.size());
@@ -4114,15 +4219,15 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
                 const auto key=origin.second.toCaseFolded();
                 const bool sourceDecimal=sourceTypes.value(origin.first).value(key)=="DECIMAL_EXACT";
                 const bool outputDecimal=result.types.value(at)=="DECIMAL_EXACT" || storage.declarations.value(at)=="DECIMAL_EXACT";
-                if(sourceDecimal!=outputDecimal)throw VbaRuntimeError(3251,"Decimal joined make-table source/output type differs");
+                if(sourceDecimal!=outputDecimal)throw VbaRuntimeError(3251,"Decimal indirect make-table source/output type differs");
                 if(!sourceDecimal)continue;
                 if(!shapes.contains(origin.first))shapes.insert(origin.first,nativeTableDecimalTypes(db,origin.first));
                 const auto& physicalShapes=shapes.constFind(origin.first).value();
                 const auto shape=physicalShapes.constFind(key);
-                if(shape==physicalShapes.cend())throw VbaRuntimeError(3251,"Decimal joined make-table source precision/scale is not proven");
+                if(shape==physicalShapes.cend())throw VbaRuntimeError(3251,"Decimal indirect make-table source precision/scale is not proven");
                 provenDecimal=true;result.types[at]="DECIMAL_EXACT";result.decimalShapes[at]=*shape;
             }
-            if(!provenDecimal)throw VbaRuntimeError(3251,"Decimal joined make-table output is not proven");
+            if(!provenDecimal)throw VbaRuntimeError(3251,"Decimal indirect make-table output is not proven");
             return result;
         }
         QSet<QString> seen;

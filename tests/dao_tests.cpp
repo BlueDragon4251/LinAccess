@@ -4255,7 +4255,55 @@ void testMakeTableDirectFieldStorage() {
     assert(q.exec("SELECT COUNT(*) FROM _la_table_schema WHERE table_name='UnprovenJoined'")&&q.next()&&q.value(0).toInt()==0);q.finish();
     assert(q.exec("DROP TABLE temp.ImportedStorage"));
     assert(q.exec("SELECT Label,ByteValue,DoubleValue FROM ImportedStorage")&&q.next()&&q.value(0).toString()=="hello"&&q.value(1).toInt()==255&&q.value(2).toDouble()==1.25&&!q.next());q.finish();
-    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");assert(sourceDigest()==original);
+    auto sourceQuery=dao->member("CreateQueryDef",{VbaValue::string("ProjectionBase"),VbaValue::string("SELECT T.Label AS NamedLabel,T.Notes AS NamedMemo FROM TypedSource AS T WHERE T.ByteValue=255")}).object;
+    const auto checkSaved=[&](const QString& name,const QString& field,int size){
+        auto created=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
+        auto actual=created->member("Fields",{VbaValue::string(field.toStdString())}).object;
+        assert(actual->member("Type",{}).asNumber()==10&&actual->member("Size",{}).asNumber()==size);
+        assert(created->member("Indexes",{}).object->member("Count",{}).asNumber()==0);
+        return created;
+    };
+    const auto makeSaved=dao->member("CreateQueryDef",{VbaValue::string("MakeProjectionBase"),VbaValue::string("SELECT Q.NamedLabel AS CopyLabel,Q.NamedMemo AS CopyMemo INTO SavedSourceCopy FROM ProjectionBase AS Q")}).object;
+    makeSaved->member("Execute",{});assert(makeSaved->member("RecordsAffected",{}).asNumber()==1);
+    auto savedCopy=checkSaved("SavedSourceCopy","CopyLabel",7);
+    auto memo=savedCopy->member("Fields",{VbaValue::string("CopyMemo")}).object;
+    assert(memo->member("Type",{}).asNumber()==12&&memo->member("Size",{}).asNumber()==0);
+    assert(q.exec("SELECT CopyLabel,CopyMemo FROM SavedSourceCopy")&&q.next()&&q.value(0).toString()=="Alpha"&&q.value(1).toString()=="memo contents"&&!q.next());q.finish();
+    run("SELECT Q.NamedLabel AS EmptyLabel INTO EmptySavedCopy FROM ProjectionBase Q WHERE Q.NamedLabel='missing'");
+    assert(dao->member("RecordsAffected",{}).asNumber()==0);checkSaved("EmptySavedCopy","EmptyLabel",7);
+    run("SELECT Q.* INTO WildSavedCopy FROM ProjectionBase AS Q");checkSaved("WildSavedCopy","NamedLabel",7);
+    fails([&]{run("INSERT INTO SavedSourceCopy(CopyLabel) VALUES('12345678')");},3163);
+    const auto derived=dao->member("CreateQueryDef",{VbaValue::string("MixedProjection"),VbaValue::string("SELECT T.Label AS DirectLabel,T.Label & '!' AS DerivedLabel FROM TypedSource AS T WHERE T.ByteValue=255")}).object;
+    const auto makeMixed=dao->member("CreateQueryDef",{VbaValue::string("MakeMixedProjection"),VbaValue::string("SELECT Q.DirectLabel AS DirectCopy,Q.DerivedLabel AS DerivedCopy INTO MixedSavedCopy FROM MixedProjection AS Q")}).object;
+    makeMixed->member("Execute",{});
+    checkSaved("MixedSavedCopy","DirectCopy",7);
+    assert(q.exec("SELECT DirectCopy,DerivedCopy FROM MixedSavedCopy")&&q.next()&&q.value(0).toString()=="Alpha"&&q.value(1).toString()=="Alpha!"&&!q.next());q.finish();
+    assert(q.exec("INSERT INTO MixedSavedCopy(DerivedCopy) VALUES('not constrained by input capacity')"));
+    sourceQuery->assign("SQL",VbaValue::string("SELECT R.Label AS NamedLabel FROM ImportedStorage AS R"));
+    const auto makeChanged=dao->member("CreateQueryDef",{VbaValue::string("MakeChangedProjection"),VbaValue::string("SELECT Q.NamedLabel AS CopyLabel INTO ChangedSavedCopy FROM ProjectionBase AS Q")}).object;
+    makeChanged->member("Execute",{});
+    checkSaved("ChangedSavedCopy","CopyLabel",5);checkSaved("SavedSourceCopy","CopyLabel",7);
+    assert(q.exec("SELECT CopyLabel FROM ChangedSavedCopy")&&q.next()&&q.value(0).toString()=="hello"&&!q.next());q.finish();
+    // Alter the catalog without reinstalling its TEMP view. Do not copy
+    // old rows with new metadata, or new rows with old metadata.
+    assert(q.exec("SELECT definition FROM _la_objects WHERE kind='query' AND name='ProjectionBase'")&&q.next());
+    const auto correctDefinition=q.value(0);auto stale=QJsonDocument::fromJson(correctDefinition.toByteArray()).object();q.finish();
+    stale.insert("sql","SELECT T.Label AS NamedLabel FROM TypedSource AS T");
+    assert(q.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name='ProjectionBase'"));
+    q.addBindValue(QJsonDocument(stale).toJson(QJsonDocument::Compact));assert(q.exec());q.finish();
+    fails([&]{run("SELECT Q.NamedLabel AS CopyLabel INTO StaleSavedCopy FROM ProjectionBase AS Q");},3251);
+    assert(!db.tables().contains("StaleSavedCopy"));
+    assert(q.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name='ProjectionBase'"));q.addBindValue(correctDefinition);assert(q.exec());q.finish();
+    // Substitute the registered view's actual SQL. Same output name,
+    // a different physical source/size, must not bypass source identity.
+    assert(q.exec("DROP VIEW temp.ProjectionBase"));
+    assert(q.exec("CREATE TEMP VIEW ProjectionBase AS SELECT T.Label AS NamedLabel FROM TypedSource AS T"));
+    fails([&]{run("SELECT Q.NamedLabel AS CopyLabel INTO SubstitutedSavedCopy FROM ProjectionBase AS Q");},3251);
+    assert(!db.tables().contains("SubstitutedSavedCopy"));
+    sourceQuery->assign("SQL",VbaValue::string("SELECT R.Label AS NamedLabel FROM ImportedStorage AS R WHERE R.ByteValue=255"));
+    const auto makeRestored=dao->member("CreateQueryDef",{VbaValue::string("MakeRestoredProjection"),VbaValue::string("SELECT Q.NamedLabel AS CopyLabel INTO RestoredSavedCopy FROM ProjectionBase AS Q")}).object;
+    makeRestored->member("Execute",{});checkSaved("RestoredSavedCopy","CopyLabel",5);
+    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");checkSaved("SavedSourceCopy","CopyLabel",7);checkSaved("EmptySavedCopy","EmptyLabel",7);checkSaved("ChangedSavedCopy","CopyLabel",5);assert(sourceDigest()==original);
     db.close();
 }
 

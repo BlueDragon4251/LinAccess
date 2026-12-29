@@ -878,6 +878,12 @@ void verifyDecimalCsvContract() {
     assert(query.exec("SELECT id,v FROM join_wide ORDER BY id")&&query.next()&&query.value(0).toInt()==1&&qtFieldText(query.value(1),"DECIMAL_EXACT")=="9007199254740993.0001"&&query.next()&&query.value(0).toInt()==2&&qtFieldText(query.value(1),"DECIMAL_EXACT")=="-999999999999999999999999.9999"&&!query.next());query.finish();
     assert(query.exec("SELECT id,v FROM join_tiny")&&query.next()&&query.value(0).toInt()==1&&qtFieldText(query.value(1),"DECIMAL_EXACT")=="0.0000000000000000000000000001"&&!query.next());query.finish();
 
+    const auto exactSource=database->member("CreateQueryDef",{VbaValue::string("ExactSavedSource"),VbaValue::string("SELECT D.v AS ExactValue FROM decimal_csv AS D")}).object;
+    const auto makeSaved=database->member("CreateQueryDef",{VbaValue::string("MakeExactSaved"),VbaValue::string("SELECT Q.ExactValue AS [copied exact] INTO decimal_saved_query FROM ExactSavedSource Q")}).object;
+    makeSaved->member("Execute",{});
+    const QMap<QString,QPair<int,int>> savedShapes{{"copied exact",{28,4}}};
+    assert(makeSaved->member("RecordsAffected",{}).asNumber()==1&&nativeTableDecimalTypes(db,"decimal_saved_query")==savedShapes);
+    assert(query.exec("SELECT [copied exact] FROM decimal_saved_query")&&query.next()&&qtFieldText(query.value(0),"DECIMAL_EXACT")=="9007199254740993.0001"&&!query.next());query.finish();
     reject("SELECT CDec('1') AS amount INTO decimal_computed FROM decimal_csv","decimal_computed",3251);
     reject("SELECT Sum(v) AS amount INTO decimal_sum FROM decimal_csv","decimal_sum",3251);
     reject("SELECT +v AS amount INTO decimal_unary FROM decimal_csv","decimal_unary",3251);
