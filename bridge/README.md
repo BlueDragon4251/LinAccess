@@ -134,3 +134,38 @@ It rejects contradictory, missing, ambiguous or mismatched evidence without
 changing the preserved original source. Existing section-link, type, grouping
 and pagination bounds still apply; successful recovery alone does not establish
 Access output equivalence.
+
+## Unified Access 2003 test handoff
+
+The standalone `Export-LinAccessHandoff.ps1` presents a multiple-file picker
+for explicitly selected test MDBs (include the linked database files, if
+available). Run in 32-bit Windows PowerShell with Access 11.0 installed:
+
+```powershell
+& "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File .\Export-LinAccessHandoff.ps1
+```
+
+The exporter verifies matching MDB and bridge hashes, uses copied databases
+with automation macros disabled, and gathers original MDB bytes, the full
+Bridge (form/report design, VBA, macro, SQL, query and report group metadata),
+read-only DAO table/field/index/relationship and startup inventories, linked
+source filenames, and the synthetic Access 11 reference result. Missing
+links and unreadable reference/Bridge items remain explicitly recorded.
+No database macros, original workflows, external connections or action
+queries are executed. This is not a guarantee of all future Access behavior.
+The existing helpers are fetched from a fixed revision and SHA-256 checked
+before execution.
+
+The verified ZIP is saved on the desktop under LinAccess-Handoff. Only select
+synthetic test databases, not personal/production data or credentials. The
+MDB can contain hidden data and saved connection information. The script
+skips public upload on detected external or credential-bearing connections;
+it does not claim to detect every possible credential or personal record.
+After reviewing the ZIP and explicitly confirming `PUBLIC TEST ONLY`, Git
+uses the existing authenticated Git client to push to the separate
+`fixtures/access2003-handoff` branch, preserving existing history and never
+force-pushing. No tokens are requested or stored by the script. Archives over
+90 MiB are split into ordered 45 MiB parts with SHA-256 manifest; no LFS.
+Use `-NoUpload` for local export only. A Git failure leaves the ZIP intact.
+`-SelfTest` verifies archive integrity and successive pushes to a disposable
+local bare Git repository without Access or a remote network.
