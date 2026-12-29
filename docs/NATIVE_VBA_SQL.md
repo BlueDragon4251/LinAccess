@@ -153,8 +153,11 @@ For exact Decimal output, a joined or owned saved-source query additionally requ
 column to be a proven direct field. Each Decimal source must have its own
 checked precision/scale and exact physical constraint. Missing or computed
 shape evidence refuses atomically, even for an empty result.
-The prior Currency/Date paths remain independent. Other properties
-are not copied. After every result field's physical metadata and intrinsic
+Proven owned native Currency REAL and canonical Date fields also preserve their
+intrinsic storage checks and are included in complete native schema ownership.
+Imported signed Currency ticks are never converted through REAL to grant
+native schema ownership; unproven Date storage retains the existing fallback.
+Other properties are not copied. After every result field's physical metadata and intrinsic
 constraint is proved, a fully typed result with valid native identifiers is
 registered as a new owned table with fresh nullable fields, empty default and
 validation expressions, and empty-string-capable Text/Memo. Ordinary native

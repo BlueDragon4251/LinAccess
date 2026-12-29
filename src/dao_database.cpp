@@ -201,6 +201,8 @@ MakeTableFieldStorage intrinsicMakeTableField(int code,int size,const QString& n
         const auto mapping=integer.value(code);
         return {mapping.first,mapping.second,column+" IS NULL OR (typeof("+column+")='integer' AND "+column+"=linaccess_jet_field_store('"+mapping.first+"',"+column+"))"};
     }
+    if(code==5)return {"REAL","CURRENCY",column+" IS NULL OR (typeof("+column+") IN ('integer','real') AND "+column+"=linaccess_jet_currency_store("+column+"))"};
+    if(code==8)return {"DATETIME","DATETIME",column+" IS NULL OR (typeof("+column+")='text' AND "+column+"=linaccess_jet_field_store('DATETIME',"+column+"))"};
     if(code==6)return {"SINGLE_REAL","SINGLE",column+" IS NULL OR (typeof("+column+") IN ('integer','real') AND "+column+"=linaccess_jet_field_store('SINGLE_REAL',"+column+"))"};
     if(code==7)return {"DOUBLE","DOUBLE",column+" IS NULL OR (typeof("+column+") IN ('integer','real') AND abs("+column+")<=1.7976931348623157e308)"};
     return {};
@@ -308,6 +310,7 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
                 field.insert("native_attributes",textual||source=="BLOB"?2:1);
                 field.insert("native_required",false);
                 if(textual)field.insert("native_allow_zero_length",true);
+                if(source=="DATETIME")field.insert("native_date_canonical",true);
                 owned.append(field);
             }
             const auto original=QJsonDocument(metadata).toJson(QJsonDocument::Compact);
@@ -793,6 +796,10 @@ QVector<MakeTableFieldStorage> makeTableDirectStorage(QSqlDatabase db,const Acce
             if(field.declaration.isEmpty())break;
             auto physical=column.physicalType;physical.remove(QRegularExpression("\\s+"));
             const auto code=column.sourceType;
+            // Do not convert imported signed Currency ticks to REAL, nor
+            // claim canonical Date metadata for an unproved legacy field.
+            if(code==5&&(!column.nativeAttributes||*column.nativeAttributes!=1||!column.required.has_value()||column.type!="CURRENCY_REAL"))break;
+            if(code==8&&(!column.nativeAttributes||*column.nativeAttributes!=1||!column.required.has_value()||!column.canonicalDate.value_or(false)))break;
             bool backing=physical==field.declaration;
             if(code==10)backing|=physical=="TEXT";
             else if(code>=1 && code<=4)backing|=physical=="INTEGER" || physical=="INT" || (code==1 && physical=="BOOL");
@@ -822,6 +829,8 @@ void verifyMadeNativeOwnership(QSqlDatabase db,const QString& table,const QJsonA
             ||!column.required.has_value()||*column.required||column.hasDefault||!column.validationRule.isEmpty()
             ||!column.validationText.isEmpty()
             ||column.sourceType<=0||column.generatorAttributes>=0
+            ||(column.sourceType==5&&column.type!="CURRENCY_REAL")
+            ||(column.sourceType==8&&!column.canonicalDate.value_or(false))
             ||((column.sourceType==10||column.sourceType==12)&&!column.allowZeroLength.value_or(false)))
             throw VbaRuntimeError(3251,"Native make-table fresh field properties are not proven");
     }
@@ -854,9 +863,9 @@ QMap<QString,QPair<int,int>> checkedDecimalStorage(QSqlDatabase db,const QString
     }
     return result;
 }
-// Decimal fields imported from Jet or produced by a checked SELECT INTO
-// have source precision/scale and exact CHECK storage, not DAO_NATIVE
-// field attributes. Accept that independent proof only for Decimal.
+// Imported or partially proven make-table Decimal fields can have exact
+// precision/scale and CHECK storage without DAO_NATIVE field attributes.
+// Accept that independent proof only for Decimal.
 QMap<QString,QPair<int,int>> checkedDecimalOperationShapes(QSqlDatabase db,const QString& table,const QVector<TableSchemaColumn>& schema) {
     bool any=false;for(const auto& field:schema)any|=field.sourceType==20||field.type=="DECIMAL_EXACT";
     if(!any)return {};

@@ -6284,7 +6284,37 @@ int main(int argc,char** argv) {
         assert(authored.exec("SELECT qty,label,enabled FROM authored_defaults") && authored.next());
         assert(authored.value(0).toInt()==7 && authored.value(1).toString()=="ui value" && authored.value(2).toInt()==-1); authored.finish();
         auto wizardTable=linaccess::makeDaoDatabase(db)->member("TableDefs",{linaccess::VbaValue::string("authored_defaults")}).object;assert(wizardTable->member("Fields",{linaccess::VbaValue::string("moment")}).object->member("DefaultValue",{}).asText()=="=#2026-11-08#");auto wizardMoney=wizardTable->member("Fields",{linaccess::VbaValue::string("wizard_currency")}).object;assert(wizardMoney->member("Type",{}).asNumber()==5 && wizardMoney->member("Size",{}).asNumber()==8);
-        assert(authored.exec("SELECT wizard_currency FROM authored_defaults") && authored.next() && linaccess::qtFieldValue(authored.value(0),"CURRENCY_REAL").currencyUnits==12345);authored.finish();wizardTable->member("Fields",{}).object->member("Delete",{linaccess::VbaValue::string("wizard_currency")});
+        assert(authored.exec("SELECT wizard_currency FROM authored_defaults") && authored.next() && linaccess::qtFieldValue(authored.value(0),"CURRENCY_REAL").currencyUnits==12345);authored.finish();
+        phase("before made-table GUI field design");
+        const auto makeDao=linaccess::makeDaoDatabase(db);
+        makeDao->member("Execute",{linaccess::VbaValue::string("SELECT label,qty,wizard_currency,moment INTO authored_make_design FROM authored_defaults")});
+        assert(linaccess::nativeFieldHasExactCurrencyStorage(db,"authored_make_design","wizard_currency")&&linaccess::nativeFieldHasCanonicalDateStorage(db,"authored_make_design","moment"));
+        QTimer::singleShot(0,&window,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-field-designer");
+            auto* list=dialog->findChild<QTableWidget*>("native-field-list");assert(list&&list->rowCount()==4);
+            auto select=[&](const QString& name){for(int row=0;row<list->rowCount();++row)if(list->item(row,0)->text()==name){list->setCurrentCell(row,0);return;}assert(false);};
+            dialog->findChild<QTabWidget*>("native-field-editor-tabs")->setCurrentIndex(1);
+            auto* def=dialog->findChild<QLineEdit*>("native-field-property-default");
+            auto* save=dialog->findChild<QPushButton*>("native-field-property-save");
+            select("label");auto* size=dialog->findChild<QSpinBox*>("native-field-property-size");
+            assert(size->isEnabled()&&size->value()==12&&def->isEnabled()&&def->text().isEmpty());
+            assert(!dialog->findChild<QCheckBox*>("native-field-property-required")->isChecked());
+            size->setValue(16);def->setText("\"copy value\"");dialog->findChild<QCheckBox*>("native-field-property-required")->setChecked(true);save->click();
+            assert(size->value()==16&&def->text()=="\"copy value\"");
+            select("wizard_currency");assert(def->isEnabled()&&def->text().isEmpty()&&list->item(list->currentRow(),1)->text().contains("Währung"));
+            def->setText("2.3456");save->click();assert(def->text()=="2.3456");
+            select("moment");assert(def->isEnabled()&&def->text().isEmpty());
+            def->setText("=#2026-12-29#");save->click();assert(def->text()=="=#2026-12-29#");
+            dialog->reject();
+        });linaccess::editNativeFields(&window,db,"authored_make_design");
+        auto madeDesign=makeDao->member("TableDefs",{linaccess::VbaValue::string("authored_make_design")}).object;
+        assert(madeDesign->member("Fields",{linaccess::VbaValue::string("label")}).object->member("Size",{}).asNumber()==16);
+        makeDao->member("Execute",{linaccess::VbaValue::string("INSERT INTO authored_make_design DEFAULT VALUES")});
+        assert(authored.exec("SELECT label,qty,wizard_currency,moment FROM authored_make_design ORDER BY rowid")&&authored.next()&&authored.value(0).toString()=="ui value"&&authored.value(1).toInt()==7&&linaccess::qtFieldValue(authored.value(2),"CURRENCY_REAL").currencyUnits==12345&&authored.value(3).toString()=="2026-11-08 00:00:00");
+        assert(authored.next()&&authored.value(0).toString()=="copy value"&&authored.value(1).isNull()&&linaccess::qtFieldValue(authored.value(2),"CURRENCY_REAL").currencyUnits==23456&&authored.value(3).toString()=="2026-12-29 00:00:00"&&!authored.next());authored.finish();
+        makeDao->member("Execute",{linaccess::VbaValue::string("DROP TABLE authored_make_design")});
+        phase("made-table currency date design");
+        wizardTable->member("Fields",{}).object->member("Delete",{linaccess::VbaValue::string("wizard_currency")});
         assert(linaccess::jetLongAccessColumns(db,"authored_defaults").contains("id"));
         assert(authored.exec("SELECT sample FROM authored_defaults") && authored.next() && authored.value(0).toDouble()==static_cast<double>(0.1f));authored.finish();assert(authored.exec("SELECT moment FROM authored_defaults") && authored.next() && authored.value(0).toString()=="2026-11-08 00:00:00");authored.finish();
         {linaccess::AccessTableModel model(nullptr,db);model.setTable("authored_defaults");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());const auto cell=model.index(0,model.fieldIndex("sample"));assert(model.setData(cell,"0.2") && !model.setData(cell,"1e40"));assert(model.submitTransactionally());}

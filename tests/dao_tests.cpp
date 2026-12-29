@@ -4363,6 +4363,41 @@ void testMakeTableDirectFieldStorage() {
     detachedMake->member("Parameters",{VbaValue::string("maximum")}).object->assign("Value",VbaValue::longInteger(0));
     detachedMake->member("Execute",{});assert(detachedMake->member("RecordsAffected",{}).asNumber()==0);checkSaved("DetachedSavedCopy","EmptyLabel",5);
     fails([&]{run("INSERT INTO FreshDirectCopy(LabelCopy) VALUES('12345678')");},3163);
+    // Native exact Currency REAL and canonical Date can be authored in
+    // a made table without copying their source defaults or constraints.
+    auto moneyDate=dao->member("CreateTableDef",{VbaValue::string("MoneyDateSource")}).object;
+    for(const auto& [name,type]:std::vector<std::pair<QString,int>>{{"Label",10},{"Money",5},{"Stamp",8}}) {
+        std::vector<VbaValue> args{VbaValue::string(name.toStdString()),VbaValue::integer(type)};
+        if(type==10)args.push_back(VbaValue::longInteger(8));
+        auto field=moneyDate->member("CreateField",args).object;
+        if(type==5)field->assign("DefaultValue",VbaValue::string("1.2345"));
+        if(type==8)field->assign("DefaultValue",VbaValue::string("=#2026-12-29#"));
+        moneyDate->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(moneyDate)});
+    run("INSERT INTO MoneyDateSource VALUES('source',1.2345,#2026-12-29 12:34:56#)");
+    run("SELECT Label,Money,Stamp INTO MadeMoneyDate FROM MoneyDateSource");
+    assert(nativeFieldHasExactCurrencyStorage(db,"MadeMoneyDate","Money")&&nativeFieldHasCanonicalDateStorage(db,"MadeMoneyDate","Stamp"));
+    auto made=dao->member("TableDefs",{VbaValue::string("MadeMoneyDate")}).object;
+    auto money=made->member("Fields",{VbaValue::string("Money")}).object;auto stamp=made->member("Fields",{VbaValue::string("Stamp")}).object;
+    assert(money->member("Type",{}).asNumber()==5&&money->member("Size",{}).asNumber()==8&&money->member("DefaultValue",{}).asText().empty());
+    assert(stamp->member("Type",{}).asNumber()==8&&stamp->member("Size",{}).asNumber()==8&&stamp->member("DefaultValue",{}).asText().empty());
+    money->assign("DefaultValue",VbaValue::string("2.3456"));
+    stamp=made->member("Fields",{VbaValue::string("Stamp")}).object;stamp->assign("DefaultValue",VbaValue::string("=#2027-01-03#"));
+    run("INSERT INTO MadeMoneyDate DEFAULT VALUES");
+    assert(q.exec("SELECT Label,Money,Stamp FROM MadeMoneyDate ORDER BY rowid")&&q.next()&&q.value(0).toString()=="source"&&currencyFromRealStorage(q.value(1).toDouble()).currencyUnits==12345&&q.value(2).toString()=="2026-12-29 12:34:56"&&q.next()&&q.value(0).isNull()&&currencyFromRealStorage(q.value(1).toDouble()).currencyUnits==23456&&q.value(2).toString()=="2027-01-03 00:00:00"&&!q.next());q.finish();
+    assert(!q.exec("INSERT INTO MadeMoneyDate(Money) VALUES(1.23456)"));q.finish();
+    assert(!q.exec("INSERT INTO MadeMoneyDate(Stamp) VALUES('2027-01-03')"));q.finish();
+    assert(q.exec("SELECT Label,Money,Stamp FROM MoneyDateSource")&&q.next()&&q.value(0).toString()=="source"&&currencyFromRealStorage(q.value(1).toDouble()).currencyUnits==12345&&q.value(2).toString()=="2026-12-29 12:34:56"&&!q.next());q.finish();
+    // Legacy/native imported signed tick storage cannot be promoted by
+    // converting exact high integers through binary floating-point.
+    assert(q.exec("CREATE TABLE TickSource(v CURRENCY_TICKS CHECK(v IS NULL OR typeof(v)='integer'))"));
+    assert(q.exec("INSERT INTO TickSource VALUES(9223372036854775807)"));
+    assert(q.prepare("INSERT INTO _la_table_schema VALUES('TickSource',?)"));
+    q.addBindValue(QJsonDocument(QJsonArray{QJsonObject{{"name","v"},{"source_type","CURRENCY"},{"source_origin","MDBTOOLS_MYSQL"}}}).toJson(QJsonDocument::Compact));assert(q.exec());q.finish();
+    run("SELECT v INTO TickCopy FROM TickSource");
+    assert(q.exec("SELECT v,typeof(v) FROM TickCopy")&&q.next()&&q.value(0).toLongLong()==std::numeric_limits<qint64>::max()&&q.value(1).toString()=="integer");q.finish();
+    assert(!nativeFieldHasExactCurrencyStorage(db,"TickCopy","v"));
     db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");checkSaved("SavedSourceCopy","CopyLabel",7);checkSaved("EmptySavedCopy","EmptyLabel",7);checkSaved("ChangedSavedCopy","CopyLabel",5);checkSaved("RefreshedSavedCopy","CopyLabel",7);checkSaved("RepairedViewCopy","CopyLabel",5);checkSaved("FreshDirectCopy","LabelCopy",7);checkSaved("DetachedSavedCopy","EmptyLabel",5);
     assert(localField("LocalLabel")->member("Size",{}).asNumber()==8&&localField("LocalLabel")->member("Required",{}).truthy()&&editable()->member("Indexes",{}).object->member("Count",{}).asNumber()==1);
     assert(sourceDigest()==original);
