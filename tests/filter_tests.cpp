@@ -1,6 +1,8 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
+#include "dao_database.hpp"
+#include <QApplication>
 #include <QLineEdit>
 #include <QCheckBox>
 #include <QComboBox>
@@ -102,6 +104,85 @@ End Sub
     assert(emptySavedForm.findChild<QComboBox*>("access-record-selector")->count()==4);
     assert(emptySavedForm.close());
 
+    // Access 11 keeps saved Filter text inactive on a form unless an
+    // actual opening event applies it. OrderByOn is independent.
+    auto originalView=definition;originalView.replace("OnCurrent =\"[Event Procedure]\"\nBeforeUpdate =\"[Event Procedure]\"\n","");
+    originalView.replace("RecordSource =\"items\"\n","RecordSource =\"items\"\nFilter =\"[id]=2\"\nOrderBy =\"id DESC\"\nOrderByOn =-1\n");
+    {
+        AccessFormPreview original("Access 2003 saved filter",originalView,{},db);
+        auto root=makePreviewFormObject(original),rows=root->member("Recordset",{}).object;
+        assert(original.hasDataSource()&&root->member("Filter",{}).asText()=="[id]=2"&&!root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy());
+        assert(rows->member("RecordCount",{}).asNumber()==3&&rows->item("id").asNumber()==3);assert(original.close());
+    }
+    auto onOpenView=originalView;onOpenView.replace("Begin Form\n","Begin Form\nOnOpen =\"[Event Procedure]\"\nOnLoad =\"[Event Procedure]\"\nOnCurrent =\"[Event Procedure]\"\n");
+    {
+        const QByteArray startup=R"VBA(Private Sub Form_Open(Cancel As Integer)
+DoCmd.ApplyFilter WhereCondition:=Me.Filter
+CurrentDb.Execute "INSERT INTO events VALUES('open_filter')"
+End Sub
+Private Sub Form_Load()
+If Me.Recordset.RecordCount<>1 Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO events VALUES('load_filter')"
+End Sub
+Private Sub Form_Current()
+If Me.Recordset!id<>2 Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO events VALUES('current_filter')"
+End Sub
+)VBA";
+        AccessFormPreview original("Access 2003 OnOpen filter",onOpenView,startup,db);auto root=makePreviewFormObject(original),rows=root->member("Recordset",{}).object;
+        assert(original.hasDataSource()&&root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&rows->member("RecordCount",{}).asNumber()==1&&rows->item("id").asNumber()==2);
+        for(const auto* phase:{"OnOpen","OnLoad","OnCurrent"})assert(original.eventResult(phase)&&original.eventResult(phase)->status==linaccess::VbaExecutionStatus::Completed);
+        assert(query.exec("SELECT name FROM events WHERE name IN ('open_filter','load_filter','current_filter') ORDER BY rowid")&&query.next()&&query.value(0).toString()=="open_filter"&&query.next()&&query.value(0).toString()=="load_filter"&&query.next()&&query.value(0).toString()=="current_filter"&&!query.next());query.finish();assert(original.close());
+    }
+    const auto storeQuery=[&](const QString& name,const QByteArray& source){query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('query',?,?)");query.addBindValue(name);query.addBindValue(source);assert(query.exec());query.finish();};
+    storeQuery("NamedImportedFilter","SELECT [items].* FROM [items] WHERE (([items].[id]) >= 2);");
+    storeQuery("NamedPartial","SELECT id FROM items WHERE id=2");
+    storeQuery("NamedOrder","SELECT * FROM items WHERE id>=2 ORDER BY id DESC");
+    storeQuery("NamedAction","DELETE FROM items WHERE id=2");
+    assert(query.exec("CREATE TABLE unrelated(id INTEGER PRIMARY KEY,amount REAL,label TEXT,stamp TEXT)"));query.finish();
+    storeQuery("NamedOther","SELECT * FROM unrelated WHERE id=2");
+    auto dao=linaccess::makeDaoDatabase(db);
+    const auto nativeQuery=dao->member("CreateQueryDef",{linaccess::VbaValue::string("Named Native Filter"),linaccess::VbaValue::string("SELECT * FROM items WHERE stamp>=#1/1/2004# AND label <> 'first'")}).object;
+    auto namedView=originalView;namedView.replace("Begin Form\n","Begin Form\nOnOpen =\"[Event Procedure]\"\nBeforeUpdate =\"[Event Procedure]\"\n");
+    const QByteArray namedCode=R"VBA(Private Sub Form_Open(Cancel As Integer)
+DoCmd.ApplyFilter FilterName:="NamedImportedFilter", WhereCondition:="id=2"
+End Sub
+Sub NamedOnly()
+DoCmd.ApplyFilter "Named Native Filter"
+End Sub
+Sub NamedInvalid(q As String)
+DoCmd.ApplyFilter FilterName:=q
+End Sub
+Private Sub Form_BeforeUpdate(Cancel As Integer)
+If Me.Tag = "switch" Then CurrentDb.QueryDefs("Named Native Filter").SQL="SELECT * FROM items WHERE id=1"
+End Sub
+)VBA";
+    {
+        AccessFormPreview namedForm("Named Access filter",namedView,namedCode,db);namedForm.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(namedForm),rows=root->member("Recordset",{}).object;
+        assert(namedForm.eventResult("OnOpen")&&namedForm.eventResult("OnOpen")->status==linaccess::VbaExecutionStatus::Completed&&namedForm.hasDataSource()&&rows->member("RecordCount",{}).asNumber()==1&&rows->item("id").asNumber()==2);
+        auto commands=makePreviewApplicationObject(namedForm)->member("DoCmd",{}).object;
+        std::vector<linaccess::VbaValue> noneArgs;
+        assert(namedForm.executeProcedure("NamedOnly",noneArgs).status==linaccess::VbaExecutionStatus::Completed);
+        assert(rows->member("RecordCount",{}).asNumber()==2&&root->member("OrderByOn",{}).truthy());rows->member("MoveFirst",{});assert(rows->item("id").asNumber()==3);
+        commands->member("ApplyFilter",{linaccess::VbaValue::string("NamedImportedFilter"),linaccess::VbaValue::string("id=2")});assert(rows->member("RecordCount",{}).asNumber()==1&&rows->item("id").asNumber()==2);
+        const auto retained=root->member("Filter",{}).asText();
+        for(const auto* name:{"NamedPartial","NamedOrder","NamedAction","NamedOther","NoSuchFilter"}){
+            std::vector<linaccess::VbaValue> badArgs{linaccess::VbaValue::string(name)};const auto result=namedForm.executeProcedure("NamedInvalid",badArgs);
+            assert(result.status==linaccess::VbaExecutionStatus::Error&&root->member("Filter",{}).asText()==retained&&rows->member("RecordCount",{}).asNumber()==1&&rows->item("id").asNumber()==2);
+        }
+        // BeforeUpdate is a real callback that changes the saved filter
+        // during the pending filter action. Never commit a stale selection.
+        root->assign("Tag",linaccess::VbaValue::string("switch"));root->member("Controls",{linaccess::VbaValue::string("amount")}).object->assign("Value",linaccess::VbaValue::numeric(5));
+        const auto result=namedForm.executeProcedure("NamedOnly",noneArgs);
+        assert(result.status==linaccess::VbaExecutionStatus::Error&&result.errorNumber==3420&&root->member("Filter",{}).asText()==retained&&rows->member("RecordCount",{}).asNumber()==1&&rows->item("id").asNumber()==2);
+        assert(query.exec("SELECT amount FROM items WHERE id=2")&&query.next()&&query.value(0).toDouble()==5);query.finish();
+        nativeQuery->assign("SQL",linaccess::VbaValue::string("SELECT * FROM items WHERE stamp>=#1/1/2004# AND label <> 'first'"));
+        root->assign("Tag",linaccess::VbaValue::string(""));assert(namedForm.executeProcedure("NamedOnly",noneArgs).status==linaccess::VbaExecutionStatus::Completed&&rows->member("RecordCount",{}).asNumber()==2);
+        assert(namedForm.close());
+        // Restore the original synthetic value required by later tests.
+        assert(query.exec("UPDATE items SET amount=4 WHERE id=2"));query.finish();
+    }
 
     auto queryDefinition=definition; queryDefinition.replace("RecordSource =\"items\"","RecordSource =\"SELECT id,amount,label,stamp FROM items\"");
     AccessFormPreview readonly("query filter",queryDefinition,code,db);

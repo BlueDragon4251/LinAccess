@@ -3653,7 +3653,7 @@ void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
     if(opened_ && initialCurrentDispatched_) (void)formEvent("OnCurrent","Form_Current");
 }
 
-void AccessFormPreview::setFilterState(const QString& filter,bool enabled) {
+void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof) {
     if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(enabled && layout_.nativeQueryUpdateOnly &&
        (!linaccess::nativeFormCompleteProjection(db_,layout_.recordSource.trimmed())||
@@ -3670,6 +3670,7 @@ void AccessFormPreview::setFilterState(const QString& filter,bool enabled) {
         if (enabled && layout_.recordSource.trimmed().isEmpty()) throw linaccess::VbaRuntimeError(3078,"Filter record source unavailable");
         QScopedValueRollback<bool> changing(changingFilter_,true);
         if (!saveRecord()) throw linaccess::VbaRuntimeError(2501,"Filter change cancelled");
+        if(afterSaveProof)afterSaveProof();
         const auto oldFilter=filter_; const bool oldEnabled=filterOn_; const auto oldIndex=currentRecordIndex_;
         const auto oldId=oldIndex>0 && oldIndex<=rowIds_.size() ? rowIds_[oldIndex-1] : QVariant{};
         filter_=filter; filterOn_=enabled; loadRecords();

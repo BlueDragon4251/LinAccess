@@ -117,7 +117,7 @@ private:
     void buildControls(QWidget* canvas);
     void loadRecords();
     void refreshExistingRecords(bool currentOnly=false);
-    void setFilterState(const QString& filter,bool enabled);
+    void setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof={});
     void setDataEntryState(bool enabled);
     void setRecordsetTypeState(int mode);
     void setAdditionPolicy(bool enabled);

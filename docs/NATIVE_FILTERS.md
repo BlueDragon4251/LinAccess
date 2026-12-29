@@ -72,3 +72,39 @@ Local mainwindow_documents (27.82 s), access_2003_layouts (22.98 s), and an
 independent persisted-project check passed. Full Access 2003 property/event
 parity, advanced parameterized filtering and arbitrary saved criteria remain
 open.
+
+## Access 2003 opening behavior and named ApplyFilter
+
+Access 11's [Filter property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195885(v=office.11))
+loads saved form criteria without applying them automatically. Its
+[FilterOn property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195884(v=office.11))
+documents explicit activation through an opening event. The separate
+[OrderByOn property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173174(v=office.11))
+can apply the saved sort on open. The existing LinAccess-native designer
+startup filter is an explicit native convenience, not an Access 2003
+saved Filter behavior. No filter activation is inferred from imported
+Filter text alone. Actual form tests verify three initially visible rows
+with the saved sort active, then `Form_Open` ApplyFilter, Load and
+Current in order with the one filtered record.
+
+The Access 2003 [DoCmd.ApplyFilter](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa212248(v=office.11))
+FilterName argument now accepts a scoped existing saved SELECT query for
+a direct form's same physical keyed table. The original source must be
+a complete `SELECT *` or qualified `table.*` projection with a WHERE,
+without original sorting, aliases, joins, parameters or actions. The
+raw Jet predicate is recovered by the existing tokenizer; only proven
+physical field qualifiers are removed, and the original and rebuilt
+compiled predicates must match. Date literals retain their Jet meaning.
+WhereCondition, when supplied, is combined as a parenthesized AND with
+the named condition. The checked named source and target are verified
+again after record saving, before the filter is applied.
+
+Actual form VBA uses a saved imported query during OnOpen and a native
+DAO QueryDef through named-only and combined calls. The tested date
+predicate, qualifiers and independent sort retain the real rows.
+Partial, sorted, unrelated, action and missing named sources refuse
+without changing the active filter. Real BeforeUpdate changing the
+named QueryDef refuses the stale filter with error 3420 after the
+approved record save, preserving the previous filter. Named filters
+on datasheets, query-backed forms, reports, and broader saved-query
+grammar remain separate; no Access 11 oracle claim.

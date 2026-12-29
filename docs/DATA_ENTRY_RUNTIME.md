@@ -212,9 +212,12 @@ through both Edit and Requery; restoring its original SQL recovers
 only the committed original entry. Original rows and the coincidental
 other-table row remain unchanged. No Access 11 session oracle claim.
 
-## Saved start filter and sort in the form designer
+## Native LinAccess saved start filter and sort in the form designer
 
-The native designer and stored-form loader now accept active startup filter
+The explicit native LinAccess startup filter is a convenience, not the
+Access 2003 behavior of saved Filter text (which is loaded but inactive
+until explicitly applied). The native designer and stored-form loader
+now accept active startup filter
 and sort together with editable DataEntry when the underlying source is a
 verified complete keyed physical table or its complete unfiltered,
 unparameterized query. A shared proof independently validates the actual

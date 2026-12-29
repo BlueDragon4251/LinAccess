@@ -86,6 +86,8 @@ QString accessLikePattern(const QString& value);
 std::optional<QStringList> nativeSelectSourceReferences(const QString& source);
 // Checked single predicate compiled through the Jet adapter, without extra clauses.
 QString accessWhereClause(const QString& criteria);
+// Recover a checked original Jet WHERE from a complete same-table saved filter.
+QString checkedAccessNamedFilter(QSqlDatabase db,const QString& source,const QString& expectedTable);
 // Bounded scalar domain expression; no clauses, aggregates or unregistered calls.
 QString accessScalarDomainExpression(const QString& expression,bool deterministicOnly=false);
 AccessQueryPlan compileAccessQuery(const QString& source);

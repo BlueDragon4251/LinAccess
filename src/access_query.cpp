@@ -4444,6 +4444,64 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
     if(projection) *projection=mapped;
     return table;
 }
+QString checkedAccessNamedFilter(QSqlDatabase db,const QString& source,const QString& expectedTable) {
+    // A named filter is not a new RecordSource. Accept an exact direct
+    // SELECT [table].* FROM table WHERE ... with an independently checked
+    // unshadowed physical projection. Do not feed translated SQLite
+    // predicates back into the Jet compiler (LIKE/date/Currency can differ).
+    if(source.isEmpty()||source.size()>32768||expectedTable.isEmpty())
+        throw VbaRuntimeError(3251,"Named filter requires a bounded same-table selection");
+    auto tokens=tokenize(source);normalizeRelationNames(tokens);
+    if(!tokens.isEmpty()&&symbol(tokens.last(),";"))tokens.removeLast();
+    if(tokens.size()<6||tokens.size()>4096)throw VbaRuntimeError(3251,"Named filter query shape is unsupported");
+    const auto word=[&](qsizetype i,const char* value){return i<tokens.size()&&tokens[i].kind==Token::Word&&tokens[i].value.compare(value,Qt::CaseInsensitive)==0;};
+    const auto name=[](const Token& token){return token.kind==Token::Word||token.kind==Token::Identifier;};
+    const auto ascii=[](QString text){for(auto& ch:text)if(ch>=QChar('A')&&ch<=QChar('Z'))ch=QChar(ch.unicode()+32);return text;};
+    if(!word(0,"SELECT"))throw VbaRuntimeError(3251,"Named filter must be a SELECT query");
+    qsizetype i=1;QString qualifier;
+    if(i+2<tokens.size()&&name(tokens[i])&&symbol(tokens[i+1],".")&&symbol(tokens[i+2],"*")){qualifier=tokens[i].value;i+=3;}
+    else if(symbol(tokens[i],"*"))++i;
+    else throw VbaRuntimeError(3251,"Named filter requires the full physical projection");
+    if(!word(i++,"FROM")||i>=tokens.size()||!name(tokens[i]))throw VbaRuntimeError(3251,"Named filter requires its original table");
+    const auto requested=tokens[i++].value;
+    if(ascii(requested)!=ascii(expectedTable)||(!qualifier.isEmpty()&&ascii(qualifier)!=ascii(requested))||!word(i++,"WHERE")||i>=tokens.size())
+        throw VbaRuntimeError(3251,"Named filter must select the current physical table with a WHERE condition");
+    QString originalPredicate;QVector<QPair<int,Qt::SortOrder>> originalOrder;QVector<AccessQueryColumn> originalProjection;
+    const auto table=editableAccessQueryTable(db,source,&originalPredicate,&originalOrder,&originalProjection);
+    const auto schema=db.record(table);
+    const auto complete=[&](const QVector<AccessQueryColumn>& projection){if(projection.size()!=schema.count())return false;for(int at=0;at<projection.size();++at)if(projection[at].column!=at||!projection[at].alias.isEmpty())return false;return true;};
+    if(ascii(table)!=ascii(expectedTable)||originalPredicate.isEmpty()||!originalOrder.isEmpty()||!complete(originalProjection))
+        throw VbaRuntimeError(3251,"Named filter requires the verified complete unsorted projection");
+    const auto unqualify=[&](QVector<Token> predicate){
+        QVector<Token> result;
+        for(qsizetype at=0;at<predicate.size();++at){
+            if(name(predicate[at])&&at+2<predicate.size()&&symbol(predicate[at+1],".")){
+                if(ascii(predicate[at].value)!=ascii(table)||!name(predicate[at+2]))throw VbaRuntimeError(3251,"Named filter field qualifier is unsupported");
+                int column=-1;for(int field=0;field<schema.count();++field)if(ascii(schema.fieldName(field))==ascii(predicate[at+2].value))column=field;
+                if(column<0)throw VbaRuntimeError(3251,"Named filter field qualifier is unavailable");
+                // Retain the original token spelling/type where possible;
+                // qualifiers are removed only for this proven actual field.
+                result.append(predicate[at+2]);at+=2;
+            }else result.append(predicate[at]);
+        }
+        return result;
+    };
+    auto predicate=unqualify(tokens.mid(i));QStringList text;
+    for(const auto& token:predicate){
+        if(symbol(token,";"))throw VbaRuntimeError(3251,"Named filter contains extra statements");
+        text.append(token.dateLiteral?"#"+token.value+"#":renderJetTokens({token}));
+    }
+    const auto criteria=text.join(' ');if(criteria.isEmpty())throw VbaRuntimeError(3251,"Named filter condition unavailable");
+    (void)accessWhereClause(criteria);
+    auto quoted=table;quoted.replace(']',"]]");
+    QString checkedPredicate;QVector<AccessQueryColumn> checkedProjection;QVector<QPair<int,Qt::SortOrder>> checkedOrder;
+    const auto checkedTable=editableAccessQueryTable(db,"SELECT * FROM ["+quoted+"] WHERE "+criteria,&checkedPredicate,&checkedOrder,&checkedProjection);
+    const auto canonicalPredicate=[&](const QString& sql){return renderJetTokens(unqualify(tokenize(sql,true)));};
+    if(checkedTable!=table||!complete(checkedProjection)||!checkedOrder.isEmpty()||
+       !equivalentNativeSchemaSql(canonicalPredicate(originalPredicate),canonicalPredicate(checkedPredicate)))
+        throw VbaRuntimeError(3251,"Named filter predicate could not be preserved");
+    return criteria;
+}
 void AccessQueryModel::executeFiltered(QSqlDatabase db,const QString& source,const QMap<QString,QVariant>& parameters,const QString& criteria) {
     const auto plan=filterAccessQueryPlan(db,compileAccessQuery(source),criteria);auto result=executeAccessQueryPlan(db,plan,bindAccessQueryParameters(plan,parameters));
     beginResetModel();result_=std::move(result);endResetModel();

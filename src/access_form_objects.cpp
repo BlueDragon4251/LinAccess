@@ -1906,9 +1906,23 @@ public:
         auto& preview=checked();const auto aliases=linaccess::projectVbaEnumAliases(preview.db_);return linaccess::nativeVbaPropertySignature(preview.vba_.toUtf8().toStdString(),name,reference ? linaccess::VbaPropertyAccess::Set : linaccess::VbaPropertyAccess::Let,true,&aliases);
     }
     bool isNativeType(std::string_view type) const override { return type==(report_ ? "access.report" : "access.form"); }
-    void applyNativeFilter(const QString& criteria,bool clear) {
+    void applyNativeFilter(const QString& criteria,bool clear,const QString& named={}) {
         auto& preview=checked();if(report_ && (clear || preview.property("la_bound_event_name").toString().compare("report_open",Qt::CaseInsensitive)!=0)) throw linaccess::VbaRuntimeError(2046,"Report filters require the actual Open event");
-        preview.setFilterState(clear ? preview.filter_ : criteria,!clear);(void)checked();
+        if(named.trimmed().isEmpty()){preview.setFilterState(clear ? preview.filter_ : criteria,!clear);(void)checked();return;}
+        if(clear||report_||preview.linkedSubform_||preview.layout_.nativeQueryUpdateOnly||!preview.dataSourceAvailable_)
+            throw linaccess::VbaRuntimeError(3251,"Named filters initially require a direct physical form source");
+        const auto target=preview.layout_.recordSource.trimmed();
+        const auto original=linaccess::accessQuerySource(preview.db_,named);
+        const auto namedCriteria=linaccess::checkedAccessNamedFilter(preview.db_,original,target);
+        const auto combined=criteria.isEmpty()?namedCriteria:"("+namedCriteria+") AND ("+criteria+")";
+        (void)linaccess::accessWhereClause(combined);
+        preview.setFilterState(combined,true,[this,target,named,original,namedCriteria]{
+            auto& current=checked();
+            if(current.layout_.recordSource.trimmed()!=target||linaccess::accessQuerySource(current.db_,named)!=original||
+               linaccess::checkedAccessNamedFilter(current.db_,original,target)!=namedCriteria)
+                throw linaccess::VbaRuntimeError(3420,"Named filter or form source changed during validation");
+        });
+        (void)checked();
     }
     linaccess::VbaValue defaultMember(const std::vector<linaccess::VbaValue>& args,bool reference) override {
         if (args.size()!=1) throw linaccess::VbaRuntimeError(450,"Form default member requires one control");
@@ -3240,12 +3254,13 @@ linaccess::VbaValue nativeProjectRepaintObject(QSqlDatabase database,QWidget* ow
 linaccess::VbaValue nativeProjectApplyFilter(QSqlDatabase database,QWidget* owner,const std::vector<linaccess::VbaValue>& args,bool clear,AccessFormPreview* caller) {
     using linaccess::VbaValue;using linaccess::VbaRuntimeError;auto guard=nativeDocumentProjectGuard(database,owner);guard();if(args.size()>(clear ? 0 : 2)) throw VbaRuntimeError(450,"Invalid filter command argument count");
     const auto argument=[&](std::size_t index) {if(index>=args.size() || args[index].kind==VbaValue::Kind::Missing || args[index].kind==VbaValue::Kind::Empty) return QString{};if(args[index].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Invalid Null filter argument");return QString::fromStdString(linaccess::coerceVbaModuleValue(args[index],"string").asText());};
-    const auto named=argument(0);const auto criteria=argument(1).trimmed();if(!named.trimmed().isEmpty()) throw VbaRuntimeError(3251,"Saved named filters are not implemented");if(!clear && criteria.isEmpty()) throw VbaRuntimeError(5,"ApplyFilter requires a filter condition");(void)linaccess::accessWhereClause(criteria);
+    const auto named=argument(0);const auto criteria=argument(1).trimmed();if(!clear && criteria.isEmpty()&&named.trimmed().isEmpty()) throw VbaRuntimeError(5,"ApplyFilter requires a filter name or condition");(void)linaccess::accessWhereClause(criteria);
     enterNativeUiExecution();const auto leave=qScopeGuard([] {leaveNativeUiExecution();});QPointer<AccessFormPreview> selected;
     if(caller && caller->property("la_bound_event_name").toString().endsWith("_Open",Qt::CaseInsensitive)) selected=caller;
     if(!selected) for(const auto& document:nativeLoadedProjectDocuments(database,owner)) if(document && document==activePreviewDocument()) selected=document;
     if(!selected && caller && !AccessFormPreview::databaseWindowActive()) selected=caller;
-    if(selected) {auto form=std::dynamic_pointer_cast<PreviewFormObject>(makePreviewFormObject(*selected));if(!form) throw VbaRuntimeError(2450,"Native filter document is unavailable");form->applyNativeFilter(criteria,clear);guard();return VbaValue::empty();}
+    if(selected) {auto form=std::dynamic_pointer_cast<PreviewFormObject>(makePreviewFormObject(*selected));if(!form) throw VbaRuntimeError(2450,"Native filter document is unavailable");form->applyNativeFilter(criteria,clear,named);guard();return VbaValue::empty();}
+    if(!named.trimmed().isEmpty())throw VbaRuntimeError(3251,"Named filter requires an actual direct form");
     QWidget* project=nullptr;for(auto* widget=owner;widget;widget=widget->parentWidget()) if(qobject_cast<QMainWindow*>(widget)) {project=widget;break;}
     QVariantMap result;if(!project || project->metaObject()->indexOfMethod("filterDatasheet(QString,bool)")<0 || !QMetaObject::invokeMethod(project,"filterDatasheet",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QString,criteria),Q_ARG(bool,clear))) throw VbaRuntimeError(2046,"No actual native filter context");if(const int error=result.value("error").toInt()) throw VbaRuntimeError(error,result.value("description").toString().toStdString());guard();return VbaValue::empty();
 }
