@@ -3,6 +3,7 @@
 #include "dao_database.hpp"
 #include "native_standard_module_host.hpp"
 #include "native_macro_storage.hpp"
+#include "native_form_options.hpp"
 #include <QJsonDocument>
 #include <QMainWindow>
 #include <iostream>
@@ -411,7 +412,23 @@ End Sub
         entry=locate("CallerEntryForm");entryRoot=makePreviewFormObject(*entry);live=entryRoot->member("Recordset",{}).object;
         assert(live->member("RecordCount",{}).asNumber()==0);
         entryRoot->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==5);
-        assert(entry->close()&&caller.close());
+        assert(entry->close());
+        // The same caller-named predicate can initialize a complete
+        // native unfiltered query entry session without exposing old rows.
+        store("query","CallerEntryQuery","SELECT * FROM named_form_rows ORDER BY id DESC");
+        const QJsonObject queryEntryDefinition{{"table","CallerEntryQuery"},{"fields",QJsonArray{"id","value","stamp"}},
+            {"form_options",linaccess::NativeFormOptions{true,true,true,false}.definition()}};
+        assert(query.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('form','CallerQueryEntryForm',?)"));
+        query.addBindValue(QJsonDocument(queryEntryDefinition).toJson(QJsonDocument::Compact));assert(query.exec());query.finish();
+        commands->member("OpenForm",{VbaValue::string("CallerQueryEntryForm"),VbaValue::integer(0),VbaValue::string("CallerEntryFilter"),VbaValue::missing(),VbaValue::integer(0)});
+        auto queryEntry=locate("CallerQueryEntryForm");auto queryRoot=makePreviewFormObject(*queryEntry),queryRows=queryRoot->member("Recordset",{}).object;
+        assert(queryRoot->member("DataEntry",{}).truthy()&&queryRoot->member("FilterOn",{}).truthy()&&queryRows->member("RecordCount",{}).asNumber()==0);
+        queryRows->member("AddNew",{});queryRows->assignItem("value",VbaValue::string("query entry"));queryRows->member("Update",{});
+        queryRows->assign("Bookmark",queryRows->member("LastModified",{}));assert(queryRows->item("value").asText()=="query entry");
+        queryRows->member("AddNew",{});queryRows->assignItem("value",VbaValue::string("excluded"));
+        outside=0;try{queryRows->member("Update",{});}catch(const linaccess::VbaRuntimeError& error){outside=error.number;}
+        assert(outside==3251);queryRows->member("CancelUpdate",{});queryRoot->member("Requery",{});assert(queryRows->member("RecordCount",{}).asNumber()==1);
+        assert(queryEntry->close()&&caller.close());
         assert(query.exec("SELECT value FROM named_form_other WHERE id=2")&&query.next()&&query.value(0).toString()=="unrelated");query.finish();
     }
 }

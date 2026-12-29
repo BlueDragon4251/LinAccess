@@ -405,11 +405,24 @@ End Sub
         };
         const QString source="SELECT * FROM query_form_probe WHERE active=1 ORDER BY id DESC";
         definitionSql(source);
+        const auto storeQuery=[&](const QString& name,const QString& sqlText){
+            assert(query.prepare("INSERT OR REPLACE INTO _la_objects VALUES('query',?,?)"));
+            query.addBindValue(name);query.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql",sqlText}}).toJson(QJsonDocument::Compact)));
+            assert(query.exec());query.finish();
+        };
+        const QString namedSql="SELECT [query_form_probe].* FROM [query_form_probe] WHERE [query_form_probe].[id]<=2;";
+        storeQuery("Query Named Broad",namedSql);
+        storeQuery("Query Named Third","SELECT * FROM query_form_probe WHERE id>=3");
+
         const auto data=[&](const QString& name,int id) {
             assert(query.prepare("SELECT label FROM "+name+" WHERE id=?"));query.addBindValue(id);assert(query.exec() && query.next());const auto value=query.value(0).toString();query.finish();return value;
         };
         QJsonObject definition{{"table","Editable choice"},{"fields",QJsonArray{"id","active","label"}},
             {"form_options",NativeFormOptions{true,false,false,false}.definition()}};
+        definition.insert("vba",R"VBA(Sub Form_BeforeUpdate(Cancel As Integer)
+If Me.Tag = "switch named" Then CurrentDb.QueryDefs("Query Named Broad").SQL="SELECT * FROM query_form_probe WHERE id=1"
+End Sub
+)VBA");
         auto packet=nativeStoredForm("Editable query form",definition,db);
         assert(parseAccessFormLayout(QString::fromUtf8(packet.layout)).nativeQueryUpdateOnly);
         AccessFormPreview preview(packet.name,packet.layout,packet.code,db);preview.show();QApplication::processEvents();
@@ -424,6 +437,26 @@ End Sub
         fails([&]{root->assign("AllowAdditions",VbaValue::logical(true));},3251);
         fails([&]{root->assign("AllowDeletions",VbaValue::logical(true));},3251);
         fails([&]{root->assign("DataEntry",VbaValue::logical(true));},3251);
+        QApplication::setActiveWindow(&preview);QApplication::processEvents();
+        const auto cmd=makePreviewApplicationObject(preview)->member("DoCmd",{}).object;
+        const auto applyNamed=[&](const char* name,const char* condition=nullptr) {
+            if(condition)cmd->member("ApplyFilter",{VbaValue::string(name),VbaValue::string(condition)});
+            else cmd->member("ApplyFilter",{VbaValue::string(name)});
+        };
+        applyNamed("Query Named Broad");assert(selector->count()==2&&idEditor->text()=="2");
+        const auto namedPrior=root->member("Filter",{}).asText();
+        definitionSql("SELECT * FROM other_query_form_probe WHERE active=1 ORDER BY id DESC");
+        fails([&]{applyNamed("Query Named Broad");},3420);
+        assert(selector->count()==2&&idEditor->text()=="2"&&root->member("Filter",{}).asText()==namedPrior);
+        definitionSql(source);
+        root->assign("Tag",VbaValue::string("switch named"));label->assign("Value",VbaValue::string("second-filtered"));
+        fails([&]{applyNamed("Query Named Broad","id=3");},3420);
+        assert(data("query_form_probe",2)=="second-filtered"&&selector->count()==2&&root->member("Filter",{}).asText()==namedPrior);
+        storeQuery("Query Named Broad",namedSql);root->assign("Tag",VbaValue::string(""));
+        label->assign("Value",VbaValue::string("second"));root->assign("Dirty",VbaValue::logical(false));
+        applyNamed("Query Named Broad","id=1");assert(selector->count()==1&&!root->member("NewRecord",{}).truthy());
+        applyNamed("Query Named Third");assert(selector->count()==2&&idEditor->text()=="3");
+        cmd->member("ShowAllRecords",{});assert(selector->count()==3);selector->setCurrentIndex(1);assert(idEditor->text()=="3");
         root->assign("Filter",VbaValue::string("id=2"));root->assign("FilterOn",VbaValue::logical(true));
         assert(selector->count()==2 && idEditor->text()=="2");
         root->assign("Filter",VbaValue::string("id=1"));assert(selector->count()==1 && !root->member("NewRecord",{}).truthy());
@@ -457,6 +490,37 @@ End Sub
         root->assign("RecordsetType",VbaValue::numeric(2));assert(editor->isReadOnly());
         root->assign("RecordsetType",VbaValue::numeric(0));assert(!editor->isReadOnly());
         assert(preview.close());
+        // The real OpenForm path resolves the target's saved query and
+        // exposes its restricted selection to actual Form_Open.
+        auto callerDefinition=definition;
+        callerDefinition.insert("vba",R"VBA(Sub Form_Open(Cancel As Integer)
+If Not Me.FilterOn Then Err.Raise 5
+Me.Tag=Me!label
+End Sub
+)VBA");
+        const auto storeForm=[&](const QString& name,const QJsonObject& body){
+            assert(query.prepare("INSERT INTO _la_objects VALUES('form',?,?)"));
+            query.addBindValue(name);query.addBindValue(QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact)));
+            assert(query.exec());query.finish();
+        };
+        storeForm("Caller Query Form",callerDefinition);
+        callerDefinition.insert("vba",R"VBA(Sub Form_Open(Cancel As Integer)
+CurrentDb.QueryDefs("Editable choice").SQL="SELECT * FROM other_query_form_probe WHERE active=1 ORDER BY id DESC"
+End Sub
+)VBA");
+        storeForm("Caller Query Conflict",callerDefinition);
+        AccessFormPreview caller("query filter caller","Begin Form\nEnd\n",{},db);caller.show();QApplication::processEvents();
+        const auto callerCmd=makePreviewApplicationObject(caller)->member("DoCmd",{}).object;
+        callerCmd->member("OpenForm",{VbaValue::string("Caller Query Form"),VbaValue::integer(0),VbaValue::string("Query Named Broad"),VbaValue::string("id=2")});
+        QPointer<AccessFormPreview> opened;
+        for(const auto& item:AccessFormPreview::projectDocuments(db))if(item&&item->documentName()=="Caller Query Form"){assert(!opened);opened=item;}
+        assert(opened&&opened->hasDataSource());
+        auto openedRoot=makePreviewFormObject(*opened);
+        assert(openedRoot->member("Tag",{}).asText()=="fresh edit"&&openedRoot->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==1);
+        assert(opened->close());QApplication::processEvents();
+        fails([&]{callerCmd->member("OpenForm",{VbaValue::string("Caller Query Conflict"),VbaValue::integer(0),VbaValue::string("Query Named Broad")});},3420);
+        definitionSql(source);assert(data("other_query_form_probe",2)=="untouched");
+        assert(caller.close());
         auto readonly=definition;readonly.remove("form_options");
         assert(!parseAccessFormLayout(QString::fromUtf8(nativeStoredForm("Default query read only",readonly,db).layout)).nativeQueryUpdateOnly);
         auto subset=definition;subset.insert("table","SELECT active,label FROM query_form_probe");subset.insert("fields",QJsonArray{"active","label"});
@@ -560,6 +624,7 @@ End Sub
         auto original=cost->member("Value",{});assert(original.kind==VbaValue::Kind::Currency && original.currencyUnits==9007199254740993LL);
         const auto fail=[](const std::function<void()>& f,int expected){int error=0;try{f();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
         fail([&]{root->assign("AllowAdditions",VbaValue::logical(true));},3251);
+        fail([&]{makePreviewApplicationObject(preview)->member("DoCmd",{}).object->member("ApplyFilter",{VbaValue::string("unproven alias filter")});},3251);
         fail([&]{controls->member("Item",{VbaValue::string("Key")}).object->assign("Value",VbaValue::numeric(5));},2448);
         assert(query.exec("UPDATE alias_form_probe SET sortkey=10,untouched='external preserved' WHERE id=2"));query.finish();
         cost->assign("Value",VbaValue::currency(9007199254740995LL));note->assign("Value",VbaValue::string("edited alias"));

@@ -259,11 +259,11 @@ private:
     // or saved query. Hold values until the initial load/Open boundary,
     // never a wrapper callback.
     struct DocumentNamedFilterProof {
-        QString recordSource,target,name,source,predicate,filter;
+        QString recordSource,recordSql,target,name,source,predicate,filter;
         qint64 schemaVersion{};
         bool fromCaller{};
     };
-    QString checkedDocumentNamedFilterTarget() const;
+    QString checkedDocumentNamedFilterTarget(QString* recordSql=nullptr) const;
     DocumentNamedFilterProof prepareDocumentNamedFilter(const QString& named,const QString& criteria,bool fromCaller) const;
     void verifyPendingNamedFilter() const;
     std::optional<DocumentNamedFilterProof> pendingNamedFilter_;

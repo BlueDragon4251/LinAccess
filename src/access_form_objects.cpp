@@ -2,6 +2,7 @@
 #include "access_query.hpp"
 #include "native_report_grouping.hpp"
 #include "native_source_view.hpp"
+#include "native_stored_form.hpp"
 #include "native_macro.hpp"
 #include "native_form_events.hpp"
 #include "native_printout_arguments.hpp"
@@ -1909,8 +1910,8 @@ public:
     void applyNativeFilter(const QString& criteria,bool clear,const QString& named={}) {
         auto& preview=checked();if(report_ && (clear || preview.property("la_bound_event_name").toString().compare("report_open",Qt::CaseInsensitive)!=0)) throw linaccess::VbaRuntimeError(2046,"Report filters require the actual Open event");
         if(named.trimmed().isEmpty()){preview.setFilterState(clear ? preview.filter_ : criteria,!clear);(void)checked();return;}
-        if(clear||preview.linkedSubform_||preview.layout_.nativeQueryUpdateOnly||(!report_&&!preview.dataSourceAvailable_))
-            throw linaccess::VbaRuntimeError(3251,"Named filters require a direct physical document source");
+        if(clear||preview.linkedSubform_||(!report_&&!preview.dataSourceAvailable_))
+            throw linaccess::VbaRuntimeError(3251,"Named filters require a complete physical document source");
         if(report_ && (preview.opened_ || !preview.property("la_bound_event_active").toBool()))
             throw linaccess::VbaRuntimeError(2046,"Named report filters require the actual Open event");
         if(preview.pendingNamedFilter_ && preview.pendingNamedFilter_->fromCaller)
@@ -1921,16 +1922,39 @@ public:
             checked().pendingNamedFilter_=std::move(proof);
             return;
         }
-        const auto target=preview.layout_.recordSource.trimmed();
+        const auto recordSource=preview.layout_.recordSource.trimmed();
+        const bool query=preview.layout_.nativeQueryUpdateOnly;
+        QString recordSql;
+        const auto target=query?preview.checkedDocumentNamedFilterTarget(&recordSql):recordSource;
+        if(query) {
+            preview.checkPhysicalRecordSource();
+            if(recordSql!=preview.queryWriteSql_||target!=preview.physicalFormTable_)
+                throw linaccess::VbaRuntimeError(3420,"Loaded named-filter form query changed");
+        }
         const auto original=linaccess::accessQuerySource(preview.db_,named);
         const auto namedCriteria=linaccess::checkedAccessNamedFilter(preview.db_,original,target);
         const auto combined=criteria.isEmpty()?namedCriteria:"("+namedCriteria+") AND ("+criteria+")";
         (void)linaccess::accessWhereClause(combined);
-        preview.setFilterState(combined,true,[this,target,named,original,namedCriteria]{
+        if(query && preview.layout_.dataEntry) {
+            const linaccess::NativeFormOptions options{preview.layout_.allowEdits,preview.layout_.allowAdditions,preview.layout_.allowDeletions,true};
+            const linaccess::NativeSourceView view{combined,preview.orderBy_,true,preview.orderByOn_};
+            if(!linaccess::nativeEntryStartViewProof(preview.db_,recordSource,options,view,false,preview.layout_.nativeQueryFullWrites))
+                throw linaccess::VbaRuntimeError(3251,"Named query DataEntry filter cannot be verified");
+        }
+        preview.setFilterState(combined,true,[this,recordSource,query,recordSql,target,named,original,namedCriteria]{
             auto& current=checked();
-            if(current.layout_.recordSource.trimmed()!=target||linaccess::accessQuerySource(current.db_,named)!=original||
+            if(current.layout_.recordSource.trimmed()!=recordSource||current.layout_.nativeQueryUpdateOnly!=query||
+               linaccess::accessQuerySource(current.db_,named)!=original||
                linaccess::checkedAccessNamedFilter(current.db_,original,target)!=namedCriteria)
                 throw linaccess::VbaRuntimeError(3420,"Named filter or form source changed during validation");
+            if(query) {
+                QString currentSql;
+                if(current.checkedDocumentNamedFilterTarget(&currentSql)!=target||currentSql!=recordSql)
+                    throw linaccess::VbaRuntimeError(3420,"Named filter original form query changed during validation");
+                current.checkPhysicalRecordSource();
+                if(current.queryWriteSql_!=recordSql||current.physicalFormTable_!=target)
+                    throw linaccess::VbaRuntimeError(3420,"Loaded form query changed during validation");
+            }
         });
         (void)checked();
     }

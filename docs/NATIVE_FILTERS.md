@@ -107,7 +107,7 @@ without changing the active filter. Real BeforeUpdate changing the
 named QueryDef refuses the stale filter with error 3420 after the
 approved record save, preserving the previous filter. Direct physical table datasheets now share this checked path (see
 [DATASHEET_FILTER_RUNTIME.md](DATASHEET_FILTER_RUNTIME.md)). Named filters
-on broader query datasheets and query-backed forms, and broader saved-query
+on broader query datasheets and unsupported query-form source shapes, and broader saved-query
 grammar remain separate; no Access 11 oracle claim.
 
 ## Named filters in the actual report Open event
@@ -137,3 +137,29 @@ uses the checked opening proof; see [OPEN_REPORT_RUNTIME.md](OPEN_REPORT_RUNTIME
 Caller-supplied OpenForm FilterName for direct keyed physical forms now uses
 the same opening proof, with its earlier record-load boundary. See
 [OPEN_FORM_RUNTIME.md](OPEN_FORM_RUNTIME.md).
+
+## Named filters on complete native query forms
+
+An explicitly authored native query-edit form can use ApplyFilter
+FilterName on the verified full unaliased physical projection of its
+original saved or inline selection. The original query's WHERE/order
+are retained; the named predicate intersects its selected records rather
+than switching the RecordSource. Parameterized, partial, aliased,
+linked or arbitrary read-only result sources still refuse this bounded
+path. The live form's actual loaded original SQL, table, schema and
+field mapping are checked, including after normal pending-record saving.
+A changed named filter or original query must not replace the previous
+selection. Accepted unrelated record edits are not silently undone.
+
+Caller-supplied OpenForm FilterName now uses the same physical proof
+for complete native query forms. The exact original saved SQL (not just
+its name) is retained until successful Form_Open and reconfirmed before
+source load and after the opening event. An original unfiltered complete
+query with full write permissions can also open in the filtered
+DataEntry mode: the independent native entry-start and session membership
+proofs remain mandatory. Existing base query predicates prohibit this
+entry mode. Actual native Qt/DAO tests verify original WHERE and sort,
+named criteria with hidden rows, a changed named query during
+BeforeUpdate, approved physical edit, stale original saved query,
+caller OpenForm and Form_Open source change, and live query DataEntry
+AddNew/rollback. This does not claim complete Access 11 parity.

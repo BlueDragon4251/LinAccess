@@ -148,7 +148,7 @@ native owned read-only opening, a stored macro, real record editing and
 independent SQL verification, retaining a dirty instance, changed source
 and QueryDef, conflicting filter/DataEntry, cancelled Open, and missing,
 partial, action or unrelated saved query names. No Access 11 oracle claim.
-Query-backed and parameterized form sources, broad named query grammar
+Unsupported query-backed and parameterized form sources, broad named query grammar
 and remaining window/view semantics remain separate.
 
 ### Named filters with acFormAdd / DataEntry
@@ -168,5 +168,5 @@ DataEntry change during a caller-named Open still refuses.
 The regression opens a real form in acFormAdd, rejects an unproven
 combined condition, adds through live and independent clone recordsets,
 rejects and rolls back an excluded row, and checks session Requery,
-reopening and original rows. Query-backed DataEntry named openings
-remain outside this direct-table slice.
+reopening and original rows. An explicitly enabled unfiltered complete native query-form source can now
+use the same caller-named DataEntry proof; see [NATIVE_FILTERS.md](NATIVE_FILTERS.md).

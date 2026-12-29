@@ -3694,17 +3694,30 @@ void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
     if(opened_ && initialCurrentDispatched_) (void)formEvent("OnCurrent","Form_Current");
 }
 
-QString AccessFormPreview::checkedDocumentNamedFilterTarget() const {
-    // Owned reports use inline SELECT sources. Accept a complete, unaliased
-    // unfiltered projection of one physical keyed table, including an
-    // ordinary direct table source. Do not treat arbitrary result columns
-    // as physical fields or restart a parameterized/sorted/joined query.
+QString AccessFormPreview::checkedDocumentNamedFilterTarget(QString* recordSql) const {
     const auto source=layout_.recordSource.trimmed();
-    if(layout_.kind==linaccess::AccessDocumentKind::Form &&
-       (layout_.nativeQueryUpdateOnly || linkedSubform_ ||
-        !db_.tables(QSql::Tables).contains(source,Qt::CaseInsensitive)))
-        throw linaccess::VbaRuntimeError(3251,"Named form opening requires a direct table");
-    if(layout_.kind==linaccess::AccessDocumentKind::Form && layout_.dataEntry &&
+    const bool form=layout_.kind==linaccess::AccessDocumentKind::Form;
+    if(form && linkedSubform_)
+        throw linaccess::VbaRuntimeError(3251,"Named form filters do not replace linked child membership");
+    if(form && layout_.nativeQueryUpdateOnly) {
+        // The native query form already retains exact physical fields,
+        // source SQL, original predicate/order and writable row identity.
+        // Require its full unaliased physical projection, not an arbitrary
+        // result, and do not invent caller bindings for parameters.
+        const auto proof=linaccess::nativeFormQueryWriteProof(db_,source);
+        if(!proof.completeUnaliased || proof.parameterized || recordParameters_)
+            throw linaccess::VbaRuntimeError(3251,"Named query form filter requires a complete unparameterized original projection");
+        if(layout_.dataEntry && (!layout_.nativeQueryFullWrites || !proof.predicate.isEmpty() ||
+           !layout_.allowAdditions || layout_.recordsetType==2 || !linaccess::nativeFormWritableTable(db_,proof.table)))
+            throw linaccess::VbaRuntimeError(3251,"Named query DataEntry requires the original unfiltered addable projection");
+        if(recordSql)*recordSql=proof.sql;
+        return proof.table;
+    }
+    // Ordinary direct forms and owned reports with complete inline SELECT.
+    // Other query-result forms remain read-only without this physical proof.
+    if(form && !db_.tables(QSql::Tables).contains(source,Qt::CaseInsensitive))
+        throw linaccess::VbaRuntimeError(3251,"Named form opening requires a direct table or proven native query form");
+    if(form && layout_.dataEntry &&
        (!layout_.allowAdditions || layout_.recordsetType==2 || !linaccess::nativeFormWritableTable(db_,source)))
         throw linaccess::VbaRuntimeError(3251,"Named DataEntry requires an addable direct physical table");
     QString selection=source;
@@ -3722,13 +3735,15 @@ QString AccessFormPreview::checkedDocumentNamedFilterTarget() const {
     for(int i=0;i<projection.size();++i)
         if(projection[i].column!=i || !projection[i].alias.isEmpty())
             throw linaccess::VbaRuntimeError(3251,"Named report filter requires unaliased physical fields");
+    if(recordSql)*recordSql=selection;
     return table;
 }
 
 AccessFormPreview::DocumentNamedFilterProof AccessFormPreview::prepareDocumentNamedFilter(const QString& named,const QString& criteria,bool fromCaller) const {
     if((!fromCaller && layout_.kind!=linaccess::AccessDocumentKind::Report) || opened_ || closed_ || recordParameters_)
         throw linaccess::VbaRuntimeError(3251,"Named filter requires an unparameterized opening document");
-    const auto target=checkedDocumentNamedFilterTarget();
+    QString recordSql;
+    const auto target=checkedDocumentNamedFilterTarget(&recordSql);
     const auto source=linaccess::accessQuerySource(db_,named);
     const auto predicate=linaccess::checkedAccessNamedFilter(db_,source,target);
     const auto combined=criteria.isEmpty()?predicate:"("+predicate+") AND ("+criteria+")";
@@ -3736,17 +3751,16 @@ AccessFormPreview::DocumentNamedFilterProof AccessFormPreview::prepareDocumentNa
     if(layout_.kind==linaccess::AccessDocumentKind::Form && layout_.dataEntry) {
         const linaccess::NativeFormOptions options{layout_.allowEdits,layout_.allowAdditions,layout_.allowDeletions,true};
         const linaccess::NativeSourceView view{combined,orderBy_,true,orderByOn_};
-        if(!linaccess::nativeEntryStartViewProof(db_,layout_.recordSource.trimmed(),options,view,true,false))
+        if(!linaccess::nativeEntryStartViewProof(db_,layout_.recordSource.trimmed(),options,view,!layout_.nativeQueryUpdateOnly,layout_.nativeQueryFullWrites))
             throw linaccess::VbaRuntimeError(3251,"Named DataEntry start view cannot be verified");
     }
-    auto escaped=target;escaped.replace(']',"]]");
-    const auto plan=linaccess::filterAccessQueryPlan(db_,linaccess::compileAccessQuery("SELECT * FROM ["+escaped+"]"),combined);
+    const auto plan=linaccess::filterAccessQueryPlan(db_,linaccess::compileAccessQuery(recordSql),combined);
     if(linaccess::accessQueryColumns(db_,plan).isEmpty())
         throw linaccess::VbaRuntimeError(3251,"Named report predicate could not be prepared");
     QSqlQuery generation(db_);
     if(!generation.exec("PRAGMA main.schema_version")||!generation.next())
         throw linaccess::VbaRuntimeError(3146,"Named report filter schema unavailable");
-    return {layout_.recordSource.trimmed(),target,named,source,predicate,combined,generation.value(0).toLongLong(),fromCaller};
+    return {layout_.recordSource.trimmed(),recordSql,target,named,source,predicate,combined,generation.value(0).toLongLong(),fromCaller};
 }
 
 void AccessFormPreview::verifyPendingNamedFilter() const {
@@ -3760,7 +3774,8 @@ void AccessFormPreview::verifyPendingNamedFilter() const {
        (proof.fromCaller&&!filterOn_) || version!=proof.schemaVersion)
         throw linaccess::VbaRuntimeError(3420,"Named document filter source changed before opening completed");
     try {
-        if(checkedDocumentNamedFilterTarget()!=proof.target ||
+        QString recordSql;
+        if(checkedDocumentNamedFilterTarget(&recordSql)!=proof.target || recordSql!=proof.recordSql ||
            linaccess::accessQuerySource(db_,proof.name)!=proof.source ||
            linaccess::checkedAccessNamedFilter(db_,proof.source,proof.target)!=proof.predicate)
             throw linaccess::VbaRuntimeError(3420,"Named document filter query changed before opening completed");
