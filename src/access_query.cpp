@@ -2331,6 +2331,50 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
         }
         if(special)throw VbaRuntimeError(3251,"DAO: Access managed index DDL has an unsupported field list, option or statement shape");
     }
+    {
+        // Explicit Jet field declarations must not silently become SQLite
+        // affinities (BYTE, MEMO, MONEY, etc.). Preserve the historical raw
+        // grammar for statements with no unambiguous managed type witness.
+        const auto word=[&](qsizetype at,const char* expected){return at<tokens.size()&&tokens[at].kind==Token::Word&&tokens[at].value.compare(expected,Qt::CaseInsensitive)==0;};
+        const auto sym=[&](qsizetype at,const char* expected){return at<tokens.size()&&symbol(tokens[at],expected);};
+        const auto validName=[&](qsizetype at){return at<tokens.size()&&(tokens[at].kind==Token::Word||tokens[at].kind==Token::Identifier)&&!tokens[at].value.isEmpty()&&tokens[at].value.size()<=64&&tokens[at].value.trimmed()==tokens[at].value&&tokens[at].value.isValidUtf16()&&!tokens[at].value.contains(QChar(0));};
+        if(word(pos,"CREATE")&&word(pos+1,"TABLE")&&sym(pos+3,"(")) {
+            static const QSet<QString> explicitTypes{"BYTE","SHORT","LONG","TINYINT","SMALLINT","MEMO","LONGTEXT","LONGBINARY","OLEOBJECT","SINGLE","CURRENCY","MONEY"};
+            bool managed=false;int depth=0;qsizetype start=pos+4;
+            const auto part=[&](qsizetype at){if(at+1<tokens.size()&&validName(at)&&tokens[at+1].kind==Token::Word){const auto type=tokens[at+1].value.toUpper();managed|=explicitTypes.contains(type)||((type=="TEXT"||type=="CHAR")&&sym(at+2,"("));}};
+            part(start);
+            for(qsizetype at=start;at<tokens.size();++at){if(sym(at,"("))++depth;else if(sym(at,")")){if(depth==0)break;--depth;}else if(!depth&&sym(at,","))part(at+1);}
+            if(managed){
+                const auto fail=[] {throw VbaRuntimeError(3251,"DAO: Unsupported Access table DDL field, constraint or statement shape");};
+                if(pos||boundSource||!plan.parameters.isEmpty()||!validName(2))fail();
+                AccessManagedTableDeclaration declaration;declaration.table=tokens[2].value;
+                static const QMap<QString,int> types{{"BYTE",2},{"TINYINT",2},{"INTEGER1",2},{"SHORT",3},{"SMALLINT",3},{"INTEGER2",3},{"LONG",4},{"INTEGER",4},{"INT",4},{"INTEGER4",4},{"MONEY",5},{"CURRENCY",5},{"SINGLE",6},{"REAL",6},{"DOUBLE",7},{"FLOAT",7},{"DATETIME",8},{"DATE",8},{"CHAR",10},{"VARCHAR",10},{"TEXT",10},{"LONGBINARY",11},{"OLEOBJECT",11},{"MEMO",12},{"LONGTEXT",12},{"COUNTER",4}};
+                qsizetype at=4;bool constraints=false;
+                const auto parseIndex=[&](QString column){
+                    if(!word(at,"CONSTRAINT")||!validName(at+1))fail();
+                    AccessManagedTableDeclaration::Index index;index.name=tokens[at+1].value;at+=2;
+                    if(word(at,"PRIMARY")&&word(at+1,"KEY")){index.primary=true;at+=2;}else if(word(at,"UNIQUE"))++at;else fail();
+                    if(!column.isEmpty())index.columns.append(column);
+                    else {if(!sym(at,"("))fail();++at;for(;;){if(!validName(at)||index.columns.size()>=10)fail();index.columns.append(tokens[at++].value);if(sym(at,",")){++at;continue;}if(!sym(at,")"))fail();++at;break;}}
+                    if(declaration.indexes.size()>=32)fail();declaration.indexes.append(index);
+                };
+                for(;;){
+                    if(word(at,"CONSTRAINT")){constraints=true;parseIndex({});}
+                    else {
+                        if(constraints||!validName(at)||at+1>=tokens.size()||tokens[at+1].kind!=Token::Word||declaration.fields.size()>=255)fail();
+                        AccessManagedTableDeclaration::Field field;field.name=tokens[at].value;const auto type=tokens[at+1].value.toUpper();field.type=types.value(type);field.counter=type=="COUNTER";at+=2;
+                        if(!field.type)fail();
+                        if(field.type==10){if(!sym(at,"(")||at+2>=tokens.size()||tokens[at+1].kind!=Token::Other||!sym(at+2,")"))fail();bool ok=false;field.size=tokens[at+1].value.toInt(&ok);if(!ok||field.size<1||field.size>255)fail();at+=3;}
+                        if(word(at,"NOT")&&word(at+1,"NULL")){field.required=true;at+=2;}
+                        declaration.fields.append(field);if(word(at,"CONSTRAINT"))parseIndex(field.name);
+                    }
+                    if(sym(at,",")){++at;continue;}if(!sym(at,")"))fail();++at;break;
+                }
+                if(sym(at,";"))++at;if(at!=tokens.size()||declaration.fields.isEmpty())fail();
+                plan.managedTable=std::move(declaration);plan.daoQueryType=96;plan.source=source;plan.sql=plan.compiledSql="CREATE TABLE";return plan;
+            }
+        }
+    }
     const auto crosstab=expandFixedCrosstab(tokens,pos,fields);
     if(tokens[pos].kind==Token::Word) {
         const auto command=tokens[pos].value.toUpper();
@@ -3181,7 +3225,7 @@ static bool sqlUsesExactCurrencyStorage(QSqlDatabase db,const QString& sql,QSet<
 }
 
 QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
-    if(plan.managedIndex)throw VbaRuntimeError(3251,"DAO: Managed Access index DDL requires the owned index catalog executor");
+    if(plan.managedIndex||plan.managedTable)throw VbaRuntimeError(3251,"DAO: Managed Access DDL requires the owned catalog executor");
     if(!plan.makeTable.isEmpty()) {
         const auto functions=nativeVbaSqlFunctionResultTypes(db); const auto tokens=tokenize(plan.source);
         for(qsizetype i=0;i+1<tokens.size();++i)

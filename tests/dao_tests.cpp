@@ -4862,6 +4862,48 @@ void testNativeNullableIndexSeek() {
     assert(sql.exec("SELECT COUNT(*),SUM(Payload) FROM NullableSeek")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==151);sql.finish();
 }
 
+void testManagedSqlCreateTable() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-create-table-ddl");db.setDatabaseName(directory.filePath("ddl.linaccess"));assert(db.open());
+    const auto dao=makeDaoDatabase(db),tables=dao->member("TableDefs",{}).object;
+    QSqlQuery q(db);
+    const auto str=[](const char* value){return VbaValue::string(value);};
+    const auto run=[&](const char* sql){dao->member("Execute",{str(sql),VbaValue::integer(128)});};
+    const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual&&(!expected||actual==expected));};
+    const char* ddl="CREATE TABLE [Native SQL rows] ([ID] LONG NOT NULL, [Part] SHORT NOT NULL, [Label] TEXT(8) NOT NULL CONSTRAINT [Unique label] UNIQUE, [Small] BYTE, [Sample] SINGLE, [Wide] DOUBLE, [Stamp] DATETIME, [Money] CURRENCY, [Notes] MEMO, [Payload] LONGBINARY, CONSTRAINT [Composite key] PRIMARY KEY (ID,Part));";
+    const auto plan=compileAccessQuery(ddl);assert(plan.managedTable&&plan.managedTable->fields.size()==10&&plan.managedTable->indexes.size()==2&&plan.daoQueryType==96);
+    fail([&]{(void)accessActionSql(db,plan);},3251);
+    auto saved=dao->member("CreateQueryDef",{str("Build native table"),str(ddl)}).object;assert(saved->member("Type",{}).asNumber()==96);saved->member("Execute",{});assert(saved->member("RecordsAffected",{}).asNumber()==0);
+    auto td=tables->member("Item",{str("Native SQL rows")}).object;
+    for(const auto& [name,type]:std::vector<std::pair<const char*,int>>{{"ID",4},{"Part",3},{"Label",10},{"Small",2},{"Sample",6},{"Wide",7},{"Stamp",8},{"Money",5},{"Notes",12},{"Payload",11}})assert(td->member("Fields",{str(name)}).object->member("Type",{}).asNumber()==type);
+    const auto label=[&]{return tables->member("Item",{str("Native SQL rows")}).object->member("Fields",{str("Label")}).object;};
+    assert(label()->member("Size",{}).asNumber()==8&&label()->member("Required",{}).truthy());
+    const auto indexes=[&]{return tables->member("Item",{str("Native SQL rows")}).object->member("Indexes",{}).object;};
+    assert(indexes()->member("Count",{}).asNumber()==2&&indexes()->member("Item",{str("Composite key")}).object->member("Primary",{}).truthy()&&indexes()->member("Item",{str("Unique label")}).object->member("Unique",{}).truthy());
+    run("INSERT INTO [Native SQL rows] (ID,Part,Label,Small,Sample,Wide,Stamp,Money,Notes) VALUES (10,-2,'abc',255,0.1,4.125,#12/29/2026#,12.3456,'memo')");
+    assert(q.exec("UPDATE [Native SQL rows] SET Payload=X'00FF'") );q.finish();
+    assert(q.exec("SELECT ID,Part,Label,Small,Sample,Wide,Stamp,Money,Notes,Payload FROM [Native SQL rows]")&&q.next()&&q.value(0).toInt()==10&&q.value(1).toInt()==-2&&q.value(2).toString()=="abc"&&q.value(3).toInt()==255&&q.value(4).toDouble()==static_cast<double>(0.1f)&&q.value(5).toDouble()==4.125&&q.value(6).toString().startsWith("2026-12-29")&&q.value(7).toDouble()==12.3456&&q.value(8).toString()=="memo"&&q.value(9).toByteArray()==QByteArray::fromHex("00ff")&&!q.next());q.finish();
+    for(const auto* raw:{"INSERT INTO [Native SQL rows](ID,Part,Label,Small) VALUES(11,3,'other',256)","INSERT INTO [Native SQL rows](ID,Part,Label) VALUES(10,-2,'other')","INSERT INTO [Native SQL rows](ID,Part,Label) VALUES(12,4,'abc')","INSERT INTO [Native SQL rows](ID,Part,Label) VALUES(12,4,'123456789')","INSERT INTO [Native SQL rows](ID,Part,Label) VALUES(12,4,NULL)"}){assert(!q.exec(raw));q.finish();}
+    label()->assign("Size",VbaValue::integer(12));assert(label()->member("Size",{}).asNumber()==12);
+    run("CREATE INDEX BySmall ON [Native SQL rows] (Small) WITH IGNORE NULL");assert(indexes()->member("Count",{}).asNumber()==3);
+    run("DROP INDEX BySmall ON [Native SQL rows]");assert(indexes()->member("Count",{}).asNumber()==2);
+    fail([&]{run(ddl);},3010);
+    const auto absent=[&](const char* name){q.prepare("SELECT count(*) FROM main.sqlite_schema WHERE name=? COLLATE NOCASE");q.addBindValue(name);assert(q.exec()&&q.next()&&q.value(0).toInt()==0);q.finish();};
+    for(const auto* bad:{"CREATE TABLE InvalidDDL (n BYTE, bad TEXT(256))","CREATE TABLE InvalidDDL (n BYTE, bad DECIMAL(20,4))","CREATE TABLE InvalidDDL (n BYTE, CONSTRAINT bad UNIQUE(n))","CREATE TABLE InvalidDDL (n BYTE, CONSTRAINT bad PRIMARY KEY(missing))","CREATE TABLE InvalidDDL (n BYTE, n LONG)","CREATE TABLE InvalidDDL (n BYTE); DROP TABLE [Native SQL rows]","CREATE TABLE InvalidDDL (n BYTE, x TEXT(2) REFERENCES nope(id))"}){fail([&]{run(bad);},0);absent("InvalidDDL");}
+    assert(q.exec("CREATE TEMP TABLE Shadowed(n INTEGER)"));q.finish();fail([&]{run("CREATE TABLE Shadowed(n BYTE)");},3251);absent("Shadowed");assert(q.exec("DROP TABLE temp.Shadowed"));q.finish();
+    assert(q.exec("PRAGMA ignore_check_constraints=ON"));q.finish();fail([&]{run("CREATE TABLE InvalidDDL(n BYTE)");},3251);absent("InvalidDDL");assert(q.exec("PRAGMA ignore_check_constraints=OFF"));q.finish();
+    auto engine=makeDaoEngine(db);engine->member("BeginTrans",{});run("CREATE TABLE TransactionDDL(n BYTE)");assert(tables->member("Item",{str("TransactionDDL")}).object->member("Fields",{str("n")}).object->member("Type",{}).asNumber()==2);engine->member("Rollback",{});absent("TransactionDDL");
+    Host host(db);const auto result=executeVbaProcedure(R"VBA(Sub Run()
+CurrentDb.Execute "CREATE TABLE NativeCounterRows (ID COUNTER CONSTRAINT PKCounter PRIMARY KEY, Label TEXT(8) NOT NULL)", dbFailOnError
+CurrentDb.Execute "INSERT INTO NativeCounterRows (Label) VALUES ('one')", dbFailOnError
+CurrentDb.Execute "INSERT INTO NativeCounterRows (Label) VALUES ('two')", dbFailOnError
+End Sub)VBA","Run",host);assert(result.status==VbaExecutionStatus::Completed);
+    assert(q.exec("SELECT ID,Label FROM NativeCounterRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="two"&&!q.next());q.finish();
+    assert(!compileAccessQuery("CREATE TABLE LegacyRaw(v INTEGER)").managedTable);run("CREATE TABLE LegacyRaw(v INTEGER)");assert(q.exec("INSERT INTO LegacyRaw VALUES(5)") );q.finish();
+    const auto reopened=QSqlDatabase::addDatabase("QSQLITE","dao-native-create-table-reopened");auto reader=reopened;reader.setDatabaseName(db.databaseName());assert(reader.open());auto reopenedDao=makeDaoDatabase(reader);auto reopenedTable=reopenedDao->member("TableDefs",{str("Native SQL rows")}).object;assert(reopenedTable->member("Fields",{str("Label")}).object->member("Size",{}).asNumber()==12&&reopenedTable->member("Indexes",{str("Composite key")}).object->member("Primary",{}).truthy());
+}
+
 void testNativeManagedSqlIndexOptions() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-index-ddl-options");db.setDatabaseName(":memory:");assert(db.open());
@@ -5952,6 +5994,7 @@ int main(int argc, char** argv) {
     testNativeIgnoreNullsIndex();
     testNativeIgnoreNullsSqlDdl();
     testNativeManagedSqlIndexOptions();
+    testManagedSqlCreateTable();
     testNativeDecimalIndexSeek();
     testNativeDecimalRelations();
     testNativeTextIndexSeek();

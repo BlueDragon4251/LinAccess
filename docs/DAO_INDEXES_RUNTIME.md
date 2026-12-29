@@ -276,3 +276,32 @@ of nullable fields with exact row/BLOB preservation. Access 2003
 [reference](https://documentation.help/MS-Office-Access-2003/documentation.pdf#page=1443)
 and [Microsoft SQL index reference](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/create-index-statement-microsoft-access-sql)
 provide the original option meanings. No new CTest or catalog ID.
+
+### Native Access SQL table creation
+
+A checked `CREATE TABLE` statement with explicit Jet type evidence (e.g.
+`BYTE`, `SHORT`, `LONG`, `SINGLE`, `CURRENCY`, `MEMO`, `LONGBINARY` or
+`TEXT(n)`) uses the same native authoring route as DAO TableDefs.Append.
+Other compatible explicit field types in that statement include Integer,
+Double, Date/Time, sized Char/VarChar and an ordinary default-step COUNTER.
+The source statement may declare field NOT NULL and named inline or
+multi-field PRIMARY KEY / UNIQUE constraints. Unique-only constraints
+require explicitly non-null or primary-key members. The native table,
+field and index metadata are created atomically, not inferred from SQLite
+affinity. Physical length, integral range, canonical dates, single precision,
+existing native Currency representation and binary/text constraints are
+checked by the existing table builder. The result is a normal editable
+TableDef available after reopening a project; RecordsAffected is zero.
+
+The SQL adapter intentionally does not claim complete CREATE TABLE grammar.
+Ambiguous legacy declarations without explicit Jet type evidence retain the
+existing SQL route. The bounded managed route refuses unsupported clauses
+rather than creating deceptively typed tables. Foreign keys, named NOT NULL
+constraints, compression, defaults, nullable unique semantics, custom
+Counter seed/increment mixed with these types, Boolean default semantics and
+DECIMAL DDL across DAO versus ADO/ANSI-92 modes remain separate work. Existing
+authoring and counter paths are not removed. Local Access 11.0 comparison
+of field defaults, collation, exact error numbers and the entire DDL grammar
+remains open. Reference: [CREATE TABLE](https://documentation.help/MS-Office-Access-2003/dasqlcreatetable.htm),
+[CONSTRAINT](https://documentation.help/MS-Office-Access-2003/dasqlconstraint.htm),
+[SQL type synonyms](https://documentation.help/MS-Office-Access-2003/dasqlequivalentdatatypes.htm).

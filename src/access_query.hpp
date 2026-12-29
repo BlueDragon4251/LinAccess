@@ -37,6 +37,15 @@ struct AccessManagedIndexDeclaration {
     bool unique{};
     bool operator==(const AccessManagedIndexDeclaration&) const=default;
 };
+// Checked local Access SQL table authoring. Types are DAO DataTypeEnum values.
+struct AccessManagedTableDeclaration {
+    struct Field {QString name;int type{},size{};bool required{},counter{};bool operator==(const Field&) const=default;};
+    struct Index {QString name;QStringList columns;bool primary{};bool operator==(const Index&) const=default;};
+    QString table;
+    QVector<Field> fields;
+    QVector<Index> indexes;
+    bool operator==(const AccessManagedTableDeclaration&) const=default;
+};
 struct AccessQueryPlan {
     QString sql;
     QString makeTable;
@@ -64,6 +73,7 @@ struct AccessQueryPlan {
     bool deferredDecimalAction{}; // Must pass a proven physical action adapter before execution.
     int daoQueryType{-1}; // Native DAO source kind, unknown until classified by the compiler.
     std::optional<AccessManagedIndexDeclaration> managedIndex;
+    std::optional<AccessManagedTableDeclaration> managedTable;
 };
 struct AccessQueryResult {
     QStringList columns;

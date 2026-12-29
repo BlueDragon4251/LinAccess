@@ -144,6 +144,7 @@ QStringList nativeTableNames(QSqlDatabase db);
 void observeNativeTableCatalog(QSqlDatabase db,const QStringList& before);
 void checkReservedCounterSchemaAction(QSqlDatabase db);
 std::optional<QString> executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
+void executeManagedTableDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
 bool checkedDatasheetPageCatalog(QSqlDatabase db);
 void removeDatasheetPageCatalog(QSqlDatabase db,const QString& kind,const QString& name);
 void removeDroppedTableMetadata(QSqlDatabase db,const QStringList& before) {
@@ -330,6 +331,7 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
 qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
     if (plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3065,"DAO: Execute cannot run a SELECT query");
     if(!connectionUpdatable(db)) throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
+    if(plan.managedTable){executeManagedTableDdl(db,plan,bindings);return 0;}
     if(plan.managedIndex) {
         if(const auto legacy=executeManagedIndexDdl(db,plan,bindings)) {
             auto fallback=plan;fallback.managedIndex.reset();fallback.sql=fallback.compiledSql=*legacy;
@@ -4457,6 +4459,39 @@ void mutateExistingTableIndex(QSqlDatabase db,const QString& table,const VbaValu
     if(builder) {attached=std::make_shared<TableDefinition>(db,table);indexBinding=attached->member("Indexes",{VbaValue::string(definitions.last().name.toStdString())}).object;}
     if(!query.exec("RELEASE "+savepoint)) queryFailure(query);completed=true;
     if(builder) {builder->state_->data=definitions.last();builder->state_->appended=true;builder->state_->table->attached=std::move(attached);builder->state_->attachedIndex=std::move(indexBinding);}
+}
+
+void executeManagedTableDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
+    const auto fresh=compileAccessQuery(plan.source);
+    if(!fresh.managedTable||fresh.managedTable!=plan.managedTable||plan.sql!=fresh.sql||plan.compiledSql!=fresh.compiledSql||plan.daoQueryType!=96||!plan.parameters.isEmpty()||!bindings.isEmpty())
+        throw VbaRuntimeError(3251,"DAO: Managed table DDL plan changed; recompile it");
+    const auto declaration=*fresh.managedTable;
+    checkReservedCounterSchemaAction(db);QSqlQuery proof(db);
+    proof.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name COLLATE NOCASE IN ('_la_table_schema','_la_access_indexes','_la_table_validation')");proof.addBindValue(declaration.table);
+    if(!proof.exec())queryFailure(proof);if(proof.next())throw VbaRuntimeError(3251,"DAO: Managed SQL table requires unshadowed table and metadata");proof.finish();
+    if(!proof.exec("PRAGMA ignore_check_constraints")||!proof.next())queryFailure(proof);
+    if(proof.value(0).toInt()!=0)throw VbaRuntimeError(3251,"DAO: Managed SQL table requires enforced constraints");proof.finish();
+    const auto str=[](const QString& name){return VbaValue::string(name.toStdString());};
+    const auto table=std::make_shared<DetachedTableDefinition>(db,declaration.table);
+    QSet<QString> required,primary;
+    for(const auto& column:declaration.fields)if(column.required||column.counter)required.insert(column.name.toCaseFolded());
+    for(const auto& index:declaration.indexes)if(index.primary)for(const auto& name:index.columns)primary.insert(name.toCaseFolded());
+    for(const auto& column:declaration.fields){
+        auto field=table->member("CreateField",{str(column.name),VbaValue::integer(column.type),VbaValue::integer(column.size)}).object;
+        field->assign("Required",VbaValue::logical(column.required));
+        if(column.counter)field->assign("Attributes",VbaValue::longInteger(16));
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    for(const auto& definition:declaration.indexes){
+        // Unlike SQLite, Jet's nullable unique-key behavior is not yet a
+        // checked contract. Primary keys and explicitly required keys only.
+        if(!definition.primary)for(const auto& name:definition.columns)if(!required.contains(name.toCaseFolded())&&!primary.contains(name.toCaseFolded()))throw VbaRuntimeError(3251,"DAO: SQL unique constraint requires checked non-null keys");
+        auto index=table->member("CreateIndex",{str(definition.name)}).object;
+        index->assign("Primary",VbaValue::logical(definition.primary));index->assign("Unique",VbaValue::logical(true));
+        for(const auto& name:definition.columns){auto field=index->member("CreateField",{str(name)}).object;index->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}
+        table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+    }
+    table->append(db);
 }
 
 std::optional<QString> executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
