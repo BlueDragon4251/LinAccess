@@ -49,7 +49,7 @@ class AccessFormPreview final : public QDialog {
 public:
     AccessFormPreview(QString formName, const QByteArray& source,
                       const QByteArray& vbaSource, QSqlDatabase database,
-                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={},std::function<void()> reportParameterPromptGuard={},std::optional<linaccess::NativeLinkedSubform> linkedSubform={});
+                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={},std::function<void()> reportParameterPromptGuard={},std::optional<linaccess::NativeLinkedSubform> linkedSubform={},QString namedReportFilter={});
 
     linaccess::VbaExecutionResult executeProcedure(const QString& name,std::vector<linaccess::VbaValue>& arguments);
     bool exportLayoutPdf(const QString& path);
@@ -178,7 +178,7 @@ private:
     bool undoControlEdit(const QString& name);
     void updateDirtyFromRecord();
     void openOtherForm(const QString& name,const QString& where={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1);
-    void openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,bool printReport=false);
+    void openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,bool printReport=false,const QString& namedReportFilter={});
     void closeOtherDocument(int type,const std::optional<QString>& name,int save);
     std::optional<linaccess::VbaValue> getModuleMember(std::string_view name,bool publicOnly,std::vector<linaccess::VbaValue> arguments={});
     std::optional<linaccess::VbaValue> invokeModuleProperty(std::string_view name,linaccess::VbaPropertyAccess access,std::vector<linaccess::VbaValue> arguments,bool publicOnly);
@@ -258,9 +258,12 @@ private:
     // A report's Open code and parameter selection can still change its
     // source after ApplyFilter. Hold values, never a wrapper callback.
     struct ReportNamedFilterProof {
-        QString target,name,source,predicate,filter;
+        QString recordSource,target,name,source,predicate,filter;
         qint64 schemaVersion{};
+        bool fromCaller{};
     };
+    QString checkedReportNamedFilterTarget() const;
+    ReportNamedFilterProof prepareReportNamedFilter(const QString& named,const QString& criteria,bool fromCaller) const;
     std::optional<ReportNamedFilterProof> pendingReportNamedFilter_;
     QString loadedReportSourceSql_;
     quint64 windowSequence_{};

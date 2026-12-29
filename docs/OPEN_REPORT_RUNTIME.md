@@ -45,7 +45,7 @@ setup, unsupported rendering or failed output returns error 3251. The
 temporary report closes as the call unwinds. A pre-existing preview stays
 open and blocks normal output of that report with error 3251.
 
-Normal output requires the normal window mode. Design view, named filters,
+Normal output requires the normal window mode. Design view,
 unattended printing and printer-driver equivalence remain outside this
 implementation. The native regression cancels one operation and prints the
 second to a temporary PDF, checks the filtered text when Poppler is installed,
@@ -358,3 +358,38 @@ A second actual report binds only grouped detail Format/Print and
 shows both group headers and footers; its end moves only one height.
 Repeat output and failure preservation are checked. This is native
 Linux behavior for the bounded scope, not full Access 11 event parity.
+
+## Caller-supplied Access 2003 FilterName
+
+The third argument of the versioned Access 2003
+[OpenReport method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220304(v=office.11))
+can now name a stored selection query. Both the form-bound DoCmd and native
+standard-module host use the same target report opening path, including
+classic macro dispatch. The named query is checked against the actual target
+report's physical source, never the caller's RecordSource. A complete
+unaliased, unfiltered inline SELECT of the same keyed table also qualifies
+for a native authored report. The saved query must use the same verified
+physical table and complete unsorted selection predicate as ApplyFilter.
+An additional WhereCondition is applied to the named selection, using a
+parenthesized intersection of raw Jet predicates. The
+[OpenReport action documentation](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/openreport-macro-action)
+also describes this relationship; this is a bounded implementation of the
+2003 argument, not newer Access compatibility.
+
+The checked filter is visible during actual Report_Open before records
+are loaded. Query text, source, table and schema generation are reconfirmed
+at the final load boundary. A conflicting filter mutation in Report_Open,
+changed source, or changed saved query refuses rather than selecting
+different records. Existing preview instances must be closed before
+a caller-named selection is applied. Plain WhereCondition behavior is
+unchanged. Normal output still requires the explicit native print dialog.
+This does not resolve the original Kassa grouping metadata dependency.
+
+The regression uses imported and native stored QueryDefs, an imported
+direct-table report and an owned report with complete inline SELECT, the
+real standard module and form DoCmd hosts, a native OpenReport macro with
+an explicit print-to-PDF dialog, and independently extracted PDF text.
+Invalid or unrelated query names, partial projections, existing-instance
+reuse, and changes or conflicting filters during the Open event are refused.
+Broader original query sources, parameterized filters, unsupported sorting
+and the Windows Access 11 oracle remain open.

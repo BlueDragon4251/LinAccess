@@ -1,6 +1,7 @@
 #include "access_form_preview.hpp"
 #include "native_stored_report.hpp"
 #include "native_standard_module_host.hpp"
+#include "native_macro_storage.hpp"
 #include "native_report_grouping.hpp"
 #include "native_report_metadata.hpp"
 #include <QJsonDocument>
@@ -2831,6 +2832,98 @@ End Sub
         assert(reader.waitForFinished(10000) && reader.exitCode()==0);
         const auto text=reader.readAllStandardOutput();
         assert(text.contains("second") && !text.contains("first"));
+    }
+
+    // Caller-supplied FilterName must select the target report's actual
+    // source before its own Open event, not the unbound invoking form.
+    {
+        artifact("query","CallerImportedFilter","SELECT [records].* FROM [records] WHERE [records].[id]=2;");
+        artifact("query","CallerPartialFilter","SELECT id FROM records WHERE id=2");
+        artifact("query","CallerActionFilter","DELETE FROM records WHERE id=2");
+        assert(sql.exec("CREATE TABLE caller_other(id INTEGER PRIMARY KEY,name TEXT)"));
+        assert(sql.exec("INSERT INTO caller_other VALUES(2,'other marker')"));
+        artifact("query","CallerOtherFilter","SELECT * FROM caller_other WHERE id=2");
+        auto dao=linaccess::makeDaoDatabase(db);
+        auto native=dao->member("CreateQueryDef",{VbaValue::string("CallerNativeFilter"),VbaValue::string("SELECT * FROM records WHERE id>=1")}).object;
+        const QByteArray namedCode=R"VBA(Sub Report_Open(Cancel As Integer)
+If Not Me.FilterOn Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO events VALUES('caller_named_open')"
+End Sub
+Sub Report_Close()
+CurrentDb.Execute "INSERT INTO events VALUES('caller_named_close')"
+End Sub
+)VBA";
+        artifact("report","CallerNamedReport",printable);artifact("vba","Report_CallerNamedReport",namedCode);
+        auto badLayout=printable;badLayout.replace("RecordSource =\"records\"","RecordSource =\"SELECT name FROM records\"");
+        artifact("report","CallerPartialSource",badLayout);artifact("vba","Report_CallerPartialSource",namedCode);
+        artifact("report","CallerChangedSource",printable);
+        artifact("vba","Report_CallerChangedSource","Sub Report_Open(Cancel As Integer)\nMe.RecordSource=\"caller_other\"\nEnd Sub");
+        artifact("report","CallerChangedQuery",printable);
+        artifact("vba","Report_CallerChangedQuery","Sub Report_Open(Cancel As Integer)\nCurrentDb.QueryDefs(\"CallerNativeFilter\").SQL=\"SELECT * FROM records WHERE id=1\"\nEnd Sub");
+        artifact("report","CallerConflictingFilter",printable);
+        artifact("vba","Report_CallerConflictingFilter","Sub Report_Open(Cancel As Integer)\nMe.FilterOn=False\nEnd Sub");
+        artifact("report","CallerConflictingName",printable);
+        artifact("vba","Report_CallerConflictingName","Sub Report_Open(Cancel As Integer)\nDoCmd.ApplyFilter FilterName:=\"CallerImportedFilter\"\nEnd Sub");
+        // The native stored designer uses an inline SELECT rather than a
+        // literal table name; prove its full physical column projection.
+        const QJsonObject ownedDefinition{{"version",1},{"title","Caller owned report"},{"sql","SELECT * FROM records"},{"vba",QString::fromUtf8(namedCode)}};
+        assert(sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('report','CallerOwnedReport',?)"));
+        sql.addBindValue(QJsonDocument(ownedDefinition).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
+        const auto namedPdf=directory.filePath("named-openreport.pdf");
+        const auto verifyNamedPdf=[&](bool first,bool second) {
+            QFile f(namedPdf);assert(f.open(QIODevice::ReadOnly)&&f.read(5)=="%PDF-");f.close();
+            if(!textReader.isEmpty()) {
+                QProcess r;r.start(textReader,{"-layout",namedPdf,"-"});assert(r.waitForFinished(10000)&&r.exitCode()==0);
+                const auto text=r.readAllStandardOutput();assert(text.contains("first")==first && text.contains("second")==second && !text.contains("other marker"));
+            }
+        };
+        const auto reports=makePreviewReportsObject(outputCaller);
+        const auto locate=[&](const QString& name) {
+            QPointer<AccessFormPreview> result;
+            for(const auto& item:AccessFormPreview::projectDocuments(db))if(item&&item->documentKind()==linaccess::AccessDocumentKind::Report&&item->documentName()==name){assert(!result);result=item;}
+            assert(result);return result;
+        };
+        const auto refuse=[&](const QString& target,const QString& name,int expected) {
+            int error=0;try{outputCommands->member("OpenReport",{VbaValue::string(target.toStdString()),VbaValue::integer(2),VbaValue::string(name.toStdString())});}
+            catch(const linaccess::VbaRuntimeError& result){error=result.number;}
+            if(error!=expected)std::cerr<<"Caller named report refusal expected="<<expected<<" actual="<<error<<"\n";
+            assert(error==expected);
+        };
+        for(const auto& name:{"CallerPartialFilter","CallerActionFilter","CallerOtherFilter"})refuse("CallerNamedReport",name,3251);
+        refuse("CallerNamedReport","AbsentCallerFilter",3265);
+        refuse("CallerPartialSource","CallerImportedFilter",3251);
+        assert(eventCount("caller_named_open")==0&&reports->member("Count",{}).asNumber()==0);
+        outputCommands->member("OpenReport",{VbaValue::string("CallerNamedReport"),VbaValue::integer(2),VbaValue::string("CallerImportedFilter")});
+        auto named=locate("CallerNamedReport");
+        assert(eventCount("caller_named_open")==1&&named->findChild<QLineEdit*>("access-control-value")->text()=="second");
+        assert(named->exportReportPdf(namedPdf));verifyNamedPdf(false,true);
+        refuse("CallerNamedReport","CallerNativeFilter",3251);
+        assert(eventCount("caller_named_open")==1&&named->findChild<QLineEdit*>("access-control-value")->text()=="second");
+        assert(named->close());QApplication::processEvents();
+        linaccess::NativeStandardModuleHost namedHost(&project,db,[]{});
+        const auto result=linaccess::executeVbaProcedure("Public Sub OpenNamedReport()\nDoCmd.OpenReport ReportName:=\"CallerOwnedReport\", View:=acViewPreview, FilterName:=\"CallerNativeFilter\", WhereCondition:=\"id=2\"\nEnd Sub","OpenNamedReport",namedHost);
+        if(result.status!=linaccess::VbaExecutionStatus::Completed)std::cerr<<"Caller owned report error "<<result.errorNumber<<" "<<result.explanation<<"\n";
+        assert(result.status==linaccess::VbaExecutionStatus::Completed);
+        auto owned=locate("CallerOwnedReport");assert(owned->findChild<QComboBox*>("access-record-selector")->count()==2);
+        assert(owned->exportReportPdf(namedPdf));verifyNamedPdf(false,true);assert(owned->close());QApplication::processEvents();
+        const auto beforeConflicts=eventCount("caller_named_open");
+        refuse("CallerChangedSource","CallerImportedFilter",3420);
+        refuse("CallerChangedQuery","CallerNativeFilter",3420);
+        native->assign("SQL",VbaValue::string("SELECT * FROM records WHERE id>=1"));
+        refuse("CallerConflictingFilter","CallerImportedFilter",3251);
+        refuse("CallerConflictingName","CallerImportedFilter",3251);
+        assert(eventCount("caller_named_open")==beforeConflicts&&reports->member("Count",{}).asNumber()==0);verifyNamedPdf(false,true);
+        linaccess::storeNativeMacro(db,"CallerNamedPrintMacro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","OpenReport"},{"arguments",QJsonArray{"CallerNamedReport",0,"CallerNativeFilter"}}}}}});
+        bool namedPrompt=false;
+        QTimer::singleShot(0,&outputCaller,[&] {
+            auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-report-print-dialog");
+            namedPrompt=true;dialog->printer()->setOutputFormat(QPrinter::PdfFormat);dialog->printer()->setOutputFileName(namedPdf);dialog->QDialog::done(QDialog::Accepted);
+        });
+        outputCommands->member("RunMacro",{VbaValue::string("CallerNamedPrintMacro")});
+        assert(namedPrompt&&reports->member("Count",{}).asNumber()==0&&eventCount("caller_named_open")==beforeConflicts+1);
+        verifyNamedPdf(true,true);
+        assert(sql.exec("SELECT COUNT(*) FROM records")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+        assert(sql.exec("SELECT COUNT(*) FROM caller_other")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
     }
     assert(outputCaller.close());
     std::cout<<"OpenReport acNormal: cancellation, filtered PDF, close event and caller continuation verified.\n";

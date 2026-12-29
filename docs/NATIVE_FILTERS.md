@@ -112,7 +112,8 @@ grammar remain separate; no Access 11 oracle claim.
 
 ## Named filters in the actual report Open event
 
-A direct physical keyed table report also accepts the checked FilterName
+A direct physical keyed table report, or a complete unaliased unsorted inline
+SELECT from such a table, also accepts the checked FilterName
 predicate during its actual bound Report_Open, with optional WhereCondition.
 Because reports load records after Open, the controller retains the exact
 saved-query SQL, physical source, recovered raw predicate and schema
@@ -131,5 +132,6 @@ The native report regression uses a saved imported qualifier and native
 DAO QueryDef with Jet date criteria, named-only and combined calls, actual
 PDF text, a real cancelled NoData event, a changed source and changed
 QueryDef, and explicit replacement after source change. No Windows Access
-11 output equivalence is inferred. OpenReport and OpenForm FilterName
-arguments are separate documented entry points, still outstanding.
+11 output equivalence is inferred. Caller-supplied OpenReport FilterName now
+uses the checked opening proof; see [OPEN_REPORT_RUNTIME.md](OPEN_REPORT_RUNTIME.md).
+OpenForm FilterName remains a separate outstanding entry point.

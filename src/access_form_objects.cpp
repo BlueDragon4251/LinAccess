@@ -1913,22 +1913,19 @@ public:
             throw linaccess::VbaRuntimeError(3251,"Named filters require a direct physical document source");
         if(report_ && (preview.opened_ || !preview.property("la_bound_event_active").toBool()))
             throw linaccess::VbaRuntimeError(2046,"Named report filters require the actual Open event");
+        if(report_) {
+            if(preview.pendingReportNamedFilter_ && preview.pendingReportNamedFilter_->fromCaller)
+                throw linaccess::VbaRuntimeError(3251,"Conflicting Report_Open named filter with caller selection");
+            auto proof=preview.prepareReportNamedFilter(named,criteria,false);
+            preview.setFilterState(proof.filter,true);
+            checked().pendingReportNamedFilter_=std::move(proof);
+            return;
+        }
         const auto target=preview.layout_.recordSource.trimmed();
         const auto original=linaccess::accessQuerySource(preview.db_,named);
         const auto namedCriteria=linaccess::checkedAccessNamedFilter(preview.db_,original,target);
         const auto combined=criteria.isEmpty()?namedCriteria:"("+namedCriteria+") AND ("+criteria+")";
         (void)linaccess::accessWhereClause(combined);
-        if(report_) {
-            QSqlQuery generation(preview.db_);
-            if(!generation.exec("PRAGMA main.schema_version")||!generation.next())
-                throw linaccess::VbaRuntimeError(3146,"Named report filter schema unavailable");
-            const auto schemaVersion=generation.value(0).toLongLong();generation.finish();
-            preview.setFilterState(combined,true);
-            auto& current=checked();
-            current.pendingReportNamedFilter_=AccessFormPreview::ReportNamedFilterProof{
-                target,named,original,namedCriteria,combined,schemaVersion};
-            return;
-        }
         preview.setFilterState(combined,true,[this,target,named,original,namedCriteria]{
             auto& current=checked();
             if(current.layout_.recordSource.trimmed()!=target||linaccess::accessQuerySource(current.db_,named)!=original||
@@ -2802,7 +2799,7 @@ public:
         }
         if (key=="openreport") {
             std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}
-            const auto request=linaccess::nativeReportOpenArguments(values);preview.openOtherDocument(linaccess::AccessDocumentKind::Report,request.name,request.where,request.openArgs,request.windowMode,-1,request.print);return {};
+            const auto request=linaccess::nativeReportOpenArguments(values);preview.openOtherDocument(linaccess::AccessDocumentKind::Report,request.name,request.where,request.openArgs,request.windowMode,-1,request.print,request.namedFilter);return {};
         }
         if (key=="openform") {
             std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}

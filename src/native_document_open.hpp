@@ -14,7 +14,7 @@ inline VbaOpenFormArguments nativeFormOpenArguments(std::vector<VbaValue> values
     for(std::size_t index=1;index<values.size();++index) if(values[index].kind==VbaValue::Kind::Missing) values[index]=VbaValue::empty();
     return parseVbaOpenFormArguments(values);
 }
-struct NativeReportOpenArguments {QString name,where;std::optional<QString> openArgs;int windowMode{};bool print{};};
+struct NativeReportOpenArguments {QString name,where,namedFilter;std::optional<QString> openArgs;int windowMode{};bool print{};};
 // The actual caller scalarizes once and rechecks its project/document context.
 inline NativeReportOpenArguments nativeReportOpenArguments(const std::vector<VbaValue>& values) {
     if(values.empty() || values.size()>6 || values[0].kind==VbaValue::Kind::Missing) throw VbaRuntimeError(450,"OpenReport requires a name and up to five optional arguments");
@@ -25,7 +25,9 @@ inline NativeReportOpenArguments nativeReportOpenArguments(const std::vector<Vba
     const int view=number(1,0);
     if(view!=0 && view!=2) throw VbaRuntimeError(3251,"OpenReport supports normal output and preview");
     result.print=view==0;
-    if(!omitted(2) && !values[2].asText().empty()) throw VbaRuntimeError(3251,"Named report filters unsupported");
+    if(!omitted(2)) result.namedFilter=QString::fromStdString(values[2].asText());
+    if(result.namedFilter.size()>255 || !result.namedFilter.isValidUtf16() || result.namedFilter.contains(QChar::Null))
+        throw VbaRuntimeError(5,"Invalid report FilterName");
     if(!omitted(3)) result.where=QString::fromStdString(values[3].asText());if(result.where.size()>32768) throw VbaRuntimeError(5,"Report WhereCondition too long");
     result.windowMode=number(4,0);if(result.windowMode<0 || result.windowMode>3) throw VbaRuntimeError(3251,"Report window mode unsupported");
     if(result.print && result.windowMode!=0) throw VbaRuntimeError(3251,"Normal report output requires the normal window mode");
