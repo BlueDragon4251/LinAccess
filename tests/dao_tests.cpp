@@ -6102,7 +6102,11 @@ void testProvenImportedQueryDefType() {
     const auto row=[&](const QString& name,const QByteArray& source,int type,const QString& status="metadata_only"){
         return QJsonObject{{"name",name},{"query_type",type},{"status",status},{"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex())}};
     };
-    const QJsonArray rows{row("OriginalSelect",select,0),row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),row("OriginalCrosstab",cross,16)};
+    const QJsonObject idField{{"name","id"},{"dao_type",4},{"size",4},{"source_table","records"},{"source_field","id"}};
+    const QJsonObject computedField{{"name","value"},{"dao_type",10},{"size",0},{"source_table",""},{"source_field",""}};
+    auto selectRow=row("OriginalSelect",select,0),crossRow=row("OriginalCrosstab",cross,16);
+    selectRow["fields"]=QJsonArray{idField,computedField};crossRow["fields"]=QJsonArray{idField};
+    const QJsonArray rows{selectRow,row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),crossRow};
     const auto sidecar=[&](const QJsonArray& entries,const QString& hash=QString(64,'a'),bool executed=false,bool duplicate=false){
         if(!duplicate)assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='query_metadata'"));
         const auto bytes=QJsonDocument(QJsonObject{{"format","linaccess-access-query-fields-v1"},{"records_executed",executed},{"queries",entries}}).toJson(QJsonDocument::Compact);
@@ -6116,6 +6120,26 @@ void testProvenImportedQueryDefType() {
     assert(first->member("Type",{}).asNumber()==0&&first->member("Type",{}).numericType==VbaValue::NumericType::Integer);
     assert(action->member("Type",{}).asNumber()==48&&unsupported->member("Type",{}).asNumber()==16);
     assert(unsupported->member("SQL",{}).asText()==cross.toStdString());
+    auto fields=first->member("Fields",{}).object, computed=fields->member("Item",{VbaValue::integer(1)}).object;
+    assert(fields->member("Count",{}).asNumber()==2);
+    assert(computed->member("Type",{}).asNumber()==10&&computed->member("Size",{}).asNumber()==0);
+    assert(computed->member("SourceTable",{}).asText().empty()&&computed->member("SourceField",{}).asText().empty());
+    assert(unsupported->member("Fields",{VbaValue::integer(0)}).object->member("SourceTable",{}).asText()=="records");
+    auto changed=rows;auto changedRow=selectRow;auto changedField=computedField;changedField["size"]=50;
+    changedRow["fields"]=QJsonArray{idField,changedField};changed[0]=changedRow;sidecar(changed);
+    int stale=0;try{(void)computed->member("Size",{});}catch(const VbaRuntimeError& error){stale=error.number;}assert(stale==3420);
+    assert(first->member("Fields",{VbaValue::integer(1)}).object->member("Size",{}).asNumber()==50);
+    changedField["name"]="not_original";changedField["size"]=-1;changedRow["fields"]=QJsonArray{idField,changedField};changed[0]=changedRow;sidecar(changed);
+    // Invalid metadata never displaces a working derived field definition.
+    assert(first->member("Fields",{VbaValue::integer(1)}).object->member("Name",{}).asText()=="value");
+    changedRow["fields"]=QJsonArray{};changed[0]=changedRow;sidecar(changed);
+    assert(first->member("Fields",{}).object->member("Count",{}).asNumber()==2);
+    changedRow["fields"]=QJsonArray{idField,idField};changed[0]=changedRow;sidecar(changed);
+    assert(first->member("Fields",{}).object->member("Count",{}).asNumber()==2);
+    auto actionRow=row("OriginalUpdate",update,48);actionRow["fields"]=QJsonArray{idField};
+    changed=rows;changed[1]=actionRow;sidecar(changed);
+    int actionFields=0;try{(void)action->member("Fields",{});}catch(const VbaRuntimeError& error){actionFields=error.number;}assert(actionFields==3251);
+    sidecar(rows);
     bool rejected=false;try{(void)unsupported->member("OpenRecordset",{});}catch(const std::exception&){rejected=true;}assert(rejected);
     assert(q.exec("SELECT value FROM records")&&q.next()&&q.value(0).toInt()==9);q.finish(); // metadata never executed UPDATE
     auto record=first->member("OpenRecordset",{}).object;assert(record&&record->item("value").asNumber()==9);record->member("Close",{});

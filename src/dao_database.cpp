@@ -574,7 +574,7 @@ QString closedNativeTableDefault(const QString& source,int fieldType) {
     if(stored.metaType().id()==QMetaType::Double||stored.metaType().id()==QMetaType::Float)return QString::number(stored.toDouble(),'g',17);
     return QString::number(stored.toLongLong());
 }
-struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType; };
+struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType;std::optional<int> provenQuerySize;bool provenQueryOrigin{}; };
 using TableSchemaReader=std::function<QVector<TableSchemaColumn>()>;
 using NativeFieldSetter=std::function<TableSchemaReader(const QString&,std::string_view,const VbaValue&)>;
 std::shared_ptr<VbaObject> makeNativeFieldProperties(TableSchemaReader reader,QString field,NativeFieldSetter setter={},std::function<VbaValue(std::string_view)> intrinsic={});
@@ -2532,7 +2532,7 @@ std::optional<ImportedQueryIdentity> importedQueryIdentity(QSqlDatabase db,const
         QString::fromUtf8(bytes).toUtf8()!=bytes)return {};
     return ImportedQueryIdentity{hash,QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()};
 }
-std::optional<int> provenImportedQueryType(QSqlDatabase db,const QString& name,const QString& source,const ImportedQueryIdentity& expected) {
+std::optional<QJsonObject> provenImportedQueryMetadata(QSqlDatabase db,const QString& name,const QString& source,const ImportedQueryIdentity& expected) {
     const auto current=importedQueryIdentity(db,name,source);
     if(!current||current->sourceHash!=expected.sourceHash||current->sqlHash!=expected.sqlHash)return {};
     QSqlQuery query(db);
@@ -2545,7 +2545,7 @@ std::optional<int> provenImportedQueryType(QSqlDatabase db,const QString& name,c
     const auto object=document.object();const auto executed=object.value("records_executed");
     const auto rows=object.value("queries");
     if(object.value("format").toString()!="linaccess-access-query-fields-v1"||!executed.isBool()||executed.toBool()||!rows.isArray()||rows.toArray().size()>10000)return {};
-    std::optional<int> type;bool matched=false;
+    std::optional<QJsonObject> result;bool matched=false;
     for(const auto& item:rows.toArray()) {
         if(!item.isObject())return {};
         const auto row=item.toObject();const auto queryName=row.value("name");
@@ -2559,9 +2559,41 @@ std::optional<int> provenImportedQueryType(QSqlDatabase db,const QString& name,c
         const auto code=value.toInt(-1);
         static const QSet<int> daoTypes{0,16,32,48,64,80,96,112,128,144,160,224,240};
         if(!daoTypes.contains(code)||value.toDouble()!=code)return {};
-        type=code;
+        result=row;
     }
-    return type;
+    return result;
+}
+std::optional<int> provenImportedQueryType(QSqlDatabase db,const QString& name,const QString& source,const ImportedQueryIdentity& expected) {
+    const auto metadata=provenImportedQueryMetadata(db,name,source,expected);
+    if(!metadata)return {};
+    return metadata->value("query_type").toInt();
+}
+// Only a complete, nonempty Access 11 Fields snapshot is authoritative.
+// Empty or partial snapshots never suppress a working native inference.
+std::optional<QVector<TableSchemaColumn>> provenImportedQueryFields(QSqlDatabase db,const QString& name,const QString& source,const ImportedQueryIdentity& expected) {
+    const auto metadata=provenImportedQueryMetadata(db,name,source,expected);
+    if(!metadata||metadata->value("status").toString()!="metadata_only")return {};
+    const int queryType=metadata->value("query_type").toInt(-1);
+    if(queryType!=0&&queryType!=16&&queryType!=128)return {};
+    const auto fields=metadata->value("fields");
+    if(!fields.isArray()||fields.toArray().isEmpty()||fields.toArray().size()>32767)return {};
+    QVector<TableSchemaColumn> columns;QSet<QString> seen;
+    static const QSet<int> daoTypes{1,2,3,4,5,6,7,8,9,10,11,12,15,16,17,18,19,20,21,22,23};
+    for(const auto& item:fields.toArray()) {
+        if(!item.isObject())return {};
+        const auto row=item.toObject();
+        const auto name=row.value("name"),type=row.value("dao_type"),size=row.value("size"),table=row.value("source_table"),field=row.value("source_field");
+        const auto label=name.toString();const int code=type.toInt(-1),length=size.toInt(-1);
+        if(!name.isString()||label.isEmpty()||label.contains(QChar(0))||seen.contains(label.toCaseFolded())||
+            !type.isDouble()||type.toDouble()!=code||!daoTypes.contains(code)||
+            !size.isDouble()||size.toDouble()!=length||length<0||
+            !table.isString()||!field.isString()||table.toString().contains(QChar(0))||field.toString().contains(QChar(0)))return {};
+        seen.insert(label.toCaseFolded());
+        TableSchemaColumn column;column.name=label;column.sourceType=code;column.provenQuerySize=length;
+        column.fieldOrigin={table.toString(),field.toString()};column.provenQueryOrigin=true;
+        columns.append(std::move(column));
+    }
+    return columns;
 }
 
 class QueryDefinition;
@@ -2611,7 +2643,7 @@ public:
     VbaValue member(std::string_view name, const std::vector<VbaValue>& args) override {
         refresh();
         const auto key = lower(name);
-        if(planFailure_&&key!="type"&&key!="name"&&key!="sql"&&key!="close")std::rethrow_exception(planFailure_);
+        if(planFailure_&&key!="type"&&key!="name"&&key!="sql"&&key!="close"&&key!="fields")std::rethrow_exception(planFailure_);
         if(key=="fields") {
             auto collection=fields();
             return args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)
@@ -2746,6 +2778,10 @@ private:
         return query.value(0).toULongLong();
     }
     QVector<TableSchemaColumn> queryFieldColumns() const {
+        if(importedIdentity_) {
+            if(const auto columns=provenImportedQueryFields(db_,name_,source_,*importedIdentity_))return *columns;
+        }
+        if(planFailure_)std::rethrow_exception(planFailure_);
         const auto fresh=source_.trimmed().isEmpty() ? AccessQueryPlan{} : compileAccessQuery(source_);
         if(!fresh.makeTable.isEmpty() || !fresh.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
             throw VbaRuntimeError(3251,"DAO: QueryDef.Fields requires a supported SELECT definition");
@@ -3076,7 +3112,7 @@ public:
         if(key=="name") return VbaValue::string(columns[position].name.toStdString());
         if(key=="sourcefield" || key=="sourcetable") {
             const auto origin=sourceTable_.isEmpty() ? columns[position].fieldOrigin : QPair<QString,QString>{sourceTable_,columns[position].name};
-            if(origin.first.isEmpty() || origin.second.isEmpty()) throw VbaRuntimeError(3251,"DAO: Schema field physical origin is not proven");
+            if(!columns[position].provenQueryOrigin && (origin.first.isEmpty() || origin.second.isEmpty())) throw VbaRuntimeError(3251,"DAO: Schema field physical origin is not proven");
             return VbaValue::string((key=="sourcetable" ? origin.first : origin.second).toStdString());
         }
 
@@ -3109,6 +3145,7 @@ public:
             const int code=column.sourceType ? column.sourceType : provenDaoFieldType(column.type);
             if(code<=0) throw VbaRuntimeError(3251,"DAO schema field type is not proven");
             if(key=="iscomplex") return VbaValue::logical(code==101);
+            if(key=="size" && column.provenQuerySize)return VbaValue::longInteger(*column.provenQuerySize);
             if(key=="size" && code==10 && column.sourceSize>0) return VbaValue::longInteger(column.sourceSize);
             return key=="size" ? fixedDaoFieldSize(code) : VbaValue::integer(static_cast<std::int16_t>(code));
         }
@@ -3176,7 +3213,7 @@ private: TableSchemaReader reader_; QMap<QString,std::weak_ptr<TableSchemaField>
 };
 bool sameQueryFieldColumns(const QVector<TableSchemaColumn>& left,const QVector<TableSchemaColumn>& right) {
     if(left.size()!=right.size()) return false;
-    for(int i=0;i<left.size();++i) if(left[i].name!=right[i].name || left[i].type!=right[i].type || left[i].fieldOrigin!=right[i].fieldOrigin) return false;
+    for(int i=0;i<left.size();++i) if(left[i].name!=right[i].name || left[i].type!=right[i].type || left[i].fieldOrigin!=right[i].fieldOrigin || left[i].sourceType!=right[i].sourceType || left[i].provenQuerySize!=right[i].provenQuerySize || left[i].provenQueryOrigin!=right[i].provenQueryOrigin) return false;
     return true;
 }
 std::shared_ptr<VbaObject> QueryDefinition::fields() {

@@ -62,6 +62,7 @@ for folder in database-001 database-002; do
 import pathlib,re,sys
 for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     line=line.strip()
+    if re.fullmatch(r'Exact original QueryDef.Fields: source=(?:Kassa|Keks), queries=[0-9]+, fields=[0-9]+; names, types, sizes and origins verified',line):print(line)
     if re.fullmatch(r'Exact original QueryDef.Type: source=(?:Kassa|Keks), queries=[0-9]+, select=[0-9]+, update=[0-9]+; matching SQL provenance, no query executed',line):print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')

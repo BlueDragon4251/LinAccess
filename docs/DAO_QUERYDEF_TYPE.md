@@ -71,3 +71,23 @@ cash/article and report checks remain separate.
 These 117 proven original metadata entries are not 117 successful query
 executions. General original field/parameter metadata, source replacement
 generation and complete Jet grammar remain open.
+
+## Proven original QueryDef.Fields
+
+The same exact database/SQL provenance now authorizes a nonempty complete
+`metadata_only` Fields snapshot. Original order, names, DAO type, size and
+SourceTable/SourceField come from the original DAO values, including explicit
+zero sizes and empty origins for computed fields. Duplicate names, malformed
+entries and partial/empty snapshots do not replace the existing supported
+native field inference. A complete snapshot can expose Fields even when the
+original SQL is not executable by the backend. It cannot authorize execution.
+Changing/removing the evidence or changing SQL invalidates prior field
+objects when the metadata contract changes; read-only field properties and
+schema/rollback generation checks remain enforced.
+
+The exact-source metadata test compares each field, independently of physical
+source tables, recordsets or query execution: 553 fields from 63 Kassa queries
+and four fields from one Keks query. The remaining empty snapshots are not
+claimed as complete or substituted for the existing query inference. General
+Parameter metadata, property collections, updateability, and complete SQL
+execution remain separate requirements.

@@ -836,3 +836,8 @@ Proven original QueryDef.Type (2026-12-30): DAO_QUERYDEF_TYPE.md.
 Both exact Access11 source DBs, 117 matching SQL hashes and DAO Type metadata,
 read-only inspection independent of query execution; native/unsupported
 execution boundaries preserved. F068/F121 remain broader open, 456/386/70 unchanged.
+
+Proven original QueryDef.Fields (2026-12-30): DAO_QUERYDEF_TYPE.md.
+Exact preserved field order, name, DAO type, size and source origins including
+explicit empty/zero metadata, with independent safe original-source checks.
+F068/F121 remain broader open, 456/386/70 unchanged.

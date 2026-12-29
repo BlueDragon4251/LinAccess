@@ -1386,7 +1386,7 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
         q.addBindValue(kind);q.addBindValue(name);q.addBindValue(artifact["status"].toString());q.addBindValue(artifact["format"].toString());q.addBindValue(bytes);q.addBindValue(QString::fromLatin1(expected));assert(q.exec());q.finish();
     }
     const int expectedCount=kassa?98:19;assert(sqlHashes.size()==expectedCount&&metadata.size()==expectedCount);
-    auto database=makeDaoDatabase(db);int selects=0,updates=0;QSet<QString> seen;
+    auto database=makeDaoDatabase(db);int selects=0,updates=0,fieldCount=0,fieldQueries=0;QSet<QString> seen;
     for(const auto& item:metadata) {
         const auto entry=item.toObject();const auto name=entry["name"].toString();assert(sqlHashes.contains(name)&&!seen.contains(name));
         seen.insert(name);assert(sqlHashes.value(name)==entry["sql_sha256"].toString().toLatin1().toLower());
@@ -1394,9 +1394,27 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
         auto def=database->member("QueryDefs",{VbaValue::string(name.toStdString())}).object;
         const auto type=def->member("Type",{});assert(type.numericType==VbaValue::NumericType::Integer&&type.asNumber()==expectedType);
         if(expectedType==0)++selects;else ++updates;
+        const auto expectedFields=entry["fields"].toArray();
+        if(!expectedFields.isEmpty()) {
+            ++fieldQueries;
+            const auto fields=def->member("Fields",{}).object;
+            assert(fields->member("Count",{}).asNumber()==expectedFields.size());
+            for(int i=0;i<expectedFields.size();++i) {
+                const auto expected=expectedFields[i].toObject();
+                auto field=fields->member("Item",{VbaValue::integer(i)}).object;
+                assert(field->member("Name",{}).asText()==expected["name"].toString().toStdString());
+                assert(field->member("Type",{}).asNumber()==expected["dao_type"].toInt(-1));
+                assert(field->member("Size",{}).asNumber()==expected["size"].toInt(-1));
+                assert(field->member("SourceTable",{}).asText()==expected["source_table"].toString().toStdString());
+                assert(field->member("SourceField",{}).asText()==expected["source_field"].toString().toStdString());
+                ++fieldCount;
+            }
+        }
         def->member("Close",{});
     }
     assert(selects==(kassa?96:19)&&updates==(kassa?2:0));
+    assert(fieldCount==(kassa?553:4)&&fieldQueries==(kassa?63:1));
+    std::cout<<"Exact original QueryDef.Fields: source="<<(kassa?"Kassa":"Keks")<<", queries="<<fieldQueries<<", fields="<<fieldCount<<"; names, types, sizes and origins verified\n";
     // Metadata inspection needs no physical original tables and performs no
     // action query. The only persisted table is the disposable artifact catalog.
     assert(db.tables(QSql::Tables)==QStringList{"_la_access_artifacts"});
