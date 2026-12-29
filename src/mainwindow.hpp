@@ -46,6 +46,7 @@ public:
     Q_INVOKABLE QVariantMap requeryTableDocument();
     Q_INVOKABLE QVariantMap repaintDatabaseObject(int type,const QString& name);
     Q_INVOKABLE QVariantMap filterDatasheet(const QString& criteria,bool clear);
+    Q_INVOKABLE QVariantMap filterDatasheetNamed(const QString& named,const QString& criteria);
     Q_INVOKABLE QVariantMap setDatabaseWindowState(const QString& command);
     Q_INVOKABLE QVariantMap outputDatasheet(bool pdf,const QString& path = {});
     Q_INVOKABLE QVariantMap previewDatasheet();
@@ -73,6 +74,7 @@ private:
     QVariantMap outputDatasheetInternal(int mode,const QString& path);
     bool finishActiveDataEditors();
     void installDatasheetFilter(QWidget* page,QBoxLayout* layout);
+    QVariantMap filterDatasheetInternal(const QString& criteria,bool clear,const QString& named);
     bool activateDataPage(QWidget* page);
     QWidget* findOpenTable(const QString& name) const;
     QWidget* findOpenQuery(const QString& name) const;

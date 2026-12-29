@@ -1377,14 +1377,45 @@ void MainWindow::installDatasheetFilter(QWidget* rawPage,QBoxLayout* layout) {
 }
 
 QVariantMap MainWindow::filterDatasheet(const QString& criteria,bool clear) {
+    return filterDatasheetInternal(criteria,clear,{});
+}
+
+QVariantMap MainWindow::filterDatasheetNamed(const QString& named,const QString& criteria) {
+    return filterDatasheetInternal(criteria,false,named);
+}
+
+QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool clear,const QString& named) {
     const QPointer<MainWindow> self=this;const QPointer<QWidget> page=activeDataPage_;
     if(!db_.isOpen() || queryExecutionDepth_ || datasheetOutputActive_ || QApplication::activeModalWidget() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return tableCommandFailure(2046,"Kein aktives Datenblatt zum Filtern verfügbar.");
     const QPointer<QTableView> view=page->findChild<QTableView*>();if(!view) return tableCommandFailure(2046,"Datenblattansicht ist nicht verfügbar.");const auto generation=property("la_project_generation");const auto identity=db_.databaseName();
     const auto alive=[self,page,view,generation,identity] {return self && page && view && self->db_.isOpen() && self->db_.databaseName()==identity && self->property("la_project_generation")==generation && self->tabs_->indexOf(page)>=0 && self->activeDataPage_==page && self->tabs_->currentWidget()==page && !linaccess::vbaExecutionStopRequested();};
     try {
-        const auto filter=clear ? QString{} : criteria.trimmed();if(!clear && filter.isEmpty()) return tableCommandFailure(5,"Filterbedingung fehlt.");const auto compiled=linaccess::accessWhereClause(filter);const int column=qMax(0,view->currentIndex().column());
+        auto filter=clear ? QString{} : criteria.trimmed();
+        const bool hasName=!named.trimmed().isEmpty();
+        QString original,namedCriteria,target;
+        const QPointer<linaccess::AccessTableModel> namedModel=hasName ? qobject_cast<linaccess::AccessTableModel*>(view->model()) : nullptr;
+        const auto directTarget=[&] {
+            return alive() && namedModel && view->model()==namedModel && dynamic_cast<linaccess::AccessTableView*>(view.data())
+                && page->property("la_project_object_kind").toString()=="table"
+                && page->property("la_project_object_name").toString()==namedModel->tableName()
+                && namedModel->database().connectionName()==db_.connectionName()
+                && namedModel->database().databaseName()==identity;
+        };
+        if(hasName) {
+            if(clear || !directTarget()) return tableCommandFailure(3251,"Gespeicherte Filter benötigen eine direkte physische Tabelle.");
+            target=namedModel->tableName();
+            original=linaccess::accessQuerySource(db_,named);
+            namedCriteria=linaccess::checkedAccessNamedFilter(db_,original,target);
+            filter=filter.isEmpty() ? namedCriteria : "("+namedCriteria+") AND ("+filter+")";
+        }
+        if(!clear && filter.isEmpty()) return tableCommandFailure(5,"Filterbedingung fehlt.");
+        const auto compiled=linaccess::accessWhereClause(filter);const int column=qMax(0,view->currentIndex().column());
         if(auto* table=dynamic_cast<linaccess::AccessTableView*>(view.data())) {
             const QPointer<linaccess::AccessTableModel> model=qobject_cast<linaccess::AccessTableModel*>(table->model());if(!model) return tableCommandFailure(3251,"Tabellenmodell ist nicht verfügbar.");if(!table->finishEditing() || !alive() || !model) return tableCommandFailure(2501,"Filterwechsel wurde abgebrochen.");const auto sourceError=validateEditableQuerySource(page,model);if(!sourceError.isEmpty()) return sourceError;if(model->isDirty()) return tableCommandFailure(2501,"Datenblattänderungen vor dem Filterwechsel speichern oder verwerfen.");
+            if(hasName && (!directTarget() || namedModel!=model || model->tableName()!=target
+                || linaccess::accessQuerySource(db_,named)!=original
+                || linaccess::checkedAccessNamedFilter(db_,original,target)!=namedCriteria))
+                return tableCommandFailure(3420,"Gespeicherter Filter oder Tabelle hat sich geändert.");
             const auto base=page->property("la_datasheet_base_filter").toString();const auto desired=base.isEmpty() ? compiled : compiled.isEmpty() ? base : "("+base+") AND ("+compiled+")";const auto previous=model->filter();const int previousRow=view->currentIndex().row();
             if(previous!=desired || !model->query().isActive()) {
                 ++queryExecutionDepth_;const auto finished=qScopeGuard([self] {if(self) --self->queryExecutionDepth_;});

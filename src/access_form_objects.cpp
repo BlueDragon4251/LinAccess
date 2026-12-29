@@ -3260,9 +3260,12 @@ linaccess::VbaValue nativeProjectApplyFilter(QSqlDatabase database,QWidget* owne
     if(!selected) for(const auto& document:nativeLoadedProjectDocuments(database,owner)) if(document && document==activePreviewDocument()) selected=document;
     if(!selected && caller && !AccessFormPreview::databaseWindowActive()) selected=caller;
     if(selected) {auto form=std::dynamic_pointer_cast<PreviewFormObject>(makePreviewFormObject(*selected));if(!form) throw VbaRuntimeError(2450,"Native filter document is unavailable");form->applyNativeFilter(criteria,clear,named);guard();return VbaValue::empty();}
-    if(!named.trimmed().isEmpty())throw VbaRuntimeError(3251,"Named filter requires an actual direct form");
     QWidget* project=nullptr;for(auto* widget=owner;widget;widget=widget->parentWidget()) if(qobject_cast<QMainWindow*>(widget)) {project=widget;break;}
-    QVariantMap result;if(!project || project->metaObject()->indexOfMethod("filterDatasheet(QString,bool)")<0 || !QMetaObject::invokeMethod(project,"filterDatasheet",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QString,criteria),Q_ARG(bool,clear))) throw VbaRuntimeError(2046,"No actual native filter context");if(const int error=result.value("error").toInt()) throw VbaRuntimeError(error,result.value("description").toString().toStdString());guard();return VbaValue::empty();
+    QVariantMap result;
+    const bool invoked=project && (named.trimmed().isEmpty()
+        ? QMetaObject::invokeMethod(project,"filterDatasheet",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QString,criteria),Q_ARG(bool,clear))
+        : QMetaObject::invokeMethod(project,"filterDatasheetNamed",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QString,named),Q_ARG(QString,criteria)));
+    if(!invoked) throw VbaRuntimeError(2046,"No actual native filter context");if(const int error=result.value("error").toInt()) throw VbaRuntimeError(error,result.value("description").toString().toStdString());guard();return VbaValue::empty();
 }
 
 linaccess::VbaValue nativeProjectWindowState(QSqlDatabase database,QWidget* owner,const QString& command) {

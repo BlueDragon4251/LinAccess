@@ -7,8 +7,9 @@ macros. It does not save a runtime filter into the original MDB or imported
 artifact.
 
 ApplyFilter accepts optional FilterName and WhereCondition slots, including named
-WhereCondition and omitted first slots. This scope implements explicit predicates;
-nonempty saved filter names refuse3251. Null arguments refuse94 and a missing
+WhereCondition and omitted first slots. Direct physical table datasheets and
+direct forms also accept checked same-table saved query names (see below).
+Null arguments refuse94 and a missing
 condition refuses5. VBA predicates are limited to32768 UTF-16 units; native macro
 WhereCondition arguments use the documented256-character bound. Additional
 clauses, subqueries, NUL and malformed Unicode are refused. The existing Jet
@@ -34,7 +35,7 @@ records. ShowAllRecords remains a table/query/form operation. Event context is
 scoped and restored after nested bindings. Project/query/output reentry, modal
 contexts and closed/changed owners are checked, with no fabricated active form.
 
-Saved named filters, navigation-form ControlName, sorting through saved filters,
+Named filters on query datasheets and reports, navigation-form ControlName, sorting through saved filters,
 persistence through object saving, all server filter rules, complete Access UI/
 event/locale semantics and a Windows Access result oracle remain open. Existing
 F080/F056/F052/F088/F087 requirements and the fixed456-point total are unchanged.
@@ -44,3 +45,23 @@ actual table/cache/SQL values, LIKE/date predicates, dirty refusal, failed-filte
 restoration, real dialog apply/clear/cancel, editable base filters, readonly
 replacement and parameter reuse, both macro hosts, normal form validation and
 named WhereCondition during an actual report Open binding. No new CTest target.
+
+## Access 2003 named filters in direct table datasheets
+
+ApplyFilter FilterName now uses the same verified same-table saved SELECT
+predicate as the direct form runtime. Both named-only and combined
+FilterName/WhereCondition calls use the original Jet criteria, not a
+translated SQLite predicate. This applies to an actual active physical
+table datasheet, with the original project, page and model identities
+checked again after finishing active editors. Unsaved changes still
+refuse without discarding the draft. The ordinary filter dialog and
+ShowAllRecords use the same controller. A saved named macro follows the
+same real table/form dispatch. See [NATIVE_FILTERS.md](NATIVE_FILTERS.md)
+for accepted query grammar and Access 2003 documentation.
+
+GUI regression cases cover qualified date criteria, named-only and
+combined predicates, absent/partial/sorted/parameterized/action/unrelated
+query refusals, unsaved draft refusal, named macro calls and restoration
+of all rows without changing stored data. Editable and readonly query
+datasheets still refuse named filters rather than treating a result
+projection as a physical table. No claim of complete Access 11 parity.

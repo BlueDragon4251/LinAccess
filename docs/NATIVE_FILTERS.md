@@ -105,6 +105,7 @@ predicate, qualifiers and independent sort retain the real rows.
 Partial, sorted, unrelated, action and missing named sources refuse
 without changing the active filter. Real BeforeUpdate changing the
 named QueryDef refuses the stale filter with error 3420 after the
-approved record save, preserving the previous filter. Named filters
-on datasheets, query-backed forms, reports, and broader saved-query
+approved record save, preserving the previous filter. Direct physical table datasheets now share this checked path (see
+[DATASHEET_FILTER_RUNTIME.md](DATASHEET_FILTER_RUNTIME.md)). Named filters
+on query datasheets, query-backed forms and reports, and broader saved-query
 grammar remain separate; no Access 11 oracle claim.
