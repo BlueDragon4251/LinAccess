@@ -2450,6 +2450,7 @@ public:
             if(plan_.sql.isEmpty()) throw VbaRuntimeError(3251,"DAO: QueryDef SQL is not set");
             if(owned_ && installAccessQueryViews(db_)<0) throw VbaRuntimeError(3251,"DAO: Query views are busy");
             require(args.empty() || (args.size() == 1 && args[0].asNumber() == 128),"DAO: Execute options unsupported");
+            if(!owned_)refreshAccessMakeTableViews(db_,plan_);
             affected_=executeAction(db_,plan_,bindAccessQueryParameters(plan_,values_)); return {};
         }
         require(args.empty(),"DAO: Unexpected QueryDef arguments");
@@ -5491,6 +5492,7 @@ public:
         if (key == "execute") {
             require(args.size() == 1 || (args.size() == 2 && args[1].asNumber() == 128), "DAO: Execute arguments unsupported");
             const auto plan = compileAccessQuery(text(args[0].asText()));
+            refreshAccessMakeTableViews(db_,plan);
             affected_=executeAction(db_,plan,bindAccessQueryParameters(plan,{}));
             return {};
         }

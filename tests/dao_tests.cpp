@@ -4291,19 +4291,38 @@ void testMakeTableDirectFieldStorage() {
     stale.insert("sql","SELECT T.Label AS NamedLabel FROM TypedSource AS T");
     assert(q.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name='ProjectionBase'"));
     q.addBindValue(QJsonDocument(stale).toJson(QJsonDocument::Compact));assert(q.exec());q.finish();
-    fails([&]{run("SELECT Q.NamedLabel AS CopyLabel INTO StaleSavedCopy FROM ProjectionBase AS Q");},3251);
+    fails([&]{(void)accessMakeTableSource(db,compileAccessQuery("SELECT Q.NamedLabel AS CopyLabel INTO StaleSavedCopy FROM ProjectionBase AS Q"));},3251);
     assert(!db.tables().contains("StaleSavedCopy"));
+    run("SELECT Q.NamedLabel AS CopyLabel INTO RefreshedSavedCopy FROM ProjectionBase AS Q");
+    assert(dao->member("RecordsAffected",{}).asNumber()==2);checkSaved("RefreshedSavedCopy","CopyLabel",7);
+    assert(q.exec("SELECT CopyLabel FROM RefreshedSavedCopy ORDER BY CopyLabel")&&q.next()&&q.value(0).toString()=="Alpha"&&q.next()&&q.value(0).toString()==QString::fromUtf8("Aβ")&&!q.next());q.finish();
     assert(q.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name='ProjectionBase'"));q.addBindValue(correctDefinition);assert(q.exec());q.finish();
     // Substitute the registered view's actual SQL. Same output name,
     // a different physical source/size, must not bypass source identity.
     assert(q.exec("DROP VIEW temp.ProjectionBase"));
     assert(q.exec("CREATE TEMP VIEW ProjectionBase AS SELECT T.Label AS NamedLabel FROM TypedSource AS T"));
-    fails([&]{run("SELECT Q.NamedLabel AS CopyLabel INTO SubstitutedSavedCopy FROM ProjectionBase AS Q");},3251);
+    // Physical-only make-table does not refresh unrelated saved views.
+    run("SELECT Label INTO UnrelatedPhysical FROM TypedSource");checkSaved("UnrelatedPhysical","Label",7);
+    fails([&]{(void)accessMakeTableSource(db,compileAccessQuery("SELECT Q.NamedLabel AS CopyLabel INTO SubstitutedSavedCopy FROM ProjectionBase AS Q"));},3251);
     assert(!db.tables().contains("SubstitutedSavedCopy"));
+    run("SELECT Q.NamedLabel AS CopyLabel INTO RepairedViewCopy FROM ProjectionBase AS Q");checkSaved("RepairedViewCopy","CopyLabel",5);
+    assert(q.exec("SELECT CopyLabel FROM RepairedViewCopy")&&q.next()&&q.value(0).toString()=="hello"&&!q.next());q.finish();
     sourceQuery->assign("SQL",VbaValue::string("SELECT R.Label AS NamedLabel FROM ImportedStorage AS R WHERE R.ByteValue=255"));
-    const auto makeRestored=dao->member("CreateQueryDef",{VbaValue::string("MakeRestoredProjection"),VbaValue::string("SELECT Q.NamedLabel AS CopyLabel INTO RestoredSavedCopy FROM ProjectionBase AS Q")}).object;
-    makeRestored->member("Execute",{});checkSaved("RestoredSavedCopy","CopyLabel",5);
-    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");checkSaved("SavedSourceCopy","CopyLabel",7);checkSaved("EmptySavedCopy","EmptyLabel",7);checkSaved("ChangedSavedCopy","CopyLabel",5);assert(sourceDigest()==original);
+    run("SELECT Q.NamedLabel AS CopyLabel INTO RestoredSavedCopy FROM ProjectionBase AS Q");checkSaved("RestoredSavedCopy","CopyLabel",5);
+    // New saved sources are executable immediately, for both Database.Execute
+    // and an independent detached QueryDef. A sole inner wildcard inherits
+    // exact physical field order, not an observed row's value types.
+    const auto fresh=dao->member("CreateQueryDef",{VbaValue::string("FreshWildcard"),VbaValue::string("SELECT T.* FROM TypedSource T WHERE ByteValue=255")}).object;
+    run("SELECT Q.Label AS LabelCopy,Q.Notes AS MemoCopy INTO FreshDirectCopy FROM FreshWildcard Q");
+    auto freshCopy=checkSaved("FreshDirectCopy","LabelCopy",7);
+    assert(dao->member("RecordsAffected",{}).asNumber()==1&&freshCopy->member("Fields",{VbaValue::string("MemoCopy")}).object->member("Type",{}).asNumber()==12);
+    assert(q.exec("SELECT LabelCopy,MemoCopy FROM FreshDirectCopy")&&q.next()&&q.value(0).toString()=="Alpha"&&q.value(1).toString()=="memo contents"&&!q.next());q.finish();
+    const auto detachedSource=dao->member("CreateQueryDef",{VbaValue::string("DetachedWildcard"),VbaValue::string("SELECT * FROM ImportedStorage")}).object;
+    auto detachedMake=dao->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS [maximum] Long; SELECT Q.Label AS EmptyLabel INTO DetachedSavedCopy FROM DetachedWildcard Q WHERE Q.ByteValue<[maximum]")}).object;
+    detachedMake->member("Parameters",{VbaValue::string("maximum")}).object->assign("Value",VbaValue::longInteger(0));
+    detachedMake->member("Execute",{});assert(detachedMake->member("RecordsAffected",{}).asNumber()==0);checkSaved("DetachedSavedCopy","EmptyLabel",5);
+    fails([&]{run("INSERT INTO FreshDirectCopy(LabelCopy) VALUES('12345678')");},3163);
+    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");checkSaved("SavedSourceCopy","CopyLabel",7);checkSaved("EmptySavedCopy","EmptyLabel",7);checkSaved("ChangedSavedCopy","CopyLabel",5);checkSaved("RefreshedSavedCopy","CopyLabel",7);checkSaved("RepairedViewCopy","CopyLabel",5);checkSaved("FreshDirectCopy","LabelCopy",7);checkSaved("DetachedSavedCopy","EmptyLabel",5);assert(sourceDigest()==original);
     db.close();
 }
 

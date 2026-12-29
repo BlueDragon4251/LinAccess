@@ -4077,17 +4077,33 @@ QVector<QPair<QString,QString>> savedMakeTableOrigins(QSqlDatabase db,const QVec
     const auto physicalName=physical.value(0).toString();physical.finish();
     const auto innerFields=makeTableDirectProjection(inner,0,innerFrom,innerQualifier);
     const auto viewFields=columnOrigins(db,canonical);
-    if(innerFields.size()!=viewFields.size())return {}; // Inner wildcard/nested expansions remain outside this proof.
     QVector<QPair<QString,QString>> proven(viewFields.size());
-    for(qsizetype at=0;at<viewFields.size();++at) {
-        const auto& field=viewFields[at];
-        if(field.physicalProven&&field.table==physicalName&&!innerFields[at].isEmpty()
-            &&field.column.compare(innerFields[at],Qt::CaseInsensitive)==0)
+    const bool innerWildcard=innerFields.size()==1&&innerFields.front()=="*";
+    if(innerWildcard) {
+        // A single physical wildcard has a known expansion: independently
+        // enumerate the real visible schema and compare every prepared view
+        // output in order. Never assume a mixed or hidden-column expansion.
+        if(!physical.exec("PRAGMA main.table_info("+identifier(physicalName)+")"))failAccessQuery(physical);
+        QStringList fields;while(physical.next())fields.append(physical.value(1).toString());
+        if(physical.lastError().isValid())failAccessQuery(physical);physical.finish();
+        if(fields.size()!=viewFields.size()||fields.isEmpty())return {};
+        for(qsizetype at=0;at<viewFields.size();++at) {
+            const auto& field=viewFields[at];
+            if(field.table!=physicalName||field.column!=fields[at]||field.label!=fields[at])return {};
             proven[at]={field.table,field.column};
+        }
+    }else {
+        if(innerFields.contains("*")||innerFields.size()!=viewFields.size())return {};
+        for(qsizetype at=0;at<viewFields.size();++at) {
+            const auto& field=viewFields[at];
+            if(field.physicalProven&&field.table==physicalName&&!innerFields[at].isEmpty()
+                &&field.column.compare(innerFields[at],Qt::CaseInsensitive)==0)
+                proven[at]={field.table,field.column};
+        }
     }
     const auto fields=makeTableDirectProjection(outer,body,from,qualifier);
     const bool wildcard=fields.size()==1&&fields.front()=="*";
-    if((wildcard&&viewFields.size()!=outputCount)||(!wildcard&&fields.size()!=outputCount))return {};
+    if((wildcard&&viewFields.size()!=outputCount)||(!wildcard&&(fields.contains("*")||fields.size()!=outputCount)))return {};
     QVector<QPair<QString,QString>> result(outputCount);
     for(qsizetype at=0;at<outputCount;++at) {
         qsizetype chosen=-1;
@@ -4139,7 +4155,9 @@ QStringList accessQueryColumns(QSqlDatabase db,const AccessQueryPlan& plan,QVect
     return preparedQueryColumns(db,plan,columnTypes,fieldOrigins);
 }
 
-AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPlan& plan) {
+namespace {
+struct MakeTableSelectTokens {QVector<Token> tokens;qsizetype body{},from{};};
+MakeTableSelectTokens checkedMakeTableSelectTokens(const AccessQueryPlan& plan) {
     if(plan.makeTable.isEmpty() || plan.source.isEmpty() || plan.sql!=plan.compiledSql)
         throw VbaRuntimeError(3251,"Make-table source metadata unavailable");
     auto tokens=tokenize(plan.source);
@@ -4157,6 +4175,32 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
     if(into<0 || tokens[into+1].value.compare(plan.makeTable,Qt::CaseInsensitive)!=0 || !makeTableWord(tokens,into+2,"FROM"))
         throw VbaRuntimeError(3251,"Make-table SELECT source unavailable");
     tokens.remove(into,2);
+    return {std::move(tokens),body,into};
+}
+}
+void refreshAccessMakeTableViews(QSqlDatabase db,const AccessQueryPlan& plan) {
+    if(plan.makeTable.isEmpty())return;
+    const auto source=checkedMakeTableSelectTokens(plan);
+    const auto references=nativeSelectSourceReferences(renderJetTokens(source.tokens));
+    if(!references)return; // Do not guess dependencies of an unsupported source shape.
+    bool named=false;
+    for(const auto& relation:*references) {
+        QSqlQuery physical(db);
+        physical.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
+                         "AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+        physical.addBindValue(relation);physical.addBindValue(relation);
+        if(!physical.exec())failAccessQuery(physical);
+        const bool direct=physical.next();physical.finish();
+        if(direct)continue; // Ordinary physical make-tables must not rebuild unrelated views.
+        try{(void)accessQuerySource(db,relation);named=true;break;}
+        catch(const VbaRuntimeError& error){if(error.number!=3265)throw;}
+    }
+    if(named&&installAccessQueryViews(db)<0)throw VbaRuntimeError(3251,"Saved make-table query views are busy");
+}
+AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPlan& plan) {
+    auto source=checkedMakeTableSelectTokens(plan);
+    auto& tokens=source.tokens;const auto body=source.body,into=source.from;
+    int depth=0;
     const auto select=resolveCurrencyQuery(db,compileAccessQuery(renderJetTokens(tokens)));
     if(!select.makeTable.isEmpty() || !select.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
         throw VbaRuntimeError(3251,"Complex typed make-table source unsupported");

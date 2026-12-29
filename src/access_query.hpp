@@ -102,6 +102,8 @@ struct AccessMakeTableSource {
     QVector<QPair<QString,QString>> directOrigins; // Lexically direct projection plus matching SQLite origin.
     QVector<QPair<int,int>> decimalShapes; // Empty unless an exact Decimal output requires explicit storage.
 };
+// Refresh only named sources of a bounded make-table before its action savepoint.
+void refreshAccessMakeTableViews(QSqlDatabase db,const AccessQueryPlan& plan);
 // Recover the SELECT source and check the provenance of any exact Decimal outputs.
 AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPlan& plan);
 AccessQueryPlan filterAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& source,const QString& criteria);
