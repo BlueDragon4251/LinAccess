@@ -4022,11 +4022,14 @@ bool sameMakeTableSqlTokens(QVector<Token> left,QVector<Token> right) {
 // direct physical field projections independently of the outer SELECT.
 QVector<QPair<QString,QString>> savedMakeTableOrigins(QSqlDatabase db,const QVector<Token>& outer,
         qsizetype body,qsizetype from,const QString& relation,const QString& qualifier,
-        const QVector<QPair<QString,QString>>& prepared,qsizetype outputCount) {
+        const QVector<QPair<QString,QString>>& prepared,qsizetype outputCount,QSet<QString> visiting={}) {
     if(relation.isEmpty())return {};
     bool owned=false;QString canonical,stored;
     try{stored=accessQuerySource(db,relation,&canonical,&owned);}
     catch(const VbaRuntimeError& error){if(error.number==3265)return {};throw;}
+    const auto identity=canonical.toCaseFolded();
+    if(visiting.contains(identity)||visiting.size()>=8)throw VbaRuntimeError(3251,"Saved make-table source chain is cyclic or exceeds its bound");
+    visiting.insert(identity);
     if(!owned) {
         // Original imported QueryDefs receive the same field provenance
         // only for a uniquely identified, bounded single physical source.
@@ -4077,53 +4080,73 @@ QVector<QPair<QString,QString>> savedMakeTableOrigins(QSqlDatabase db,const QVec
     if(!sameMakeTableSqlTokens(actual.mid(viewAt+3),tokenize(resolveQueryOrigins(db,resolved.sql),true)))
         throw VbaRuntimeError(3251,"Saved make-table source SQL changed; refresh the query");
 
-    const auto inner=tokenize(stored);qsizetype innerFrom=-1;int depth=0;
+    const auto inner=tokenize(stored);qsizetype innerFrom=-1;int depth=0;bool innerJoin=false;
     if(!makeTableWord(inner,0,"SELECT"))return {};
     for(qsizetype at=1;at<inner.size();++at) {
-        if(makeTableWord(inner,at,"SELECT")||makeTableWord(inner,at,"JOIN")||makeTableWord(inner,at,"UNION")
+        if(makeTableWord(inner,at,"SELECT")||makeTableWord(inner,at,"UNION")
             ||makeTableWord(inner,at,"INTERSECT")||makeTableWord(inner,at,"EXCEPT")
             ||makeTableWord(inner,at,"GROUP")||makeTableWord(inner,at,"HAVING"))return {};
+        innerJoin|=makeTableWord(inner,at,"JOIN");
         if(symbol(inner[at],"("))++depth;
         else if(symbol(inner[at],")"))--depth;
         else if(!depth&&innerFrom<0&&makeTableWord(inner,at,"FROM"))innerFrom=at;
     }
-    if(innerFrom<0||!makeTableIdentifier(inner,innerFrom+1))return {};
-    const auto innerTable=inner[innerFrom+1].value;
-    if(innerTable.startsWith("_la_",Qt::CaseInsensitive)||innerTable.startsWith("sqlite_",Qt::CaseInsensitive))return {};
-    const auto boundary=[&](qsizetype at){return at>=inner.size()||symbol(inner[at],";")||makeTableWord(inner,at,"WHERE")||makeTableWord(inner,at,"ORDER");};
-    auto next=innerFrom+2;if(makeTableWord(inner,next,"AS"))++next;
-    const auto innerQualifier=!boundary(next)&&makeTableIdentifier(inner,next)?inner[next++].value:innerTable;
-    if(!boundary(next))return {};
-    QSqlQuery physical(db);
-    physical.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
-                     "AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
-    physical.addBindValue(innerTable);physical.addBindValue(innerTable);
-    if(!physical.exec())failAccessQuery(physical);if(!physical.next())return {};
-    const auto physicalName=physical.value(0).toString();physical.finish();
-    const auto innerFields=makeTableDirectProjection(inner,0,innerFrom,innerQualifier);
+    if(innerFrom<0)return {};
     const auto viewFields=columnOrigins(db,canonical);
+    if(viewFields.isEmpty())return {};
+    QVector<QPair<QString,QString>> viewPrepared;for(const auto& field:viewFields)viewPrepared.append({field.table,field.column});
     QVector<QPair<QString,QString>> proven(viewFields.size());
-    const bool innerWildcard=innerFields.size()==1&&innerFields.front()=="*";
-    if(innerWildcard) {
-        // A single physical wildcard has a known expansion: independently
-        // enumerate the real visible schema and compare every prepared view
-        // output in order. Never assume a mixed or hidden-column expansion.
-        if(!physical.exec("PRAGMA main.table_info("+identifier(physicalName)+")"))failAccessQuery(physical);
-        QStringList fields;while(physical.next())fields.append(physical.value(1).toString());
-        if(physical.lastError().isValid())failAccessQuery(physical);physical.finish();
-        if(fields.size()!=viewFields.size()||fields.isEmpty())return {};
-        for(qsizetype at=0;at<viewFields.size();++at) {
-            const auto& field=viewFields[at];
-            if(field.table!=physicalName||field.column!=fields[at]||field.label!=fields[at])return {};
-            proven[at]={field.table,field.column};
-        }
+    if(innerJoin) {
+        if(!owned)return {};
+        // The freshly witnessed saved SELECT itself may contain a flat
+        // physical join. Reuse its original qualified projection witness.
+        proven=joinedMakeTableOrigins(db,inner,0,innerFrom,viewPrepared,viewFields.size());
+        if(proven.size()!=viewFields.size())return {};
     }else {
-        if(innerFields.contains("*")||innerFields.size()!=viewFields.size())return {};
-        for(qsizetype at=0;at<viewFields.size();++at) {
-            const auto& field=viewFields[at];
-            if(field.physicalProven&&field.table==physicalName&&!innerFields[at].isEmpty()
-                &&field.column.compare(innerFields[at],Qt::CaseInsensitive)==0)
-                proven[at]={field.table,field.column};
+        if(!makeTableIdentifier(inner,innerFrom+1))return {};
+        const auto innerTable=inner[innerFrom+1].value;
+        if(innerTable.startsWith("_la_",Qt::CaseInsensitive)||innerTable.startsWith("sqlite_",Qt::CaseInsensitive))return {};
+        const auto boundary=[&](qsizetype at){return at>=inner.size()||symbol(inner[at],";")||makeTableWord(inner,at,"WHERE")||makeTableWord(inner,at,"ORDER");};
+        auto next=innerFrom+2;if(makeTableWord(inner,next,"AS"))++next;
+        const auto innerQualifier=!boundary(next)&&makeTableIdentifier(inner,next)?inner[next++].value:innerTable;
+        if(!boundary(next))return {};
+        QSqlQuery physical(db);
+        physical.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
+                         "AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+        physical.addBindValue(innerTable);physical.addBindValue(innerTable);
+        if(!physical.exec())failAccessQuery(physical);
+        if(!physical.next()) {
+            if(physical.lastError().isValid())failAccessQuery(physical);
+            physical.finish();
+            // The input can be another owned view or a uniquely proved
+            // original single-table query. Verify its live SQL and field
+            // origins separately; never trust its name or first row.
+            if(!owned)return {};
+            proven=savedMakeTableOrigins(db,inner,0,innerFrom,innerTable,innerQualifier,viewPrepared,viewFields.size(),visiting);
+            if(proven.size()!=viewFields.size())return {};
+        }else {
+            const auto physicalName=physical.value(0).toString();physical.finish();
+            const auto innerFields=makeTableDirectProjection(inner,0,innerFrom,innerQualifier);
+            const bool innerWildcard=innerFields.size()==1&&innerFields.front()=="*";
+            if(innerWildcard) {
+                if(!physical.exec("PRAGMA main.table_info("+identifier(physicalName)+")"))failAccessQuery(physical);
+                QStringList fields;while(physical.next())fields.append(physical.value(1).toString());
+                if(physical.lastError().isValid())failAccessQuery(physical);physical.finish();
+                if(fields.size()!=viewFields.size()||fields.isEmpty())return {};
+                for(qsizetype at=0;at<viewFields.size();++at) {
+                    const auto& field=viewFields[at];
+                    if(field.table!=physicalName||field.column!=fields[at]||field.label!=fields[at])return {};
+                    proven[at]={field.table,field.column};
+                }
+            }else {
+                if(innerFields.contains("*")||innerFields.size()!=viewFields.size())return {};
+                for(qsizetype at=0;at<viewFields.size();++at) {
+                    const auto& field=viewFields[at];
+                    if(field.physicalProven&&field.table==physicalName&&!innerFields[at].isEmpty()
+                        &&field.column.compare(innerFields[at],Qt::CaseInsensitive)==0)
+                        proven[at]={field.table,field.column};
+                }
+            }
         }
     }
     const auto fields=makeTableDirectProjection(outer,body,from,qualifier);

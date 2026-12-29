@@ -342,6 +342,16 @@ int main(int argc,char** argv) {
     auto originalAgain=database->member("TableDefs",{VbaValue::string("tblBuchungstyp")}).object->member("Fields",{VbaValue::string("Art")}).object;
     assert(originalAgain->member("Size",{}).asNumber()==50);
     database->member("Execute",{VbaValue::string("DROP TABLE OriginalBookingCopy")});assert(!db.tables().contains("OriginalBookingCopy"));
+    // A native saved QueryDef layered over the unchanged original query.
+    database->member("CreateQueryDef",{VbaValue::string("OwnedBookingLayer"),VbaValue::string("SELECT Q.Art AS LayerArt,Q.Geldfluss AS LayerFlag FROM qryBuchungstyp AS Q")});
+    database->member("Execute",{VbaValue::string("SELECT X.LayerArt AS CopyArt,X.LayerFlag AS CopyFlag INTO LayerBookingCopy FROM OwnedBookingLayer X")});
+    const auto layerTable=database->member("TableDefs",{VbaValue::string("LayerBookingCopy")}).object;
+    assert(database->member("RecordsAffected",{}).asNumber()==15);
+    assert(layerTable->member("Fields",{VbaValue::string("CopyArt")}).object->member("Size",{}).asNumber()==50);
+    assert(layerTable->member("Fields",{VbaValue::string("CopyFlag")}).object->member("Type",{}).asNumber()==1);
+    assert(rowsOf("SELECT CopyArt,CopyFlag FROM LayerBookingCopy ORDER BY CopyArt,CopyFlag")==bookingRows);
+    database->member("Execute",{VbaValue::string("DROP TABLE LayerBookingCopy")});
+    database->member("QueryDefs",{}).object->member("Delete",{VbaValue::string("OwnedBookingLayer")});
     assert(db.transaction());
     assert(query.exec("INSERT INTO _la_access_artifacts(kind,name,source_bytes) SELECT kind,name,source_bytes FROM _la_access_artifacts WHERE kind='query' AND name='qryBuchungstyp'"));
     int ambiguous=0;try{database->member("Execute",{VbaValue::string(copySql("AmbiguousBookingCopy").toStdString())});}

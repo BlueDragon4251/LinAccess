@@ -11,8 +11,8 @@ Decimal action syntax is deferred until a physical action adapter proves the
 conversion path. Unsupported joined/subquery updates and fallback execution stay
 refused3251. A Decimal input needs a Decimal target or explicit conversion.
 Make-table queries can now prove target precision/scale for direct unshadowed
-physical fields, including a flat two-table INNER/LEFT JOIN or a single-level
-owned or uniquely identified imported saved SELECT when every projected field has independently matched
+physical fields, including a flat two-table INNER/LEFT JOIN or a bounded owned saved SELECT
+chain with a uniquely identified imported single-table leaf when every projected field has independently matched
 original and prepared physical lineage. Each
 Decimal field inherits its own exact source precision/scale and destination
 CHECK; no conversion through binary floating-point or guessing based on the

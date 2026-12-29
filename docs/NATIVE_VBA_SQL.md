@@ -146,9 +146,14 @@ SQL, installed TEMP view, original inner and outer field mappings, and prepared
 physical origins must agree. The proof refuses stale or substituted view SQL;
 Database.Execute and detached QueryDef.Execute refresh bounded named sources
 before preparation (owned QueryDef.Execute already refreshes). Unrelated
-physical make-tables do not rebuild saved views. Derived fields, foreign views, ambiguous imported query artifacts, mixed or
-unproved wildcard expansions, compound or nested sources and
-wildcard joins do not acquire this field provenance.
+physical make-tables do not rebuild saved views. An owned saved query may
+itself project a flat two-physical-table INNER/LEFT JOIN or another verified
+saved query (up to eight distinct catalog identities; imported ordinary
+single-table QueryDefs can be leaves). Every link's live SQL and actual
+physical field origins must match, even if a more distant source changes.
+Derived fields, foreign views, ambiguous imported query artifacts, mixed or
+unproved wildcard expansions, subqueries, compound sources and wildcard joins
+do not acquire this field provenance.
 For exact Decimal output, a joined or owned saved-source query additionally requires every output
 column to be a proven direct field. Each Decimal source must have its own
 checked precision/scale and exact physical constraint. Missing or computed

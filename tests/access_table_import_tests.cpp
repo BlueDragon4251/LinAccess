@@ -890,6 +890,10 @@ void verifyDecimalCsvContract() {
     const QMap<QString,QPair<int,int>> savedShapes{{"copied exact",{28,4}}};
     assert(database->member("RecordsAffected",{}).asNumber()==1&&nativeTableDecimalTypes(db,"decimal_saved_query")==savedShapes);
     assert(query.exec("SELECT [copied exact] FROM decimal_saved_query")&&query.next()&&qtFieldText(query.value(0),"DECIMAL_EXACT")=="9007199254740993.0001"&&!query.next());query.finish();
+    database->member("CreateQueryDef",{VbaValue::string("NestedExactSource"),VbaValue::string("SELECT S.ExactValue AS NestedValue FROM ExactSavedSource S")});
+    execute("SELECT Q.NestedValue AS [copied exact] INTO decimal_nested_saved FROM NestedExactSource Q");
+    assert(database->member("RecordsAffected",{}).asNumber()==1&&nativeTableDecimalTypes(db,"decimal_nested_saved")==savedShapes);
+    assert(query.exec("SELECT [copied exact] FROM decimal_nested_saved")&&query.next()&&qtFieldText(query.value(0),"DECIMAL_EXACT")=="9007199254740993.0001"&&!query.next());query.finish();
     reject("SELECT CDec('1') AS amount INTO decimal_computed FROM decimal_csv","decimal_computed",3251);
     reject("SELECT Sum(v) AS amount INTO decimal_sum FROM decimal_csv","decimal_sum",3251);
     reject("SELECT +v AS amount INTO decimal_unary FROM decimal_csv","decimal_unary",3251);

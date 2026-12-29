@@ -4363,6 +4363,33 @@ void testMakeTableDirectFieldStorage() {
     detachedMake->member("Parameters",{VbaValue::string("maximum")}).object->assign("Value",VbaValue::longInteger(0));
     detachedMake->member("Execute",{});assert(detachedMake->member("RecordsAffected",{}).asNumber()==0);checkSaved("DetachedSavedCopy","EmptyLabel",5);
     fails([&]{run("INSERT INTO FreshDirectCopy(LabelCopy) VALUES('12345678')");},3163);
+    // Two independently verified saved-query layers on top of a
+    // wildcard source, and a flat saved LEFT JOIN with distinct field sizes.
+    const auto layer2=dao->member("CreateQueryDef",{VbaValue::string("ChainLayer2"),VbaValue::string("SELECT W.Label AS AliasLabel FROM FreshWildcard AS W")}).object;
+    const auto layer3=dao->member("CreateQueryDef",{VbaValue::string("ChainLayer3"),VbaValue::string("SELECT A.AliasLabel AS RenamedLabel FROM ChainLayer2 AS A")}).object;
+    run("SELECT Q.RenamedLabel AS CopyLabel INTO ChainCopy FROM ChainLayer3 AS Q");
+    assert(dao->member("RecordsAffected",{}).asNumber()==1);checkSaved("ChainCopy","CopyLabel",7);
+    assert(q.exec("SELECT CopyLabel FROM ChainCopy")&&q.next()&&q.value(0).toString()=="Alpha"&&!q.next());q.finish();
+    const auto joinedSource=dao->member("CreateQueryDef",{VbaValue::string("JoinedProjection"),VbaValue::string("SELECT L.Label AS LeftLabel,R.Label AS RightLabel FROM TypedSource L LEFT JOIN ImportedStorage R ON L.ByteValue=R.ByteValue")}).object;
+    run("SELECT Q.* INTO SavedJoinedCopy FROM JoinedProjection Q");
+    assert(dao->member("RecordsAffected",{}).asNumber()==2);checkSaved("SavedJoinedCopy","LeftLabel",7);checkSaved("SavedJoinedCopy","RightLabel",5);
+    assert(q.exec("SELECT LeftLabel,RightLabel FROM SavedJoinedCopy ORDER BY LeftLabel")&&q.next()&&q.value(0).toString()=="Alpha"&&q.value(1).toString()=="hello"&&q.next()&&q.value(0).toString()==QString::fromUtf8("Aβ")&&q.value(1).isNull()&&!q.next());q.finish();
+    fresh->assign("SQL",VbaValue::string("SELECT R.* FROM ImportedStorage R"));
+    run("SELECT Q.RenamedLabel AS CopyLabel INTO ChangedChainCopy FROM ChainLayer3 AS Q");
+    checkSaved("ChangedChainCopy","CopyLabel",5);checkSaved("ChainCopy","CopyLabel",7);
+    assert(q.exec("SELECT CopyLabel FROM ChangedChainCopy")&&q.next()&&q.value(0).toString()=="hello"&&!q.next());q.finish();
+    // A changed leaf's stale registered view must not acquire an old
+    // type witness through an otherwise unchanged outer QueryDef chain.
+    assert(q.exec("SELECT definition FROM _la_objects WHERE kind='query' AND name='FreshWildcard'")&&q.next());
+    auto changedLeaf=QJsonDocument::fromJson(q.value(0).toByteArray()).object();q.finish();changedLeaf.insert("sql","SELECT T.* FROM TypedSource AS T");
+    assert(q.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name='FreshWildcard'"));
+    q.addBindValue(QJsonDocument(changedLeaf).toJson(QJsonDocument::Compact));assert(q.exec());q.finish();
+    fails([&]{(void)accessMakeTableSource(db,compileAccessQuery("SELECT Q.RenamedLabel AS CopyLabel INTO StaleChain FROM ChainLayer3 AS Q"));},3251);
+    assert(!db.tables().contains("StaleChain"));
+    run("SELECT Q.RenamedLabel AS CopyLabel INTO RefreshedChain FROM ChainLayer3 AS Q");
+    assert(dao->member("RecordsAffected",{}).asNumber()==2);checkSaved("RefreshedChain","CopyLabel",7);
+    assert(q.exec("SELECT CopyLabel FROM RefreshedChain ORDER BY CopyLabel")&&q.next()&&q.value(0).toString()=="Alpha"&&q.next()&&q.value(0).toString()==QString::fromUtf8("Aβ")&&!q.next());q.finish();
+
     // Native exact Currency REAL and canonical Date can be authored in
     // a made table without copying their source defaults or constraints.
     auto moneyDate=dao->member("CreateTableDef",{VbaValue::string("MoneyDateSource")}).object;
@@ -4398,7 +4425,7 @@ void testMakeTableDirectFieldStorage() {
     run("SELECT v INTO TickCopy FROM TickSource");
     assert(q.exec("SELECT v,typeof(v) FROM TickCopy")&&q.next()&&q.value(0).toLongLong()==std::numeric_limits<qint64>::max()&&q.value(1).toString()=="integer");q.finish();
     assert(!nativeFieldHasExactCurrencyStorage(db,"TickCopy","v"));
-    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");checkSaved("SavedSourceCopy","CopyLabel",7);checkSaved("EmptySavedCopy","EmptyLabel",7);checkSaved("ChangedSavedCopy","CopyLabel",5);checkSaved("RefreshedSavedCopy","CopyLabel",7);checkSaved("RepairedViewCopy","CopyLabel",5);checkSaved("FreshDirectCopy","LabelCopy",7);checkSaved("DetachedSavedCopy","EmptyLabel",5);
+    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");checkSaved("SavedSourceCopy","CopyLabel",7);checkSaved("EmptySavedCopy","EmptyLabel",7);checkSaved("ChangedSavedCopy","CopyLabel",5);checkSaved("RefreshedSavedCopy","CopyLabel",7);checkSaved("RepairedViewCopy","CopyLabel",5);checkSaved("FreshDirectCopy","LabelCopy",7);checkSaved("DetachedSavedCopy","EmptyLabel",5);checkSaved("ChainCopy","CopyLabel",7);checkSaved("ChangedChainCopy","CopyLabel",5);checkSaved("RefreshedChain","CopyLabel",7);checkSaved("SavedJoinedCopy","RightLabel",5);
     assert(localField("LocalLabel")->member("Size",{}).asNumber()==8&&localField("LocalLabel")->member("Required",{}).truthy()&&editable()->member("Indexes",{}).object->member("Count",{}).asNumber()==1);
     assert(sourceDigest()==original);
     db.close();
