@@ -40,6 +40,8 @@
 #include <QKeyEvent>
 #include <QComboBox>
 #include <QPushButton>
+#include <QRadioButton>
+#include <QMouseEvent>
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMenu>
@@ -1078,6 +1080,71 @@ void testReceiptMetadataOnly(const QDir& directory,const QJsonArray& objects,con
     db.close();
 }
 
+// Exercise the exact original article search controls on an imported copy.
+// A member's MouseDown must change the visible search field *before* native
+// release selects its group value. No original source or data is changed.
+void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& objects,QSqlDatabase db) {
+    const auto readArtifact=[&](const QString& kind,const QString& name,const QByteArray& expected){
+        QByteArray bytes;
+        for(const auto& item:objects){
+            const auto artifact=item.toObject();
+            if(artifact["kind"].toString()!=kind||artifact["name"].toString()!=name)continue;
+            assert(bytes.isEmpty());QFile source(directory.filePath(artifact["file"].toString()));
+            assert(source.open(QIODevice::ReadOnly));bytes=source.readAll();
+            assert(artifact["sha256"].toString().toLatin1().toLower()==expected&&QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==expected);
+        }
+        assert(!bytes.isEmpty());return bytes;
+    };
+    const auto articleLayout=readArtifact("form","frmArtikel","cc6cffc97f8caf29b311525eac80b7300f81f5ef0ddac9adc81186d8d020e869");
+    const auto articleCode=readArtifact("vba","Form_frmArtikel","dbd3623b9404e490a814b70de6318d2c0877969b7feef081696d3e235ae3b427");
+    const auto articleRows=[&] {
+        QCryptographicHash hash(QCryptographicHash::Sha256);qint64 count=0;
+        QSqlQuery rows(db);assert(rows.exec("SELECT rowid,* FROM tblArtikel ORDER BY rowid"));
+        while(rows.next()){++count;QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<qint32(rows.record().count());for(int i=0;i<rows.record().count();++i)stream<<rows.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(bytes);}
+        assert(!rows.lastError().isValid()&&count>0);return std::make_pair(count,hash.result());
+    };
+    const auto before=articleRows();int unexpectedDialogs=0;
+    QTimer dismiss;QObject::connect(&dismiss,&QTimer::timeout,[&] {if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){++unexpectedDialogs;box->reject();}});dismiss.start(10);
+    AccessFormPreview article("frmArtikel",articleLayout,articleCode,db);
+    assert(article.hasDataSource());article.show();QApplication::setActiveWindow(&article);QApplication::processEvents();
+    const auto root=makePreviewFormObject(article);auto group=root->objectMember("optfArtikelsuche",{}).object;assert(group);
+    assert(group->member("Value",{}).asNumber()==1);
+    // Preserve the established original Form_Current/requery coverage.
+    group->assign("Value",linaccess::VbaValue::integer(2));
+    std::vector<linaccess::VbaValue> noArguments;
+    const auto current=article.executeProcedure("Form_Current",noArguments);
+    std::cout<<"Original frmArtikel Form_Current status="<<static_cast<int>(current.status)<<" error="<<current.errorNumber<<" line="<<current.line<<'\n';
+    assert(current.status==linaccess::VbaExecutionStatus::Completed&&group->member("Value",{}).asNumber()==2&&!article.hasUnsavedChanges());
+    const auto checkSearchFields=[&](const QString& expectedField){
+        for(const auto* name:{"cmboArtikelname","cmboEAN","cmboLieferant"}){
+            auto control=root->objectMember(name,{}).object;
+            const bool expected=QString(name)==expectedField;
+            assert(control&&control->member("Enabled",{}).truthy()==expected&&control->member("Visible",{}).truthy()==expected);
+            auto* widget=article.findChild<QComboBox*>("access-control-"+QString(name));
+            assert(widget&&widget->isEnabled()==expected&&widget->isHidden()!=expected);
+        }
+    };
+    checkSearchFields("cmboArtikelname");
+    struct SearchMode {QString control,field;int value;};
+    for(const SearchMode& mode:std::vector<SearchMode>{{"Option56","cmboLieferant",3},{"Option54","cmboEAN",2},{"Option52","cmboArtikelname",1}}){
+        auto* button=article.findChild<QRadioButton*>("access-control-"+mode.control);assert(button&&button->isEnabled()&&!button->isHidden());
+        const auto control=root->objectMember(mode.control.toStdString(),{}).object;
+        assert(control&&control->member("OnMouseDown",{}).asText()=="[Event Procedure]"&&button->property("la_option_value").toInt()==mode.value);
+        const auto previous=group->member("Value",{}).asNumber();assert(previous!=mode.value&&!button->isChecked());
+        const QPoint hit(qMin(6,button->width()-1),button->height()/2);
+        QTest::mousePress(button,Qt::LeftButton,Qt::NoModifier,hit);
+        const auto outcome=article.eventResult("control:"+mode.control+":MouseDown");
+        std::cout<<"Original article mouse: status="<<(outcome?static_cast<int>(outcome->status):-1)<<", error="<<(outcome?outcome->errorNumber:-1)<<", line="<<(outcome?outcome->line:-1)<<'\n';
+        assert(outcome&&outcome->status==linaccess::VbaExecutionStatus::Completed&&group->member("Value",{}).asNumber()==previous&&!article.hasUnsavedChanges());
+        checkSearchFields(mode.field); // Before release, independent of Click.
+        QTest::mouseRelease(button,Qt::LeftButton,Qt::NoModifier,hit);
+        assert(group->member("Value",{}).asNumber()==mode.value&&button->isChecked()&&!article.hasUnsavedChanges());
+        checkSearchFields(mode.field);
+    }
+    assert(article.close()&&unexpectedDialogs==0&&articleRows()==before);dismiss.stop();
+    std::cout<<"Original article search: name, EAN and supplier fields switch on MouseDown before group selection; article row digest unchanged.\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -1105,6 +1172,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     assert(db.rollback()&&cashRowDigest(db)==original);assert(db.transaction());
     verifySyntheticCashFloat(db,formName,definition,code);assert(db.rollback()&&cashRowDigest(db)==original);
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
+    testOriginalArticleMouseSearch(directory,objects,db);
 }
 
 void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
@@ -1955,48 +2023,7 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
     testOriginalControlFonts(directory,objects);
     testOriginalAllowEdits(directory,objects,db);
     testOriginalControlDefaults(directory,objects);
-    // Original article search Form_Current first requeries an unbound option
-    // group. Exercise the unchanged handler with the actual imported parent
-    // table; an unavailable linked child is not fabricated to pass this check.
-    {
-        const auto readArtifact=[&](const QString& kind,const QString& name){
-            QByteArray bytes;
-            for(const auto& item:objects){
-                const auto artifact=item.toObject();
-                if(artifact["kind"].toString()!=kind||artifact["name"].toString()!=name)continue;
-                assert(bytes.isEmpty());QFile source(directory.filePath(artifact["file"].toString()));
-                assert(source.open(QIODevice::ReadOnly));bytes=source.readAll();
-                assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
-            }
-            assert(!bytes.isEmpty());return bytes;
-        };
-        const auto articleLayout=readArtifact("form","frmArtikel");
-        const auto articleCode=readArtifact("vba","Form_frmArtikel");
-        const auto countArticles=[&]{QSqlQuery count(db);assert(count.exec("SELECT count(*) FROM tblArtikel")&&count.next());return count.value(0).toLongLong();};
-        const auto before=countArticles();assert(before>0);
-        AccessFormPreview article("frmArtikel",articleLayout,articleCode,db);
-        assert(article.hasDataSource());article.show();QApplication::setActiveWindow(&article);QApplication::processEvents();
-        const auto root=makePreviewFormObject(article);
-        auto group=root->objectMember("optfArtikelsuche",{}).object;
-        assert(group->member("Value",{}).asNumber()==1);
-        // Select another actual search mode locally. The unbound Requery in
-        // Form_Current must not reset its value or write a parent record.
-        group->assign("Value",linaccess::VbaValue::integer(2));
-        std::vector<linaccess::VbaValue> noArguments;
-        const auto current=article.executeProcedure("Form_Current",noArguments);
-        std::cout<<"Original frmArtikel Form_Current status="<<static_cast<int>(current.status)<<" error="<<current.errorNumber<<" line="<<current.line<<'\n';
-        assert(current.status==linaccess::VbaExecutionStatus::Completed);
-        assert(group->member("Value",{}).asNumber()==2&&!article.hasUnsavedChanges());
-        for(const auto* name:{"cmboArtikelname","cmboEAN","cmboLieferant"}){
-            auto control=root->objectMember(name,{}).object;
-            const bool expected=QString(name)=="cmboArtikelname";
-            assert(control->member("Enabled",{}).truthy()==expected&&control->member("Visible",{}).truthy()==expected);
-            auto* widget=article.findChild<QComboBox*>("access-control-"+QString(name));
-            assert(widget&&widget->isEnabled()==expected&&widget->isHidden()!=expected);
-        }
-        assert(countArticles()==before&&article.close());
-
-    }
+    testOriginalArticleMouseSearch(directory,objects,db);
     testOriginalReceiptSearch(directory,objects,db);
     testOriginalTextAlignment(directory,objects);
     testOriginalForeColor(directory,objects);

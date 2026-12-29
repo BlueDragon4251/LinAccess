@@ -391,3 +391,45 @@ libraries, the complete `testFormEvents()` function and the exact authored
 mouse exercise run locally offscreen; all pass. Core tests pass and all four
 historical fixture hashes are unchanged. The full CI matrix remains separate;
 no new test target or broad catalogue completion is claimed.
+
+### Member mouse events, separate from option-group Click
+
+The archived Access 2003 MouseDown/MouseUp/MouseMove references include option
+buttons, check boxes and toggle buttons. Click, by contrast, belongs to the
+option group when one of its members is activated. Native Form view now proves
+an existing OptionGroup parent for these member widgets before installing their
+own mouse bindings. These bindings have the same live VBA property behavior
+and typed coordinates as standalone controls. In particular, a member's
+MouseDown runs on the actual press, and MouseUp precedes the base release;
+neither is synthesized by group Click. The group still follows its original
+native value/BeforeUpdate/AfterUpdate/Click path, including the previous
+validation and same-choice behavior. Native authored option-member procedures
+now retain their declared MouseDown/MouseUp/MouseMove bindings; a member Click
+procedure is not automatically bound as a separate group activation.
+
+The companion native test separates right-button press/release (child hook,
+no group update/Click or row write) from an ordinary changed selection (member
+down/up before group validation; real save) and a canceled group change (no
+after-update/Click or row write and Undo restores the previous value). It also
+changes the member property through actual VBA. The unchanged original
+`frmArtikel` search-mode test is executed from the historical corpus and
+matching Access 11 handoff. The three original article-name, EAN and supplier
+MouseDown handlers must switch visible/enabled controls before release changes
+the option-group value; the actual imported article rows remain byte-for-byte
+unchanged under the typed row digest. The known absent linked child is not
+invented. This does not claim group-frame mouse events, capture across controls,
+full original article editing, precise Access11 same-choice or focus ordering,
+or an independent Windows oracle.
+
+References: archived Access 2003 [MouseDown](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211416(v=office.11)),
+[MouseUp](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211421(v=office.11)) and
+[Click](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211343(v=office.11)).
+
+Validation: full native `testFormEvents()` companion and core tests pass on a
+fresh Release build. The pinned exact Access 11 handoff SHA and all member
+hashes verify; the genuine 29-table project opens the unchanged `frmArtikel`,
+all three actual member MouseDown procedures complete successfully, and the
+article row digest remains unchanged. The existing original cash-float Cancel,
+synthetic-authenticated positive/negative Currency bookings and rollback also
+pass in the same exact-source diagnostic. Historical fixture hashes remain
+unchanged. Full Linux matrix verification is separate.

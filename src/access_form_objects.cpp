@@ -721,7 +721,7 @@ public:
                 throw linaccess::VbaRuntimeError(438,"Mouse event binding requires an available supported form control");
             if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)
                 throw linaccess::VbaRuntimeError(3251,"Mouse event binding cannot change in the current record context");
-            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.optionGroupIndex<0) {
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 mouseDefinitionBinding(definition,key)=binding;
                 widget->setProperty(mouseWidgetProperty(key),binding);
                 if(key=="onmousemove")widget->setMouseTracking(!binding.isEmpty()||widget->property("la_access_mouse_tracking_default").toBool());

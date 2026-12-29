@@ -71,9 +71,12 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line in (
         'Original cash-float InputBox: actual cancellation, unchanged cash/invoice/basket rows and restored focus verified.',
         'Synthetic-authentication cash-float test: positive and negative exact Currency bookings, actual two dialogs, journal/invoice/header writes and rollback verified.',
-        'Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.'):
+        'Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.',
+        'Original article search: name, EAN and supplier fields switch on MouseDown before group selection; article row digest unchanged.'):
         print(line)
     if re.fullmatch(r'(?:Original InputBox cancel|Synthetic cash-float path): status=[0-9]+, error=[0-9]+, line=[0-9]+, dialogs=[0-9]+, unexpected=[01]',line):print(line)
+    if re.fullmatch(r'Original article mouse: status=-?[0-9]+, error=-?[0-9]+, line=-?[0-9]+',line):print(line)
+    if re.fullmatch(r'Original frmArtikel Form_Current status=[0-9]+ error=[0-9]+ line=[0-9]+',line):print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY_CASH

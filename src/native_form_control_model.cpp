@@ -225,7 +225,12 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
                 const auto value=static_cast<qint32>(number);optionValues.insert(value);used.insert(child.toCaseFolded());prefixes.insert(childPrefix);result.names.append(child);
                 lines<<"            Begin OptionButton"<<"                Name = "+quoted(child)<<"                EventProcPrefix = "+quoted(child)<<"                Caption = "+quoted(caption)
                     <<"                OptionValue = "+QString::number(value)<<"                Left = "+QString::number(left+120)<<"                Top = "+QString::number(top+120+360*index)
-                    <<"                Width = "+QString::number(width-240)<<"                Height = 330"<<"                TabStop = "+QString::number(tabStop?-1:0)<<"                TabIndex = "+QString::number(tabIndex)<<"            End";
+                    <<"                Width = "+QString::number(width-240)<<"                Height = 330"<<"                TabStop = "+QString::number(tabStop?-1:0)<<"                TabIndex = "+QString::number(tabIndex);
+                for(const auto* event:{"MouseDown","MouseUp","MouseMove"}) {
+                    const auto suffix=QString::fromLatin1(event);
+                    if(procedures.contains((childPrefix+"_"+suffix).toCaseFolded()))lines<<"                On"+suffix+" = \"[Event Procedure]\"";
+                }
+                lines<<"            End";
             }
             if(!defaultValue.isEmpty()) {
                 const auto value=nativeControlDefaultLiteral(defaultValue);

@@ -1,5 +1,6 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
+#include "native_stored_form.hpp"
 #include "dao_database.hpp"
 #include <QApplication>
 #include "vba_source_codec.hpp"
@@ -50,6 +51,7 @@ void testCycleClose();
 void testControlFonts();
 void testAllowEdits();
 void testDynamicMouseBindings();
+void testOptionMemberMouseEvents();
 void testCheckboxClose();
 void testControlDefaults();
 void testCalendarControlDefaults();
@@ -74,6 +76,7 @@ void testFormEvents() {
     testControlFonts();
     testAllowEdits();
     testDynamicMouseBindings();
+    testOptionMemberMouseEvents();
     testCheckboxClose();
     testControlDefaults();
     testCalendarControlDefaults();
@@ -2015,6 +2018,86 @@ End Sub
     assert(sql.exec("SELECT value FROM records")&&sql.next()&&sql.value(0).toString()=="unchanged");sql.finish();assert(form.close());
     AccessFormPreview reopened("dynamic mouse reopened",source,code,db);const auto reopenedRoot=makePreviewFormObject(reopened);
     assert(reopenedRoot->objectMember("editor",{}).object->member("OnMouseDown",{}).asText()=="[Event Procedure]");assert(reopenedRoot->objectMember("action",{}).object->member("OnMouseMove",{}).asText().empty());assert(reopened.close());
+}
+
+void testOptionMemberMouseEvents() {
+    using linaccess::VbaValue;
+    using linaccess::VbaExecutionStatus;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","option-member-mouse");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,choice INTEGER)"));assert(sql.exec("INSERT INTO records VALUES (1,1)"));assert(sql.exec("CREATE TABLE trace(event TEXT)"));sql.finish();
+    const QString code=R"VBA(Private Sub secondOption_MouseDown(Button As Integer, Shift As Integer, X As Single, Y As Single)
+If VarType(Button)<>2 Or VarType(Shift)<>2 Or VarType(X)<>4 Or VarType(Y)<>4 Then Err.Raise 13
+If Me!choiceGroup<>1 Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO trace VALUES('down:" & CStr(Button) & "')"
+End Sub
+Private Sub secondOption_MouseUp(Button As Integer, Shift As Integer, X As Single, Y As Single)
+If Me!choiceGroup<>1 Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO trace VALUES('up:" & CStr(Button) & "')"
+End Sub
+Private Sub firstOption_MouseDown(Button As Integer, Shift As Integer, X As Single, Y As Single)
+CurrentDb.Execute "INSERT INTO trace VALUES('first-down')"
+End Sub
+Private Sub firstOption_MouseUp(Button As Integer, Shift As Integer, X As Single, Y As Single)
+CurrentDb.Execute "INSERT INTO trace VALUES('first-up')"
+End Sub
+Private Sub secondOption_Click()
+CurrentDb.Execute "INSERT INTO trace VALUES('forbidden-member-click')"
+End Sub
+Private Sub choiceGroup_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO trace VALUES('before')"
+If Me.Tag="cancel" Then Cancel=True
+End Sub
+Private Sub choiceGroup_AfterUpdate()
+CurrentDb.Execute "INSERT INTO trace VALUES('after')"
+End Sub
+Private Sub choiceGroup_Click()
+CurrentDb.Execute "INSERT INTO trace VALUES('group-click')"
+End Sub
+Sub DisableFirstMouse()
+Me!firstOption.OnMouseDown=""
+Me!firstOption.OnMouseUp=""
+End Sub
+)VBA";
+    const auto stored=linaccess::nativeStoredForm("Option Member Mouse",{
+        {"table","records"},{"fields",QJsonArray{"id"}},
+        {"controls",QJsonArray{QJsonObject{{"type","OptionGroup"},{"name","choiceGroup"},{"control_source","choice"},{"width",2200},{"height",1200},
+            {"options",QJsonArray{QJsonObject{{"name","firstOption"},{"caption","First"},{"value",1}},QJsonObject{{"name","secondOption"},{"caption","Second"},{"value",2}}}}}}},
+        {"vba",code}},db);
+    const auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(stored.layout));bool authoredFirst=false,authoredSecond=false;
+    for(const auto& item:layout.controls)if(item.name=="firstOption"||item.name=="secondOption") {
+        assert(item.optionGroupIndex>=0&&item.onMouseDown=="[Event Procedure]"&&item.onMouseUp=="[Event Procedure]"&&item.onClick.isEmpty());
+        if(item.name=="firstOption")authoredFirst=true;else authoredSecond=true;
+    }assert(authoredFirst&&authoredSecond);
+    AccessFormPreview form(stored.name,stored.layout,stored.code,db);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto* first=form.findChild<QRadioButton*>("access-control-firstOption");auto* second=form.findChild<QRadioButton*>("access-control-secondOption");assert(first&&second);
+    const auto root=makePreviewFormObject(form);const auto group=root->objectMember("choiceGroup",{}).object;assert(group);
+    const auto val=[&]{return group->member("Value",{}).asNumber();};
+    const auto disk=[&]{assert(sql.exec("SELECT choice FROM records WHERE id=1")&&sql.next());const auto value=sql.value(0).toInt();sql.finish();return value;};
+    const auto trace=[&]{assert(sql.exec("SELECT group_concat(event,'|') FROM (SELECT event FROM trace ORDER BY rowid)")&&sql.next());const auto value=sql.value(0).toString();sql.finish();return value;};
+    assert(first->isChecked()&&!second->isChecked()&&val()==1&&disk()==1&&!form.hasUnsavedChanges());
+    const QPoint secondHit(6,second->height()/2),firstHit(6,first->height()/2);
+    QTest::mousePress(second,Qt::RightButton,Qt::NoModifier,secondHit);
+    assert(trace()=="down:2"&&first->isChecked()&&!second->isChecked()&&val()==1&&disk()==1&&!form.hasUnsavedChanges());
+    QTest::mouseRelease(second,Qt::RightButton,Qt::NoModifier,secondHit);
+    assert(trace()=="down:2|up:2"&&first->isChecked()&&!second->isChecked()&&val()==1&&disk()==1&&!form.hasUnsavedChanges());
+    QTest::mousePress(second,Qt::LeftButton,Qt::NoModifier,secondHit);
+    assert(trace()=="down:2|up:2|down:1"&&val()==1&&disk()==1&&!form.hasUnsavedChanges());
+    QTest::mouseRelease(second,Qt::LeftButton,Qt::NoModifier,secondHit);
+    assert(trace()=="down:2|up:2|down:1|up:1|before|after|group-click"&&second->isChecked()&&val()==2&&form.hasUnsavedChanges()&&disk()==1);
+    root->assign("Dirty",VbaValue::logical(false));assert(disk()==2&&!form.hasUnsavedChanges());
+    // Canceled changed group value may remain a native pending candidate;
+    // the established validation path must never run AfterUpdate/Click or
+    // write the physical record. Undo returns to the last accepted choice.
+    root->assign("Tag",VbaValue::string("cancel"));QTest::mouseClick(first,Qt::LeftButton,Qt::NoModifier,firstHit);
+    assert(trace()=="down:2|up:2|down:1|up:1|before|after|group-click|first-down|first-up|before"&&disk()==2);
+    (void)root->member("Undo",{});assert(val()==2&&second->isChecked()&&!form.hasUnsavedChanges()&&disk()==2);
+    // Existing same-choice group Click is deliberately preserved. Disable
+    // the first member's hooks through actual VBA; group validation/Click
+    // remain independent of member event configuration.
+    std::vector<VbaValue> args;assert(form.executeProcedure("DisableFirstMouse",args).status==VbaExecutionStatus::Completed);
+    const auto firstObject=root->objectMember("firstOption",{}).object;assert(firstObject&&firstObject->member("OnMouseDown",{}).asText().empty()&&firstObject->member("OnMouseUp",{}).asText().empty());
+    QTest::mouseClick(first,Qt::RightButton,Qt::NoModifier,firstHit);assert(trace()=="down:2|up:2|down:1|up:1|before|after|group-click|first-down|first-up|before"&&val()==2&&disk()==2);
+    assert(form.close());
 }
 
 void testAllowEdits() {

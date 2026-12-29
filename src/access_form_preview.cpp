@@ -2859,7 +2859,15 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         auto* mouseRadio=dynamic_cast<AccessRadioButton*>(widget);
         // Install live dispatch on supported native controls even if the
         // current binding is empty; Access OnMouse* can change in Form view.
-        if(layout_.kind==linaccess::AccessDocumentKind::Form && control.optionGroupIndex<0
+        // A genuine option member has its own MouseDown/Up/Move even
+        // though its Click belongs to the group. Prove the existing parent
+        // before installing the member hook; never dispatch it via Click.
+        const bool mouseOptionMember=control.optionGroupIndex>=0 && control.optionGroupIndex<layout_.controls.size()
+            && (control.type=="OptionButton"||control.type=="CheckBox"||control.type=="ToggleButton")
+            && (mouseButton||mouseCheck||mouseRadio)
+            && layout_.controls[control.optionGroupIndex].type=="OptionGroup"
+            && qobject_cast<QGroupBox*>(controls_.value(layout_.controls[control.optionGroupIndex].name.toCaseFolded()).data());
+        if(layout_.kind==linaccess::AccessDocumentKind::Form && (control.optionGroupIndex<0||mouseOptionMember)
             && (mouseEditor || mouseButton || mouseCheck || mouseRadio)) {
             widget->setProperty("la_access_mouse_supported",true);
             widget->setProperty("la_access_mousedown",control.onMouseDown);
