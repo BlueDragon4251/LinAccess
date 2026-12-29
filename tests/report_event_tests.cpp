@@ -213,6 +213,54 @@ End Sub
         assert(combined.exportReportPdf(output.filePath("format-repeat.pdf"))&&combinedCurrent->text()=="PRINT_KEEP_FIRST");
         assert(query.exec("SELECT count(*) FROM native_print_rows")&&query.next()&&query.value(0).toInt()==4);query.finish();
         assert(combined.close()&&formattedReport.close()&&full.close());
+
+        auto fontLayout=layout;fontLayout.replace("Height =900","Height =1500");
+        fontLayout.replace("Height =300\nEnd","Height =650\nFontName =\"DejaVu Sans\"\nFontSize =8\nEnd\nBegin Label\nName =\"StyleLabel\"\nCaption =\"FONT_LABEL\"\nTop =700\nWidth =4900\nHeight =650\nFontName =\"DejaVu Sans\"\nFontSize =8\nEnd");
+        auto fontBaseline=fontLayout;fontBaseline.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+        const auto fontCode=QByteArray(R"VBA(Option Explicit
+Private Sub SalesDetail_Print(Cancel As Integer, PrintCount As Integer)
+Me!PrintName.FontName = "DejaVu Sans"
+Me!PrintName.FontSize = IIf(CurrentRecord = 2, 18, 8)
+Me!PrintName.FontWeight = 400
+Me!PrintName.FontBold = (CurrentRecord = 2)
+Me!PrintName.FontItalic = (CurrentRecord = 2)
+Me!PrintName.FontUnderline = (CurrentRecord = 2)
+Me!StyleLabel.FontSize = IIf(CurrentRecord = 2, 14, 8)
+End Sub
+)VBA");
+        AccessFormPreview fontNormal("Font baseline",fontBaseline,{},db);
+        AccessFormPreview fontReport("Font change during Print",fontLayout,fontCode,db);
+        auto* fontControl=fontReport.findChild<QLineEdit*>("access-control-PrintName");
+        auto* fontLabel=fontReport.findChild<QWidget*>("access-control-StyleLabel");
+        assert(fontControl&&fontLabel);const auto originalFont=fontControl->font(),originalLabel=fontLabel->font();
+        const auto fontBasePath=output.filePath("font-baseline.pdf"),fontPath=output.filePath("font-style.pdf");
+        assert(fontNormal.exportReportPdf(fontBasePath));
+        const auto styled=fontReport.exportReportPdf(fontPath);
+        if(!styled)std::cerr<<"Detail Print font error: "<<fontReport.property("la_report_output_error").toString().toStdString()<<"\n";
+        assert(styled&&fontControl->font()==originalFont&&fontLabel->font()==originalLabel&&fontControl->text()=="PRINT_KEEP_FIRST");
+        if(!textTool.isEmpty()){
+            const auto baselineBox=textOf(fontBasePath,"-bbox"),styleBox=textOf(fontPath,"-bbox");
+            const auto wordWidth=[](const QString& text,const QString& word){
+                const QRegularExpression pattern("<word[^>]*xMin=\"([^\"]+)\"[^>]*xMax=\"([^\"]+)\"[^>]*>"+word+"</word>");
+                const auto match=pattern.match(text);assert(match.hasMatch());return match.captured(2).toDouble()-match.captured(1).toDouble();
+            };
+            assert(wordWidth(styleBox,"FORMAT_SKIP")>wordWidth(baselineBox,"FORMAT_SKIP")*1.5);
+            for(const auto* word:{"PRINT_KEEP_FIRST","PRINT_SKIP","PRINT_KEEP_LAST"})
+                assert(std::abs(wordWidth(styleBox,word)-wordWidth(baselineBox,word))<0.02);
+            const auto labelWidths=[](const QString& text){
+                QVector<double> widths;const QRegularExpression pattern("<word[^>]*xMin=\"([^\"]+)\"[^>]*xMax=\"([^\"]+)\"[^>]*>FONT_LABEL</word>");
+                auto matches=pattern.globalMatch(text);while(matches.hasNext()){const auto match=matches.next();widths.append(match.captured(2).toDouble()-match.captured(1).toDouble());}return widths;
+            };
+            const auto baseLabels=labelWidths(baselineBox),styledLabels=labelWidths(styleBox);
+            assert(baseLabels.size()==4&&styledLabels.size()==4&&styledLabels[1]>baseLabels[1]*1.3);
+            for(const int row:{0,2,3})assert(std::abs(baseLabels[row]-styledLabels[row])<0.02);
+        }
+        assert(fontReport.exportReportPdf(output.filePath("font-repeat.pdf"))&&fontControl->font()==originalFont&&fontLabel->font()==originalLabel);
+        auto invalidFont=fontCode;invalidFont.replace("IIf(CurrentRecord = 2, 18, 8)","IIf(CurrentRecord = 2, 0, 8)");refused(fontLayout,invalidFont);
+        auto conditionalFont=fontCode;conditionalFont.replace("Me!PrintName.FontSize = IIf(CurrentRecord = 2, 18, 8)","If CurrentRecord = 2 Then Me!PrintName.FontSize = 18");refused(fontLayout,conditionalFont);
+        auto formatFont=fontCode;formatFont.replace("SalesDetail_Print(Cancel As Integer, PrintCount As Integer)","SalesDetail_Format(Cancel As Integer, FormatCount As Integer)");
+        auto fontFormatLayout=fontLayout;fontFormatLayout.replace("OnPrint =","OnFormat =");refused(fontFormatLayout,formatFont);
+        assert(fontReport.close()&&fontNormal.close());
     }
 
     // RecordSource is set by the actual bound Open event before row loading.

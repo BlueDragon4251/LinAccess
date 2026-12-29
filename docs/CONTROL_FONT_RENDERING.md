@@ -38,9 +38,10 @@ or widgets. Numeric properties use integral rounding and Integer range checks
 (overflow 6), then point-size/weight range checks (5); empty family is 5, Null is
 94, invalid scalar types 13 and getter arguments 450. Unsupported control kinds
 report 438; closed document references retain 2450. Report font assignments require
-OnPrint under the documented contract. That event context is not implemented,
-so report setters reject with 3251 before mutation; imported report fonts and
-read access remain available. Boolean coercion reuses the
+OnPrint under the documented contract. Ordinary report object setters still
+reject with 3251 before mutation; imported report fonts and read access remain
+available. The bounded detail Print path below provides a separate renderer-owned
+font context. Boolean coercion reuses the
 existing runtime rules. Runtime styles remain instance state, not a design writer.
 
 The shared renderer updates combo editors/popups as well as the main control.
@@ -115,3 +116,34 @@ and line breaks, rather than invoking Qt's automatic rich-text detection. The
 existing native font/data regression covers both construction and the VBA object
 setter, preserving the configured font and clean data state. This does not add
 Access rich-text support or establish complete caption/mnemonic/visual parity.
+
+
+## Fixed detail-section Print font assignments
+
+The Access 2003 property references explicitly cover printing controls and
+report Print event use:
+[FontSize](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195892(v=office.11)),
+[FontBold](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195889(v=office.11)),
+[FontWeight](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195894(v=office.11)).
+
+The actual bound detail Print handler can now assign the six supported font
+properties with explicit `Me!Control.FontSize = expression`-style statements
+for a fixed unsplit bound TextBox or Label. Statements must form an
+unconditional prefix of the handler; a pure record-dependent IIf expression
+can choose each row's style. This does not claim that arbitrary conditional
+font setters or property reads have the same across-record lifetime in
+Access 11. Format font setters, shared module state, reads of previous styles,
+calls to arbitrary control methods, grouping and split bands remain refused.
+The real VBA interpreter drives detached font objects with the same numeric
+range, Null and Boolean conversion rules as native form setters. After an
+entire successful non-canceled callback, only the temporary native widget
+fonts are changed for recording the current band; their exact original QFonts
+are restored on all exits. No stored design or source rows are changed.
+
+The native tests export matched four-row PDFs with actual font assignments
+in the real Print event, independently extract word bounds and verify the
+large second row and unchanged neighboring rows in both text box and label; repeated output restores
+both TextBox and Label fonts and current record. Invalid size, conditional
+state-changing assignment and a Format font assignment preserve the prior
+PDF through explicit refusal. This is native Linux output evidence, not
+Windows glyph/printing equivalence or complete Access report typography.
