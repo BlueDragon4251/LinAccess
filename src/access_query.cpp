@@ -3909,6 +3909,92 @@ QString directMakeTableField(QVector<Token> expression,const QString& qualifier)
     if(symbol(expression[0],"*")) return QStringLiteral("*");
     return makeTableIdentifier(expression,0) ? expression[0].value : QString{};
 }
+// Proven origins for a single flat two-table INNER/LEFT join. Require
+// original projection tokens as well as SQLite's prepared physical origin;
+// a view, subquery, NATURAL/USING join or ambiguous field is not evidence.
+QVector<QPair<QString,QString>> joinedMakeTableOrigins(QSqlDatabase db,const QVector<Token>& tokens,
+        qsizetype body,qsizetype from,const QVector<QPair<QString,QString>>& prepared,qsizetype outputCount) {
+    const auto key=[](QString value){for(auto& ch:value)if(ch>=QChar('A')&&ch<=QChar('Z'))ch=QChar(ch.unicode()+('a'-'A'));return value;};
+    const QSet<QString> reserved{"inner","left","right","outer","full","cross","join","on","using","natural","where","order","group","having","limit","offset","union","intersect","except"};
+    const auto reservedWord=[&](qsizetype at){return at<tokens.size()&&tokens[at].kind==Token::Word&&reserved.contains(key(tokens[at].value));};
+    struct Relation {QString table,alias;QMap<QString,QString> fields;};
+    auto at=from+1;
+    const auto parseRelation=[&]() -> std::optional<Relation> {
+        if(!makeTableIdentifier(tokens,at)||reservedWord(at))return {};
+        if(tokens[at].value.compare("main",Qt::CaseInsensitive)==0 && at+1<tokens.size()&&symbol(tokens[at+1],"."))at+=2;
+        if(!makeTableIdentifier(tokens,at)||reservedWord(at))return {};
+        const auto requested=tokens[at++].value;
+        Relation result;result.alias=requested;
+        if(makeTableWord(tokens,at,"AS")) {
+            ++at;if(!makeTableIdentifier(tokens,at)||reservedWord(at))return {};
+            result.alias=tokens[at++].value;
+        }else if(makeTableIdentifier(tokens,at)&&!reservedWord(at))result.alias=tokens[at++].value;
+        QSqlQuery query(db);
+        query.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
+                      "AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+        query.addBindValue(requested);query.addBindValue(requested);
+        if(!query.exec())failAccessQuery(query);
+        if(!query.next())return {};
+        result.table=query.value(0).toString();if(query.next())return {};query.finish();
+        if(result.table.startsWith("_la_",Qt::CaseInsensitive)||result.table.startsWith("sqlite_",Qt::CaseInsensitive))return {};
+        if(!query.exec("PRAGMA main.table_info("+identifier(result.table)+")"))failAccessQuery(query);
+        while(query.next()) {
+            const auto field=query.value(1).toString();
+            if(result.fields.contains(key(field)))return {};
+            result.fields.insert(key(field),field);
+        }
+        if(query.lastError().isValid())failAccessQuery(query);
+        if(result.fields.isEmpty())return {};
+        return result;
+    };
+    const auto left=parseRelation();if(!left)return {};
+    if(makeTableWord(tokens,at,"INNER"))++at;
+    else if(makeTableWord(tokens,at,"LEFT")){++at;if(makeTableWord(tokens,at,"OUTER"))++at;}
+    if(!makeTableWord(tokens,at,"JOIN"))return {};++at;
+    const auto right=parseRelation();
+    if(!right||key(left->alias)==key(right->alias)||!makeTableWord(tokens,at,"ON"))return {};
+    const auto predicate=++at;int depth=0;
+    for(;at<tokens.size();++at) {
+        if(symbol(tokens[at],"(")){++depth;continue;}
+        if(symbol(tokens[at],")")){if(--depth<0)return {};continue;}
+        if(depth)continue;
+        if(makeTableWord(tokens,at,"WHERE")||makeTableWord(tokens,at,"ORDER")||symbol(tokens[at],";"))break;
+        if(reservedWord(at)||symbol(tokens[at],","))return {};
+    }
+    if(depth||at==predicate)return {};
+    for(;at<tokens.size();++at)if(makeTableWord(tokens,at,"GROUP")||makeTableWord(tokens,at,"HAVING")||makeTableWord(tokens,at,"JOIN"))return {};
+    auto first=body+1;
+    if(makeTableWord(tokens,first,"DISTINCT")||makeTableWord(tokens,first,"DISTINCTROW")||makeTableWord(tokens,first,"ALL"))++first;
+    QVector<QPair<QString,QString>> result;depth=0;
+    for(auto end=first;end<=from;++end) {
+        if(symbol(tokens[end],"("))++depth;
+        else if(symbol(tokens[end],")"))--depth;
+        if(end!=from&&(depth||!symbol(tokens[end],",")))continue;
+        auto projection=tokens.mid(first,end-first);first=end+1;
+        if(projection.size()>=3&&makeTableWord(projection,projection.size()-2,"AS")&&makeTableIdentifier(projection,projection.size()-1))
+            projection.resize(projection.size()-2);
+        else if((projection.size()==2||projection.size()==4)&&makeTableIdentifier(projection,projection.size()-1))
+            projection.removeLast();
+        QString owner,field;
+        if(projection.size()==3&&makeTableIdentifier(projection,0)&&symbol(projection[1],".")&&makeTableIdentifier(projection,2)) {
+            owner=key(projection[0].value);field=key(projection[2].value);
+        }else if(projection.size()==1&&makeTableIdentifier(projection,0))field=key(projection[0].value);
+        else if(std::any_of(projection.cbegin(),projection.cend(),[](const Token& token){return symbol(token,"*");}))return {};
+        QPair<QString,QString> origin;
+        if(!field.isEmpty()) {
+            const Relation* chosen=nullptr;
+            for(const auto* source:{&*left,&*right})if((owner.isEmpty()||owner==key(source->alias))&&source->fields.contains(field)) {
+                if(chosen){chosen=nullptr;break;}chosen=source;
+            }
+            if(chosen) {
+                const auto actual=prepared.value(result.size());
+                if(actual.first==chosen->table&&actual.second==chosen->fields.value(field))origin=actual;
+            }
+        }
+        result.append(origin);
+    }
+    return result.size()==outputCount?result:QVector<QPair<QString,QString>>{};
+}
 bool makeTableReadsDecimal(QSqlDatabase db,const QVector<Token>& tokens,QSet<QString>& seen) {
     QSet<int> relationScopes;
     int depth=0;
@@ -4009,6 +4095,11 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
         QSet<QString> seen;
         if(decimalOutput || makeTableReadsDecimal(db,tokens,seen))
             throw VbaRuntimeError(3251,"Decimal make-table requires direct fields from an unshadowed physical table");
+        if(!compound && !select.hiddenRank && !select.topLimit && select.daoQueryType==0 && select.rightJoinSql.isEmpty()) {
+            result.directOrigins=joinedMakeTableOrigins(db,tokens,body,into,origins,result.columns.size());
+            if(std::any_of(result.directOrigins.cbegin(),result.directOrigins.cend(),[](const auto& origin){return !origin.first.isEmpty();}))
+                result.sql=storage.sql; // Execute the same prepared source whose origins were witnessed.
+        }
         return result;
     }
 
@@ -4047,7 +4138,11 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
                 result.directOrigins[at]=origin;
         }
     }
-    if(!decimalOutput) return result;
+    if(!decimalOutput) {
+        if(std::any_of(result.directOrigins.cbegin(),result.directOrigins.cend(),[](const auto& origin){return !origin.first.isEmpty();}))
+            result.sql=storage.sql;
+        return result;
+    }
     if(!wildcard && directFields.size()!=result.columns.size())
         throw VbaRuntimeError(3251,"Decimal make-table output mapping is ambiguous");
     const auto shapes=nativeTableDecimalTypes(db,relation);

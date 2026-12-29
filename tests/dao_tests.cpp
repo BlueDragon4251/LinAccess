@@ -4216,7 +4216,46 @@ void testMakeTableDirectFieldStorage() {
         assert(actual->member("Type",{}).asNumber()==type&&actual->member("Size",{}).asNumber()==size);
     }
     assert(q.exec("SELECT Label,ByteValue,DoubleValue FROM ImportedCopy")&&q.next()&&q.value(0).toString()=="hello"&&q.value(1).toInt()==255&&q.value(2).toDouble()==1.25);q.finish();
-    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);assert(sourceDigest()==original);
+    // Two independently proven physical sources, including same-named
+    // columns with different capacities and an unmatched LEFT JOIN row.
+    const std::vector<std::tuple<QString,int,int>> joinedFields{{"Left Label",10,7},{"Right Label",10,5},{"Notes",12,0},{"LeftByte",2,1},{"RightDouble",7,8}};
+    const auto checkJoined=[&](const QString& name){
+        auto created=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
+        assert(created->member("Indexes",{}).object->member("Count",{}).asNumber()==0);
+        for(const auto& [field,type,size]:joinedFields){
+            auto actual=created->member("Fields",{VbaValue::string(field.toStdString())}).object;
+            assert(actual->member("Type",{}).asNumber()==type&&actual->member("Size",{}).asNumber()==size);
+        }
+    };
+    const QString projection="SELECT L.Label AS [Left Label],R.Label AS [Right Label],Notes,L.ByteValue AS LeftByte,R.DoubleValue AS RightDouble INTO ";
+    run(projection+"JoinedCopy FROM TypedSource AS L LEFT JOIN ImportedStorage AS R ON L.ByteValue=R.ByteValue");
+    assert(dao->member("RecordsAffected",{}).asNumber()==2);checkJoined("JoinedCopy");
+    assert(q.exec("SELECT * FROM JoinedCopy ORDER BY [Left Label]")&&q.next()&&q.value(0).toString()=="Alpha"&&q.value(1).toString()=="hello"&&q.value(2).toString()=="memo contents"&&q.value(3).toInt()==255&&q.value(4).toDouble()==1.25);
+    assert(q.next()&&q.value(0).toString()==QString::fromUtf8("Aβ")&&q.value(1).isNull()&&q.value(2).isNull()&&q.value(3).isNull()&&q.value(4).isNull()&&!q.next());q.finish();
+    // Seven BMP characters, not seven UTF-8 bytes.
+    const auto seven=QString::fromUtf8("ÄÖÜäöüß");assert(seven.size()==7&&seven.toUtf8().size()>7);
+    run("INSERT INTO JoinedCopy([Left Label],[Right Label]) VALUES('"+seven+"','12345')");
+    fails([&]{run("INSERT INTO JoinedCopy([Left Label]) VALUES('"+seven+"x')");},3163);
+    fails([&]{run("INSERT INTO JoinedCopy([Right Label]) VALUES('123456')");},3163);
+    assert(q.exec("SELECT COUNT(*) FROM JoinedCopy WHERE [Left Label]='"+seven+"'")&&q.next()&&q.value(0).toInt()==1);q.finish();
+    const auto inner=dao->member("CreateQueryDef",{VbaValue::string("JoinedEmpty"),VbaValue::string(("PARAMETERS [maximum] Long; "+projection+"EmptyJoined FROM TypedSource L INNER JOIN ImportedStorage R ON L.ByteValue=R.ByteValue WHERE R.ByteValue<[maximum]").toStdString())}).object;
+    inner->member("Parameters",{VbaValue::string("maximum")}).object->assign("Value",VbaValue::longInteger(0));inner->member("Execute",{});
+    assert(inner->member("RecordsAffected",{}).asNumber()==0);checkJoined("EmptyJoined");
+    run("SELECT L.Label AS SavedLabel,SavedLabel & R.Label AS Derived INTO MixedJoined FROM TypedSource L INNER JOIN ImportedStorage R ON L.ByteValue=R.ByteValue");
+    auto saved=dao->member("TableDefs",{VbaValue::string("MixedJoined")}).object->member("Fields",{VbaValue::string("SavedLabel")}).object;
+    assert(saved->member("Type",{}).asNumber()==10&&saved->member("Size",{}).asNumber()==7);
+    assert(q.exec("SELECT SavedLabel,Derived FROM MixedJoined")&&q.next()&&q.value(0).toString()=="Alpha"&&q.value(1).toString()=="Alphahello");q.finish();
+    assert(q.exec("INSERT INTO MixedJoined(Derived) VALUES('not constrained by input capacity')"));
+    fails([&]{run("SELECT L.Label AS Same,R.Label AS Same INTO DuplicateJoined FROM TypedSource L INNER JOIN ImportedStorage R ON L.ByteValue=R.ByteValue");},3251);
+    assert(!db.tables().contains("DuplicateJoined"));
+    assert(q.exec("CREATE TEMP TABLE ImportedStorage(Label TEXT,ByteValue INTEGER,DoubleValue REAL)"));
+    assert(q.exec("INSERT INTO temp.ImportedStorage VALUES('shadow data',255,0.5)"));
+    run("SELECT L.Label AS SourceLabel,R.Label AS ShadowLabel INTO UnprovenJoined FROM TypedSource L INNER JOIN ImportedStorage R ON L.ByteValue=R.ByteValue");
+    assert(q.exec("SELECT SourceLabel,ShadowLabel FROM UnprovenJoined")&&q.next()&&q.value(0).toString()=="Alpha"&&q.value(1).toString()=="shadow data");q.finish();
+    assert(q.exec("SELECT COUNT(*) FROM _la_table_schema WHERE table_name='UnprovenJoined'")&&q.next()&&q.value(0).toInt()==0);q.finish();
+    assert(q.exec("DROP TABLE temp.ImportedStorage"));
+    assert(q.exec("SELECT Label,ByteValue,DoubleValue FROM ImportedStorage")&&q.next()&&q.value(0).toString()=="hello"&&q.value(1).toInt()==255&&q.value(2).toDouble()==1.25&&!q.next());q.finish();
+    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);checkJoined("JoinedCopy");checkJoined("EmptyJoined");assert(sourceDigest()==original);
     db.close();
 }
 

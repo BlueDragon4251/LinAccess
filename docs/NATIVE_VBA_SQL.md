@@ -113,10 +113,15 @@ actual source rows inside the existing savepoint. Failure rolls back the new tab
 Unproven output types stay untyped rather than being guessed from observed values.
 Duplicate/empty typed output names and complex typed UNION/TOP/ranked/RIGHT JOIN
 shapes are refused3251. Full Jet make-table metadata remain open. The
-[Microsoft SELECT INTO reference](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/select-into-statement-microsoft-access-sql)
+[archived Access 2003 SELECT INTO reference](https://documentation.help/MS-Office-Access-2003/dasqlselectinto.htm)
 distinguishes inherited data type and field size from other field/table
 properties. Do not copy source indexes, defaults, required flags or validation
-rules to a make-table result merely because the source defines them.
+rules to a make-table result merely because the source defines them. The
+[Access 2003 make-table walkthrough](https://documentation.help/MS-Office-Access-2003/achowCreateNewTableResultsQueryMaketableQueryS.htm)
+also excludes the original primary key. [DAO 3.60 Size](https://documentation.help/DAO360/daprosize.htm)
+measures Text capacity in characters, fixed scalar storage in bytes, and
+reports zero for Memo and Long Binary independently of their actual payload.
+[FieldSize](https://documentation.help/DAO360/daprofieldsize.htm) is separate.
 
 For a direct, unshadowed physical source field, a lexical projection witness
 (including qualified names, aliases and a single wildcard) must agree with the
@@ -127,6 +132,15 @@ has its own intrinsic type/capacity CHECKs and DAO_SELECT_INTO field metadata;
 no source data values are used to infer type or length. The reader checks the
 destination declaration and exact CHECK before accepting this metadata. A
 new, empty index catalog records the destination’s independent index identity.
+A flat two-table INNER or LEFT JOIN may also preserve independently proven
+direct fields. Each original qualifier must resolve to one unshadowed physical
+source (or an unqualified name must occur in only one source), and both the
+prepared origin table and field must match. The same prepared SELECT is used
+for insertion. This preserves separately named
+capacities even when both tables have an identical source field name. Unmatched
+LEFT JOIN cells are nullable, and derived expressions receive no field capacity
+from their inputs. Views, TEMP sources, compound/nested joins and wildcard
+joins do not acquire this new provenance.
 The prior Currency/Date/Decimal paths remain independent. Other properties
 are not copied. Expression-derived type/size, generated AutoNumber semantics,
 complex sources, general native field design on these results and exact
