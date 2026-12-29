@@ -4862,6 +4862,51 @@ void testNativeNullableIndexSeek() {
     assert(sql.exec("SELECT COUNT(*),SUM(Payload) FROM NullableSeek")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==151);sql.finish();
 }
 
+void testManagedSqlAlterColumns() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-alter-columns");db.setDatabaseName(":memory:");assert(db.open());
+    const auto dao=makeDaoDatabase(db),tables=dao->member("TableDefs",{}).object;QSqlQuery q(db);
+    const auto str=[](const char* value){return VbaValue::string(value);};
+    const auto run=[&](const char* sql){dao->member("Execute",{str(sql),VbaValue::integer(128)});assert(dao->member("RecordsAffected",{}).asNumber()==0);};
+    const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual&&(!expected||actual==expected));};
+    run("CREATE TABLE [Alter rows] (ID LONG NOT NULL CONSTRAINT [PK] PRIMARY KEY, N BYTE, Label TEXT(8), Amount SHORT, Payload LONGBINARY)");
+    assert(q.exec("INSERT INTO [Alter rows] VALUES(1,NULL,'blank',-10,X'00FF'),(2,0,'zero',128,X'01'),(3,255,'edge',300,X'02')"));q.finish();
+    run("CREATE INDEX ByN ON [Alter rows](N) WITH IGNORE NULL");
+    const auto td=[&]{return tables->member("Item",{str("Alter rows")}).object;};const auto field=[&](const char* name){return td()->member("Fields",{str(name)}).object;};
+    const auto index=[&]{return td()->member("Indexes",{str("ByN")}).object;};
+    const auto rows=[&]{assert(q.exec("SELECT ID,N,Label,Amount,Payload FROM [Alter rows] ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).isNull()&&q.value(2).toString()=="blank"&&q.value(3).toInt()==-10&&q.value(4).toByteArray()==QByteArray::fromHex("00ff")&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==0&&q.value(4).toByteArray()==QByteArray::fromHex("01")&&q.next()&&q.value(0).toInt()==3&&q.value(1).toInt()==255&&q.value(3).toInt()==300&&q.value(4).toByteArray()==QByteArray::fromHex("02")&&!q.next());q.finish();};
+    const auto assertMissing=[&](const char* name){fail([&]{(void)field(name);},3265);};
+    const char* add="ALTER TABLE [Alter rows] ADD COLUMN [New text] TEXT(12)";
+    const auto plan=compileAccessQuery(add);assert(plan.managedColumn&&plan.managedColumn->field.size==12&&plan.daoQueryType==96);fail([&]{(void)accessActionSql(db,plan);},3251);
+    auto saved=dao->member("CreateQueryDef",{str("Add native field"),str(add)}).object;assert(saved->member("Type",{}).asNumber()==96);saved->member("Execute",{});assert(saved->member("RecordsAffected",{}).asNumber()==0);
+    assert(field("New text")->member("Type",{}).asNumber()==10&&field("New text")->member("Size",{}).asNumber()==12&&index()->member("IgnoreNulls",{}).truthy());
+    assert(q.exec("SELECT count(*) FROM [Alter rows] WHERE [New text] IS NULL")&&q.next()&&q.value(0).toInt()==3);q.finish();rows();
+    run("ALTER TABLE [Alter rows] ADD COLUMN Extra INTEGER4");assert(field("Extra")->member("Type",{}).asNumber()==4);
+    fail([&]{run("ALTER TABLE [Alter rows] ADD COLUMN RequiredByte BYTE NOT NULL");},3251);assertMissing("RequiredByte");rows();
+    fail([&]{run("ALTER TABLE [Alter rows] ADD COLUMN [New text] TEXT(12)");},3191);
+    fail([&]{run("ALTER TABLE [Alter rows] DROP COLUMN N");},3251);assert(index()->member("IgnoreNulls",{}).truthy());rows();
+    fail([&]{run("ALTER TABLE [Alter rows] DROP COLUMN ID");},3251);rows();
+    auto rs=td()->member("OpenRecordset",{VbaValue::integer(1)}).object;rs->assign("Index",str("ByN"));assert(rs->member("RecordCount",{}).asNumber()==2);rs->member("MoveFirst",{});assert(rs->item("N").asNumber()==0);rs->member("MoveNext",{});assert(rs->item("N").asNumber()==255);
+    fail([&]{run("ALTER TABLE [Alter rows] DROP COLUMN Extra");},3211);rs->member("Close",{});
+    assert(q.exec("DROP INDEX [Alter rows_ByN]"));q.finish();assert(q.exec("CREATE INDEX [Alter rows_ByN] ON [Alter rows](N ASC) WHERE N>0"));q.finish();
+    fail([&]{run("ALTER TABLE [Alter rows] DROP COLUMN Extra");},3251);assert(field("Extra")->member("Type",{}).asNumber()==4);rows();
+    assert(q.exec("DROP INDEX [Alter rows_ByN]"));q.finish();assert(q.exec(R"SQL(CREATE INDEX "Alter rows_ByN" ON "Alter rows" ("N" ASC) WHERE "N" IS NOT NULL)SQL"));q.finish();
+    run("ALTER TABLE [Alter rows] DROP COLUMN Extra");assertMissing("Extra");assert(index()->member("IgnoreNulls",{}).truthy());rows();
+    Host host(db);const auto result=executeVbaProcedure(R"VBA(Sub Run()
+CurrentDb.Execute "ALTER TABLE [Alter rows] DROP COLUMN [New text]", dbFailOnError
+CurrentDb.Execute "ALTER TABLE [Alter rows] ALTER COLUMN Label TEXT(16)", dbFailOnError
+CurrentDb.Execute "ALTER TABLE [Alter rows] ALTER COLUMN Amount LONG", dbFailOnError
+End Sub)VBA","Run",host);assert(result.status==VbaExecutionStatus::Completed);assertMissing("New text");assert(field("Label")->member("Size",{}).asNumber()==16&&field("Amount")->member("Type",{}).asNumber()==4);rows();
+    fail([&]{run("ALTER TABLE [Alter rows] ALTER COLUMN Label TEXT(2)");},0);assert(field("Label")->member("Size",{}).asNumber()==16);rows();
+    fail([&]{run("ALTER TABLE [Alter rows] ALTER COLUMN Amount BYTE");},0);assert(field("Amount")->member("Type",{}).asNumber()==4);rows();
+    fail([&]{run("ALTER TABLE [Alter rows] ADD COLUMN Bad BYTE; DROP TABLE [Alter rows]");},3251);assertMissing("Bad");rows();
+    run("CREATE TABLE EmptyOwned (n BYTE)");run("ALTER TABLE EmptyOwned ADD COLUMN RequiredLong LONG NOT NULL");assert(tables->member("Item",{str("EmptyOwned")}).object->member("Fields",{str("RequiredLong")}).object->member("Required",{}).truthy());assert(!q.exec("INSERT INTO EmptyOwned(n) VALUES(3)"));q.finish();assert(q.exec("INSERT INTO EmptyOwned VALUES(3,10)"));q.finish();
+    auto engine=makeDaoEngine(db);engine->member("BeginTrans",{});run("ALTER TABLE [Alter rows] ADD COLUMN TransactionField BYTE");assert(field("TransactionField")->member("Type",{}).asNumber()==2);engine->member("Rollback",{});assertMissing("TransactionField");rows();
+    run("CREATE TABLE LegacyColumns(n INTEGER)");run("ALTER TABLE LegacyColumns ADD COLUMN v INTEGER");run("ALTER TABLE LegacyColumns DROP COLUMN v");assert(q.exec("SELECT n FROM LegacyColumns")&&!q.next());q.finish();
+    assert(q.exec("SELECT sql FROM main.sqlite_schema WHERE name='Alter rows_ByN'")&&q.next()&&equivalentNativeSchemaSql(q.value(0).toString(),R"SQL(CREATE INDEX "Alter rows_ByN" ON "Alter rows" ("N" ASC) WHERE "N" IS NOT NULL)SQL"));q.finish();
+    rs=td()->member("OpenRecordset",{VbaValue::integer(1)}).object;rs->assign("Index",str("ByN"));assert(rs->member("RecordCount",{}).asNumber()==2);rs->member("MoveFirst",{});assert(rs->item("N").asNumber()==0);rs->member("Close",{});
+}
+
 void testManagedSqlCreateTable() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());
@@ -5995,6 +6040,7 @@ int main(int argc, char** argv) {
     testNativeIgnoreNullsSqlDdl();
     testNativeManagedSqlIndexOptions();
     testManagedSqlCreateTable();
+    testManagedSqlAlterColumns();
     testNativeDecimalIndexSeek();
     testNativeDecimalRelations();
     testNativeTextIndexSeek();

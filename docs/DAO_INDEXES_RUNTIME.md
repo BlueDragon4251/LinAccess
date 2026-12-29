@@ -305,3 +305,38 @@ of field defaults, collation, exact error numbers and the entire DDL grammar
 remains open. Reference: [CREATE TABLE](https://documentation.help/MS-Office-Access-2003/dasqlcreatetable.htm),
 [CONSTRAINT](https://documentation.help/MS-Office-Access-2003/dasqlconstraint.htm),
 [SQL type synonyms](https://documentation.help/MS-Office-Access-2003/dasqlequivalentdatatypes.htm).
+
+### Native SQL column changes
+
+A checked local `ALTER TABLE ... ADD COLUMN` with a supported explicit field
+shape now goes through native Fields.Append on owned tables; an unrelated
+`DROP COLUMN` goes through Fields.Delete. Named/temporary/shadowed sources and
+unproved catalog shapes are not treated as native. A plain supported ADD/DROP
+on a legacy physical table without an Access catalog retains its raw SQL
+behavior when the declaration is not explicitly Jet-specific. Physical DDL
+emitted by the native builder stays separate from the public managed plan.
+
+ADD creates nullable fields with NULL in existing rows (NOT NULL only on an
+empty table; no guessed backfill). DROP preserves all retained values and row
+identities, and refuses index/relation/counter dependencies. The previously
+verified exact single-key IgnoreNulls predicate is allowed when unrelated to
+the dropped field, not arbitrary partial indexes. ADD and DROP check the
+before/after row digest and all existing index identities within a savepoint.
+ALTER COLUMN supports checked existing native Text capacities and lossless
+numeric type changes through the native field property migration. Missing
+NOT NULL does not authorize relaxing an existing Required property. Lossy
+conversion, populated ADD NOT NULL, compound clauses, opening a table cursor
+while mutating its schema, and unproved partial-index predicates refuse.
+
+The regression composes CREATE, index creation, saved ADD QueryDef, VBA
+DROP/ALTER, exact binary values, nullable index membership, rollback and
+legacy SQL. This does not claim general Access 11 backfill/default/error
+semantics, arbitrary constraints or lossy conversions. Access 2003 syntax:
+[ALTER TABLE](https://documentation.help/MS-Office-Access-2003/dasqlaltertable.htm).
+
+The pinned SQLite 3.54 backend declares a result column for `ALTER TABLE ADD
+... NOT NULL` even when an empty table is altered successfully with no returned
+rows. The native builder explicitly checks emptiness and accepts only this
+internal DDL result descriptor (no actual row and no query error); general
+DAO Execute SELECT/RETURNING refusal is unchanged. The regression inserts an
+explicit required value after the operation and rejects an omitted value.

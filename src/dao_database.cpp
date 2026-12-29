@@ -145,6 +145,7 @@ void observeNativeTableCatalog(QSqlDatabase db,const QStringList& before);
 void checkReservedCounterSchemaAction(QSqlDatabase db);
 std::optional<QString> executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
 void executeManagedTableDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
+void executeManagedColumnDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
 bool checkedDatasheetPageCatalog(QSqlDatabase db);
 void removeDatasheetPageCatalog(QSqlDatabase db,const QString& kind,const QString& name);
 void removeDroppedTableMetadata(QSqlDatabase db,const QStringList& before) {
@@ -328,10 +329,11 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
     }
     return "INSERT INTO "+target+' '+select.sql;
 }
-qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
+qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings,bool checkedEmptyRequiredFieldAdd=false) {
     if (plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3065,"DAO: Execute cannot run a SELECT query");
     if(!connectionUpdatable(db)) throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
     if(plan.managedTable){executeManagedTableDdl(db,plan,bindings);return 0;}
+    if(plan.managedColumn){executeManagedColumnDdl(db,plan,bindings);return 0;}
     if(plan.managedIndex) {
         if(const auto legacy=executeManagedIndexDdl(db,plan,bindings)) {
             auto fallback=plan;fallback.managedIndex.reset();fallback.sql=fallback.compiledSql=*legacy;
@@ -373,7 +375,14 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
             if (!query.prepare(action)) queryFailure(query);
             for (auto it=bindings.cbegin();it!=bindings.cend();++it) query.bindValue(it.key(),it.value());
             if (!query.exec()) queryFailure(query);
-            if (query.isSelect()) throw VbaRuntimeError(3065,"DAO: Execute cannot run a SELECT query");
+            if (query.isSelect()) {
+                // SQLite 3.54 reports a result-column descriptor for ALTER
+                // ADD NOT NULL even though successful DDL emits no rows.
+                // Only the native builder's checked empty-table ADD can use
+                // this path; the public SELECT/RETURNING refusal is unchanged.
+                if(!checkedEmptyRequiredFieldAdd||!schemaAction||query.next())throw VbaRuntimeError(3065,"DAO: Execute cannot run a SELECT query");
+                if(query.lastError().isValid())queryFailure(query);
+            }
             affected=schemaAction ? 0 : std::max<qlonglong>(0,query.numRowsAffected()); query.finish();
             if (makeTable) {
                 if (!query.exec("SELECT COUNT(*) FROM "+quote(plan.makeTable)) || !query.next()) queryFailure(query);
@@ -4293,11 +4302,12 @@ void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValu
         if(query.next()) {const auto document=QJsonDocument::fromJson(query.value(0).toByteArray());if(!document.isArray() || query.next()) throw VbaRuntimeError(3251,"DAO: Field metadata unavailable or ambiguous");metadata=document.array();}query.finish();
     }
     std::optional<QJsonObject> indexMetadata;
+    QVector<NativeIndexData> provedIndexes;
     if(db.tables().contains("_la_access_indexes")) {
         query.prepare("SELECT definition FROM main._la_access_indexes WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
         if(!query.exec()) queryFailure(query);
         if(query.next()) {const auto encoded=query.value(0).toString().toUtf8();if(query.next()) throw VbaRuntimeError(3251,"DAO: Index metadata ambiguous");indexMetadata=QJsonDocument::fromJson(encoded).object();}query.finish();
-        if(indexMetadata) (void)readNativeIndexCatalog(db,table);
+        if(indexMetadata) provedIndexes=readNativeIndexCatalog(db,table);
     }
     QMap<QString,QPair<int,int>> expectedDecimalShapes;QStringList previousNames;QPair<qint64,QByteArray> previousValues;
     if(addDecimal){
@@ -4328,7 +4338,14 @@ void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValu
         while(query.next()) if(query.value(1).toString().compare(fieldName,Qt::CaseInsensitive)==0 && query.value(5).toInt()>0) throw VbaRuntimeError(3251,"DAO: Primary field deletion requires table reconstruction");query.finish();
         if(!query.exec("PRAGMA main.index_list("+quote(table)+")")) queryFailure(query);
         while(query.next()) {
-            if(query.value(4).toBool()) throw VbaRuntimeError(3251,"DAO: Partial index dependencies are not proven");
+            if(query.value(4).toBool()) {
+                // The catalog reader has checked the exact single-field
+                // IgnoreNulls predicate and physical key shape. No other
+                // partial predicate can prove it is unrelated to the drop.
+                bool unrelated=false;const auto physical=query.value(1).toString();
+                for(const auto& item:provedIndexes)if((item.source.flags&2)&&item.source.columns.size()==1&&physical==table+"_"+item.source.name&&item.source.columns.front().compare(fieldName,Qt::CaseInsensitive)!=0)unrelated=true;
+                if(!unrelated)throw VbaRuntimeError(3251,"DAO: Partial index dependencies are not proven or include the field");
+            }
             QSqlQuery fields(db);if(!fields.exec("PRAGMA main.index_xinfo("+quote(query.value(1).toString())+")")) queryFailure(fields);
             while(fields.next()) if(fields.value(5).toBool() && (fields.value(1).toInt()<0 || fields.value(2).toString().compare(fieldName,Qt::CaseInsensitive)==0)) throw VbaRuntimeError(3251,"DAO: Remove dependent indexes before deleting this field");
         }query.finish();
@@ -4341,20 +4358,25 @@ void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValu
             QSqlQuery relations(db);relations.prepare("SELECT 1 FROM main._la_access_relations WHERE (child_table=? COLLATE NOCASE AND child_column=? COLLATE NOCASE) OR (parent_table=? COLLATE NOCASE AND parent_column=? COLLATE NOCASE)");relations.addBindValue(table);relations.addBindValue(fieldName);relations.addBindValue(table);relations.addBindValue(fieldName);
             if(!relations.exec()) queryFailure(relations);if(relations.next()) throw VbaRuntimeError(3251,"DAO: Field participates in a declared relation");
         }
-        executeAction(db,compileAccessQuery("ALTER TABLE "+schemaJetName(table)+" DROP COLUMN "+schemaJetName(fieldName)),{});
+        // A trusted internal physical drop is deliberately not reparsed as
+        // public managed DDL. Identifiers were resolved against main above.
+        AccessQueryPlan physical;physical.daoQueryType=96;
+        physical.source=physical.sql=physical.compiledSql="ALTER TABLE main."+quote(table)+" DROP COLUMN "+quote(fieldName);
+        executeAction(db,physical,{});
         names.removeAll(fieldName);QJsonArray retained;for(const auto& entry:metadata) if(entry.toObject().value("name").toString().compare(fieldName,Qt::CaseInsensitive)!=0) retained.append(entry);metadata=retained;
     } else {
         if(names.size()>=255) throw VbaRuntimeError(3190,"DAO: Too many fields defined");
         fieldName=builder->name_;if(names.contains(fieldName,Qt::CaseInsensitive)) throw VbaRuntimeError(3191,"DAO: Duplicate field name");
-        const auto definition=builder->definition();
+        const auto definition=builder->definition();bool emptyRequiredAdd=false;
+        if(builder->required_&&!addCounter){if(!query.exec("SELECT 1 FROM main."+quote(table)+" LIMIT 1"))queryFailure(query);emptyRequiredAdd=!query.next();if(query.lastError().isValid())queryFailure(query);query.finish();}
         if(addCounter) appendNativeCounter(db,table,fieldName);
         else if(addDecimal){
             if(fieldName.startsWith("_la_",Qt::CaseInsensitive)||QSet<QString>{"rowid","_rowid_","oid"}.contains(fieldName.toCaseFolded()))
                 throw VbaRuntimeError(3251,"Decimal field name is reserved");
             QMap<QString,QString> replacements;const auto placeholder=nativeDecimalDdlPlaceholder(fieldName,definition,replacements);
-            executeAction(db,compileNativeDecimalDdl("ALTER TABLE "+schemaJetName(table)+" ADD COLUMN "+placeholder,replacements),{});
+            executeAction(db,compileNativeDecimalDdl("ALTER TABLE "+schemaJetName(table)+" ADD COLUMN "+placeholder,replacements),{},emptyRequiredAdd);
             expectedDecimalShapes.insert(fieldName.toCaseFolded(),*builder->designerDecimalShape_);
-        }else executeAction(db,compileAccessQuery("ALTER TABLE "+schemaJetName(table)+" ADD COLUMN "+definition),{});
+        }else executeAction(db,compileAccessQuery("ALTER TABLE "+schemaJetName(table)+" ADD COLUMN "+definition),{},emptyRequiredAdd);
         names.append(fieldName);metadata.append(builder->metadata());
     }
     if(!query.exec("CREATE TABLE IF NOT EXISTS main._la_table_schema(table_name TEXT PRIMARY KEY,definition TEXT NOT NULL)")) queryFailure(query);
@@ -4492,6 +4514,64 @@ void executeManagedTableDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QM
         table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
     }
     table->append(db);
+}
+
+void executeManagedColumnDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
+    using Mode=AccessManagedColumnDeclaration::Mode;
+    const auto fresh=compileAccessQuery(plan.source);
+    if(!fresh.managedColumn||fresh.managedColumn!=plan.managedColumn||plan.sql!=fresh.sql||plan.compiledSql!=fresh.compiledSql||plan.daoQueryType!=96||!plan.parameters.isEmpty()||!bindings.isEmpty())throw VbaRuntimeError(3251,"DAO: Managed column DDL plan changed; recompile it");
+    const auto declaration=*fresh.managedColumn;const auto field=declaration.field;
+    checkReservedCounterSchemaAction(db);const auto workspace=workspaceState(db);QString table;
+    for(const auto& name:nativeTableNames(db))if(name.compare(declaration.table,Qt::CaseInsensitive)==0){if(!table.isEmpty())throw VbaRuntimeError(3251,"DAO: Managed column table identity ambiguous");table=name;}
+    if(table.isEmpty())throw VbaRuntimeError(3078,"DAO: Managed column target unavailable");
+    refuseAceSnapshotMutation(db,table);QSqlQuery proof(db);
+    proof.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name COLLATE NOCASE IN ('_la_table_schema','_la_access_indexes','_la_table_validation')");proof.addBindValue(table);
+    if(!proof.exec())queryFailure(proof);if(proof.next())throw VbaRuntimeError(3251,"DAO: Managed column DDL requires unshadowed table and metadata");proof.finish();
+    const auto columns=readTableSchemaColumns(db,table);QJsonArray metadata;bool schemaDeclaration=false,indexDeclaration=false;
+    for(const auto& catalog:{QString("_la_table_schema"),QString("_la_access_indexes")}){
+        proof.prepare("SELECT type FROM main.sqlite_schema WHERE name=? COLLATE NOCASE");proof.addBindValue(catalog);if(!proof.exec())queryFailure(proof);
+        const bool present=proof.next();if(present&&(proof.value(0).toString()!="table"||proof.next()))throw VbaRuntimeError(3251,"DAO: Schema catalog identity unproven");proof.finish();if(!present)continue;
+        proof.prepare("SELECT definition FROM main."+quote(catalog)+" WHERE table_name=? COLLATE NOCASE");proof.addBindValue(table);if(!proof.exec())queryFailure(proof);
+        if(proof.next()){if(catalog=="_la_table_schema"){schemaDeclaration=true;const auto document=QJsonDocument::fromJson(proof.value(0).toByteArray());if(!document.isArray())throw VbaRuntimeError(3251,"DAO: Invalid field declaration");metadata=document.array();}else indexDeclaration=true;if(proof.next())throw VbaRuntimeError(3251,"DAO: Ambiguous column catalog");}proof.finish();
+    }
+    bool owned=schemaDeclaration&&indexDeclaration&&metadata.size()==columns.size()&&!columns.isEmpty();
+    if(owned)for(int at=0;at<columns.size();++at){const auto& column=columns[at];const auto entry=metadata[at].toObject();owned&=entry.value("source_origin").toString()=="DAO_NATIVE"&&entry.value("name").toString()==column.name&&column.nativeAttributes.has_value()&&column.required.has_value();}
+    if(!owned){
+        if(schemaDeclaration||indexDeclaration||declaration.explicitJet||declaration.mode==Mode::Alter)throw VbaRuntimeError(3251,"DAO: Managed column DDL requires complete owned native schema/index declarations");
+        AccessQueryPlan physical;physical.daoQueryType=96;physical.sql="ALTER TABLE main."+quote(table)+(declaration.mode==Mode::Drop?" DROP COLUMN ":" ADD COLUMN ")+quote(field.name);
+        if(declaration.mode==Mode::Add)physical.sql+=' '+declaration.sqlType+(field.type==10?"("+QString::number(field.size)+")":QString{})+(field.required?" NOT NULL":"");
+        physical.source=physical.compiledSql=physical.sql;executeAction(db,physical,{});return;
+    }
+    for(const auto& cursor:workspace->nativeRecordsets)if(const auto active=cursor.lock();active&&active->catalogUsesTable(table))throw VbaRuntimeError(3211,"DAO: Close the table Recordset before changing columns");
+    if(!proof.exec("PRAGMA ignore_check_constraints")||!proof.next())queryFailure(proof);if(proof.value(0).toInt()!=0)throw VbaRuntimeError(3251,"DAO: Managed column DDL requires enforced constraints");proof.finish();
+    const auto indexes=readNativeIndexCatalog(db,table);QStringList preserved;std::optional<TableSchemaColumn> selected;
+    for(const auto& column:columns){if(QSet<QString>{"rowid","_rowid_","oid"}.contains(column.name.toCaseFolded()))throw VbaRuntimeError(3251,"DAO: Managed column DDL requires unshadowed row identity");if(column.name.compare(field.name,Qt::CaseInsensitive)==0)selected=column;if(declaration.mode!=Mode::Drop||column.name.compare(field.name,Qt::CaseInsensitive)!=0)preserved.append(column.name);}
+    if(declaration.mode==Mode::Add&&selected)throw VbaRuntimeError(3191,"DAO: Duplicate field name");
+    if(declaration.mode!=Mode::Add&&!selected)throw VbaRuntimeError(3265,"DAO: Field not found");
+    if(declaration.mode==Mode::Alter){
+        if((*selected->nativeAttributes&16)||field.counter)throw VbaRuntimeError(3251,"DAO: Counter type alteration requires the existing generator route");
+        QMap<QString,VbaValue> changes;
+        if(selected->sourceType!=field.type){if(field.required&&!*selected->required)throw VbaRuntimeError(3251,"DAO: Type and Required changes must be separate");changes.insert("datatype",VbaValue::integer(field.type));}
+        else {if(field.type==10&&field.size!=selected->sourceSize)changes.insert("size",VbaValue::integer(field.size));if(field.required&&!*selected->required)changes.insert("required",VbaValue::logical(true));}
+        // Missing NOT NULL doesn't authorize dropping an existing constraint.
+        if(!changes.isEmpty())(void)updateNativeFieldPropertiesImpl(db,table,selected->name,changes);
+        return;
+    }
+    if(QSet<QString>{"rowid","_rowid_","oid"}.contains(field.name.toCaseFolded())||field.name.startsWith("_la_",Qt::CaseInsensitive))throw VbaRuntimeError(3251,"DAO: Managed column name is reserved");
+    const auto savepoint="la_sql_column_"+QUuid::createUuid().toString(QUuid::Id128);if(!proof.exec("SAVEPOINT "+savepoint))queryFailure(proof);bool completed=false;
+    const auto rollback=qScopeGuard([&]{if(!completed){proof.exec("ROLLBACK TO "+savepoint);proof.exec("RELEASE "+savepoint);}});
+    const auto digest=nativeTableValueDigest(db,table,preserved,{});
+    if(declaration.mode==Mode::Drop)mutateExistingTableField(db,table,VbaValue::string(selected->name.toStdString()),true);
+    else {
+        if(field.required&&digest.first!=0)throw VbaRuntimeError(3251,"DAO: Populated ADD NOT NULL requires a verified backfill");
+        auto builder=createExistingTableField(db,table,{VbaValue::string(field.name.toStdString()),VbaValue::integer(field.type),VbaValue::integer(field.size)});
+        builder->assign("Required",VbaValue::logical(field.required));mutateExistingTableField(db,table,VbaValue::reference(builder),false);
+        if(!proof.exec("SELECT count(*) FROM main."+quote(table)+" WHERE "+quote(field.name)+" IS NOT NULL")||!proof.next())queryFailure(proof);if(proof.value(0).toLongLong()!=0)throw VbaRuntimeError(3251,"DAO: SQL column append filled existing values unexpectedly");proof.finish();
+    }
+    if(nativeTableValueDigest(db,table,preserved,{})!=digest)throw VbaRuntimeError(3251,"DAO: SQL column mutation changed retained values or row identities");
+    const auto after=readNativeIndexCatalog(db,table);if(after.size()!=indexes.size())throw VbaRuntimeError(3251,"DAO: SQL column mutation changed the index catalog");
+    for(int at=0;at<after.size();++at)if(after[at].source!=indexes[at].source)throw VbaRuntimeError(3251,"DAO: SQL column mutation changed an index");
+    if(!proof.exec("RELEASE "+savepoint))queryFailure(proof);completed=true;
 }
 
 std::optional<QString> executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {

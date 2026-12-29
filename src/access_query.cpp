@@ -2338,6 +2338,31 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
         const auto word=[&](qsizetype at,const char* expected){return at<tokens.size()&&tokens[at].kind==Token::Word&&tokens[at].value.compare(expected,Qt::CaseInsensitive)==0;};
         const auto sym=[&](qsizetype at,const char* expected){return at<tokens.size()&&symbol(tokens[at],expected);};
         const auto validName=[&](qsizetype at){return at<tokens.size()&&(tokens[at].kind==Token::Word||tokens[at].kind==Token::Identifier)&&!tokens[at].value.isEmpty()&&tokens[at].value.size()<=64&&tokens[at].value.trimmed()==tokens[at].value&&tokens[at].value.isValidUtf16()&&!tokens[at].value.contains(QChar(0));};
+        // A public ALTER COLUMN statement is distinct from the physical
+        // ALTER the native schema helper emits inside its savepoint.
+        if(word(pos,"ALTER")&&word(pos+1,"TABLE")&&(word(pos+3,"ADD")||word(pos+3,"ALTER")||word(pos+3,"DROP"))&&word(pos+4,"COLUMN")) {
+            using Mode=AccessManagedColumnDeclaration::Mode;
+            const auto mode=word(pos+3,"DROP")?Mode::Drop:word(pos+3,"ALTER")?Mode::Alter:Mode::Add;
+            const auto end=tokens.size()-(sym(tokens.size()-1,";")?1:0);
+            static const QMap<QString,int> types{{"BYTE",2},{"TINYINT",2},{"INTEGER1",2},{"SHORT",3},{"SMALLINT",3},{"INTEGER2",3},{"LONG",4},{"INTEGER",4},{"INT",4},{"INTEGER4",4},{"MONEY",5},{"CURRENCY",5},{"SINGLE",6},{"REAL",6},{"DOUBLE",7},{"FLOAT",7},{"DATETIME",8},{"DATE",8},{"CHAR",10},{"VARCHAR",10},{"TEXT",10},{"LONGBINARY",11},{"OLEOBJECT",11},{"MEMO",12},{"LONGTEXT",12}};
+            static const QSet<QString> explicitTypes{"BYTE","SHORT","LONG","TINYINT","SMALLINT","MEMO","LONGTEXT","LONGBINARY","OLEOBJECT","SINGLE","CURRENCY","MONEY"};
+            const auto type=pos+6<end&&tokens[pos+6].kind==Token::Word?tokens[pos+6].value.toUpper():QString{};
+            const bool explicitJet=explicitTypes.contains(type)||((type=="TEXT"||type=="CHAR")&&sym(pos+7,"("));
+            const auto parse=[&]()->std::optional<AccessManagedColumnDeclaration>{
+                if(pos||boundSource||!plan.parameters.isEmpty()||!validName(2)||!validName(5))return {};
+                AccessManagedColumnDeclaration declaration;declaration.table=tokens[2].value;declaration.field.name=tokens[5].value;declaration.mode=mode;declaration.explicitJet=explicitJet;qsizetype at=6;
+                if(mode==Mode::Drop)return at==end?std::optional{declaration}:std::nullopt;
+                declaration.field.type=types.value(type);declaration.sqlType=type;if(!declaration.field.type)return {};++at;
+                if(declaration.field.type==10){if(!sym(at,"(")||at+2>=end||tokens[at+1].kind!=Token::Other||!sym(at+2,")"))return {};bool ok=false;declaration.field.size=tokens[at+1].value.toInt(&ok);if(!ok||declaration.field.size<1||declaration.field.size>255)return {};at+=3;}
+                if(word(at,"NOT")&&word(at+1,"NULL")){declaration.field.required=true;at+=2;}
+                if(at!=end)return {};return declaration;
+            };
+            if(auto declaration=parse()){plan.managedColumn=std::move(declaration);plan.daoQueryType=96;plan.source=source;plan.sql=plan.compiledSql="ALTER TABLE";return plan;}
+            // Existing backend-specific raw declarations (including the
+            // builder's CHECK expressions and the existing COUNTER route)
+            // are not reinterpreted as a managed operation.
+            if(explicitJet||mode==Mode::Drop||(mode==Mode::Alter&&!word(pos+6,"COUNTER")))throw VbaRuntimeError(3251,"DAO: Unsupported Access column DDL statement shape");
+        }
         if(word(pos,"CREATE")&&word(pos+1,"TABLE")&&sym(pos+3,"(")) {
             static const QSet<QString> explicitTypes{"BYTE","SHORT","LONG","TINYINT","SMALLINT","MEMO","LONGTEXT","LONGBINARY","OLEOBJECT","SINGLE","CURRENCY","MONEY"};
             bool managed=false;int depth=0;qsizetype start=pos+4;
@@ -3225,7 +3250,7 @@ static bool sqlUsesExactCurrencyStorage(QSqlDatabase db,const QString& sql,QSet<
 }
 
 QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
-    if(plan.managedIndex||plan.managedTable)throw VbaRuntimeError(3251,"DAO: Managed Access DDL requires the owned catalog executor");
+    if(plan.managedIndex||plan.managedTable||plan.managedColumn)throw VbaRuntimeError(3251,"DAO: Managed Access DDL requires the owned catalog executor");
     if(!plan.makeTable.isEmpty()) {
         const auto functions=nativeVbaSqlFunctionResultTypes(db); const auto tokens=tokenize(plan.source);
         for(qsizetype i=0;i+1<tokens.size();++i)

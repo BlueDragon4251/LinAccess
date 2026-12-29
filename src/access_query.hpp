@@ -46,6 +46,14 @@ struct AccessManagedTableDeclaration {
     QVector<Index> indexes;
     bool operator==(const AccessManagedTableDeclaration&) const=default;
 };
+struct AccessManagedColumnDeclaration {
+    enum class Mode { Add, Drop, Alter };
+    QString table,sqlType;
+    AccessManagedTableDeclaration::Field field;
+    Mode mode{Mode::Add};
+    bool explicitJet{};
+    bool operator==(const AccessManagedColumnDeclaration&) const=default;
+};
 struct AccessQueryPlan {
     QString sql;
     QString makeTable;
@@ -74,6 +82,7 @@ struct AccessQueryPlan {
     int daoQueryType{-1}; // Native DAO source kind, unknown until classified by the compiler.
     std::optional<AccessManagedIndexDeclaration> managedIndex;
     std::optional<AccessManagedTableDeclaration> managedTable;
+    std::optional<AccessManagedColumnDeclaration> managedColumn;
 };
 struct AccessQueryResult {
     QStringList columns;
