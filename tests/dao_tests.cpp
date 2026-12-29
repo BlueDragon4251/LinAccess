@@ -3980,6 +3980,51 @@ void testNativeTransferText() {
     write(path,"Label\n\"😀\"\n");assert(transfer(0,"SourceRows",path)==1);const auto previous=read(legacy);refuses([&]{(void)transfer(2,"SourceRows",legacy,1252);});assert(read(legacy)==previous);
     database.reset();db.close();
 }
+void testExactDecimalValidationRules() {
+    using namespace linaccess;
+    QTemporaryDir tmp;assert(tmp.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-decimal-validation");db.setDatabaseName(tmp.filePath("rules.linaccess"));assert(db.open());
+    auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("DecimalRules")}).object;
+    auto id=table->member("CreateField",{VbaValue::string("id"),VbaValue::integer(4)}).object;id->assign("Attributes",VbaValue::longInteger(16));table->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});
+    appendDesignerDecimalField(table,"Wide",28,4,false);
+    appendDesignerDecimalField(table,"Other",28,4,false);
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    const auto value=[](const char* text){return sqlDecimalFieldValue(decimalLiteral(text),28,4);};
+    const auto low=value("9007199254740993.0001"),high=value("9007199254740993.0002"),outside=value("9007199254740993.0003"),below=value("9007199254740993");
+    QSqlQuery q(db);
+    const auto insert=[&](const QVariant& wide,const QVariant& other=QVariant{}){
+        assert(q.prepare("INSERT INTO DecimalRules(Wide,Other) VALUES(?,?)"));q.addBindValue(wide);q.addBindValue(other);
+        const bool ok=q.exec();q.finish();return ok;
+    };
+    assert(insert(low)&&insert(high)&&insert(QVariant{}));
+    const auto count=[&]{assert(q.exec("SELECT count(*) FROM DecimalRules")&&q.next());const auto n=q.value(0).toInt();q.finish();return n;};
+    const auto rule="(Between 9007199254740993.0001 And 9007199254740993.0002 Or Is Null)";
+    updateNativeFieldProperties(db,"DecimalRules","Wide",{{"ValidationRule",VbaValue::string(rule)},{"ValidationText",VbaValue::string("Exact Decimal range")}});
+    const auto field=[&]{return dao->member("TableDefs",{VbaValue::string("DecimalRules")}).object->member("Fields",{VbaValue::string("Wide")}).object;};
+    assert(field()->member("ValidationRule",{}).asText()==rule&&field()->member("ValidationText",{}).asText()=="Exact Decimal range");
+    assert(nativeFieldValidationStrictNulls(db,"DecimalRules").contains("wide"));
+    assert(!insert(outside)&&!insert(below)&&count()==3);assert(insert(high)&&insert(QVariant{})&&count()==5);
+    const auto refuse=[&](const auto& operation){bool failed=false;try{operation();}catch(const VbaRuntimeError&){failed=true;}assert(failed);};
+    refuse([&]{updateNativeFieldProperties(db,"DecimalRules","Wide",{{"ValidationRule",VbaValue::string(">=9007199254740993.0001")}});}); // existing Null must not silently pass
+    refuse([&]{updateNativeFieldProperties(db,"DecimalRules","Wide",{{"ValidationRule",VbaValue::string(">=9007199254740993.0003 Or Is Null")}});});
+    refuse([&]{updateNativeFieldProperties(db,"DecimalRules","Wide",{{"ValidationRule",VbaValue::string(">0.00000000000000000000000000001")}});});
+    assert(field()->member("ValidationRule",{}).asText()==rule&&count()==5);
+    auto records=dao->member("OpenRecordset",{VbaValue::string("DecimalRules")}).object;
+    records->member("MoveFirst",{});records->member("Edit",{});records->assignItem("Wide",decimalLiteral("9007199254740993.0003"));
+    refuse([&]{records->member("Update",{});});records->member("CancelUpdate",{});assert(records->item("Wide").asText()=="9007199254740993.0001");records->member("Close",{});
+    const auto recordRule="Other Is Null Or (Wide Is Not Null And Wide >= Other And Other In (9007199254740993.0001, 9007199254740993.0002))";
+    updateNativeTableValidation(db,"DecimalRules",recordRule,"Decimal field comparison");
+    assert(!insert(low,high)&&!insert(QVariant{},low)&&!insert(high,below)&&count()==5);
+    assert(insert(high,low)&&insert(high,high)&&count()==7);
+    auto actual=dao->member("TableDefs",{VbaValue::string("DecimalRules")}).object;
+    assert(actual->member("ValidationRule",{}).asText()==recordRule);
+    refuse([&]{updateNativeTableValidation(db,"DecimalRules","Wide > Other","wrong");});assert(actual->member("ValidationRule",{}).asText()==recordRule&&count()==7);
+    // Exact rule definitions survive Decimal reconstruction and copy.
+    assert(copyNativeTable(db,"DecimalRules","DecimalRulesCopy")=="DecimalRulesCopy");
+    auto copied=dao->member("TableDefs",{VbaValue::string("DecimalRulesCopy")}).object;assert(copied->member("ValidationRule",{}).asText()==recordRule&&copied->member("Fields",{VbaValue::string("Wide")}).object->member("ValidationRule",{}).asText()==rule);
+    assert(q.prepare("INSERT INTO DecimalRulesCopy(Wide,Other) VALUES(?,?)"));q.addBindValue(low);q.addBindValue(high);assert(!q.exec());q.finish();
+    db.close();
+}
 void testNativeDesignerDecimal() {
     using namespace linaccess;
     QTemporaryDir tmp;assert(tmp.isValid());
@@ -5098,6 +5143,7 @@ int main(int argc, char** argv) {
     testNativeTransferText();
     testExactDecimalDataExchange();
     testNativeDesignerDecimal();
+    testExactDecimalValidationRules();
     testNativeHtmlExport();
     testNativeXmlAppend();
     testNativeNumericTypeChanges();

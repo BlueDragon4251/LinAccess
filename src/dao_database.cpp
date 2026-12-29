@@ -615,11 +615,11 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
                     if(origin=="DAO_NATIVE" && object.contains("native_validation_text")) {const auto message=object.value("native_validation_text");if(!message.isString() || message.toString().size()>255 || message.toString().contains(QChar(0)) || !message.toString().isValidUtf16() || !nativeFieldValidationAllowed(code,object.value("native_date_canonical").toBool())) throw VbaRuntimeError(3251,"DAO: Native ValidationText declaration invalid");column.validationText=message.toString();}
                     if(origin=="DAO_NATIVE" && object.contains("native_validation_strict_null")) {
                         const auto strict=object.value("native_validation_strict_null");
-                        if(!strict.isBool()||!object.contains("native_validation_rule")||code<1||code>8)
+                        if(!strict.isBool()||!object.contains("native_validation_rule")||((code<1||code>8)&&code!=20))
                             throw VbaRuntimeError(3251,"DAO: Native validation Null policy declaration invalid");
                         column.validationStrictNull=strict.toBool();
                     }
-                    if(origin=="DAO_NATIVE" && object.contains("native_validation_rule")) {const auto rule=object.value("native_validation_rule");if(!rule.isString() || !nativeFieldValidationAllowed(code,object.value("native_date_canonical").toBool())) throw VbaRuntimeError(3251,"DAO: Native ValidationRule declaration invalid");column.validationRule=rule.toString();(void)nativeFieldValidationPredicate(code,column.validationRule,quote(column.name),column.validationStrictNull);}
+                    if(origin=="DAO_NATIVE" && object.contains("native_validation_rule")) {const auto rule=object.value("native_validation_rule");if(!rule.isString() || !nativeFieldValidationAllowed(code,object.value("native_date_canonical").toBool())) throw VbaRuntimeError(3251,"DAO: Native ValidationRule declaration invalid");column.validationRule=rule.toString();if(code==20&&!column.validationStrictNull)throw VbaRuntimeError(3251,"Decimal validation requires the exact Null policy");(void)nativeFieldValidationPredicate(code,column.validationRule,quote(column.name),column.validationStrictNull);}
                     if(origin=="DAO_NATIVE" && object.contains("native_date_canonical")) {const auto canonical=object.value("native_date_canonical");if(!canonical.isBool() || code!=8) throw VbaRuntimeError(3251,"DAO: Native Date storage declaration invalid");column.canonicalDate=canonical.toBool();}
                     if(object.contains("native_scalar_default_source")) {
                         const auto authored=object.value("native_scalar_default_source");
@@ -3269,7 +3269,7 @@ QString recordValidationClause(const NativeRecordRule& rule,const QVector<Native
                     const auto call="linaccess_jet_text_rule_equal("+left+","+right+")";
                     parts.append(operation=="<>" ? "(NOT "+call+")" : call);
                 } else if(operation!="LIKE" && operation!="NOT LIKE" && ((ordinary(lhs.type)&&ordinary(rhs.type)) || (lhs.type==5&&rhs.type==5) ||
-                    (lhs.type==1&&rhs.type==1) || (lhs.type==8&&rhs.type==8&&lhs.canonicalDate&&rhs.canonicalDate))) {
+                    (lhs.type==1&&rhs.type==1) || (lhs.type==20&&rhs.type==20) || (lhs.type==8&&rhs.type==8&&lhs.canonicalDate&&rhs.canonicalDate))) {
                     parts.append("("+left+operation+right+")");
                 } else throw VbaRuntimeError(3251,"DAO: Record ValidationRule field comparison types unsupported");
                 rewritten.append(ref(lhs)+operation+ref(rhs));
@@ -3533,7 +3533,7 @@ public:
         if(key=="required") {required_=coerceVbaModuleValue(value,"boolean").truthy();return;}
         if(key=="allowzerolength") {if(type_!=10 && type_!=12) throw VbaRuntimeError(3251,"DAO: AllowZeroLength requires Text or Memo");allowZeroLength_=coerceVbaModuleValue(value,"boolean").truthy();return;}
         if(key=="validationtext") {const auto message=text(value.asText());if(message.size()>255 || message.contains(QChar(0)) || !message.isValidUtf16() || (!message.isEmpty() && ((attributes_&16) || !nativeFieldValidationAllowed(type_,canonicalDate_)))) throw VbaRuntimeError(3251,"DAO: ValidationText requires a native numeric, canonical Date, Text or Memo non-counter field and at most255 valid characters");validationText_=message;return;}
-        if(key=="validationrule") {const auto rule=text(value.asText()).trimmed();if(!rule.isEmpty() && ((attributes_&16) || !nativeFieldValidationAllowed(type_,canonicalDate_))) throw VbaRuntimeError(3251,"DAO: ValidationRule requires native numeric, canonical Date, Text or Memo non-counter fields");const bool strict=!rule.isEmpty()&&type_>=1&&type_<=8&&(validationStrictNull_||rule!=validationRule_);(void)nativeFieldValidationPredicate(type_,rule,schemaJetName(name_),strict);validationRule_=rule;validationStrictNull_=strict;return;}
+        if(key=="validationrule") {const auto rule=text(value.asText()).trimmed();if(!rule.isEmpty() && ((attributes_&16) || !nativeFieldValidationAllowed(type_,canonicalDate_))) throw VbaRuntimeError(3251,"DAO: ValidationRule requires native numeric, canonical Date, Text or Memo non-counter fields");const bool strict=!rule.isEmpty()&&((type_>=1&&type_<=8)||type_==20)&&(validationStrictNull_||rule!=validationRule_);(void)nativeFieldValidationPredicate(type_,rule,schemaJetName(name_),strict);validationRule_=rule;validationStrictNull_=strict;return;}
         if(key=="defaultvalue") {
             const auto token=text(value.asText());
             if(type_==20&&designerDecimalShape_){
@@ -3565,7 +3565,7 @@ public:
         if(type_==20) {
             if(!designerDecimalShape_||designerDecimalShape_->first<1||designerDecimalShape_->first>28||
                designerDecimalShape_->second<0||designerDecimalShape_->second>designerDecimalShape_->first||
-               !validationRule_.isEmpty()||!validationText_.isEmpty()||scalarDefaultSource_)
+               scalarDefaultSource_||(!validationRule_.isEmpty()&&!validationStrictNull_))
                 throw VbaRuntimeError(3251,"Decimal creation requires a native designer precision/scale");
             const auto shape=*designerDecimalShape_;
             const auto column=quote(name_);
@@ -3580,7 +3580,9 @@ public:
                     result+=" DEFAULT X'"+QString::fromLatin1(encoded.toHex())+"'";
                 }
             }
-            return result+" CHECK ("+decimalFieldCheck(name_,shape)+")";
+            result+=" CHECK ("+decimalFieldCheck(name_,shape)+")";
+            if(!validationRule_.isEmpty())result+=" CHECK (linaccess_jet_validation("+nativeFieldValidationPredicate(20,validationRule_,column,true)+(validationText_.isEmpty()?QString{}:",'"+QString(validationText_).replace("'","''")+"'")+"))";
+            return result;
         }
         QString type;
         switch(type_) {
@@ -4776,8 +4778,8 @@ TableSchemaReader updateNativeFieldPropertiesImpl(QSqlDatabase db,const QString&
     if(column.sourceType==20){
         const auto shapes=checkedDecimalOperationShapes(db,table,columns);
         if(!shapes.contains(column.name.toCaseFolded()))throw VbaRuntimeError(3251,"Decimal field property requires proven shape");
-        for(auto it=evaluated.cbegin();it!=evaluated.cend();++it)if(it.key()!="required"&&it.key()!="defaultvalue")
-            throw VbaRuntimeError(3251,"Decimal supports exact default and Required changes only");
+        for(auto it=evaluated.cbegin();it!=evaluated.cend();++it)if(it.key()!="required"&&it.key()!="defaultvalue"&&it.key()!="validationrule"&&it.key()!="validationtext")
+            throw VbaRuntimeError(3251,"Decimal supports exact default, Required and validation changes only");
         field.designerDecimalShape_=shapes.value(column.name.toCaseFolded());
     }
     const QMap<int,QString> numericTypes{{1,"BOOLEAN"},{2,"INTEGER1"},{3,"INTEGER2"},{4,"INTEGER4"},{5,"CURRENCY_REAL"},{6,"SINGLE_REAL"},{7,"REAL"}};
@@ -5455,7 +5457,7 @@ void appendDesignerDecimalField(const std::shared_ptr<VbaObject>& detachedTable,
     if(!table||defaultSource.size()>255)throw VbaRuntimeError(3251,"Native Decimal designer requires a valid detached table/default");
     table->appendDesignerDecimal(name,precision,scale,required,defaultSource);
 }
-void appendDesignerDecimalFieldToExisting(QSqlDatabase db,const QString& requested,const QString& name,int precision,int scale,bool required,const QString& defaultSource) {
+void appendDesignerDecimalFieldToExisting(QSqlDatabase db,const QString& requested,const QString& name,int precision,int scale,bool required,const QString& defaultSource,const QString& validationRule,const QString& validationText) {
     auto workspace=workspaceState(db);workspace->check();
     if(defaultSource.size()>255)throw VbaRuntimeError(3251,"Native Decimal default exceeds the designer limit");
     QString table;for(const auto& candidate:nativeTableNames(db))if(candidate.compare(requested,Qt::CaseInsensitive)==0){if(!table.isEmpty())throw VbaRuntimeError(3251,"Decimal table name ambiguous");table=candidate;}
@@ -5463,6 +5465,8 @@ void appendDesignerDecimalFieldToExisting(QSqlDatabase db,const QString& request
     auto owner=std::make_shared<DetachedTableState>();owner->db=db;owner->workspace=workspace;owner->name=table;owner->existing=std::make_shared<TableDefinition>(db,table);
     auto field=std::make_shared<DetachedField>(owner,name,20,0);
     field->designerDecimalShape_=QPair<int,int>{precision,scale};field->required_=required;field->default_=canonicalDecimalDefault(defaultSource,*field->designerDecimalShape_);
+    if(!validationText.isEmpty())field->assign("ValidationText",VbaValue::string(validationText.toStdString()));
+    if(!validationRule.isEmpty())field->assign("ValidationRule",VbaValue::string(validationRule.toStdString()));
     (void)field->definition();
     mutateExistingTableField(db,table,VbaValue::reference(field),false);
 }
@@ -5835,21 +5839,7 @@ bool transferProvenDecimal(const TableSchemaColumn& field,const QMap<QString,QPa
 bool transferSupportedScalar(const TableSchemaColumn& field) {
     return field.sourceType>=1&&field.sourceType<=12&&field.sourceType!=9&&field.sourceType!=11;
 }
-VbaValue exactTransferDecimal(const QString& value) {
-    // DecimalLiteral itself rounds values outside the 96-bit/28-scale
-    // envelope. Normalize redundant zeroes and prove the invariant
-    // coefficient fits *before* invoking it, so no digit can disappear.
-    static const QRegularExpression fixed(R"(\A([+-]?)([0-9]+)(?:\.([0-9]+))?\z)");
-    if(value.size()>512)throw VbaRuntimeError(6,"Decimal input exceeds its supported bound");
-    const auto match=fixed.match(value);
-    if(!match.hasMatch())throw VbaRuntimeError(13,"Decimal import requires exact fixed-point text");
-    auto whole=match.captured(2),fraction=match.captured(3);
-    while(whole.size()>1&&whole.startsWith('0'))whole.remove(0,1);
-    while(fraction.endsWith('0'))fraction.chop(1);
-    if(fraction.size()>28||(whole=="0"?0:whole.size())+fraction.size()>28)
-        throw VbaRuntimeError(6,"Decimal import exceeds the exact Jet precision");
-    return decimalLiteral((match.captured(1)+whole+(fraction.isEmpty()?QString{}:"."+fraction)).toStdString());
-}
+VbaValue exactTransferDecimal(const QString& value) {return exactNativeDecimalFixedPoint(value);}
 VbaValue transferImportValue(const CsvField& cell,const TableSchemaColumn& field) {
     if(!cell.quoted && cell.value.empty())return {};
     const auto value=QString::fromUtf8(cell.value);if(value.toUtf8().toStdString()!=cell.value || value.contains(QChar::Null))throw VbaRuntimeError(3251,"TransferText: invalid field text");

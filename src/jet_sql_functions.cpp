@@ -23,6 +23,7 @@
 #include <memory>
 #include "vba_currency.hpp"
 #include "vba_decimal.hpp"
+#include "native_field_validation.hpp"
 #include "vba_qt_value.hpp"
 #include <QSet>
 #include <QStringList>
@@ -869,6 +870,15 @@ void decimalFieldStore(sqlite3_context* context,int count,sqlite3_value** args) 
       catch(...) {functionError(context,VbaRuntimeError(7,"Decimal field conversion failed"));}
 }
 
+void decimalRuleKey(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
+    auto& native=api();try {
+        if(count!=1||native.type(args[0])!=SQLITE_TEXT)throw VbaRuntimeError(13,"Decimal rule key requires fixed-point text");
+        const auto value=exactNativeDecimalFixedPoint(scalarText(args[0]));
+        const auto bytes=decimalSqlKey(value);
+        sqlite3_result_blob(context,bytes.data(),static_cast<int>(bytes.size()),SQLITE_TRANSIENT);
+    }catch(const VbaRuntimeError& failure){functionError(context,failure);}
+     catch(...){functionError(context,VbaRuntimeError(7,"Decimal rule key failed"));}
+}
 void decimalFieldValid(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
     auto& native=api();try {
         if(count!=3 || native.type(args[1])!=SQLITE_INTEGER || native.type(args[2])!=SQLITE_INTEGER) throw VbaRuntimeError(450,"Decimal field constraint requires precision/scale");
@@ -1524,6 +1534,7 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_decimal_between",-1,&typedNumericPredicate<true>,nullptr,nullptr);
     ensure("linaccess_jet_decimal_field_valid",3,&decimalFieldValid,nullptr,nullptr);
     ensure("linaccess_jet_decimal_store",4,&decimalFieldStore,nullptr,nullptr);
+    ensure("linaccess_jet_rule_decimal_key",1,&decimalRuleKey,nullptr,nullptr);
     ensure("linaccess_jet_currency_field_store",3,&currencyFieldStore,nullptr,nullptr);
     ensure("linaccess_jet_decimal_sum",1,nullptr,&decimalSumStep,&decimalSumFinal);
     ensure("linaccess_jet_currency_sum",1,nullptr,&currencySumStep<false>,&currencySumFinal<false>);

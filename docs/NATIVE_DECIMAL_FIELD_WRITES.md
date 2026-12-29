@@ -134,8 +134,8 @@ is asserted.
 The existing-table desktop field editor now exposes Decimal with explicit
 precision and scale, shows the independently verified shape instead of
 fabricating a DAO Field.Size, and offers the native Required/default
-property controls. Text capacity, general validation-rule and numeric
-datatype-conversion controls stay separate.
+property controls. Text capacity and numeric datatype-conversion controls stay separate.
+Exact Decimal validation is described below.
 
 The designer-only native addition uses a validated detached field and
 the existing checked ALTER TABLE/savepoint/catalog path. A populated
@@ -193,3 +193,39 @@ scale, raw-key equality after rebuilding, copying and reopening, and
 unchanged source/defaults. This is native lossless schema editing;
 arbitrary Access SQL/DAO datatype changes and Windows rounding or
 schema-oracle equivalence are not claimed.
+
+
+## Exact Decimal validation rules
+
+Owned Decimal fields support the bounded native numeric field-rule
+grammar: invariant fixed-point comparison literals, Between/In and
+their negated forms, grouped AND/OR/NOT, and explicit Null predicates.
+The shared literal parser normalizes redundant zeroes and rejects
+out-of-envelope values before conversion. Its generated internal rule
+function returns the ordered exact 24-byte Decimal key; SQLite compares
+that key with the physical Decimal key, not a floating-point
+approximation. Unknown field-rule results fail unless the authored
+rule accepts Null explicitly. Existing numeric, Currency, Date and
+Text rule policies are unchanged.
+
+The native table-record rule supports Decimal literal comparisons and
+comparisons between two proven exact Decimal fields. Mixed Decimal and
+floating/Currency fields are not implicitly converted. The existing
+record-level unknown-result and bounded grammar policies still apply.
+The generated Decimal field rule, message and exact Null policy are
+persisted in native metadata and checked during creation,
+reconstruction and copy. A rule incompatible with existing values
+rejects the schema change atomically. The existing-table desktop field
+designer enables these rules both when adding a Decimal field and
+editing its properties.
+
+Native tests use high exact values separated by less than Double
+precision, establish a real field rule and record rule, reject
+out-of-range values through SQL and DAO, keep Null explicit, preserve
+existing rules after incompatible changes, verify exact same-type
+field comparisons and copy the actual constraints. The actual GUI
+test adds a Decimal with a 28-place fractional validation bound,
+rejects an incompatible property edit, preserves its old row and
+rejects an out-of-range exact value. Scientific notation and arbitrary
+VBA validation expressions are not claimed; original Access 11
+oracle comparison remains pending.

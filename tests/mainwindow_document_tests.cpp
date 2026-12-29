@@ -6204,8 +6204,11 @@ int main(int argc,char** argv) {
             auto* list=dialog->findChild<QTableWidget*>("native-field-list");assert(list&&list->rowCount()==3);
             auto* create=dialog->findChild<QPushButton*>("native-field-create");auto* type=dialog->findChild<QComboBox*>("native-field-type");
             auto* precision=dialog->findChild<QSpinBox*>("native-field-decimal-precision"),*scale=dialog->findChild<QSpinBox*>("native-field-decimal-scale");
-            assert(type->findData(20)>=0&&!precision->isEnabled()&&!scale->isEnabled());type->setCurrentIndex(type->findData(20));assert(precision->isEnabled()&&scale->isEnabled()&&!dialog->findChild<QLineEdit*>("native-field-validation")->isEnabled());
+            assert(type->findData(20)>=0&&!precision->isEnabled()&&!scale->isEnabled());type->setCurrentIndex(type->findData(20));assert(precision->isEnabled()&&scale->isEnabled()&&dialog->findChild<QLineEdit*>("native-field-validation")->isEnabled());
             dialog->findChild<QLineEdit*>("native-field-name")->setText("fraction");dialog->findChild<QLineEdit*>("native-field-default")->setText("-0.0000000000000000000000000001");
+            const QString decimalRule="Between -0.0000000000000000000000000001 And 0.1234567890123456789012345678 Or Is Null";
+            dialog->findChild<QLineEdit*>("native-field-validation")->setText(decimalRule);dialog->findChild<QLineEdit*>("native-field-validation-text")->setText("Exakt prüfen");
+
             precision->setValue(4);scale->setValue(5);
             QTimer::singleShot(0,dialog,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->accept();});create->click();assert(list->rowCount()==3&&db.record("authored_decimal").count()==3);
             precision->setValue(28);scale->setValue(28);create->click();assert(list->rowCount()==4&&db.record("authored_decimal").count()==4);
@@ -6213,7 +6216,12 @@ int main(int argc,char** argv) {
             assert(list->item(list->currentRow(),1)->text().contains("Decimal")&&list->item(list->currentRow(),2)->text().contains("Präzision 28")&&list->item(list->currentRow(),2)->text().contains("Dezimalstellen 28"));
             dialog->findChild<QTabWidget*>("native-field-editor-tabs")->setCurrentIndex(1);
             auto* initial=dialog->findChild<QLineEdit*>("native-field-property-default");assert(initial->isEnabled()&&initial->text()=="-0.0000000000000000000000000001");
-            assert(!dialog->findChild<QLineEdit*>("native-field-property-validation")->isEnabled());
+            auto* decimalRuleEditor=dialog->findChild<QLineEdit*>("native-field-property-validation");assert(decimalRuleEditor->isEnabled()&&decimalRuleEditor->text()==decimalRule);
+            decimalRuleEditor->setText(">=0");
+            QTimer::singleShot(0,dialog,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->accept();});dialog->findChild<QPushButton*>("native-field-property-save")->click();
+            auto actualField=linaccess::makeDaoDatabase(db)->member("TableDefs",{linaccess::VbaValue::string("authored_decimal")}).object->member("Fields",{linaccess::VbaValue::string("fraction")}).object;
+            assert(actualField->member("ValidationRule",{}).asText()==decimalRule.toStdString());decimalRuleEditor->setText(decimalRule);
+
             initial->setText("0.1234567890123456789012345678");dialog->findChild<QCheckBox*>("native-field-property-required")->setChecked(true);dialog->findChild<QPushButton*>("native-field-property-save")->click();assert(initial->text()=="0.1234567890123456789012345678");
             auto* p=dialog->findChild<QSpinBox*>("native-field-property-decimal-precision"),*s=dialog->findChild<QSpinBox*>("native-field-property-decimal-scale");auto* changeShape=dialog->findChild<QPushButton*>("native-field-change-decimal-shape");
             assert(changeShape->isEnabled()&&p->value()==28&&s->value()==28);s->setValue(27);
@@ -6228,6 +6236,8 @@ int main(int argc,char** argv) {
         });linaccess::editNativeFields(&window,db,"authored_decimal");
         assert(authored.exec("SELECT precise,fraction FROM authored_decimal WHERE id=1")&&authored.next()&&linaccess::qtFieldText(authored.value(0),"DECIMAL_EXACT")=="-9007199254740993.0001"&&linaccess::qtFieldText(authored.value(1),"DECIMAL_EXACT")=="-0.0000000000000000000000000001");authored.finish();
         assert(authored.exec("INSERT INTO authored_decimal DEFAULT VALUES"));assert(authored.exec("SELECT precise,fraction FROM authored_decimal WHERE id=2")&&authored.next()&&linaccess::qtFieldText(authored.value(0),"DECIMAL_EXACT")=="9007199254740993.0001"&&linaccess::qtFieldText(authored.value(1),"DECIMAL_EXACT")=="0.1234567890123456789012345678");authored.finish();
+        assert(authored.prepare("UPDATE authored_decimal SET fraction=? WHERE id=2"));authored.addBindValue(linaccess::sqlDecimalFieldValue(linaccess::decimalLiteral("0.1234567890123456789012345679"),28,28));assert(!authored.exec());authored.finish();
+
 
         assert(authored.exec("SELECT qty,label,enabled FROM authored_defaults") && authored.next());
         assert(authored.value(0).toInt()==7 && authored.value(1).toString()=="ui value" && authored.value(2).toInt()==-1); authored.finish();

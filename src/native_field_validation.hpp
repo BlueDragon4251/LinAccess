@@ -4,6 +4,7 @@
 #include "access_query.hpp"
 #include "vba_qt_value.hpp"
 #include "vba_currency.hpp"
+#include "vba_decimal.hpp"
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
@@ -131,12 +132,39 @@ inline QString nativeTextValidationPredicate(QString rule,const QString& column)
     // Only the final unknown result fails the field rule.
     return "COALESCE(("+parts.join(' ')+"),0)";
 }
+// Closed invariant Jet Decimal literal grammar. Normalize redundant
+// zeroes first and bound the coefficient before DecimalLiteral, whose
+// general VBA conversion can round an out-of-range value.
+inline VbaValue exactNativeDecimalFixedPoint(const QString& value) {
+    static const QRegularExpression fixed(R"(\A([+-]?)([0-9]+)(?:\.([0-9]+))?\z)");
+    if(value.size()>512)throw VbaRuntimeError(6,"Decimal input exceeds its supported bound");
+    const auto match=fixed.match(value);
+    if(!match.hasMatch())throw VbaRuntimeError(13,"Decimal requires exact fixed-point text");
+    auto whole=match.captured(2),fraction=match.captured(3);
+    while(whole.size()>1&&whole.startsWith('0'))whole.remove(0,1);
+    while(fraction.endsWith('0'))fraction.chop(1);
+    if(fraction.size()>28||(whole=="0"?0:whole.size())+fraction.size()>28)
+        throw VbaRuntimeError(6,"Decimal exceeds the exact Jet precision");
+    return decimalLiteral((match.captured(1)+whole+(fraction.isEmpty()?QString{}:"."+fraction)).toStdString());
+}
+inline QString nativeDecimalValidationPredicate(const QString& rule,const QString& column) {
+    if(rule.isEmpty())return {};
+    if(rule.size()>2048||rule.contains(QChar(0)))throw VbaRuntimeError(3251,"Native Decimal ValidationRule exceeds the supported shape");
+    const QString number=QStringLiteral(R"([+-]?[0-9]+(?:\.[0-9]+)?)");
+    const auto literal=[](const QString& token) {
+        const auto value=exactNativeDecimalFixedPoint(token);
+        // Both the stored column and this generated literal are the
+        // ordered 24-byte Decimal key. No binary floating conversion.
+        return "linaccess_jet_rule_decimal_key('"+QString::fromStdString(value.asText())+"')";
+    };
+    return nativeScalarValidationPredicate(rule,column,number,literal);
+}
 inline bool nativeFieldValidationAllowed(int type,bool canonicalDate) {
-    return (type>=1 && type<=7) || (type==8 && canonicalDate) || type==10 || type==12;
+    return (type>=1 && type<=7) || (type==8 && canonicalDate) || type==10 || type==12 || type==20;
 }
 inline QString nativeFieldValidationPredicate(int type,const QString& rule,const QString& column,bool strictNull=false) {
     if(type==10 || type==12)return nativeTextValidationPredicate(rule,column);
-    const auto predicate=type==8 ? nativeDateValidationPredicate(rule,column) : nativeNumericValidationPredicate(rule,column,type==5);
+    const auto predicate=type==20 ? nativeDecimalValidationPredicate(rule,column) : type==8 ? nativeDateValidationPredicate(rule,column) : nativeNumericValidationPredicate(rule,column,type==5);
     // Previous native projects explicitly retain their historical CHECK
     // shape. Newly authored numeric/date rules follow Access 2003: UNKNOWN
     // is not a successful field validation unless the rule accepts Null.

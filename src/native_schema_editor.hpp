@@ -22,7 +22,8 @@ void appendDesignerDecimalField(const std::shared_ptr<VbaObject>& detachedTable,
 // Native desktop field designer for existing owned tables. No DAO CREATEFIELD
 // extension is exposed to VBA.
 void appendDesignerDecimalFieldToExisting(QSqlDatabase database,const QString& table,const QString& name,
-                                          int precision,int scale,bool required,const QString& defaultSource={});
+                                          int precision,int scale,bool required,const QString& defaultSource={},
+                                          const QString& validationRule={},const QString& validationText={});
 
 // Atomic same-type native field edit: Required, DefaultValue, AllowZeroLength,
 // bounded ValidationRule/ValidationText, Text Size, or a separate Name rename.
