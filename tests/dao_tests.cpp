@@ -4404,7 +4404,7 @@ void testNativeIndexRename() {
     error([&]{index->assign("Name",str(""));},5);
     error([&]{index->assign("Name",VbaValue{});},94);
     error([&]{index->assign("Name",VbaValue::integer(12));},13);
-    error([&]{native->member("Indexes",{str("UniqueB")}).object->assign("Name",str("Other"));},383);
+    error([&]{native->member("Indexes",{str("UniqueB")}).object->assign("Unique",VbaValue::logical(false));},383);
     index->assign("Name",str("ByAB"));assert(index->member("Name",{}).asText()=="ByAB");
     assert(sql.exec("CREATE TABLE rename_collision(v INTEGER)"));assert(sql.exec("CREATE INDEX RenameKeys_Occupied ON rename_collision(v)"));error([&]{current()->assign("Name",str("Occupied"));},3191);
     assert(sql.exec("CREATE TEMP VIEW rename_hint AS SELECT A FROM main.RenameKeys INDEXED BY RenameKeys_ByAB"));error([&]{current()->assign("Name",str("NewIndex"));},3251);assert(sql.exec("DROP VIEW rename_hint"));
@@ -4434,6 +4434,50 @@ End Sub)VBA","RenameIndex",host);
     assert(sql.exec("SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name='RenameKeys' AND name LIKE 'RenameKeys_%' ORDER BY name")&&sql.next()&&sql.value(0).toString()=="RenameKeys_Final Index"&&sql.next()&&sql.value(0).toString()=="RenameKeys_UniqueB"&&!sql.next());sql.finish();
     db.close();assert(db.open());auto reopened=linaccess::makeDaoDatabase(db);
     auto final=reopened->member("OpenRecordset",{str("RenameKeys")}).object;final->assign("Index",str("Final Index"));final->member("MoveFirst",{});assert(final->item("ID").asNumber()==2);final->member("Close",{});
+}
+
+void testNativeConstraintIndexRename() {
+    using linaccess::VbaValue;QTemporaryDir directory;assert(directory.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-constraint-index-rename");db.setDatabaseName(directory.filePath("renamed-constraints.sqlite"));assert(db.open());QSqlQuery sql(db);assert(sql.exec("PRAGMA foreign_keys=ON"));
+    auto database=linaccess::makeDaoDatabase(db),tables=database->member("TableDefs",{}).object;
+    const auto str=[](const char* value){return VbaValue::string(value);};
+    const auto error=[](const std::function<void()>& operation,int expected){int number=0;try{operation();}catch(const linaccess::VbaRuntimeError& e){number=e.number;if(number!=expected)std::cerr<<"Constraint index rename error="<<number<<": "<<e.what()<<'\n';}assert(number==expected);};
+    auto parent=database->member("CreateTableDef",{str("KeyParent")}).object;
+    for(const auto* name:{"ID","B","A"}){auto field=parent->member("CreateField",{str(name),VbaValue::integer(4)}).object;if(QString(name)=="ID")field->assign("Attributes",VbaValue::longInteger(16));else if(QString(name)=="B")field->assign("Required",VbaValue::logical(true));parent->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}
+    const auto add=[&](const char* name,const char* field,bool primary,bool unique,bool required){
+        auto index=parent->member("CreateIndex",{str(name)}).object;
+        if(primary)index->assign("Primary",VbaValue::logical(true));if(unique)index->assign("Unique",VbaValue::logical(true));if(required)index->assign("Required",VbaValue::logical(true));
+        index->member("Fields",{}).object->member("Append",{index->member("CreateField",{str(field)})});parent->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});return index;
+    };
+    auto primary=add("OldPrimary","ID",true,false,false);add("OldUnique","B",false,true,true);add("OldRequired","A",false,false,true);
+    auto heldFields=primary->member("Fields",{}).object;tables->member("Append",{VbaValue::reference(parent)});
+    database->member("Execute",{str("INSERT INTO KeyParent(B,A) VALUES(10,100)")});
+    database->member("Execute",{str("INSERT INTO KeyParent(B,A) VALUES(20,200)")});
+    assert(sql.exec("SELECT sql FROM main.sqlite_schema WHERE name='KeyParent'")&&sql.next());const auto tableSql=sql.value(0).toString();sql.finish();
+    assert(sql.exec("PRAGMA main.schema_version")&&sql.next());const auto schemaVersion=sql.value(0).toInt();sql.finish();
+    auto native=tables->member("Item",{str("KeyParent")}).object;auto catalog=native->member("Indexes",{}).object;auto stalePrimary=catalog->member("Item",{str("OldPrimary")}).object;auto separateFields=native->member("Fields",{}).object;
+    primary->assign("Name",str("NewPrimary"));assert(primary->member("Name",{}).asText()=="NewPrimary"&&primary->member("Primary",{}).truthy()&&primary->member("Unique",{}).truthy()&&heldFields->member("Count",{}).asNumber()==1);
+    auto property=primary->member("Properties",{str("Name")}).object;primary->assignIndexedMember("Properties",{str("Name")},str("FinalPrimary"));assert(property->scalarValue().asText()=="FinalPrimary");
+    error([&]{stalePrimary->member("Name",{});},3420);assert(catalog->member("Count",{}).asNumber()==3&&catalog->member("Item",{VbaValue::integer(0)}).object->member("Name",{}).asText()=="FinalPrimary");assert(separateFields->member("Count",{}).asNumber()==3);
+    assert(sql.exec("PRAGMA main.schema_version")&&sql.next()&&sql.value(0).toInt()==schemaVersion);sql.finish();
+    assert(sql.exec("SELECT sql FROM main.sqlite_schema WHERE name='KeyParent'")&&sql.next()&&sql.value(0).toString()==tableSql);sql.finish();
+    auto child=database->member("CreateTableDef",{str("KeyChild")}).object;child->member("Fields",{}).object->member("Append",{child->member("CreateField",{str("RefB"),VbaValue::integer(4)})});tables->member("Append",{VbaValue::reference(child)});
+    auto relation=database->member("CreateRelation",{str("UniqueMapping"),str("KeyParent"),str("KeyChild"),VbaValue::longInteger(4096)}).object;
+    auto pair=relation->member("CreateField",{str("B")}).object;pair->assign("ForeignName",str("RefB"));relation->member("Fields",{}).object->member("Append",{VbaValue::reference(pair)});database->member("Relations",{}).object->member("Append",{VbaValue::reference(relation)});
+    database->member("Execute",{str("INSERT INTO KeyChild(RefB) VALUES(10)")});
+    auto unique=native->member("Indexes",{str("OldUnique")}).object;unique->member("Properties",{str("Name")}).object->assign("Value",str("FinalUnique"));assert(unique->member("Unique",{}).truthy()&&unique->member("Required",{}).truthy());
+    assert(sql.exec("PRAGMA main.foreign_key_check")&&!sql.next());sql.finish();
+    assert(sql.exec("PRAGMA main.foreign_key_list(KeyChild)")&&sql.next()&&sql.value(2).toString()=="KeyParent"&&sql.value(3).toString()=="RefB"&&sql.value(4).toString()=="B");sql.finish();
+    auto required=native->member("Indexes",{str("OldRequired")}).object;required->assign("Name",str("FinalRequired"));assert(required->member("Required",{}).truthy()&&!required->member("Unique",{}).truthy());
+    database->member("Execute",{str("INSERT INTO KeyParent(B,A) VALUES(30,300)")});
+    assert(sql.exec("SELECT MAX(ID),SUM(B),SUM(A) FROM KeyParent")&&sql.next()&&sql.value(0).toInt()==3&&sql.value(1).toInt()==60&&sql.value(2).toInt()==600);sql.finish();
+    error([&]{database->member("Execute",{str("INSERT INTO KeyParent(B,A) VALUES(10,300)")});},3022);
+    error([&]{database->member("Execute",{str("INSERT INTO KeyParent(B,A) VALUES(40,NULL)")});},3314);
+    assert(!sql.exec("INSERT INTO KeyChild(RefB) VALUES(999)"));sql.finish();
+    assert(sql.exec("SELECT COUNT(*) FROM KeyParent")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+    auto cursor=database->member("OpenRecordset",{str("KeyParent")}).object;cursor->assign("Index",str("FinalPrimary"));cursor->member("MoveFirst",{});assert(cursor->item("ID").asNumber()==1);cursor->assign("Index",str("FinalUnique"));cursor->member("Seek",{str("="),VbaValue::integer(20)});assert(cursor->item("B").asNumber()==20);cursor->member("Close",{});
+    db.close();assert(db.open());assert(sql.exec("PRAGMA foreign_keys=ON"));database=linaccess::makeDaoDatabase(db);auto reopened=database->member("TableDefs",{str("KeyParent")}).object;assert(reopened->member("Indexes",{str("FinalPrimary")}).object->member("Primary",{}).truthy()&&reopened->member("Indexes",{str("FinalUnique")}).object->member("Unique",{}).truthy()&&reopened->member("Indexes",{str("FinalRequired")}).object->member("Required",{}).truthy());
+    assert(sql.exec("PRAGMA foreign_key_check")&&!sql.next());sql.finish();
 }
 
 void testNativeNullableIndexSeek() {
@@ -5382,6 +5426,7 @@ int main(int argc, char** argv) {
     testNativeDateIndexSeek();
     testNativeTableIndexSeek();
     testNativeIndexRename();
+    testNativeConstraintIndexRename();
     testNativeNullableIndexSeek();
     testNativeDecimalIndexSeek();
     testNativeTextIndexSeek();

@@ -3025,6 +3025,9 @@ NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source
     return result;
 }
 using NativeIndexReader=std::function<QVector<NativeIndexData>()>;
+bool nativeIndexNameWritable(const AccessSourceIndex& index) {
+    return (index.flags&~(1|8))==0&&(index.kind==0||(index.kind==1&&(index.flags&1)));
+}
 std::pair<NativeIndexReader,NativeIndexData> renameNativeIndex(QSqlDatabase db,const QString& table,const NativeIndexData& expected,const QString& renamed);
 // A named Property is a live view of its owner. Reuse the owner's generation,
 // rollback and provenance checks on every access, including metadata reads.
@@ -3179,8 +3182,8 @@ public:
     }
     void assign(std::string_view name,const VbaValue& value) override {
         check();
-        if(lower(name)!="name" || data_.source.kind!=0 || data_.source.flags!=0)
-            throw VbaRuntimeError(383,"DAO: Constraint-bearing or original index metadata is read-only");
+        if(lower(name)!="name" || !nativeIndexNameWritable(data_.source))
+            throw VbaRuntimeError(383,"DAO: Original or unsupported index metadata is read-only");
         const auto evaluated=scalarVbaValue(value);check();
         if(evaluated.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"DAO: Null index name");
         if(evaluated.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"DAO: Index name requires text");
@@ -3775,7 +3778,7 @@ public:
     DetachedIndex(std::shared_ptr<DetachedTableState> owner,QString name):state_(std::make_shared<DetachedIndexState>()) {state_->table=std::move(owner);state_->data.name=std::move(name);fields_=std::make_shared<DetachedIndexFields>(state_);}
     std::string_view className() const override {return "Index";}
     bool isNativeType(std::string_view type) const override {return type=="dao.index";}
-    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {const auto key=lower(name);if(key=="createfield") return VbaArgumentSignature{{"Name"},0};if(key=="fields") return VbaArgumentSignature{{"Index"},0};return {};}
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {const auto key=lower(name);if(state_->table->attached&&state_->attachedIndex)return state_->attachedIndex->argumentSignature(name);if(key=="createfield") return VbaArgumentSignature{{"Name"},0};if(key=="fields") return VbaArgumentSignature{{"Index"},0};return {};}
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         state_->check();const auto key=lower(name);
         if(state_->table->attached) return state_->attachedIndex->member(name,args);
@@ -3789,7 +3792,14 @@ public:
         if(key=="ignorenulls") return VbaValue::logical(false);
         throw VbaRuntimeError(3251,"DAO: Index member unsupported");
     }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        state_->check();
+        if(state_->table->attached&&lower(name)=="properties") {state_->attachedIndex->assignIndexedMember(name,args,value);return;}
+        throw VbaRuntimeError(438,"DAO: Unsupported indexed Index property");
+    }
     void assign(std::string_view name,const VbaValue& raw) override {
+        state_->check();
+        if(state_->table->attached&&lower(name)=="name") {state_->attachedIndex->assign(name,raw);return;}
         state_->mutableCheck();const auto key=lower(name);const auto value=scalarVbaValue(raw);if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null index property");
         if(key=="name") {state_->data.name=text(value.asText());return;}
         const auto enabled=coerceVbaModuleValue(value,"boolean").truthy();
@@ -4703,14 +4713,15 @@ bool mutateNativeSchemaIndex(QSqlDatabase db,const QString& table,const VbaValue
     if(!settings.restore()) throw DaoStoredSchemaChange("DAO: Schema index change stored; connection settings failed to restore, reopen the project");return true;
 }
 
-// Rename only a verified native ordinary secondary index. SQLite has no
-// ALTER INDEX; replace the physical index and its logical name atomically.
+// Native secondary names identify physical indexes; a primary name is only
+// a logical name for an unchanged verified SQLite primary constraint.
 std::pair<NativeIndexReader,NativeIndexData> renameNativeIndex(QSqlDatabase db,const QString& table,const NativeIndexData& expected,const QString& renamed) {
     refuseAceSnapshotMutation(db,table);checkReservedCounterSchemaAction(db);
     const auto workspace=workspaceState(db);
     if(renamed.isEmpty()||renamed.trimmed()!=renamed||renamed.size()>64||renamed.contains(QChar(0))||!renamed.isValidUtf16())
         throw VbaRuntimeError(5,"DAO: Invalid index name");
-    if(expected.source.kind!=0||expected.source.flags!=0)throw VbaRuntimeError(383,"DAO: Index name is read-only");
+    if(!nativeIndexNameWritable(expected.source))throw VbaRuntimeError(383,"DAO: Index name is read-only");
+    const bool primary=expected.source.kind==1;
     if(!workspace->savepoints.isEmpty()||sqlite3_get_autocommit(workspace->connection)==0)
         throw VbaRuntimeError(3251,"DAO: Index rename requires transaction completion");
     const auto makeReader=[&]() -> NativeIndexReader {
@@ -4743,8 +4754,10 @@ std::pair<NativeIndexReader,NativeIndexData> renameNativeIndex(QSqlDatabase db,c
     if(position<0)throw VbaRuntimeError(3420,"DAO: Index changed before rename");
     if(renamed==expected.source.name){auto reader=makeReader();if(!query.exec("RELEASE "+savepoint))queryFailure(query);completed=true;return {std::move(reader),expected};}
     if(renamed.compare(expected.source.name,Qt::CaseInsensitive)==0)throw VbaRuntimeError(3251,"DAO: Case-only index rename is unsupported");
-    query.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE");query.addBindValue(table+"_"+renamed);
-    if(!query.exec())queryFailure(query);if(query.next())throw VbaRuntimeError(3191,"DAO: Physical index name already exists");query.finish();
+    if(!primary){
+        query.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE");query.addBindValue(table+"_"+renamed);
+        if(!query.exec())queryFailure(query);if(query.next())throw VbaRuntimeError(3191,"DAO: Physical index name already exists");query.finish();
+    }
     for(const auto* schema:{"main.sqlite_schema","temp.sqlite_schema"}){
         if(!query.exec(QString("SELECT type,tbl_name,sql FROM ")+schema+" WHERE type IN ('view','trigger') AND sql IS NOT NULL"))queryFailure(query);
         while(query.next()){
@@ -4761,8 +4774,11 @@ std::pair<NativeIndexReader,NativeIndexData> renameNativeIndex(QSqlDatabase db,c
     auto entry=entries[position].toObject();entry.insert("name",renamed);entries[position]=entry;root.insert("indexes",entries);
     const auto encoded=QJsonDocument(root).toJson(QJsonDocument::Compact);auto definitions=checkedAccessSourceIndexes(encoded,names);
     auto wanted=current;for(int i=0;i<wanted.size();++i){wanted[i].definition=encoded;if(i==position)wanted[i].source.name=renamed;if(definitions[i]!=wanted[i].source)throw VbaRuntimeError(3251,"DAO: Index rename changed definition");}
-    QStringList fields;for(int i=0;i<expected.source.columns.size();++i)fields.append(quote(expected.source.columns[i])+(expected.source.descending[i]?" DESC":" ASC"));
-    if(!query.exec("DROP INDEX main."+quote(table+"_"+expected.source.name))||!query.exec("CREATE INDEX main."+quote(table+"_"+renamed)+" ON "+quote(table)+" ("+fields.join(',')+")"))queryFailure(query);
+    if(!primary){
+        QStringList fields;for(int i=0;i<expected.source.columns.size();++i)fields.append(quote(expected.source.columns[i])+(expected.source.descending[i]?" DESC":" ASC"));
+        if(!query.exec("DROP INDEX main."+quote(table+"_"+expected.source.name))||
+           !query.exec(QString("CREATE ")+((expected.source.flags&1)?"UNIQUE ":"")+"INDEX main."+quote(table+"_"+renamed)+" ON "+quote(table)+" ("+fields.join(',')+")"))queryFailure(query);
+    }
     query.prepare("UPDATE main._la_access_indexes SET definition=? WHERE table_name=? COLLATE NOCASE AND CAST(definition AS TEXT)=?");
     query.addBindValue(QString::fromUtf8(encoded));query.addBindValue(table);query.addBindValue(QString::fromUtf8(expected.definition));
     if(!query.exec()||query.numRowsAffected()!=1)throw VbaRuntimeError(3251,"DAO: Index catalog changed during rename");query.finish();
