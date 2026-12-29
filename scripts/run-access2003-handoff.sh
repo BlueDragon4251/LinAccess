@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Read the user's explicitly published, pinned test handoff without copying
+# the database into development history or emitting data/report contents.
+set -euo pipefail
+build=$(realpath "${1:-build}")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+revision=8db1a778b5c7a17d1440e3681750057f4daae2f5
+prefix=handoffs/20261229T134322Z-a7479729
+archive=LinAccess-Handoff-20261229T134322Z-a7479729.zip
+if [[ -n ${LINACCESS_HANDOFF_ARCHIVE:-} ]]; then
+    cp -- "$LINACCESS_HANDOFF_ARCHIVE" "$work/$archive"
+else
+    git fetch --no-tags --depth=1 https://github.com/BlueDragon4251/LinAccess.git "$revision"
+    test "$(git rev-parse FETCH_HEAD)" = "$revision"
+    git show "$revision:$prefix/$archive" >"$work/$archive"
+fi
+python3 - "$work/$archive" "$work/payload" <<'PY'
+import hashlib, json, pathlib, shutil, stat, sys, zipfile
+path, dest = map(pathlib.Path,sys.argv[1:])
+digest=lambda data:hashlib.sha256(data).hexdigest()
+assert digest(path.read_bytes())=="99391a8e43df3016982f714e56345a9e736fb7bde41a5709df3181a4abbec7ac"
+with zipfile.ZipFile(path) as archive:
+    entries, seen, size = {},set(),0
+    for entry in archive.infolist():
+        name=entry.filename.replace('\\','/')
+        assert not name.startswith('/') and ':' not in name and all(p not in ('.','..','') for p in name.rstrip('/').split('/'))
+        assert name.casefold() not in seen and not stat.S_ISLNK(entry.external_attr>>16)
+        seen.add(name.casefold())
+        if entry.is_dir() or name.endswith('/'):continue
+        assert not entry.flag_bits&1
+        size+=entry.file_size;assert size<100_000_000 and len(seen)<1000
+        entries[name]=entry
+    manifest=json.loads(archive.read(entries['SHA256SUMS.json']).decode('utf-8-sig'))
+    assert len(manifest)==len(entries)-1 and set(x['path'] for x in manifest)==set(entries)-{'SHA256SUMS.json'}
+    for record in manifest:
+        entry=entries[record['path']]
+        assert entry.file_size==record['bytes'] and digest(archive.read(entry))==record['sha256']
+    h=json.loads(archive.read(entries['handoff.json']).decode('utf-8-sig'))
+    assert h['format']=='linaccess-handoff-v1' and h['id']=='20261229T134322Z-a7479729'
+    assert not h['external_or_credential_connection']
+    k=next(x for x in h['databases'] if x['filename']=='Kassa_CSE_V2.0.mdb')
+    assert k['folder']=='database-002' and k['sha256']=='d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102'
+    for name,entry in entries.items():
+        if not name.startswith('database-002/'):continue
+        target=dest.joinpath(*name.split('/'));target.parent.mkdir(parents=True,exist_ok=True)
+        with archive.open(entry) as source,target.open('xb') as output:shutil.copyfileobj(source,output)
+print('Pinned Access 11 handoff SHA and all member hashes verified.')
+PY
+if [[ ${2:-} == --verify-only ]]; then exit 0; fi
+status=0
+QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 240 "$build/linaccess_access_layout_tests" "$work/payload/database-002/bridge" "$work/payload/database-002/Kassa_CSE_V2.0.mdb" --receipt-metadata-only >"$work/test.log" 2>&1 || status=$?
+python3 - "$work/test.log" <<'PY'
+import pathlib,re,sys
+for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
+    line=line.strip()
+    if re.fullmatch(r'Recovered receipt (BON|A4) (verified-groups=[35]|output=pdf pages=[0-9]+ bounds=A4 profile=A4-portrait-10mm|output=refused guard=(?:[A-Za-z]+) profile=A4-portrait-10mm)',line):
+        print(line)
+    match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
+    if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
+PY
+echo "Exact-source report verification exit status: $status"
+exit "$status"

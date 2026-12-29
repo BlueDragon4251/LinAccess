@@ -83,6 +83,9 @@ jobs:
         run: |
           ./scripts/restore-fixtures.sh
           LINACCESS_AUTHORED_PROJECT_OUTPUT="$PWD/build/linaccess-authored-demo.linaccess" LINACCESS_JACKCESS_JAR="$PWD/.ci-cache/jackcess-5.0.4.jar" CTEST_OUTPUT_ON_FAILURE=0 ./scripts/with-currency-fixtures.sh ./scripts/run-portable-tests.sh build
+      - name: Verify recovered Access 2003 report metadata on exact Kassa source
+        if: always()
+        run: ./scripts/run-access2003-handoff.sh build
       - name: Package DEB
         run: |
           cpack --config build/CPackConfig.cmake -G DEB

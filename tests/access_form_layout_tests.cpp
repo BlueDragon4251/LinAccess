@@ -58,6 +58,7 @@ void testFormObjects();
 void testReportEvents();
 void testReportCorpus(const QDir&,const QJsonArray&,const QString&);
 void testReceiptSearchOnly(const QDir&,const QJsonArray&,const QString&);
+void testReceiptMetadataOnly(const QDir&,const QJsonArray&,const QString&);
 void testOriginalControls(const QDir&,const QJsonArray&);
 void testOriginalAsciiKeyPress(const QDir&,const QJsonArray&);
 
@@ -70,6 +71,10 @@ int main(int argc, char** argv) {
     const auto objects = QJsonDocument::fromJson(manifest.readAll()).object().value("objects").toArray();
     if(argc==4&&QString::fromLocal8Bit(argv[3])=="--receipt-search-only"){
         testReceiptSearchOnly(directory,objects,QString::fromLocal8Bit(argv[2]));
+        return 0;
+    }
+    if(argc==4&&QString::fromLocal8Bit(argv[3])=="--receipt-metadata-only"){
+        testReceiptMetadataOnly(directory,objects,QString::fromLocal8Bit(argv[2]));
         return 0;
     }
     const auto unknownBinary = linaccess::parseAccessFormLayout(R"FORM(Begin Form

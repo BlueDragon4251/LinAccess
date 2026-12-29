@@ -17,6 +17,12 @@
 #include "vba_analyzer.hpp"
 #include "vba_qt_value.hpp"
 #include "native_send_keys.hpp"
+#include "native_report_metadata.hpp"
+#include <QAction>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QPageSize>
+#include <QProcess>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -568,7 +574,52 @@ void testOriginalForeColor(const QDir&,const QJsonArray&);
 void testOriginalBackgrounds(const QDir&,const QJsonArray&);
 void testOriginalOpenReport(const QDir&,const QJsonArray&,QSqlDatabase);
 
-void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,QSqlDatabase db) {
+// This is an explicit Linux test page profile, not recovered Access printer
+// settings. Keep the output only in the temporary directory and never print
+// original record text or an arbitrary error message in CI.
+void observeRecoveredReceiptPdf(AccessFormPreview& report,const QString& pdf,const char* label) {
+    auto* setup=report.findChild<QAction*>("access-report-page-setup");assert(setup);
+    bool configured=false;
+    QTimer::singleShot(0,[&]{
+        auto* dialog=QApplication::activeModalWidget();assert(dialog&&dialog->objectName()=="access-report-page-setup-dialog");
+        auto* paper=dialog->findChild<QComboBox*>("report-page-paper");assert(paper);
+        const auto a4=paper->findData(QPageSize::A4);assert(a4>=0);paper->setCurrentIndex(a4);
+        dialog->findChild<QComboBox*>("report-page-orientation")->setCurrentIndex(0);
+        for(const auto* edge:{"left","top","right","bottom"}) {
+            auto* field=dialog->findChild<QDoubleSpinBox*>(QString("report-page-")+edge);assert(field);field->setValue(10);
+            assert(field->value()==10);
+        }
+        configured=true;
+        dialog->findChild<QDialogButtonBox*>("report-page-buttons")->button(QDialogButtonBox::Ok)->click();
+    });
+    setup->trigger();assert(configured);
+    const auto rendered=report.exportReportPdf(pdf);
+    if(rendered) {
+        assert(QFileInfo(pdf).size()>0);
+        QProcess info;info.start("pdfinfo",{pdf});assert(info.waitForFinished(15000)&&info.exitStatus()==QProcess::NormalExit&&info.exitCode()==0);
+        const auto details=QString::fromUtf8(info.readAllStandardOutput());
+        const auto pages=QRegularExpression("(?m)^Pages:\\s*([0-9]+)").match(details);
+        const auto bounds=QRegularExpression("(?m)^Page size:\\s*([0-9.]+) x ([0-9.]+) pts").match(details);
+        assert(pages.hasMatch()&&bounds.hasMatch()&&pages.captured(1).toInt()>0);
+        assert(qAbs(bounds.captured(1).toDouble()-595)<2&&qAbs(bounds.captured(2).toDouble()-842)<2);
+        std::cerr<<"Recovered receipt "<<label<<" output=pdf pages="<<pages.captured(1).toInt()<<" bounds=A4 profile=A4-portrait-10mm\n";
+    } else {
+        const auto error=report.property("la_report_output_error").toString();
+        assert(!QFileInfo::exists(pdf)&&!error.isEmpty());
+        // Diagnostic coverage only: the genuine group recovery must work,
+        // but the next independent output guard may still refuse the report.
+        const auto classify=[&]{
+            for(const auto* item:{"GroupInterval","GroupOn","KeepTogether","GroupHeader","GroupFooter","ForceNewPage","CanGrow","CanShrink","HideDuplicates","Format","Retreat","Print","VBA","Abschnitt","Gruppe","Seite","Ausdruck","Steuerelement","Feld","Summen","Summe","Aggregat","Layout"})
+                if(error.contains(item,Qt::CaseInsensitive))return item;
+            return "other";
+        };
+        const auto category=classify();
+        std::cerr<<"Recovered receipt "<<label<<" output=refused guard="<<category<<" profile=A4-portrait-10mm\n";
+        // Still reject regression to the originally missing group metadata.
+        assert(!error.contains("GroupInterval"));
+    }
+}
+void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,QSqlDatabase db,bool recovered=false) {
     const auto readArtifact=[&](const QString& kind,const QString& name){
         QByteArray bytes;for(const auto& item:objects){
             const auto artifact=item.toObject();
@@ -676,6 +727,12 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     const int receiptKey=receipt.columns.indexOf("ReNr");
     assert(receiptKey>=0&&receipt.rows.size()==expectedReceiptRows);
     for(const auto& row:receipt.rows)assert(row.value(receiptKey).toString()==selectedInvoice);
+    if(recovered){
+        const auto amount=receipt.columns.indexOf("ArtSumme");assert(amount>=0&&receipt.columnTypes.value(amount)=="CURRENCY_TICKS");
+        qint64 actual=0;for(const auto& row:receipt.rows)actual+=row.value(amount).toLongLong();
+        QSqlQuery total(db);assert(total.prepare("SELECT sum(d.Summe)"+receiptJoin+" WHERE h.ReNr=?"));
+        total.addBindValue(selectedInvoice);assert(total.exec()&&total.next()&&total.value(0).toLongLong()==actual);total.finish();
+    }
     std::cerr<<"Original selected receipt query: independently expected="<<expectedReceiptRows<<", actual="<<receipt.rows.size()<<"\n";
     // Bind the genuine selected-receipt report in preview, with its original
     // Open/Activate code. Render only to a disposable PDF destination, and
@@ -684,6 +741,13 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     const auto reportCode=readArtifact("vba","Report_DruckBonReSearch");
     const auto reportDefinition=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(reportLayout));
     assert(std::any_of(reportDefinition.reportGroups.cbegin(),reportDefinition.reportGroups.cend(),[](const auto& group){return !group.groupInterval.has_value();}));
+    if(recovered) {
+        auto matched=reportDefinition;assert(linaccess::recoverReportGroupMetadata(matched,db,"DruckBonReSearch",reportLayout));
+        int groups=0;for(const auto& group:matched.reportGroups)if(group.controlSource&&!group.controlSource->trimmed().isEmpty()){
+            assert(group.groupOn==0&&group.groupInterval==1&&group.keepTogether==0);++groups;
+        }assert(groups==3);
+        std::cerr<<"Recovered receipt BON verified-groups=3\n";
+    }
     {
         AccessFormPreview report("DruckBonReSearch",reportLayout,reportCode,db);
         report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
@@ -709,8 +773,11 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
         const auto activated=report.eventResult("OnActivate");
         assert(activated&&activated->status==linaccess::VbaExecutionStatus::Completed);
         QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("selected-receipt.pdf");
-        assert(!report.exportReportPdf(pdf)&&!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("GroupInterval"));
-        std::cerr<<"Original selected receipt report: bound cells="<<boundCells<<", output refused for missing group metadata\n";
+        if(recovered)observeRecoveredReceiptPdf(report,pdf,"BON");
+        else {
+            assert(!report.exportReportPdf(pdf)&&!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("GroupInterval"));
+            std::cerr<<"Original selected receipt report: bound cells="<<boundCells<<", output refused for missing group metadata\n";
+        }
         assert(report.close());
     }
     QApplication::setActiveWindow(&search);QApplication::processEvents();
@@ -743,7 +810,7 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
         assert(observedReportOpens()==before+1&&printDiagnostics==diagnostics+1&&groupDiagnostics==groups+1&&printerDialogs==0);
         assert(physicalCount("tblRechnungskopf")==headers&&physicalCount("tblRechnungenDetails")==details);
     };
-    clickBon();
+    if(!recovered)clickBon();
     assert(calculatedNumber->member("Value",{}).asText()==selectedInvoice.toStdString());
     auto* textFilter=search.findChild<QLineEdit*>("access-control-Feld1");assert(textFilter);
     const QString unmatched="LinAccessReceiptNoMatch7A9";
@@ -757,7 +824,7 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     assert(searchDialogs==0&&list->rowCount()==0&&searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null&&!list->currentIndex().isValid());
     assert(calculatedNumber->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
     assert(linaccess::executeAccessQueryPlan(db,receiptPlan,{}).rows.isEmpty());
-    clickBon();
+    if(!recovered)clickBon();
     assert(calculatedNumber->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
     // Clearing that criterion via the native edit path restores the
     // previous number filter, without silently restoring the old selection.
@@ -798,6 +865,13 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     const auto a4ReportLayout=readArtifact("report","Druck A4 Auswahl"),a4ReportCode=readArtifact("vba","Report_Druck A4 Auswahl");
     const auto a4Definition=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(a4ReportLayout));
     assert(std::any_of(a4Definition.reportGroups.cbegin(),a4Definition.reportGroups.cend(),[](const auto& group){return !group.groupInterval.has_value();}));
+    if(recovered) {
+        auto matched=a4Definition;assert(linaccess::recoverReportGroupMetadata(matched,db,"Druck A4 Auswahl",a4ReportLayout));
+        int groups=0;for(const auto& group:matched.reportGroups)if(group.controlSource&&!group.controlSource->trimmed().isEmpty()){
+            assert(group.groupOn==0&&group.groupInterval==1&&group.keepTogether==0);++groups;
+        }assert(groups==5);
+        std::cerr<<"Recovered receipt A4 verified-groups=5\n";
+    }
     {
         AccessFormPreview report("Druck A4 Auswahl",a4ReportLayout,a4ReportCode,db);
         report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
@@ -821,8 +895,12 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
         }
         assert(boundKey&&boundAmount&&bound>8);
         QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("selected-a4.pdf");
-        assert(!report.exportReportPdf(pdf)&&!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("GroupInterval"));
-        std::cerr<<"Original selected A4 report: bound cells="<<bound<<", booking condition hides totals="<<!bookingFour<<", output refused for missing group metadata\n";assert(report.close());
+        if(recovered)observeRecoveredReceiptPdf(report,pdf,"A4");
+        else {
+            assert(!report.exportReportPdf(pdf)&&!QFileInfo::exists(pdf)&&report.property("la_report_output_error").toString().contains("GroupInterval"));
+            std::cerr<<"Original selected A4 report: bound cells="<<bound<<", booking condition hides totals="<<!bookingFour<<", output refused for missing group metadata\n";
+        }
+        assert(report.close());
     }
     QApplication::setActiveWindow(&search);QApplication::processEvents();
     const auto a4Digest=QString::fromLatin1(QCryptographicHash::hash((a4Plan.source.isEmpty()?a4Plan.sql:a4Plan.source).toUtf8(),QCryptographicHash::Sha256).toHex());
@@ -841,7 +919,7 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
         assert(observedA4Queries()>before&&printDiagnostics==diagnostics&&groupDiagnostics==groups&&printerDialogs==0);
         assert(physicalCount("tblRechnungskopf")==headers&&physicalCount("tblRechnungenDetails")==details);
     };
-    clickA4();
+    if(!recovered)clickA4();
     // The exact original source must be empty after a genuine no-match,
     // and the unhandled original print error still must not print.
     QSqlQuery emptyA4(db);assert(emptyA4.prepare("SELECT count(*)"+physicalJoin+" WHERE CAST(h.ReNr AS TEXT) LIKE ? AND d.Bezeichnung LIKE ?"));
@@ -849,8 +927,9 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     textFilter->setFocus();QApplication::processEvents();textFilter->selectAll();QTest::keyClicks(textFilter,unmatched);nextEdit->setFocus();QApplication::processEvents();
     assert(searchDialogs==0&&list->rowCount()==0&&searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
     assert(linaccess::executeAccessQueryPlan(db,a4Plan,{}).rows.isEmpty());
-    clickA4();
+    if(!recovered)clickA4();
     assert(searchList->member("Value",{}).kind==linaccess::VbaValue::Kind::Null);
+    assert(physicalCount("tblRechnungskopf")==headers&&physicalCount("tblRechnungenDetails")==details);
     assert(!search.hasUnsavedChanges()&&invoiceCount()==initialRows&&search.close());dismissSearch.stop();
 }
 
@@ -872,6 +951,37 @@ void testReceiptSearchOnly(const QDir& directory,const QJsonArray& objects,const
         query.addBindValue(artifact["kind"].toString());query.addBindValue(artifact["name"].toString());query.addBindValue(bytes);assert(query.exec());query.finish();
     }
     testOriginalReceiptSearch(directory,objects,db);
+    db.close();
+}
+
+void testReceiptMetadataOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
+    QTemporaryDir temporary;assert(temporary.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","original-receipt-metadata-focused");
+    db.setDatabaseName(temporary.filePath("copy.linaccess"));assert(db.open());
+    QFile source(mdb);assert(source.open(QIODevice::ReadOnly));QCryptographicHash hash(QCryptographicHash::Sha256);assert(hash.addData(&source));
+    const auto expected=hash.result().toHex();source.close();
+    assert(expected=="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102");
+    QFile manifest(directory.filePath("manifest.json"));assert(manifest.open(QIODevice::ReadOnly));
+    const auto metadata=QJsonDocument::fromJson(manifest.readAll()).object();
+    assert(metadata["source"].toObject()["sha256"].toString().toLatin1()==expected&&metadata["access"].toObject()["version"].toString().startsWith("11."));
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));
+    for(const auto* name:{"tblRechnungskopf","tblBuchungstyp","tblAdressen","tblRechnungenDetails","tblArtikel","tblPersonal"})
+        assert(linaccess::importJet4Table(db,mdb,name,name,false,expected)>0);
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,status TEXT,format TEXT,source_sha256 TEXT)"));
+    int imported=0;
+    for(const auto& item:objects){
+        const auto artifact=item.toObject();const auto kind=artifact["kind"].toString(),name=artifact["name"].toString();
+        if(!((kind=="query"&&(name=="qryRechnungenSearchPrint"||name=="qryReNrSearchPrint"||name=="qryReAuswahl"))||
+             ((kind=="report"||kind=="report_metadata")&&(name=="DruckBonReSearch"||name=="Druck A4 Auswahl"))||
+             (kind=="vba"&&(name=="Report_DruckBonReSearch"||name=="Report_Druck A4 Auswahl"))))continue;
+        QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
+        assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1());
+        assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));
+        query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());
+        query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();++imported;
+    }
+    assert(imported==9);
+    testOriginalReceiptSearch(directory,objects,db,true);
     db.close();
 }
 
