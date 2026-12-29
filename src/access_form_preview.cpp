@@ -2818,7 +2818,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                         (!childLayout.events.isEmpty() && (!childCurrent || childLayout.events.size()!=1 || !childLayout.events.contains("oncurrent"))) || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat form with bounded events");
                     if(!nativeChild) {
                         if(control.nativeLinkedEditExisting || control.nativeLinkedAddNew || control.nativeLinkedDeleteExisting || !childLayout.events.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child is read-only in this scope");
-                        for(const auto& item:childLayout.controls)if(!item.onClick.isEmpty() || !item.onDblClick.isEmpty() || !item.onChange.isEmpty() || !item.onUndo.isEmpty() || !item.onKeyDown.isEmpty() || !item.onKeyPress.isEmpty() || !item.onKeyUp.isEmpty() || !item.onMouseDown.isEmpty() || !item.onMouseUp.isEmpty() || !item.onMouseMove.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child has active input events");
+                        for(const auto& item:childLayout.controls)if(!item.onClick.isEmpty() || !item.onDblClick.isEmpty() || !item.onChange.isEmpty() || !item.onDirty.isEmpty() || !item.onUndo.isEmpty() || !item.onKeyDown.isEmpty() || !item.onKeyPress.isEmpty() || !item.onKeyUp.isEmpty() || !item.onMouseDown.isEmpty() || !item.onMouseUp.isEmpty() || !item.onMouseMove.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child has active input events");
                         const auto source=linaccess::decodeVbaSource(code).toUtf8();const auto analysis=linaccess::analyzeVba(std::string_view(source.constData(),static_cast<size_t>(source.size())));
                         for(const auto& procedure:analysis.procedures){const auto name=QString::fromStdString(procedure.name).toCaseFolded();if(!name.endsWith("_afterupdate") && !name.endsWith("_beforeupdate"))throw linaccess::VbaRuntimeError(3251,"Imported linked child procedure is outside browsing scope");}
                     }
@@ -2982,7 +2982,30 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 formattedControlValues_.remove(name.toCaseFolded());widget->setProperty("la_format_error",0);
                 if (loading_) return;
                 clearDefaultError(widget); widget->setProperty("la_null",false); widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
-                markDirty(name,true); refreshCalculatedControls();
+                ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
+                markDirty(name,true);
+                if (closed_ || openCancelled_ || widget->property("la_insert_rejected").toBool()) return;
+                // Only a direct native editor episode has a buffered Text value.
+                // VBA Value assignment must not fire the TextBox Dirty event.
+                if (layout_.kind==linaccess::AccessDocumentKind::Form && directTable_ && dataSourceAvailable_
+                    && bufferedTextControls_.contains(name) && pendingControls_.contains(name)
+                    && !dirtyTextControlEpisodes_.contains(name)) {
+                    for (const auto& definition:layout_.controls) {
+                        if (definition.name!=name || definition.type!="TextBox" || columnIndex(definition.controlSource,dataColumns_)<0) continue;
+                        dirtyTextControlEpisodes_.insert(name);
+                        const auto dirtyBinding=definition.onDirty;
+                        if (!dirtyBinding.trimmed().isEmpty()) {
+                            const auto outcome=runControlBinding(name,"Dirty",dirtyBinding);
+                            if (closed_ || openCancelled_) return;
+                            if (outcome.cancelled || failed(outcome)) {
+                                loadRecord(); widget->setProperty("la_insert_rejected",true); return;
+                            }
+                            if (!pendingControls_.contains(name)) return; // Handler undid the edit.
+                        }
+                        break;
+                    }
+                }
+                refreshCalculatedControls();
                 if (!widget->property("la_insert_rejected").toBool() && !binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
             });
             connect(line,&QLineEdit::textEdited,this,[this,name,widget] {
@@ -3912,7 +3935,7 @@ void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const 
 
 void AccessFormPreview::loadRecord() {
     if(currentRecordIndex_>=0)formRecordsetDeletedOrdinal_.reset();
-    clearRecordSelection(); bufferedTextControls_.clear(); recordFieldEdits_.clear();
+    clearRecordSelection(); bufferedTextControls_.clear(); dirtyTextControlEpisodes_.clear(); recordFieldEdits_.clear();
     for(const auto& widget:controls_)if(qobject_cast<QComboBox*>(widget.data()))widget->setProperty("la_not_in_list_attempt",QVariant{});
     if(currentRecordIndex_==0 && directTable_ && dataSourceAvailable_ && layout_.allowAdditions) {
         try {const auto dates=linaccess::nativeTableDateDefaults(db_,physicalFormTable_);for(auto it=dates.cbegin();it!=dates.cend();++it) tableLiteralDefaults_.insert(it.key(),it.value());}
@@ -4126,7 +4149,7 @@ bool AccessFormPreview::commitControl(const QString& name) {
             }
         }
         if (!pendingControls_.contains(name)) return true; // Control.Undo inside validation.
-        pendingControls_.remove(name); bufferedTextControls_.remove(name); editOriginals_.remove(name);
+        pendingControls_.remove(name); bufferedTextControls_.remove(name); dirtyTextControlEpisodes_.remove(name); editOriginals_.remove(name);
         markDirty(name); refreshCalculatedControls();
         rememberControlEdit(controls_.value(control.name.toCaseFolded()).data());
         if (!control.afterUpdate.trimmed().isEmpty()) {
@@ -4657,7 +4680,7 @@ void AccessFormPreview::setField(std::string_view name, std::optional<std::strin
         if(formatValue) displayFormattedControl(widget,QString::fromUtf8(name.data(),name.size()),*formatValue,value ? QString::fromUtf8(value->data(),value->size()) : QString{});
     }
     const auto assignedName=QString::fromUtf8(name.data(),name.size());
-    bufferedTextControls_.remove(assignedName); pendingControls_.remove(assignedName); editOriginals_.remove(assignedName);
+    bufferedTextControls_.remove(assignedName); dirtyTextControlEpisodes_.remove(assignedName); pendingControls_.remove(assignedName); editOriginals_.remove(assignedName);
     rememberControlEdit(widget);
     if (wasNull != !value.has_value() || previous != (value ? QString::fromUtf8(value->data(),value->size()) : QString{})) markDirty(assignedName);
     refreshTextAlignments();
@@ -4906,7 +4929,7 @@ void AccessFormPreview::setFieldValue(std::string_view name,const linaccess::Vba
         widget->setProperty("la_null",false); widget->setProperty("la_vba_kind",static_cast<int>(assigned.kind));
         widget->setProperty("la_error_number",assigned.errorNumber);
         const auto assignedName=QString::fromUtf8(name.data(),name.size());
-        bufferedTextControls_.remove(assignedName); pendingControls_.remove(assignedName); editOriginals_.remove(assignedName);
+        bufferedTextControls_.remove(assignedName); dirtyTextControlEpisodes_.remove(assignedName); pendingControls_.remove(assignedName); editOriginals_.remove(assignedName);
         rememberControlEdit(widget); refreshCalculatedControls(); return;
     }
     if (qobject_cast<QGroupBox*>(widget) && assigned.kind!=linaccess::VbaValue::Kind::Null) {
@@ -4954,7 +4977,7 @@ void AccessFormPreview::setFieldValue(std::string_view name,const linaccess::Vba
     }
     if(initializingDefault) { refreshTextAlignments(); return; }
     const auto assignedName=QString::fromUtf8(name.data(),name.size());
-    bufferedTextControls_.remove(assignedName); pendingControls_.remove(assignedName); editOriginals_.remove(assignedName);
+    bufferedTextControls_.remove(assignedName); dirtyTextControlEpisodes_.remove(assignedName); pendingControls_.remove(assignedName); editOriginals_.remove(assignedName);
     rememberControlEdit(widget);
     if (differs || wasNull != converted.isNull()) markDirty(assignedName);
     refreshCalculatedControls();

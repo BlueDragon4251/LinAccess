@@ -74,9 +74,12 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
         'Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.',
         'Original article search: name, EAN and supplier fields switch on MouseDown before group selection; article row digest unchanged.',
         'Original article selection: name and EAN navigate to actual selected records; supplier missing control refuses without changing record; row digest unchanged.',
+        'Original article description Dirty: prior value preserved, draft undone; rows unchanged',
         'Original article new: original MouseDown opens an unsaved draft, synthetic assigned key and saved article, helper requery and exact rollback verified.'):
         print(line)
     if re.fullmatch(r'(?:Original InputBox cancel|Synthetic cash-float path): status=[0-9]+, error=[0-9]+, line=[0-9]+, dialogs=[0-9]+, unexpected=[01]',line):print(line)
+    if re.fullmatch(r'Original article Dirty input: kind=[0-9]+, binding=[01]',line):print(line)
+    if re.fullmatch(r'Original article description Dirty: status=-?[0-9]+, error=-?[0-9]+, line=-?[0-9]+',line):print(line)
     if re.fullmatch(r'Original article mouse: status=-?[0-9]+, error=-?[0-9]+, line=-?[0-9]+',line):print(line)
     if re.fullmatch(r'Original article selection: mode=(?:name|EAN|supplier), status=-?[0-9]+, error=-?[0-9]+, line=-?[0-9]+',line):print(line)
     if re.fullmatch(r'Original article number: child-kind=[0-9]+, next-kind=[0-9]+, next-error=[0-9]+',line):print(line)

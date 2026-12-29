@@ -1086,6 +1086,7 @@ void testReceiptMetadataOnly(const QDir& directory,const QJsonArray& objects,con
 // A member's MouseDown must change the visible search field *before* native
 // release selects its group value. No original source or data is changed.
 void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& objects,QSqlDatabase db) {
+    using namespace linaccess;
     const auto readArtifact=[&](const QString& kind,const QString& name,const QByteArray& expected){
         QByteArray bytes;
         for(const auto& item:objects){
@@ -1193,6 +1194,24 @@ void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& obje
         }
     };
     chooseArticle("cmboArtikelname",false);
+    // The original Dirty procedure copies the accepted value, not pending
+    // user text, into the original unbound temporary control.
+    auto descriptionControl=root->objectMember("Bezeichnung",{}).object;
+    auto temporary=root->objectMember("BezeichnungTmp",{}).object;
+    auto* descriptionLine=article.findChild<QLineEdit*>("access-control-Bezeichnung");
+    assert(descriptionControl&&temporary&&descriptionLine&&descriptionLine->isEnabled()&&!descriptionLine->isReadOnly());
+    const auto accepted=descriptionControl->member("Value",{});
+    std::cerr<<"Original article Dirty input: kind="<<static_cast<int>(accepted.kind)<<", binding="<<(descriptionControl->member("OnDirty",{}).asText()=="[Event Procedure]")<<"\n";
+    assert(accepted.kind!=VbaValue::Kind::Null&&descriptionControl->member("OnDirty",{}).asText()=="[Event Procedure]");
+    descriptionLine->setFocus();descriptionLine->selectAll();QTest::keyClicks(descriptionLine,"LinAccess test draft");
+    const auto descriptionDirty=article.eventResult("control:Bezeichnung:Dirty");
+    std::cout<<"Original article description Dirty: status="<<(descriptionDirty?static_cast<int>(descriptionDirty->status):-1)<<", error="<<(descriptionDirty?descriptionDirty->errorNumber:-1)<<", line="<<(descriptionDirty?descriptionDirty->line:-1)<<'\n';
+    assert(descriptionDirty&&descriptionDirty->status==VbaExecutionStatus::Completed&&temporary->member("Value",{}).asText()==accepted.asText());
+    assert(article.hasUnsavedChanges()&&descriptionLine->text()=="LinAccess test draft"&&articleRows()==before);
+    root->member("Undo",{});assert(!article.hasUnsavedChanges()&&descriptionControl->member("Value",{}).asText()==accepted.asText()&&articleRows()==before);
+    std::cout<<"Original article description Dirty: prior value preserved, draft undone; rows unchanged\n";
+
+
     switchMode("Option54","cmboEAN",2);chooseArticle("cmboEAN",false);
     switchMode("Option56","cmboLieferant",3);
     const auto parsed=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(articleLayout));for(const auto& item:parsed.controls)assert(item.name.compare("Kombinationsfeld34",Qt::CaseInsensitive)!=0);

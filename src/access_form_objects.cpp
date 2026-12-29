@@ -245,6 +245,13 @@ public:
                 return linaccess::VbaValue::string(bytes(definition.onDblClick));
             throw linaccess::VbaRuntimeError(438,"OnDblClick control unsupported");
         }
+        if(key=="ondirty") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnDirty takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnDirty requires a form control");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.type=="TextBox")
+                return linaccess::VbaValue::string(bytes(definition.onDirty));
+            throw linaccess::VbaRuntimeError(438,"OnDirty requires a TextBox");
+        }
         if(key=="onundo") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnUndo takes no arguments");
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnUndo requires a form control");
@@ -740,6 +747,19 @@ public:
                 update(widget);if(auto* list=dynamic_cast<AccessListBox*>(widget))update(list->viewport());return;
             }
             throw linaccess::VbaRuntimeError(438,"OnDblClick control unsupported");
+        }
+        if(key=="ondirty") {
+            const QPointer<QWidget> initial(widget);
+            const auto binding=eventBindingValue("OnDirty",value);
+            auto& current=checked();widget=control();
+            if(widget!=initial||current.layout_.kind!=linaccess::AccessDocumentKind::Form)
+                throw linaccess::VbaRuntimeError(438,"OnDirty requires an available form control");
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)
+                throw linaccess::VbaRuntimeError(3251,"OnDirty cannot change in the current record context");
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.type=="TextBox"){
+                definition.onDirty=binding;return;
+            }
+            throw linaccess::VbaRuntimeError(438,"OnDirty requires a TextBox");
         }
         if(key=="onundo") {
             const QPointer<QWidget> initial(widget);

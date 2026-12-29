@@ -353,6 +353,7 @@ private:
     int currentRecordIndex_{};
     QSet<QString> pendingControls_;
     QSet<QString> bufferedTextControls_;
+    QSet<QString> dirtyTextControlEpisodes_;
     QString updatingControl_;
     QString validatingControl_;
     QMap<QString,std::shared_ptr<linaccess::VbaValue>> editOriginals_;

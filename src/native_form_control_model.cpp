@@ -205,12 +205,13 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         const auto click=string("onclick");QMap<QString,QString> overrides;
         if((tab || page) && !click.isEmpty())throw VbaRuntimeError(3251,"Native tab/page events are not supported");
         if(!click.isEmpty()) overrides=nativeEventOverrides(QJsonObject{{"OnClick",click}},nativeFieldMacroEvents());
-        for(const auto* event:{"OnClick","OnChange","OnUndo","OnNotInList","BeforeUpdate","AfterUpdate","OnDblClick","OnKeyDown","OnKeyPress","OnKeyUp","OnMouseDown","OnMouseUp","OnMouseMove"}) {
+        for(const auto* event:{"OnClick","OnChange","OnDirty","OnUndo","OnNotInList","BeforeUpdate","AfterUpdate","OnDblClick","OnKeyDown","OnKeyPress","OnKeyUp","OnMouseDown","OnMouseUp","OnMouseMove"}) {
             const QString property=QString::fromLatin1(event);const auto suffix=property.startsWith("On") ? property.mid(2) : property;
             if((page || (tab && suffix!="Change")) && procedures.contains((name+"_"+suffix).toCaseFolded()))throw VbaRuntimeError(3251,"Native tab/page events are not supported");
             if(property=="OnMouseMove" && !QStringList{"TextBox","CommandButton","ToggleButton","CheckBox","OptionButton"}.contains(type)) continue;
             if(property=="OnNotInList" && type!="ComboBox")continue;
             if(property=="OnUndo" && type!="TextBox" && type!="ComboBox")continue;
+            if(property=="OnDirty" && type!="TextBox")continue;
             if(overrides.contains(property)) lines<<"            "+property+" = "+quoted(overrides.value(property));
             else if(procedures.contains((name+"_"+suffix).toCaseFolded())) lines<<"            "+property+" = \"[Event Procedure]\"";
         }

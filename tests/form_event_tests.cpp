@@ -61,7 +61,63 @@ void testTextAlignment();
 void testForeColor();
 void testControlBackgrounds();
 
+void testBoundTextDirty() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","bound-text-dirty");
+    db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE dirty_rows(id INTEGER PRIMARY KEY, label TEXT)"));
+    assert(sql.exec("INSERT INTO dirty_rows VALUES(1,'old')"));
+    assert(sql.exec("CREATE TABLE dirty_trace(value TEXT, pending TEXT)"));
+    assert(sql.exec("CREATE TABLE change_trace(id INTEGER)"));
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="dirty_rows"
+Begin Section
+Height =2000
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+OnDirty ="[Event Procedure]"
+OnChange ="[Event Procedure]"
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub label_Dirty(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO dirty_trace VALUES ('" & Me.label.Value & "','" & Me.label.Text & "')"
+If Me.Tag = "deny" Then Cancel = 1
+End Sub
+Sub label_Change()
+CurrentDb.Execute "INSERT INTO change_trace VALUES (1)"
+End Sub
+)VBA";
+    const auto stored=linaccess::nativeStoredForm("Bound text Dirty",{{"table","dirty_rows"},{"fields",QJsonArray{"id","label"}},{"vba",QString::fromUtf8(code)}},db);
+    const auto authored=linaccess::parseAccessFormLayout(QString::fromUtf8(stored.layout));
+    bool authorBinding=false;for(const auto& item:authored.controls)if(item.name=="label")authorBinding=item.onDirty=="[Event Procedure]"&&item.onChange=="[Event Procedure]";
+    assert(authorBinding);
+    AccessFormPreview preview("Bound text Dirty",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto label=root->objectMember("label",{}).object;assert(label&&label->member("OnDirty",{}).asText()=="[Event Procedure]");
+    auto* line=preview.findChild<QLineEdit*>("access-control-label");auto* save=preview.findChild<QPushButton*>("access-save-record");assert(line&&save);
+    const auto scalar=[&](const QString& statement){assert(sql.exec(statement)&&sql.next());const auto value=sql.value(0);sql.finish();return value;};
+    label->assign("Value",VbaValue::string("programmatic"));assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==0);
+    root->member("Undo",{});assert(line->text()=="old");
+    line->setFocus();line->selectAll();QTest::keyClicks(line,"new");
+    assert(preview.eventResult("control:label:Dirty")&&preview.eventResult("control:label:Dirty")->status==VbaExecutionStatus::Completed);
+    assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==1&&scalar("SELECT value FROM dirty_trace").toString()=="old"&&scalar("SELECT pending FROM dirty_trace").toString()=="n");
+    assert(preview.hasUnsavedChanges()&&scalar("SELECT label FROM dirty_rows").toString()=="old");
+    save->click();assert(!preview.hasUnsavedChanges()&&scalar("SELECT label FROM dirty_rows").toString()=="new");
+    const auto changes=scalar("SELECT count(*) FROM change_trace").toInt();
+    line->setFocus();line->selectAll();root->assign("Tag",VbaValue::string("deny"));QTest::keyClicks(line,"x");
+    assert(preview.eventResult("control:label:Dirty")->cancelled&&line->text()=="new"&&!preview.hasUnsavedChanges());
+    assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==2&&scalar("SELECT label FROM dirty_rows").toString()=="new"&&scalar("SELECT count(*) FROM change_trace").toInt()==changes);
+    root->assign("Tag",VbaValue::string("allow"));line->selectAll();QTest::keyClicks(line,"retry");
+    assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==3);root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&line->text()=="new");
+    label->assign("OnDirty",VbaValue::string(""));line->selectAll();QTest::keyClicks(line,"disabled");assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==3);
+    root->member("Undo",{});assert(preview.close());
+}
+
 void testFormEvents() {
+    testBoundTextDirty();
     testInsertionEvents();
     testChangeEvents();
     testTimerEvents();

@@ -795,3 +795,9 @@ ReDim, Funktion nur1x und echtes DAO-Feld[And] belegt; ungültiger Funktionsbang
 vor Körpereffekten verweigert. Keine neuen IDs,456/386/70. F040 bleibt breit offen.
 Paketbeleg780a709 (117,91/47,08s,7Hash gleich). Stand780a709/Baum579ff0b2 privat
 verifiziert; neue Single-Erweiterung liegt nach diesem Paket.
+
+Bound TextBox Dirty (2026-12-29): BOUND_TEXT_DIRTY_RUNTIME.md.
+Direct user editing, prior accepted Value and pending Text, one event per
+control episode, cancellation, native binding and unchanged original
+frmArtikel Bezeichnung_Dirty. F057 remains open for general Access 2003
+event ordering, ComboBox and programmatic Text changes. 456/386/70 unchanged.

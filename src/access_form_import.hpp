@@ -78,6 +78,7 @@ struct AccessVisualControl {
     QString onClick;
     QString onChange;
     QString onUndo;
+    QString onDirty;
     QString onNotInList;
     QString afterUpdate;
     QString beforeUpdate;
