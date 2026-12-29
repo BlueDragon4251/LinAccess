@@ -1371,7 +1371,7 @@ public:
     static bool eligible(const AccessFormPreview& p){
         return p.layout_.kind==linaccess::AccessDocumentKind::Form&&p.layout_.allowEdits&&p.directTable_&&p.dataSourceAvailable_&&
             (!p.layout_.dataEntry||p.dataEntryRecordsetSourceEligible())&&(!p.linkedSubform_||(p.linkedSubform_->editExisting&&p.linkedValue_))&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
-            (p.layout_.nativeQueryUpdateOnly||(!p.filterOn_&&!p.orderByOn_))&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
+            (p.layout_.nativeQueryUpdateOnly||p.layout_.dataEntry||(!p.filterOn_&&!p.orderByOn_))&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
     }
     PreviewWritableCloneObject(QPointer<AccessFormPreview> form,std::shared_ptr<Object> snapshot,std::shared_ptr<Object> cursor)
         :state_(std::make_shared<State>()){state_->form=form;state_->snapshot=std::move(snapshot);state_->cursor=std::move(cursor);}

@@ -1849,9 +1849,9 @@ static void testDataEntryLiveRecordset(int sourceMode) {
         savedQuery->assign("SQL",VbaValue::string(select.toStdString()));
         assert(preview.close());
     }
-    if(sourceMode!=0){
+    {
         const QString orderedSql="SELECT * FROM entry_dao_probe ORDER BY label DESC,id DESC";
-        QString orderedSource=orderedSql;
+        QString orderedSource=sourceMode==0?QString("entry_dao_probe"):orderedSql;
         if(sourceMode==2){
             orderedSource="EntryOrderedQuery";
             (void)makeDaoDatabase(db)->member("CreateQueryDef",{VbaValue::string(orderedSource.toStdString()),VbaValue::string(orderedSql.toStdString())});
@@ -1861,6 +1861,10 @@ static void testDataEntryLiveRecordset(int sourceMode) {
             {"vba","Sub FirstOrdered()\nDim r As DAO.Recordset\nSet r=Me.Recordset\nr.AddNew\nr!label=\"a entry\"\nr.Update\nEnd Sub\n"}},db);
         AccessFormPreview orderedPreview(ordered.name,ordered.layout,ordered.code,db);
         const auto root=makePreviewFormObject(orderedPreview),live=root->member("Recordset",{}).object;
+        if(sourceMode==0){
+            root->assign("OrderBy",VbaValue::string("[entry_dao_probe].[label] DESC,id DESC"));
+            root->assign("OrderByOn",VbaValue::logical(true));assert(root->member("OrderByOn",{}).truthy());
+        }
         auto initial=root->member("RecordsetClone",{}).object;
         assert(orderedPreview.hasDataSource()&&live->member("RecordCount",{}).asNumber()==0&&initial->member("Updatable",{}).truthy());
         std::vector<VbaValue> args;assert(orderedPreview.executeProcedure("FirstOrdered",args).status==VbaExecutionStatus::Completed);
@@ -1889,9 +1893,28 @@ static void testDataEntryLiveRecordset(int sourceMode) {
         assert(sql.exec("SELECT amount,label FROM entry_dao_probe WHERE id="+QString::number(zId,'f',0))&&sql.next()&&sql.value(0).toLongLong()==9007199254740993LL&&sql.value(1).toString()=="z entry");sql.finish();
         orderedClone->member("MoveNext",{});assert(orderedClone->item("label").asText()=="m entry");
         orderedClone->member("Edit",{});orderedClone->assignItem("label",VbaValue::string("changed clone sort"));fail([&]{orderedClone->member("Update",{});},3251);orderedClone->member("CancelUpdate",{});
-        root->assign("OrderBy",VbaValue::string("id ASC"));fail([&]{root->assign("OrderByOn",VbaValue::logical(true));},3251);
-        root->assign("Filter",VbaValue::string("id=1"));fail([&]{root->assign("FilterOn",VbaValue::logical(true));},3251);
-        assert(!root->member("OrderByOn",{}).truthy()&&!root->member("FilterOn",{}).truthy());
+        if(sourceMode==0){
+            // A real direct-table OrderBy transition keeps the physical
+            // selection but replaces old independent clone generations.
+            root->assign("OrderBy",VbaValue::string("id ASC"));
+            assert(live->item("id").asNumber()==zId&&root->member("OrderByOn",{}).truthy());
+            fail([&]{orderedClone->member("AddNew",{});},3420);orderedClone->member("Close",{});
+            live->member("MoveFirst",{});assert(live->item("id").asNumber()==aId);
+            root->assign("OrderBy",VbaValue::string("label DESC,id DESC"));
+            // A direct form can filter its entry view, but a filtered
+            // DAO mutation is still outside this ordered scope.
+            root->assign("Filter",VbaValue::string("id=1"));root->assign("FilterOn",VbaValue::logical(true));
+            assert(live->member("RecordCount",{}).asNumber()==0);
+            fail([&]{live->member("AddNew",{});},3251);
+            root->assign("FilterOn",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==3);
+            live->member("MoveFirst",{});assert(live->item("id").asNumber()==zId);
+            orderedClone=root->member("RecordsetClone",{}).object;orderedClone->member("MoveFirst",{});orderedClone->member("MoveNext",{});
+            assert(orderedClone->item("label").asText()=="m entry");
+        }else{
+            root->assign("OrderBy",VbaValue::string("id ASC"));fail([&]{root->assign("OrderByOn",VbaValue::logical(true));},3251);
+            root->assign("Filter",VbaValue::string("id=1"));fail([&]{root->assign("FilterOn",VbaValue::logical(true));},3251);
+            assert(!root->member("OrderByOn",{}).truthy()&&!root->member("FilterOn",{}).truthy());
+        }
         orderedClone->member("Delete",{});assert(live->item("id").asNumber()==zId&&live->member("RecordCount",{}).asNumber()==2);
         live->member("Delete",{});root->member("Requery",{});
         assert(live->member("RecordCount",{}).asNumber()==1&&live->item("id").asNumber()==aId);
@@ -1899,7 +1922,7 @@ static void testDataEntryLiveRecordset(int sourceMode) {
         root->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==2);
         assert(sql.exec("SELECT id,label,amount FROM entry_dao_probe ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="old first"&&sql.value(2).toLongLong()==1234&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="old second"&&sql.value(2).toLongLong()==1234&&!sql.next());sql.finish();
         assert(orderedPreview.close());
-        for(const auto* limited:{"SELECT id,label FROM entry_dao_probe","SELECT * FROM entry_dao_probe WHERE id=1"}){
+        if(sourceMode!=0)for(const auto* limited:{"SELECT id,label FROM entry_dao_probe","SELECT * FROM entry_dao_probe WHERE id=1"}){
             int refusal=0;try{(void)nativeStoredForm("Unsupported entry query",{{"table",limited},{"fields",QJsonArray{"id","label"}},
                 {"form_options",NativeFormOptions{true,true,true,true}.definition()}},db);}catch(const VbaRuntimeError& error){refusal=error.number;}assert(refusal==3251);
         }

@@ -123,3 +123,27 @@ entry rows on Requery, stable live/clone cursors, exact Currency
 edits, rolled-back live/clone sort-key writes and mixed deletion.
 The two original pre-entry rows remain invisible during the session
 and unmodified when DataEntry is disabled.
+
+## Direct entry forms with active OrderBy
+
+The flat direct-table DAO entry scope now accepts an active form
+OrderBy without an active filter. The complete physical field list
+is checked, and the same native OrderBy parser used to load the
+form supplies the exact physical sort fields to the guarded row
+editor. A live or independent clone addition appends to the current
+snapshot; Requery or a successful OrderBy transition sorts only
+the entry session's record identities. Sort-field changes roll back
+within the DAO savepoint, while other fields can be edited. The
+existing source-generation, physical identity, trigger, self-cascade
+and exact session membership protections remain.
+
+The same multi-key ordered regression now runs for a real direct
+entry form as well as inline and named queries. It exercises an
+explicit qualified form OrderBy, VBA first insert, live and clone
+AddNew, high Currency edit, sort-key refusals, active order changes
+with identity preservation and old clone invalidation, and mixed
+deletion. A temporary direct-form filter matches an old physical row;
+the entry recordset shows no rows and DAO AddNew refuses. Disabling
+the filter restores the three original entry rows, not the pre-entry
+rows. All original rows remain unchanged after leaving DataEntry.
+Query entry with an additional form sort/filter is still refused.

@@ -748,10 +748,13 @@ bool AccessFormPreview::dataEntryRecordsetSourceEligible() const {
     // variant intentionally accepts only its complete, unaliased projection
     // with an unfiltered original query; the existing physical-source proof revalidates the
     // actual query and schema before every DAO mutation.
-    if(!layout_.allowAdditions||linkedSubform_||!subforms_.isEmpty()||filterOn_||orderByOn_)return false;
-    if(!layout_.nativeQueryUpdateOnly)return true;
-    if(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_||
-       queryWritePhysicalFields_!=dataColumns_||queryWriteVisibleFields_!=dataColumns_||physicalFormTable_.isEmpty())return false;
+    if(!layout_.allowAdditions||linkedSubform_||!subforms_.isEmpty()||filterOn_)return false;
+    if(!layout_.nativeQueryUpdateOnly&&!orderByOn_)return true;
+    if(physicalFormTable_.isEmpty())return false;
+    if(layout_.nativeQueryUpdateOnly&&(orderByOn_||!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_||
+       queryWritePhysicalFields_!=dataColumns_||queryWriteVisibleFields_!=dataColumns_))return false;
+    // A direct ordered entry session still needs the entire physical row;
+    // do not widen the projected edit guard for unrelated direct forms.
     const auto physical=db_.record(physicalFormTable_);
     if(physical.count()!=dataColumns_.size())return false;
     for(int i=0;i<physical.count();++i)if(physical.fieldName(i)!=dataColumns_[i])return false;
@@ -846,7 +849,7 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit,
             }
         }
     }
-    if(adding&&(filterOn_||orderByOn_||recordRows_.size()>=10000))
+    if(adding&&(filterOn_||(orderByOn_&&!(layout_.dataEntry&&!layout_.nativeQueryUpdateOnly))||recordRows_.size()>=10000))
         throw VbaRuntimeError(3251,"Direct form Recordset AddNew requires an unfiltered unordered bounded form source");
     if(dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())
         throw VbaRuntimeError(2501,"Save or undo the form's control draft before editing its Recordset");
@@ -905,9 +908,10 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::makeRecordsetRowEditorA
                 sqlIdentifier(queryWriteIdentityAlias_)+"="+QString::number(id)+" LIMIT 1)";
         }
     }
-    if(layout_.nativeQueryUpdateOnly&&orderByOn_) {
+    const bool directEntryOrder=layout_.dataEntry&&!layout_.nativeQueryUpdateOnly&&orderByOn_;
+    if((layout_.nativeQueryUpdateOnly||directEntryOrder)&&orderByOn_) {
         QStringList visibleSortFields;
-        (void)linaccess::accessOrderByClause(orderBy_,dataColumns_,{},&visibleSortFields);
+        (void)linaccess::accessOrderByClause(orderBy_,dataColumns_,directEntryOrder?layout_.recordSource.trimmed():QString{},&visibleSortFields);
         for(const auto& name:visibleSortFields)stableSortFields.append(physicalFormField(name));
     } else if(layout_.nativeQueryUpdateOnly&&!queryWriteOrdering_.isEmpty()) {
         QVector<QPair<int,Qt::SortOrder>> sort;QVector<linaccess::AccessQueryColumn> projection;QString predicate;
@@ -927,7 +931,7 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::makeRecordsetRowEditorA
     }
     for(const auto& child:subforms_)for(const auto& pair:child->linkedSubform_->pairs)
         if(!protectedFields.contains(pair.master,Qt::CaseInsensitive))protectedFields.append(pair.master);
-    return linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly,
+    return linaccess::makeDaoFormRowEditor(db_,physicalFormTable_,id,fields,observed,layout_.nativeQueryUpdateOnly||directEntryOrder,
         membershipPredicate,stableSortFields,protectedFields);
 }
 void AccessFormPreview::beginLiveRecordsetEdit() {
