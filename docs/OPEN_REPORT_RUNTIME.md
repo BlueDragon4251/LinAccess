@@ -147,7 +147,7 @@ read-only Cancel-control grammar. Conditions and Cancel assignments
 are executed by the real engine, not simulated by the syntax gate.
 No database/application, object mutation, arbitrary expression
 binding, macro, other report-section event, layout mutation, grouped
-detail, split detail or unsupported Format/Retreat/Page event is silently ignored.
+detail, unsupported split detail layouts or unsupported Format/Retreat/Page events are silently ignored.
 Unsupported handlers or layouts refuse actual output.
 
 The output validates the requested printer page range before executing
@@ -161,7 +161,7 @@ no-event baseline, verify the current record remains unchanged,
 extract the PDF's visible text and compare the vertical positions
 of the retained first/last rows independently with the baseline.
 They also regenerate output and verify a rejected macro, missing Format procedure,
-Retreat, oversized split detail and a handler attempting an SQL
+Retreat, split detail with appearance changes or HideDuplicates and a handler attempting an SQL
 action leave the previous PDF and source rows intact. These are
 native Linux output and actual VBA cancellation checks, not complete
 Access 11 report event sequencing or Windows output equivalence.
@@ -228,3 +228,34 @@ Incomplete conditional assignment, a screen-only target, a write to the
 duplicate source and an IsVisible read during Format refuse output and
 preserve an existing PDF. This is native Linux event/rendering evidence,
 not a complete Access 11 report object model or reformat/Retreat oracle.
+
+
+## Fixed split detail PrintCount continuation
+
+The [Access 2003 Print event reference](https://learn.microsoft.com/en-us/previous-versions/office/aa211447(v=office.11))
+describes the incremented PrintCount when one record's section spans more
+than one page. For fixed ungrouped detail, the native renderer now validates
+all already-planned contiguous slices of each source record and assigns
+their individual 1-based PrintCount before calling the real VBA handler.
+Each new source record starts at 1 even if its first slice starts partway
+through a page. Cancel skips only that recorded slice's drawing, preserving
+its exact reserved page region and all other page placements. Physical
+copies reuse the recorded output rather than repeating the callbacks.
+
+Split Print callbacks initially support all-pages output, typed read-only
+Cancel decisions, and no dynamic layout, Format, HideDuplicates, IsVisible
+reads or detached appearance writes. Page-range PrintCount continuation
+and repeated Format/Retreat state are not inferred. Unsupported combinations
+refuse before output begins.
+
+The native tests export a fixed two-record report with each record split
+across a real page boundary. An independent no-event baseline contains
+both top/bottom markers per record; PrintCount=2 cancellation removes the
+bottom markers, keeps each first-slice marker in its original position,
+and preserves the real three-page layout. Repeated output restores the
+current record, source count and layout. Split appearance and duplicate
+suppression combinations continue to refuse without replacing the prior
+PDF. The real print dialog refuses a selected-page slice run without
+replacing the existing PDF and accepts two collated copies (six pages,
+exactly two copies of each retained marker). This is native Linux output
+evidence, not a complete Access 11 pagination or page-range oracle.

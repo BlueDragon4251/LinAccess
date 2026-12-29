@@ -165,10 +165,92 @@ End Sub
         auto macro=layout;macro.replace("[Event Procedure]","NotAnEventProcedure");refused(macro,code);
         auto format=layout;format.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"[Event Procedure]\"\nOnFormat =\"[Event Procedure]\"");refused(format,code);
         auto retreat=layout;retreat.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"[Event Procedure]\"\nOnRetreat =\"[Event Procedure]\"");refused(retreat,code);
-        auto split=layout;split.replace("Height =900","Height =20000");refused(split,code);
+        auto split=layout;split.replace("Height =900","Height =20000");
+        auto splitStyle=code;splitStyle.replace("If PrintCount = 1", "Me!PrintName.FontSize = 9\nIf PrintCount = 1");
+        refused(split,splitStyle); // Appearance across continuation slices is still unproven.
+        auto splitDup=split;splitDup.replace("Name =\"PrintName\"","Name =\"PrintName\"\nHideDuplicates =-1");refused(splitDup,code);
         auto badCode=code;badCode.replace("If PrintCount = 1 And Me!PrintName = \"PRINT_SKIP\" Then Cancel = True","DoCmd.RunSQL \"DELETE FROM native_print_rows\"");refused(layout,badCode);
         assert(query.exec("SELECT count(*) FROM native_print_rows")&&query.next()&&query.value(0).toInt()==3);query.finish();
         assert(report.close()&&normal.close());
+
+        // The real record crosses a physical page boundary. PrintCount
+        // advances per section slice and resets for the next source record.
+        assert(query.exec("CREATE TABLE native_split_print(id INTEGER PRIMARY KEY, top_marker TEXT, bottom_marker TEXT)"));
+        assert(query.exec("INSERT INTO native_split_print VALUES(1,'SPLIT_TOP_ONE','SPLIT_BOTTOM_ONE'),(2,'SPLIT_TOP_TWO','SPLIT_BOTTOM_TWO')"));query.finish();
+        const auto splitLayout=QByteArray(R"REPORT(Begin Report
+RecordSource ="SELECT id,top_marker,bottom_marker FROM native_split_print ORDER BY id"
+Width =5000
+Begin Section
+Name ="SalesDetail"
+Height =20000
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="SplitTop"
+ControlSource ="top_marker"
+Width =4900
+Height =300
+End
+Begin TextBox
+Name ="SplitBottom"
+ControlSource ="bottom_marker"
+Top =19200
+Width =4900
+Height =300
+End
+End
+End
+)REPORT");
+        const auto splitCallback=QByteArray(R"VBA(Option Explicit
+Private Sub SalesDetail_Print(Cancel As Integer, PrintCount As Integer)
+If PrintCount = 2 Then Cancel = True
+End Sub
+)VBA");
+        auto splitBaseline=splitLayout;splitBaseline.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+        AccessFormPreview splitNormal("Split source baseline",splitBaseline,{},db);
+        AccessFormPreview splitEvents("Split PrintCount callback",splitLayout,splitCallback,db);
+        const auto splitBasePdf=output.filePath("split-base.pdf"),splitPdf=output.filePath("split-callback.pdf");
+        assert(splitNormal.exportReportPdf(splitBasePdf));
+        const auto splitGenerated=splitEvents.exportReportPdf(splitPdf);
+        if(!splitGenerated)std::cerr<<"Split PrintCount error: "<<splitEvents.property("la_report_output_error").toString().toStdString()<<"\n";
+        assert(splitGenerated);
+        auto* topMarker=splitEvents.findChild<QLineEdit*>("access-control-SplitTop");
+        assert(topMarker&&topMarker->text()=="SPLIT_TOP_ONE");
+        if(!textTool.isEmpty()){
+            const auto normalPages=textOf(splitBasePdf,"-layout").split(QChar('\f')),changedPages=textOf(splitPdf,"-layout").split(QChar('\f'));
+            assert(normalPages.size()==4&&changedPages.size()==normalPages.size());
+            assert(normalPages[0].contains("SPLIT_TOP_ONE")&&normalPages[1].contains("SPLIT_BOTTOM_ONE")&&normalPages[1].contains("SPLIT_TOP_TWO")&&normalPages[2].contains("SPLIT_BOTTOM_TWO"));
+            assert(changedPages[0].contains("SPLIT_TOP_ONE")&&changedPages[1].contains("SPLIT_TOP_TWO")&&!changedPages.join("").contains("SPLIT_BOTTOM"));
+            const auto baselineBox=textOf(splitBasePdf,"-bbox"),actualBox=textOf(splitPdf,"-bbox");
+            const auto yOf=[](const QString& text,const QString& word){const QRegularExpression pattern("<word[^>]*yMin=\"([^\"]+)\"[^>]*>"+word+"</word>");const auto match=pattern.match(text);assert(match.hasMatch());return match.captured(1).toDouble();};
+            for(const auto* word:{"SPLIT_TOP_ONE","SPLIT_TOP_TWO"})assert(std::abs(yOf(baselineBox,word)-yOf(actualBox,word))<0.01);
+        }
+        assert(splitEvents.exportReportPdf(output.filePath("split-repeat.pdf"))&&topMarker->text()=="SPLIT_TOP_ONE");
+        QFile splitProtected(splitPdf);assert(splitProtected.open(QIODevice::ReadOnly));const auto splitBytes=splitProtected.readAll();splitProtected.close();
+        splitEvents.show();QApplication::setActiveWindow(&splitEvents);QApplication::processEvents();
+        bool rangeRejected=false;
+        QTimer::singleShot(0,&splitEvents,[&]{
+            auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->testOption(QAbstractPrintDialog::PrintPageRange));
+            auto* printer=dialog->printer();printer->setOutputFormat(QPrinter::PdfFormat);printer->setOutputFileName(splitPdf);
+            printer->setFromTo(2,2);printer->setPrintRange(QPrinter::PageRange);
+            QTimer::singleShot(0,&splitEvents,[&]{auto* warning=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(warning&&warning->text().contains("PrintCount"));rangeRejected=true;warning->accept();});
+            dialog->QDialog::done(QDialog::Accepted);
+        });
+        auto* printAction=splitEvents.findChild<QAction*>("access-report-print");assert(printAction);printAction->trigger();
+        assert(rangeRejected&&splitProtected.open(QIODevice::ReadOnly)&&splitProtected.readAll()==splitBytes);splitProtected.close();
+        const auto copiesPdf=output.filePath("split-copies.pdf");
+        QApplication::setActiveWindow(&splitEvents);QApplication::processEvents();
+        QTimer::singleShot(0,&splitEvents,[&]{
+            auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog);
+            auto* printer=dialog->printer();printer->setOutputFormat(QPrinter::PdfFormat);printer->setOutputFileName(copiesPdf);
+            printer->setPrintRange(QPrinter::AllPages);printer->setCopyCount(2);printer->setCollateCopies(true);
+            dialog->QDialog::done(QDialog::Accepted);
+        });
+        printAction->trigger();assert(QFileInfo::exists(copiesPdf));
+        if(!textTool.isEmpty()){
+            const auto copies=textOf(copiesPdf,"-layout");assert(copies.split(QChar('\f')).size()==7&&copies.count("SPLIT_TOP_ONE")==2&&copies.count("SPLIT_TOP_TWO")==2&&!copies.contains("SPLIT_BOTTOM"));
+        }
+        assert(query.exec("SELECT count(*) FROM native_split_print")&&query.next()&&query.value(0).toInt()==2);query.finish();
+        assert(splitEvents.close()&&splitNormal.close());
 
         // Format runs before pagination and removes the entire band; Print
         // runs only on retained bands, leaving space when it cancels.

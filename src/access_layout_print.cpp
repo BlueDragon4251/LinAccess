@@ -883,13 +883,13 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         }
     }
     QVector<QMap<QString,bool>> formattedVisibility(recordRows_.size());
-    const auto cancelDetail=[&](int row,bool format,int pageNumber,int pageCount,ReportEventChanges* changes=nullptr,const QSet<QString>& duplicates={})->bool{
+    const auto cancelDetail=[&](int row,bool format,int pageNumber,int pageCount,int eventCount,ReportEventChanges* changes=nullptr,const QSet<QString>& duplicates={})->bool{
         QMap<QString,linaccess::VbaValue> values;
         for(auto it=printFields.cbegin();it!=printFields.cend();++it)
             values.insert(it.key(),linaccess::qtFieldValue(recordRows_.at(row).at(it.value()),runningColumnTypes.value(it.value())));
         if(!format){values.insert("page",linaccess::VbaValue::integer(pageNumber));values.insert("pages",linaccess::VbaValue::integer(pageCount));}
         values.insert("currentrecord",linaccess::VbaValue::longInteger(row+1));
-        values.insert(format?"formatcount":"printcount",linaccess::VbaValue::integer(1));
+        values.insert(format?"formatcount":"printcount",linaccess::VbaValue::integer(static_cast<std::int16_t>(eventCount)));
         QMap<QString,ReportEventAppearance> appearance;
         if(!format){
             for(const auto& key:fontTargets)appearance[key].font=saved.value(key).widget->font();
@@ -897,7 +897,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         }
         for(const auto& key:(format?formatVisibility:printVisibility))appearance[key].writableVisibility=true;
         ReportPrintReadHost host(std::move(values),appearance);
-        std::vector<linaccess::VbaValue> args{linaccess::VbaValue::integer(0),linaccess::VbaValue::integer(1)};
+        std::vector<linaccess::VbaValue> args{linaccess::VbaValue::integer(0),linaccess::VbaValue::integer(static_cast<std::int16_t>(eventCount))};
         const auto result=linaccess::executeVbaProcedureWithArguments(vba_.toUtf8().toStdString(),(format?formatHandler:printHandler).toStdString(),host,args);
         if(result.status!=linaccess::VbaExecutionStatus::Completed)throw std::runtime_error(result.explanation);
         if(changes)*changes=host.changes();
@@ -912,7 +912,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             return printFailure("Format benötigt einen festen einseitigen Bericht ohne Seitenumbrüche oder berechnete Steuerelemente.");
         try{for(int row=0;row<recordRows_.size();++row){
             ReportEventChanges changes;
-            if(cancelDetail(row,true,0,0,&changes))detailHeights[row]=0;
+            if(cancelDetail(row,true,0,0,1,&changes))detailHeights[row]=0;
             else formattedVisibility[row]=std::move(changes.visibility);
         }}
         catch(const std::exception& error){return printFailure(QString::fromUtf8(error.what()));}
@@ -930,7 +930,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             state.widget->setGeometry(rectangle);
         }
     };
-    struct Band { QString section; int y,record,page,height,slice; QPicture commands;std::optional<QPair<int,int>> group;bool cancelled{}; };
+    struct Band { QString section; int y,record,page,height,slice; QPicture commands;std::optional<QPair<int,int>> group;bool cancelled{};int printCount{1}; };
     QVector<Band> bands;
     int pageNumber=1;
     int record=recordRows_.isEmpty() ? 0 : 1;
@@ -1111,11 +1111,26 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     const int requestedCopies=printer.copyCount();
     if(first<1 || requestedLast<first || first>last || requestedCopies<1 || requestedCopies>100) return false;
     if(detailPrint){
-        QSet<int> seen;for(const auto& band:bands)if(band.section=="Section"&&band.record>0){
-            if(band.record>detailHeights.size()||band.slice||band.height!=detailHeights[band.record-1]||seen.contains(band.record))
-                return printFailure("Seitenübergreifende Detailabschnitte benötigen PrintCount-Fortsetzungen.");
-            seen.insert(band.record);
+        // Count actual already-planned contiguous slices, not render calls
+        // or copies. A record's first slice is 1 on whichever page it starts.
+        struct DetailProgress{int end{},page{},count{};};
+        QVector<DetailProgress> progress(detailHeights.size());
+        bool splitDetail=false;
+        for(auto& band:bands)if(band.section=="Section"&&band.record>0){
+            if(band.record>detailHeights.size()||band.height<=0||band.page<1||band.page>pageNumber)
+                return printFailure("Ungültige Detailabschnittsfolge.");
+            auto& stage=progress[band.record-1];
+            if(band.slice!=stage.end||band.height>detailHeights[band.record-1]-stage.end||
+               (stage.count&&band.page!=stage.page+1)||stage.count>=32767)
+                return printFailure("Ungültige PrintCount-Fortsetzungsfolge.");
+            stage.end+=band.height;stage.page=band.page;band.printCount=++stage.count;
+            splitDetail|=stage.count>1;
         }
+        for(int row=0;row<progress.size();++row)if(progress[row].end!=detailHeights[row])
+            return printFailure("Unvollständige Detailabschnittsfolge.");
+        if(splitDetail&&(detailFormat||!fontTargets.isEmpty()||!printVisibility.isEmpty()||!hideDupColumns.isEmpty()||
+           printer.printRange()!=QPrinter::AllPages||QRegularExpression(R"(\bIsVisible\b)",QRegularExpression::CaseInsensitiveOption).match(vba_).hasMatch()))
+            return printFailure("PrintCount-Fortsetzungen unterstützen nur lesende Cancel-Prozeduren für alle Seiten.");
     }
     reportPrintPages_=pageNumber;
     for (auto& band:bands) {
@@ -1135,7 +1150,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         if(detailPrint&&band.section=="Section"&&band.record>0&&band.page>=first&&band.page<=last){
             try{
                 ReportEventChanges changes;
-                if(cancelDetail(band.record-1,false,band.page,pageNumber,&changes,hiddenDuplicates[band.record-1])){band.cancelled=true;continue;}
+                if(cancelDetail(band.record-1,false,band.page,pageNumber,band.printCount,&changes,hiddenDuplicates[band.record-1])){band.cancelled=true;continue;}
                 for(auto it=changes.visibility.cbegin();it!=changes.visibility.cend();++it)bandVisibility.insert(it.key(),it.value());
                 for(auto it=changes.fonts.cbegin();it!=changes.fonts.cend();++it){
                     auto* widget=saved.value(it.key()).widget.data();if(!widget)return false;
