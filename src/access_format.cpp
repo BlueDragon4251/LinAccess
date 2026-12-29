@@ -1,4 +1,5 @@
 #include "access_format.hpp"
+#include "vba_calendar.hpp"
 #include "vba_decimal.hpp"
 #include <QDate>
 #include <QTime>
@@ -247,7 +248,7 @@ QString longTimeText(const QTime& time,const QLocale& locale) {
     }
     return locale.toString(time,local.trimmed().replace(QChar(0x00a0),' ').replace(QChar(0x202f),' '));
 }
-QString dateText(const VbaValue& value,const QString& pattern,const QLocale& locale) {
+QString dateText(const VbaValue& value,const QString& pattern,const QLocale& locale,int firstDay,int firstWeek) {
     const auto lower=pattern.toCaseFolded();
     if(lower=="general date") {
         const auto parts=dateParts(value);
@@ -272,7 +273,7 @@ QString dateText(const VbaValue& value,const QString& pattern,const QLocale& loc
         else if(key=="d" || key=="dd") result+=number(date.day(),key.size());else if(key=="ddd" || key=="dddd") result+=locale.dayName(date.dayOfWeek(),key=="ddd" ? QLocale::ShortFormat : QLocale::LongFormat);
         else if(key=="m" || key=="mm") result+=number(previous=="h" || previous=="hh" ? time.minute() : date.month(),key.size());else if(key=="mmm" || key=="mmmm") result+=locale.monthName(date.month(),key=="mmm" ? QLocale::ShortFormat : QLocale::LongFormat);
         else if(key=="h" || key=="hh") result+=number(ampm ? (time.hour()%12==0 ? 12 : time.hour()%12) : time.hour(),key.size());else if(key=="n" || key=="nn") result+=number(time.minute(),key.size());else if(key=="s" || key=="ss") result+=number(time.second(),key.size());
-        else if(key=="q") result+=number((date.month()-1)/3+1);else if(key=="w") result+=number(date.dayOfWeek()%7+1);else if(key=="ww") result+=number((date.dayOfYear()-1+QDate(date.year(),1,1).dayOfWeek()%7)/7+1);
+        else if(key=="q") result+=number((date.month()-1)/3+1);else if(key=="w") result+=number((date.dayOfWeek()%7+7-(firstDay-1))%7+1);else if(key=="ww") result+=number(vbaCalendarWeek(date.year(),date.month(),date.day(),firstDay,firstWeek));
         else {auto marker=time.hour()<12 ? locale.amText() : locale.pmText();if(key=="a/p") marker=marker.left(1);if(token.raw==token.raw.toLower()) marker=marker.toLower();else if(token.raw==token.raw.toUpper()) marker=marker.toUpper();result+=marker;}previous=key;
     }
     return result;
@@ -283,9 +284,22 @@ VbaValue formatAccessNumericValue(const VbaValue& input,bool currency,const VbaN
     const auto value=scalarVbaValue(input);if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Numeric format: invalid use of Null");const QLocale locale;const auto digits=options.digits.value_or(currency ? currencyStyle(locale).digits : 2);
     return VbaValue::string(numberText(value,1,digits,digits,options.group.value_or(true),options.leading.value_or(true),options.parens.value_or(false),currency,false,locale).toUtf8().toStdString());
 }
-VbaValue formatAccessValue(const VbaValue& input,std::string_view mask,bool stringResult) {
+VbaValue formatAccessValue(const VbaValue& input,std::string_view mask,bool stringResult,int firstDay,int firstWeek) {
+    if(firstDay==0 || firstWeek==0) throw VbaRuntimeError(3251,"System calendar option requires regional reference");
+    if(firstDay<1 || firstDay>7 || firstWeek<1 || firstWeek>3) throw VbaRuntimeError(5,"Invalid Format calendar options");
     const auto value=scalarVbaValue(input);if(value.kind==VbaValue::Kind::Null) {if(stringResult) throw VbaRuntimeError(94,"Format$: invalid use of Null");return {};}
-    const auto pattern=QString::fromUtf8(mask.data(),mask.size()).trimmed(),lower=pattern.toCaseFolded();if(mask.size()>1024 || pattern.isEmpty() || pattern.contains(QChar(0)) || !pattern.isValidUtf16()) throw VbaRuntimeError(5,"Access format mask invalid");const QLocale locale;
+    const QLocale locale;
+    if(mask.empty()) {
+        switch(value.kind) {
+        case VbaValue::Kind::Text: return VbaValue::string(value.text);
+        case VbaValue::Kind::Empty: return VbaValue::string("");
+        case VbaValue::Kind::Date: return VbaValue::string(dateText(value,"General Date",locale,firstDay,firstWeek).toUtf8().toStdString());
+        case VbaValue::Kind::Number: case VbaValue::Kind::Decimal: case VbaValue::Kind::Currency:
+            return VbaValue::string(generalNumberText(value,locale).toUtf8().toStdString());
+        default: throw VbaRuntimeError(3251,"Default Format for this Variant subtype requires Access reference");
+        }
+    }
+    const auto pattern=QString::fromUtf8(mask.data(),mask.size()).trimmed(),lower=pattern.toCaseFolded();if(mask.size()>1024 || pattern.isEmpty() || pattern.contains(QChar(0)) || !pattern.isValidUtf16()) throw VbaRuntimeError(5,"Access format mask invalid");
     if(lower=="yes/no" || lower=="true/false" || lower=="on/off") {
         const bool on=decimalCompare(numericValue(value,locale),decimalLiteral("0"))!=0;QString result;if(locale.language()==QLocale::German) result=lower=="yes/no" ? (on ? "Ja" : "Nein") : lower=="true/false" ? (on ? "Wahr" : "Falsch") : (on ? "Ein" : "Aus");else if(locale.language()==QLocale::English || locale.language()==QLocale::C) result=lower=="yes/no" ? (on ? "Yes" : "No") : lower=="true/false" ? (on ? "True" : "False") : (on ? "On" : "Off");else throw VbaRuntimeError(3251,"Boolean format language unsupported");return VbaValue::string(result.toStdString());
     }
@@ -297,7 +311,7 @@ VbaValue formatAccessValue(const VbaValue& input,std::string_view mask,bool stri
     if(lower=="currency" || lower=="standard" || lower=="fixed") {VbaNumericFormatOptions options;if(lower!="currency") {options.digits=2;options.group=lower=="standard";}return formatAccessNumericValue(value,lower=="currency",options);}
     if(const auto string=customStringText(value,pattern,locale)) return VbaValue::string(string->toUtf8().toStdString());
     if(const auto numeric=customNumericText(value,pattern,locale)) return VbaValue::string(numeric->toUtf8().toStdString());
-    return VbaValue::string(dateText(value,pattern,locale).toUtf8().toStdString());
+    return VbaValue::string(dateText(value,pattern,locale,firstDay,firstWeek).toUtf8().toStdString());
 }
 VbaValue accessCalendarName(bool month,int number,bool abbreviated,int firstDay) {
     if(number<1 || number>(month ? 12 : 7) || firstDay<0 || firstDay>7) throw VbaRuntimeError(5,"Invalid calendar name settings");

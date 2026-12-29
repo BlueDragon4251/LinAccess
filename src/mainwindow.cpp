@@ -2889,8 +2889,8 @@ void MainWindow::showAccessArtifact(int id) {
                     throw std::runtime_error("DoCmd benötigt einen geöffneten Formularkontext");
                 }
                 linaccess::VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return linaccess::accessCalendarName(month,number,abbreviated,firstDay);}
-                linaccess::VbaValue formatValue(const linaccess::VbaValue& value,std::string_view mask,bool stringResult) override {
-                    return linaccess::formatAccessValue(value,mask,stringResult);
+                linaccess::VbaValue formatValue(const linaccess::VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {
+                    return linaccess::formatAccessValue(value,mask,stringResult,firstDay,firstWeek);
                 }
                 std::shared_ptr<linaccess::VbaObject> currentDatabase() override { return linaccess::makeDaoDatabase(database_); }
                 void executeSql(std::string_view sql) override {

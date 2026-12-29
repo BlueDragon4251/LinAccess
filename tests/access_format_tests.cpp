@@ -1,4 +1,5 @@
 #include "access_format.hpp"
+#include "vba_runtime.hpp"
 #include "vba_decimal.hpp"
 #include "access_query.hpp"
 #include <QCoreApplication>
@@ -37,7 +38,46 @@ int main(int argc,char** argv) {
     rejects(VbaValue::numeric(1),"[Red]0.00",5);
     const auto original=QLocale();
     QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
+    // Exercise the real expression binder against the shared native formatter,
+    // independently of the SQL callback and the separate on-form test.
+    class FormatHost final : public VbaHost {
+    public:
+        std::optional<std::string> field(std::string_view) override {throw VbaRuntimeError(3251,"No field in formatting test");}
+        void setField(std::string_view,std::optional<std::string>) override {throw VbaRuntimeError(3251,"No field in formatting test");}
+        void message(std::string_view) override {throw VbaRuntimeError(3251,"No dialog in formatting test");}
+        void saveRecord() override {throw VbaRuntimeError(3251,"No record in formatting test");}
+        VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {
+            return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);
+        }
+    } host;
+    const auto eval=[&](std::string_view expression){return evaluateVbaExpression(expression,host,{});};
+    assert(eval(R"(Format$(FirstWeekOfYear:=vbFirstFullWeek,Expression:=#1/12/2004#,Format:="w/ww",FirstDayOfWeek:=vbMonday))").asText()=="1/2");
+    assert(eval(R"(VBA.Format(#1/12/2004#,"ww",vbMonday,vbFirstFourDays))").asText()=="3");
+    assert(eval(R"(Format(Expression:=CDec("9007199254740993.125")))").asText()=="9007199254740993,125");
+    assert(eval(R"(Format$("001,25",))").asText()=="001,25");
+    assert(eval(R"(Format$(CDate(0.75)))").asText()=="18:00:00");
+    assert(eval(R"(Format$(#1/12/2004#,"ww",,vbFirstFullWeek))").asText()=="2");
+    for(const auto& [expression,wanted]:std::vector<std::pair<const char*,int>>{{"Format()",450},{"Format(1,Null)",94},{"Format$(Null)",94},{"Format(1,\"0\",9)",5},{"Format(1,FirstWeekOfYear:=0)",3251},{"Format(Bad:=1)",448}}) {
+        int actual=0;try {(void)eval(expression);}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==wanted);
+    }
+
     assert(format(date,"Long Date").text=="Mittwoch, 31. Dezember 2003");
+    const auto january=VbaValue::string("2004-01-12");
+    assert(formatAccessValue(january,"w/ww",true,2,1).text=="1/3");
+    assert(formatAccessValue(january,"w/ww",true,2,2).text=="1/3");
+    assert(formatAccessValue(january,"w/ww",true,2,3).text=="1/2");
+    assert(formatAccessValue(january,"w/ww",true,1,3).text=="2/2");
+    assert(format(decimalLiteral("9007199254740993.125"),"").text=="9007199254740993,125");
+    assert(format(VbaValue::string("001,25"),"").text=="001,25");
+    assert(format(VbaValue::empty(),"").text.empty());
+    assert(format(VbaValue::dateSerial(0.75),"").text=="18:00:00");
+    for(const auto& [d,w,e]:std::vector<std::tuple<int,int,int>>{{8,1,5},{1,4,5},{0,1,3251},{2,0,3251}}) {
+        int actual=0;try {(void)formatAccessValue(january,"ww",true,d,w);}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==e);
+    }
+    for(const auto& edge:{"2004-01-01","2004-12-31"}) {
+        int actual=0;try {(void)formatAccessValue(VbaValue::string(edge),"ww",true,2,2);}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==3251);
+    }
+
     assert(format(date,"yyyy-mm-dd hh:nn:ss").asText()=="2003-12-31 18:05:06");assert(format(date,"hh:mm:ss").asText()=="18:05:06");assert(format(date,"yyyy \"Jahr\" q").asText()=="2003 Jahr 4");
     assert(format(decimalLiteral("1.245"),"0.00").asText()=="1,24");assert(format(decimalLiteral("0.25"),"0.##%").asText()=="25%");assert(format(decimalLiteral("1.2"),"0.00##").asText()=="1,20");assert(format(decimalLiteral("79228162514264337593543950335"),"0").asText()=="79228162514264337593543950335");
     assert(format(decimalLiteral("-1234.5"),"#,##0.00;(#,##0.00);\"zero\"").asText()=="(1.234,50)");
@@ -91,6 +131,16 @@ int main(int argc,char** argv) {
         int number=0;try {model.execute(db,input.first);}catch(const VbaRuntimeError& error) {number=error.number;}assert(number==input.second);
     }
 
+    model.execute(db,"SELECT Format(9007199254740993),Format(-1.25),Format('001.25'),Format$(#1/12/2004#,'w/ww',2,3),DatePart('ww',#1/12/2004#,2,2)");
+    assert(model.data(model.index(0,0)).toString()=="9007199254740993" && model.data(model.index(0,1)).toString()=="-1,25" && model.data(model.index(0,2)).toString()=="001.25" && model.data(model.index(0,3)).toString()=="1/2" && model.data(model.index(0,4)).toInt()==3);
+    QSqlQuery weekSource(db);
+    assert(weekSource.exec("CREATE TABLE week_source(stamp DATETIME, exact INTEGER4)"));
+    assert(weekSource.exec("INSERT INTO week_source VALUES('2004-01-12 00:00:00',1234)"));weekSource.finish();
+    model.execute(db,"SELECT Format(stamp,'w/ww',2,3),Format(exact),DatePart('ww',stamp,2,3) FROM week_source");
+    assert(model.rowCount()==1 && model.data(model.index(0,0)).toString()=="1/2" && model.data(model.index(0,1)).toString()=="1234" && model.data(model.index(0,2)).toInt()==2);
+    for(const auto& [expression,wanted]:std::vector<std::pair<const char*,int>>{{"SELECT Format()",450},{"SELECT Format(1,'0',1,1,1)",450},{"SELECT Format(1,Null)",94},{"SELECT Format(1,2)",13},{"SELECT Format(1,'0',8)",5},{"SELECT Format(1,'0',2,0)",3251},{"SELECT Format(#1/1/2004#,'ww',2,2)",3251},{"SELECT Format$(Null)",94}}) {
+        int actual=0;try {model.execute(db,expression);}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==wanted && model.rowCount()==0);
+    }
     model.execute(db,"SELECT Format$(#12/31/2003#,\"yyyy\"),Format$(#12/31/2003#,\"mm\"),Format(#12/31/2003#,\"dd\")");
     assert(model.data(model.index(0,0)).toString()=="2003" && model.data(model.index(0,1)).toString()=="12" && model.data(model.index(0,2)).toString()=="31");
     assert(model.data(model.index(0,1)).metaType().id()==QMetaType::QString);

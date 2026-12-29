@@ -1701,6 +1701,7 @@ private:
                     {"formatnumber",{{"Expression","NumDigitsAfterDecimal","IncludeLeadingDigit","UseParensForNegativeNumbers","GroupDigits"},1}},
                     {"formatcurrency",{{"Expression","NumDigitsAfterDecimal","IncludeLeadingDigit","UseParensForNegativeNumbers","GroupDigits"},1}},
                     {"formatpercent",{{"Expression","NumDigitsAfterDecimal","IncludeLeadingDigit","UseParensForNegativeNumbers","GroupDigits"},1}},
+                    {"format",{{"Expression","Format","FirstDayOfWeek","FirstWeekOfYear"},1}}, {"format$",{{"Expression","Format","FirstDayOfWeek","FirstWeekOfYear"},1}},
                     {"formatdatetime",{{"Date","NamedFormat"},1}},
                     {"monthname",{{"Month","Abbreviate"},1}},
                     {"weekdayname",{{"Weekday","Abbreviate","FirstDayOfWeek"},1}},
@@ -2050,11 +2051,20 @@ private:
                 if(!host_) return {};auto values=args;for(std::size_t i=0;i<values.size();++i) if(omitted[i]) values[i]=VbaValue::missing();const auto options=parseVbaNumericFormatOptions(values);return host_->formatNumericValue(values[0],word=="formatcurrency",options);
             }
             if (word=="format" || word=="format$") {
-                if (args.size()!=2) throw error("Format arguments unsupported",450);
+                if (args.empty() || args.size()>4 || omitted[0] || args[0].kind==VbaValue::Kind::Missing) throw error("Format requires Expression and up to three optional arguments",450);
                 if (!host_) return {};
-                if (args[1].kind==VbaValue::Kind::Null) throw error("Format mask is Null",94);
+                const bool defaultMask=args.size()<2 || omitted[1] || args[1].kind==VbaValue::Kind::Missing;
+                if (!defaultMask && args[1].kind==VbaValue::Kind::Null) throw error("Format mask is Null",94);
+                const auto option=[&](std::size_t index,int maximum) {
+                    if(index>=args.size() || omitted[index] || args[index].kind==VbaValue::Kind::Missing) return 1;
+                    const auto value=static_cast<int>(coerceVbaModuleValue(scalarVbaValue(args[index]),"long").asNumber());
+                    if(value==0) throw error("System calendar option requires regional reference",3251);
+                    if(value<1 || value>maximum) throw error("Invalid Format calendar option",5);
+                    return value;
+                };
+                const auto firstDay=option(2,7),firstWeek=option(3,3);
                 if(jetEval_ && word=="format" && args[0].kind==VbaValue::Kind::Null) return VbaValue::string("");
-                return host_->formatValue(args[0],args[1].asText(),word=="format$");
+                return host_->formatValue(args[0],defaultMask ? std::string{} : args[1].asText(),word=="format$",firstDay,firstWeek);
             }
             if(word=="filter") {
                 if(!host_) return {};
@@ -2804,7 +2814,7 @@ VbaNumericFormatOptions parseVbaNumericFormatOptions(const std::vector<VbaValue>
 VbaValue VbaHost::calendarName(bool,int,bool,int) {throw VbaRuntimeError(3251,"Calendar names require a locale-aware native host");}
 VbaValue VbaHost::formatNumericValue(const VbaValue&,bool,const VbaNumericFormatOptions&) {throw VbaRuntimeError(3251,"Numeric formatting requires a locale-aware native host");}
 bool VbaHost::isNumericText(std::string_view text) {try {(void)VbaValue::string(std::string(text)).asNumber();return true;}catch(...) {return false;}}
-VbaValue VbaHost::formatValue(const VbaValue&,std::string_view,bool) {
+VbaValue VbaHost::formatValue(const VbaValue&,std::string_view,bool,int,int) {
     throw VbaRuntimeError(438,"Format host adapter unavailable");
 }
 int VbaHost::messageBox(std::string_view prompt,int buttons,const std::optional<std::string>& title) {

@@ -270,7 +270,7 @@ void qbColor(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
 class ScalarStringHost final : public VbaHost {
 public:
     bool isNumericText(std::string_view text) override {return isAccessNumericText(text);}
-    VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult) override {return formatAccessValue(value,mask,stringResult);}
+    VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);}
     VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return accessCalendarName(month,number,abbreviated,firstDay);}
     VbaValue formatNumericValue(const VbaValue& value,bool currency,const VbaNumericFormatOptions& options) override {return formatAccessNumericValue(value,currency,options);}
     std::optional<std::string> field(std::string_view) override { throw VbaRuntimeError(3251,"SQL scalar has no form context"); }
@@ -389,7 +389,7 @@ void boundScalarSqlFunction(sqlite3_context* context,int count,sqlite3_value** a
             for(const auto& type:declared) if(!supported.contains(type)) throw VbaRuntimeError(3251,"Scalar SQL source type is unsupported");
         }
         if(dateComparison && declared!=QStringList{"DATETIME","DATETIME"}) throw VbaRuntimeError(450,"Date comparison requires two proven Date operands");
-        if(builtin=="Format" || builtin=="Format$") {
+        if(arguments>=2 && (builtin=="Format" || builtin=="Format$")) {
             if(native.type(args[offset+1])==SQLITE_NULL) throw VbaRuntimeError(94,"Format mask is Null");
             if(native.type(args[offset+1])!=SQLITE_TEXT) throw VbaRuntimeError(13,"Format mask requires text");
         }
@@ -1081,8 +1081,8 @@ void formatDate(sqlite3_context* context,sqlite3_value** args,bool stringResult)
     } catch (const VbaRuntimeError& error) { functionError(context,error); }
       catch (...) { native.error(context,"Jet date format failed",-1); }
 }
-void format_format_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Format",2,2,true);}
-void format_format_string_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Format$",2,2,true);}
+void format_format_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Format",1,4,true);}
+void format_format_string_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Format$",1,4,true);}
 void format_formatnumber_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"FormatNumber",1,5,true);}
 void format_formatcurrency_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"FormatCurrency",1,5,true);}
 void format_formatpercent_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"FormatPercent",1,5,true);}
@@ -1091,8 +1091,8 @@ void formatNumber(sqlite3_context* context,int count,sqlite3_value** args) noexc
 void formatCurrency(sqlite3_context* context,int count,sqlite3_value** args) noexcept {scalarBuiltinFunction(context,count,args,"FormatCurrency",1,5);}
 void formatPercent(sqlite3_context* context,int count,sqlite3_value** args) noexcept {scalarBuiltinFunction(context,count,args,"FormatPercent",1,5);}
 void formatDateTime(sqlite3_context* context,int count,sqlite3_value** args) noexcept {scalarBuiltinFunction(context,count,args,"FormatDateTime",1,2);}
-void formatString(sqlite3_context* context,int,sqlite3_value** args) noexcept { formatDate(context,args,true); }
-void formatVariant(sqlite3_context* context,int,sqlite3_value** args) noexcept { formatDate(context,args,false); }
+void formatString(sqlite3_context* context,int count,sqlite3_value** args) noexcept { if(count==2) formatDate(context,args,true); else boundScalarSqlFunction(context,count,args,"Format$",1,4,false); }
+void formatVariant(sqlite3_context* context,int count,sqlite3_value** args) noexcept { if(count==2) formatDate(context,args,false); else boundScalarSqlFunction(context,count,args,"Format",1,4,false); }
 // aggregate_context supplies zeroed storage. Each group retains one copied value;
 // no pointers into the temporary SQLite argument storage outlive a step callback.
 struct AggregateState { sqlite3_value* value; bool failed; };
@@ -1562,8 +1562,8 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_formatcurrency_typed",-1,&format_formatcurrency_typed,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_formatpercent_typed",-1,&format_formatpercent_typed,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_formatdatetime_typed",-1,&format_formatdatetime_typed,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
-    ensure("linaccess_jet_format_string",2,&formatString,nullptr,nullptr);
-    ensure("linaccess_jet_format",2,&formatVariant,nullptr,nullptr);
+    ensure("linaccess_jet_format_string",-1,&formatString,nullptr,nullptr);
+    ensure("linaccess_jet_format",-1,&formatVariant,nullptr,nullptr);
     ensure("linaccess_jet_formatnumber",-1,&formatNumber,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_formatcurrency",-1,&formatCurrency,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);
     ensure("linaccess_jet_formatpercent",-1,&formatPercent,nullptr,nullptr,SQLITE_UTF8|SQLITE_INNOCUOUS);

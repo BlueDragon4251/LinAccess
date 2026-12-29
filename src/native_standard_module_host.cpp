@@ -65,7 +65,7 @@ int NativeStandardModuleHost::compareStrings(std::string_view a,std::string_view
     }
 bool NativeStandardModuleHost::isNumericText(std::string_view text){return isAccessNumericText(text);}
 VbaValue NativeStandardModuleHost::calendarName(bool month,int number,bool abbreviated,int firstDay){check();return accessCalendarName(month,number,abbreviated,firstDay);}
-VbaValue NativeStandardModuleHost::formatValue(const VbaValue& value,std::string_view mask,bool stringResult){return formatAccessValue(value,mask,stringResult);}
+VbaValue NativeStandardModuleHost::formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek){return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);}
 VbaValue NativeStandardModuleHost::formatNumericValue(const VbaValue& value,bool currency,const VbaNumericFormatOptions& options){return formatAccessNumericValue(value,currency,options);}
 void NativeStandardModuleHost::message(std::string_view value){(void)messageBox(value,0,std::nullopt);}
 int NativeStandardModuleHost::messageBox(std::string_view prompt,int buttons,const std::optional<std::string>& title){check();const auto result=nativeModuleMessageBox(owner_,prompt,buttons,title);check();return result;}

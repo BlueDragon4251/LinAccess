@@ -87,7 +87,7 @@ public:
     virtual void setField(std::string_view name, std::optional<std::string> value) = 0;
     virtual int compareStrings(std::string_view left,std::string_view right,VbaCompareMode mode);
     virtual VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay);
-    virtual VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult);
+    virtual VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay=1,int firstWeek=1);
     virtual VbaValue formatNumericValue(const VbaValue& value,bool currency,const VbaNumericFormatOptions& options);
     virtual bool isNumericText(std::string_view text);
     virtual VbaEnumAliases projectEnumAliases() { return {}; }

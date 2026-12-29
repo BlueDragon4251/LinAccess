@@ -42,6 +42,22 @@ Parts dateParts(const VbaValue& value) {
 }
 std::int64_t floorWeeks(std::int64_t days) { auto weeks=days/7; if(days%7<0) --weeks; return weeks; }
 }
+int vbaCalendarWeek(int year,int month,int day,int firstDay,int firstWeek) {
+    if(firstDay==0 || firstWeek==0) throw VbaRuntimeError(3251,"System calendar week options require regional reference");
+    if(firstDay<1 || firstDay>7 || firstWeek<1 || firstWeek>3) throw VbaRuntimeError(5,"Invalid calendar week option");
+    using namespace std::chrono;
+    const auto january=sys_days(std::chrono::year(year)/January/1);
+    const auto date=sys_days(std::chrono::year(year)/std::chrono::month(month)/std::chrono::day(day));
+    const int offset=(static_cast<int>(weekday(january).c_encoding())+7-(firstDay-1))%7;
+    if(firstWeek==1) return static_cast<int>((date-january).count()+offset)/7+1;
+    // Access/VBA historically has an OLE Automation year-boundary week bug.
+    // Interior weeks follow the documented four-day/full-week rules; do not
+    // claim a Windows result for either edge until an Access 11 oracle exists.
+    const auto nextJanuary=sys_days(std::chrono::year(year+1)/January/1);
+    if(date-january<days(7) || nextJanuary-date<=days(7)) throw VbaRuntimeError(3251,"Non-default calendar year-boundary week requires Access reference");
+    const auto start=january-days(offset)+days((firstWeek==2 ? offset>3 : offset!=0) ? 7 : 0);
+    return static_cast<int>((date-start).count()/7+1);
+}
 VbaValue vbaDateValue(const VbaValue& input) {
     const auto value=scalarVbaValue(input);
     if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Invalid Null Date conversion");
@@ -165,9 +181,7 @@ VbaValue vbaCalendarFunction(std::string_view name,const std::vector<VbaValue>& 
         else if(interval=="d") result=date.day;
         else if(interval=="w") result=(static_cast<int>(std::chrono::weekday(date.date).c_encoding())+7-(firstDay-1))%7+1;
         else if(interval=="ww") {
-            if(firstWeek!=1) throw VbaRuntimeError(3251,"Non-default first-week DatePart is not validated");
-            const auto offset=(static_cast<int>(std::chrono::weekday(january).c_encoding())+7-(firstDay-1))%7;
-            result=(dayOfYear-1+offset)/7+1;
+            result=vbaCalendarWeek(date.year,date.month,date.day,firstDay,firstWeek);
         } else if(interval=="h") result=date.hour;
         else if(interval=="n") result=date.minute;
         else if(interval=="s") result=date.second;

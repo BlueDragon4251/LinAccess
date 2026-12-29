@@ -163,3 +163,34 @@ Dies ist ausdrücklich kein neu beobachteter Windows-Formatwert.
 Berechnete TEXT-Projektionen liefern tatsächliche Text-Variants. Ohne
 nachgewiesene Jet-Textlänge bzw. Text/Memo-Deklaration bleibt DAO Fields.Type
 hier ausdrücklich3251; daraus wird kein dbText-/dbMemo-Typ geraten.
+
+## Optional Format arguments and explicit calendar settings (Access 2003)
+
+Native `Format` / `Format$` now accept the optional mask and the explicit
+first-day/first-week arguments, including reordered named VBA arguments and
+omitted positions through the existing argument binder. Omitting the mask (or
+passing an empty string) uses the existing locale-aware General Number policy
+for numeric/Decimal/Currency values without adding a positive-sign space,
+General Date for a proven Date, and text unchanged. Empty follows the empty
+string path. Existing Variant Null, Format$ Null and observed Access Eval Null
+behavior are retained. Other default subtypes remain explicit unsupported
+cases. Explicit nonempty masks keep the existing formatter and exact numeric
+paths. SQL accepts one through four positional arguments in both typed and
+untyped routes; the existing two-argument path remains unchanged for existing
+nonempty masks and preserves unproven SQLite int64 as exact Decimal. SQL still
+rejects a Null/non-text mask rather than treating it as missing.
+
+`w` uses the explicitly selected first weekday, and `ww` shares the Gregorian
+calendar week calculation with `DatePart`. Week 1 containing January 1 retains
+the previous result, including non-default first weekdays. The documented
+first-four-day and first-full-week rules now work for dates outside the first
+and last seven days of the year. At those edges the new non-default week paths
+refuse with 3251: historical VBA/OLE Automation has a documented year-boundary
+bug and its actual Access 11 result is not yet a reference observation. Invalid
+options reject with 5; system/NLS options (0) remain explicit 3251. No claim is
+made about Hijri calendars, full regional/Windows formatting, or the remaining
+DateDiff week options. Existing noncalendar formats do not depend on these
+week calculations.
+
+Reference: [MS-VBAL Format](https://learn.microsoft.com/en-us/openspecs/microsoft_general_purpose_programming_languages/ms-vbal/c2022d53-37dc-4597-8321-728e385afc92),
+[DatePart](https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/datepart-function).

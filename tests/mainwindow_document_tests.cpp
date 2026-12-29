@@ -6563,6 +6563,12 @@ Me.Tag=FormatNumber(GroupDigits:=vbFalse,Expression:=CDec("1234.5"),NumDigitsAft
 If FormatPercent(Expression:=CCur("-0.00125"),NumDigitsAfterDecimal:=2,IncludeLeadingDigit:=vbFalse,UseParensForNegativeNumbers:=vbTrue,GroupDigits:=vbFalse)<>"(,12%)" Then Err.Raise 5
 If VBA.FormatPercent(CCur("0.125"),,vbUseDefault)<>"12,50%" Then Err.Raise 5
 If Format(CCur("0.125"),"Percent")<>"12,50%" Then Err.Raise 5
+If Format$(FirstWeekOfYear:=vbFirstFullWeek,Expression:=#1/12/2004#,Format:="w/ww",FirstDayOfWeek:=vbMonday)<>"1/2" Then Err.Raise 5
+If VBA.Format(#1/12/2004#,"ww",vbMonday,vbFirstFourDays)<>"3" Then Err.Raise 5
+If Format(Expression:=CDec("9007199254740993.125"))<>"9007199254740993,125" Then Err.Raise 5
+If Format$("001,25",)<>"001,25" Then Err.Raise 5
+If Format$(CDate(0.75))<>"18:00:00" Then Err.Raise 5
+If DatePart("ww",#1/12/2004#,vbMonday,vbFirstFullWeek)<>2 Then Err.Raise 5
 If FormatDateTime(Date:=#12/31/2003 18:05:06#,NamedFormat:=vbLongTime)<>"18:05:06" Then Err.Raise 5
 If VBA.FormatDateTime(CDate(0.75),)<>"18:00:00" Then Err.Raise 5
 If FormatDateTime(#12/31/2003 18:05:06#,vbShortTime)<>"18:05" Then Err.Raise 5

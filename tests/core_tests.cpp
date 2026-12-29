@@ -1214,6 +1214,8 @@ void testCalendarFunctions() {
     assert(eval(R"(DateDiff("w","2024-01-01","2024-01-07"))").asNumber()==0);
     assert(eval(R"(DateDiff("ww","2024-03-02","2024-03-03",vbMonday))").asNumber()==0);
     assert(eval(R"(DateDiff("ww","2024-03-02","2024-03-03",,vbFirstJan1))").asNumber()==1);
+    assert(eval(R"(DatePart("ww","2004-01-12",vbMonday,vbFirstFourDays))").asNumber()==3);
+    assert(eval(R"(DatePart("ww","2004-01-12",vbMonday,vbFirstFullWeek))").asNumber()==2);
     assert(eval("DatePart(\"m\",Null)").kind==VbaValue::Kind::Null);
     assert(eval("Year(Null)").kind==VbaValue::Kind::Null && eval("Weekday(Null)").kind==VbaValue::Kind::Null);
     for(const auto& [source,wanted]:std::vector<std::pair<std::string,int>>{
