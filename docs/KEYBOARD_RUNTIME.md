@@ -344,3 +344,50 @@ Button follow-up packaging: Debian payload/permissions/Build-ID/pinned SQLite
 and all four original fixture hashes pass. Full desktop suite last passed on
 the preceding TextBox commit; final button changes passed targeted GUI/layout
 2/2 (11.23 s). The test target inventory remains 48, fixed work catalog 456.
+
+### Live mouse event bindings and standalone button movement
+
+In native Form view, `OnMouseDown`, `OnMouseUp` and `OnMouseMove` are now
+readable/writable String properties on the supported TextBox, CommandButton,
+ToggleButton, standalone CheckBox and standalone OptionButton controls. An
+empty binding disables only that event; the existing event-binding validator
+accepts a procedure, macro or expression. A fresh binding is read once per
+actual event. Thus changing OnMouseUp in MouseDown affects the subsequent
+release, rather than rerunning or replacing the current handler. The existing
+record-context restrictions (linked, closing or reentrant record command)
+remain explicit. Runtime changes do not rewrite the saved form definition.
+Setting OnMouseMove enables native mouse tracking; clearing restores the
+widget's prior tracking setting.
+
+The supported standalone buttons now dispatch genuine MouseMove through their
+actual Qt widget with the same Integer Button/Shift and Single coordinate
+arguments as TextBoxes. The native button's normal movement/pressed behavior
+is retained; the callback does not fabricate movement or change a record.
+Native authoring retains declared MouseMove procedures on these supported
+controls, including generated action buttons. Previously supported down/up and
+click ordering and double-click guard are retained.
+
+This scope does not claim form/section/canvas motion, attached labels,
+combo/list viewport events, option-group member events, mouse capture across
+controls, right-click macro cancellation, Windows DPI tuning or the Access 11
+full event-order oracle. Unsupported controls refuse the dynamic property
+rather than silently accepting a nonfunctional binding.
+
+Access 2003 references: [MouseDown](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211416(v=office.11)),
+[MouseUp](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211421(v=office.11)),
+[MouseMove](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211419(v=office.11)),
+[OnMouseDown property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa213958(v=office.11)) and
+[OnMouseUp property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa213960(v=office.11)).
+
+Native regression coverage extends the existing form-event suite with actual
+VBA-driven enable/disable, changed release binding, Null/unsupported-control
+refusal, reopening unchanged saved layout, exact SQL event order and unchanged
+record data. Mouse movement on a standalone CheckBox, OptionButton and
+ToggleButton checks the real native widget, typed arguments and unchanged
+checked states. The existing authored-form case now checks actual standalone
+CommandButton and generated Save-button MouseMove bindings, while preserving
+the TextBox, silent control, error and close cases. Fresh Release production
+libraries, the complete `testFormEvents()` function and the exact authored
+mouse exercise run locally offscreen; all pass. Core tests pass and all four
+historical fixture hashes are unchanged. The full CI matrix remains separate;
+no new test target or broad catalogue completion is claimed.

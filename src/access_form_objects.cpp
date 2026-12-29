@@ -94,6 +94,18 @@ QString eventBindingValue(const QString& property,const linaccess::VbaValue& val
     const auto binding=text(linaccess::coerceVbaModuleValue(scalar,"string").asText());
     return linaccess::nativeEventOverrides(QJsonObject{{property,binding}},QStringList{property}).value(property);
 }
+bool dynamicMouseBinding(const QString& key) {
+    return key=="onmousedown" || key=="onmouseup" || key=="onmousemove";
+}
+QString mouseBindingProperty(const QString& key) {
+    return key=="onmousedown" ? "OnMouseDown" : key=="onmouseup" ? "OnMouseUp" : "OnMouseMove";
+}
+const char* mouseWidgetProperty(const QString& key) {
+    return key=="onmousedown" ? "la_access_mousedown" : key=="onmouseup" ? "la_access_mouseup" : "la_access_mousemove";
+}
+QString& mouseDefinitionBinding(linaccess::AccessVisualControl& definition,const QString& key) {
+    return key=="onmousedown" ? definition.onMouseDown : key=="onmouseup" ? definition.onMouseUp : definition.onMouseMove;
+}
 bool dynamicDblClickControl(const linaccess::AccessVisualControl& definition) {
     return definition.optionGroupIndex<0&&(definition.type=="TextBox"||definition.type=="ListBox"||definition.type=="CommandButton"||definition.type=="Label");
 }
@@ -219,6 +231,12 @@ public:
             const auto row=listRowIndex(args[0],list->rowCount());
             if(key=="selected") return linaccess::VbaValue::logical(list->rowSelected(row));
             return linaccess::qtFieldValue(list->boundData(row),widget->property("la_row_bound_type").toString());
+        }
+        if(dynamicMouseBinding(key)) {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"Mouse event binding takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form || !widget->property("la_access_mouse_supported").toBool())
+                throw linaccess::VbaRuntimeError(438,"Mouse event binding requires a supported form control");
+            return linaccess::VbaValue::string(bytes(widget->property(mouseWidgetProperty(key)).toString()));
         }
         if(key=="ondblclick") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnDblClick takes no arguments");
@@ -694,6 +712,22 @@ public:
         if (key=="validationrule" || key=="validationtext") {
             (void)validationDefinition();
             throw linaccess::VbaRuntimeError(383,"Imported control validation properties are read-only");
+        }
+        if(dynamicMouseBinding(key)) {
+            const QPointer<QWidget> initial(widget);
+            const auto binding=eventBindingValue(mouseBindingProperty(key),value);
+            auto& current=checked();widget=control();
+            if(widget!=initial||current.layout_.kind!=linaccess::AccessDocumentKind::Form||!widget->property("la_access_mouse_supported").toBool())
+                throw linaccess::VbaRuntimeError(438,"Mouse event binding requires an available supported form control");
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)
+                throw linaccess::VbaRuntimeError(3251,"Mouse event binding cannot change in the current record context");
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.optionGroupIndex<0) {
+                mouseDefinitionBinding(definition,key)=binding;
+                widget->setProperty(mouseWidgetProperty(key),binding);
+                if(key=="onmousemove")widget->setMouseTracking(!binding.isEmpty()||widget->property("la_access_mouse_tracking_default").toBool());
+                return;
+            }
+            throw linaccess::VbaRuntimeError(438,"Mouse event definition unavailable");
         }
         if(key=="ondblclick") {
             const QPointer<QWidget> initial(widget);

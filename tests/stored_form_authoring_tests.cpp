@@ -217,7 +217,12 @@ Private Sub Extra_MouseMove(Button As Integer, Shift As Integer, X As Single, Y 
 Me.Tag="extra"
 End Sub
 Private Sub Other_MouseMove(Button As Integer, Shift As Integer, X As Single, Y As Single)
-Me.Tag="unexpected"
+If VarType(Button)<>2 Or VarType(Shift)<>2 Or VarType(X)<>4 Or VarType(Y)<>4 Then Err.Raise 13
+Me.Tag="button:" & CStr(Button) & ":" & CStr(Shift) & ":" & CStr(X) & ":" & CStr(Y)
+End Sub
+Private Sub btnSpeichern_MouseMove(Button As Integer, Shift As Integer, X As Single, Y As Single)
+If Button<>0 Or Shift<>1 Or X<>45 Or Y<>60 Then Err.Raise 5
+Me.Tag="generated-save-move"
 End Sub
 )VBA";
     const auto stored=linaccess::nativeStoredForm("Mouse Move Form",{
@@ -235,7 +240,7 @@ End Sub
     QMap<QString,QString> bindings;
     for(const auto& control:imported.controls) bindings.insert(control.name,control.onMouseMove);
     assert(bindings.value("first")=="[Event Procedure]" && bindings.value("second value")=="=RememberMove()");
-    assert(bindings.value("Extra")=="[Event Procedure]" && bindings.value("Silent").isEmpty() && bindings.value("Other").isEmpty());
+    assert(bindings.value("Extra")=="[Event Procedure]" && bindings.value("Silent").isEmpty() && bindings.value("Other")=="[Event Procedure]" && bindings.value("btnSpeichern")=="[Event Procedure]");
 
     QPointer<AccessFormPreview> form=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored.name,stored.layout,stored.code,db);
     assert(form);
@@ -243,9 +248,9 @@ End Sub
     auto* second=form->findChild<QLineEdit*>("access-control-second value");
     auto* extra=form->findChild<QLineEdit*>("access-control-Extra");
     auto* silent=form->findChild<QLineEdit*>("access-control-Silent");
-    auto* other=form->findChild<QPushButton*>("access-control-Other");
+    auto* other=form->findChild<QPushButton*>("access-control-Other");auto* save=form->findChild<QPushButton*>("access-control-btnSpeichern");
     assert(first && first->hasMouseTracking() && second && second->hasMouseTracking());
-    assert(extra && extra->hasMouseTracking() && silent && other);
+    assert(extra && extra->hasMouseTracking() && silent && other && other->hasMouseTracking() && save && save->hasMouseTracking());
     const auto move=[](QWidget* widget,QPointF position,Qt::MouseButtons buttons=Qt::NoButton,
         Qt::KeyboardModifiers modifiers=Qt::NoModifier) {
         QMouseEvent event(QEvent::MouseMove,position,QPointF(widget->mapToGlobal(position.toPoint())),Qt::NoButton,buttons,modifiers);
@@ -260,8 +265,11 @@ End Sub
     move(first,{4,3},Qt::LeftButton|Qt::RightButton|Qt::MiddleButton,Qt::ShiftModifier|Qt::ControlModifier|Qt::AltModifier);
     assert(tag()=="7:7:60:45" && !form->hasUnsavedChanges() && first->text()=="before");
     move(silent,{3,4},Qt::LeftButton);
-    move(other,{3,4},Qt::LeftButton);
-    assert(tag()=="7:7:60:45" && !form->eventResult("control:Silent:MouseMove") && !form->eventResult("control:Other:MouseMove"));
+    assert(tag()=="7:7:60:45" && !form->eventResult("control:Silent:MouseMove"));
+    move(other,{3,4},Qt::LeftButton,Qt::ControlModifier);
+    assert(tag()=="button:1:2:45:60" && form->eventResult("control:Other:MouseMove")->status==VbaExecutionStatus::Completed);
+    move(save,{3,4},Qt::NoButton,Qt::ShiftModifier);
+    assert(tag()=="generated-save-move" && form->eventResult("control:btnSpeichern:MouseMove")->status==VbaExecutionStatus::Completed && !form->hasUnsavedChanges());
     move(first,{4,3},Qt::ExtraButton1);
     assert(form->eventResult(firstEvent)->status==VbaExecutionStatus::Unsupported && form->eventResult(firstEvent)->errorNumber==3251);
     move(first,{5,3});

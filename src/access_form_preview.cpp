@@ -433,6 +433,12 @@ protected:
         doublePress_=true; Button::mouseDoubleClickEvent(event);
         if(alive) doublePress_=false;
     }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        const QPointer<Button> alive(this);
+        const auto callback=this->hasMouseTracking() ? mouse : NativeMouseHandler{};
+        Button::mouseMoveEvent(event);
+        if(alive && callback) (void)callback(event,NativeMousePhase::Move);
+    }
 private:
     bool doublePress_{};
 };
@@ -2848,14 +2854,29 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         widget->setObjectName("access-control-" + control.name);
         widget->setProperty("la_access_tag",control.tag);
         auto* mouseEditor=dynamic_cast<AccessTextBox*>(widget);
-        const auto mouseMoveBinding=mouseEditor && layout_.kind==linaccess::AccessDocumentKind::Form ? control.onMouseMove : QString{};
-        if(!control.onMouseDown.isEmpty() || !control.onMouseUp.isEmpty() || !mouseMoveBinding.isEmpty()) {
-            NativeMouseHandler handler=[this,name=control.name,down=control.onMouseDown,up=control.onMouseUp,move=mouseMoveBinding](QMouseEvent* event,NativeMousePhase phase) {
-                    if(!opened_ || closed_ || openCancelled_ || loading_ || layout_.kind!=linaccess::AccessDocumentKind::Form) return false;
+        auto* mouseButton=dynamic_cast<AccessPushButton*>(widget);
+        auto* mouseCheck=dynamic_cast<AccessCheckBox*>(widget);
+        auto* mouseRadio=dynamic_cast<AccessRadioButton*>(widget);
+        // Install live dispatch on supported native controls even if the
+        // current binding is empty; Access OnMouse* can change in Form view.
+        if(layout_.kind==linaccess::AccessDocumentKind::Form && control.optionGroupIndex<0
+            && (mouseEditor || mouseButton || mouseCheck || mouseRadio)) {
+            widget->setProperty("la_access_mouse_supported",true);
+            widget->setProperty("la_access_mousedown",control.onMouseDown);
+            widget->setProperty("la_access_mouseup",control.onMouseUp);
+            widget->setProperty("la_access_mousemove",control.onMouseMove);
+            widget->setProperty("la_access_mouse_tracking_default",widget->hasMouseTracking());
+            if(!control.onMouseMove.isEmpty()) widget->setMouseTracking(true);
+            const QPointer<QWidget> receiver(widget);
+            NativeMouseHandler handler=[this,name=control.name,receiver](QMouseEvent* event,NativeMousePhase phase) {
+                    if(!receiver) return false;
                     const bool moving=phase==NativeMousePhase::Move;
                     const bool pressed=phase==NativeMousePhase::Down;
-                    const auto& binding=moving ? move : pressed ? down : up;
+                    // Read a fresh binding exactly once, before running VBA;
+                    // changes during a handler affect later events only.
+                    const auto binding=receiver->property(moving ? "la_access_mousemove" : pressed ? "la_access_mousedown" : "la_access_mouseup").toString();
                     if(binding.isEmpty()) return true;
+                    if(!opened_ || closed_ || openCancelled_ || loading_ || layout_.kind!=linaccess::AccessDocumentKind::Form) return false;
                     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
                     const QString suffix=moving ? "MouseMove" : pressed ? "MouseDown" : "MouseUp";
                     linaccess::VbaExecutionResult result;
@@ -2880,15 +2901,10 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                     } else result=runControlBinding(name,suffix,binding);
                     return !failed(result) && !closed_ && !openCancelled_;
                 };
-            if(mouseEditor) {
-                mouseEditor->mouse=std::move(handler);
-                if(!mouseMoveBinding.isEmpty()) mouseEditor->setMouseTracking(true);
-            }
-            else if(control.optionGroupIndex<0) {
-                if(auto* button=dynamic_cast<AccessPushButton*>(widget)) button->mouse=std::move(handler);
-                else if(auto* checkbox=dynamic_cast<AccessCheckBox*>(widget)) checkbox->mouse=std::move(handler);
-                else if(auto* radio=dynamic_cast<AccessRadioButton*>(widget)) radio->mouse=std::move(handler);
-            }
+            if(mouseEditor) mouseEditor->mouse=std::move(handler);
+            else if(mouseButton) mouseButton->mouse=std::move(handler);
+            else if(mouseCheck) mouseCheck->mouse=std::move(handler);
+            else if(mouseRadio) mouseRadio->mouse=std::move(handler);
         }
         if (!dynamic_cast<AccessFormPreview*>(widget)) widget->installEventFilter(this);
         if (auto* combo=qobject_cast<QComboBox*>(widget); combo && combo->isEditable()) combo->lineEdit()->installEventFilter(this);

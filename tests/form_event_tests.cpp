@@ -25,6 +25,7 @@
 #include <QPushButton>
 #include <QSqlQuery>
 #include <QTest>
+#include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QMessageBox>
 #include <QTimer>
@@ -48,6 +49,7 @@ void testFormCycle();
 void testCycleClose();
 void testControlFonts();
 void testAllowEdits();
+void testDynamicMouseBindings();
 void testCheckboxClose();
 void testControlDefaults();
 void testCalendarControlDefaults();
@@ -71,6 +73,7 @@ void testFormEvents() {
     testCycleClose();
     testControlFonts();
     testAllowEdits();
+    testDynamicMouseBindings();
     testCheckboxClose();
     testControlDefaults();
     testCalendarControlDefaults();
@@ -1864,6 +1867,154 @@ void testOriginalControlFonts(const QDir& directory,const QJsonArray& objects) {
         if (forms && reports) break;
     }
     assert(forms==1 && reports==1);
+}
+
+void testDynamicMouseBindings() {
+    using linaccess::VbaValue;
+    using linaccess::VbaExecutionStatus;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dynamic-mouse-bindings");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY, value TEXT)"));
+    assert(sql.exec("INSERT INTO records VALUES (1,'unchanged')"));assert(sql.exec("CREATE TABLE trace(event TEXT)"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="records"
+Width =4000
+Begin Section
+Height =3000
+Begin TextBox
+Name ="editor"
+ControlSource ="value"
+Width =1500
+Height =400
+OnMouseDown ="[Event Procedure]"
+End
+Begin CommandButton
+Name ="action"
+Caption ="Action"
+Top =500
+Width =1500
+Height =420
+OnClick ="[Event Procedure]"
+End
+Begin TextBox
+Name ="silent"
+Top =1000
+Width =1200
+Height =400
+End
+Begin Label
+Name ="caption"
+Caption ="Label"
+Left =2000
+Width =1000
+Height =400
+End
+Begin CheckBox
+Name ="checkProbe"
+Top =1500
+Width =1000
+Height =400
+End
+Begin OptionButton
+Name ="radioProbe"
+Top =2000
+Width =1000
+Height =400
+End
+Begin ToggleButton
+Name ="toggleProbe"
+Top =2500
+Width =1000
+Height =400
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Configure()
+If Me!editor.OnMouseDown<>"[Event Procedure]" Or Me!action.OnMouseMove<>"" Then Err.Raise 5
+Me!editor.OnMouseDown=""
+Me!editor.OnMouseUp="[Event Procedure]"
+Me!action.OnMouseDown="[Event Procedure]"
+Me!action.OnMouseUp="[Event Procedure]"
+Me!action.OnMouseMove="[Event Procedure]"
+Me!silent.OnMouseMove="=RememberSilent()"
+If Me!editor.OnMouseDown<>"" Or Me!action.OnMouseMove<>"[Event Procedure]" Then Err.Raise 5
+End Sub
+Sub DisableBindings()
+Me!editor.OnMouseUp=""
+Me!action.OnMouseDown=""
+Me!action.OnMouseUp=""
+Me!action.OnMouseMove=""
+Me!silent.OnMouseMove=""
+End Sub
+Sub editor_MouseDown(Button As Integer, Shift As Integer, X As Single, Y As Single)
+CurrentDb.Execute "INSERT INTO trace VALUES('editor-down')"
+End Sub
+Sub editor_MouseUp(Button As Integer, Shift As Integer, X As Single, Y As Single)
+CurrentDb.Execute "INSERT INTO trace VALUES('editor-up')"
+End Sub
+Sub action_MouseDown(Button As Integer, Shift As Integer, X As Single, Y As Single)
+If VarType(Button)<>2 Or VarType(Shift)<>2 Or VarType(X)<>4 Or VarType(Y)<>4 Then Err.Raise 13
+CurrentDb.Execute "INSERT INTO trace VALUES('action-down')"
+Me!action.OnMouseUp="=RememberUp()"
+End Sub
+Sub action_MouseUp(Button As Integer, Shift As Integer, X As Single, Y As Single)
+CurrentDb.Execute "INSERT INTO trace VALUES('old-up')"
+End Sub
+Function RememberUp()
+CurrentDb.Execute "INSERT INTO trace VALUES('new-up')"
+End Function
+Function RememberSilent()
+CurrentDb.Execute "INSERT INTO trace VALUES('silent-move')"
+End Function
+Sub action_MouseMove(Button As Integer, Shift As Integer, X As Single, Y As Single)
+If VarType(Button)<>2 Or VarType(Shift)<>2 Or VarType(X)<>4 Or VarType(Y)<>4 Then Err.Raise 13
+CurrentDb.Execute "INSERT INTO trace VALUES('move:" & CStr(Button) & ":" & CStr(Shift) & ":" & CStr(X) & ":" & CStr(Y) & "')"
+End Sub
+Sub action_Click()
+CurrentDb.Execute "INSERT INTO trace VALUES('click')"
+End Sub
+Sub ConfigureVariants()
+Me!checkProbe.OnMouseMove="[Event Procedure]"
+Me!radioProbe.OnMouseMove="[Event Procedure]"
+Me!toggleProbe.OnMouseMove="[Event Procedure]"
+End Sub
+Sub checkProbe_MouseMove(Button As Integer, Shift As Integer, X As Single, Y As Single)
+If Button<>4 Or Shift<>4 Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO trace VALUES('check-move')"
+End Sub
+Sub radioProbe_MouseMove(Button As Integer, Shift As Integer, X As Single, Y As Single)
+If VarType(X)<>4 Or X<>45 Or Y<>60 Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO trace VALUES('radio-move')"
+End Sub
+Sub toggleProbe_MouseMove(Button As Integer, Shift As Integer, X As Single, Y As Single)
+CurrentDb.Execute "INSERT INTO trace VALUES('toggle-move')"
+End Sub
+)VBA";
+    AccessFormPreview form("dynamic mouse",source,code,db);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto* editor=form.findChild<QLineEdit*>("access-control-editor");auto* action=form.findChild<QPushButton*>("access-control-action");auto* silent=form.findChild<QLineEdit*>("access-control-silent");assert(editor&&action&&silent);
+    const auto root=makePreviewFormObject(form);const auto button=root->objectMember("action",{}).object;assert(button);
+    const auto trace=[&] {assert(sql.exec("SELECT group_concat(event,'|') FROM (SELECT event FROM trace ORDER BY rowid)")&&sql.next());const auto value=sql.value(0).toString();sql.finish();return value;};
+    const auto move=[](QWidget* target,QPointF position,Qt::MouseButtons buttons=Qt::NoButton,Qt::KeyboardModifiers modifiers=Qt::NoModifier) {
+        QMouseEvent event(QEvent::MouseMove,position,QPointF(target->mapToGlobal(position.toPoint())),Qt::NoButton,buttons,modifiers);QApplication::sendEvent(target,&event);
+    };
+    QTest::mouseClick(editor,Qt::LeftButton);move(action,{4,3});assert(trace()=="editor-down");
+    std::vector<VbaValue> args;auto result=form.executeProcedure("Configure",args);assert(result.status==VbaExecutionStatus::Completed&&action->hasMouseTracking()&&silent->hasMouseTracking());
+    int failure=0;try{button->assign("OnMouseMove",VbaValue{});}catch(const linaccess::VbaRuntimeError& error){failure=error.number;}assert(failure==94&&button->member("OnMouseMove",{}).asText()=="[Event Procedure]");
+    const auto label=root->objectItem("caption").object;assert(label);failure=0;try{label->assign("OnMouseMove",VbaValue::string("[Event Procedure]"));}catch(const linaccess::VbaRuntimeError& error){failure=error.number;}assert(failure==438);
+    QTest::mouseClick(editor,Qt::LeftButton);move(action,{4,3},Qt::NoButton,Qt::ShiftModifier|Qt::ControlModifier);move(silent,{3,4});QTest::mouseClick(action,Qt::LeftButton,Qt::NoModifier,QPoint(4,3));
+    assert(trace()=="editor-down|editor-up|move:0:3:60:45|silent-move|action-down|new-up|click");assert(button->member("OnMouseUp",{}).asText()=="=RememberUp()");
+    result=form.executeProcedure("DisableBindings",args);assert(result.status==VbaExecutionStatus::Completed);
+    move(action,{4,3});move(silent,{3,4});QTest::mouseClick(editor,Qt::LeftButton);QTest::mouseClick(action,Qt::LeftButton,Qt::NoModifier,QPoint(4,3));
+    assert(trace()=="editor-down|editor-up|move:0:3:60:45|silent-move|action-down|new-up|click|click");assert(editor->text()=="unchanged"&&!form.hasUnsavedChanges());
+    auto* check=form.findChild<QCheckBox*>("access-control-checkProbe");auto* radio=form.findChild<QCheckBox*>("access-control-radioProbe");auto* toggle=form.findChild<QPushButton*>("access-control-toggleProbe");assert(check&&radio&&toggle);
+    const bool checkState=check->isChecked(),radioState=radio->isChecked(),toggleState=toggle->isChecked();
+    result=form.executeProcedure("ConfigureVariants",args);assert(result.status==VbaExecutionStatus::Completed&&check->hasMouseTracking()&&radio->hasMouseTracking()&&toggle->hasMouseTracking());
+    move(check,{3,4},Qt::MiddleButton,Qt::AltModifier);move(radio,{3,4});move(toggle,{3,4});
+    assert(trace()=="editor-down|editor-up|move:0:3:60:45|silent-move|action-down|new-up|click|click|check-move|radio-move|toggle-move");
+    assert(check->isChecked()==checkState&&radio->isChecked()==radioState&&toggle->isChecked()==toggleState&&!form.hasUnsavedChanges());
+    assert(sql.exec("SELECT value FROM records")&&sql.next()&&sql.value(0).toString()=="unchanged");sql.finish();assert(form.close());
+    AccessFormPreview reopened("dynamic mouse reopened",source,code,db);const auto reopenedRoot=makePreviewFormObject(reopened);
+    assert(reopenedRoot->objectMember("editor",{}).object->member("OnMouseDown",{}).asText()=="[Event Procedure]");assert(reopenedRoot->objectMember("action",{}).object->member("OnMouseMove",{}).asText().empty());assert(reopened.close());
 }
 
 void testAllowEdits() {

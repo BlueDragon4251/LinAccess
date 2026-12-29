@@ -443,7 +443,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
              <<"            Caption = "+quoted(caption)<<"            Left = "+QString::number(left)<<"            Top = "+QString::number(buttonTop)
              <<"            Width = 1500"<<"            Height = 420"<<"            TabIndex = "+QString::number(names.size()+extra.names.size()+left/1700)
              <<"            OnClick = \"[Event Procedure]\"";
-        for(const auto* event:{"MouseDown","MouseUp"})
+        for(const auto* event:{"MouseDown","MouseUp","MouseMove"})
             if(procedures.contains((eventPrefix+"_"+event).toCaseFolded())) lines<<"            On"+QString::fromLatin1(event)+" = \"[Event Procedure]\"";
         lines<<"        End";
     };
