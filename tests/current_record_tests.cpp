@@ -1751,13 +1751,20 @@ static void testGoToRecordBoundaries(QSqlDatabase db) {
     assert(sql.exec("DROP TABLE limited_navigation"));
 }
 
-static void testDataEntryLiveRecordset() {
+static void testDataEntryLiveRecordset(int sourceMode) {
     using namespace linaccess;
     QTemporaryDir tmp;assert(tmp.isValid());
-    auto db=QSqlDatabase::addDatabase("QSQLITE","entry-live-recordset");db.setDatabaseName(tmp.filePath("entry.sqlite"));assert(db.open());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","entry-live-recordset-"+QString::number(sourceMode));db.setDatabaseName(tmp.filePath("entry.sqlite"));assert(db.open());
     QSqlQuery sql(db);assert(sql.exec("CREATE TABLE entry_dao_probe(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT,amount CURRENCY_TICKS DEFAULT 1234)"));
     assert(sql.exec("INSERT INTO entry_dao_probe(label) VALUES('old first'),('old second')"));sql.finish();
-    const auto packet=nativeStoredForm("Entry DAO",{{"table","entry_dao_probe"},{"fields",QJsonArray{"id","label","amount"}},
+    const QString select="SELECT * FROM entry_dao_probe";
+    QString source=sourceMode==0?QString("entry_dao_probe"):select;
+    std::shared_ptr<VbaObject> savedQuery;
+    if(sourceMode==2){
+        source="EntrySavedQuery";
+        savedQuery=makeDaoDatabase(db)->member("CreateQueryDef",{VbaValue::string(source.toStdString()),VbaValue::string(select.toStdString())}).object;
+    }
+    const auto packet=nativeStoredForm("Entry DAO",{{"table",source},{"fields",QJsonArray{"id","label","amount"}},
         {"form_options",NativeFormOptions{true,true,true,true}.definition()},
         {"vba", "Sub AddFirst()\nDim rs As DAO.Recordset\nSet rs=Me.Recordset\nrs.AddNew\nrs!label=\"first DAO\"\nrs.Update\nEnd Sub\n"}},db);
     const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual==expected);};
@@ -1798,7 +1805,7 @@ static void testDataEntryLiveRecordset() {
         assert(preview.close());
     }
     {
-        const auto packetClone=nativeStoredForm("Entry DAO clone",{{"table","entry_dao_probe"},{"fields",QJsonArray{"id","label","amount"}},
+        const auto packetClone=nativeStoredForm("Entry DAO clone",{{"table",source},{"fields",QJsonArray{"id","label","amount"}},
             {"form_options",NativeFormOptions{true,true,true,true}.definition()},
             {"vba", "Sub AddThroughClone()\nDim rs As DAO.Recordset\nSet rs=Me.RecordsetClone\nrs.AddNew\nrs!label=\"clone first\"\nrs.Update\nrs.Bookmark=rs.LastModified\nrs.Edit\nrs!label=\"clone edited\"\nrs.Update\nrs.Close\nEnd Sub\n"}},db);
         AccessFormPreview preview(packetClone.name,packetClone.layout,packetClone.code,db);preview.show();QApplication::processEvents();
@@ -1830,11 +1837,36 @@ static void testDataEntryLiveRecordset() {
         auto stale=root->member("RecordsetClone",{}).object;fail([&]{stale->member("AddNew",{});},3251);
         root->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==2);assert(preview.close());
     }
+    if(sourceMode==2){
+        assert(savedQuery&&savedQuery->member("SQL",{}).asText()==select.toStdString());
+        AccessFormPreview preview(packet.name,packet.layout,packet.code,db);
+        const auto root=makePreviewFormObject(preview),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+        assert(preview.hasDataSource()&&clone->member("Updatable",{}).truthy()&&live->member("RecordCount",{}).asNumber()==0);
+        savedQuery->assign("SQL",VbaValue::string("SELECT * FROM entry_dao_probe WHERE id=1"));
+        fail([&]{live->member("AddNew",{});},3420);
+        fail([&]{clone->member("AddNew",{});},3420);
+        assert(sql.exec("SELECT id,label FROM entry_dao_probe ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="old first"&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="old second"&&!sql.next());sql.finish();
+        savedQuery->assign("SQL",VbaValue::string(select.toStdString()));
+        assert(preview.close());
+    }
+    if(sourceMode!=0){
+        const auto ordered=nativeStoredForm("Ordered DataEntry",{{"table","SELECT * FROM entry_dao_probe ORDER BY id DESC"},{"fields",QJsonArray{"id","label","amount"}},
+            {"form_options",NativeFormOptions{true,true,true,true}.definition()}},db);
+        AccessFormPreview orderedPreview(ordered.name,ordered.layout,ordered.code,db);
+        const auto root=makePreviewFormObject(orderedPreview),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+        assert(orderedPreview.hasDataSource()&&live->member("RecordCount",{}).asNumber()==0&&!clone->member("Updatable",{}).truthy());
+        fail([&]{live->member("AddNew",{});},3251);
+        assert(orderedPreview.close());
+        for(const auto* limited:{"SELECT id,label FROM entry_dao_probe","SELECT * FROM entry_dao_probe WHERE id=1"}){
+            int refusal=0;try{(void)nativeStoredForm("Unsupported entry query",{{"table",limited},{"fields",QJsonArray{"id","label"}},
+                {"form_options",NativeFormOptions{true,true,true,true}.definition()}},db);}catch(const VbaRuntimeError& error){refusal=error.number;}assert(refusal==3251);
+        }
+    }
     db.close();
 }
 int main(int argc,char** argv) {
     QApplication app(argc,argv);
-    testDataEntryLiveRecordset(); using linaccess::VbaValue;
+    for(int sourceMode=0;sourceMode<3;++sourceMode)testDataEntryLiveRecordset(sourceMode); using linaccess::VbaValue;
     auto db=QSqlDatabase::addDatabase("QSQLITE","current-record"); db.setDatabaseName(":memory:"); assert(db.open()); QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));
     assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,label TEXT)")); assert(sql.exec("INSERT INTO records VALUES(10,'first'),(20,'second'),(30,'third')"));

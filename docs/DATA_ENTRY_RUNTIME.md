@@ -75,3 +75,30 @@ exact Currency, mixed live/clone operations, cancellation, hidden-row
 trigger refusal, stale snapshots and external invalidation. The same
 limits on entry membership, direct flat sources and form permissions
 apply. This does not claim Windows Access 11 cursor/event equivalence.
+
+## Complete unfiltered query-backed DAO entry sessions
+
+Both independently positioned RecordsetClone and live Form.Recordset now
+use the same entry-session guard for a native writable query whose
+projection is the entire single physical table, with all fields in
+original order, no aliases, query predicate, parameters or ordering.
+This covers inline SELECT and saved QueryDef sources. Their loaded
+physical-source mapping is revalidated by the existing query/schema
+and table-identity checks before each mutation. The existing session
+identity set still includes only committed inserts from this entry
+session; no hidden pre-entry rows can be included by Requery. Trigger,
+self-cascade, active-draft, stale membership, linked-child, filter and
+sort restrictions remain unchanged. Ordered query-backed DAO entry,
+partial/filtered sources and complete Access 11 session behavior are
+separate scopes.
+
+The existing full direct-table regression now also runs on two independent
+fresh databases with inline and saved query definitions. Real VBA first
+insert, exact Currency defaults and edits, live/clone mixed additions,
+independent LastModified/bookmarks, cancellation, deletion, Requery,
+trigger refusal and externally invalidated membership are verified
+without modifying pre-entry records. A changed saved QueryDef refuses
+both live and clone additions before any physical insert; the original
+query is restored. Ordered source and incomplete/filtered query entry
+continue to refuse this write scope. These are native Linux session
+checks, not a Windows Access 2003 cursor oracle.

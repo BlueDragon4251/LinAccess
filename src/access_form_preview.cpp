@@ -743,6 +743,20 @@ QVector<int> AccessFormPreview::liveRecordsetPhysicalOrder() const {
     if(seen.size()!=dataColumns_.size())throw linaccess::VbaRuntimeError(3251,"Form DAO query projection is incomplete");
     return order;
 }
+bool AccessFormPreview::dataEntryRecordsetSourceEligible() const {
+    // Entry identities are a subset of a single physical table. The query
+    // variant intentionally accepts only its complete, unordered, unaliased
+    // projection; the existing physical-source proof revalidates the
+    // actual query and schema before every DAO mutation.
+    if(!layout_.allowAdditions||linkedSubform_||!subforms_.isEmpty()||filterOn_||orderByOn_)return false;
+    if(!layout_.nativeQueryUpdateOnly)return true;
+    if(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||!queryWriteOrdering_.isEmpty()||recordParameters_||
+       queryWritePhysicalFields_!=dataColumns_||queryWriteVisibleFields_!=dataColumns_||physicalFormTable_.isEmpty())return false;
+    const auto physical=db_.record(physicalFormTable_);
+    if(physical.count()!=dataColumns_.size())return false;
+    for(int i=0;i<physical.count();++i)if(physical.fieldName(i)!=dataColumns_[i])return false;
+    return true;
+}
 void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit,bool independentEntryCursor) const {
     using linaccess::VbaRuntimeError;
     if(closed_||closing_||openCancelled_||!opened_||!dataSourceAvailable_||!db_.isOpen())throw VbaRuntimeError(3420,"Form is unavailable");
@@ -757,12 +771,11 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit,
        refreshingRecords_||recordCommandRunning_||!validatingControl_.isEmpty())
         throw VbaRuntimeError(3251,"Direct form Recordset edit requires a clean writable physical-source form");
     if(layout_.dataEntry) {
-        // The displayed source is a session-specific subset, not the whole
-        // physical table. Permit only a flat direct table and prove every
-        // visible row is one of this session's own committed identities.
-        if(!layout_.allowAdditions||layout_.nativeQueryUpdateOnly||linkedSubform_||
-           !subforms_.isEmpty()||filterOn_||orderByOn_||rowIds_.size()!=dataEntryRows_.size())
-            throw VbaRuntimeError(3251,"DataEntry Recordset writes require a complete direct-table entry session");
+        // A session subset of a direct table or its complete physical
+        // query projection; every visible identity must be committed by
+        // this very entry session.
+        if(!dataEntryRecordsetSourceEligible()||rowIds_.size()!=dataEntryRows_.size())
+            throw VbaRuntimeError(3251,"DataEntry Recordset writes require a complete physical entry session");
         QSet<qlonglong> seen;
         for(const auto& item:rowIds_){
             bool valid=false;const auto id=item.toLongLong(&valid);
