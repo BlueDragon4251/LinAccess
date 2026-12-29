@@ -1210,6 +1210,17 @@ void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& obje
     assert(article.hasUnsavedChanges()&&descriptionLine->text()=="LinAccess test draft"&&articleRows()==before);
     root->member("Undo",{});assert(!article.hasUnsavedChanges()&&descriptionControl->member("Value",{}).asText()==accepted.asText()&&articleRows()==before);
     std::cout<<"Original article description Dirty: prior value preserved, draft undone; rows unchanged\n";
+    // Access 2003 defines changing the focused control's Text property
+    // as another Dirty trigger (unlike writing Value).
+    temporary->assign("Value",VbaValue::string("LinAccess synthetic Dirty sentinel"));
+    assert(temporary->member("Value",{}).asText()!=accepted.asText());
+    descriptionLine->setFocus();QApplication::processEvents();descriptionControl->assign("Text",VbaValue::string("LinAccess VBA Text draft"));
+    const auto descriptionTextDirty=article.eventResult("control:Bezeichnung:Dirty");
+    assert(descriptionTextDirty&&descriptionTextDirty->status==VbaExecutionStatus::Completed&&temporary->member("Value",{}).asText()==accepted.asText());
+    assert(article.hasUnsavedChanges()&&descriptionLine->text()=="LinAccess VBA Text draft"&&articleRows()==before);
+    root->member("Undo",{});assert(!article.hasUnsavedChanges()&&descriptionControl->member("Value",{}).asText()==accepted.asText()&&articleRows()==before);
+    std::cout<<"Original article VBA Text Dirty: accepted value preserved, draft undone; rows unchanged\n";
+
 
 
     switchMode("Option54","cmboEAN",2);chooseArticle("cmboEAN",false);

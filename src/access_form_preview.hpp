@@ -147,6 +147,7 @@ private:
     bool eventFilter(QObject* watched,QEvent* event) override;
     linaccess::VbaExecutionResult formEvent(const QString& property,const QString& handler);
     void markDirty(const QString& control,bool userEdit=false);
+    bool dispatchBufferedTextDirty(const QString& control,QWidget* widget);
     void applyControlStates();
     bool flatTabScope() const;
     bool advanceTabFocus(bool next);

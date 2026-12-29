@@ -75,6 +75,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
         'Original article search: name, EAN and supplier fields switch on MouseDown before group selection; article row digest unchanged.',
         'Original article selection: name and EAN navigate to actual selected records; supplier missing control refuses without changing record; row digest unchanged.',
         'Original article description Dirty: prior value preserved, draft undone; rows unchanged',
+        'Original article VBA Text Dirty: accepted value preserved, draft undone; rows unchanged',
         'Original article new: original MouseDown opens an unsaved draft, synthetic assigned key and saved article, helper requery and exact rollback verified.'):
         print(line)
     if re.fullmatch(r'(?:Original InputBox cancel|Synthetic cash-float path): status=[0-9]+, error=[0-9]+, line=[0-9]+, dialogs=[0-9]+, unexpected=[01]',line):print(line)

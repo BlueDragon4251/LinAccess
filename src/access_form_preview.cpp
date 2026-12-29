@@ -2985,26 +2985,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
                 markDirty(name,true);
                 if (closed_ || openCancelled_ || widget->property("la_insert_rejected").toBool()) return;
-                // Only a direct native editor episode has a buffered Text value.
-                // VBA Value assignment must not fire the TextBox Dirty event.
-                if (layout_.kind==linaccess::AccessDocumentKind::Form && directTable_ && dataSourceAvailable_
-                    && bufferedTextControls_.contains(name) && pendingControls_.contains(name)
-                    && !dirtyTextControlEpisodes_.contains(name)) {
-                    for (const auto& definition:layout_.controls) {
-                        if (definition.name!=name || definition.type!="TextBox" || columnIndex(definition.controlSource,dataColumns_)<0) continue;
-                        dirtyTextControlEpisodes_.insert(name);
-                        const auto dirtyBinding=definition.onDirty;
-                        if (!dirtyBinding.trimmed().isEmpty()) {
-                            const auto outcome=runControlBinding(name,"Dirty",dirtyBinding);
-                            if (closed_ || openCancelled_) return;
-                            if (outcome.cancelled || failed(outcome)) {
-                                loadRecord(); widget->setProperty("la_insert_rejected",true); return;
-                            }
-                            if (!pendingControls_.contains(name)) return; // Handler undid the edit.
-                        }
-                        break;
-                    }
-                }
+                if (!dispatchBufferedTextDirty(name,widget)) return;
                 refreshCalculatedControls();
                 if (!widget->property("la_insert_rejected").toBool() && !binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
             });
@@ -3037,7 +3018,10 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
             connect(combo,&QComboBox::currentTextChanged,this,[this,name,widget,binding=control.onChange] {
                 if (loading_) return;
                 clearDefaultError(widget); widget->setProperty("la_null",false); widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
-                markDirty(name,true); refreshCalculatedControls();
+                ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
+                markDirty(name,true);
+                if (closed_ || openCancelled_ || widget->property("la_insert_rejected").toBool() || !dispatchBufferedTextDirty(name,widget)) return;
+                refreshCalculatedControls();
                 if (!widget->property("la_insert_rejected").toBool() && !binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
             });
             connect(combo,QOverload<int>::of(&QComboBox::activated),this,[this,name,combo,binding=control.onClick](int row) {
@@ -4060,6 +4044,29 @@ void AccessFormPreview::markDirty(const QString& name,bool userEdit) {
         if (event.cancelled || failed(event)) reject();
         if (!closed_ && !openCancelled_) applyControlStates();
     }
+}
+
+bool AccessFormPreview::dispatchBufferedTextDirty(const QString& name,QWidget* widget) {
+    // Only an actual buffered control edit can dispatch this event.
+    // In particular, assigning the VBA Value property or changing a
+    // combo index without a text edit is not this supported pathway.
+    if (closed_ || openCancelled_ || !widget || widget->property("la_insert_rejected").toBool()) return false;
+    if (layout_.kind!=linaccess::AccessDocumentKind::Form || !directTable_ || !dataSourceAvailable_
+        || !bufferedTextControls_.contains(name) || !pendingControls_.contains(name) || dirtyTextControlEpisodes_.contains(name)) return true;
+    for (const auto& definition:layout_.controls) {
+        if (definition.name!=name || (definition.type!="TextBox" && definition.type!="ComboBox") || columnIndex(definition.controlSource,dataColumns_)<0) continue;
+        dirtyTextControlEpisodes_.insert(name);
+        const auto binding=definition.onDirty;
+        if (binding.trimmed().isEmpty()) return true;
+        const auto outcome=runControlBinding(name,"Dirty",binding);
+        if (closed_ || openCancelled_) return false;
+        if (outcome.cancelled || failed(outcome)) {
+            loadRecord(); widget->setProperty("la_insert_rejected",true); return false;
+        }
+        // An event procedure can undo the control/record itself.
+        return pendingControls_.contains(name);
+    }
+    return true;
 }
 
 bool AccessFormPreview::commitControl(const QString& name) {
@@ -5806,8 +5813,14 @@ bool AccessFormPreview::zoomFocusedText() {
         setText(line,result->text,false); line->setProperty("la_null",false);
         line->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
     }
+    // The modal editor was opened from this exact focused text box.
+    // On asynchronous window backends Qt may not restore native focus
+    // until after these synchronous edit events have finished.
+    const auto previousApplying=line->property("la_native_zoom_applying");
+    line->setProperty("la_native_zoom_applying",true);
+    const auto applyingScope=qScopeGuard([line,previousApplying] { if(line) line->setProperty("la_native_zoom_applying",previousApplying); });
     markDirty(name,true);
-    if(closed_ || openCancelled_ || line->property("la_insert_rejected").toBool()) return true;
+    if(closed_ || openCancelled_ || line->property("la_insert_rejected").toBool() || !dispatchBufferedTextDirty(name,line)) return true;
     refreshCalculatedControls();
     if(!binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
     return true;
@@ -5923,7 +5936,7 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
                 line->setProperty("la_vba_kind",static_cast<int>(null ? linaccess::VbaValue::Kind::Null : linaccess::VbaValue::Kind::Text));
             }
             markDirty(name,true);
-            if(closed_ || openCancelled_ || line->property("la_insert_rejected").toBool()) return true;
+            if(closed_ || openCancelled_ || line->property("la_insert_rejected").toBool() || !dispatchBufferedTextDirty(name,line)) return true;
             refreshCalculatedControls();
             if(!binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
             return true;

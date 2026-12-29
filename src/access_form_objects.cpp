@@ -248,9 +248,9 @@ public:
         if(key=="ondirty") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnDirty takes no arguments");
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnDirty requires a form control");
-            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.type=="TextBox")
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&(definition.type=="TextBox"||definition.type=="ComboBox"))
                 return linaccess::VbaValue::string(bytes(definition.onDirty));
-            throw linaccess::VbaRuntimeError(438,"OnDirty requires a TextBox");
+            throw linaccess::VbaRuntimeError(438,"OnDirty requires a TextBox or ComboBox");
         }
         if(key=="onundo") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnUndo takes no arguments");
@@ -427,7 +427,8 @@ public:
         }
         if (key=="text") {
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected Text arguments");
-            return linaccess::VbaValue::string(bytes(selectionEditor(widget,preview.updatingControl_.compare(name_,Qt::CaseInsensitive)==0)->text()));
+            const bool applyingZoom=widget->property("la_native_zoom_applying").toBool() && !QApplication::focusWidget() && !QApplication::activeModalWidget();
+            return linaccess::VbaValue::string(bytes(selectionEditor(widget,preview.updatingControl_.compare(name_,Qt::CaseInsensitive)==0 || applyingZoom)->text()));
         }
         if (key=="selstart" || key=="sellength" || key=="seltext") {
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected selection property arguments");
@@ -756,10 +757,10 @@ public:
                 throw linaccess::VbaRuntimeError(438,"OnDirty requires an available form control");
             if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)
                 throw linaccess::VbaRuntimeError(3251,"OnDirty cannot change in the current record context");
-            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.type=="TextBox"){
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&(definition.type=="TextBox"||definition.type=="ComboBox")){
                 definition.onDirty=binding;return;
             }
-            throw linaccess::VbaRuntimeError(438,"OnDirty requires a TextBox");
+            throw linaccess::VbaRuntimeError(438,"OnDirty requires a TextBox or ComboBox");
         }
         if(key=="onundo") {
             const QPointer<QWidget> initial(widget);

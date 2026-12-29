@@ -16,6 +16,8 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QLineEdit>
+#include <QDialog>
+#include <QPlainTextEdit>
 #include <QLabel>
 #include <QColor>
 #include <QPalette>
@@ -113,11 +115,90 @@ End Sub
     root->assign("Tag",VbaValue::string("allow"));line->selectAll();QTest::keyClicks(line,"retry");
     assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==3);root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&line->text()=="new");
     label->assign("OnDirty",VbaValue::string(""));line->selectAll();QTest::keyClicks(line,"disabled");assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==3);
+    root->member("Undo",{});
+    label->assign("OnDirty",VbaValue::string("[Event Procedure]"));
+    line->setFocus();QApplication::processEvents();label->assign("Text",VbaValue::string("from VBA Text"));
+    assert(preview.eventResult("control:label:Dirty")->status==VbaExecutionStatus::Completed);
+    assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==4&&scalar("SELECT value FROM dirty_trace ORDER BY rowid DESC LIMIT 1").toString()=="new"&&scalar("SELECT pending FROM dirty_trace ORDER BY rowid DESC LIMIT 1").toString()=="from VBA Text");
+    assert(label->member("Value",{}).asText()=="new"&&label->member("Text",{}).asText()=="from VBA Text");
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&line->text()=="new");
+    assert(sql.exec("INSERT INTO dirty_rows VALUES(2,'second')"));
+    root->member("Requery",{});auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(selector);selector->setCurrentIndex(2);
+    line->setFocus();QApplication::processEvents();assert(line->text()=="second");QTest::keyClick(line,Qt::Key_Apostrophe,Qt::ControlModifier);
+    assert(preview.hasUnsavedChanges()&&line->text()=="new"&&label->member("Value",{}).asText()=="second");
+    assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==5&&scalar("SELECT value FROM dirty_trace ORDER BY rowid DESC LIMIT 1").toString()=="second"&&scalar("SELECT pending FROM dirty_trace ORDER BY rowid DESC LIMIT 1").toString()=="new");
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&line->text()=="second");
+    line->setFocus();QApplication::processEvents();
+    QTimer::singleShot(0,&preview,[&] {
+        auto* zoom=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(zoom&&zoom->objectName()=="native-cell-zoom");
+        auto* editor=zoom->findChild<QPlainTextEdit*>("native-cell-zoom-text");assert(editor&&editor->toPlainText()=="second");
+        editor->setPlainText("from Zoom");editor->document()->setModified(true);zoom->accept();
+    });
+    QTest::keyClick(line,Qt::Key_F2,Qt::ShiftModifier);
+    const auto zoomDirty=preview.eventResult("control:label:Dirty");assert(zoomDirty&&zoomDirty->status==VbaExecutionStatus::Completed);
+    assert(preview.hasUnsavedChanges()&&line->text()=="from Zoom"&&label->member("Value",{}).asText()=="second");
+    assert(scalar("SELECT count(*) FROM dirty_trace").toInt()==6&&scalar("SELECT value FROM dirty_trace ORDER BY rowid DESC LIMIT 1").toString()=="second"&&scalar("SELECT pending FROM dirty_trace ORDER BY rowid DESC LIMIT 1").toString()=="from Zoom");
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&line->text()=="second"&&preview.close());
+}
+
+void testBoundComboTextDirty() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","bound-combo-text-dirty");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE choice_rows(id INTEGER PRIMARY KEY, choice TEXT)"));
+    assert(sql.exec("INSERT INTO choice_rows VALUES(1,'old')"));
+    assert(sql.exec("CREATE TABLE combo_trace(value TEXT, pending TEXT)"));
+    assert(sql.exec("CREATE TABLE combo_changes(id INTEGER)"));
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="choice_rows"
+Begin Section
+Height =2000
+Begin ComboBox
+Name ="choice"
+ControlSource ="choice"
+OnDirty ="[Event Procedure]"
+OnChange ="[Event Procedure]"
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub choice_Dirty(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO combo_trace VALUES ('" & Me.choice.Value & "','" & Me.choice.Text & "')"
+If Me.Tag = "deny" Then Cancel = 1
+End Sub
+Sub choice_Change()
+CurrentDb.Execute "INSERT INTO combo_changes VALUES (1)"
+End Sub
+)VBA";
+    const auto stored=linaccess::nativeStoredForm("Bound combo Dirty",{{"table","choice_rows"},{"fields",QJsonArray{"id"}},
+        {"controls",QJsonArray{QJsonObject{{"type","ComboBox"},{"name","choice"},{"control_source","choice"},{"row_source_type","Value List"},{"row_source","old;new;other"}}}},
+        {"vba",QString::fromUtf8(code)}},db);
+    const auto authored=linaccess::parseAccessFormLayout(QString::fromUtf8(stored.layout));bool authorBinding=false;
+    for(const auto& item:authored.controls)if(item.name=="choice")authorBinding=item.onDirty=="[Event Procedure]"&&item.onChange=="[Event Procedure]";
+    assert(authorBinding);
+    AccessFormPreview preview("Bound combo Dirty",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto choice=root->objectMember("choice",{}).object;
+    auto* combo=preview.findChild<QComboBox*>("access-control-choice");auto* save=preview.findChild<QPushButton*>("access-save-record");
+    assert(choice&&combo&&combo->lineEdit()&&save&&choice->member("OnDirty",{}).asText()=="[Event Procedure]");auto* line=combo->lineEdit();
+    const auto scalar=[&](const QString& statement){assert(sql.exec(statement)&&sql.next());const auto value=sql.value(0);sql.finish();return value;};
+    choice->assign("Value",VbaValue::string("programmatic"));assert(scalar("SELECT count(*) FROM combo_trace").toInt()==0);root->member("Undo",{});
+    line->setFocus();line->selectAll();QTest::keyClicks(line,"new");
+    assert(preview.eventResult("control:choice:Dirty")&&preview.eventResult("control:choice:Dirty")->status==VbaExecutionStatus::Completed);
+    assert(scalar("SELECT count(*) FROM combo_trace").toInt()==1&&scalar("SELECT value FROM combo_trace").toString()=="old"&&scalar("SELECT pending FROM combo_trace").toString()=="n");
+    assert(choice->member("Value",{}).asText()=="old"&&preview.hasUnsavedChanges());save->click();assert(!preview.hasUnsavedChanges()&&scalar("SELECT choice FROM choice_rows").toString()=="new");
+    const auto changes=scalar("SELECT count(*) FROM combo_changes").toInt();
+    root->assign("Tag",VbaValue::string("deny"));line->setFocus();line->selectAll();QTest::keyClicks(line,"x");
+    assert(preview.eventResult("control:choice:Dirty")->cancelled&&line->text()=="new"&&!preview.hasUnsavedChanges());
+    assert(scalar("SELECT count(*) FROM combo_trace").toInt()==2&&scalar("SELECT count(*) FROM combo_changes").toInt()==changes);
+    root->assign("Tag",VbaValue::string("allow"));line->setFocus();choice->assign("Text",VbaValue::string("other"));
+    assert(scalar("SELECT count(*) FROM combo_trace").toInt()==3&&scalar("SELECT value FROM combo_trace ORDER BY rowid DESC LIMIT 1").toString()=="new"&&scalar("SELECT pending FROM combo_trace ORDER BY rowid DESC LIMIT 1").toString()=="other");
+    assert(choice->member("Value",{}).asText()=="new");root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&line->text()=="new");
+    choice->assign("OnDirty",VbaValue::string(""));line->setFocus();choice->assign("Text",VbaValue::string("disabled"));assert(scalar("SELECT count(*) FROM combo_trace").toInt()==3);
     root->member("Undo",{});assert(preview.close());
 }
 
 void testFormEvents() {
     testBoundTextDirty();
+    testBoundComboTextDirty();
     testInsertionEvents();
     testChangeEvents();
     testTimerEvents();

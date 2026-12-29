@@ -211,7 +211,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
             if(property=="OnMouseMove" && !QStringList{"TextBox","CommandButton","ToggleButton","CheckBox","OptionButton"}.contains(type)) continue;
             if(property=="OnNotInList" && type!="ComboBox")continue;
             if(property=="OnUndo" && type!="TextBox" && type!="ComboBox")continue;
-            if(property=="OnDirty" && type!="TextBox")continue;
+            if(property=="OnDirty" && type!="TextBox" && type!="ComboBox")continue;
             if(overrides.contains(property)) lines<<"            "+property+" = "+quoted(overrides.value(property));
             else if(procedures.contains((name+"_"+suffix).toCaseFolded())) lines<<"            "+property+" = \"[Event Procedure]\"";
         }

@@ -801,3 +801,9 @@ Direct user editing, prior accepted Value and pending Text, one event per
 control episode, cancellation, native binding and unchanged original
 frmArtikel Bezeichnung_Dirty. F057 remains open for general Access 2003
 event ordering, ComboBox and programmatic Text changes. 456/386/70 unchanged.
+
+Buffered Text/ComboBox Dirty (2026-12-29): BOUND_TEXT_DIRTY_RUNTIME.md.
+Editable ComboBox typing and VBA Text assignment, TextBox VBA Text,
+previous-field shortcut and real Zoom, checked prior accepted Value,
+pending Text, cancellation/Undo and original article source. Full popup-only
+and Access 11 event order remain open (F057); 456/386/70 unchanged.
