@@ -125,3 +125,43 @@ sometimes reaches the unchanged five-second execution budget before the
 button is reached; one complete execution measured 4.59 s total, of which
 4.52 s was SQL execution. This remains a performance issue to investigate;
 no test or execution limit was relaxed.
+
+## Bounded actual detail-section Print event
+
+The imported report detail section can now bind its actual named
+`OnPrint = "[Event Procedure]"` handler. For an ordinary fixed,
+ungrouped detail band that fits on one page, the native renderer loads
+the current typed record before calling the real VBA interpreter with
+ByRef Cancel and PrintCount=1. The event also has read access to
+unambiguous source fields, directly bound detail-control names,
+CurrentRecord, Page and Pages. A true Cancel suppresses the recorded
+section drawing without reducing its reserved vertical space.
+
+Access 2003 documents this ordering, the current record, the repeated
+PrintCount on split sections and blank-space cancellation in its
+[Print event reference](https://learn.microsoft.com/en-us/previous-versions/office/aa211447(v=office.11)).
+The native first scope requires one actual named event procedure, with
+optional module Option/Attribute declarations and no shared module
+state, general external calls or vocabulary outside the bounded
+read-only Cancel-control grammar. Conditions and Cancel assignments
+are executed by the real engine, not simulated by the syntax gate.
+No database/application, object mutation, arbitrary expression
+binding, macro, other report-section event, layout mutation, grouped
+detail, split detail or Format/Retreat/Page event is silently ignored.
+Unsupported handlers or layouts refuse actual output.
+
+The output validates the requested printer page range before executing
+any included Print callback. Each included detail band is evaluated
+once per explicit render generation; recorded page pictures are reused
+for physical copies and page order. A skipped band stays blank in
+its original position. Prior PDF output is preserved on failure.
+
+The native tests export a real three-row report and a matched
+no-event baseline, verify the current record remains unchanged,
+extract the PDF's visible text and compare the vertical positions
+of the retained first/last rows independently with the baseline.
+They also regenerate output and verify a rejected macro, Format,
+Retreat, oversized split detail and a handler attempting an SQL
+action leave the previous PDF and source rows intact. These are
+native Linux output and actual VBA cancellation checks, not complete
+Access 11 report event sequencing or Windows output equivalence.

@@ -114,6 +114,63 @@ End Sub
         query.finish(); return rows;
     };
     const auto clear = [&] { assert(query.exec("DELETE FROM events")); query.finish(); };
+    // Real detail Print event: Cancel suppresses drawing, not the
+    // reserved section height. Repeated PDF output uses the same rows.
+    {
+        assert(query.exec("CREATE TABLE native_print_rows(id INTEGER PRIMARY KEY,name TEXT)"));
+        assert(query.exec("INSERT INTO native_print_rows VALUES(1,'PRINT_KEEP_FIRST'),(2,'PRINT_SKIP'),(3,'PRINT_KEEP_LAST')"));query.finish();
+        const QByteArray layout=R"REPORT(Begin Report
+RecordSource ="SELECT id,name FROM native_print_rows ORDER BY id"
+Width =5000
+Begin Section
+Name ="SalesDetail"
+Height =900
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="PrintName"
+ControlSource ="name"
+Width =4900
+Height =300
+End
+End
+End
+)REPORT";
+        const QByteArray code=R"VBA(Option Explicit
+Private Sub SalesDetail_Print(Cancel As Integer, PrintCount As Integer)
+If PrintCount = 1 And Me!PrintName = "PRINT_SKIP" Then Cancel = True
+End Sub
+)VBA";
+        QTemporaryDir output;assert(output.isValid());const auto target=output.filePath("detail-print.pdf"),baseline=output.filePath("detail-baseline.pdf");
+        auto noEvent=layout;noEvent.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+        AccessFormPreview normal("Print baseline",noEvent,{},db);assert(normal.hasDataSource()&&normal.exportReportPdf(baseline));
+        AccessFormPreview report("Print callback",layout,code,db);assert(report.hasDataSource());
+        auto* current=report.findChild<QLineEdit*>("access-control-PrintName");assert(current&&current->text()=="PRINT_KEEP_FIRST");
+        const auto generated=report.exportReportPdf(target);if(!generated)std::cerr<<"Detail Print error: "<<report.property("la_report_output_error").toString().toStdString()<<"\n";assert(generated&&current->text()=="PRINT_KEEP_FIRST");
+        const auto textTool=QStandardPaths::findExecutable("pdftotext");
+        const auto textOf=[&](const QString& path,const char* mode){QProcess reader;reader.start(textTool,{mode,path,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);return QString::fromUtf8(reader.readAllStandardOutput());};
+        if(!textTool.isEmpty()){
+            const auto text=textOf(target,"-layout");assert(text.contains("PRINT_KEEP_FIRST")&&!text.contains("PRINT_SKIP")&&text.contains("PRINT_KEEP_LAST"));
+            const auto yOf=[](const QString& text,const QString& word){const QRegularExpression pattern("<word[^>]*yMin=\"([^\"]+)\"[^>]*>"+word+"</word>");const auto match=pattern.match(text);assert(match.hasMatch());return match.captured(1).toDouble();};
+            const auto original=textOf(baseline,"-bbox"),actual=textOf(target,"-bbox");
+            assert(std::abs(yOf(original,"PRINT_KEEP_FIRST")-yOf(actual,"PRINT_KEEP_FIRST"))<0.01);
+            assert(std::abs(yOf(original,"PRINT_KEEP_LAST")-yOf(actual,"PRINT_KEEP_LAST"))<0.01);
+        }
+        assert(report.exportReportPdf(output.filePath("detail-repeat.pdf"))&&current->text()=="PRINT_KEEP_FIRST");
+        assert(query.exec("SELECT count(*) FROM native_print_rows")&&query.next()&&query.value(0).toInt()==3);query.finish();
+        QFile existing(target);assert(existing.open(QIODevice::ReadOnly));const auto previous=existing.readAll();existing.close();
+        const auto refused=[&](const QByteArray& badLayout,const QByteArray& badCode){
+            AccessFormPreview bad("Unsupported print callback",badLayout,badCode,db);
+            assert(bad.hasDataSource()&&!bad.exportReportPdf(target));assert(existing.open(QIODevice::ReadOnly)&&existing.readAll()==previous);existing.close();assert(bad.close());
+        };
+        auto macro=layout;macro.replace("[Event Procedure]","NotAnEventProcedure");refused(macro,code);
+        auto format=layout;format.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"[Event Procedure]\"\nOnFormat =\"[Event Procedure]\"");refused(format,code);
+        auto retreat=layout;retreat.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"[Event Procedure]\"\nOnRetreat =\"[Event Procedure]\"");refused(retreat,code);
+        auto split=layout;split.replace("Height =900","Height =20000");refused(split,code);
+        auto badCode=code;badCode.replace("If PrintCount = 1 And Me!PrintName = \"PRINT_SKIP\" Then Cancel = True","DoCmd.RunSQL \"DELETE FROM native_print_rows\"");refused(layout,badCode);
+        assert(query.exec("SELECT count(*) FROM native_print_rows")&&query.next()&&query.value(0).toInt()==3);query.finish();
+        assert(report.close()&&normal.close());
+    }
+
     // RecordSource is set by the actual bound Open event before row loading.
     // Rejected mutations leave the selected source and the records unchanged.
     {
