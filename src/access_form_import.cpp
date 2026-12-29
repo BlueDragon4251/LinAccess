@@ -240,6 +240,8 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 // default origin are initially proven. Do not ignore other
                 // explicit drawing state when dispatching report Page.
                 const bool defaultCoordinate=(graphicsKey=="scalemode"&&value=="1")||
+                    (graphicsKey=="drawstyle"&&value=="0")||(graphicsKey=="drawwidth"&&value=="1")||
+                    (graphicsKey=="fillstyle"&&value=="1")||(graphicsKey=="forecolor"&&value=="0")||
                     ((graphicsKey=="scaleleft"||graphicsKey=="scaletop"||graphicsKey=="currentx"||graphicsKey=="currenty")&&value=="0");
                 if(drawingProperties.contains(graphicsKey)&&!defaultCoordinate)form.reportPageGraphicsCustomized=true;
             }

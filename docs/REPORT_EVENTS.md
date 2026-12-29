@@ -90,3 +90,28 @@ custom scale/color/fill/method support, or Windows Access 11 visual parity.
 
 See [Access 2003 Page event](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211441(v=office.11))
 and [Line method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221362(v=office.11)).
+
+### Closed absolute Line drawing commands
+
+The same Page compiler also accepts up to 32 sequential, fully specified
+absolute horizontal/vertical Line commands, transparent rectangular borders
+(`B`) and explicitly colored solid rectangles (`BF`). Coordinates are
+nonnegative integer twips or the matching `Me.ScaleWidth` /
+`Me.ScaleHeight` minus an integer twip inset. Colors are a literal ordinary
+24-bit Access RGB Long or `RGB(r,g,b)` with three 0–255 literals; omitted
+color is black, except filled rectangles must name a color. For example:
+
+    Me.Line(150,150)-(Me.ScaleWidth - 150,Me.ScaleHeight - 150), RGB(255,0,0), B
+    Me.Line(300,300)-(1800,300), 65280
+    Me.Line(600,600)-(1200,1200), RGB(16,32,64), BF
+
+The compiler uses the proven default twip origin, solid one-pixel drawing
+style and transparent fill style; the latter default is documented in
+[Access 2003 FillStyle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195882(v=office.11)).
+The native printable rectangle is the bound; no guessed clipping, diagonal
+drawing, arbitrary expressions, variables, relative Step syntax, unsupported
+graphics properties or other code is silently accepted. The initial border
+still uses the identical edge-strip recording path, and the actual PDF
+test exercises red inset frame, numeric green and blue lines, explicit
+filled RGB rectangle, unchanged text and blank transparent interiors;
+invalid coordinates/colors/style preserve the prior output.

@@ -185,29 +185,100 @@ bool closedPrintExpression(const QString& expression,const QSet<QString>& names,
     }
     return true;
 }
-// Compile the documented Access 2003 stateless whole-page border statement.
-// Return the unchanged surrounding module so the independent closed section
-// procedure validator still proves every other permitted callback.
-std::optional<QString> closedPageBorderModule(const QString& module) {
+// Closed Access 2003 Page graphics: each supported command contains
+// complete absolute twip coordinates, no mutable graphics cursor, and an
+// optional literal OLE RGB color. No arbitrary VBA expression is evaluated.
+struct PageCoordinate {
+    int twips{};bool fromEdge{};
+    qreal value(qreal size)const{return fromEdge?size-twips/15.0:twips/15.0;}
+};
+struct PageDrawing {
+    enum class Kind {Line,Border,Filled};
+    PageCoordinate x1,y1,x2,y2;QColor color{Qt::black};Kind kind{Kind::Line};
+};
+struct PageProgram {QString sectionModule;QVector<PageDrawing> drawings;};
+std::optional<PageDrawing> parsePageDrawing(const QString& line) {
+    const auto flags=QRegularExpression::CaseInsensitiveOption;
+    // Keep literal and edge-relative coordinates separate, and permit only
+    // an explicit RGB triple or an ordinary 24-bit Access color Long.
+    static const auto x=QString(R"((?:[0-9]{1,6}|Me\.ScaleWidth(?:\s*-\s*[0-9]{1,6})?))");
+    static const auto y=QString(R"((?:[0-9]{1,6}|Me\.ScaleHeight(?:\s*-\s*[0-9]{1,6})?))");
+    static const QString color=R"((?:[0-9]{1,8}|RGB\s*\(\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*\)))";
+    static const QRegularExpression statement(QString(R"(^Me\.Line\s*\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+
+        R"()\s*\)\s*-\s*\(\s*(?<x2>)"+x+R"()\s*,\s*(?<y2>)"+y+
+        R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"()?\s*(?:,\s*(?<style>BF|B))?)?\s*$)",flags);
+    const auto match=statement.match(line);if(!match.hasMatch())return {};
+    const auto coordinate=[](QString source)->PageCoordinate{
+        source=source.trimmed();if(!source.startsWith("Me.",Qt::CaseInsensitive))return {source.toInt(),false};
+        const auto minus=source.indexOf('-');return {minus<0?0:source.mid(minus+1).trimmed().toInt(),true};
+    };
+    PageDrawing command{coordinate(match.captured("x1")),coordinate(match.captured("y1")),coordinate(match.captured("x2")),coordinate(match.captured("y2"))};
+    const auto literal=match.captured("color").trimmed();
+    if(!literal.isEmpty()){
+        if(literal.startsWith("RGB",Qt::CaseInsensitive)){
+            const QRegularExpression rgb(R"(^RGB\s*\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*\)$)",flags);
+            const auto parts=rgb.match(literal);if(!parts.hasMatch())return {};
+            const int red=parts.captured(1).toInt(),green=parts.captured(2).toInt(),blue=parts.captured(3).toInt();
+            if(red>255||green>255||blue>255)return {};command.color=QColor(red,green,blue);
+        }else{
+            bool valid=false;const auto value=literal.toUInt(&valid);if(!valid||value>0xffffff)return {};
+            command.color=QColor(value&255,(value>>8)&255,(value>>16)&255);
+        }
+    }
+    const auto style=match.captured("style").toUpper();
+    if(style=="B")command.kind=PageDrawing::Kind::Border;
+    else if(style=="BF"){if(literal.isEmpty())return {};command.kind=PageDrawing::Kind::Filled;}
+    return command;
+}
+std::optional<PageProgram> closedPageGraphicsModule(const QString& module) {
     if(module.size()>16384||module.contains(QChar(0)))return {};
     const auto flags=QRegularExpression::CaseInsensitiveOption;
     const QRegularExpression header(R"(^(?:(?:Private|Public)\s+)?Sub\s+Report_Page\s*\(\s*\)\s*$)",flags);
-    const QRegularExpression border(R"(^Me\.Line\s*\(\s*0\s*,\s*0\s*\)\s*-\s*\(\s*Me\.ScaleWidth\s*,\s*Me\.ScaleHeight\s*\)\s*,\s*,\s*B\s*$)",flags);
     const QRegularExpression end(R"(^End\s+Sub$)",flags);
-    QStringList rest;int step=0;bool seen=false;
+    QStringList rest;bool active=false,seen=false;PageProgram program;
     for(const auto& raw:module.split('\n')){
         const auto line=raw.trimmed();
-        if(step==0){
-            if(header.match(line).hasMatch()){if(seen)return {};seen=true;step=1;}
+        if(!active){
+            if(header.match(line).hasMatch()){if(seen)return {};seen=true;active=true;}
             else rest.append(raw);
         }else if(!line.isEmpty()&&!line.startsWith(QChar(39))){
-            if(step==1&&border.match(line).hasMatch())step=2;
-            else if(step==2&&end.match(line).hasMatch())step=0;
-            else return {};
+            if(end.match(line).hasMatch()){if(program.drawings.isEmpty())return {};active=false;}
+            else{
+                if(program.drawings.size()>=32)return {};
+                const auto drawing=parsePageDrawing(line);if(!drawing)return {};
+                program.drawings.append(*drawing);
+            }
         }
     }
-    if(!seen||step!=0)return {};
-    return rest.join('\n');
+    if(!seen||active)return {};
+    program.sectionModule=rest.join('\n');return program;
+}
+bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,qreal width,qreal height){
+    if(!std::isfinite(width)||!std::isfinite(height)||width<=2||height<=2||width>10000||height>10000)return false;
+    struct Paint {QRectF rectangle;QColor color;};
+    QVector<Paint> paints;
+    for(const auto& command:drawings){
+        const qreal x1=command.x1.value(width),x2=command.x2.value(width),y1=command.y1.value(height),y2=command.y2.value(height);
+        if(qMin(x1,x2)<0||qMin(y1,y2)<0||qMax(x1,x2)>width||qMax(y1,y2)>height)return false;
+        const qreal left=qMin(x1,x2),right=qMax(x1,x2),top=qMin(y1,y2),bottom=qMax(y1,y2);
+        const auto add=[&](QRectF rectangle){paints.append({rectangle,command.color});};
+        if(command.kind==PageDrawing::Kind::Line){
+            if(left==right&&bottom>top)add(QRectF(qBound(0.0,left-0.5,width-1),top,1,bottom-top));
+            else if(top==bottom&&right>left)add(QRectF(left,qBound(0.0,top-0.5,height-1),right-left,1));
+            else return false; // diagonal and degenerate lines are not yet proven.
+        }else{
+            if(right-left<=2||bottom-top<=2)return false;
+            if(command.kind==PageDrawing::Kind::Filled)add(QRectF(left,top,right-left,bottom-top));
+            else{
+                add(QRectF(left,top,right-left,1));add(QRectF(left,bottom-1,right-left,1));
+                add(QRectF(left,top+1,1,bottom-top-2));add(QRectF(right-1,top+1,1,bottom-top-2));
+            }
+        }
+    }
+    // Filled edge strips avoid cosmetic-pen state on a blank first PDF page.
+    QPainter overlay(&picture);if(!overlay.isActive())return false;
+    for(const auto& paint:paints)overlay.fillRect(paint.rectangle,paint.color);
+    return overlay.end();
 }
 bool closedPageOnlyRemainder(const QString& module) {
     const auto flags=QRegularExpression::CaseInsensitiveOption;
@@ -635,13 +706,13 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     for(const auto& limitation:layout_.reportPrintLimitations)
         if(grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection")) return false;
     const bool pageBorder=!layout_.reportPageBinding.trimmed().isEmpty();
-    QString sectionModule=vba_;
+    QString sectionModule=vba_;QVector<PageDrawing> pageDrawings;
     if(pageBorder){
-        const auto pageFailure=[&]{setProperty("la_report_output_error","Bericht-Page-Ereignis: Nur der dokumentierte Seitenrahmen mit Standardkoordinaten wird unterstützt.");return false;};
+        const auto pageFailure=[&]{setProperty("la_report_output_error","Bericht-Page-Ereignis: Nur begrenzte absolute Linien und Rechtecke mit Standardkoordinaten werden unterstützt.");return false;};
         if(layout_.reportPageGraphicsCustomized||layout_.reportPageBinding.trimmed().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)return pageFailure();
-        const auto section=closedPageBorderModule(vba_);
+        const auto section=closedPageGraphicsModule(vba_);
         if(!section)return pageFailure();
-        sectionModule=*section;
+        sectionModule=section->sectionModule;pageDrawings=section->drawings;
         const bool sectionEvents=!layout_.reportDetailPrintBinding.trimmed().isEmpty()||!layout_.reportDetailFormatBinding.trimmed().isEmpty()||
             !layout_.reportGroupPrintBindings.isEmpty()||!layout_.reportGroupFormatBindings.isEmpty();
         if(!sectionEvents&&!closedPageOnlyRemainder(sectionModule))return pageFailure();
@@ -1382,18 +1453,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         // before opening the printer; replay never dispatches another event.
         if(pageBorder&&sourcePage>=first&&sourcePage<=last){
             const qreal width=page.width()/scaleX,height=page.height()/scaleY;
-            if(!std::isfinite(width)||!std::isfinite(height)||width<=2||height<=2||width>10000||height>10000)
-                return printFailure("Ungültige Page-Zeichenfläche.");
-            QPainter overlay(&pageOverlays[sourcePage]);
-            if(!overlay.isActive())return false;
-            // Four filled one-logical-pixel edge strips give a closed
-            // unfilled frame. A QPicture stroke can become a cosmetic pen
-            // on a blank first PDF page before any band has supplied state.
-            overlay.fillRect(QRectF(0,0,width,1),Qt::black);
-            overlay.fillRect(QRectF(0,height-1,width,1),Qt::black);
-            overlay.fillRect(QRectF(0,1,1,height-2),Qt::black);
-            overlay.fillRect(QRectF(width-1,1,1,height-2),Qt::black);
-            if(!overlay.end())return false;
+            if(!recordPageGraphics(pageOverlays[sourcePage],pageDrawings,width,height))
+                return printFailure("Ungültige oder nicht unterstützte Page-Zeichnung.");
         }
     }
 

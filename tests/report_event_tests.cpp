@@ -325,7 +325,47 @@ End Sub
         AccessFormPreview pageOnly("Page only",pageOnlyLayout,pageCallback,db);
         const auto pageOnlyPdf=output.filePath("page-only.pdf");assert(pageOnly.exportReportPdf(pageOnlyPdf));
         if(!textTool.isEmpty())assert(textOf(pageOnlyPdf,"-layout")==textOf(splitBasePdf,"-layout"));
-        assert(pageOnly.close()&&framed.close());
+        assert(pageOnly.close());
+        // Multiple genuine absolute Line calls with a documented RGB color,
+        // Access's packed numeric color order, an inset border and a solid
+        // rectangle. Sample the blank cancelled page independent of text.
+        const QByteArray graphicsCode=splitCallback+QByteArray(R"VBA(Private Sub Report_Page()
+Me.Line(150,150)-(Me.ScaleWidth - 150,Me.ScaleHeight - 150), RGB(255,0,0), B
+Me.Line(300,300)-(1800,300), 65280
+Me.Line(300,450)-(300,1950), 16711680
+Me.Line(600,600)-(1200,1200), RGB(16,32,64), BF
+End Sub
+)VBA");
+        auto graphicsLayout=pageLayout;graphicsLayout.replace("ScaleMode =1","ScaleMode =1\nDrawWidth =1\nDrawStyle =0\nFillStyle =1\nForeColor =0");
+        AccessFormPreview graphics("Page drawing",graphicsLayout,graphicsCode,db);
+        const auto graphicsPdf=output.filePath("graphics.pdf");
+        if(!graphics.exportReportPdf(graphicsPdf)){std::cerr<<"Page graphics: "<<graphics.property("la_report_output_error").toString().toStdString()<<"\n";assert(false);}
+        if(!textTool.isEmpty())assert(textOf(graphicsPdf,"-layout")==textOf(splitPdf,"-layout"));
+        if(!rasterTool.isEmpty()){
+            const auto graphicsPages=rasterize(graphicsPdf,output.filePath("graphics-raster"),3);
+            // The identical source page interior was verified by the full-page
+            // border. Find its actual origin, then check exact twip geometry.
+            const auto& baseFrame=framedPages[2];int originX=baseFrame.width(),originY=baseFrame.height();
+            for(int y=0;y<baseFrame.height();++y)for(int x=0;x<baseFrame.width();++x)if(qGray(baseFrame.pixel(x,y))<100){originX=qMin(originX,x);originY=qMin(originY,y);}
+            assert(originX>0&&originY>0&&originX<baseFrame.width()/5&&originY<baseFrame.height()/5);
+            const auto& image=graphicsPages[2];const QPoint origin(originX,originY);
+            const auto closeColor=[&](QPoint at,QColor expected){
+                for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){const auto actual=image.pixelColor(origin+at+QPoint(dx,dy));if(std::abs(actual.red()-expected.red())<25&&std::abs(actual.green()-expected.green())<25&&std::abs(actual.blue()-expected.blue())<25)return true;}
+                return false;
+            };
+            assert(closeColor(QPoint(100,10),Qt::red)&&closeColor(QPoint(10,200),Qt::red));
+            assert(closeColor(QPoint(70,20),Qt::green)&&closeColor(QPoint(20,65),Qt::blue));
+            assert(closeColor(QPoint(50,50),QColor(16,32,64))&&closeColor(QPoint(65,65),QColor(16,32,64)));
+            assert(closeColor(QPoint(30,40),Qt::white)&&closeColor(QPoint(90,90),Qt::white)&&closeColor(QPoint(150,180),Qt::white));
+            // Every source page gets the same static drawing, not only page 3.
+            for(const auto& rendered:graphicsPages)assert(rendered.pixelColor(origin+QPoint(50,50))==image.pixelColor(origin+QPoint(50,50)));
+        }
+        auto outside=graphicsCode;outside.replace("1800,300","999999,300");refusedPage(graphicsLayout,outside);
+        auto diagonal=graphicsCode;diagonal.replace("1800,300","1800,450");refusedPage(graphicsLayout,diagonal);
+        auto invalidRgb=graphicsCode;invalidRgb.replace("RGB(255,0,0)","RGB(256,0,0)");refusedPage(graphicsLayout,invalidRgb);
+        auto invalidOle=graphicsCode;invalidOle.replace("16711680","16777216");refusedPage(graphicsLayout,invalidOle);
+        auto unsupportedFill=graphicsLayout;unsupportedFill.replace("FillStyle =1","FillStyle =0");refusedPage(unsupportedFill,graphicsCode);
+        assert(graphics.close()&&framed.close());
         assert(splitEvents.close()&&splitNormal.close());
 
         // The group data is deliberately interleaved in the source query.
