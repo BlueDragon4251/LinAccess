@@ -522,7 +522,7 @@ keine Tests oder Teilpunkte allein zur Erhöhung einer Fortschrittszahl anlegen.
 - [x] **F061** — Imported QueryDefs, typed bound Parameters, temporary CreateQueryDef, SELECT/action execution.
 - [x] **F062** — Basic ANSI-89 strings/LIKE, single-table DISTINCTROW and TOP boundary ties.
 - [x] **F090** — Per-artifact and per-procedure capability/execution classification, including failures. Actual session observations, source revision matching and explicit unproven states: [scope](PROJECT_CAPABILITY_REPORT.md).
-- [ ] **F098** — Full end-to-end operation of the original Kassa application, without compatibility claims based solely on import counts, synthetic UI actions, or static source recognition.
+- [ ] **F098** — Original Kassa new-article press, calculated key and synthetic saved-record rollback: [scope](FORM_PHYSICAL_INSERT_IDENTITY.md). Full end-to-end operation of the original Kassa application, without compatibility claims based solely on import counts, synthetic UI actions, or static source recognition.
 - [x] **F106** — Jet bracketed derived tables, full-field DISTINCTROW, unique column-origin rebinding, bounded pure aliases and positive original parameter results.
 - [ ] **F107** — Resolve/compare the original six-column source mismatch against Access; full nested/intermediate lineage, ambiguous records and aggregate/volatile alias semantics remain open.
 - [x] **F110** — Direct Me.Requery/Me.SetFocus and bound Requery Current dispatch; original unbound Requery cycle regression.

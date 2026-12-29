@@ -40,6 +40,7 @@
 #include <QKeyEvent>
 #include <QComboBox>
 #include <QAbstractItemView>
+#include <QScrollArea>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QMouseEvent>
@@ -1098,9 +1099,10 @@ void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& obje
     };
     const auto articleLayout=readArtifact("form","frmArtikel","cc6cffc97f8caf29b311525eac80b7300f81f5ef0ddac9adc81186d8d020e869");
     const auto articleCode=readArtifact("vba","Form_frmArtikel","dbd3623b9404e490a814b70de6318d2c0877969b7feef081696d3e235ae3b427");
-    const auto articleRows=[&] {
+    const auto articleRows=[&](std::optional<qlonglong> exclude={}) {
         QCryptographicHash hash(QCryptographicHash::Sha256);qint64 count=0;
-        QSqlQuery rows(db);assert(rows.exec("SELECT rowid,* FROM tblArtikel ORDER BY rowid"));
+        QSqlQuery rows(db);assert(rows.prepare(exclude ? "SELECT rowid,* FROM tblArtikel WHERE ArtikelNr<>? ORDER BY rowid" : "SELECT rowid,* FROM tblArtikel ORDER BY rowid"));
+        if(exclude) rows.addBindValue(*exclude);assert(rows.exec());
         while(rows.next()){++count;QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<qint32(rows.record().count());for(int i=0;i<rows.record().count();++i)stream<<rows.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(bytes);}
         assert(!rows.lastError().isValid()&&count>0);return std::make_pair(count,hash.result());
     };
@@ -1196,7 +1198,66 @@ void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& obje
     const auto parsed=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(articleLayout));for(const auto& item:parsed.controls)assert(item.name.compare("Kombinationsfeld34",Qt::CaseInsensitive)!=0);
     {QSqlQuery fields(db);assert(fields.exec("PRAGMA table_info(tblArtikel)"));while(fields.next())assert(fields.value(1).toString().compare("Kombinationsfeld34",Qt::CaseInsensitive)!=0);fields.finish();}
     chooseArticle("cmboLieferant",true);
-    assert(article.close()&&unexpectedDialogs==0&&articleRows()==before);dismiss.stop();
+    assert(articleRows()==before);
+    // The original article-number helper is a genuine unlinked query form:
+    // TOP 1 of the IDs below 500000 in descending order, plus one in the
+    // parent's unchanged calculated control. Do not use the unrestricted
+    // table maximum or substitute a synthetic subform.
+    (void)readArtifact("form","ufrmMaxArtNr","02ae9015cb22ef8b3463d56eeabfb4c4c8ea52570fd70de868bf95611b746f20");
+    (void)readArtifact("query","qryArtikelMaxArtNr","e23717cac6a6eebb4bad183c8b30e16f260ac61c828c5f95de2d9fc52224b2d3");
+    const auto maxBelowLimit=[&] {
+        QSqlQuery maximum(db);assert(maximum.exec("SELECT MAX(ArtikelNr) FROM tblArtikel WHERE ArtikelNr<500000")&&maximum.next()&&!maximum.value(0).isNull());
+        const auto value=maximum.value(0).toLongLong();maximum.finish();return value;
+    };
+    const auto maximum=maxBelowLimit();assert(maximum>0&&maximum+1<500000);
+    const auto next=maximum+1;
+    const auto maxFormControl=root->objectMember("ufrmMaxArtNr",{}).object;assert(maxFormControl);
+    const auto nextControl=root->objectMember("nextArtNr",{}).object;assert(nextControl);
+    const auto checkNumber=[&](qlonglong expected){
+        const auto child=maxFormControl->member("Form",{}).object;assert(child);
+        const auto childValue=child->item("ArtikelNr"),nextValue=nextControl->member("Value",{});
+        std::cout<<"Original article number: child-kind="<<static_cast<int>(childValue.kind)<<", next-kind="<<static_cast<int>(nextValue.kind)<<", next-error="<<(nextValue.kind==linaccess::VbaValue::Kind::Error?nextValue.errorNumber:0)<<'\n';
+        assert(childValue.asNumber()==expected&&nextValue.asNumber()==expected+1);
+    };
+    checkNumber(maximum);
+    // Run the original option-member MouseDown route to ArtikelNEU_Click,
+    // separate from the member release. No row may be inserted by navigation.
+    QSqlQuery savepoint(db);assert(savepoint.exec("SAVEPOINT original_article_new"));
+    {QSqlQuery absent(db);assert(absent.prepare("SELECT count(*) FROM tblArtikel WHERE ArtikelNr=?"));absent.addBindValue(next);assert(absent.exec()&&absent.next()&&absent.value(0).toInt()==0);absent.finish();}
+    auto* newMember=article.findChild<QPushButton*>("access-control-umsflArtikelneu");assert(newMember&&newMember->isEnabled()&&!newMember->isHidden());
+    for(auto* area:article.findChildren<QScrollArea*>())if(area->widget()&&area->widget()->isAncestorOf(newMember))area->ensureWidgetVisible(newMember);
+    QApplication::processEvents();QTest::mousePress(newMember,Qt::LeftButton,Qt::NoModifier,QPoint(5,newMember->height()/2));
+    const auto openedDraft=article.eventResult("control:umsflArtikelneu:MouseDown");
+    std::cout<<"Original article new: status="<<(openedDraft?static_cast<int>(openedDraft->status):-1)<<", error="<<(openedDraft?openedDraft->errorNumber:-1)<<", new="<<(root->member("NewRecord",{}).truthy()?1:0)<<'\n';
+    assert(openedDraft&&openedDraft->status==linaccess::VbaExecutionStatus::Completed&&root->member("NewRecord",{}).truthy()&&!article.hasUnsavedChanges()&&unexpectedDialogs==0);
+    QTest::mouseRelease(newMember,Qt::LeftButton,Qt::NoModifier,QPoint(5,newMember->height()/2));
+    assert(root->member("NewRecord",{}).truthy()&&!article.hasUnsavedChanges()&&articleRows()==before);checkNumber(maximum);
+    // The original primary-key TextBox is Locked, and ArtikelNEU_Click
+    // does not assign a key. Preserve the original UI and use an explicit
+    // synthetic programmatic assignment (as the original copy procedure
+    // would do) with the actual calculated key, not fabricated source VBA.
+    // The description is entered through genuine native text editing.
+    auto* idEdit=article.findChild<QLineEdit*>("access-control-ArtikelNr");auto* descEdit=article.findChild<QLineEdit*>("access-control-Bezeichnung");
+    assert(idEdit&&descEdit&&idEdit->isReadOnly()&&descEdit->isEnabled()&&!descEdit->isReadOnly());
+    const auto originalDraftKey=root->item("ArtikelNr");
+    std::cout<<"Original article draft: locked-key=1, key-kind="<<static_cast<int>(originalDraftKey.kind)<<'\n';
+    assert(originalDraftKey.kind==linaccess::VbaValue::Kind::Null);
+    root->assign("ArtikelNr",linaccess::VbaValue::longInteger(static_cast<qint32>(next)));
+    const QString description="LinAccess synthetic article";
+    descEdit->setFocus();descEdit->selectAll();QTest::keyClicks(descEdit,description);
+    root->assign("NegBuch",linaccess::VbaValue::logical(false));
+    assert(root->member("NewRecord",{}).truthy()&&article.hasUnsavedChanges()&&articleRows()==before);
+    auto* save=article.findChild<QPushButton*>("access-save-record");assert(save&&save->isEnabled());QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    std::cout<<"Original article saved: new="<<(root->member("NewRecord",{}).truthy()?1:0)<<", dirty="<<(article.hasUnsavedChanges()?1:0)<<'\n';
+    assert(!root->member("NewRecord",{}).truthy()&&!article.hasUnsavedChanges()&&currentKey()==next);
+    {QSqlQuery stored(db);assert(stored.prepare("SELECT Bezeichnung,NegBuch FROM tblArtikel WHERE ArtikelNr=?"));stored.addBindValue(next);assert(stored.exec()&&stored.next()&&stored.value(0).toString()==description&&!stored.value(1).toBool()&&!stored.next());stored.finish();}
+    assert(articleRows().first==before.first+1&&articleRows(next)==before);
+    // Requery both actual controls exactly as the original duplication
+    // routine does, independently of its unresolved duplicate-PK append.
+    maxFormControl->member("Requery",{});nextControl->member("Requery",{});checkNumber(next);
+    assert(article.close()&&unexpectedDialogs==0);dismiss.stop();
+    assert(savepoint.exec("ROLLBACK TO original_article_new")&&savepoint.exec("RELEASE original_article_new"));savepoint.finish();assert(articleRows()==before);
+    std::cout<<"Original article new: original MouseDown opens an unsaved draft, synthetic assigned key and saved article, helper requery and exact rollback verified.\n";
     std::cout<<"Original article search: name, EAN and supplier fields switch on MouseDown before group selection; article row digest unchanged.\n";
     std::cout<<"Original article selection: name and EAN navigate to actual selected records; supplier missing control refuses without changing record; row digest unchanged.\n";
 }
