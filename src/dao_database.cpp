@@ -278,7 +278,7 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
         query.finish();
         if(decimal && nativeTableDecimalTypes(db,table)!=expectedShapes)
             throw VbaRuntimeError(3251,"Decimal make-table destination storage is not proven");
-        if(intrinsic) {
+        {
             // A newly created table has a proven empty index collection.
             // Never inherit source index identities or unique constraints.
             QJsonArray columns;for(const auto& name:select.columns)columns.append(name);
@@ -289,7 +289,7 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
             if(!query.exec())queryFailure(query);
             if(query.numRowsAffected()!=1)throw VbaRuntimeError(3251,"Typed make-table index metadata already exists");
             query.finish();
-            verifyMakeTableDirectStorage(db,table,select,directFields);
+            if(intrinsic)verifyMakeTableDirectStorage(db,table,select,directFields);
         }
     }
     return "INSERT INTO "+target+' '+select.sql;

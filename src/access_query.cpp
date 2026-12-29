@@ -4092,14 +4092,42 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
     const bool directSource=!compound && isBoundary(next) && physical.next();
     physical.finish();
     if(!directSource) {
-        QSet<QString> seen;
-        if(decimalOutput || makeTableReadsDecimal(db,tokens,seen))
-            throw VbaRuntimeError(3251,"Decimal make-table requires direct fields from an unshadowed physical table");
         if(!compound && !select.hiddenRank && !select.topLimit && select.daoQueryType==0 && select.rightJoinSql.isEmpty()) {
             result.directOrigins=joinedMakeTableOrigins(db,tokens,body,into,origins,result.columns.size());
             if(std::any_of(result.directOrigins.cbegin(),result.directOrigins.cend(),[](const auto& origin){return !origin.first.isEmpty();}))
                 result.sql=storage.sql; // Execute the same prepared source whose origins were witnessed.
         }
+        if(decimalOutput) {
+            // The flat joined case is admitted only when EVERY projected
+            // column has verified direct physical lineage. This does not
+            // infer a precision or scale for computed or ambiguous outputs.
+            if(result.directOrigins.isEmpty() || result.directOrigins.size()!=result.columns.size()
+                || std::any_of(result.directOrigins.cbegin(),result.directOrigins.cend(),[](const auto& origin){return origin.first.isEmpty()||origin.second.isEmpty();}))
+                throw VbaRuntimeError(3251,"Decimal joined make-table requires all direct physical fields");
+            QMap<QString,QMap<QString,QPair<int,int>>> shapes;
+            QMap<QString,QMap<QString,QString>> sourceTypes;
+            result.decimalShapes.resize(result.columns.size());
+            bool provenDecimal=false;
+            for(qsizetype at=0;at<result.columns.size();++at) {
+                const auto origin=result.directOrigins[at];
+                if(!sourceTypes.contains(origin.first))sourceTypes.insert(origin.first,sqliteColumnTypes(db,origin.first));
+                const auto key=origin.second.toCaseFolded();
+                const bool sourceDecimal=sourceTypes.value(origin.first).value(key)=="DECIMAL_EXACT";
+                const bool outputDecimal=result.types.value(at)=="DECIMAL_EXACT" || storage.declarations.value(at)=="DECIMAL_EXACT";
+                if(sourceDecimal!=outputDecimal)throw VbaRuntimeError(3251,"Decimal joined make-table source/output type differs");
+                if(!sourceDecimal)continue;
+                if(!shapes.contains(origin.first))shapes.insert(origin.first,nativeTableDecimalTypes(db,origin.first));
+                const auto& physicalShapes=shapes.constFind(origin.first).value();
+                const auto shape=physicalShapes.constFind(key);
+                if(shape==physicalShapes.cend())throw VbaRuntimeError(3251,"Decimal joined make-table source precision/scale is not proven");
+                provenDecimal=true;result.types[at]="DECIMAL_EXACT";result.decimalShapes[at]=*shape;
+            }
+            if(!provenDecimal)throw VbaRuntimeError(3251,"Decimal joined make-table output is not proven");
+            return result;
+        }
+        QSet<QString> seen;
+        if(makeTableReadsDecimal(db,tokens,seen))
+            throw VbaRuntimeError(3251,"Decimal make-table requires direct fields from an unshadowed physical table");
         return result;
     }
 

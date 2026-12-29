@@ -846,6 +846,38 @@ void verifyDecimalCsvContract() {
     query.finish();
     assert(nativeTableDecimalTypes(db,"decimal_count").isEmpty() && nativeTableDecimalTypes(db,"decimal_literal").isEmpty());
 
+    // Two separately imported Jet-shaped fields with different storage
+    // precision/scale. The LEFT JOIN has a real unmatched source row.
+    const auto leftSchema=parseMdbSchema("CREATE TABLE `join_wide`\n(\n`id` INT,\n`v` NUMERIC(28,4)\n);\n");
+    const auto rightSchema=parseMdbSchema("CREATE TABLE `join_tiny`\n(\n`id` INT,\n`v` NUMERIC(28,28)\n);\n");
+    importAccessTable(db,"technical-joined-wide","join_wide",leftSchema,parseCsvDetailed("id,v\n1,9007199254740993.0001\n2,-999999999999999999999999.9999\n"));
+    importAccessTable(db,"technical-joined-tiny","join_tiny",rightSchema,parseCsvDetailed("id,v\n1,0.0000000000000000000000000001\n"));
+    const QString joined="SELECT L.v AS [wide saved],R.v AS [tiny saved] INTO ";
+    execute(joined+"decimal_joined FROM join_wide AS L LEFT JOIN join_tiny AS R ON L.id=R.id ORDER BY L.id");
+    assert(database->member("RecordsAffected",{}).asNumber()==2);
+    const QMap<QString,QPair<int,int>> joinShapes{{"wide saved",{28,4}},{"tiny saved",{28,28}}};
+    assert(nativeTableDecimalTypes(db,"decimal_joined")==joinShapes);
+    const auto joinedTable=database->member("TableDefs",{VbaValue::string("decimal_joined")}).object;
+    assert(joinedTable->member("Indexes",{}).object->member("Count",{}).asNumber()==0);
+    const auto joinedRows=database->member("OpenRecordset",{VbaValue::string("decimal_joined")}).object;
+    assert(joinedRows->member("Fields",{VbaValue::string("wide saved")}).object->member("Type",{}).asNumber()==20);
+    assert(joinedRows->member("Fields",{VbaValue::string("tiny saved")}).object->member("Type",{}).asNumber()==20);
+    assert(joinedRows->item("wide saved").asText()=="9007199254740993.0001"&&joinedRows->item("tiny saved").asText()=="0.0000000000000000000000000001");
+    joinedRows->member("MoveNext",{});assert(joinedRows->item("wide saved").asText()=="-999999999999999999999999.9999"&&joinedRows->item("tiny saved").kind==VbaValue::Kind::Null);
+    joinedRows->member("MoveNext",{});assert(joinedRows->member("EOF",{}).truthy());joinedRows->member("Close",{});
+    execute(joined+"decimal_empty_join FROM join_wide L INNER JOIN join_tiny R ON L.id=R.id WHERE L.id<0");
+    assert(database->member("RecordsAffected",{}).asNumber()==0&&nativeTableDecimalTypes(db,"decimal_empty_join")==joinShapes);
+    reject("SELECT L.v AS amount,R.v+CDec('0') AS calc INTO decimal_join_expression FROM join_wide L INNER JOIN join_tiny R ON L.id=R.id","decimal_join_expression",3251);
+    reject("SELECT L.v AS amount,R.v AS amount INTO decimal_join_duplicate FROM join_wide L INNER JOIN join_tiny R ON L.id=R.id","decimal_join_duplicate",3251);
+    // Source metadata without the exact CHECK must not be trusted.
+    reject("SELECT L.v AS amount,R.v AS other_value INTO decimal_join_unproven FROM decimal_no_constraint L INNER JOIN join_tiny R ON R.id=1","decimal_join_unproven",3251);
+    assert(query.exec("PRAGMA ignore_check_constraints=ON"));assert(query.prepare("UPDATE join_wide SET v=? WHERE id=2"));query.addBindValue(QByteArray(reinterpret_cast<const char*>(invalid.data()),invalid.size()));assert(query.exec());query.finish();
+    assert(query.exec("PRAGMA ignore_check_constraints=OFF"));query.finish();
+    reject(joined+"decimal_join_bad_row FROM join_wide L LEFT JOIN join_tiny R ON L.id=R.id","decimal_join_bad_row",3146);
+    execute("UPDATE join_wide SET v=CDec('-999999999999999999999999.9999') WHERE id=2");
+    assert(query.exec("SELECT id,v FROM join_wide ORDER BY id")&&query.next()&&query.value(0).toInt()==1&&qtFieldText(query.value(1),"DECIMAL_EXACT")=="9007199254740993.0001"&&query.next()&&query.value(0).toInt()==2&&qtFieldText(query.value(1),"DECIMAL_EXACT")=="-999999999999999999999999.9999"&&!query.next());query.finish();
+    assert(query.exec("SELECT id,v FROM join_tiny")&&query.next()&&query.value(0).toInt()==1&&qtFieldText(query.value(1),"DECIMAL_EXACT")=="0.0000000000000000000000000001"&&!query.next());query.finish();
+
     reject("SELECT CDec('1') AS amount INTO decimal_computed FROM decimal_csv","decimal_computed",3251);
     reject("SELECT Sum(v) AS amount INTO decimal_sum FROM decimal_csv","decimal_sum",3251);
     reject("SELECT +v AS amount INTO decimal_unary FROM decimal_csv","decimal_unary",3251);
@@ -905,6 +937,10 @@ void verifyJetDecimalReference(const QString& path) {
     const QMap<QString,QPair<int,int>> copyTypes{{"saved large",{28,4}},{"saved small",{28,28}}};
     assert(nativeTableDecimalTypes(db,"decimal_copy")==copyTypes);
     expectRows("SELECT id,[saved large],[saved small] FROM decimal_copy ORDER BY id","saved large","saved small");
+    database->member("Execute",{VbaValue::string("SELECT L.id,L.large AS [saved large],R.small AS [saved small] "
+                                               "INTO decimal_join_copy FROM decimal_probe AS L INNER JOIN decimal_probe AS R ON L.id=R.id ORDER BY L.id")});
+    assert(database->member("RecordsAffected",{}).asNumber()==5&&nativeTableDecimalTypes(db,"decimal_join_copy")==copyTypes);
+    expectRows("SELECT id,[saved large],[saved small] FROM decimal_join_copy ORDER BY id","saved large","saved small");
     assert(query.exec("SELECT id FROM decimal_probe ORDER BY large"));for(int id:{5,2,4,3,1}) assert(query.next() && query.value(0).toInt()==id);query.finish();
     auto rows=parseCsvDetailed(AccessCatalog::exportTable(path,"decimal_probe",true).toStdString());rows[1][1].value="1";bool refused=false;try{importAccessTable(db,path,"decimal_tampered_csv",schema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);}catch(const std::exception&){refused=true;}assert(refused && !db.tables().contains("decimal_tampered_csv"));
     assert(query.exec("SELECT definition FROM _la_table_schema WHERE table_name='decimal_probe'") && query.next());const auto metadata=QJsonDocument::fromJson(query.value(0).toByteArray()).array();assert(metadata[1].toObject().value("source_precision").toInt()==28 && metadata[1].toObject().value("source_scale").toInt()==4 && metadata[2].toObject().value("source_scale").toInt()==28);query.finish();

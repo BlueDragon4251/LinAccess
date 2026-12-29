@@ -8,10 +8,16 @@ values refuse. NULL, exact keys and text retain the existing conversion contract
 values requiring rounding/greater precision refuse6 before a statement completes.
 
 Decimal action syntax is deferred until a physical action adapter proves the
-conversion path. Unsupported joined/subquery actions and fallback execution stay
-refused3251. A Decimal input needs a Decimal target or explicit conversion;
-make-table output has no proven target precision/scale and stays refused. Bare
-Decimal criteria require explicit Boolean conversion. Ordinary read-only results
+conversion path. Unsupported joined/subquery updates and fallback execution stay
+refused3251. A Decimal input needs a Decimal target or explicit conversion.
+Make-table queries can now prove target precision/scale for direct unshadowed
+physical fields, including a flat two-table INNER/LEFT JOIN when every projected
+field has independently matched original and prepared physical lineage. Each
+Decimal field inherits its own exact source precision/scale and destination
+CHECK; no conversion through binary floating-point or guessing based on the
+first value. A missing source CHECK, computed/unproven output, complex source
+or Decimal expression without an independently proven shape still refuses3251.
+Bare Decimal criteria require explicit Boolean conversion. Ordinary read-only results
 retain their query-only contract.
 
 Existing import scope covers actual source-derived fields, exact arithmetic

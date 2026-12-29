@@ -141,7 +141,11 @@ capacities even when both tables have an identical source field name. Unmatched
 LEFT JOIN cells are nullable, and derived expressions receive no field capacity
 from their inputs. Views, TEMP sources, compound/nested joins and wildcard
 joins do not acquire this new provenance.
-The prior Currency/Date/Decimal paths remain independent. Other properties
+For exact Decimal output, a joined query additionally requires every output
+column to be a proven direct field. Each Decimal source must have its own
+checked precision/scale and exact physical constraint. Missing or computed
+shape evidence refuses atomically, even for an empty result.
+The prior Currency/Date paths remain independent. Other properties
 are not copied. Expression-derived type/size, generated AutoNumber semantics,
 complex sources, general native field design on these results and exact
 Access 2003 comparison remain open.
