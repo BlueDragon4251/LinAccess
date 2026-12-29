@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "native_report_embedded_raster.hpp"
 #include "vba_debugger.hpp"
 #include "access_form_preview.hpp"
@@ -750,6 +751,8 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
             assert(group.groupOn==0&&group.groupInterval==1&&group.keepTogether==0);++groups;
         }assert(groups==3);
         assert(matched.reportGroupSections.size()==6);
+        assert(matched.reportPageBreaks.size()==1&&matched.reportPageBreaks.front().top==3242&&matched.reportPageBreaks.front().topKnown);
+        {const auto marker=matched.reportPageBreaks.front();assert(matched.sectionHeights.value(marker.section)==marker.top);const auto band=std::find_if(matched.reportGroupSections.cbegin(),matched.reportGroupSections.cend(),[&](const auto& b){return b.section==marker.section;});assert(band!=matched.reportGroupSections.cend()&&!band->header&&band->level==0); }
         for(const auto& band:matched.reportGroupSections)assert(band.levelProven);
         std::cerr<<"Recovered receipt BON verified-groups=3\n";
     }
@@ -876,6 +879,8 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
             assert(group.groupOn==0&&group.groupInterval==1&&group.keepTogether==0);++groups;
         }assert(groups==5);
         assert(matched.reportGroupSections.size()==8);
+        assert(matched.reportPageBreaks.size()==1&&matched.reportPageBreaks.front().top==3003&&matched.reportPageBreaks.front().topKnown);
+        {const auto marker=matched.reportPageBreaks.front();assert(matched.sectionHeights.value(marker.section)==marker.top);const auto band=std::find_if(matched.reportGroupSections.cbegin(),matched.reportGroupSections.cend(),[&](const auto& b){return b.section==marker.section;});assert(band!=matched.reportGroupSections.cend()&&!band->header&&band->level==0); }
         for(const auto& band:matched.reportGroupSections)assert(band.levelProven);
         std::cerr<<"Recovered receipt A4 verified-groups=5\n";
     }

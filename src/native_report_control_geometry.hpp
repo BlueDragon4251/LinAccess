@@ -13,7 +13,11 @@ inline std::optional<QRect> nativeReportControlGeometry(const AccessFormLayout& 
     if(control.type!="Label"&&control.type!="TextBox"&&control.type!="Rectangle"&&control.type!="Line"&&control.type!="Image")return {};
     const qint64 top=layout.sectionOffsets.value(control.section),height=layout.sectionHeights.value(control.section),bottom=top+height;
     const qint64 right=qint64(control.left)+control.width,controlBottom=qint64(control.top)+control.height;
-    if(control.left<0||control.width<=0||right>layout.width||control.top<top||controlBottom>bottom||height<=0)return {};
+    // An imported label may begin one reference pixel before the left
+    // report boundary. Keep that origin; the report canvas clips at zero.
+    // Do not move the label or admit arbitrarily off-page controls.
+    const bool leftClippedLabel=control.type=="Label"&&control.left>=-15&&control.left<0&&right>0;
+    if((control.left<0&&!leftClippedLabel)||control.width<=0||right>layout.width||control.top<top||controlBottom>bottom||height<=0)return {};
     const int sectionTop=qRound(top/15.0),sectionBottom=qRound(bottom/15.0),pageRight=qRound(layout.width/15.0);
     if(sectionBottom<=sectionTop||pageRight<=0)return {};
     const int x=qMin(qRound(control.left/15.0),pageRight-1),r=qBound(x+1,qRound(right/15.0),pageRight);

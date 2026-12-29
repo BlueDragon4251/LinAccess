@@ -110,6 +110,9 @@ End
             int red=0;for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)if(image.pixelColor(x,y)==QColor(Qt::red))++red;
             assert(red>=800);
         }
+        auto clipped=edge;clipped.replace("Name =\"EdgeLabel\"", "Name =\"EdgeLabel\"\nLeft =-15");
+        AccessFormPreview clippedReport("Clipped edge label",clipped,{},db);const auto* clippedWidget=clippedReport.findChild<QWidget*>("access-control-EdgeLabel");
+        assert(clippedWidget&&clippedWidget->x()==-1);const auto clippedPdf=output.filePath("clipped.pdf");assert(clippedReport.exportReportPdf(clippedPdf)&&clippedReport.close());
         auto outside=edge;outside.replace("Top =900","Top =901");AccessFormPreview invalid("Outside edge",outside,{},db);
         const auto invalidPdf=output.filePath("invalid.pdf");assert(!invalid.exportReportPdf(invalidPdf)&&!QFileInfo::exists(invalidPdf)&&invalid.close());
         auto pagebreak=edge;pagebreak.replace("Begin Line\n", "Begin PageBreak\nName =\"HardBreak\"\nTop =900\nEnd\nBegin Line\n");
@@ -367,6 +370,7 @@ End Sub
                 assert(bounds.width()>original.width()*0.8&&bounds.height()>original.height()*0.8&&bounds.left()>0&&bounds.top()>0&&bounds.right()<original.width()-1&&bounds.bottom()<original.height()-1);
                 int horizontal=0,vertical=0;for(int y=0;y<rows.size();++y)if(rows[y]>bounds.width()*0.8)++horizontal;
                 for(int x=0;x<columns.size();++x)if(columns[x]>bounds.height()*0.8)++vertical;
+                if(horizontal<2||horizontal>4||vertical<2||vertical>4)std::cerr<<"Page border count index="<<index<<" horizontal="<<horizontal<<" vertical="<<vertical<<" width="<<bounds.width()<<" height="<<bounds.height()<<"\n";
                 assert(horizontal>=2&&horizontal<=4&&vertical>=2&&vertical<=4);
                 if(index==0)common=bounds;else assert(bounds==common);
                 assert(qGray(framedPage.pixel(bounds.center()))==qGray(original.pixel(bounds.center())));
@@ -1247,6 +1251,24 @@ End)BAND");
                 head->assign("ForceNewPage",linaccess::VbaValue::integer(0));foot->assign("ForceNewPage",linaccess::VbaValue::integer(0));assert(preview->pageCount()==1);
             }
             assert(report.close());
+        }
+        {
+            auto definition=breakDefinition;auto groups=definition.value("groups").toArray();auto group=groups[0].toObject();group.remove("header_force_new_page");group.remove("footer_force_new_page");groups[0]=group;definition.insert("groups",groups);
+            const auto packet=linaccess::nativeStoredReport("Outer footer control break",definition,db);
+            const auto original=linaccess::parseAccessFormLayout(QString::fromUtf8(packet.layout));assert(original.reportGroupSections.size()==2);
+            const int height=original.sectionHeights.value(original.reportGroupSections[1].section);assert(height>0);
+            auto source=packet.layout;const auto start=source.indexOf("Begin BreakFooter\n");assert(start>=0);source.insert(start+QByteArray("Begin BreakFooter\n").size(),"Begin PageBreak\nName =\"OuterHardBreak\"\nTop ="+QByteArray::number(height)+"\nEnd\n");
+            // Marker is placed before the section's explicit BreakLevel and
+            // height properties; its own Top must never alter section height.
+            const auto parsed=linaccess::parseAccessFormLayout(QString::fromUtf8(source));assert(parsed.reportPageBreaks.size()==1&&parsed.reportPageBreaks[0].top==height&&parsed.reportGroupSections[1].forceNewPage==0&&parsed.sectionHeights.value(parsed.reportGroupSections[1].section)==height);
+            AccessFormPreview hard("Outer footer control break",source,{},db,nullptr,false,{},std::nullopt,0,-1,packet.recordSource);
+            const auto* preview=hard.findChild<QPrintPreviewWidget*>("access-report-pages");assert(preview&&preview->pageCount()==2);
+            const auto hardPdf=output.filePath("outer-hard-break.pdf");assert(hard.exportReportPdf(hardPdf));
+            auto owner=makePreviewFormObject(hard);assert(owner->member("Section",{linaccess::VbaValue::integer(6)}).object->member("ForceNewPage",{}).asNumber()==0);
+            if(!groupTextTool.isEmpty()) {QProcess read;read.start(groupTextTool,{"-layout",hardPdf,"-"});assert(read.waitForFinished(10000)&&read.exitCode()==0);const auto pages=QString::fromUtf8(read.readAllStandardOutput()).split(QChar(12));assert(pages[0].contains("AROW1")&&pages[0].contains("AROW2")&&pages[0].contains("TOTAL_3")&&!pages[0].contains("BROW1")&&pages[1].contains("BROW1")&&pages[1].contains("BROW2")&&pages[1].contains("TOTAL_9"));}
+            assert(hard.close());
+            auto unsupported=source;unsupported.replace("Top ="+QByteArray::number(height)+"\nEnd\n","Top ="+QByteArray::number(height-1)+"\nEnd\n");
+            AccessFormPreview invalid("Inside footer control break",unsupported,{},db,nullptr,false,{},std::nullopt,0,-1,packet.recordSource);const auto badPdf=output.filePath("inside-break.pdf");assert(!invalid.exportReportPdf(badPdf)&&!QFileInfo::exists(badPdf)&&invalid.close());
         }
         {
             auto definition=breakDefinition;auto groups=definition.value("groups").toArray();auto group=groups[0].toObject();group.remove("header_force_new_page");group.remove("footer_force_new_page");groups[0]=group;definition.insert("groups",groups);

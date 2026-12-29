@@ -115,6 +115,7 @@ struct AccessReportGroup {
     std::optional<int> groupOn,groupInterval,keepTogether;
 };
 struct AccessReportGroupSection {QString section;int level{};bool header{},levelProven{},repeatHeader{};int forceNewPage{};};
+struct AccessReportPageBreak {QString section,name;int top{},left{};bool topKnown{},visible{true},supported{true};};
 struct AccessFormLayout {
     AccessDocumentKind kind{AccessDocumentKind::Form};
     QString caption;
@@ -158,6 +159,7 @@ struct AccessFormLayout {
     bool reportPageGraphicsCustomized{}; // Explicit settings outside the default drawing coordinate contract.
     QVector<AccessReportGroup> reportGroups;
     QVector<AccessReportGroupSection> reportGroupSections;
+    QVector<AccessReportPageBreak> reportPageBreaks;
     QVector<AccessVisualControl> controls;
     QMap<QString,QString> events;
 };

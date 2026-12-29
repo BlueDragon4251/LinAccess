@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "access_form_preview.hpp"
 #include <QLineEdit>
 #include "access_format.hpp"
@@ -744,8 +745,18 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         || dataTruncated_) return false;
     const auto missing=missingReportGroupSettings(layout_);
     if(!missing.isEmpty()) {setProperty("la_report_output_error",missing);return false;}
+    auto printLayout=layout_;bool pageBreakSupported=true;QSet<QString> breakSections;
+    for(const auto& marker:layout_.reportPageBreaks) {
+        auto band=std::find_if(printLayout.reportGroupSections.begin(),printLayout.reportGroupSections.end(),[&](const auto& candidate){return candidate.section==marker.section;});
+        const auto height=layout_.sectionHeights.value(marker.section);
+        if(!marker.supported||!marker.topKnown||marker.name.isEmpty()||!marker.visible||marker.left<0||marker.left>=layout_.width||marker.top!=height||height<=0||band==printLayout.reportGroupSections.end()||band->header||!band->levelProven||band->level!=0||band->forceNewPage||breakSections.contains(marker.section)||!layout_.sectionVisible.value(marker.section,true)||layout_.sectionDisplayWhen.value(marker.section)==2||layout_.sectionCanGrow.value(marker.section)||layout_.sectionCanShrink.value(marker.section)||!layout_.reportGroupFormatBindings.isEmpty()||!layout_.reportGroupPrintBindings.isEmpty()||vba_.contains(marker.name,Qt::CaseInsensitive)||QRegularExpression(R"(\bControls\b)",QRegularExpression::CaseInsensitiveOption).match(vba_).hasMatch()) {pageBreakSupported=false;break;}
+        const auto offset=layout_.sectionOffsets.value(marker.section);
+        if(std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& control){return control.section==marker.section&&(qint64(control.top)-offset+control.height>marker.top||!control.onClick.isEmpty()||!control.onChange.isEmpty());})){pageBreakSupported=false;break;}
+        band->forceNewPage=2;breakSections.insert(marker.section);
+    }
+    if(!pageBreakSupported)printLayout=layout_;
     std::optional<linaccess::NativeReportGroupPlan> grouping;
-    try {grouping=linaccess::nativeReportGrouping(layout_,dataColumns_,dataTypes_,recordRows_,dataColumnTypes_);}catch(const std::exception&) {return false;}
+    try {grouping=linaccess::nativeReportGrouping(printLayout,dataColumns_,dataTypes_,recordRows_,dataColumnTypes_);}catch(const std::exception&) {return false;}
     if(!grouping) {setProperty("la_report_output_error","ReportGroupPlan: Gruppierung kann nicht vollständig ausgewertet werden.");return false;}
     for(const auto& limitation:layout_.reportPrintLimitations)
         if(limitation!="PageBreak" && (grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection"))) return false;
@@ -890,6 +901,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     QMap<QString,QPair<int,int>> runningFooters; // control -> group level, physical source column
     auto runningColumnTypes=dataColumnTypes_;runningColumnTypes.resize(dataColumns_.size());
     for(int i=0;i<dataColumns_.size();++i)if(runningColumnTypes[i].isEmpty())runningColumnTypes[i]=dataTypes_.value(dataColumns_[i].toCaseFolded());
+    const bool reportHasRaster=std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.type=="Image";});
     const auto controlFailure=[&](const char* reason){setProperty("la_report_output_error",QString::fromUtf8(reason));return false;};
     for (const auto& control:layout_.controls) {
         if (control.type!="Label" && control.type!="TextBox" && control.type!="Rectangle"
@@ -948,11 +960,11 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                 return controlFailure(reason);
             };
             if(!linaccess::nativeReportControlGeometry(layout_,control))return boundsFailure("ReportControlBounds: Ungültige Originalkoordinaten oder Linienart.","source");
-            if (widget->x()<0 || widget->geometry().right()>=qRound(layout_.width/15.0)
+            if ((widget->x()<0 && !(control.type=="Label"&&control.left>=-15&&control.left<0&&widget->x()==qRound(control.left/15.0))) || widget->geometry().right()>=qRound(layout_.width/15.0)
                 || widget->y()<top || widget->geometry().bottom()>=bottom) return boundsFailure("ReportControlBounds: Steuerelement ausserhalb des Abschnitts.","widget");
         } else return controlFailure("ReportControlWidget: Fehlendes Steuerelement.");
     }
-    if(layout_.reportPrintLimitations.contains("PageBreak"))return controlFailure("ReportPageBreak: Diese Seitenumbruch-Steuerelemente werden noch nicht vollständig unterstützt.");
+    if(layout_.reportPrintLimitations.contains("PageBreak")&&(!pageBreakSupported||breakSections.isEmpty()))return controlFailure("ReportPageBreak: Diese Seitenumbruch-Steuerelemente werden noch nicht vollständig unterstützt.");
     const auto height=[&](const QString& section) {
         return sectionOutput(section)?qRound(layout_.sectionHeights.value(section)/15.0):0;
     };
@@ -1183,7 +1195,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     QMap<QString,QSet<int>> cancelledGroupFormats;
     if(groupedFormatting){
         qint64 originalHeight=qint64(detail)*recordRows_.size()+header+footer+height("FormHeader")+height("FormFooter");
-        for(const auto& section:layout_.reportGroupSections)if(section.forceNewPage)
+        for(const auto& section:printLayout.reportGroupSections)if(section.forceNewPage)
             return printFailure("Gruppen-Format unterstützt noch keine erzwungenen Seitenwechsel.");
         if(!outputDetail||detail<=0||separateFooter||layout_.detailForceNewPage||layout_.reportHeaderForceNewPage||layout_.reportFooterForceNewPage||!calculated.isEmpty())
             return printFailure("Gruppen-Format benötigt einen festen einseitigen Bericht ohne Seitenumbrüche oder berechnete Steuerelemente.");
@@ -1311,7 +1323,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         return true;
     };
     bool pendingBodyBreak=(layout_.reportHeaderForceNewPage&2)!=0;
-    QMap<QString,int> groupBreaks;for(const auto& band:layout_.reportGroupSections)groupBreaks.insert(band.section,band.forceNewPage);
+    QMap<QString,int> groupBreaks;for(const auto& band:printLayout.reportGroupSections)groupBreaks.insert(band.section,band.forceNewPage);
     const auto appendGroup=[&](const QString& section,int row,QPair<int,int> scope) {
         const int size=height(section);if(section.isEmpty() || size==0 || cancelledGroupFormats.value(section).contains(scope.first)) return true;
         const int force=groupBreaks.value(section);
@@ -1513,6 +1525,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         canvas->setProperty("la_print_band_color",layout_.sectionBackColors.contains(band.section)
             ? resolveOleColor(layout_.sectionBackColors.value(band.section)) : QColor(Qt::white));
         QPainter recording(&band.commands);
+        if(reportHasRaster)recording.setRenderHint(QPainter::LosslessImageRendering);
         recording.setClipRect(QRect(0,0,canvas->width(),band.height));
         canvas->render(&recording,QPoint(),QRegion(0,offset,canvas->width(),band.height));
         if (!recording.end()) return false;
@@ -1536,6 +1549,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     QPainter painter;
     if (!painter.begin(&printer)) return false;
     painter.scale(scaleX,scaleY);
+    if(reportHasRaster)painter.setRenderHint(QPainter::LosslessImageRendering);
     int printed=0;
     const auto draw=[&](int sourcePage) {
         if(printed++ && !printer.newPage()) return false;

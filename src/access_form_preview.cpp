@@ -124,7 +124,7 @@ class AccessReportRaster final : public QWidget {
 public:
     AccessReportRaster(QImage image,QWidget* parent):QWidget(parent),image_(std::move(image)) {setProperty("la_report_raster_verified",true);setProperty("la_report_raster_size",image_.size());}
 protected:
-    void paintEvent(QPaintEvent*) override {QPainter painter(this);painter.setRenderHint(QPainter::SmoothPixmapTransform);painter.drawImage(rect(),image_);}
+    void paintEvent(QPaintEvent*) override {QPainter painter(this);painter.setRenderHint(QPainter::SmoothPixmapTransform);painter.setRenderHint(QPainter::LosslessImageRendering);painter.drawImage(rect(),image_);}
 private: QImage image_;
 };
 class AccessReportHorizontalLine final : public QWidget {
@@ -2897,7 +2897,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         const auto reportGeometry=linaccess::nativeReportControlGeometry(layout_,control);
         const int reportTop=qRound(layout_.sectionOffsets.value(control.section)/15.0),reportBottom=qRound((qint64(layout_.sectionOffsets.value(control.section))+layout_.sectionHeights.value(control.section))/15.0);
         const bool exceedsReport=interactiveGeometry.x()<0||interactiveGeometry.right()>=qRound(layout_.width/15.0)||interactiveGeometry.y()<reportTop||interactiveGeometry.bottom()>=reportBottom;
-        if(reportGeometry&&(control.type=="Line"||control.type=="Image"||exceedsReport))widget->setGeometry(*reportGeometry);
+        if(reportGeometry&&(control.type=="Line"||control.type=="Image"||control.left<0||exceedsReport))widget->setGeometry(*reportGeometry);
         else widget->setGeometry(interactiveGeometry);
         if(control.tabPageIndex>=0 && control.optionGroupIndex<0) {
             const auto& page=layout_.controls[control.tabPageIndex];auto* pageWidget=controls_.value(page.name.toCaseFolded()).data();if(!pageWidget)throw linaccess::VbaRuntimeError(3251,"Tab page is unavailable");

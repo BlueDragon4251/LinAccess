@@ -115,9 +115,9 @@ bool isControl(const QString& type) {
 
 AccessFormLayout parseAccessFormLayout(const QString& source) {
     AccessFormLayout form;
-    struct Block { QString type; int control{-1}; QString section; bool controlTemplate{}; int group{-1}; int breakSection{-1};int pictureControl{-1}; };
+    struct Block { QString type; int control{-1}; QString section; bool controlTemplate{}; int group{-1}; int breakSection{-1};int pictureControl{-1};int pageBreak{-1}; };
     QVector<Block> stack;
-    bool pageBindingSeen=false;
+    bool pageBindingSeen=false,templateBreakVisible=true,templateBreakSupported=true;
     QHash<QString, int> sections;
     QHash<QString,AccessControlFont> templateFonts;
     QHash<QString,QString> templateDefaults;
@@ -172,7 +172,11 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 breakSection=form.reportGroupSections.size();section=type+"#"+QString::number(breakSection);
                 form.reportGroupSections.append({section,0,type=="BreakHeader"});
             }
-            if(form.kind==AccessDocumentKind::Report && type=="PageBreak" && !section.isEmpty())form.reportPrintLimitations.append("PageBreak");
+            int pageBreak=-1;
+            if(form.kind==AccessDocumentKind::Report && type=="PageBreak" && !section.isEmpty()){
+                form.reportPrintLimitations.append("PageBreak");if(form.reportPageBreaks.size()>=64)throw std::runtime_error("Report PageBreak bound exceeded");
+                pageBreak=form.reportPageBreaks.size();form.reportPageBreaks.append({section,{},0,0,false,templateBreakVisible,templateBreakSupported});
+            }
             int control = -1;
             // The first unnamed Begin inside Form defines the Access defaults
             // for control types; these are not actual instantiated controls.
@@ -220,7 +224,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 if(form.reportGroups.size()>=10) throw std::runtime_error("Report grouping exceeds ten levels");
                 group=form.reportGroups.size();form.reportGroups.append(AccessReportGroup{});
             }
-            stack.push_back({type, control, section, isControl(type) && section.isEmpty(),group,breakSection});
+            stack.push_back({type, control, section, isControl(type) && section.isEmpty(),group,breakSection,-1,pageBreak});
             continue;
         }
         if (line.compare("End", Qt::CaseInsensitive) == 0) {
@@ -232,6 +236,17 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         const auto key = assignment.captured(1);
         const auto value = propertyValue(assignment.captured(2));
         const auto current = stack.back();
+        if(form.kind==AccessDocumentKind::Report&&current.type=="PageBreak") {
+            static const QRegularExpression guidBegin(R"(^(?:\{[0-9, \t-]+\}\s*)?Begin$)",QRegularExpression::CaseInsensitiveOption);
+            if(key=="GUID"&&guidBegin.match(assignment.captured(2).trimmed()).hasMatch()){stack.push_back({"BinaryProperty",-1,current.section});continue;}
+            if(current.pageBreak<0){if(key=="Visible")templateBreakVisible=accessBoolean(value,true);else if(key!="Width")templateBreakSupported=false;continue;}
+            auto& marker=form.reportPageBreaks[current.pageBreak];
+            if(key=="Name")marker.name=value;
+            else if(key=="Top"||key=="Left"){bool valid=false;const auto coordinate=value.toInt(&valid);if(!valid)marker.supported=false;else if(key=="Top"){marker.top=coordinate;marker.topKnown=true;}else marker.left=coordinate;}
+            else if(key=="Visible")marker.visible=accessBoolean(value,templateBreakVisible);
+            else if(key!="Width"&&key!="Tag")marker.supported=false;
+            continue;
+        }
         if (form.kind==AccessDocumentKind::Report) {
             const bool detailPrint=key=="OnPrint"&&!value.isEmpty()&&current.type=="Section"&&current.section=="Section"&&current.control<0&&current.breakSection<0&&form.reportDetailPrintBinding.isEmpty();
             const bool detailFormat=key=="OnFormat"&&!value.isEmpty()&&current.type=="Section"&&current.section=="Section"&&current.control<0&&current.breakSection<0&&form.reportDetailFormatBinding.isEmpty();

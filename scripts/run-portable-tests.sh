@@ -51,6 +51,9 @@ for line in p.read_text(errors="replace").splitlines():
     m = re.fullmatch(r'Native caption model: kind=(?:ComboBox|ListBox) rows=-?[0-9]+ hidden=[01] error=-?[0-9]+', line.strip())
     if m:
         diagnostics.add(m.group(0))
+    m = re.fullmatch(r'Page border count index=[0-9]+ horizontal=[0-9]+ vertical=[0-9]+ width=[0-9]+ height=[0-9]+', line.strip())
+    if m:
+        diagnostics.add(m.group(0))
 for file, line in sorted(locations):
     print(f"Assertion location: tests/{file}:{line}")
 for diagnostic in sorted(diagnostics):
