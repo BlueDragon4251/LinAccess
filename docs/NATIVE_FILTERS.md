@@ -107,7 +107,7 @@ without changing the active filter. Real BeforeUpdate changing the
 named QueryDef refuses the stale filter with error 3420 after the
 approved record save, preserving the previous filter. Direct physical table datasheets now share this checked path (see
 [DATASHEET_FILTER_RUNTIME.md](DATASHEET_FILTER_RUNTIME.md)). Named filters
-on query datasheets and query-backed forms, and broader saved-query
+on broader query datasheets and query-backed forms, and broader saved-query
 grammar remain separate; no Access 11 oracle claim.
 
 ## Named filters in the actual report Open event

@@ -1392,30 +1392,108 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
     try {
         auto filter=clear ? QString{} : criteria.trimmed();
         const bool hasName=!named.trimmed().isEmpty();
-        QString original,namedCriteria,target;
-        const QPointer<linaccess::AccessTableModel> namedModel=hasName ? qobject_cast<linaccess::AccessTableModel*>(view->model()) : nullptr;
-        const auto directTarget=[&] {
-            return alive() && namedModel && view->model()==namedModel && dynamic_cast<linaccess::AccessTableView*>(view.data())
-                && page->property("la_project_object_kind").toString()=="table"
-                && page->property("la_project_object_name").toString()==namedModel->tableName()
-                && namedModel->database().connectionName()==db_.connectionName()
-                && namedModel->database().databaseName()==identity;
+        struct NamedTargetProof {
+            QString table,source,schema,base;
+            QStringList fields;
+            qint64 schemaVersion{};
+            bool query{},editable{};
+            bool operator==(const NamedTargetProof&) const = default;
+        };
+        const QPointer<QAbstractItemModel> originalModel=hasName ? view->model() : nullptr;
+        std::optional<NamedTargetProof> namedTarget;
+        QString original,namedCriteria;
+        const auto fieldsMatch=[](QAbstractItemModel* model,const QStringList& fields) {
+            if(!model || model->columnCount()!=fields.size())return false;
+            if(auto* table=qobject_cast<linaccess::AccessTableModel*>(model)) {
+                const auto record=table->record();
+                for(int i=0;i<fields.size();++i)if(record.fieldName(i)!=fields[i])return false;
+                return true;
+            }
+            if(!dynamic_cast<linaccess::AccessQueryModel*>(model))return false;
+            for(int i=0;i<fields.size();++i)
+                if(model->headerData(i,Qt::Horizontal,Qt::DisplayRole).toString()!=fields[i])return false;
+            return true;
+        };
+        const auto resolveNamedTarget=[&]() -> NamedTargetProof {
+            if(!alive() || !originalModel || view->model()!=originalModel ||
+                page->property("la_project_object_connection").toString()!=db_.connectionName() ||
+                page->property("la_project_object_database").toString()!=identity ||
+                page->property("la_project_object_generation")!=generation)
+                throw linaccess::VbaRuntimeError(3420,"Named filter document changed");
+            NamedTargetProof proof;
+            const auto kind=page->property("la_project_object_kind").toString();
+            const auto name=page->property("la_project_object_name").toString();
+            auto* table=qobject_cast<linaccess::AccessTableModel*>(originalModel.data());
+            if(kind=="table") {
+                if(!table || !dynamic_cast<linaccess::AccessTableView*>(view.data()) || name!=table->tableName())
+                    throw linaccess::VbaRuntimeError(3251,"Named filter requires an actual physical table");
+                proof.table=name;proof.editable=true;
+            } else if(kind=="query") {
+                proof.query=true;proof.editable=page->property("la_editable_query").toBool();
+                proof.source=page->property(proof.editable?"la_editable_query_source":"la_datasheet_query_source").toString();
+                if(proof.source.isEmpty() || name.isEmpty() ||
+                   (!proof.editable && !page->property("la_datasheet_query_parameters").toMap().isEmpty()))
+                    throw linaccess::VbaRuntimeError(3251,"Named query filter requires an unparameterized complete source");
+                try {
+                    if(linaccess::accessQuerySource(db_,name)!=proof.source)
+                        throw linaccess::VbaRuntimeError(3420,"Saved query changed while its datasheet is open");
+                } catch(const linaccess::VbaRuntimeError&) {
+                    throw linaccess::VbaRuntimeError(3420,"Saved query could not be reconfirmed");
+                }
+                QVector<linaccess::AccessQueryColumn> projection;
+                proof.table=linaccess::editableAccessQueryTable(db_,proof.source,&proof.base,nullptr,&projection);
+                const auto record=db_.record(proof.table);
+                if(projection.size()!=record.count())
+                    throw linaccess::VbaRuntimeError(3251,"Named query filter requires the full physical projection");
+                for(int i=0;i<projection.size();++i)
+                    if(projection[i].column!=i || !projection[i].alias.isEmpty())
+                        throw linaccess::VbaRuntimeError(3251,"Named query filter requires unaliased physical fields");
+                if(proof.editable) {
+                    if(!table || !dynamic_cast<linaccess::AccessTableView*>(view.data()) ||
+                       view->property("la_projected_query").toBool() || proof.table!=table->tableName() ||
+                       proof.base!=page->property("la_datasheet_base_filter").toString() ||
+                       editableSourceSchema(db_,proof.table)!=page->property("la_editable_query_schema").toString())
+                        throw linaccess::VbaRuntimeError(3420,"Editable query source or projection changed");
+                } else if(table || !dynamic_cast<linaccess::AccessQueryModel*>(originalModel.data()) ||
+                          page->property("la_query_data_mode").toInt()!=2)
+                    throw linaccess::VbaRuntimeError(3251,"Named query filter requires the actual query-result view");
+            } else throw linaccess::VbaRuntimeError(3251,"Named filter requires a table or complete query datasheet");
+            if(table && (table->database().connectionName()!=db_.connectionName() || table->database().databaseName()!=identity))
+                throw linaccess::VbaRuntimeError(3420,"Named filter database changed");
+            const auto record=db_.record(proof.table);
+            for(int i=0;i<record.count();++i)proof.fields.append(record.fieldName(i));
+            if(proof.fields.isEmpty() || !fieldsMatch(originalModel.data(),proof.fields))
+                throw linaccess::VbaRuntimeError(3420,"Named filter model fields changed");
+            proof.schema=editableSourceSchema(db_,proof.table);
+            QSqlQuery generationQuery(db_);
+            if(!generationQuery.exec("PRAGMA main.schema_version")||!generationQuery.next())
+                throw linaccess::VbaRuntimeError(3146,"Named filter schema generation unavailable");
+            proof.schemaVersion=generationQuery.value(0).toLongLong();
+            return proof;
+        };
+        const auto verifyNamedTarget=[&] {
+            if(!hasName)return;
+            try {
+                if(!namedTarget || resolveNamedTarget()!=*namedTarget ||
+                   linaccess::accessQuerySource(db_,named)!=original ||
+                   linaccess::checkedAccessNamedFilter(db_,original,namedTarget->table)!=namedCriteria)
+                    throw linaccess::VbaRuntimeError(3420,"Named filter or query source changed");
+            }catch(const linaccess::VbaRuntimeError&){
+                throw linaccess::VbaRuntimeError(3420,"Named filter or query source could not be reconfirmed");
+            }
         };
         if(hasName) {
-            if(clear || !directTarget()) return tableCommandFailure(3251,"Gespeicherte Filter benötigen eine direkte physische Tabelle.");
-            target=namedModel->tableName();
+            if(clear)return tableCommandFailure(3251,"Gespeicherter Filter kann nicht als Löschbefehl verwendet werden.");
+            namedTarget=resolveNamedTarget();
             original=linaccess::accessQuerySource(db_,named);
-            namedCriteria=linaccess::checkedAccessNamedFilter(db_,original,target);
+            namedCriteria=linaccess::checkedAccessNamedFilter(db_,original,namedTarget->table);
             filter=filter.isEmpty() ? namedCriteria : "("+namedCriteria+") AND ("+filter+")";
         }
         if(!clear && filter.isEmpty()) return tableCommandFailure(5,"Filterbedingung fehlt.");
         const auto compiled=linaccess::accessWhereClause(filter);const int column=qMax(0,view->currentIndex().column());
         if(auto* table=dynamic_cast<linaccess::AccessTableView*>(view.data())) {
             const QPointer<linaccess::AccessTableModel> model=qobject_cast<linaccess::AccessTableModel*>(table->model());if(!model) return tableCommandFailure(3251,"Tabellenmodell ist nicht verfügbar.");if(!table->finishEditing() || !alive() || !model) return tableCommandFailure(2501,"Filterwechsel wurde abgebrochen.");const auto sourceError=validateEditableQuerySource(page,model);if(!sourceError.isEmpty()) return sourceError;if(model->isDirty()) return tableCommandFailure(2501,"Datenblattänderungen vor dem Filterwechsel speichern oder verwerfen.");
-            if(hasName && (!directTarget() || namedModel!=model || model->tableName()!=target
-                || linaccess::accessQuerySource(db_,named)!=original
-                || linaccess::checkedAccessNamedFilter(db_,original,target)!=namedCriteria))
-                return tableCommandFailure(3420,"Gespeicherter Filter oder Tabelle hat sich geändert.");
+            verifyNamedTarget();
             const auto base=page->property("la_datasheet_base_filter").toString();const auto desired=base.isEmpty() ? compiled : compiled.isEmpty() ? base : "("+base+") AND ("+compiled+")";const auto previous=model->filter();const int previousRow=view->currentIndex().row();
             if(previous!=desired || !model->query().isActive()) {
                 ++queryExecutionDepth_;const auto finished=qScopeGuard([self] {if(self) --self->queryExecutionDepth_;});
@@ -1424,7 +1502,12 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
                 if(model->lastError().isValid()) {const auto message=model->lastError().text().toCaseFolded();auto failure=tableModelFailure(model,message.contains("syntax error") || message.contains("incomplete input") ? 3075 : 3146);if(!selectFilter(previous)) return tableCommandFailure(2501,"Datenblatt wurde beim Wiederherstellen geschlossen.");if(model->lastError().isValid()) failure["description"]=failure.value("description").toString()+" Der vorherige Filter konnte nicht wiederhergestellt werden.";else if(previousRow>=0 && previousRow<model->rowCount() && column<model->columnCount()) view->setCurrentIndex(model->index(previousRow,column));return failure;}
             }
         } else {
-            const auto source=page->property("la_datasheet_query_source").toString();if(source.isEmpty() || !dynamic_cast<linaccess::AccessQueryModel*>(view->model())) return tableCommandFailure(3251,"Abfragequelle ist nicht verfügbar.");auto replacement=std::make_unique<linaccess::AccessQueryModel>();++queryExecutionDepth_;const auto finished=qScopeGuard([self] {if(self) --self->queryExecutionDepth_;});replacement->executeFiltered(db_,source,page->property("la_datasheet_query_parameters").toMap(),filter);if(!alive()) return tableCommandFailure(2501,"Abfrage wurde beim Filtern geschlossen.");const QPointer<QAbstractItemModel> previous=view->model();auto* model=replacement.release();model->setParent(page);view->setModel(model);if(previous) previous->deleteLater();if(!alive()) return tableCommandFailure(2501,"Abfrage wurde beim Ergebnisaustausch geschlossen.");
+            const auto source=page->property("la_datasheet_query_source").toString();if(source.isEmpty() || !dynamic_cast<linaccess::AccessQueryModel*>(view->model())) return tableCommandFailure(3251,"Abfragequelle ist nicht verfügbar.");
+            verifyNamedTarget();
+            auto replacement=std::make_unique<linaccess::AccessQueryModel>();++queryExecutionDepth_;const auto finished=qScopeGuard([self] {if(self) --self->queryExecutionDepth_;});replacement->executeFiltered(db_,source,page->property("la_datasheet_query_parameters").toMap(),filter);if(!alive()) return tableCommandFailure(2501,"Abfrage wurde beim Filtern geschlossen.");
+            verifyNamedTarget();
+            if(hasName && !fieldsMatch(replacement.get(),namedTarget->fields))return tableCommandFailure(3420,"Abfrageergebnis besitzt nicht mehr die bestätigten Felder.");
+            const QPointer<QAbstractItemModel> previous=view->model();auto* model=replacement.release();model->setParent(page);view->setModel(model);if(previous) previous->deleteLater();if(!alive()) return tableCommandFailure(2501,"Abfrage wurde beim Ergebnisaustausch geschlossen.");
         }
         if(!alive()) return tableCommandFailure(2501,"Datenblatt wurde beim Filtern geschlossen.");page->setProperty("la_datasheet_filter",filter);if(view->model()->rowCount() && view->model()->columnCount()) view->setCurrentIndex(view->model()->index(0,qMin(column,view->model()->columnCount()-1)));if(!alive()) return tableCommandFailure(2501,"Datenblatt wurde während der Auswahl geschlossen.");return {{"handled",true},{"error",0}};
     }catch(const linaccess::VbaRuntimeError& error) {return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}catch(const linaccess::VbaExecutionStopped&) {return tableCommandFailure(2501,"Filtern wurde beendet.");}catch(const std::exception& error) {return tableCommandFailure(3146,QString::fromUtf8(error.what()));}

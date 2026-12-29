@@ -35,7 +35,7 @@ records. ShowAllRecords remains a table/query/form operation. Event context is
 scoped and restored after nested bindings. Project/query/output reentry, modal
 contexts and closed/changed owners are checked, with no fabricated active form.
 
-Named filters on query datasheets, navigation-form ControlName, sorting through saved filters,
+Named filters on broader query datasheets, navigation-form ControlName, sorting through saved filters,
 persistence through object saving, all server filter rules, complete Access UI/
 event/locale semantics and a Windows Access result oracle remain open. Existing
 F080/F056/F052/F088/F087 requirements and the fixed456-point total are unchanged.
@@ -62,6 +62,33 @@ for accepted query grammar and Access 2003 documentation.
 GUI regression cases cover qualified date criteria, named-only and
 combined predicates, absent/partial/sorted/parameterized/action/unrelated
 query refusals, unsaved draft refusal, named macro calls and restoration
-of all rows without changing stored data. Editable and readonly query
-datasheets still refuse named filters rather than treating a result
-projection as a physical table. No claim of complete Access 11 parity.
+of all rows without changing stored data. Editable and readonly query datasheets can additionally use the complete
+physical-projection proof described below. No claim of complete Access 11 parity.
+
+## Named filters on complete saved-query datasheets
+
+An editable or read-only native saved query can use a named filter if its
+actual original SQL is an unparameterized complete unaliased projection of
+a single verified keyed physical table. Its catalog SQL must match the
+open document's source, and the actual model's physical fields or
+read-only result headers must match the projection. The original source
+WHERE and order remain independent of the user filter; the named
+condition and an optional caller WhereCondition intersect the original
+query result. ShowAllRecords restores the original query, not the
+unfiltered physical table.
+
+The controller verifies the current saved SQL, model identity, physical
+table, schema generation, base condition and named-query proof before
+changing either an editable model or a materialized result. It checks
+again after finishing active editors or executing the read-only
+replacement, before replacing the result. Dirty drafts and a changed
+catalog/source refuse without discarding the previous view. Partial,
+aliased, parameterized, joined and other unproven projections still
+refuse named filters. Existing explicit-criteria behavior is unchanged.
+
+GUI checks exercise the actual editable original WHERE, broader named
+selection, dirty draft and stale saved-query refusal, macro and
+ShowAllRecords, read-only original WHERE/descending order, empty
+intersection, retained result on stale query and Requery. Tests also
+retain explicit-criteria filtering of partial and parameterized results
+while named filters on those models refuse.

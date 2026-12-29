@@ -136,13 +136,18 @@ End Sub)VBA","ChangeUnboundRecordField",host);if(run.status!=linaccess::VbaExecu
 
 void testNativeProjectFilters(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE filter_rows(id INTEGER PRIMARY KEY,n INTEGER,label TEXT,stamp DATETIME)"));assert(sql.exec("INSERT INTO filter_rows VALUES(1,10,'Alpha','2003-01-01 00:00:00'),(2,20,'Beta','2004-02-29 00:00:00'),(3,30,NULL,NULL)"));
-    const auto saveQuery=[&](const QString& name,const QString& source) {sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue(name);sql.addBindValue(QJsonDocument(QJsonObject{{"sql",source}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();};saveQuery("FilterEditable","SELECT * FROM filter_rows WHERE n>=20");saveQuery("FilterReadonly","SELECT id,n,label FROM filter_rows ORDER BY id");saveQuery("FilterParameterized","PARAMETERS wanted LONG; SELECT id,n FROM filter_rows WHERE n>=[wanted] ORDER BY id");saveQuery("FilterNamedDate","SELECT [filter_rows].* FROM [filter_rows] WHERE [filter_rows].[stamp]>=#1/1/2004#;");saveQuery("FilterNamedSorted","SELECT * FROM filter_rows WHERE n>=20 ORDER BY id");saveQuery("FilterNamedAction","DELETE FROM filter_rows WHERE id=2");saveQuery("FilterNamedOther","SELECT * FROM filter_other WHERE n>=20");assert(sql.exec("CREATE TABLE filter_other(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO filter_other VALUES (1,20)"));
+    const auto saveQuery=[&](const QString& name,const QString& source) {sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue(name);sql.addBindValue(QJsonDocument(QJsonObject{{"sql",source}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();};saveQuery("FilterEditable","SELECT * FROM filter_rows WHERE n>=20");saveQuery("FilterReadonly","SELECT id,n,label FROM filter_rows ORDER BY id");saveQuery("FilterParameterized","PARAMETERS wanted LONG; SELECT id,n FROM filter_rows WHERE n>=[wanted] ORDER BY id");saveQuery("FilterNamedDate","SELECT [filter_rows].* FROM [filter_rows] WHERE [filter_rows].[stamp]>=#1/1/2004#;");saveQuery("FilterNamedSorted","SELECT * FROM filter_rows WHERE n>=20 ORDER BY id");saveQuery("FilterNamedAction","DELETE FROM filter_rows WHERE id=2");saveQuery("FilterNamedWide","SELECT * FROM filter_rows WHERE id<=2");saveQuery("FilterFullReadonly","SELECT * FROM filter_rows WHERE n>=20 ORDER BY id DESC");saveQuery("FilterNamedOther","SELECT * FROM filter_other WHERE n>=20");assert(sql.exec("CREATE TABLE filter_other(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO filter_other VALUES (1,20)"));
     linaccess::storeNativeMacro(db,"FilterMacro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","ApplyFilter"},{"arguments",QJsonArray{QJsonValue::Null,"n>=20"}}}}}});linaccess::storeNativeMacro(db,"FilterClearMacro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","ShowAllRecords"},{"arguments",QJsonArray{}}}}}});
     linaccess::storeNativeMacro(db,"FilterNamedMacro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","ApplyFilter"},{"arguments",QJsonArray{"FilterEditable","id=3"}}}}}});
     linaccess::NativeStandardModuleHost host(&window,db,[] {});auto commands=host.applicationObject()->member("DoCmd",{}).object;commands->member("OpenTable",{VbaValue::string("filter_rows")});auto* tabs=window.findChild<QTabWidget*>();assert(tabs);auto* page=tabs->currentWidget();auto* view=page->findChild<QTableView*>();auto* model=qobject_cast<linaccess::AccessTableModel*>(view->model());assert(model && model->rowCount()==3);model->sort(model->fieldIndex("id"),Qt::AscendingOrder);
     const auto apply=[&](const QString& filter) {commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string(filter.toStdString())});};const auto failure=[&](const QString& filter,int expected) {int error=0;try {apply(filter);}catch(const linaccess::VbaRuntimeError& result) {error=result.number;}if(error!=expected) qFatal("ApplyFilter expected=%d actual=%d",expected,error);};
     apply("label Like 'A*'");assert(model->rowCount()==1 && model->record(0).value("id").toInt()==1);commands->member("ShowAllRecords",{});assert(model->rowCount()==3);commands->member("RunMacro",{VbaValue::string("FilterMacro")});assert(model->rowCount()==2 && model->record(0).value("id").toInt()==2);failure("n=",3075);assert(model->rowCount()==2 && page->property("la_datasheet_filter").toString()=="n>=20");failure("n=20; DELETE FROM filter_rows",3251);failure("n IN (SELECT n FROM filter_rows)",3251);failure(QString(32769,'1'),5);assert(model->rowCount()==2);
     assert(model->setData(model->index(0,model->fieldIndex("n")),21));failure("id=3",2501);assert(model->isDirty() && model->record(0).value("n").toInt()==21);model->revertAll();commands->member("RunMacro",{VbaValue::string("FilterClearMacro")});assert(model->rowCount()==3);
+    const auto replaceQuery=[&](const QString& name,const QString& source) {
+        sql.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name=?");
+        sql.addBindValue(QJsonDocument(QJsonObject{{"sql",source}}).toJson(QJsonDocument::Compact));sql.addBindValue(name);
+        assert(sql.exec()&&sql.numRowsAffected()==1);sql.finish();
+    };
     const auto applyNamed=[&](const QString& name,const QString& criteria=QString{}) {
         commands->member("ApplyFilter",{VbaValue::string(name.toStdString()),criteria.isEmpty()?VbaValue::missing():VbaValue::string(criteria.toStdString())});
     };
@@ -165,9 +170,49 @@ void testNativeProjectFilters(MainWindow& window,QSqlDatabase db) {
     commands->member("ShowAllRecords",{});assert(model->rowCount()==3);
     assert(sql.exec("SELECT n FROM filter_rows WHERE id=3") && sql.next() && sql.value(0).toInt()==30);sql.finish();
     const auto filterDialog=[&](const QString& value,bool clear,bool cancel) {QTimer::singleShot(0,&window,[&,value,clear,cancel] {auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-datasheet-filter-dialog");auto* input=dialog->findChild<QLineEdit*>("native-datasheet-filter-expression");assert(input);input->setText(value);if(cancel) dialog->reject();else dialog->findChild<QPushButton*>(clear ? "native-datasheet-filter-clear" : "native-datasheet-filter-apply")->click();});page->findChild<QPushButton*>("native-datasheet-filter-open")->click();};filterDialog("id=3",false,false);assert(model->rowCount()==1 && model->record(0).value("id").toInt()==3);filterDialog("id=1",false,true);assert(model->rowCount()==1 && model->record(0).value("id").toInt()==3);filterDialog({},true,false);assert(model->rowCount()==3);apply("stamp>=#1/1/2004#");assert(model->rowCount()==1 && model->record(0).value("id").toInt()==2);commands->member("Close",{VbaValue::integer(0),VbaValue::string("filter_rows")});
-    commands->member("OpenQuery",{VbaValue::string("FilterEditable"),VbaValue::integer(0),VbaValue::integer(1)});page=tabs->currentWidget();view=page->findChild<QTableView*>();model=qobject_cast<linaccess::AccessTableModel*>(view->model());assert(model && model->rowCount()==2);model->sort(model->fieldIndex("id"),Qt::AscendingOrder);namedFailure("FilterEditable",3251);assert(model->rowCount()==2);apply("id=3");assert(model->rowCount()==1 && model->record(0).value("id").toInt()==3);commands->member("ShowAllRecords",{});assert(model->rowCount()==2 && model->record(0).value("id").toInt()==2);commands->member("Close",{VbaValue::integer(1),VbaValue::string("FilterEditable")});
+    commands->member("OpenQuery",{VbaValue::string("FilterEditable"),VbaValue::integer(0),VbaValue::integer(1)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>();model=qobject_cast<linaccess::AccessTableModel*>(view->model());assert(model && model->rowCount()==2);
+    model->sort(model->fieldIndex("id"),Qt::AscendingOrder);
+    // FilterName must intersect the original WHERE, never bring id=1 into
+    // this editable query. Keep existing rows, sort and draft cache.
+    applyNamed("FilterNamedWide");assert(model->rowCount()==1&&model->record(0).value("id").toInt()==2);
+    const auto editableNamed=page->property("la_datasheet_filter").toString();
+    assert(model->setData(model->index(0,model->fieldIndex("n")),21));
+    namedFailure("FilterEditable",2501);assert(model->isDirty()&&model->record(0).value("n").toInt()==21&&page->property("la_datasheet_filter").toString()==editableNamed);
+    model->revertAll();
+    replaceQuery("FilterEditable","SELECT * FROM filter_rows WHERE n>=10");
+    namedFailure("FilterNamedWide",3420);assert(model->rowCount()==1&&model->record(0).value("id").toInt()==2&&page->property("la_datasheet_filter").toString()==editableNamed);
+    replaceQuery("FilterEditable","SELECT * FROM filter_rows WHERE n>=20");
+    commands->member("RunMacro",{VbaValue::string("FilterNamedMacro")});assert(model->rowCount()==1&&model->record(0).value("id").toInt()==3);
+    commands->member("ShowAllRecords",{});assert(model->rowCount()==2&&model->record(0).value("id").toInt()==2);
+    apply("id=3");assert(model->rowCount()==1 && model->record(0).value("id").toInt()==3);
+    commands->member("ShowAllRecords",{});assert(model->rowCount()==2 && model->record(0).value("id").toInt()==2);
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("FilterEditable")});
+
+    // Read-only complete query: preserve original filtering and descending
+    // order even when applying a broader named selection. A catalog
+    // mutation must leave the materialized model and old filter intact.
+    commands->member("OpenQuery",{VbaValue::string("FilterFullReadonly"),VbaValue::integer(0),VbaValue::integer(2)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");
+    assert(view&&view->model()->rowCount()==2&&view->model()->index(0,0).data().toInt()==3);
+    applyNamed("FilterNamedWide");assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==2);
+    const auto readonlyNamed=page->property("la_datasheet_filter").toString();const auto* namedResult=view->model();
+    replaceQuery("FilterFullReadonly","SELECT * FROM filter_rows WHERE n>=10 ORDER BY id DESC");
+    namedFailure("FilterNamedWide",3420);
+    assert(view->model()==namedResult&&view->model()->rowCount()==1&&page->property("la_datasheet_filter").toString()==readonlyNamed);
+    replaceQuery("FilterFullReadonly","SELECT * FROM filter_rows WHERE n>=20 ORDER BY id DESC");
+    applyNamed("FilterNamedWide","id=1");assert(view->model()->rowCount()==0);
+    commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==2&&view->model()->index(0,0).data().toInt()==3&&view->model()->index(1,0).data().toInt()==2);
+    applyNamed("FilterNamedDate");assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==2);
+    commands->member("Requery",{});assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==2);
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("FilterFullReadonly")});
+
     commands->member("OpenQuery",{VbaValue::string("FilterReadonly"),VbaValue::integer(0),VbaValue::integer(2)});page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view && view->model()->rowCount()==3);namedFailure("FilterEditable",3251);assert(view->model()->rowCount()==3);apply("n>=20");assert(view->model()->rowCount()==2 && view->model()->index(0,0).data().toInt()==2);const auto* previous=view->model();failure("n=",3075);assert(view->model()==previous && view->model()->rowCount()==2);commands->member("Requery",{});assert(view->model()->rowCount()==2 && page->property("la_datasheet_filter").toString()=="n>=20");commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==3);commands->member("Close",{VbaValue::integer(1),VbaValue::string("FilterReadonly")});
-    QTimer::singleShot(0,&window,[&] {auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(dialog);dialog->setTextValue("20");dialog->accept();});commands->member("OpenQuery",{VbaValue::string("FilterParameterized"),VbaValue::integer(0),VbaValue::integer(2)});page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view && view->model()->rowCount()==2);apply("id=3");assert(view->model()->rowCount()==1 && view->model()->index(0,0).data().toInt()==3);commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==2);commands->member("Close",{VbaValue::integer(1),VbaValue::string("FilterParameterized")});
+    commands->member("OpenQuery",{VbaValue::string("FilterReadonly"),VbaValue::integer(0),VbaValue::integer(1)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>();model=qobject_cast<linaccess::AccessTableModel*>(view->model());assert(model&&model->rowCount()==3);
+    namedFailure("FilterEditable",3251);assert(model->rowCount()==3);
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("FilterReadonly")});
+    QTimer::singleShot(0,&window,[&] {auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(dialog);dialog->setTextValue("20");dialog->accept();});commands->member("OpenQuery",{VbaValue::string("FilterParameterized"),VbaValue::integer(0),VbaValue::integer(2)});page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view && view->model()->rowCount()==2);namedFailure("FilterEditable",3251);assert(view->model()->rowCount()==2);apply("id=3");assert(view->model()->rowCount()==1 && view->model()->index(0,0).data().toInt()==3);commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==2);commands->member("Close",{VbaValue::integer(1),VbaValue::string("FilterParameterized")});
     const QByteArray formSource=R"FORM(Begin Form
 RecordSource ="filter_rows"
 Width =2400
@@ -186,7 +231,7 @@ End)FORM";
     window.focusDatabaseWindow();int error=0;try {commands->member("ShowAllRecords",{});}catch(const linaccess::VbaRuntimeError& result) {error=result.number;}assert(error==2046);
     // Remove only the new scratch objects before subsequent independent GUI tests.
     assert(sql.exec("SELECT COUNT(*) FROM filter_other WHERE id=1 AND n=20") && sql.next() && sql.value(0).toInt()==1);sql.finish();
-    assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name IN ('FilterNamedDate','FilterNamedSorted','FilterNamedAction','FilterNamedOther')"));
+    assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name IN ('FilterNamedDate','FilterNamedSorted','FilterNamedAction','FilterNamedOther','FilterNamedWide','FilterFullReadonly')"));
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='macro' AND name='FilterNamedMacro'"));
     assert(sql.exec("DROP TABLE filter_other"));
 }
