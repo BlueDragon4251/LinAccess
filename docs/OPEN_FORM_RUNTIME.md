@@ -50,7 +50,7 @@ group read. This proves a specific execution path, not the whole application.
   supported defaults and explicit unsupported headless filtering.
 - `access_2003_layouts`: real native dialogs, both dispatch paths, actual restricted
   row/value and Open-time Filter visibility; missing target, unsupported view,
-  named filter/options, malformed SQL, raised initializer error and cancellation.
+  named filter lookup, unsupported options, malformed SQL, raised initializer error and cancellation.
 - Native option tests use a real mouse click, observe the new group value inside
   VBA, independently query its AfterUpdate SQL effect and verify persisted table
   data after closing. Default, Null, selection and rejected fractional values
@@ -84,7 +84,7 @@ window), and survive closing/destruction of their invoking form. Project shutdow
 and Quit validate native documents; see [lifecycle evidence](DOCUMENT_LIFETIME_RUNTIME.md).
 Bounded same-project active-document commands and keyboard routing are tested
 (ACTIVE_DOCUMENT_COMMANDS.md). Full MDI, remaining activation/DoCmd semantics,
-designer/datasheet views, named filters, data/window modes (including acDialog)
+designer/datasheet views, broader named-filter sources, data/window mode equivalence
 and OpenArgs remain open.
 Only currently implemented SQL criteria and record-source binding are available.
 Full reentrant Activate/error semantics require further work and an Access oracle.
@@ -116,3 +116,38 @@ held direct recordset fields remain stale after requery. This does not grant
 write support to editable query projections, internal/shadowed tables or ACE
 attachment archives, nor cover linked subforms, DataEntry sessions, new
 parameter prompts from VBA, unbound source clearing or arbitrary reentrancy.
+
+## Caller-supplied Access 2003 FilterName
+
+The third argument of the versioned Access 2003
+[OpenForm method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220276(v=office.11))
+now accepts a stored selection query through actual document hosts. The
+plain/headless VBA host still refuses named filters, because it cannot
+resolve project QueryDefs. Native form-bound DoCmd, the actual standard
+module and macro paths share the checked opening controller.
+
+A newly opened direct physical keyed table form, including an owned
+form using a table RecordSource, can select the same-table saved complete
+unsorted selection predicate. A caller WhereCondition intersects the
+named selection using original Jet predicate text. Forms load before
+Form_Open, unlike reports. The filter therefore selects the record
+rows and is visible during Open, with source, schema and exact saved query
+reconfirmed before opening and after the successful Open event. During
+the opening boundary, source/filter/DataEntry changes that conflict with
+the caller selection refuse, including a conflicting ApplyFilter name.
+A changed QueryDef refuses stale selection. An existing same-name form
+must close or use ordinary runtime filtering rather than silently replacing
+an active/dirty selection. Explicit cancellation and initializer errors
+remain errors; no rollback of unrelated approved earlier VBA is implied.
+Once Open completes, ordinary runtime filter changes and record edits
+continue through their original controller.
+
+The native regression covers imported qualified criteria, a native DAO
+date QueryDef, named plus WhereCondition, actual Open/Load/Current trace,
+native owned read-only opening, a stored macro, real record editing and
+independent SQL verification, retaining a dirty instance, changed source
+and QueryDef, conflicting filter/DataEntry, cancelled Open, and missing,
+partial, action or unrelated saved query names. No Access 11 oracle claim.
+DataEntry initial named filtering, query-backed and parameterized form
+sources, broad named query grammar and remaining window/view semantics
+remain separate.

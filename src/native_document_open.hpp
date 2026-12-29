@@ -9,10 +9,20 @@ inline NativeModuleOpenArguments nativeModuleOpenArguments(const std::vector<Vba
     const auto text=[&](std::size_t index) {if(index>=values.size() || values[index].kind==VbaValue::Kind::Missing || values[index].kind==VbaValue::Kind::Empty) return QString{};if(values[index].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Invalid Null OpenModule argument");return QString::fromStdString(values[index].asText());};
     NativeModuleOpenArguments result{text(0),text(1)};if(result.name.isEmpty() && result.procedure.isEmpty()) throw VbaRuntimeError(5,"OpenModule requires a module or procedure name");return result;
 }
-inline VbaOpenFormArguments nativeFormOpenArguments(std::vector<VbaValue> values) {
+struct NativeFormOpenArguments : VbaOpenFormArguments {QString namedFilter;};
+inline NativeFormOpenArguments nativeFormOpenArguments(std::vector<VbaValue> values) {
     if(values.empty() || values[0].kind==VbaValue::Kind::Missing) throw VbaRuntimeError(450,"OpenForm requires a name");
     for(std::size_t index=1;index<values.size();++index) if(values[index].kind==VbaValue::Kind::Missing) values[index]=VbaValue::empty();
-    return parseVbaOpenFormArguments(values);
+    QString named;
+    if(values.size()>2) {
+        if(values[2].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Invalid Null form FilterName");
+        named=QString::fromStdString(values[2].asText());values[2]=VbaValue::empty();
+        if(named.size()>255 || !named.isValidUtf16() || named.contains(QChar::Null))
+            throw VbaRuntimeError(5,"Invalid form FilterName");
+    }
+    // Only the real document host can resolve the saved QueryDef. The
+    // generic VbaHost parser retains its original unsupported contract.
+    return {parseVbaOpenFormArguments(values),named};
 }
 struct NativeReportOpenArguments {QString name,where,namedFilter;std::optional<QString> openArgs;int windowMode{};bool print{};};
 // The actual caller scalarizes once and rechecks its project/document context.

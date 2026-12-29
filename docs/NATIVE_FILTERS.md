@@ -134,4 +134,6 @@ PDF text, a real cancelled NoData event, a changed source and changed
 QueryDef, and explicit replacement after source change. No Windows Access
 11 output equivalence is inferred. Caller-supplied OpenReport FilterName now
 uses the checked opening proof; see [OPEN_REPORT_RUNTIME.md](OPEN_REPORT_RUNTIME.md).
-OpenForm FilterName remains a separate outstanding entry point.
+Caller-supplied OpenForm FilterName for direct keyed physical forms now uses
+the same opening proof, with its earlier record-load boundary. See
+[OPEN_FORM_RUNTIME.md](OPEN_FORM_RUNTIME.md).

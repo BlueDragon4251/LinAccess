@@ -45,6 +45,9 @@ for line in p.read_text(errors="replace").splitlines():
     m = re.fullmatch(r'(Caller named report refusal|OpenForm named filter error) expected=([0-9]+) actual=([0-9]+)', line.strip())
     if m:
         diagnostics.add(f"{m.group(1)} expected={m.group(2)} actual={m.group(3)}")
+    m = re.fullmatch(r'Caller named PDF mismatch phase=[1-4] expected=[01]{2} actual=[01]{2} other=[01] rawfirst=[01]', line.strip())
+    if m:
+        diagnostics.add(m.group(0))
 for file, line in sorted(locations):
     print(f"Assertion location: tests/{file}:{line}")
 for diagnostic in sorted(diagnostics):

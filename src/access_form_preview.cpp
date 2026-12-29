@@ -1312,7 +1312,7 @@ class PreviewVbaHost final : public linaccess::VbaHost {
 public:
     std::shared_ptr<linaccess::VbaObject> errorObject() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA document environment is closed");return linaccess::projectVbaErrorObject(preview_.db_);}
     std::shared_ptr<linaccess::VbaRandomState> randomState() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA document environment is closed");return linaccess::projectVbaRandomState(preview_.db_);}
-    static void openProjectDocument(QSqlDatabase,QWidget*,linaccess::AccessDocumentKind,const QString&,const QString&,std::optional<QString>,int,int,QPointer<AccessFormPreview> caller={},bool printReport=false,const QString& namedReportFilter={});
+    static void openProjectDocument(QSqlDatabase,QWidget*,linaccess::AccessDocumentKind,const QString&,const QString&,std::optional<QString>,int,int,QPointer<AccessFormPreview> caller={},bool printReport=false,const QString& namedDocumentFilter={});
     explicit PreviewVbaHost(AccessFormPreview& preview) : preview_(preview),observationDatabase_(preview.db_.databaseName()) {}
     linaccess::VbaEnumAliases projectEnumAliases() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA type environment is closed");return linaccess::projectVbaEnumAliases(preview_.db_);}
     std::string projectClassName(std::string_view name) override {requireInstance();return linaccess::nativeProjectClassName(preview_.db_,name);}
@@ -1862,7 +1862,7 @@ public:
     }
     void openFormArguments(const std::vector<linaccess::VbaValue>& args) override {
         const auto request=linaccess::nativeFormOpenArguments(args);
-        preview_.openOtherForm(QString::fromStdString(request.name),QString::fromStdString(request.where),request.openArgs ? std::optional<QString>(QString::fromStdString(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode);
+        preview_.openOtherForm(QString::fromStdString(request.name),QString::fromStdString(request.where),request.openArgs ? std::optional<QString>(QString::fromStdString(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode,request.namedFilter);
     }
     void openForm(std::string_view name) override {
         preview_.openOtherForm(QString::fromUtf8(name.data(), name.size()));
@@ -2015,7 +2015,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
 
 AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                                      const QByteArray& vbaSource, QSqlDatabase database,
-                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard,std::optional<linaccess::NativeLinkedSubform> linkedSubform,QString namedReportFilter)
+                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard,std::optional<linaccess::NativeLinkedSubform> linkedSubform,QString namedDocumentFilter)
     : QDialog(parent), formName_(std::move(formName)),openArgs_(std::move(openArgs)),
       vba_(linaccess::decodeVbaSource(vbaSource)),
       layout_(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source))),
@@ -2083,11 +2083,11 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         && !currentBinding.isEmpty() && !eventProcedure(currentBinding) && !currentBinding.startsWith('=');
     initialCurrentDeferred_=(!embedded && windowMode!=1 && (currentMacro || !layout_.events.value("onactivate").trimmed().isEmpty())) || (linkedSubform_ && linkedSubform_->currentEvent);
     if (db_.isOpen()) connectPreviewSqlObjects(db_);
-    if(!namedReportFilter.trimmed().isEmpty()) {
-        if(layout_.kind!=linaccess::AccessDocumentKind::Report || embedded || reportParameterPromptGuard || recordParameters_)
-            throw linaccess::VbaRuntimeError(3251,"Caller-named filters require a fresh unparameterized report");
-        auto proof=prepareReportNamedFilter(namedReportFilter,whereCondition.trimmed(),true);
-        filter_=proof.filter;filterOn_=true;pendingReportNamedFilter_=std::move(proof);
+    if(!namedDocumentFilter.trimmed().isEmpty()) {
+        if(embedded || reportParameterPromptGuard || recordParameters_ || linkedSubform_)
+            throw linaccess::VbaRuntimeError(3251,"Caller-named filters require a fresh unparameterized document");
+        auto proof=prepareDocumentNamedFilter(namedDocumentFilter,whereCondition.trimmed(),true);
+        filter_=proof.filter;filterOn_=true;pendingNamedFilter_=std::move(proof);
     }
     static qlonglong openingSequence = 0;
     setProperty("la_form_open_order",++openingSequence);
@@ -2198,7 +2198,12 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         canvas->setEnabled(false); save->setEnabled(false); return;
     }
     const bool report = layout_.kind==linaccess::AccessDocumentKind::Report;
-    if (!report) {loadRecords();if(recordParameters_ && !dataSourceAvailable_) throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Parameterized form source unavailable");}
+    if (!report) {
+        loadRecords();
+        if((pendingNamedFilter_ || recordParameters_) && !dataSourceAvailable_)
+            throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Opening form source unavailable");
+        verifyPendingNamedFilter();
+    }
     for(const auto& control:layout_.controls)
         if(auto* list=dynamic_cast<AccessListBox*>(controls_.value(control.name.toCaseFolded()).data())) {
             if(linaccess::nativeRowSourceCallbackType(control.rowSourceType))continue;
@@ -2213,9 +2218,17 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             }
         }
     if(stopped()) return;
+    if(!report)verifyPendingNamedFilter();
     const auto outcome = formEvent("OnOpen","Form_Open");
     if(stopped()) return;
     if (outcome.cancelled) { openCancelled_ = true; return; }
+    if(!report && pendingNamedFilter_) {
+        if(failed(outcome))throw linaccess::VbaRuntimeError(outcome.errorNumber?outcome.errorNumber:3251,
+            "Form_Open failed before named selection completed: "+outcome.explanation,outcome.errorSource,outcome.errorHelpFile,outcome.errorHelpContext);
+        verifyPendingNamedFilter();
+        if(!dataSourceAvailable_)throw linaccess::VbaRuntimeError(dataSourceErrorNumber_?dataSourceErrorNumber_:3146,"Opening form source unavailable");
+        pendingNamedFilter_.reset();
+    }
     if (report) {
         // Access loads the report query after Report_Open. Resolve the final
         // source only now; Open can choose another query or cancel altogether.
@@ -2233,30 +2246,15 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         // A named filter applied by Report_Open is still just a prepared
         // physical predicate until the final record source is loaded.
         // Reconfirm after all user code and any manual parameter dialog.
-        const bool namedOpeningFilter=pendingReportNamedFilter_.has_value();
+        const bool namedOpeningFilter=pendingNamedFilter_.has_value();
         if(namedOpeningFilter) {
             if(failed(outcome)) throw linaccess::VbaRuntimeError(outcome.errorNumber?outcome.errorNumber:3251,"Report_Open failed before named filter loading");
-            const auto& proof=*pendingReportNamedFilter_;
-            QSqlQuery generation(db_);
-            if(!generation.exec("PRAGMA main.schema_version") || !generation.next())
-                throw linaccess::VbaRuntimeError(3146,"Named report filter schema unavailable");
-            const auto version=generation.value(0).toLongLong();generation.finish();
-            if(layout_.recordSource.trimmed()!=proof.recordSource || filter_!=proof.filter ||
-               (proof.fromCaller&&!filterOn_) || version!=proof.schemaVersion)
-                throw linaccess::VbaRuntimeError(3420,"Named report filter source changed before loading");
-            try {
-                if(checkedReportNamedFilterTarget()!=proof.target ||
-                   linaccess::accessQuerySource(db_,proof.name)!=proof.source ||
-                   linaccess::checkedAccessNamedFilter(db_,proof.source,proof.target)!=proof.predicate)
-                    throw linaccess::VbaRuntimeError(3420,"Named report filter query changed before loading");
-            } catch(const linaccess::VbaRuntimeError&) {
-                throw linaccess::VbaRuntimeError(3420,"Named report filter query could not be reconfirmed");
-            }
+            verifyPendingNamedFilter();
         }
         loadRecords();
         if((namedOpeningFilter || recordParameters_ || (reportParameterPromptGuard && !layout_.recordSource.trimmed().isEmpty())) && !dataSourceAvailable_)
             throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Manual report source unavailable");
-        pendingReportNamedFilter_.reset();
+        pendingNamedFilter_.reset();
         if (dataSourceAvailable_ && recordRows_.isEmpty()) {
             const auto noData = formEvent("OnNoData","Report_NoData");
             if (noData.cancelled) { openCancelled_ = true; return; }
@@ -3214,6 +3212,7 @@ void AccessFormPreview::loadRecords() {
     if (auto* model=qobject_cast<QStandardItemModel*>(recordSelector_->model());model && model->item(0)) model->item(0)->setEnabled(layout_.kind==linaccess::AccessDocumentKind::Form && layout_.allowAdditions && !source.isEmpty());
     if (!source.isEmpty() && db_.isOpen()) {
         try {
+            verifyPendingNamedFilter();
             if(layout_.nativeQueryUpdateOnly) {
                 if(!subforms_.isEmpty())
                     throw linaccess::VbaRuntimeError(3251,"Native query update form requires its original flat query");
@@ -3507,6 +3506,11 @@ void AccessFormPreview::setRecordSourceState(const QString& requested) {
         throw VbaRuntimeError(3251,"Reentrant form RecordSource changes are unsupported");
     if(layout_.dataEntry || !subforms_.isEmpty()) throw VbaRuntimeError(3251,"RecordSource changes require a flat form outside DataEntry mode");
     const auto candidate=requested.trimmed();
+    if(pendingNamedFilter_ && pendingNamedFilter_->fromCaller) {
+        if(candidate!=pendingNamedFilter_->recordSource)
+            throw VbaRuntimeError(3251,"Conflicting Form_Open RecordSource with caller-named selection");
+        verifyPendingNamedFilter();return;
+    }
     if(candidate.isEmpty() || candidate.size()>32768 || !candidate.isValidUtf16() || candidate.contains(QChar::Null))
         throw VbaRuntimeError(3251,"Native form RecordSource requires a bounded bound selection source");
     if(recordParameters_ && candidate!=layout_.recordSource.trimmed())
@@ -3603,6 +3607,8 @@ void AccessFormPreview::setRecordsetTypeState(int mode) {
 }
 
 void AccessFormPreview::setDataEntryState(bool enabled) {
+    if(pendingNamedFilter_ && pendingNamedFilter_->fromCaller && enabled!=layout_.dataEntry)
+        throw linaccess::VbaRuntimeError(3251,"Conflicting Form_Open DataEntry with caller-named selection");
     if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"DataEntry requires a form");
     if(recordCommandRunning_ || changingRecordSource_ || changingDataEntry_ || changingFilter_ || changingOrder_)
@@ -3684,12 +3690,16 @@ void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
     if(opened_ && initialCurrentDispatched_) (void)formEvent("OnCurrent","Form_Current");
 }
 
-QString AccessFormPreview::checkedReportNamedFilterTarget() const {
+QString AccessFormPreview::checkedDocumentNamedFilterTarget() const {
     // Owned reports use inline SELECT sources. Accept a complete, unaliased
     // unfiltered projection of one physical keyed table, including an
     // ordinary direct table source. Do not treat arbitrary result columns
     // as physical fields or restart a parameterized/sorted/joined query.
     const auto source=layout_.recordSource.trimmed();
+    if(layout_.kind==linaccess::AccessDocumentKind::Form &&
+       (layout_.dataEntry || layout_.nativeQueryUpdateOnly || linkedSubform_ ||
+        !db_.tables(QSql::Tables).contains(source,Qt::CaseInsensitive)))
+        throw linaccess::VbaRuntimeError(3251,"Named form opening requires a direct table outside DataEntry");
     QString selection=source;
     if(db_.tables(QSql::Tables).contains(source,Qt::CaseInsensitive)) {
         auto escaped=source;escaped.replace(']',"]]");
@@ -3708,10 +3718,10 @@ QString AccessFormPreview::checkedReportNamedFilterTarget() const {
     return table;
 }
 
-AccessFormPreview::ReportNamedFilterProof AccessFormPreview::prepareReportNamedFilter(const QString& named,const QString& criteria,bool fromCaller) const {
-    if(layout_.kind!=linaccess::AccessDocumentKind::Report || opened_ || closed_ || recordParameters_)
-        throw linaccess::VbaRuntimeError(3251,"Named report filter requires an unparameterized opening report");
-    const auto target=checkedReportNamedFilterTarget();
+AccessFormPreview::DocumentNamedFilterProof AccessFormPreview::prepareDocumentNamedFilter(const QString& named,const QString& criteria,bool fromCaller) const {
+    if((!fromCaller && layout_.kind!=linaccess::AccessDocumentKind::Report) || opened_ || closed_ || recordParameters_)
+        throw linaccess::VbaRuntimeError(3251,"Named filter requires an unparameterized opening document");
+    const auto target=checkedDocumentNamedFilterTarget();
     const auto source=linaccess::accessQuerySource(db_,named);
     const auto predicate=linaccess::checkedAccessNamedFilter(db_,source,target);
     const auto combined=criteria.isEmpty()?predicate:"("+predicate+") AND ("+criteria+")";
@@ -3726,10 +3736,30 @@ AccessFormPreview::ReportNamedFilterProof AccessFormPreview::prepareReportNamedF
     return {layout_.recordSource.trimmed(),target,named,source,predicate,combined,generation.value(0).toLongLong(),fromCaller};
 }
 
+void AccessFormPreview::verifyPendingNamedFilter() const {
+    if(!pendingNamedFilter_)return;
+    const auto& proof=*pendingNamedFilter_;
+    QSqlQuery generation(db_);
+    if(!generation.exec("PRAGMA main.schema_version") || !generation.next())
+        throw linaccess::VbaRuntimeError(3146,"Named document filter schema unavailable");
+    const auto version=generation.value(0).toLongLong();generation.finish();
+    if(layout_.recordSource.trimmed()!=proof.recordSource || filter_!=proof.filter ||
+       (proof.fromCaller&&!filterOn_) || version!=proof.schemaVersion)
+        throw linaccess::VbaRuntimeError(3420,"Named document filter source changed before opening completed");
+    try {
+        if(checkedDocumentNamedFilterTarget()!=proof.target ||
+           linaccess::accessQuerySource(db_,proof.name)!=proof.source ||
+           linaccess::checkedAccessNamedFilter(db_,proof.source,proof.target)!=proof.predicate)
+            throw linaccess::VbaRuntimeError(3420,"Named document filter query changed before opening completed");
+    } catch(const linaccess::VbaRuntimeError&) {
+        throw linaccess::VbaRuntimeError(3420,"Named document filter query could not be reconfirmed");
+    }
+}
+
 void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof) {
-    if(pendingReportNamedFilter_ && pendingReportNamedFilter_->fromCaller &&
-       (!enabled || filter!=pendingReportNamedFilter_->filter))
-        throw linaccess::VbaRuntimeError(3251,"Conflicting Report_Open filter with caller-named selection");
+    if(pendingNamedFilter_ && pendingNamedFilter_->fromCaller &&
+       (!enabled || filter!=pendingNamedFilter_->filter))
+        throw linaccess::VbaRuntimeError(3251,"Conflicting opening filter with caller-named selection");
     if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(enabled && layout_.nativeQueryUpdateOnly &&
        (!linaccess::nativeFormCompleteProjection(db_,layout_.recordSource.trimmed())||
@@ -3763,8 +3793,8 @@ void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const 
     } else filter_=filter;
     // Explicit replacement of the predicate supersedes the pending saved
     // name. Toggling it off/on without changing the text does not.
-    if(pendingReportNamedFilter_ && filter_!=pendingReportNamedFilter_->filter)
-        pendingReportNamedFilter_.reset();
+    if(pendingNamedFilter_ && filter_!=pendingNamedFilter_->filter)
+        pendingNamedFilter_.reset();
     const QSignalBlocker textBlocked(filterEditor_),toggleBlocked(filterToggle_);
     filterEditor_->setText(filter_); filterToggle_->setChecked(filterOn_);
 }
@@ -5225,15 +5255,15 @@ void AccessFormPreview::closeOtherDocument(int type,const std::optional<QString>
     if (target->closing_ || !target->close()) throw linaccess::VbaRuntimeError(2501,"Close action cancelled");
 }
 
-void AccessFormPreview::openOtherForm(const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode) {
-    openOtherDocument(linaccess::AccessDocumentKind::Form,name,where,std::move(openArgs),windowMode,dataMode);
+void AccessFormPreview::openOtherForm(const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,const QString& namedDocumentFilter) {
+    openOtherDocument(linaccess::AccessDocumentKind::Form,name,where,std::move(openArgs),windowMode,dataMode,false,namedDocumentFilter);
 }
 
-void AccessFormPreview::openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport,const QString& namedReportFilter) {
-    PreviewVbaHost::openProjectDocument(db_,parentWidget(),kind,name,where,std::move(openArgs),windowMode,dataMode,this,printReport,namedReportFilter);
+void AccessFormPreview::openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport,const QString& namedDocumentFilter) {
+    PreviewVbaHost::openProjectDocument(db_,parentWidget(),kind,name,where,std::move(openArgs),windowMode,dataMode,this,printReport,namedDocumentFilter);
 }
 
-void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectWindow,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,QPointer<AccessFormPreview> caller,bool printReport,const QString& namedReportFilter) {
+void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectWindow,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,QPointer<AccessFormPreview> caller,bool printReport,const QString& namedDocumentFilter) {
     enterNativeUiExecution();const auto unwind=qScopeGuard([] {leaveNativeUiExecution();});
     if(!database.isOpen()) throw linaccess::VbaRuntimeError(3420,"Document project is closed");
     if(windowMode<0 || windowMode>3) throw linaccess::VbaRuntimeError(3251,"Native window mode is not implemented");
@@ -5255,7 +5285,7 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
         existing=document;
     }
     if (existing) {
-        if(!namedReportFilter.trimmed().isEmpty()) throw linaccess::VbaRuntimeError(3251,"Close the existing report before applying a caller-named selection");
+        if(!namedDocumentFilter.trimmed().isEmpty()) throw linaccess::VbaRuntimeError(3251,"Close the existing document before applying a caller-named selection");
         if(printReport) throw linaccess::VbaRuntimeError(3251,"Close the existing report preview before normal output");
         if(existing->closing_) throw linaccess::VbaRuntimeError(2501,"Document is closing");
         if(dataMode!=-1) throw linaccess::VbaRuntimeError(3251,"Changing data mode of an open document is not implemented");
@@ -5295,7 +5325,7 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
     QWidget* projectOwner=nullptr;
     for (auto* ancestor=projectWindow;ancestor;ancestor=ancestor->parentWidget())
         if (qobject_cast<QMainWindow*>(ancestor)) { projectOwner=ancestor; break; }
-    auto nested=std::make_unique<AccessFormPreview>(canonical,form,code,database,projectOwner,false,where,std::move(openArgs),windowMode,dataMode,std::move(sourceOverride),std::nullopt,std::function<void()>{},std::nullopt,namedReportFilter);
+    auto nested=std::make_unique<AccessFormPreview>(canonical,form,code,database,projectOwner,false,where,std::move(openArgs),windowMode,dataMode,std::move(sourceOverride),std::nullopt,std::function<void()>{},std::nullopt,namedDocumentFilter);
     const auto validate=[&] {
         if(caller) caller->setProperty("la_document_source_error",nested->dataSourceErrorNumber_);else if(projectOwner) projectOwner->setProperty("la_document_source_error",nested->dataSourceErrorNumber_);
         // An invalid explicit WhereCondition can cause derivative initialization
@@ -5335,8 +5365,8 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
     if(windowMode==3) waitForNativeDialog(document);
 }
 
-void openNativeProjectDocument(QSqlDatabase database,QWidget* owner,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport,const QString& namedReportFilter) {
-    PreviewVbaHost::openProjectDocument(std::move(database),owner,kind,name,where,std::move(openArgs),windowMode,dataMode,{},printReport,namedReportFilter);
+void openNativeProjectDocument(QSqlDatabase database,QWidget* owner,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport,const QString& namedDocumentFilter) {
+    PreviewVbaHost::openProjectDocument(std::move(database),owner,kind,name,where,std::move(openArgs),windowMode,dataMode,{},printReport,namedDocumentFilter);
 }
 
 void AccessFormPreview::rememberControlEdit(QObject* watched) {

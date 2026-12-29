@@ -2870,11 +2870,22 @@ End Sub
         assert(sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('report','CallerOwnedReport',?)"));
         sql.addBindValue(QJsonDocument(ownedDefinition).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
         const auto namedPdf=directory.filePath("named-openreport.pdf");
+        int namedPdfPhase=0;
         const auto verifyNamedPdf=[&](bool first,bool second) {
+            ++namedPdfPhase;
             QFile f(namedPdf);assert(f.open(QIODevice::ReadOnly)&&f.read(5)=="%PDF-");f.close();
             if(!textReader.isEmpty()) {
                 QProcess r;r.start(textReader,{"-layout",namedPdf,"-"});assert(r.waitForFinished(10000)&&r.exitCode()==0);
-                const auto text=r.readAllStandardOutput();assert(text.contains("first")==first && text.contains("second")==second && !text.contains("other marker"));
+                // Poppler/Qt can extract a typographic fi ligature as one
+                // Unicode presentation-form code point. Normalize the text
+                // exactly as the other report-output tests do; keep the same
+                // positive and negative record-marker assertions.
+                const auto raw=QString::fromUtf8(r.readAllStandardOutput());
+                const auto text=raw.normalized(QString::NormalizationForm_KC);
+                const bool actualFirst=text.contains("first"),actualSecond=text.contains("second"),other=text.contains("other marker");
+                if(actualFirst!=first || actualSecond!=second || other)
+                    std::cerr<<"Caller named PDF mismatch phase="<<namedPdfPhase<<" expected="<<first<<second<<" actual="<<actualFirst<<actualSecond<<" other="<<other<<" rawfirst="<<raw.contains("first")<<'\n';
+                assert(actualFirst==first && actualSecond==second && !other);
             }
         };
         const auto reports=makePreviewReportsObject(outputCaller);

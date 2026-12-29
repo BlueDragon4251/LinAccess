@@ -1913,12 +1913,12 @@ public:
             throw linaccess::VbaRuntimeError(3251,"Named filters require a direct physical document source");
         if(report_ && (preview.opened_ || !preview.property("la_bound_event_active").toBool()))
             throw linaccess::VbaRuntimeError(2046,"Named report filters require the actual Open event");
+        if(preview.pendingNamedFilter_ && preview.pendingNamedFilter_->fromCaller)
+            throw linaccess::VbaRuntimeError(3251,"Conflicting opening named filter with caller selection");
         if(report_) {
-            if(preview.pendingReportNamedFilter_ && preview.pendingReportNamedFilter_->fromCaller)
-                throw linaccess::VbaRuntimeError(3251,"Conflicting Report_Open named filter with caller selection");
-            auto proof=preview.prepareReportNamedFilter(named,criteria,false);
+            auto proof=preview.prepareDocumentNamedFilter(named,criteria,false);
             preview.setFilterState(proof.filter,true);
-            checked().pendingReportNamedFilter_=std::move(proof);
+            checked().pendingNamedFilter_=std::move(proof);
             return;
         }
         const auto target=preview.layout_.recordSource.trimmed();
@@ -2804,7 +2804,7 @@ public:
         if (key=="openform") {
             std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}
             const auto request=linaccess::nativeFormOpenArguments(values);
-            preview.openOtherForm(text(request.name),text(request.where),request.openArgs ? std::optional<QString>(text(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode); return {};
+            preview.openOtherForm(text(request.name),text(request.where),request.openArgs ? std::optional<QString>(text(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode,request.namedFilter); return {};
         }
         if (key!="close") throw linaccess::VbaRuntimeError(438,"DoCmd member unsupported");
         if (args.size()>3) throw linaccess::VbaRuntimeError(450,"Unexpected Close arguments");

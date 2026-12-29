@@ -1,5 +1,11 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
+#include "dao_database.hpp"
+#include "native_standard_module_host.hpp"
+#include "native_macro_storage.hpp"
+#include <QJsonDocument>
+#include <QMainWindow>
+#include <iostream>
 #include <QApplication>
 #include <QComboBox>
 #include <QAbstractItemView>
@@ -204,7 +210,7 @@ End Sub
     makePreviewApplicationObject(owner)->member("DoCmd",{}).object->member("Close",{VbaValue::numeric(2),VbaValue::string("target")});
 
     std::vector<VbaValue> none;
-    for (const auto& [procedure,number]:std::vector<std::pair<QString,int>>{{"OpenMissing",2102},{"OpenDesign",3251},{"OpenNamed",3251},{"OpenUnsupportedMode",3251}}) {
+    for (const auto& [procedure,number]:std::vector<std::pair<QString,int>>{{"OpenMissing",2102},{"OpenDesign",3251},{"OpenNamed",3265},{"OpenUnsupportedMode",3251}}) {
         const auto result=owner.executeProcedure(procedure,none);
         assert(result.status==linaccess::VbaExecutionStatus::Error && result.errorNumber==number);
     }
@@ -261,6 +267,119 @@ End Sub
     invalidated=false;
     try { (void)remaining->member("Name",{}); } catch(const linaccess::VbaRuntimeError& error) { invalidated=error.number==2450; }
     assert(invalidated);
+
+    // An actual caller-supplied OpenForm FilterName selects the target
+    // physical form source before Form_Open. The generic headless host
+    // still cannot pretend to resolve a saved query.
+    {
+        assert(query.exec("CREATE TABLE named_form_rows(id INTEGER PRIMARY KEY,value TEXT,stamp DATETIME)"));
+        assert(query.exec("INSERT INTO named_form_rows VALUES(1,'first','2003-01-01 00:00:00'),(2,'second','2004-01-01 00:00:00'),(3,'third','2005-01-01 00:00:00')"));
+        assert(query.exec("CREATE TABLE named_form_other(id INTEGER PRIMARY KEY,value TEXT,stamp DATETIME)"));
+        assert(query.exec("INSERT INTO named_form_other VALUES(2,'unrelated','2004-01-01 00:00:00')"));
+        assert(query.exec("CREATE TABLE named_form_events(phase TEXT)"));
+        store("query","CallerFormImported","SELECT [named_form_rows].* FROM [named_form_rows] WHERE [named_form_rows].[id]>=2;");
+        store("query","CallerFormPartial","SELECT id FROM named_form_rows WHERE id=2");
+        store("query","CallerFormAction","DELETE FROM named_form_rows WHERE id=2");
+        store("query","CallerFormOther","SELECT * FROM named_form_other WHERE id=2");
+        auto dao=linaccess::makeDaoDatabase(db);
+        auto native=dao->member("CreateQueryDef",{VbaValue::string("CallerFormNative"),VbaValue::string("SELECT * FROM named_form_rows WHERE stamp>=#1/1/2005#")}).object;
+        auto namedLayout=definition;namedLayout.replace("RecordSource =\"records\"","RecordSource =\"named_form_rows\"");
+        namedLayout.replace("OnOpen =\"[Event Procedure]\"","OnOpen =\"[Event Procedure]\"\nOnLoad =\"[Event Procedure]\"\nOnCurrent =\"[Event Procedure]\"");
+        const QByteArray namedCode=R"VBA(Sub Form_Open(Cancel As Integer)
+If Not Me.FilterOn Then Err.Raise 5
+Me.Tag=Me!value
+CurrentDb.Execute "INSERT INTO named_form_events VALUES('open')"
+End Sub
+Sub Form_Load()
+If Not Me.FilterOn Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO named_form_events VALUES('load')"
+End Sub
+Sub Form_Current()
+CurrentDb.Execute "INSERT INTO named_form_events VALUES('current')"
+End Sub
+)VBA";
+        store("form","CallerNamedForm",namedLayout);store("vba","Form_CallerNamedForm",namedCode);
+        auto nonPhysical=namedLayout;nonPhysical.replace("RecordSource =\"named_form_rows\"","RecordSource =\"SELECT value FROM named_form_rows\"");
+        store("form","CallerPartialForm",nonPhysical);store("vba","Form_CallerPartialForm",namedCode);
+        const auto conflict=[&](const QString& name,const QByteArray& body) {
+            store("form",name,namedLayout);store("vba","Form_"+name,QByteArray("Sub Form_Open(Cancel As Integer)\n")+body+"\nEnd Sub");
+        };
+        conflict("CallerFormSourceConflict","Me.RecordSource=\"named_form_other\"");
+        conflict("CallerFormFilterConflict","Me.FilterOn=False");
+        conflict("CallerFormNamedConflict","DoCmd.ApplyFilter FilterName:=\"CallerFormImported\"");
+        conflict("CallerFormEntryConflict","Me.DataEntry=True");
+        conflict("CallerFormQueryChanged","CurrentDb.QueryDefs(\"CallerFormNative\").SQL=\"SELECT * FROM named_form_rows WHERE id=1\"");
+        conflict("CallerFormCancel","Cancel=True");
+        const QJsonObject ownedDefinition{{"table","named_form_rows"},{"fields",QJsonArray{"value","stamp"}},{"vba",QString::fromUtf8(namedCode)}};
+        assert(query.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('form','CallerOwnedForm',?)"));
+        query.addBindValue(QJsonDocument(ownedDefinition).toJson(QJsonDocument::Compact));assert(query.exec());query.finish();
+
+        QMainWindow project;
+        AccessFormPreview caller("named form controller","Begin Form\nEnd\n",
+            "Public Sub OpenNamedSelected()\nApplication.DoCmd.OpenForm FormName:=\"CallerNamedForm\", FilterName:=\"CallerFormImported\", WhereCondition:=\"id=2\"\nEnd Sub",db,&project);
+        caller.show();QApplication::processEvents();
+        const auto commands=makePreviewApplicationObject(caller)->member("DoCmd",{}).object;
+        const auto openCount=[&](const QString& phase) {
+            query.prepare("SELECT COUNT(*) FROM named_form_events WHERE phase=?");query.addBindValue(phase);
+            assert(query.exec()&&query.next());const auto result=query.value(0).toInt();query.finish();return result;
+        };
+        const auto locate=[&](const QString& name) {
+            QPointer<AccessFormPreview> result;
+            for(const auto& item:AccessFormPreview::projectDocuments(db))if(item&&item->documentName()==name){assert(!result);result=item;}
+            assert(result);return result;
+        };
+        const auto refuse=[&](const QString& form,const QString& name,int expected,int mode=-1) {
+            int error=0;try {
+                commands->member("OpenForm",{VbaValue::string(form.toStdString()),VbaValue::integer(0),VbaValue::string(name.toStdString()),VbaValue::missing(),VbaValue::integer(mode)});
+            }catch(const linaccess::VbaRuntimeError& result){error=result.number;}
+            if(error!=expected)std::cerr<<"OpenForm named filter error expected="<<expected<<" actual="<<error<<"\n";
+            assert(error==expected);
+        };
+        refuse("CallerNamedForm","AbsentCallerFormFilter",3265);
+        for(const auto* name:{"CallerFormPartial","CallerFormAction","CallerFormOther"})refuse("CallerNamedForm",name,3251);
+        refuse("CallerPartialForm","CallerFormImported",3251);
+        refuse("CallerNamedForm","CallerFormImported",3251,0);
+        assert(openCount("open")==0);
+        std::vector<VbaValue> noArgs;
+        assert(caller.executeProcedure("OpenNamedSelected",noArgs).status==linaccess::VbaExecutionStatus::Completed);
+        auto selected=locate("CallerNamedForm");auto selectedRoot=makePreviewFormObject(*selected);
+        assert(selectedRoot->member("FilterOn",{}).truthy()&&selectedRoot->member("Tag",{}).asText()=="second");
+        assert(selectedRoot->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==1);
+        assert(openCount("open")==1&&openCount("load")==1&&openCount("current")==1);
+        assert(query.exec("SELECT phase FROM named_form_events ORDER BY rowid")&&query.next()&&query.value(0).toString()=="open"&&query.next()&&query.value(0).toString()=="load"&&query.next()&&query.value(0).toString()=="current"&&!query.next());query.finish();
+        selectedRoot->objectItem("value").object->assign("Value",VbaValue::string("changed second"));
+        assert(selectedRoot->member("Dirty",{}).truthy());
+        refuse("CallerNamedForm","CallerFormNative",3251);
+        assert(selectedRoot->member("Dirty",{}).truthy()&&selectedRoot->objectItem("value").object->scalarValue().asText()=="changed second"&&openCount("open")==1);
+        selectedRoot->assign("Dirty",VbaValue::logical(false));
+        assert(query.exec("SELECT value FROM named_form_rows ORDER BY id")&&query.next()&&query.value(0).toString()=="first"&&query.next()&&query.value(0).toString()=="changed second"&&query.next()&&query.value(0).toString()=="third"&&!query.next());query.finish();
+        // Runtime filters can change again after the opening proof is complete.
+        selectedRoot->assign("FilterOn",VbaValue::logical(false));assert(selectedRoot->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==3);
+        assert(selected->close());QApplication::processEvents();
+        linaccess::NativeStandardModuleHost host(&project,db,[]{});
+        const auto result=linaccess::executeVbaProcedure("Public Sub OpenOwnedNamed()\nDoCmd.OpenForm FormName:=\"CallerOwnedForm\", FilterName:=\"CallerFormNative\", DataMode:=acFormReadOnly\nEnd Sub","OpenOwnedNamed",host);
+        if(result.status!=linaccess::VbaExecutionStatus::Completed)std::cerr<<"Owned named form failed "<<result.errorNumber<<" "<<result.explanation<<"\n";
+        assert(result.status==linaccess::VbaExecutionStatus::Completed);
+        auto owned=locate("CallerOwnedForm");auto ownedRoot=makePreviewFormObject(*owned);
+        assert(ownedRoot->member("Tag",{}).asText()=="third"&&!ownedRoot->member("AllowEdits",{}).truthy());
+        assert(ownedRoot->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==1);
+        assert(owned->close());QApplication::processEvents();
+        const auto beforeConflicts=openCount("open");
+        refuse("CallerFormSourceConflict","CallerFormImported",3251);
+        refuse("CallerFormFilterConflict","CallerFormImported",3251);
+        refuse("CallerFormNamedConflict","CallerFormImported",3251);
+        refuse("CallerFormEntryConflict","CallerFormImported",3251);
+        refuse("CallerFormQueryChanged","CallerFormNative",3420);
+        native->assign("SQL",VbaValue::string("SELECT * FROM named_form_rows WHERE stamp>=#1/1/2005#"));
+        refuse("CallerFormCancel","CallerFormImported",2501);
+        assert(openCount("open")==beforeConflicts);
+        for(const auto& item:AccessFormPreview::projectDocuments(db))assert(!item||item==&caller);
+        linaccess::storeNativeMacro(db,"CallerOpenFormMacro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","OpenForm"},{"arguments",QJsonArray{"CallerNamedForm",0,"CallerFormImported"}}}}}});
+        host.applicationObject()->member("DoCmd",{}).object->member("RunMacro",{VbaValue::string("CallerOpenFormMacro")});
+        auto macroForm=locate("CallerNamedForm");assert(makePreviewFormObject(*macroForm)->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==2);
+        assert(macroForm->close()&&caller.close());
+        assert(query.exec("SELECT value FROM named_form_other WHERE id=2")&&query.next()&&query.value(0).toString()=="unrelated");query.finish();
+    }
 }
 
 void testOptionGroups() {
