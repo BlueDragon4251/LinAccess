@@ -24,6 +24,7 @@
 #include <QPushButton>
 #include "vba_source_codec.hpp"
 #include "access_query.hpp"
+#include "dao_database.hpp"
 #include <QSqlRecord>
 #include <QMainWindow>
 #include <QMenuBar>
@@ -922,6 +923,92 @@ End Sub)VBA";
             QApplication::processEvents();assert(failure==3265);
         }
 
+    }
+    // Actual Report_Open FilterName on a direct physical table. Verify
+    // persisted native/imported QueryDefs and the final PDF, not a mock.
+    {
+        using linaccess::VbaValue;
+        assert(query.exec("CREATE TABLE named_report_rows(id INTEGER PRIMARY KEY,name TEXT,stamp DATETIME)"));
+        assert(query.exec("INSERT INTO named_report_rows VALUES(1,'NAMED_FIRST','2003-01-01 00:00:00'),(2,'NAMED_SECOND','2004-01-01 00:00:00'),(3,'NAMED_THIRD','2005-01-01 00:00:00')"));
+        assert(query.exec("CREATE TABLE named_report_other(id INTEGER PRIMARY KEY,name TEXT,stamp DATETIME)"));
+        assert(query.exec("INSERT INTO named_report_other VALUES(2,'UNRELATED_ROW','2004-01-01 00:00:00')"));
+        query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('query','NamedReportImported',?)");
+        query.addBindValue(QByteArray("SELECT [named_report_rows].* FROM [named_report_rows] WHERE [named_report_rows].[id]>=2;"));
+        assert(query.exec());query.finish();
+        auto dao=linaccess::makeDaoDatabase(db);
+        auto native=dao->member("CreateQueryDef",{VbaValue::string("NamedReportNative"),VbaValue::string("SELECT * FROM named_report_rows WHERE stamp>=#1/1/2005#")}).object;
+        auto namedLayout=QByteArray(R"REPORT(Begin Report
+RecordSource ="named_report_rows"
+Width =4200
+OnOpen ="[Event Procedure]"
+OnNoData ="[Event Procedure]"
+Begin Section
+Height =900
+Begin TextBox
+Name ="value"
+ControlSource ="name"
+Width =3800
+Height =420
+End
+End
+End
+)REPORT");
+        const auto guard=[]{};
+        const auto openCode=[](const QByteArray& body) {
+            return QByteArray("Private Sub Report_Open(Cancel As Integer)\n")+body+
+                "\nEnd Sub\nPrivate Sub Report_NoData(Cancel As Integer)\nMe.Tag=\"named empty\"\nCancel=True\nEnd Sub";
+        };
+        QTemporaryDir output;assert(output.isValid());const auto target=output.filePath("named-filter.pdf");
+        const auto textTool=QStandardPaths::findExecutable("pdftotext");
+        const auto verifyPdf=[&](AccessFormPreview& doc,const QStringList& present,const QStringList& absent) {
+            assert(doc.hasDataSource() && doc.eventResult("OnOpen")->status==linaccess::VbaExecutionStatus::Completed);
+            assert(doc.exportReportPdf(target));
+            if(!textTool.isEmpty()) {
+                QProcess reader;reader.start(textTool,{"-layout",target,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+                const auto text=QString::fromUtf8(reader.readAllStandardOutput());
+                for(const auto& marker:present)assert(text.contains(marker));
+                for(const auto& marker:absent)assert(!text.contains(marker));
+            }
+        };
+        {
+            AccessFormPreview report("Named imported report",namedLayout,openCode("DoCmd.ApplyFilter FilterName:=\"NamedReportImported\""),db,nullptr,false,{},std::nullopt,0,-1,{},{},guard);
+            assert(report.findChild<QComboBox*>("access-record-selector")->count()==3);
+            verifyPdf(report,{"NAMED_SECOND","NAMED_THIRD"},{"NAMED_FIRST","UNRELATED_ROW"});
+            int refusal=0;try{makePreviewApplicationObject(report)->member("DoCmd",{}).object->member("ApplyFilter",{VbaValue::string("NamedReportNative")});}catch(const linaccess::VbaRuntimeError& error){refusal=error.number;}assert(refusal==2046);
+            assert(report.close());
+        }
+        {
+            AccessFormPreview report("Named combined report",namedLayout,openCode("DoCmd.ApplyFilter FilterName:=\"NamedReportNative\", WhereCondition:=\"id=3\""),db,nullptr,false,{},std::nullopt,0,-1,{},{},guard);
+            assert(report.findChild<QComboBox*>("access-record-selector")->count()==2);
+            verifyPdf(report,{"NAMED_THIRD"},{"NAMED_FIRST","NAMED_SECOND","UNRELATED_ROW"});assert(report.close());
+        }
+        {
+            AccessFormPreview report("Named empty report",namedLayout,openCode("DoCmd.ApplyFilter FilterName:=\"NamedReportImported\", WhereCondition:=\"id=99\""),db,nullptr,false,{},std::nullopt,0,-1,{},{},guard);
+            assert(report.cancelledByOpen() && report.hasDataSource() && report.eventResult("OnNoData")->status==linaccess::VbaExecutionStatus::Completed);
+        }
+        QFile existing(target);assert(existing.open(QIODevice::ReadOnly));const auto lastPdf=existing.readAll();existing.close();
+        const auto refused=[&](const QByteArray& body,int expected) {
+            int number=0;try {
+                AccessFormPreview report("Refused named report",namedLayout,openCode(body),db,nullptr,false,{},std::nullopt,0,-1,{},{},guard);
+                (void)report.exportReportPdf(target);
+            }catch(const linaccess::VbaRuntimeError& error){number=error.number;}
+            if(number!=expected)std::cerr<<"Named Report_Open refusal expected="<<expected<<" actual="<<number<<"\n";
+            assert(number==expected && existing.open(QIODevice::ReadOnly) && existing.readAll()==lastPdf);existing.close();
+        };
+        refused("DoCmd.ApplyFilter \"NamedReportImported\"\nMe.RecordSource=\"named_report_other\"",3420);
+        refused("DoCmd.ApplyFilter \"NamedReportNative\"\nCurrentDb.QueryDefs(\"NamedReportNative\").SQL=\"SELECT * FROM named_report_rows WHERE id=1\"",3420);
+        native->assign("SQL",VbaValue::string("SELECT * FROM named_report_rows WHERE stamp>=#1/1/2005#"));
+        refused("DoCmd.ApplyFilter \"NamedReportImported\"\nMe.FilterOn=False\nMe.RecordSource=\"named_report_other\"\nMe.FilterOn=True",3420);
+        refused("DoCmd.ApplyFilter \"NonexistentReportFilter\"",3265);
+        {
+            AccessFormPreview report("Explicit replacement report",namedLayout,openCode("DoCmd.ApplyFilter \"NamedReportImported\"\nMe.RecordSource=\"named_report_other\"\nDoCmd.ApplyFilter WhereCondition:=\"id=2\""),db,nullptr,false,{},std::nullopt,0,-1,{},{},guard);
+            verifyPdf(report,{"UNRELATED_ROW"},{"NAMED_FIRST","NAMED_SECOND","NAMED_THIRD"});assert(report.close());
+        }
+        assert(query.exec("SELECT COUNT(*) FROM named_report_rows")&&query.next()&&query.value(0).toInt()==3);query.finish();
+        assert(query.exec("SELECT COUNT(*) FROM named_report_other")&&query.next()&&query.value(0).toInt()==1);query.finish();
+        assert(query.exec("DELETE FROM _la_access_artifacts WHERE kind='query' AND name='NamedReportImported'"));
+        assert(query.exec("DELETE FROM _la_objects WHERE kind='query' AND name='NamedReportNative'"));
+        assert(query.exec("DROP TABLE named_report_rows")&&query.exec("DROP TABLE named_report_other"));
     }
     auto bandedSource=source;
     bandedSource.replace("Begin Section\nHeight =1500",R"BANDS(Begin FormHeader

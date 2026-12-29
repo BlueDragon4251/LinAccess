@@ -35,7 +35,7 @@ records. ShowAllRecords remains a table/query/form operation. Event context is
 scoped and restored after nested bindings. Project/query/output reentry, modal
 contexts and closed/changed owners are checked, with no fabricated active form.
 
-Named filters on query datasheets and reports, navigation-form ControlName, sorting through saved filters,
+Named filters on query datasheets, navigation-form ControlName, sorting through saved filters,
 persistence through object saving, all server filter rules, complete Access UI/
 event/locale semantics and a Windows Access result oracle remain open. Existing
 F080/F056/F052/F088/F087 requirements and the fixed456-point total are unchanged.

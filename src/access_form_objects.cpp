@@ -1909,13 +1909,26 @@ public:
     void applyNativeFilter(const QString& criteria,bool clear,const QString& named={}) {
         auto& preview=checked();if(report_ && (clear || preview.property("la_bound_event_name").toString().compare("report_open",Qt::CaseInsensitive)!=0)) throw linaccess::VbaRuntimeError(2046,"Report filters require the actual Open event");
         if(named.trimmed().isEmpty()){preview.setFilterState(clear ? preview.filter_ : criteria,!clear);(void)checked();return;}
-        if(clear||report_||preview.linkedSubform_||preview.layout_.nativeQueryUpdateOnly||!preview.dataSourceAvailable_)
-            throw linaccess::VbaRuntimeError(3251,"Named filters initially require a direct physical form source");
+        if(clear||preview.linkedSubform_||preview.layout_.nativeQueryUpdateOnly||(!report_&&!preview.dataSourceAvailable_))
+            throw linaccess::VbaRuntimeError(3251,"Named filters require a direct physical document source");
+        if(report_ && (preview.opened_ || !preview.property("la_bound_event_active").toBool()))
+            throw linaccess::VbaRuntimeError(2046,"Named report filters require the actual Open event");
         const auto target=preview.layout_.recordSource.trimmed();
         const auto original=linaccess::accessQuerySource(preview.db_,named);
         const auto namedCriteria=linaccess::checkedAccessNamedFilter(preview.db_,original,target);
         const auto combined=criteria.isEmpty()?namedCriteria:"("+namedCriteria+") AND ("+criteria+")";
         (void)linaccess::accessWhereClause(combined);
+        if(report_) {
+            QSqlQuery generation(preview.db_);
+            if(!generation.exec("PRAGMA main.schema_version")||!generation.next())
+                throw linaccess::VbaRuntimeError(3146,"Named report filter schema unavailable");
+            const auto schemaVersion=generation.value(0).toLongLong();generation.finish();
+            preview.setFilterState(combined,true);
+            auto& current=checked();
+            current.pendingReportNamedFilter_=AccessFormPreview::ReportNamedFilterProof{
+                target,named,original,namedCriteria,combined,schemaVersion};
+            return;
+        }
         preview.setFilterState(combined,true,[this,target,named,original,namedCriteria]{
             auto& current=checked();
             if(current.layout_.recordSource.trimmed()!=target||linaccess::accessQuerySource(current.db_,named)!=original||

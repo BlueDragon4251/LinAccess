@@ -107,5 +107,29 @@ without changing the active filter. Real BeforeUpdate changing the
 named QueryDef refuses the stale filter with error 3420 after the
 approved record save, preserving the previous filter. Direct physical table datasheets now share this checked path (see
 [DATASHEET_FILTER_RUNTIME.md](DATASHEET_FILTER_RUNTIME.md)). Named filters
-on query datasheets, query-backed forms and reports, and broader saved-query
+on query datasheets and query-backed forms, and broader saved-query
 grammar remain separate; no Access 11 oracle claim.
+
+## Named filters in the actual report Open event
+
+A direct physical keyed table report also accepts the checked FilterName
+predicate during its actual bound Report_Open, with optional WhereCondition.
+Because reports load records after Open, the controller retains the exact
+saved-query SQL, physical source, recovered raw predicate and schema
+generation until the final record-source load. The source and query are
+reconfirmed after Open and any manual parameter validation. If Open changes
+the table or saved query after the named filter was selected, the report
+refuses the stale selection. An explicit replacement predicate supersedes
+the pending named filter; toggling identical filter text off and on does
+not remove the proof. Report_Open cancellation and NoData remain distinct
+from successful output, and a rejected opening does not overwrite prior
+output. This is limited to direct physical sources and does not implement
+arbitrary report query projections or ApplyFilter outside the actual Open
+event.
+
+The native report regression uses a saved imported qualifier and native
+DAO QueryDef with Jet date criteria, named-only and combined calls, actual
+PDF text, a real cancelled NoData event, a changed source and changed
+QueryDef, and explicit replacement after source change. No Windows Access
+11 output equivalence is inferred. OpenReport and OpenForm FilterName
+arguments are separate documented entry points, still outstanding.

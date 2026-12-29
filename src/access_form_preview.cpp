@@ -2224,8 +2224,31 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             }
             reportManualParameters_=false;
         }
-        loadRecords();if((recordParameters_ || (reportParameterPromptGuard && !layout_.recordSource.trimmed().isEmpty())) && !dataSourceAvailable_)
+        // A named filter applied by Report_Open is still just a prepared
+        // physical predicate until the final record source is loaded.
+        // Reconfirm after all user code and any manual parameter dialog.
+        const bool namedOpeningFilter=pendingReportNamedFilter_.has_value();
+        if(namedOpeningFilter) {
+            if(failed(outcome)) throw linaccess::VbaRuntimeError(outcome.errorNumber?outcome.errorNumber:3251,"Report_Open failed before named filter loading");
+            const auto& proof=*pendingReportNamedFilter_;
+            QSqlQuery generation(db_);
+            if(!generation.exec("PRAGMA main.schema_version") || !generation.next())
+                throw linaccess::VbaRuntimeError(3146,"Named report filter schema unavailable");
+            const auto version=generation.value(0).toLongLong();generation.finish();
+            if(layout_.recordSource.trimmed()!=proof.target || filter_!=proof.filter || version!=proof.schemaVersion)
+                throw linaccess::VbaRuntimeError(3420,"Named report filter source changed before loading");
+            try {
+                if(linaccess::accessQuerySource(db_,proof.name)!=proof.source ||
+                   linaccess::checkedAccessNamedFilter(db_,proof.source,proof.target)!=proof.predicate)
+                    throw linaccess::VbaRuntimeError(3420,"Named report filter query changed before loading");
+            } catch(const linaccess::VbaRuntimeError&) {
+                throw linaccess::VbaRuntimeError(3420,"Named report filter query could not be reconfirmed");
+            }
+        }
+        loadRecords();
+        if((namedOpeningFilter || recordParameters_ || (reportParameterPromptGuard && !layout_.recordSource.trimmed().isEmpty())) && !dataSourceAvailable_)
             throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Manual report source unavailable");
+        pendingReportNamedFilter_.reset();
         if (dataSourceAvailable_ && recordRows_.isEmpty()) {
             const auto noData = formEvent("OnNoData","Report_NoData");
             if (noData.cancelled) { openCancelled_ = true; return; }
@@ -3685,6 +3708,10 @@ void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const 
         }
         if (opened_ && initialCurrentDispatched_) (void)formEvent("OnCurrent","Form_Current");
     } else filter_=filter;
+    // Explicit replacement of the predicate supersedes the pending saved
+    // name. Toggling it off/on without changing the text does not.
+    if(pendingReportNamedFilter_ && filter_!=pendingReportNamedFilter_->filter)
+        pendingReportNamedFilter_.reset();
     const QSignalBlocker textBlocked(filterEditor_),toggleBlocked(filterToggle_);
     filterEditor_->setText(filter_); filterToggle_->setChecked(filterOn_);
 }

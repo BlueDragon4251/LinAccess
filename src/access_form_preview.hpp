@@ -255,6 +255,13 @@ private:
     std::optional<linaccess::NativeLinkedSubform> linkedSubform_;
     std::optional<QList<QVariant>> linkedValue_;
     bool reportManualParameters_{};
+    // A report's Open code and parameter selection can still change its
+    // source after ApplyFilter. Hold values, never a wrapper callback.
+    struct ReportNamedFilterProof {
+        QString target,name,source,predicate,filter;
+        qint64 schemaVersion{};
+    };
+    std::optional<ReportNamedFilterProof> pendingReportNamedFilter_;
     QString loadedReportSourceSql_;
     quint64 windowSequence_{};
     QComboBox* recordSelector_{};
