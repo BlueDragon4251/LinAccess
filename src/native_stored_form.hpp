@@ -424,7 +424,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
             lines<<"            InputMask = "+quoted(properties.value("input_mask").toString());
         }
         const auto bindings=fieldEvents.value(field.toCaseFolded());
-        for(const auto* event:{"OnClick","OnChange","OnGotFocus","OnLostFocus","OnDirty","OnUndo","BeforeUpdate","AfterUpdate","OnDblClick","OnKeyDown","OnKeyPress","OnKeyUp","OnMouseDown","OnMouseUp","OnMouseMove"}) {
+        for(const auto* event:{"OnClick","OnChange","OnGotFocus","OnLostFocus","OnExit","OnEnter","OnDirty","OnUndo","BeforeUpdate","AfterUpdate","OnDblClick","OnKeyDown","OnKeyPress","OnKeyUp","OnMouseDown","OnMouseUp","OnMouseMove"}) {
             const QString property=QString::fromLatin1(event);
             const auto procedure=property.startsWith("On") ? property.mid(2) : property;
             if(bindings.contains(property)) {if(!bindings.value(property).isEmpty()) lines<<"            "+property+" = "+quoted(bindings.value(property));}

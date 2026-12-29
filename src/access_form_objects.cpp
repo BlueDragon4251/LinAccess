@@ -252,6 +252,20 @@ public:
                 return linaccess::VbaValue::string(bytes(key=="ongotfocus"?definition.onGotFocus:definition.onLostFocus));
             throw linaccess::VbaRuntimeError(438,"Focus event control unsupported");
         }
+        if(key=="onexit") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnExit takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnExit requires a form control");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&AccessFormPreview::supportsControlFocusEvents(definition))
+                return linaccess::VbaValue::string(bytes(definition.onExit));
+            throw linaccess::VbaRuntimeError(438,"OnExit control unsupported");
+        }
+        if(key=="onenter") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnEnter takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnEnter requires a form control");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&AccessFormPreview::supportsControlFocusEvents(definition))
+                return linaccess::VbaValue::string(bytes(definition.onEnter));
+            throw linaccess::VbaRuntimeError(438,"OnEnter control unsupported");
+        }
         if(key=="ondirty") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnDirty takes no arguments");
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnDirty requires a form control");
@@ -598,11 +612,13 @@ public:
         }
         if (key == "setfocus") {
             if (widget->isHidden() || !widget->isEnabled()) throw linaccess::VbaRuntimeError(2110,"Control cannot receive focus");
-            const auto* focus=QApplication::focusWidget();
+            const QPointer<QWidget> focus=QApplication::focusWidget();
             if(focus!=widget && (!focus || !widget->isAncestorOf(focus))) {
                 const QPointer<QWidget> guarded=widget;
                 if(!preview.commitControls()) throw linaccess::VbaRuntimeError(2110,"Control validation prevents focus change");
                 if(!guarded || preview.closed_ || preview.openCancelled_) throw linaccess::VbaRuntimeError(2450,"Form closed during focus validation");
+                if(!preview.focusControlWithEvents(focus,guarded,Qt::OtherFocusReason))throw linaccess::VbaRuntimeError(2110,"Control focus event prevents focus change");
+                return {};
             }
             widget->setFocus(); return {};
         }
@@ -768,6 +784,32 @@ public:
                 if(key=="ongotfocus")definition.onGotFocus=binding;else definition.onLostFocus=binding;return;
             }
             throw linaccess::VbaRuntimeError(438,"Focus event control unsupported");
+        }
+        if(key=="onexit") {
+            const QPointer<QWidget> initial(widget);
+            const auto binding=eventBindingValue("OnExit",value);
+            auto& current=checked();widget=control();
+            if(widget!=initial||current.layout_.kind!=linaccess::AccessDocumentKind::Form)
+                throw linaccess::VbaRuntimeError(438,"OnExit requires an available form control");
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)
+                throw linaccess::VbaRuntimeError(3251,"OnExit binding cannot change in the current record context");
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&AccessFormPreview::supportsControlFocusEvents(definition)){
+                definition.onExit=binding;return;
+            }
+            throw linaccess::VbaRuntimeError(438,"OnExit control unsupported");
+        }
+        if(key=="onenter") {
+            const QPointer<QWidget> initial(widget);
+            const auto binding=eventBindingValue("OnEnter",value);
+            auto& current=checked();widget=control();
+            if(widget!=initial||current.layout_.kind!=linaccess::AccessDocumentKind::Form)
+                throw linaccess::VbaRuntimeError(438,"OnEnter requires an available form control");
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)
+                throw linaccess::VbaRuntimeError(3251,"OnEnter binding cannot change in the current record context");
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&AccessFormPreview::supportsControlFocusEvents(definition)){
+                definition.onEnter=binding;return;
+            }
+            throw linaccess::VbaRuntimeError(438,"OnEnter control unsupported");
         }
         if(key=="ondirty") {
             const QPointer<QWidget> initial(widget);

@@ -365,7 +365,119 @@ End Sub
     assert(!preview.hasUnsavedChanges()&&preview.close());
 }
 
+void testNativeCancellableControlExit() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-control-exit");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE exit_rows(id INTEGER PRIMARY KEY, first TEXT, second TEXT)"));
+    assert(sql.exec("INSERT INTO exit_rows VALUES(1,'old','second')"));
+    assert(sql.exec("CREATE TABLE exit_trace(event TEXT)"));
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="exit_rows"
+Cycle =1
+Begin Section
+Height =2400
+Begin TextBox
+Name ="first"
+ControlSource ="first"
+TabIndex =0
+OnExit ="[Event Procedure]"
+OnLostFocus ="[Event Procedure]"
+BeforeUpdate ="[Event Procedure]"
+AfterUpdate ="[Event Procedure]"
+End
+Begin TextBox
+Name ="second"
+ControlSource ="second"
+TabIndex =1
+Top =400
+OnGotFocus ="[Event Procedure]"
+OnEnter ="[Event Procedure]"
+OnExit ="[Event Procedure]"
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub first_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO exit_trace VALUES('before')"
+End Sub
+Sub first_AfterUpdate()
+CurrentDb.Execute "INSERT INTO exit_trace VALUES('after')"
+End Sub
+Sub first_Exit(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO exit_trace VALUES('exit:" & Me.first.Text & "')"
+If Me.Tag = "deny" Then Cancel = True
+If Me.Tag = "macro" Then DoCmd.CancelEvent
+If Me.Tag = "redirect" Then Me.second.SetFocus
+End Sub
+Sub first_LostFocus()
+CurrentDb.Execute "INSERT INTO exit_trace VALUES('lost')"
+End Sub
+Sub second_Enter()
+Dim s As String, n As Integer
+Err.Clear
+On Error Resume Next
+s = Me.second.Text
+n = Err.Number
+On Error GoTo 0
+If n <> 2185 Then Err.Raise 5
+If Me.Tag = "enterfail" Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO exit_trace VALUES('enter')"
+End Sub
+Sub second_GotFocus()
+If Me.second.Text <> "second" Then Err.Raise 5
+CurrentDb.Execute "INSERT INTO exit_trace VALUES('got')"
+End Sub
+Sub second_Exit(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO exit_trace VALUES('second exit')"
+If Me.Tag = "deny" Then Cancel = True
+End Sub
+)VBA";
+    const auto stored=linaccess::nativeStoredForm("Control Exit",{{"table","exit_rows"},{"fields",QJsonArray{"first","second"}},{"vba",QString::fromUtf8(code)}},db);
+    const auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(stored.layout));int count=0;
+    for(const auto& item:layout.controls)if(item.name=="first"||item.name=="second"){assert(item.onExit=="[Event Procedure]");if(item.name=="second")assert(item.onEnter=="[Event Procedure]");++count;}assert(count==2);
+    AccessFormPreview preview("Control Exit",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto first=root->objectMember("first",{}).object,second=root->objectMember("second",{}).object;
+    auto* a=preview.findChild<QLineEdit*>("access-control-first");auto* b=preview.findChild<QLineEdit*>("access-control-second");assert(first&&second&&a&&b&&first->member("OnExit",{}).asText()=="[Event Procedure]"&&second->member("OnEnter",{}).asText()=="[Event Procedure]");
+    const auto trace=[&]{QStringList out;assert(sql.exec("SELECT event FROM exit_trace ORDER BY rowid"));while(sql.next())out<<sql.value(0).toString();sql.finish();return out;};
+    const auto clear=[&]{assert(sql.exec("DELETE FROM exit_trace"));};
+    // A real Tab updates the control draft, then the cancellable Exit
+    // sees its actual focused Text before any LostFocus/GotFocus.
+    a->setFocus();QApplication::processEvents();clear();root->assign("Tag",VbaValue::string("deny"));
+    a->selectAll();QTest::keyClicks(a,"changed");QTest::keyClick(a,Qt::Key_Tab);
+    assert(a->hasFocus()&&trace()==QStringList({"before","after","exit:changed"}));
+    assert(preview.eventResult("control:first:Exit")&&preview.eventResult("control:first:Exit")->cancelled);
+    assert(preview.hasUnsavedChanges()&&first->member("Value",{}).asText()=="changed");
+    assert(sql.exec("SELECT first FROM exit_rows")&&sql.next()&&sql.value(0).toString()=="old");sql.finish();
+    clear();root->assign("Tag",VbaValue::string("allow"));QTest::keyClick(a,Qt::Key_Tab);
+    assert(b->hasFocus()&&trace()==QStringList({"exit:changed","lost","enter","got"}));
+    root->assign("Tag",VbaValue::string("deny"));clear();QTest::keyClick(b,Qt::Key_Tab,Qt::ShiftModifier);
+    assert(b->hasFocus()&&trace()==QStringList({"second exit"})&&preview.eventResult("control:second:Exit")->cancelled);
+    root->assign("Tag",VbaValue::string("allow"));first->member("SetFocus",{});assert(a->hasFocus());root->member("Undo",{});assert(!preview.hasUnsavedChanges());
+    // The VBA method uses the same pre-transition check. DoCmd.CancelEvent
+    // cancels the bound Exit; the target's GotFocus must not run.
+    root->assign("Tag",VbaValue::string("macro"));clear();
+    int rejected=0;try{second->member("SetFocus",{});}catch(const VbaRuntimeError& error){rejected=error.number;}
+    assert(rejected==2110&&a->hasFocus()&&trace()==QStringList({"exit:old"})&&preview.eventResult("control:first:Exit")->cancelled);
+    root->assign("Tag",VbaValue::string("redirect"));clear();rejected=0;try{second->member("SetFocus",{});}catch(const VbaRuntimeError& error){rejected=error.number;}
+    assert(rejected==2110&&a->hasFocus()&&trace()==QStringList({"exit:old"})); // nested transfer cannot bypass Cancel
+    first->assign("OnExit",VbaValue::string(""));root->assign("Tag",VbaValue::string("deny"));clear();second->member("SetFocus",{});
+    assert(b->hasFocus()&&trace()==QStringList({"lost","enter","got"}));
+    assert(preview.eventResult("control:second:Enter")&&preview.eventResult("control:second:Enter")->status==VbaExecutionStatus::Completed);
+    clear();second->member("SetFocus",{});assert(trace().isEmpty());
+    root->assign("Tag",VbaValue::string("allow"));first->member("SetFocus",{});clear();
+    second->assign("OnEnter",VbaValue::string(""));second->member("SetFocus",{});
+    assert(b->hasFocus()&&trace()==QStringList({"lost","got"})&&!preview.hasUnsavedChanges());
+    first->member("SetFocus",{});clear();second->assign("OnEnter",VbaValue::string("[Event Procedure]"));
+    root->assign("Tag",VbaValue::string("enterfail"));rejected=0;
+    try{second->member("SetFocus",{});}catch(const VbaRuntimeError& error){rejected=error.number;}
+    assert(rejected==2110&&a->hasFocus()&&trace()==QStringList({"lost"})&&preview.eventResult("control:second:Enter")->errorNumber==5);
+    clear();root->assign("Tag",VbaValue::string("allow"));second->member("SetFocus",{});
+    assert(b->hasFocus()&&trace()==QStringList({"lost","enter","got"})&&!preview.hasUnsavedChanges()&&preview.close());
+}
+
 void testFormEvents() {
+    testNativeCancellableControlExit();
     testNativeControlFocusEvents();
     testImplicitFormUndo();
     testBoundTextDirty();

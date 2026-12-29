@@ -48,3 +48,48 @@ References: [Access 2003 GotFocus](https://learn.microsoft.com/en-us/previous-ve
 [LostFocus](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211410(v=office.11)),
 [OnGotFocus](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa213949(v=office.11))
 and [OnLostFocus](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa213955(v=office.11)).
+
+## Controlled same-record Enter and cancellable Exit (29 December 2026)
+
+The native Tab/Shift+Tab path and the explicit Control.SetFocus method now
+read and apply the original OnExit binding before moving between two
+different supported direct controls in the same form/record. The existing
+pending control validation runs first. Exit can cancel through its
+Cancel argument or DoCmd.CancelEvent. Rejection retains the current focus,
+does not save the record and does not dispatch the destination's Enter or
+GotFocus. A refused VBA SetFocus returns native error 2110. Recursive
+controlled transfers during the cancellable event do not bypass the result.
+
+For these same explicit paths, if the destination has an OnEnter binding,
+the native handoff releases the previous editor's real Qt focus, dispatches
+its LostFocus binding, then runs the destination Enter before that control
+actually receives focus. The destination is focused only after the event
+completes, and its GotFocus binding then runs. A scoped guard suppresses the
+ordinary focusChanged pair during this explicit handoff. If the required
+neutral focus state or target is unavailable, the bounded operation stops
+rather than inventing event order. Enter is not a cancellable event; actual
+handler failure prevents the target transfer; the old focus is restored only if no other widget has actually acquired focus. Nested explicit redirects
+during this controlled sequence remain outside the supported scope.
+
+OnExit and OnEnter both survive original import and native authoring, with
+readable/writable current-instance bindings and an empty-string disable.
+The native GUI tests verify control BeforeUpdate/AfterUpdate followed by
+Exit while its old editor can still read Text, then LostFocus, Enter and
+GotFocus in order. The Enter handler independently verifies that reading
+the destination's Text before its focus raises 2185; GotFocus reads the
+actual focused editor. Tests cover forward/backward Tab cancellation,
+DoCmd.CancelEvent on VBA SetFocus, guard against recursive SetFocus,
+same-control no-op, failed Enter with safe old-focus restoration and retry, re-enabled/disabled bindings and preserved physical
+record rows.
+
+Raw mouse transfers, initial focus, switching forms/subforms, tab cycling
+that actually changes the current record, arbitrary reentrant redirects
+and general Access 11 event ordering are not claimed here. The exact Kassa
+and Keks handoff form exports do not contain bound Enter/Exit events;
+independent native GUI tests exercise the supported routes while existing
+exact original cash/article tests are retained.
+
+Reference: [Access 2003 Enter](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211374(v=office.11)),
+[Exit](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211378(v=office.11)),
+[OnEnter](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa213742(v=office.11))
+and [OnExit](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa213842(v=office.11)).

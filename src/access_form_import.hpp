@@ -81,6 +81,8 @@ struct AccessVisualControl {
     QString onDirty;
     QString onGotFocus;
     QString onLostFocus;
+    QString onExit;
+    QString onEnter;
     QString onNotInList;
     QString afterUpdate;
     QString beforeUpdate;

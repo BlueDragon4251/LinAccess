@@ -149,6 +149,9 @@ private:
     void markDirty(const QString& control,bool userEdit=false);
     bool dispatchBufferedTextDirty(const QString& control,QWidget* widget);
     void dispatchControlFocusTransition(QWidget* oldWidget,QWidget* newWidget);
+    QString controlFocusOwner(QWidget* widget) const;
+    bool permitControlExit(QWidget* oldWidget,QWidget* targetWidget);
+    bool focusControlWithEvents(QWidget* oldWidget,QWidget* targetWidget,Qt::FocusReason reason);
     static bool supportsControlFocusEvents(const linaccess::AccessVisualControl& control);
     void applyControlStates();
     bool flatTabScope() const;
@@ -351,6 +354,8 @@ private:
     bool navigating_{};
     bool cyclingFocus_{};
     bool dispatchingControlFocusEvents_{};
+    bool dispatchingControlExit_{};
+    bool controlledFocusTransferRunning_{};
     bool initialized_{};
     bool deliveringKeyReplacement_{};
     bool dataTruncated_{};

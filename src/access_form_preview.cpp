@@ -2827,7 +2827,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                         (!childLayout.events.isEmpty() && (!childCurrent || childLayout.events.size()!=1 || !childLayout.events.contains("oncurrent"))) || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat form with bounded events");
                     if(!nativeChild) {
                         if(control.nativeLinkedEditExisting || control.nativeLinkedAddNew || control.nativeLinkedDeleteExisting || !childLayout.events.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child is read-only in this scope");
-                        for(const auto& item:childLayout.controls)if(!item.onClick.isEmpty() || !item.onDblClick.isEmpty() || !item.onChange.isEmpty() || !item.onGotFocus.isEmpty() || !item.onLostFocus.isEmpty() || !item.onDirty.isEmpty() || !item.onUndo.isEmpty() || !item.onKeyDown.isEmpty() || !item.onKeyPress.isEmpty() || !item.onKeyUp.isEmpty() || !item.onMouseDown.isEmpty() || !item.onMouseUp.isEmpty() || !item.onMouseMove.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child has active input events");
+                        for(const auto& item:childLayout.controls)if(!item.onClick.isEmpty() || !item.onDblClick.isEmpty() || !item.onChange.isEmpty() || !item.onGotFocus.isEmpty() || !item.onLostFocus.isEmpty() || !item.onExit.isEmpty() || !item.onEnter.isEmpty() || !item.onDirty.isEmpty() || !item.onUndo.isEmpty() || !item.onKeyDown.isEmpty() || !item.onKeyPress.isEmpty() || !item.onKeyUp.isEmpty() || !item.onMouseDown.isEmpty() || !item.onMouseUp.isEmpty() || !item.onMouseMove.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child has active input events");
                         const auto source=linaccess::decodeVbaSource(code).toUtf8();const auto analysis=linaccess::analyzeVba(std::string_view(source.constData(),static_cast<size_t>(source.size())));
                         for(const auto& procedure:analysis.procedures){const auto name=QString::fromStdString(procedure.name).toCaseFolded();if(!name.endsWith("_afterupdate") && !name.endsWith("_beforeupdate"))throw linaccess::VbaRuntimeError(3251,"Imported linked child procedure is outside browsing scope");}
                     }
@@ -3102,21 +3102,87 @@ bool AccessFormPreview::supportsControlFocusEvents(const linaccess::AccessVisual
     return control.optionGroupIndex<0 && QStringList{"TextBox","ComboBox","ListBox","CommandButton","CheckBox","ToggleButton","OptionButton"}.contains(control.type);
 }
 
+QString AccessFormPreview::controlFocusOwner(QWidget* widget) const {
+    if(!widget)return {};
+    for(const auto& control:layout_.controls) {
+        if(!supportsControlFocusEvents(control))continue;
+        auto* candidate=controls_.value(control.name.toCaseFolded()).data();
+        if(candidate && (candidate==widget || candidate->isAncestorOf(widget)))return control.name;
+    }
+    return {};
+}
+
+bool AccessFormPreview::permitControlExit(QWidget* oldWidget,QWidget* targetWidget) {
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form || linkedSubform_ || !oldWidget || !targetWidget)return true;
+    const auto oldName=controlFocusOwner(oldWidget),targetName=controlFocusOwner(targetWidget);
+    if(oldName.isEmpty()||targetName.isEmpty()||oldName==targetName)return true;
+    // Do not reenter a pre-transition event and bypass its eventual Cancel.
+    if(dispatchingControlExit_)return false;
+    QString binding;
+    for(const auto& definition:layout_.controls)if(definition.name==oldName){binding=definition.onExit;break;}
+    if(binding.trimmed().isEmpty())return true;
+    if(loading_||closing_||closed_||openCancelled_||recordCommandRunning_||
+        controlFocusOwner(QApplication::focusWidget())!=oldName || pendingControls_.contains(oldName))return false;
+    const QPointer<QWidget> old=oldWidget,target=targetWidget;
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    QScopedValueRollback<bool> guard(dispatchingControlExit_,true);
+    const auto outcome=runControlBinding(oldName,"Exit",binding);
+    if(outcome.cancelled||failed(outcome)||closed_||openCancelled_||closing_)return false;
+    return old&&target&&target->isVisible()&&target->isEnabled()&&
+        controlFocusOwner(QApplication::focusWidget())==oldName&&controlFocusOwner(target)==targetName;
+}
+
+bool AccessFormPreview::focusControlWithEvents(QWidget* oldWidget,QWidget* targetWidget,Qt::FocusReason reason) {
+    if(controlledFocusTransferRunning_||!targetWidget)return false;
+    const QPointer<QWidget> old=oldWidget,target=targetWidget;
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    if(!permitControlExit(old,target)||!target||closed_||openCancelled_||closing_)return false;
+    const auto oldName=controlFocusOwner(old),newName=controlFocusOwner(target);
+    const auto binding=[&](const QString& name,const QString& event){
+        for(const auto& item:layout_.controls)if(item.name==name)
+            return event=="Enter"?item.onEnter:event=="LostFocus"?item.onLostFocus:item.onGotFocus;
+        return QString{};
+    };
+    const auto enter=binding(newName,"Enter");
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form||linkedSubform_||oldName.isEmpty()||newName.isEmpty()||oldName==newName||enter.trimmed().isEmpty()) {
+        target->setFocus(reason);return true;
+    }
+    if(!old||loading_||recordCommandRunning_||dispatchingControlFocusEvents_||controlFocusOwner(QApplication::focusWidget())!=oldName||
+        pendingControls_.contains(oldName)||!target->isVisible()||!target->isEnabled())return false;
+    // Execute Enter before the target really receives focus; when a LostFocus
+    // binding exists it must precede Enter. Suppress the ordinary post-signal
+    // pair while performing this explicit, guarded native handoff.
+    QScopedValueRollback<bool> transferring(controlledFocusTransferRunning_,true);
+    QScopedValueRollback<bool> dispatching(dispatchingControlFocusEvents_,true);
+    const auto restore=[&]{
+        // A handler may have activated a different actual widget/document.
+        // Never steal that focus back merely because this transfer stopped.
+        if(!QApplication::focusWidget()&&old&&!closed_&&!openCancelled_&&!closing_&&old->isVisible()&&old->isEnabled())old->setFocus(reason);
+        return false;
+    };
+    if(auto* focused=QApplication::focusWidget())focused->clearFocus();
+    if(QApplication::focusWidget())return restore();
+    const auto lost=binding(oldName,"LostFocus");
+    if(!lost.trimmed().isEmpty()) {
+        const auto result=runControlBinding(oldName,"LostFocus",lost);
+        if(failed(result)||closed_||openCancelled_||closing_||QApplication::focusWidget())return restore();
+    }
+    if(!target||!target->isVisible()||!target->isEnabled())return restore();
+    const auto result=runControlBinding(newName,"Enter",binding(newName,"Enter"));
+    if(failed(result)||closed_||openCancelled_||closing_||QApplication::focusWidget()||!target||!target->isVisible()||!target->isEnabled())return restore();
+    target->setFocus(reason);
+    if(controlFocusOwner(QApplication::focusWidget())!=newName)return restore();
+    const auto got=binding(newName,"GotFocus");
+    if(!got.trimmed().isEmpty())(void)runControlBinding(newName,"GotFocus",got);
+    return !closed_&&!openCancelled_;
+}
+
 void AccessFormPreview::dispatchControlFocusTransition(QWidget* oldWidget,QWidget* newWidget) {
     if (layout_.kind!=linaccess::AccessDocumentKind::Form || linkedSubform_ || dispatchingControlFocusEvents_ ||
         recordCommandRunning_ || loading_ || closed_ || openCancelled_ || closing_ || !oldWidget || !newWidget) return;
-    const auto owner=[&](QWidget* widget) -> QString {
-        if(!widget)return {};
-        for(const auto& control:layout_.controls) {
-            if(!supportsControlFocusEvents(control))continue;
-            auto* candidate=controls_.value(control.name.toCaseFolded()).data();
-            if(candidate && (candidate==widget || candidate->isAncestorOf(widget)))return control.name;
-        }
-        return {};
-    };
-    const auto oldName=owner(oldWidget),newName=owner(newWidget);
+    const auto oldName=controlFocusOwner(oldWidget),newName=controlFocusOwner(newWidget);
     if(oldName.isEmpty() || newName.isEmpty() || oldName==newName ||
-        owner(QApplication::focusWidget())!=newName || pendingControls_.contains(oldName)) return;
+        controlFocusOwner(QApplication::focusWidget())!=newName || pendingControls_.contains(oldName)) return;
     QScopedValueRollback<bool> dispatching(dispatchingControlFocusEvents_,true);
     const auto binding=[&](const QString& name,bool received) {
         for(const auto& control:layout_.controls)if(control.name==name)return received?control.onGotFocus:control.onLostFocus;
@@ -3128,7 +3194,7 @@ void AccessFormPreview::dispatchControlFocusTransition(QWidget* oldWidget,QWidge
     const auto lost=binding(oldName,false);
     if(!lost.trimmed().isEmpty()) {
         const auto result=runControlBinding(oldName,"LostFocus",lost);
-        if(failed(result) || closed_ || openCancelled_ || owner(QApplication::focusWidget())!=newName)return;
+        if(failed(result) || closed_ || openCancelled_ || controlFocusOwner(QApplication::focusWidget())!=newName)return;
     }
     const auto got=binding(newName,true);
     if(!got.trimmed().isEmpty())(void)runControlBinding(newName,"GotFocus",got);
@@ -3309,6 +3375,7 @@ bool AccessFormPreview::advanceTabFocus(bool next) {
         entries=collect(); current=locate(entries); if (current<0) return true;
         const auto eligible=[](const Entry& entry) { return entry.widget && entry.widget->isVisible() && entry.widget->isEnabled() && (entry.widget->focusPolicy()&Qt::TabFocus); };
         const int step=next ? 1 : -1;
+        bool recordNavigation=false;
         int target=current+step;
         for (;target>=0 && target<entries.size();target+=step) if (eligible(entries[target])) break;
         if (target<0 || target>=entries.size()) {
@@ -3317,14 +3384,21 @@ bool AccessFormPreview::advanceTabFocus(bool next) {
                 if (!dataSourceAvailable_) throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3078,"Record source unavailable");
                 if (dataTruncated_) throw linaccess::VbaRuntimeError(3035,"Incomplete record navigation");
                 if (next && !directTable_ && currentRecordIndex_==recordRows_.size()) throw linaccess::VbaRuntimeError(2046,"Read-only source has no new record");
-                PreviewVbaHost host(*this); host.gotoRecord(next ? 1 : 0);
+                PreviewVbaHost host(*this); host.gotoRecord(next ? 1 : 0);recordNavigation=true;
                 if (!guard || closed_ || QApplication::focusWidget()!=origin) return true;
                 entries=collect();
             }
             target=next ? 0 : entries.size()-1;
             for (;target>=0 && target<entries.size();target+=step) if (eligible(entries[target])) break;
         }
-        if (target>=0 && target<entries.size() && eligible(entries[target])) entries[target].widget->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
+        if (target>=0 && target<entries.size() && eligible(entries[target])) {
+            const auto destination=entries[target].widget;
+            if(!closed_&&!openCancelled_&&destination&&destination->isVisible()&&destination->isEnabled()) {
+                const auto reason=next ? Qt::TabFocusReason : Qt::BacktabFocusReason;
+                if(recordNavigation)destination->setFocus(reason);
+                else (void)focusControlWithEvents(origin,destination,reason);
+            }
+        }
     } catch (const linaccess::VbaRuntimeError& error) {
         if (guard && !closed_) status_->setText("Tab-Wechsel abgebrochen ("+QString::number(error.number)+")");
     } catch (const std::exception&) {
@@ -6245,7 +6319,7 @@ linaccess::VbaExecutionResult AccessFormPreview::runBoundEvent(const QString& bi
     const QPointer<AccessFormPreview> self=this;
     const auto previousAllowed=property("la_bound_event_can_cancel"),previousCancelled=property("la_bound_event_cancelled"),previousActive=property("la_bound_event_active"),previousName=property("la_bound_event_name");
     setProperty("la_bound_event_name",handler);setProperty("la_bound_event_active",true);
-    static const QSet<QString> cancellable{"open","unload","nodata","dirty","beforeinsert","beforeupdate","dblclick","undo"};
+    static const QSet<QString> cancellable{"open","unload","nodata","dirty","beforeinsert","beforeupdate","dblclick","undo","exit"};
     setProperty("la_bound_event_can_cancel",cancellable.contains(handler.section('_',-1).toCaseFolded()));setProperty("la_bound_event_cancelled",false);
     const auto restore=qScopeGuard([self,previousAllowed,previousCancelled,previousActive,previousName] {if(self) {self->setProperty("la_bound_event_name",previousName);self->setProperty("la_bound_event_active",previousActive);self->setProperty("la_bound_event_can_cancel",previousAllowed);self->setProperty("la_bound_event_cancelled",previousCancelled);}});
     linaccess::VbaExecutionResult result;

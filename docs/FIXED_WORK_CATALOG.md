@@ -819,3 +819,9 @@ Actual direct same-form LostFocus/GotFocus, native author and dynamic bindings,
 keyboard/mouse/SetFocus/control update order, reentrant stale-target guard and
 exact original cash focus procedure. F058/F104 remain open for broader focus
 and pre-transition Enter/Exit, form lifecycle and Access11 oracle. 456/386/70 unchanged.
+
+Controlled same-record focus (2026-12-29): CONTROL_FOCUS_EVENTS.md.
+Native Tab/SetFocus Exit cancellation before actual transfer, neutral-focus
+LostFocus/Enter/GotFocus sequence with actual Text focus check, native event
+bindings and real GUI regression. F058/F104 remain broad open for raw mouse,
+record/subform/form transitions and Access11 oracle. 456/386/70 unchanged.
