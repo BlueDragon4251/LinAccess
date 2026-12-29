@@ -2203,6 +2203,8 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         if((pendingNamedFilter_ || recordParameters_) && !dataSourceAvailable_)
             throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Opening form source unavailable");
         verifyPendingNamedFilter();
+        if(pendingNamedFilter_ && layout_.dataEntry && !dataEntryRecordsetSourceEligible())
+            throw linaccess::VbaRuntimeError(3251,"Opening DataEntry named filter lacks a physical session proof");
     }
     for(const auto& control:layout_.controls)
         if(auto* list=dynamic_cast<AccessListBox*>(controls_.value(control.name.toCaseFolded()).data())) {
@@ -2227,6 +2229,8 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             "Form_Open failed before named selection completed: "+outcome.explanation,outcome.errorSource,outcome.errorHelpFile,outcome.errorHelpContext);
         verifyPendingNamedFilter();
         if(!dataSourceAvailable_)throw linaccess::VbaRuntimeError(dataSourceErrorNumber_?dataSourceErrorNumber_:3146,"Opening form source unavailable");
+        if(layout_.dataEntry && !dataEntryRecordsetSourceEligible())
+            throw linaccess::VbaRuntimeError(3251,"Opening DataEntry named filter lost its physical session proof");
         pendingNamedFilter_.reset();
     }
     if (report) {
@@ -3697,9 +3701,12 @@ QString AccessFormPreview::checkedDocumentNamedFilterTarget() const {
     // as physical fields or restart a parameterized/sorted/joined query.
     const auto source=layout_.recordSource.trimmed();
     if(layout_.kind==linaccess::AccessDocumentKind::Form &&
-       (layout_.dataEntry || layout_.nativeQueryUpdateOnly || linkedSubform_ ||
+       (layout_.nativeQueryUpdateOnly || linkedSubform_ ||
         !db_.tables(QSql::Tables).contains(source,Qt::CaseInsensitive)))
-        throw linaccess::VbaRuntimeError(3251,"Named form opening requires a direct table outside DataEntry");
+        throw linaccess::VbaRuntimeError(3251,"Named form opening requires a direct table");
+    if(layout_.kind==linaccess::AccessDocumentKind::Form && layout_.dataEntry &&
+       (!layout_.allowAdditions || layout_.recordsetType==2 || !linaccess::nativeFormWritableTable(db_,source)))
+        throw linaccess::VbaRuntimeError(3251,"Named DataEntry requires an addable direct physical table");
     QString selection=source;
     if(db_.tables(QSql::Tables).contains(source,Qt::CaseInsensitive)) {
         auto escaped=source;escaped.replace(']',"]]");
@@ -3726,6 +3733,12 @@ AccessFormPreview::DocumentNamedFilterProof AccessFormPreview::prepareDocumentNa
     const auto predicate=linaccess::checkedAccessNamedFilter(db_,source,target);
     const auto combined=criteria.isEmpty()?predicate:"("+predicate+") AND ("+criteria+")";
     (void)linaccess::accessWhereClause(combined);
+    if(layout_.kind==linaccess::AccessDocumentKind::Form && layout_.dataEntry) {
+        const linaccess::NativeFormOptions options{layout_.allowEdits,layout_.allowAdditions,layout_.allowDeletions,true};
+        const linaccess::NativeSourceView view{combined,orderBy_,true,orderByOn_};
+        if(!linaccess::nativeEntryStartViewProof(db_,layout_.recordSource.trimmed(),options,view,true,false))
+            throw linaccess::VbaRuntimeError(3251,"Named DataEntry start view cannot be verified");
+    }
     auto escaped=target;escaped.replace(']',"]]");
     const auto plan=linaccess::filterAccessQueryPlan(db_,linaccess::compileAccessQuery("SELECT * FROM ["+escaped+"]"),combined);
     if(linaccess::accessQueryColumns(db_,plan).isEmpty())

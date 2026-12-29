@@ -272,7 +272,7 @@ End Sub
     // physical form source before Form_Open. The generic headless host
     // still cannot pretend to resolve a saved query.
     {
-        assert(query.exec("CREATE TABLE named_form_rows(id INTEGER PRIMARY KEY,value TEXT,stamp DATETIME)"));
+        assert(query.exec("CREATE TABLE named_form_rows(id INTEGER PRIMARY KEY AUTOINCREMENT,value TEXT,stamp DATETIME)"));
         assert(query.exec("INSERT INTO named_form_rows VALUES(1,'first','2003-01-01 00:00:00'),(2,'second','2004-01-01 00:00:00'),(3,'third','2005-01-01 00:00:00')"));
         assert(query.exec("CREATE TABLE named_form_other(id INTEGER PRIMARY KEY,value TEXT,stamp DATETIME)"));
         assert(query.exec("INSERT INTO named_form_other VALUES(2,'unrelated','2004-01-01 00:00:00')"));
@@ -338,7 +338,7 @@ End Sub
         refuse("CallerNamedForm","AbsentCallerFormFilter",3265);
         for(const auto* name:{"CallerFormPartial","CallerFormAction","CallerFormOther"})refuse("CallerNamedForm",name,3251);
         refuse("CallerPartialForm","CallerFormImported",3251);
-        refuse("CallerNamedForm","CallerFormImported",3251,0);
+        refuse("CallerPartialForm","CallerFormImported",3251,0);
         assert(openCount("open")==0);
         std::vector<VbaValue> noArgs;
         assert(caller.executeProcedure("OpenNamedSelected",noArgs).status==linaccess::VbaExecutionStatus::Completed);
@@ -377,7 +377,41 @@ End Sub
         linaccess::storeNativeMacro(db,"CallerOpenFormMacro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","OpenForm"},{"arguments",QJsonArray{"CallerNamedForm",0,"CallerFormImported"}}}}}});
         host.applicationObject()->member("DoCmd",{}).object->member("RunMacro",{VbaValue::string("CallerOpenFormMacro")});
         auto macroForm=locate("CallerNamedForm");assert(makePreviewFormObject(*macroForm)->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==2);
-        assert(macroForm->close()&&caller.close());
+        assert(macroForm->close());
+        // DataMode:=acFormAdd uses the same verified initial predicate as
+        // a native entry start view; the matching original rows stay hidden.
+        store("query","CallerEntryFilter","SELECT * FROM named_form_rows WHERE value <> 'excluded'");
+        auto entryLayout=namedLayout;
+        entryLayout.replace("OnLoad =\"[Event Procedure]\"\n","");
+        entryLayout.replace("OnCurrent =\"[Event Procedure]\"\n","");
+        store("form","CallerEntryForm",entryLayout);
+        store("vba","Form_CallerEntryForm",R"VBA(Sub Form_Open(Cancel As Integer)
+If Not Me.FilterOn Or Not Me.DataEntry Then Err.Raise 5
+If Me.Recordset.RecordCount<>0 Then Err.Raise 5
+End Sub
+)VBA");
+        int unsafe=0;
+        try{commands->member("OpenForm",{VbaValue::string("CallerEntryForm"),VbaValue::integer(0),VbaValue::string("CallerEntryFilter"),VbaValue::string("Len(value)>0"),VbaValue::integer(0)});}
+        catch(const linaccess::VbaRuntimeError& error){unsafe=error.number;}assert(unsafe==3251);
+        commands->member("OpenForm",{VbaValue::string("CallerEntryForm"),VbaValue::integer(0),VbaValue::string("CallerEntryFilter"),VbaValue::missing(),VbaValue::integer(0)});
+        auto entry=locate("CallerEntryForm");auto entryRoot=makePreviewFormObject(*entry),live=entryRoot->member("Recordset",{}).object;
+        assert(entryRoot->member("DataEntry",{}).truthy()&&entryRoot->member("FilterOn",{}).truthy()&&live->member("RecordCount",{}).asNumber()==0);
+        live->member("AddNew",{});live->assignItem("value",VbaValue::string("new entry"));live->member("Update",{});
+        live->assign("Bookmark",live->member("LastModified",{}));assert(live->item("value").asText()=="new entry"&&live->member("RecordCount",{}).asNumber()==1);
+        auto clone=entryRoot->member("RecordsetClone",{}).object;assert(clone->member("Updatable",{}).truthy());clone->member("MoveFirst",{});
+        clone->member("AddNew",{});clone->assignItem("value",VbaValue::string("new clone"));clone->member("Update",{});
+        clone->assign("Bookmark",clone->member("LastModified",{}));assert(clone->item("value").asText()=="new clone");
+        clone->member("AddNew",{});clone->assignItem("value",VbaValue::string("excluded"));
+        int outside=0;try{clone->member("Update",{});}catch(const linaccess::VbaRuntimeError& error){outside=error.number;}
+        assert(outside==3251);clone->member("CancelUpdate",{});
+        entryRoot->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==2);
+        assert(query.exec("SELECT COUNT(*) FROM named_form_rows WHERE value='excluded'")&&query.next()&&query.value(0).toInt()==0);query.finish();
+        assert(entry->close());QApplication::processEvents();
+        commands->member("OpenForm",{VbaValue::string("CallerEntryForm"),VbaValue::integer(0),VbaValue::string("CallerEntryFilter"),VbaValue::missing(),VbaValue::integer(0)});
+        entry=locate("CallerEntryForm");entryRoot=makePreviewFormObject(*entry);live=entryRoot->member("Recordset",{}).object;
+        assert(live->member("RecordCount",{}).asNumber()==0);
+        entryRoot->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==5);
+        assert(entry->close()&&caller.close());
         assert(query.exec("SELECT value FROM named_form_other WHERE id=2")&&query.next()&&query.value(0).toString()=="unrelated");query.finish();
     }
 }

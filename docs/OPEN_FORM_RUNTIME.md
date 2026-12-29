@@ -148,6 +148,25 @@ native owned read-only opening, a stored macro, real record editing and
 independent SQL verification, retaining a dirty instance, changed source
 and QueryDef, conflicting filter/DataEntry, cancelled Open, and missing,
 partial, action or unrelated saved query names. No Access 11 oracle claim.
-DataEntry initial named filtering, query-backed and parameterized form
-sources, broad named query grammar and remaining window/view semantics
-remain separate.
+Query-backed and parameterized form sources, broad named query grammar
+and remaining window/view semantics remain separate.
+
+### Named filters with acFormAdd / DataEntry
+
+A direct writable keyed table form opened in DataEntry (including caller
+DataMode acFormAdd) can use a named filter with the same checked native
+entry-start-view proof as a stored designer start filter. The complete
+physical predicate and any existing on-load order are independently
+validated before the opening event. Both before and after Open the
+loaded entry recordset must retain the physical membership proof.
+Original matching records stay hidden; DAO live and clone additions
+are limited to session-owned rows, with rejected out-of-filter writes
+rolled back. A fresh reopening starts a new empty session; leaving
+DataEntry exposes the actual persisted table again. A conflicting
+DataEntry change during a caller-named Open still refuses.
+
+The regression opens a real form in acFormAdd, rejects an unproven
+combined condition, adds through live and independent clone recordsets,
+rejects and rolls back an excluded row, and checks session Requery,
+reopening and original rows. Query-backed DataEntry named openings
+remain outside this direct-table slice.
