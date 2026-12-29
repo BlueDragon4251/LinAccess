@@ -609,7 +609,7 @@ void observeRecoveredReceiptPdf(AccessFormPreview& report,const QString& pdf,con
         // Diagnostic coverage only: the genuine group recovery must work,
         // but the next independent output guard may still refuse the report.
         const auto classify=[&]{
-            for(const auto* item:{"GroupInterval","GroupOn","KeepTogether","GroupHeader","GroupFooter","ForceNewPage","CanGrow","CanShrink","HideDuplicates","Format","Retreat","Print","VBA","Abschnitt","Gruppe","Seite","Ausdruck","Steuerelement","Feld","Summen","Summe","Aggregat","Layout"})
+            for(const auto* item:{"ReportGroupPlan","ReportControlType","ReportControlSource","ReportControlSection","ReportControlBounds","ReportControlWidget","ReportPageBounds","ReportUnsupported","GroupInterval","GroupOn","SortOrder","BreakLevel","KeepTogether","GroupHeader","GroupFooter","ForceNewPage","CanGrow","CanShrink","HideDuplicates","Format","Retreat","Print","VBA","Abschnitt","Gruppe","Seite","Ausdruck","Steuerelement","Feld","Summen","Summe","Aggregat","Layout"})
                 if(error.contains(item,Qt::CaseInsensitive))return item;
             return "other";
         };
@@ -746,6 +746,8 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
         int groups=0;for(const auto& group:matched.reportGroups)if(group.controlSource&&!group.controlSource->trimmed().isEmpty()){
             assert(group.groupOn==0&&group.groupInterval==1&&group.keepTogether==0);++groups;
         }assert(groups==3);
+        assert(matched.reportGroupSections.size()==6);
+        for(const auto& band:matched.reportGroupSections)assert(band.levelProven);
         std::cerr<<"Recovered receipt BON verified-groups=3\n";
     }
     {
@@ -870,6 +872,8 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
         int groups=0;for(const auto& group:matched.reportGroups)if(group.controlSource&&!group.controlSource->trimmed().isEmpty()){
             assert(group.groupOn==0&&group.groupInterval==1&&group.keepTogether==0);++groups;
         }assert(groups==5);
+        assert(matched.reportGroupSections.size()==8);
+        for(const auto& band:matched.reportGroupSections)assert(band.levelProven);
         std::cerr<<"Recovered receipt A4 verified-groups=5\n";
     }
     {

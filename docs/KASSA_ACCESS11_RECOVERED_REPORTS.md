@@ -30,3 +30,5 @@ LINACCESS_HANDOFF_ARCHIVE=/path/to/LinAccess-Handoff.zip scripts/run-access2003-
 
 This initial candidate is not yet a verified PDF result or printer parity;
 the existing report rendering and Access reference limitations still apply.
+
+The original Access 11 reports omit the level number on one header and one footer. The matched sidecar flags, together with the other explicitly numbered bands, uniquely prove the remaining level. Recovery does not guess when more than one level remains, and conflicts preserve the original incomplete layout. Printing guards remain independent.

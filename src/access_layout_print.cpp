@@ -745,7 +745,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     if(!missing.isEmpty()) {setProperty("la_report_output_error",missing);return false;}
     std::optional<linaccess::NativeReportGroupPlan> grouping;
     try {grouping=linaccess::nativeReportGrouping(layout_,dataColumns_,dataTypes_,recordRows_,dataColumnTypes_);}catch(const std::exception&) {return false;}
-    if(!grouping) return false;
+    if(!grouping) {setProperty("la_report_output_error","ReportGroupPlan: Gruppierung kann nicht vollständig ausgewertet werden.");return false;}
     for(const auto& limitation:layout_.reportPrintLimitations)
         if(grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection")) return false;
     const bool pageBorder=!layout_.reportPageBinding.trimmed().isEmpty();
@@ -889,9 +889,10 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     QMap<QString,QPair<int,int>> runningFooters; // control -> group level, physical source column
     auto runningColumnTypes=dataColumnTypes_;runningColumnTypes.resize(dataColumns_.size());
     for(int i=0;i<dataColumns_.size();++i)if(runningColumnTypes[i].isEmpty())runningColumnTypes[i]=dataTypes_.value(dataColumns_[i].toCaseFolded());
+    const auto controlFailure=[&](const char* reason){setProperty("la_report_output_error",QString::fromLatin1(reason));return false;};
     for (const auto& control:layout_.controls) {
         if (control.type!="Label" && control.type!="TextBox" && control.type!="Rectangle"
-            && control.type!="Line") return false;
+            && control.type!="Line") return controlFailure("ReportControlType: Nicht unterstützter Steuerelementtyp.");
         if(control.runningSum) {
             if(control.type!="TextBox" || (control.runningSum!=1 && control.runningSum!=2))return false;
             if(control.section=="Section") {if(control.runningSum==1 && runningGroup<0)return false;}
@@ -926,16 +927,16 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             bool found=false;
             for (const auto& column:dataColumns_)
                 if (column.compare(field,Qt::CaseInsensitive)==0) { found=true; break; }
-            if (!found) return false;
+            if (!found) return controlFailure("ReportControlSource: Unbekannte Feldbindung.");
         }
         const auto section=layout_.sectionHeights.constFind(control.section);
-        if (section==layout_.sectionHeights.cend()) return false;
+        if (section==layout_.sectionHeights.cend()) return controlFailure("ReportControlSection: Fehlender Abschnitt.");
         if (const auto* widget=controls_.value(control.name.toCaseFolded()).data()) {
             const int top=qRound(layout_.sectionOffsets.value(control.section)/15.0);
             const int bottom=qRound((layout_.sectionOffsets.value(control.section)+section.value())/15.0);
             if (widget->x()<0 || widget->geometry().right()>=qRound(layout_.width/15.0)
-                || widget->y()<top || widget->geometry().bottom()>=bottom) return false;
-        } else return false;
+                || widget->y()<top || widget->geometry().bottom()>=bottom) return controlFailure("ReportControlBounds: Steuerelement ausserhalb des Abschnitts.");
+        } else return controlFailure("ReportControlWidget: Fehlendes Steuerelement.");
     }
     const auto height=[&](const QString& section) {
         return sectionOutput(section)?qRound(layout_.sectionHeights.value(section)/15.0):0;
@@ -955,7 +956,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     const int pageHeight=qFloor(page.height()/scaleY);
     if (layout_.width/15.0>page.width()/scaleX || pageHeight<=header+footer
         || (!recordRows_.isEmpty() && outputDetail && (detail<=0 || detail>3500))
-        || height("FormHeader")>pageHeight-header-footer) return false;
+        || height("FormHeader")>pageHeight-header-footer) return controlFailure("ReportPageBounds: Layout passt nicht in die Druckseite.");
     if((!outputDetail&&layout_.detailForceNewPage)||(layout_.reportHeaderForceNewPage && height("FormHeader")==0)
         || (layout_.reportFooterForceNewPage && height("FormFooter")==0)) return false;
     if (!growers.isEmpty() && layout_.sectionCanGrow.contains("Section") && !layout_.sectionCanGrow.value("Section")) return false;
@@ -1572,7 +1573,10 @@ bool AccessFormPreview::writePdf(const QString& path,bool report,const QPrinter*
             printer.setFromTo(settings->fromPage(),settings->toPage());printer.setPrintRange(settings->printRange());
             printer.setPageOrder(settings->pageOrder());printer.setCopyCount(settings->copyCount());printer.setCollateCopies(settings->collateCopies());
         } else if(report && !applyReportPageLayout(reportPageView_.data(),printer)) return false;
-        if (!(report ? renderReport(printer) : renderLayout(printer))) return false;
+        if (!(report ? renderReport(printer) : renderLayout(printer))) {
+            if(report && property("la_report_output_error").toString().isEmpty())setProperty("la_report_output_error","ReportUnsupported: Berichtsausgabe wird noch nicht vollständig unterstützt.");
+            return false;
+        }
         if(printer.printerState()==QPrinter::Error) return false;
     }
     QFile source(generated);

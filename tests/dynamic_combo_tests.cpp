@@ -481,6 +481,13 @@ void testColumnHeads() {
         auto root=makePreviewFormObject(form),pick=root->objectMember("pick",{}).object;
         auto* combo=form.findChild<QComboBox*>("access-control-pick");
         auto* view=combo?qobject_cast<QTreeView*>(combo->view()):form.findChild<QTreeView*>("access-control-pick");
+        if(!view || view->model()->rowCount()!=2 || !view->isColumnHidden(0)) {
+            const auto* widget=combo?static_cast<QWidget*>(combo):static_cast<QWidget*>(view);
+            std::cerr<<"Native caption model: kind="<<(combo?"ComboBox":"ListBox")
+                     <<" rows="<<(view?view->model()->rowCount():-1)
+                     <<" hidden="<<(view&&view->isColumnHidden(0))
+                     <<" error="<<(widget?widget->property("la_rows_error").toInt():-1)<<"\n";
+        }
         assert(view&&view->model()->rowCount()==2&&view->isColumnHidden(0));
         const auto header=[&](int column){return view->model()->headerData(column,Qt::Horizontal).toString();};
         assert(header(0)=="Schlüssel"&&header(1)=="Beschreibung Ä"&&pick->member("ListCount",{}).asNumber()==3);

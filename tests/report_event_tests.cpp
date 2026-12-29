@@ -1369,6 +1369,7 @@ End Sub)VBA";
         // exact original source and database identity. Exercise the real print
         // path, then prove conflicting evidence never partially changes it.
         auto recoverySource=unprovenGrouped;
+        recoverySource.replace("BreakLevel =0\n","");
         recoverySource.replace("Begin Report\n",QByteArray("Begin Report\nRecordSource =\"")+groupedPacket.recordSource.toUtf8()+"\"\n");
         const QString recoveryName="Report metadata recovery",origin=QString(64,'a');
         const auto reportHash=QString::fromLatin1(QCryptographicHash::hash(recoverySource,QCryptographicHash::Sha256).toHex());
@@ -1396,6 +1397,16 @@ End Sub)VBA";
         auto recovered=linaccess::parseAccessFormLayout(QString::fromUtf8(recoverySource));
         assert(!recovered.reportGroups[0].groupOn && linaccess::recoverReportGroupMetadata(recovered,db,recoveryName,recoverySource));
         assert(recovered.reportGroups[0].groupOn==0 && recovered.reportGroups[1].groupOn==0);
+        for(const auto& band:recovered.reportGroupSections)assert(band.levelProven);
+        auto invalidBand=linaccess::parseAccessFormLayout(QString::fromUtf8(recoverySource));
+        assert(!invalidBand.reportGroupSections.isEmpty());
+        invalidBand.reportGroupSections[0].level=9;invalidBand.reportGroupSections[0].levelProven=true;
+        assert(!linaccess::recoverReportGroupMetadata(invalidBand,db,recoveryName,recoverySource)&&!invalidBand.reportGroups[0].groupOn);
+        auto ambiguousBands=linaccess::parseAccessFormLayout(QString::fromUtf8(recoverySource));
+        for(auto& band:ambiguousBands.reportGroupSections)if(band.header)band.levelProven=false;
+        assert(linaccess::recoverReportGroupMetadata(ambiguousBands,db,recoveryName,recoverySource));
+        for(const auto& band:ambiguousBands.reportGroupSections)if(band.header)assert(!band.levelProven);
+
         // Equal report bytes from different original databases are still
         // ambiguous, even if only one origin has a matching metadata artifact.
         assert(query.exec("INSERT INTO _la_access_artifacts(kind,name,source_bytes,source_sha256,status,format) "

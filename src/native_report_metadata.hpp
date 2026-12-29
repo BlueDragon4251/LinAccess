@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSqlDatabase>
+#include <QSet>
 #include <QSqlError>
 #include <utility>
 #include <QSqlQuery>
@@ -85,6 +86,29 @@ inline bool recoverReportGroupMetadata(AccessFormLayout& layout, QSqlDatabase db
            !merge(group.groupInterval,integer(item,"group_interval",1,2147483647)) ||
            !merge(group.keepTogether,integer(item,"keep_together",0,2))) return false;
     }
+    // The exported flags prove which level owns each band. If all
+    // explicitly numbered bands of a given kind agree and exactly one
+    // remaining band and level are unnumbered, the mapping is unique.
+    // Never infer multiple missing indexes from names or ordering alone.
+    auto bands=layout.reportGroupSections;
+    for(const bool header:{true,false}) {
+        QSet<int> expected,assigned;QVector<int> missing;
+        for(int i=0;i<groups.size();++i) {
+            const auto& group=groups[i];
+            if(group.controlSource && !group.controlSource->trimmed().isEmpty() &&
+               (header?group.groupHeader:group.groupFooter).value_or(false))expected.insert(i);
+        }
+        for(int i=0;i<bands.size();++i) {
+            const auto& band=bands[i];if(band.header!=header)continue;
+            if(!band.levelProven){missing.append(i);continue;}
+            if(!expected.contains(band.level)||assigned.contains(band.level))return false;
+            assigned.insert(band.level);
+        }
+        const auto remaining=expected-assigned;
+        if(missing.size()!=remaining.size())return false;
+        if(missing.size()==1){auto& band=bands[missing.front()];band.level=*remaining.cbegin();band.levelProven=true;}
+    }
+    layout.reportGroupSections=std::move(bands);
     layout.reportGroups=std::move(groups);
     return true;
 }
