@@ -261,6 +261,115 @@ End Sub
         auto formatFont=fontCode;formatFont.replace("SalesDetail_Print(Cancel As Integer, PrintCount As Integer)","SalesDetail_Format(Cancel As Integer, FormatCount As Integer)");
         auto fontFormatLayout=fontLayout;fontFormatLayout.replace("OnPrint =","OnFormat =");refused(fontFormatLayout,formatFont);
         assert(fontReport.close()&&fontNormal.close());
+
+        assert(query.exec("CREATE TABLE native_visibility_rows(id INTEGER PRIMARY KEY, category TEXT, marker TEXT)"));
+        assert(query.exec("INSERT INTO native_visibility_rows VALUES(1,'CAT_ALPHA','VIS_R1'),(2,'CAT_ALPHA','VIS_R2'),(3,'CAT_BETA','VIS_R3'),(4,'CAT_BETA','VIS_R4')"));query.finish();
+        const auto visibilityLayout=QByteArray(R"REPORT(Begin Report
+RecordSource ="SELECT id,category,marker FROM native_visibility_rows ORDER BY id"
+Width =7500
+Begin Section
+Name ="SalesDetail"
+Height =900
+Begin TextBox
+Name ="CategoryName"
+ControlSource ="category"
+Width =2400
+Height =300
+End
+Begin TextBox
+Name ="RowMarker"
+ControlSource ="marker"
+Left =2500
+Width =2300
+Height =300
+End
+Begin Label
+Name ="Companion"
+Caption ="COMPANION_ONE"
+Left =4850
+Width =2500
+Height =300
+End
+End
+End
+)REPORT");
+        auto visibilityFormat=visibilityLayout;visibilityFormat.replace("Name =\"SalesDetail\"","Name =\"SalesDetail\"\nOnFormat =\"[Event Procedure]\"");
+        visibilityFormat.replace("Name =\"Companion\"","Name =\"Companion\"\nVisible =0");
+        const auto visibilityFormatCode=QByteArray(R"VBA(Option Explicit
+Private Sub SalesDetail_Format(Cancel As Integer, FormatCount As Integer)
+If Me!RowMarker = "VIS_R2" Or Me!RowMarker = "VIS_R4" Then
+Me!Companion.Visible = True
+Else
+Me!Companion.Visible = False
+End If
+End Sub
+)VBA");
+        auto visibilityPrint=visibilityLayout;visibilityPrint.replace("Name =\"SalesDetail\"","Name =\"SalesDetail\"\nOnPrint =\"[Event Procedure]\"");
+        visibilityPrint.replace("Name =\"CategoryName\"","Name =\"CategoryName\"\nHideDuplicates =-1");
+        const auto visibilityPrintCode=QByteArray(R"VBA(Option Explicit
+Private Sub SalesDetail_Print(Cancel As Integer, PrintCount As Integer)
+If Me!CategoryName.IsVisible Then
+Me!Companion.Visible = True
+Else
+Me!Companion.Visible = False
+End If
+End Sub
+)VBA");
+        AccessFormPreview visibleBaseline("Visibility baseline",visibilityLayout,{},db);
+        AccessFormPreview visibleFormat("Format visibility",visibilityFormat,visibilityFormatCode,db);
+        AccessFormPreview visiblePrint("Duplicate Print visibility",visibilityPrint,visibilityPrintCode,db);
+        const auto visibleBasePath=output.filePath("visible-baseline.pdf"),visibleFormatPath=output.filePath("visible-format.pdf"),visiblePrintPath=output.filePath("visible-print.pdf");
+        auto* hiddenLabel=visibleFormat.findChild<QWidget*>("access-control-Companion");
+        auto* normalLabel=visiblePrint.findChild<QWidget*>("access-control-Companion");
+        auto* visibleMarker=visiblePrint.findChild<QLineEdit*>("access-control-RowMarker");
+        assert(hiddenLabel&&normalLabel&&visibleMarker&&hiddenLabel->isHidden()&&!normalLabel->isHidden());
+        assert(visibleBaseline.exportReportPdf(visibleBasePath));
+        const auto formatVisible=visibleFormat.exportReportPdf(visibleFormatPath),printVisible=visiblePrint.exportReportPdf(visiblePrintPath);
+        if(!formatVisible)std::cerr<<"Format visibility error: "<<visibleFormat.property("la_report_output_error").toString().toStdString()<<"\n";
+        if(!printVisible)std::cerr<<"Print visibility error: "<<visiblePrint.property("la_report_output_error").toString().toStdString()<<"\n";
+        assert(formatVisible&&printVisible&&hiddenLabel->isHidden()&&!normalLabel->isHidden()&&visibleMarker->text()=="VIS_R1");
+        if(!textTool.isEmpty()){
+            const auto baseBox=textOf(visibleBasePath,"-bbox"),formatBox=textOf(visibleFormatPath,"-bbox"),printBox=textOf(visiblePrintPath,"-bbox");
+            const auto positions=[](const QString& text,const QString& word){
+                QVector<double> ys;const QRegularExpression pattern("<word[^>]*yMin=\"([^\"]+)\"[^>]*>"+word+"</word>");
+                auto matches=pattern.globalMatch(text);while(matches.hasNext())ys.append(matches.next().captured(1).toDouble());return ys;
+            };
+            const auto all=positions(baseBox,"COMPANION_ONE"),formatPositions=positions(formatBox,"COMPANION_ONE"),printPositions=positions(printBox,"COMPANION_ONE");
+            assert(all.size()==4&&formatPositions.size()==2&&printPositions.size()==2);
+            assert(std::abs(all[1]-formatPositions[0])<0.01&&std::abs(all[3]-formatPositions[1])<0.01);
+            assert(std::abs(all[0]-printPositions[0])<0.01&&std::abs(all[2]-printPositions[1])<0.01);
+            assert(positions(printBox,"CAT_ALPHA").size()==1&&positions(printBox,"CAT_BETA").size()==1);
+            for(const auto* word:{"VIS_R1","VIS_R2","VIS_R3","VIS_R4"}){
+                const auto baseY=positions(baseBox,word),formatY=positions(formatBox,word),printY=positions(printBox,word);
+                assert(baseY.size()==1&&formatY.size()==1&&printY.size()==1&&std::abs(baseY[0]-formatY[0])<0.01&&std::abs(baseY[0]-printY[0])<0.01);
+            }
+        }
+        assert(visiblePrint.exportReportPdf(output.filePath("visible-repeat.pdf"))&&visibleMarker->text()=="VIS_R1"&&!normalLabel->isHidden());
+        auto combinedVisibility=visibilityFormat;
+        combinedVisibility.replace("OnFormat =\"[Event Procedure]\"","OnFormat =\"[Event Procedure]\"\nOnPrint =\"[Event Procedure]\"");
+        const auto combinedVisibilityCode=visibilityFormatCode+QByteArray(R"VBA(Private Sub SalesDetail_Print(Cancel As Integer, PrintCount As Integer)
+Me!Companion.Visible = (CurrentRecord = 3 And Me!CategoryName.IsVisible)
+End Sub
+)VBA");
+        AccessFormPreview bothVisibility("Format then Print visibility",combinedVisibility,combinedVisibilityCode,db);
+        const auto bothVisibilityPath=output.filePath("visible-combined.pdf");
+        assert(bothVisibility.exportReportPdf(bothVisibilityPath));
+        if(!textTool.isEmpty()){
+            const auto both=textOf(bothVisibilityPath,"-bbox"),base=textOf(visibleBasePath,"-bbox");
+            const QRegularExpression pattern("<word[^>]*yMin=\"([^\"]+)\"[^>]*>COMPANION_ONE</word>");
+            auto matches=pattern.globalMatch(base);QVector<double> baselineY;
+            while(matches.hasNext())baselineY.append(matches.next().captured(1).toDouble());
+            const auto actual=pattern.match(both);assert(baselineY.size()==4&&actual.hasMatch()&&both.count("COMPANION_ONE")==1);
+            assert(std::abs(actual.captured(1).toDouble()-baselineY[2])<0.01);
+        }
+        assert(bothVisibility.findChild<QWidget*>("access-control-Companion")->isHidden()&&bothVisibility.close());
+        auto incomplete=visibilityFormatCode;incomplete.replace("Else\nMe!Companion.Visible = False\n","");
+        refused(visibilityFormat,incomplete);
+        auto wrongControl=visibilityPrintCode;wrongControl.replace("Me!Companion.Visible","Me!CategoryName.Visible");refused(visibilityPrint,wrongControl);
+        auto screenOnly=visibilityFormat;screenOnly.replace("Name =\"Companion\"","Name =\"Companion\"\nDisplayWhen =2");refused(screenOnly,visibilityFormatCode);
+        auto wrongVisibilityPhase=visibilityFormatCode;wrongVisibilityPhase.replace("Me!RowMarker = \"VIS_R2\" Or Me!RowMarker = \"VIS_R4\"","Me!CategoryName.IsVisible");refused(visibilityFormat,wrongVisibilityPhase);
+        assert(query.exec("SELECT count(*) FROM native_visibility_rows")&&query.next()&&query.value(0).toInt()==4);query.finish();
+        assert(visiblePrint.close()&&visibleFormat.close()&&visibleBaseline.close());
     }
 
     // RecordSource is set by the actual bound Open event before row loading.

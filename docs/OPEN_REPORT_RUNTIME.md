@@ -196,3 +196,35 @@ current record and source count. Multi-page Format, page-state use during
 Format, page breaks and Retreat refuse output without replacing the
 previous PDF. These are native Linux checks, not a complete Access 11
 report-event oracle.
+
+## Fixed detail Format/Print control visibility
+
+The Access 2003 [Format event reference](https://learn.microsoft.com/en-us/previous-versions/office/aa211384(v=office.11))
+describes choosing control visibility from the current record before layout.
+The [IsVisible property reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196157(v=office.11))
+describes a Print event using the visibility of a HideDuplicates text box to
+determine whether a companion decoration should appear.
+
+The native renderer executes actual `Me!Control.Visible` assignments for
+unique detail labels, lines and rectangles in either Format or Print.
+The assignment must be unconditional in the appearance prefix, or a full
+If/Else with a proven assignment to the same control in both branches.
+The real VBA interpreter chooses the value. Format stores the decision per
+original detail record, without altering section height. Print sees the
+effective visibility of uniquely bound detail text boxes, including the
+already-computed HideDuplicates state, through `Me!Control.IsVisible`.
+The event can use this value to assign a companion decoration; it cannot
+change the duplicate-source text box or enable screen-only controls. Only
+Print without Format can combine with HideDuplicates for now. Read-only
+typed records, fixed unsplit layout and the previous event restrictions
+remain; no real control object or persistent design state is exposed.
+
+Independent PDF tests compare a four-record baseline, Format visibility
+on records two and four, and duplicate-aware Print visibility on the
+first record of each category. A combined callback verifies that the explicit Print decision overrides a prior Format decision. They verify the exact vertical placement
+of both companion notices and each unaffected row marker, duplicate
+suppression, repeated rendering and restoration of widget visibility.
+Incomplete conditional assignment, a screen-only target, a write to the
+duplicate source and an IsVisible read during Format refuse output and
+preserve an existing PDF. This is native Linux event/rendering evidence,
+not a complete Access 11 report object model or reformat/Retreat oracle.

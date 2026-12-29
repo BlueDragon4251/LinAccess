@@ -45,22 +45,35 @@
 
 namespace {
 // Format/Print callbacks execute the real VBA interpreter in a closed
-// per-record context. Only cancellation and detached Print typography are
+// per-record context. Only cancellation and detached control appearance are
 // admitted; no live objects, module state, database writes, dialogs or
 // external calls can escape a preview render. The syntax gate is not an evaluator.
-// A detached control font can only modify a recorded detail band. The
+// Detached control appearance can only modify a recorded detail band. The
 // native report, design definition and database are never exposed to VBA.
-class ReportPrintFontObject final : public linaccess::VbaObject {
+struct ReportEventAppearance {
+    std::optional<QFont> font;
+    std::optional<bool> isVisible;
+    bool writableVisibility{};
+};
+struct ReportEventChanges {
+    QMap<QString,QFont> fonts;
+    QMap<QString,bool> visibility;
+};
+class ReportPrintControlObject final : public linaccess::VbaObject {
 public:
-    explicit ReportPrintFontObject(QFont font):font_(std::move(font)){}
-    linaccess::VbaValue member(std::string_view,const std::vector<linaccess::VbaValue>&) override {
-        throw linaccess::VbaRuntimeError(3251,"Print font reads require a separate state contract");
+    explicit ReportPrintControlObject(ReportEventAppearance state):state_(std::move(state)){}
+    linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
+        const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
+        if(args.empty()&&key=="isvisible"&&state_.isVisible)return linaccess::VbaValue::logical(*state_.isVisible);
+        throw linaccess::VbaRuntimeError(3251,"Unsupported report appearance read");
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override{
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
         const auto scalar=linaccess::scalarVbaValue(value);
-        if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null font property");
-        auto next=font_;next.setStyleName({});
+        if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null report appearance property");
+        if(key=="visible"&&state_.writableVisibility){visibility_=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;return;}
+        if(!state_.font)throw linaccess::VbaRuntimeError(3251,"Unsupported report appearance assignment");
+        auto next=*state_.font;next.setStyleName({});
         if(key=="fontname"){
             const auto family=QString::fromStdString(scalar.asText());
             if(family.isEmpty())throw linaccess::VbaRuntimeError(5,"Invalid empty font family");
@@ -75,25 +88,34 @@ public:
             if(key=="fontbold")next.setWeight(flag?QFont::Bold:QFont::Normal);
             else if(key=="fontitalic")next.setItalic(flag);else next.setUnderline(flag);
         }else throw linaccess::VbaRuntimeError(3251,"Unsupported Print font property");
-        font_=std::move(next);changed_=true;
+        state_.font=std::move(next);fontChanged_=true;
     }
-    QFont font()const{return font_;}
-    bool changed()const{return changed_;}
-private:QFont font_;bool changed_{};
+    const std::optional<QFont>& font()const{return state_.font;}
+    bool fontChanged()const{return fontChanged_;}
+    const std::optional<bool>& visibility()const{return visibility_;}
+private:ReportEventAppearance state_;bool fontChanged_{};std::optional<bool> visibility_;
 };
 class ReportPrintReadObject final : public linaccess::VbaObject {
 public:
-    explicit ReportPrintReadObject(QMap<QString,linaccess::VbaValue> values,const QMap<QString,QFont>& fonts):values_(std::move(values)){
-        for(auto it=fonts.cbegin();it!=fonts.cend();++it)fonts_.insert(it.key(),std::make_shared<ReportPrintFontObject>(it.value()));
+    explicit ReportPrintReadObject(QMap<QString,linaccess::VbaValue> values,const QMap<QString,ReportEventAppearance>& controls):values_(std::move(values)){
+        for(auto it=controls.cbegin();it!=controls.cend();++it)controls_.insert(it.key(),std::make_shared<ReportPrintControlObject>(it.value()));
     }
     linaccess::VbaValue objectItem(std::string_view name) override{
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
-        if(fonts_.contains(key))return linaccess::VbaValue::reference(fonts_.value(key));
+        if(controls_.contains(key))return linaccess::VbaValue::reference(controls_.value(key));
         return member(name,{});
     }
-    QMap<QString,QFont> changedFonts()const{
-        QMap<QString,QFont> result;
-        for(auto it=fonts_.cbegin();it!=fonts_.cend();++it)if(it.value()->changed())result.insert(it.key(),it.value()->font());
+    void setControlVisible(std::string_view name,bool visible){
+        const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
+        if(!controls_.contains(key))throw linaccess::VbaRuntimeError(3251,"Report visibility target unavailable");
+        controls_.value(key)->assign("visible",linaccess::VbaValue::logical(visible));
+    }
+    ReportEventChanges changes()const{
+        ReportEventChanges result;
+        for(auto it=controls_.cbegin();it!=controls_.cend();++it){
+            if(it.value()->fontChanged())result.fonts.insert(it.key(),*it.value()->font());
+            if(it.value()->visibility())result.visibility.insert(it.key(),*it.value()->visibility());
+        }
         return result;
     }
     std::string_view className() const override{return "Report";}
@@ -103,12 +125,12 @@ public:
         return values_.value(key);
     }
     void assign(std::string_view,const linaccess::VbaValue&) override{throw linaccess::VbaRuntimeError(3251,"Print event cannot change the report context");}
-private:QMap<QString,linaccess::VbaValue> values_;QMap<QString,std::shared_ptr<ReportPrintFontObject>> fonts_;
+private:QMap<QString,linaccess::VbaValue> values_;QMap<QString,std::shared_ptr<ReportPrintControlObject>> controls_;
 };
 class ReportPrintReadHost final : public linaccess::VbaHost {
 public:
-    explicit ReportPrintReadHost(QMap<QString,linaccess::VbaValue> values,const QMap<QString,QFont>& fonts):row_(std::make_shared<ReportPrintReadObject>(values,fonts)),values_(std::move(values)){}
-    QMap<QString,QFont> changedFonts()const{return row_->changedFonts();}
+    explicit ReportPrintReadHost(QMap<QString,linaccess::VbaValue> values,const QMap<QString,ReportEventAppearance>& controls):row_(std::make_shared<ReportPrintReadObject>(values,controls)),values_(std::move(values)){}
+    ReportEventChanges changes()const{return row_->changes();}
     bool hasClassInstance() const override{return true;}
     int compareStrings(std::string_view left,std::string_view right,linaccess::VbaCompareMode mode) override{
         if(mode==linaccess::VbaCompareMode::Binary)return linaccess::VbaHost::compareStrings(left,right,mode);
@@ -124,6 +146,7 @@ public:
     linaccess::VbaValue fieldValue(std::string_view name) override{return row_->member(name,{});}
     std::optional<std::string> field(std::string_view name) override{return fieldValue(name).asField();}
     void setField(std::string_view,std::optional<std::string>) override{refuse();}
+    void setControlVisible(std::string_view name,bool visible) override{row_->setControlVisible(name,visible);}
     void message(std::string_view) override{refuse();}
     void saveRecord() override{refuse();}
 private:
@@ -132,12 +155,18 @@ private:
     std::shared_ptr<ReportPrintReadObject> row_;
     QMap<QString,linaccess::VbaValue> values_;
 };
-bool closedPrintExpression(const QString& expression,const QSet<QString>& names,bool format) {
+bool closedPrintExpression(const QString& expression,const QSet<QString>& names,bool format,const QSet<QString>& visibilityReads) {
     if(expression.trimmed().isEmpty()||expression.size()>2048)return false;
     static const QRegularExpression token(R"lex(\G(?:\s+|("(?:[^"]|"")*")|(\[(?:[^\]]|\]\])+\])|([A-Za-z_][A-Za-z0-9_]*)|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|<>|<=|>=|[=<>+*/\^&!.,()\-]) )lex",QRegularExpression::ExtendedPatternSyntaxOption);
     static const QSet<QString> keywords{"cancel","me","currentrecord","true","false","null","empty","and","or","not","xor","mod","isnull","isempty","nz","iif","abs","len","ucase","lcase","trim","cdec","ccur","cint","clng"};
     qsizetype at=0;int count=0;
+    static const QRegularExpression isVisible(R"(\GMe!([A-Za-z_][A-Za-z0-9_]*)\.IsVisible\b)",QRegularExpression::CaseInsensitiveOption);
     while(at<expression.size()){
+        const auto visible=isVisible.match(expression,at);
+        if(visible.hasMatch()&&visible.capturedStart()==at){
+            if(format||!visibilityReads.contains(visible.captured(1).toCaseFolded())||++count>512)return false;
+            at=visible.capturedEnd();continue;
+        }
         const auto match=token.match(expression,at);if(!match.hasMatch()||match.capturedStart()!=at||match.capturedEnd()<=at||++count>512)return false;
         if(!match.captured(2).isEmpty()){
             auto field=match.captured(2);field=field.mid(1,field.size()-2).replace("]]","]").toCaseFolded();
@@ -155,7 +184,7 @@ bool closedPrintExpression(const QString& expression,const QSet<QString>& names,
     }
     return true;
 }
-bool closedDetailProcedures(const QString& module,const QString& printHandler,const QString& formatHandler,const QSet<QString>& names,const QSet<QString>& fontControls,QSet<QString>& fontTargets) {
+bool closedDetailProcedures(const QString& module,const QString& printHandler,const QString& formatHandler,const QSet<QString>& names,const QSet<QString>& fontControls,const QSet<QString>& visibilityControls,const QSet<QString>& visibilityReads,QSet<QString>& fontTargets,QSet<QString>& formatVisibility,QSet<QString>& printVisibility) {
     if(module.size()>16384||module.contains(QChar(0)))return false;
     const auto flags=QRegularExpression::CaseInsensitiveOption;
     const auto header=[&](const QString& handler,const QString& countName){
@@ -171,31 +200,52 @@ bool closedDetailProcedures(const QString& module,const QString& printHandler,co
     static const QRegularExpression assignment(R"(^Cancel\s*=\s*(.+)$)",flags);
     static const QRegularExpression conditional(R"(^(?:If|ElseIf)\s+(.+)\s+Then\s*(.*)$)",flags);
     static const QRegularExpression fontAssignment(R"(^Me!([A-Za-z_][A-Za-z0-9_]*)\.(FontName|FontSize|FontWeight|FontBold|FontItalic|FontUnderline)\s*=\s*(.+)$)",flags);
-    bool active=false,format=false,printed=false,formatted=false,stylingPrefix=false;int count=0;
-    for(auto line:module.split('\n')){
-        line=line.trimmed();if(line.isEmpty()||line.startsWith(QChar(39)))continue;
-        if(++count>128)return false;
+    static const QRegularExpression visibilityAssignment(R"(^Me!([A-Za-z_][A-Za-z0-9_]*)\.Visible\s*=\s*(.+)$)",flags);
+    bool active=false,format=false,printed=false,formatted=false,stylingPrefix=false;
+    QStringList lines;for(auto line:module.split('\n')){line=line.trimmed();if(!line.isEmpty()&&!line.startsWith(QChar(39)))lines.append(line);}
+    if(lines.size()>128)return false;
+    for(qsizetype index=0;index<lines.size();++index){
+        const auto line=lines[index];
         if(!active){
             if(!printed&&!formatted&&(option.match(line).hasMatch()||attribute.match(line).hasMatch()))continue;
             if(!printHandler.isEmpty()&&!printed&&printHeader.match(line).hasMatch()){active=true;format=false;stylingPrefix=true;continue;}
-            if(!formatHandler.isEmpty()&&!formatted&&formatHeader.match(line).hasMatch()){active=true;format=true;stylingPrefix=false;continue;}
+            if(!formatHandler.isEmpty()&&!formatted&&formatHeader.match(line).hasMatch()){active=true;format=true;stylingPrefix=true;continue;}
             return false;
         }
         const auto styling=fontAssignment.match(line);
         if(styling.hasMatch()){
             const auto control=styling.captured(1).toCaseFolded();
-            if(format||!stylingPrefix||!fontControls.contains(control)||!closedPrintExpression(styling.captured(3),names,false))return false;
+            if(format||!stylingPrefix||!fontControls.contains(control)||!closedPrintExpression(styling.captured(3),names,false,visibilityReads))return false;
             fontTargets.insert(control);continue;
+        }
+        const auto visible=visibilityAssignment.match(line);
+        const auto acceptVisibility=[&](const QRegularExpressionMatch& match){
+            return match.hasMatch()&&visibilityControls.contains(match.captured(1).toCaseFolded())&&closedPrintExpression(match.captured(2),names,format,visibilityReads);
+        };
+        if(visible.hasMatch()){
+            if(!stylingPrefix||!acceptVisibility(visible))return false;
+            (format?formatVisibility:printVisibility).insert(visible.captured(1).toCaseFolded());continue;
+        }
+        // A complete If/Else assignment to the same control also proves
+        // a per-record result, without carrying forward a prior row's state.
+        const auto branch=conditional.match(line);
+        if(stylingPrefix&&line.startsWith("If ",Qt::CaseInsensitive)&&branch.hasMatch()&&branch.captured(2).trimmed().isEmpty()&&index+4<lines.size()){
+            const auto first=visibilityAssignment.match(lines[index+1]),second=visibilityAssignment.match(lines[index+3]);
+            if(acceptVisibility(first)&&acceptVisibility(second)&&first.captured(1).compare(second.captured(1),Qt::CaseInsensitive)==0&&
+               lines[index+2].compare("Else",Qt::CaseInsensitive)==0&&lines[index+4].compare("End If",Qt::CaseInsensitive)==0&&
+               closedPrintExpression(branch.captured(1),names,format,visibilityReads)){
+                (format?formatVisibility:printVisibility).insert(first.captured(1).toCaseFolded());index+=4;continue;
+            }
         }
         // Every font assignment is unconditional and before any exit or
         // branch; its value cannot inherit a previous record's style.
         stylingPrefix=false;
         if(line.compare("End Sub",Qt::CaseInsensitive)==0){active=false;if(format)formatted=true;else printed=true;continue;}
         if(line.compare("Else",Qt::CaseInsensitive)==0||line.compare("End If",Qt::CaseInsensitive)==0||line.compare("Exit Sub",Qt::CaseInsensitive)==0)continue;
-        const auto assign=assignment.match(line);if(assign.hasMatch()){if(!closedPrintExpression(assign.captured(1),names,format))return false;continue;}
-        const auto condition=conditional.match(line);if(!condition.hasMatch()||!closedPrintExpression(condition.captured(1),names,format))return false;
+        const auto assign=assignment.match(line);if(assign.hasMatch()){if(!closedPrintExpression(assign.captured(1),names,format,visibilityReads))return false;continue;}
+        const auto condition=conditional.match(line);if(!condition.hasMatch()||!closedPrintExpression(condition.captured(1),names,format,visibilityReads))return false;
         const auto action=condition.captured(2).trimmed();
-        if(!action.isEmpty()){const auto local=assignment.match(action);if(!local.hasMatch()||!closedPrintExpression(local.captured(1),names,format))return false;}
+        if(!action.isEmpty()){const auto local=assignment.match(action);if(!local.hasMatch()||!closedPrintExpression(local.captured(1),names,format,visibilityReads))return false;}
     }
     return !active&&printed==!printHandler.isEmpty()&&formatted==!formatHandler.isEmpty();
 }
@@ -538,7 +588,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         if(grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection")) return false;
     const bool detailPrint=!layout_.reportDetailPrintBinding.trimmed().isEmpty();
     const bool detailFormat=!layout_.reportDetailFormatBinding.trimmed().isEmpty();
-    QString printHandler,formatHandler;QMap<QString,int> printFields;QSet<QString> fontTargets;
+    QString printHandler,formatHandler;QMap<QString,int> printFields;QSet<QString> fontTargets,formatVisibility,printVisibility,visibilityReads;
     const auto printFailure=[&](const QString& detail){setProperty("la_report_output_error",QString("Detail-Format/Print-Ereignis: ")+detail);return false;};
     if(detailPrint||detailFormat){
         if((detailPrint&&layout_.reportDetailPrintBinding.trimmed().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)||
@@ -556,7 +606,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             printFields.insert(key,i);
         }
         for(const auto& control:layout_.controls){
-            if(control.runningSum||control.canGrow||control.canShrink||control.hideDuplicates)return printFailure("Dynamische Detailabschnitte werden noch nicht unterstützt.");
+            if(control.runningSum||control.canGrow||control.canShrink||(detailFormat&&control.hideDuplicates))return printFailure("Dynamische Detailabschnitte werden noch nicht unterstützt.");
             if(control.section!="Section"||control.type!="TextBox")continue;
             auto source=control.controlSource.trimmed();if(source.startsWith('[')&&source.endsWith(']'))source=source.mid(1,source.size()-2);
             const auto key=control.name.toCaseFolded(),field=source.toCaseFolded();
@@ -565,17 +615,19 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if(reserved.contains(key)||(printFields.contains(key)&&printFields.value(key)!=position))return printFailure("Mehrdeutige gebundene Steuerelemente.");
             printFields.insert(key,position);
         }
-        QSet<QString> names,fontControls;for(auto it=printFields.cbegin();it!=printFields.cend();++it)names.insert(it.key());
+        QSet<QString> names,fontControls,visibilityControls;for(auto it=printFields.cbegin();it!=printFields.cend();++it)names.insert(it.key());
         QMap<QString,int> controlCounts;for(const auto& control:layout_.controls)++controlCounts[control.name.toCaseFolded()];
         for(const auto& control:layout_.controls){
             const auto key=control.name.toCaseFolded();
-            if(controlCounts.value(key)!=1||control.section!="Section"||!supportsControlFont(control)||reserved.contains(key))continue;
+            if(controlCounts.value(key)!=1||control.section!="Section"||reserved.contains(key))continue;
             auto source=control.controlSource.trimmed();if(source.startsWith('[')&&source.endsWith(']'))source=source.mid(1,source.size()-2);
             const auto field=source.toCaseFolded();
-            if(control.type=="Label"||(control.type=="TextBox"&&printFields.contains(field)&&printFields.contains(key)&&printFields.value(field)==printFields.value(key)))
-                fontControls.insert(key);
+            const bool bound=control.type=="TextBox"&&printFields.contains(field)&&printFields.contains(key)&&printFields.value(field)==printFields.value(key);
+            if(supportsControlFont(control)&&(control.type=="Label"||bound))fontControls.insert(key);
+            if(bound)visibilityReads.insert(key);
+            if(control.displayWhen!=2&&(control.type=="Label"||control.type=="Line"||control.type=="Rectangle"))visibilityControls.insert(key);
         }
-        if(!closedDetailProcedures(vba_,printHandler,formatHandler,names,fontControls,fontTargets))return printFailure("Nur begrenzte Cancel- und unbedingte Print-Schriftzuweisungen werden unterstützt.");
+        if(!closedDetailProcedures(vba_,printHandler,formatHandler,names,fontControls,visibilityControls,visibilityReads,fontTargets,formatVisibility,printVisibility))return printFailure("Nur begrenzte Cancel-, Sichtbarkeits- und Print-Schriftzuweisungen werden unterstützt.");
     }
 
     auto* canvas=findChild<QWidget*>("access-form-canvas");
@@ -830,20 +882,25 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if(detail+extra<0)return false;detailHeights[row]=detail+extra;
         }
     }
-    const auto cancelDetail=[&](int row,bool format,int pageNumber,int pageCount,QMap<QString,QFont>* changes=nullptr)->bool{
+    QVector<QMap<QString,bool>> formattedVisibility(recordRows_.size());
+    const auto cancelDetail=[&](int row,bool format,int pageNumber,int pageCount,ReportEventChanges* changes=nullptr,const QSet<QString>& duplicates={})->bool{
         QMap<QString,linaccess::VbaValue> values;
         for(auto it=printFields.cbegin();it!=printFields.cend();++it)
             values.insert(it.key(),linaccess::qtFieldValue(recordRows_.at(row).at(it.value()),runningColumnTypes.value(it.value())));
         if(!format){values.insert("page",linaccess::VbaValue::integer(pageNumber));values.insert("pages",linaccess::VbaValue::integer(pageCount));}
         values.insert("currentrecord",linaccess::VbaValue::longInteger(row+1));
         values.insert(format?"formatcount":"printcount",linaccess::VbaValue::integer(1));
-        QMap<QString,QFont> fonts;
-        if(!format)for(const auto& key:fontTargets)fonts.insert(key,saved.value(key).widget->font());
-        ReportPrintReadHost host(std::move(values),fonts);
+        QMap<QString,ReportEventAppearance> appearance;
+        if(!format){
+            for(const auto& key:fontTargets)appearance[key].font=saved.value(key).widget->font();
+            for(const auto& key:visibilityReads)appearance[key].isVisible=!saved.value(key).hidden&&!duplicates.contains(key);
+        }
+        for(const auto& key:(format?formatVisibility:printVisibility))appearance[key].writableVisibility=true;
+        ReportPrintReadHost host(std::move(values),appearance);
         std::vector<linaccess::VbaValue> args{linaccess::VbaValue::integer(0),linaccess::VbaValue::integer(1)};
         const auto result=linaccess::executeVbaProcedureWithArguments(vba_.toUtf8().toStdString(),(format?formatHandler:printHandler).toStdString(),host,args);
         if(result.status!=linaccess::VbaExecutionStatus::Completed)throw std::runtime_error(result.explanation);
-        if(changes)*changes=host.changedFonts();
+        if(changes)*changes=host.changes();
         return args[0].truthy();
     };
     if(detailFormat){
@@ -853,7 +910,11 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         if(!outputDetail||detail<=0||originalHeight>pageHeight||separateFooter||
            layout_.detailForceNewPage||layout_.reportHeaderForceNewPage||layout_.reportFooterForceNewPage||!calculated.isEmpty())
             return printFailure("Format benötigt einen festen einseitigen Bericht ohne Seitenumbrüche oder berechnete Steuerelemente.");
-        try{for(int row=0;row<recordRows_.size();++row)if(cancelDetail(row,true,0,0))detailHeights[row]=0;}
+        try{for(int row=0;row<recordRows_.size();++row){
+            ReportEventChanges changes;
+            if(cancelDetail(row,true,0,0,&changes))detailHeights[row]=0;
+            else formattedVisibility[row]=std::move(changes.visibility);
+        }}
         catch(const std::exception& error){return printFailure(QString::fromUtf8(error.what()));}
     }
     const auto applyGrowth=[&](int row) {
@@ -1067,13 +1128,16 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if (!widget || widget->property("la_calculation_error").toInt()!=0) return false;
         }
         for(const auto& control:layout_.controls) if(control.section==band.section) {const auto widget=controls_.value(control.name.toCaseFolded());if(widget && widget->property("la_format_error").toInt()) return false;}
+        QMap<QString,bool> bandVisibility;
+        if(band.section=="Section"&&band.record>0)bandVisibility=formattedVisibility[band.record-1];
         QMap<QString,QFont> originalFonts;
         const auto restoreFonts=qScopeGuard([&]{for(auto it=originalFonts.cbegin();it!=originalFonts.cend();++it)if(saved.value(it.key()).widget)saved.value(it.key()).widget->setFont(it.value());});
         if(detailPrint&&band.section=="Section"&&band.record>0&&band.page>=first&&band.page<=last){
             try{
-                QMap<QString,QFont> changes;
-                if(cancelDetail(band.record-1,false,band.page,pageNumber,&changes)){band.cancelled=true;continue;}
-                for(auto it=changes.cbegin();it!=changes.cend();++it){
+                ReportEventChanges changes;
+                if(cancelDetail(band.record-1,false,band.page,pageNumber,&changes,hiddenDuplicates[band.record-1])){band.cancelled=true;continue;}
+                for(auto it=changes.visibility.cbegin();it!=changes.visibility.cend();++it)bandVisibility.insert(it.key(),it.value());
+                for(auto it=changes.fonts.cbegin();it!=changes.fonts.cend();++it){
                     auto* widget=saved.value(it.key()).widget.data();if(!widget)return false;
                     originalFonts.insert(it.key(),widget->font());widget->setFont(it.value());
                 }
@@ -1086,7 +1150,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         for (const auto& control:layout_.controls) {
             const auto state=saved.value(control.name.toCaseFolded());
             const bool duplicate=band.section=="Section"&&band.record>0&&hiddenDuplicates[band.record-1].contains(control.name.toCaseFolded());
-            const bool visible=!state.hidden && !duplicate && control.section==band.section && state.widget->geometry().intersects(fragment);
+            const bool visible=bandVisibility.value(control.name.toCaseFolded(),!state.hidden) && !duplicate && control.section==band.section && state.widget->geometry().intersects(fragment);
             state.widget->setVisible(visible);
             if(visible) if(auto* text=dynamic_cast<NativeReportTextLayout*>(state.widget.data())) {
                 text->setReportTextClip(fragment.translated(-state.widget->pos())); clipped.append(text);
