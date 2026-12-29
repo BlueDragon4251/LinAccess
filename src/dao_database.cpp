@@ -143,6 +143,7 @@ QString physicalRowIdentity(QSqlDatabase db,const QString& table) {
 QStringList nativeTableNames(QSqlDatabase db);
 void observeNativeTableCatalog(QSqlDatabase db,const QStringList& before);
 void checkReservedCounterSchemaAction(QSqlDatabase db);
+void executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
 bool checkedDatasheetPageCatalog(QSqlDatabase db);
 void removeDatasheetPageCatalog(QSqlDatabase db,const QString& kind,const QString& name);
 void removeDroppedTableMetadata(QSqlDatabase db,const QStringList& before) {
@@ -329,6 +330,7 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
 qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
     if (plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3065,"DAO: Execute cannot run a SELECT query");
     if(!connectionUpdatable(db)) throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
+    if(plan.managedIndex) {executeManagedIndexDdl(db,plan,bindings);return 0;}
     const bool makeTable=!plan.makeTable.isEmpty();
     const bool schemaAction=plan.daoQueryType==96; // Checked compiler dbQDDL classification, including whitespace/comments.
     if(schemaAction || makeTable) checkReservedCounterSchemaAction(db);
@@ -1275,6 +1277,7 @@ public:
         if(!control.exec("RELEASE "+point))queryFailure(control);committed=true;
     }
     bool catalogOpen() const {return catalogued_&&!closed_;}
+    bool catalogUsesTable(const QString& name) const {return catalogOpen()&&table_&&source_.compare(name,Qt::CaseInsensitive)==0;}
     const std::optional<QString>& catalogName() const {return openingName_;}
     VbaValue registerNativeCursor() {
         data_->workspace->check();
@@ -4448,6 +4451,35 @@ void mutateExistingTableIndex(QSqlDatabase db,const QString& table,const VbaValu
     if(builder) {attached=std::make_shared<TableDefinition>(db,table);indexBinding=attached->member("Indexes",{VbaValue::string(definitions.last().name.toStdString())}).object;}
     if(!query.exec("RELEASE "+savepoint)) queryFailure(query);completed=true;
     if(builder) {builder->state_->data=definitions.last();builder->state_->appended=true;builder->state_->table->attached=std::move(attached);builder->state_->attachedIndex=std::move(indexBinding);}
+}
+
+void executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
+    // Reparse the complete original SQL. A modified plan cannot redirect the
+    // checked name or use the non-executable marker as raw SQL.
+    const auto fresh=compileAccessQuery(plan.source);
+    if(!fresh.managedIndex||fresh.managedIndex!=plan.managedIndex||plan.sql!=fresh.sql||plan.compiledSql!=fresh.compiledSql||plan.daoQueryType!=96||!plan.parameters.isEmpty()||!bindings.isEmpty())
+        throw VbaRuntimeError(3251,"DAO: Managed index DDL plan changed; recompile it");
+    const auto declaration=*fresh.managedIndex;
+    checkReservedCounterSchemaAction(db);const auto workspace=workspaceState(db);
+    QString table;for(const auto& name:nativeTableNames(db))if(name.compare(declaration.table,Qt::CaseInsensitive)==0){if(!table.isEmpty())throw VbaRuntimeError(3251,"DAO: Managed index table identity ambiguous");table=name;}
+    if(table.isEmpty())throw VbaRuntimeError(3078,"DAO: Managed index target table unavailable");
+    for(const auto& weak:workspace->nativeRecordsets)if(const auto cursor=weak.lock();cursor&&cursor->catalogUsesTable(table))
+        throw VbaRuntimeError(3211,"DAO: Close the table Recordset before changing its indexes");
+    QSqlQuery proof(db);proof.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name COLLATE NOCASE IN ('_la_table_schema','_la_access_indexes')");proof.addBindValue(table);
+    if(!proof.exec())queryFailure(proof);if(proof.next())throw VbaRuntimeError(3251,"DAO: Managed index DDL requires unshadowed table and metadata");proof.finish();
+    const auto columns=readTableSchemaColumns(db,table);bool owned=!columns.isEmpty();for(const auto& column:columns)owned&=column.nativeAttributes.has_value()&&column.required.has_value();
+    if(!owned)throw VbaRuntimeError(3251,"DAO: Managed index DDL requires an owned native table");
+    const auto indexes=readNativeIndexCatalog(db,table);
+    if(declaration.drop) {
+        std::optional<AccessSourceIndex> selected;for(const auto& index:indexes)if(index.source.name.compare(declaration.index,Qt::CaseInsensitive)==0)selected=index.source;
+        if(!selected)throw VbaRuntimeError(3265,"DAO: Index not found");
+        if(selected->flags!=2)throw VbaRuntimeError(3251,"DAO: SQL DROP INDEX currently requires a checked native IgnoreNulls index");
+        mutateExistingTableIndex(db,table,VbaValue::string(selected->name.toStdString()),true);return;
+    }
+    auto index=createExistingTableIndex(db,table,declaration.index);
+    index->assign("IgnoreNulls",VbaValue::logical(true));
+    index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string(declaration.column.toStdString())})});
+    mutateExistingTableIndex(db,table,VbaValue::reference(index),false);
 }
 
 class TableDefinitions final : public VbaObject {

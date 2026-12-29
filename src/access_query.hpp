@@ -26,6 +26,13 @@ struct AccessCounterDeclaration {
     qint32 seed{1},increment{1};
     bool reseed{};
 };
+// A narrowly parsed Access 2003 index statement. It must execute through
+// the DAO-owned index catalog, never through an unmanaged SQLite statement.
+struct AccessManagedIndexDeclaration {
+    QString table,index,column;
+    bool drop{};
+    bool operator==(const AccessManagedIndexDeclaration&) const=default;
+};
 struct AccessQueryPlan {
     QString sql;
     QString makeTable;
@@ -52,6 +59,7 @@ struct AccessQueryPlan {
     bool deferredDistinctRow{}; // Unqualified DISTINCTROW needs actual unique physical field ownership.
     bool deferredDecimalAction{}; // Must pass a proven physical action adapter before execution.
     int daoQueryType{-1}; // Native DAO source kind, unknown until classified by the compiler.
+    std::optional<AccessManagedIndexDeclaration> managedIndex;
 };
 struct AccessQueryResult {
     QStringList columns;

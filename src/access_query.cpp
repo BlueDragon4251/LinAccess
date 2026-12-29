@@ -2279,6 +2279,36 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
         }
     }
     require(pos < tokens.size(), "Jet SQL: query body required");
+    {
+        // Access CREATE INDEX ... WITH IGNORE NULL and DROP INDEX ... ON table
+        // have a catalog-aware native route. Keep generic CREATE INDEX behavior
+        // unchanged and never emit executable SQLite partial-index SQL here.
+        const auto word=[&](qsizetype at,const char* expected){return at<tokens.size()&&tokens[at].kind==Token::Word&&tokens[at].value.compare(expected,Qt::CaseInsensitive)==0;};
+        const auto name=[&](qsizetype at){return at<tokens.size()&&(tokens[at].kind==Token::Word||tokens[at].kind==Token::Identifier)&&!tokens[at].value.isEmpty()&&tokens[at].value.size()<=64&&tokens[at].value.trimmed()==tokens[at].value&&tokens[at].value.isValidUtf16()&&!tokens[at].value.contains(QChar(0));};
+        const auto sym=[&](qsizetype at,const char* expected){return at<tokens.size()&&symbol(tokens[at],expected);};
+        const bool createIndex=word(pos,"CREATE")&&(word(pos+1,"INDEX")||(word(pos+1,"UNIQUE")&&word(pos+2,"INDEX")));
+        const bool dropIndex=word(pos,"DROP")&&word(pos+1,"INDEX");
+        bool ignore=false,dropOn=false;
+        if(createIndex)for(qsizetype at=pos+2;at<tokens.size();++at)ignore|=word(at,"WITH")&&word(at+1,"IGNORE")&&word(at+2,"NULL");
+        if(dropIndex)for(qsizetype at=pos+2;at<tokens.size();++at)dropOn|=word(at,"ON");
+        if(ignore||dropOn) {
+            const auto refuse=[] {throw VbaRuntimeError(3251,"DAO: Access managed index DDL requires one owned ascending nonunique IgnoreNulls field or DROP INDEX name ON table");};
+            if(pos!=0||!plan.parameters.isEmpty()||boundSource)refuse();
+            const auto end=tokens.size()-(sym(tokens.size()-1,";")?1:0);
+            if(ignore) {
+                if(!word(1,"INDEX")||!name(2)||!word(3,"ON")||!name(4)||!sym(5,"(")||!name(6))refuse();
+                qsizetype at=7;if(word(at,"ASC"))++at;
+                if(!sym(at,")")||!word(at+1,"WITH")||!word(at+2,"IGNORE")||!word(at+3,"NULL")||at+4!=end)refuse();
+                plan.managedIndex=AccessManagedIndexDeclaration{tokens[4].value,tokens[2].value,tokens[6].value,false};
+            } else {
+                if(end!=5||!name(2)||!word(3,"ON")||!name(4))refuse();
+                plan.managedIndex=AccessManagedIndexDeclaration{tokens[4].value,tokens[2].value,{},true};
+            }
+            plan.daoQueryType=96;plan.source=source;
+            plan.sql=plan.compiledSql=ignore?"CREATE INDEX":"DROP INDEX"; // Deliberately incomplete, never an executable fallback.
+            return plan;
+        }
+    }
     const auto crosstab=expandFixedCrosstab(tokens,pos,fields);
     if(tokens[pos].kind==Token::Word) {
         const auto command=tokens[pos].value.toUpper();
@@ -3129,6 +3159,7 @@ static bool sqlUsesExactCurrencyStorage(QSqlDatabase db,const QString& sql,QSet<
 }
 
 QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
+    if(plan.managedIndex)throw VbaRuntimeError(3251,"DAO: Managed Access index DDL requires the owned index catalog executor");
     if(!plan.makeTable.isEmpty()) {
         const auto functions=nativeVbaSqlFunctionResultTypes(db); const auto tokens=tokenize(plan.source);
         for(qsizetype i=0;i+1<tokens.size();++i)

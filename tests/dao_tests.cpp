@@ -4862,6 +4862,48 @@ void testNativeNullableIndexSeek() {
     assert(sql.exec("SELECT COUNT(*),SUM(Payload) FROM NullableSeek")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==151);sql.finish();
 }
 
+void testNativeIgnoreNullsSqlDdl() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-ignore-nulls-ddl");db.setDatabaseName(":memory:");assert(db.open());
+    const auto dao=makeDaoDatabase(db),tables=dao->member("TableDefs",{}).object,table=dao->member("CreateTableDef",{VbaValue::string("DDL index rows")}).object;
+    for(const auto& [name,type]:std::vector<std::pair<const char*,int>>{{"ID",4},{"Maybe number",4},{"Maybe label",10}}){auto f=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::integer(type==10?20:0)}).object;f->assign("Required",VbaValue::logical(std::string(name)=="ID"));if(type==10)f->assign("AllowZeroLength",VbaValue::logical(true));table->member("Fields",{}).object->member("Append",{VbaValue::reference(f)});}
+    auto primary=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;primary->assign("Primary",VbaValue::logical(true));primary->member("Fields",{}).object->member("Append",{primary->member("CreateField",{VbaValue::string("ID")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(primary)});tables->member("Append",{VbaValue::reference(table)});
+    QSqlQuery q(db);assert(q.exec("INSERT INTO [DDL index rows] VALUES(1,NULL,'a'),(2,0,NULL),(3,-2,''),(4,0,'z')"));q.finish();
+    const auto run=[&](const char* command){dao->member("Execute",{VbaValue::string(command),VbaValue::integer(128)});assert(dao->member("RecordsAffected",{}).asNumber()==0);};
+    const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual&&(!expected||actual==expected));};
+    const auto indexes=[&]{return dao->member("TableDefs",{VbaValue::string("DDL index rows")}).object->member("Indexes",{}).object;};
+    const char* numberDdl="/* Access 2003 */ CREATE INDEX [By number] ON [DDL index rows] ([Maybe number] ASC) WITH IGNORE NULL;";
+    const auto compiled=compileAccessQuery(numberDdl);assert(compiled.managedIndex&&compiled.daoQueryType==96&&compiled.managedIndex->column=="Maybe number");
+    fail([&]{(void)accessActionSql(db,compiled);},3251);
+    run(numberDdl);auto numbers=indexes()->member("Item",{VbaValue::string("By number")}).object;assert(numbers->member("IgnoreNulls",{}).truthy()&&numbers->member("DistinctCount",{}).asNumber()==2);
+    const char* textDdl="create index [By label] on [DDL index rows] ([Maybe label]) with ignore null;";
+    auto stored=dao->member("CreateQueryDef",{VbaValue::string("SQL create label index"),VbaValue::string(textDdl)}).object;assert(stored->member("Type",{}).asNumber()==96&&stored->member("SQL",{}).asText()==textDdl);stored->member("Execute",{});assert(stored->member("RecordsAffected",{}).asNumber()==0);
+    assert(indexes()->member("Item",{VbaValue::string("By label")}).object->member("IgnoreNulls",{}).truthy());
+    assert(indexes()->member("Count",{}).asNumber()==3);
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("DDL index rows"),VbaValue::integer(1)}).object;rows->assign("Index",VbaValue::string("By number"));assert(rows->member("RecordCount",{}).asNumber()==3);rows->member("Seek",{VbaValue::string("="),VbaValue::integer(0)});assert(!rows->member("NoMatch",{}).truthy()&&rows->item("Maybe number").asNumber()==0);
+    fail([&]{run("DROP INDEX [By number] ON [DDL index rows]");},3211);rows->assign("Index",VbaValue::string("By label"));rows->member("Seek",{VbaValue::string("="),VbaValue::string("")});assert(rows->item("ID").asNumber()==3);rows->member("Close",{});
+    assert(q.exec(R"SQL(SELECT COUNT(*) FROM "DDL index rows" INDEXED BY "DDL index rows_By number" WHERE "Maybe number" IS NOT NULL)SQL")&&q.next()&&q.value(0).toInt()==3);q.finish();
+    for(const auto* unsupported:{"CREATE UNIQUE INDEX Bad ON [DDL index rows] ([Maybe number]) WITH IGNORE NULL","CREATE INDEX Bad ON [DDL index rows] ([Maybe number] DESC) WITH IGNORE NULL","CREATE INDEX Bad ON [DDL index rows] ([Maybe number],[Maybe label]) WITH IGNORE NULL","CREATE INDEX Bad ON [DDL index rows] (ID) WITH IGNORE NULL","CREATE INDEX Bad ON [DDL index rows] ([Maybe number]) WITH IGNORE NULL; DROP TABLE [DDL index rows]"})fail([&]{run(unsupported);},3251);
+    assert(!compileAccessQuery("CREATE INDEX X ON [DDL index rows] ([Maybe number]) WITH DISALLOW NULL").managedIndex);
+    fail([&]{run(numberDdl);},3191);fail([&]{run("DROP INDEX [PrimaryKey] ON [DDL index rows]");},3251);
+    assert(indexes()->member("Count",{}).asNumber()==3);
+    // The logical name is scoped to the table; a conflicting physical
+    // index on another table cannot leave an orphaned logical definition.
+    assert(q.exec("CREATE TABLE LegacyIndexRows(v INTEGER)"));q.finish();assert(q.exec(R"SQL(CREATE INDEX "DDL index rows_Collision" ON LegacyIndexRows(v))SQL"));q.finish();
+    fail([&]{run("CREATE INDEX Collision ON [DDL index rows] ([Maybe number]) WITH IGNORE NULL");},0);assert(indexes()->member("Count",{}).asNumber()==3);
+    assert(q.exec(R"SQL(SELECT tbl_name FROM sqlite_schema WHERE name='DDL index rows_Collision')SQL")&&q.next()&&q.value(0).toString()=="LegacyIndexRows");q.finish();
+    fail([&]{run("CREATE INDEX RawIgnore ON LegacyIndexRows(v) WITH IGNORE NULL");},3251);run("CREATE INDEX LegacyPlain ON LegacyIndexRows(v)");assert(q.exec("PRAGMA index_list(LegacyIndexRows)"));bool plain=false;while(q.next())if(q.value(1).toString()=="LegacyPlain")plain=!q.value(4).toBool();q.finish();assert(plain);
+    auto engine=makeDaoEngine(db);engine->member("BeginTrans",{});run("CREATE INDEX TemporaryIndex ON [DDL index rows] ([Maybe number]) WITH IGNORE NULL");assert(indexes()->member("Count",{}).asNumber()==4);engine->member("Rollback",{});assert(indexes()->member("Count",{}).asNumber()==3);
+    const auto drop=dao->member("CreateQueryDef",{VbaValue::string("SQL drop label index"),VbaValue::string("DROP INDEX [By label] ON [DDL index rows];")}).object;assert(drop->member("Type",{}).asNumber()==96);drop->member("Execute",{});assert(drop->member("RecordsAffected",{}).asNumber()==0);run("DROP INDEX [By number] ON [DDL index rows]");assert(indexes()->member("Count",{}).asNumber()==1);
+    assert(q.exec("SELECT COUNT(*) FROM [DDL index rows]")&&q.next()&&q.value(0).toInt()==4);q.finish();
+    Host host(db);const auto result=executeVbaProcedure(R"VBA(Sub Run()
+CurrentDb.Execute "CREATE INDEX [By VBA] ON [DDL index rows] ([Maybe number]) WITH IGNORE NULL", dbFailOnError
+If Not CurrentDb.TableDefs("DDL index rows").Indexes("By VBA").IgnoreNulls Then Err.Raise 5
+CurrentDb.Execute "DROP INDEX [By VBA] ON [DDL index rows]", dbFailOnError
+End Sub)VBA","Run",host);assert(result.status==VbaExecutionStatus::Completed);
+    assert(indexes()->member("Count",{}).asNumber()==1);
+}
+
 void testNativeIgnoreNullsIndex() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-ignore-nulls-index");db.setDatabaseName(":memory:");assert(db.open());
@@ -5870,6 +5912,7 @@ int main(int argc, char** argv) {
     testNativeNullableIndexSeek();
     testNativeNullableScalarIndexSeek();
     testNativeIgnoreNullsIndex();
+    testNativeIgnoreNullsSqlDdl();
     testNativeDecimalIndexSeek();
     testNativeDecimalRelations();
     testNativeTextIndexSeek();

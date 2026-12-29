@@ -225,3 +225,28 @@ Seek, hidden bookmark recovery, actual writes and rejection before a Null-key
 write, physical partial indexes and predicate substitution refusal, native
 metadata/lifecycle and the real desktop index-creation dialog. No new CTest or
 catalog ID; F121/F054 remain broad requirements.
+
+### Access 2003 SQL route for IgnoreNulls
+
+`CREATE INDEX [ByN] ON [TableName] ([N] [ASC]) WITH IGNORE NULL` (with ASC
+optional) now compiles to an explicit managed-index action, not executable
+SQLite DDL. Database.Execute and detached/named DDL QueryDef.Execute use the
+same physical partial-index and catalog mutation as the DAO Index builder.
+The stored QueryDef keeps its original SQL and DDL type; RecordsAffected is 0.
+`DROP INDEX [ByN] ON [TableName]` removes that verified native IgnoreNulls
+index without modifying table rows. The target must be an owned physical
+table with unshadowed metadata; open table Recordsets are refused.
+
+The bounded grammar still supports only one ascending nullable owned
+Byte/Integer/Long or Short Text field, nonunique, not Primary/Required.
+Multiple statements, DESC, UNIQUE, missing or unproven fields and unsupported
+shapes refuse without catalog/physical changes. WITH DISALLOW NULL remains
+a separate unsupported SQL shape, not an alias for IGNORE NULL. Existing
+ordinary SQLite-compatible CREATE INDEX behavior is retained; the checked
+SQL DROP INDEX ON route is limited to IgnoreNulls. Existing DAO index lifecycle
+remains unchanged. Tests cover DAO Execute, saved QueryDef, actual VBA,
+zero-valued and empty-String keys, collision and transaction rollback.
+No new CTest or catalog ID. Access 2003 [CREATE INDEX](https://documentation.help/MS-Office-Access-2003/dasqlcreateindex.htm)
+and [DROP](https://documentation.help/MS-Office-Access-2003/dasqldrop.htm)
+syntax define the intended source route; live Access 11.0 error parity remains
+open.
