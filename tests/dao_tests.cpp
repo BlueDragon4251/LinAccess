@@ -12,6 +12,7 @@
 #include "vba_currency.hpp"
 #include <QFileInfo>
 #include <bit>
+#include <array>
 #include "vba_qt_value.hpp"
 #include "access_query.hpp"
 #include "sqlite_execution.hpp"
@@ -4861,6 +4862,54 @@ void testNativeNullableIndexSeek() {
     assert(sql.exec("SELECT COUNT(*),SUM(Payload) FROM NullableSeek")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==151);sql.finish();
 }
 
+void testNativeNullableScalarIndexSeek() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-nullable-scalar-seek");db.setDatabaseName(":memory:");assert(db.open());
+    const auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("ScalarSeek")}).object;
+    for(const auto& [name,type]:std::vector<std::pair<const char*,int>>{{"ID",4},{"Stamp",8},{"Money",5},{"FloatKey",6},{"DoubleKey",7}}){
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type)}).object;
+        field->assign("Required",VbaValue::logical(type==4));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    const auto index=[&](const char* name,QStringList fields,bool primary=false,bool unique=false,bool desc=false){
+        auto value=table->member("CreateIndex",{VbaValue::string(name)}).object;
+        if(primary)value->assign("Primary",VbaValue::logical(true));if(unique)value->assign("Unique",VbaValue::logical(true));
+        for(const auto& n:fields){auto field=value->member("CreateField",{VbaValue::string(n.toStdString())}).object;if(desc)field->assign("Attributes",VbaValue::longInteger(1));value->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}
+        table->member("Indexes",{}).object->member("Append",{VbaValue::reference(value)});
+    };
+    index("PrimaryKey",{"ID"},true);index("DateMoney",{"Stamp","Money"});index("SingleDouble",{"FloatKey","DoubleKey"});index("MoneyOnly",{"Money"});
+    index("UniqueDate",{"Stamp","ID"},false,true);index("DescendingDouble",{"DoubleKey"},false,false,true);
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    const auto null=VbaValue{},eq=VbaValue::string("="),gt=VbaValue::string(">"),lt=VbaValue::string("<"),date1=qtFieldValue("2026-11-08 12:00:00","DATETIME"),date2=qtFieldValue("2026-11-09 00:00:00","DATETIME");
+    const auto minus=VbaValue::currency(-23456),plus=VbaValue::currency(12345),small=VbaValue::numeric(-0.2),large=VbaValue::numeric(0.1),dbl=VbaValue::numeric(9.8765432101234);
+    const auto rows=dao->member("OpenRecordset",{VbaValue::string("ScalarSeek"),VbaValue::integer(1)}).object;
+    const std::vector<std::vector<VbaValue>> cells{{null,null,null,null},{null,minus,null,dbl},{date1,null,small,null},{date1,plus,small,dbl},{date2,minus,large,VbaValue::numeric(-0.5)}};
+    for(std::size_t n=0;n<cells.size();++n){rows->member("AddNew",{});rows->assignItem("ID",VbaValue::integer(static_cast<int>(n+1)));for(std::size_t f=0;f<4;++f)rows->assignItem(std::array<const char*,4>{"Stamp","Money","FloatKey","DoubleKey"}[f],cells[n][f]);rows->member("Update",{});}
+    const auto seek=[&](std::vector<VbaValue> args,int id){rows->member("Seek",args);assert(!rows->member("NoMatch",{}).truthy()&&rows->item("ID").asNumber()==id);};
+    const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual==expected);};
+    rows->assign("Index",VbaValue::string("DateMoney"));seek({eq,null},1);seek({eq,null,minus},2);seek({eq,date1},3);seek({eq,date1,plus},4);seek({lt,date1,plus},3);seek({gt,date1,null},4);seek({eq,date2,minus},5);
+    assert(rows->item("Money").currencyUnits==-23456&&rows->item("Stamp").kind==VbaValue::Kind::Date);
+    fail([&]{rows->member("Seek",{eq,VbaValue::string("2026-11-09"),minus});},13);assert(rows->item("ID").asNumber()==5);
+    fail([&]{rows->assign("Index",VbaValue::string("UniqueDate"));},3251);assert(rows->member("Index",{}).asText()=="DateMoney");
+    rows->assign("Index",VbaValue::string("SingleDouble"));seek({eq,null,null},1);seek({eq,null,dbl},2);seek({eq,small},3);seek({eq,small,dbl},4);seek({gt,small,dbl},5);
+    assert(rows->item("FloatKey").numericType==VbaValue::NumericType::Single&&rows->item("DoubleKey").asNumber()==-0.5);
+    fail([&]{rows->assign("Index",VbaValue::string("DescendingDouble"));},3251);assert(rows->item("ID").asNumber()==5);
+    auto clone=rows->member("Clone",{}).object;clone->member("Seek",{eq,small,null});assert(clone->item("ID").asNumber()==3&&rows->item("ID").asNumber()==5);clone->member("Close",{});
+    seek({eq,small,dbl},4);rows->member("Edit",{});rows->assignItem("DoubleKey",null);rows->assignItem("FloatKey",large);rows->member("Update",{});seek({eq,large},4);
+    rows->member("Requery",{});seek({eq,large,null},4);rows->member("Close",{});
+    // Reject malformed native values even if a raw writer temporarily
+    // disabled the physical constraints and later turned them back on.
+    QSqlQuery q(db);assert(q.exec("PRAGMA ignore_check_constraints=ON"));q.finish();
+    assert(q.exec("UPDATE ScalarSeek SET FloatKey=0.1 WHERE ID=3"));q.finish();
+    auto probe=dao->member("OpenRecordset",{VbaValue::string("ScalarSeek"),VbaValue::integer(1)}).object;
+    fail([&]{probe->assign("Index",VbaValue::string("SingleDouble"));},3251);probe->member("Close",{});
+    assert(q.exec("PRAGMA ignore_check_constraints=OFF"));q.finish();probe=dao->member("OpenRecordset",{VbaValue::string("ScalarSeek"),VbaValue::integer(1)}).object;
+    fail([&]{probe->assign("Index",VbaValue::string("SingleDouble"));},3251);probe->member("Close",{});
+    assert(q.prepare("UPDATE ScalarSeek SET FloatKey=? WHERE ID=3"));q.addBindValue(static_cast<double>(-0.2f));assert(q.exec());q.finish();
+    probe=dao->member("OpenRecordset",{VbaValue::string("ScalarSeek"),VbaValue::integer(1)}).object;probe->assign("Index",VbaValue::string("SingleDouble"));probe->member("Seek",{eq,small,null});assert(probe->item("ID").asNumber()==3);probe->member("Close",{});
+    Host host(db);const auto result=executeVbaProcedure("Sub Run()\nDim rs As DAO.Recordset\nSet rs=CurrentDb.OpenRecordset(\"ScalarSeek\",dbOpenTable)\nrs.Index=\"DateMoney\"\nrs.Seek Comparison:=\"=\",Key1:=#2026-11-08 12:00:00#\nIf rs.NoMatch Or rs!ID<>3 Then Err.Raise 5\nrs.Close\nEnd Sub","Run",host);assert(result.status==VbaExecutionStatus::Completed);
+    assert(q.exec("SELECT COUNT(*) FROM ScalarSeek")&&q.next()&&q.value(0).toInt()==5);q.finish();
+}
+
 void testNativeDecimalRelations() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-decimal-relations");db.setDatabaseName(":memory:");assert(db.open());
@@ -5766,6 +5815,7 @@ int main(int argc, char** argv) {
     testNativeIndexRename();
     testNativeConstraintIndexRename();
     testNativeNullableIndexSeek();
+    testNativeNullableScalarIndexSeek();
     testNativeDecimalIndexSeek();
     testNativeDecimalRelations();
     testNativeTextIndexSeek();

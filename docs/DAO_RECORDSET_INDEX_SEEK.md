@@ -160,3 +160,24 @@ refused before mutation. Attached native index builders also forward Name
 assignments after Append. Original, foreign and unsupported index names remain
 protected; case-only rename and original Access 11
 object-lifetime parity have not been verified.
+
+## Nullable native Currency, Single, Double and Date index keys
+
+Owned ascending, ordinary nonunique indexes now accept nullable Currency,
+Single, Double and canonical Date fields. The actual field declaration,
+intrinsic native CHECK expression, source ownership, Required=False and
+physical nullable state are checked. Disabled checks and shadowed tables or
+metadata are rejected. Loaded non-null values must be canonical, finite and
+losslessly comparable; Single is quantized to binary32, Currency keeps its
+bounded exact four-decimal REAL representation, and Date uses its canonical
+whole-second text representation. Null is ordered before the non-null keys.
+Trailing omitted keys, clone independence and reload after edits reuse the
+existing native Seek cursor contract. There is no new assumption about nullable
+Yes/No, imported scalar indexes, nullable Unique/descending indexes, arbitrary
+Jet collations or the Access 11.0 exact edge-case oracle.
+
+The existing DAO target exercises composite Date/Currency and Single/Double
+keys, equality and forward/backward range searches, omitted and explicit
+Nulls, typed keys, edits moving into Null, clone and Requery, named VBA Seek,
+wrong type/unique/descending refusal and corruption created deliberately with
+CHECKs disabled. No additional target or work-catalog ID.

@@ -614,7 +614,7 @@ QString nativeStoredFieldDefault(const TableSchemaColumn& column) {
     return column.literalDefault;
 }
 QMap<QString,QPair<int,int>> checkedDecimalStorage(QSqlDatabase db,const QString& table,const QVector<TableSchemaColumn>& columns);
-bool hasExactNativeCheck(const QString& sql,const QString& expected);
+bool hasExactNativeCheck(const QString& sql,const QString& expected,bool tokenEquivalent=false);
 QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString& tableName) {
     QSqlQuery shadow(db);
     shadow.prepare("SELECT 1 FROM temp.sqlite_schema WHERE type IN ('table','view') AND (name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE)");
@@ -835,7 +835,7 @@ void verifyMadeNativeOwnership(QSqlDatabase db,const QString& table,const QJsonA
             throw VbaRuntimeError(3251,"Native make-table fresh field properties are not proven");
     }
 }
-bool hasExactNativeCheck(const QString& sql,const QString& expected) {
+bool hasExactNativeCheck(const QString& sql,const QString& expected,bool tokenEquivalent) {
     const auto opaque=[&](qsizetype& at) {
         if(at>=sql.size()) return false;const auto ch=sql[at];
         if(ch=='\'' || ch=='"' || ch=='`' || ch=='[') {const auto close=ch=='[' ? QChar(']') : ch;++at;while(at<sql.size()) {if(sql[at++]==close) {if(at<sql.size() && sql[at]==close) {++at;continue;}break;}}return true;}
@@ -850,7 +850,7 @@ bool hasExactNativeCheck(const QString& sql,const QString& expected) {
         while(at<sql.size() && sql[at].isSpace()) ++at;if(at>=sql.size() || sql[at]!='(') continue;
         const auto begin=++at;int depth=1;
         while(at<sql.size()) {if(opaque(at)) continue;if(sql[at]=='(') ++depth;else if(sql[at]==')' && --depth==0) break;++at;}
-        if(depth==0 && sql.mid(begin,at-begin).trimmed()==expected) return true;if(at<sql.size()) ++at;
+        if(depth==0) {const auto actual=sql.mid(begin,at-begin).trimmed();if(actual==expected || (tokenEquivalent && equivalentNativeSchemaSql(actual,expected))) return true;}if(at<sql.size()) ++at;
     }
     return false;
 }
@@ -946,6 +946,23 @@ void verifyRecordsetIndexCell(const NativeRecordsetIndex& index,int field,const 
     } else if(textSize>0) {
         if(value.metaType().id()!=QMetaType::QString)throw VbaRuntimeError(13,"DAO: Text index requires text storage");const auto text=value.toString();
         if(!text.isValidUtf16() || text.contains(QChar::Null) || text.size()>textSize)throw VbaRuntimeError(3251,"DAO: Text index storage is not proven");
+    } else if(index.nullable.value(field) && QSet<QString>{"CURRENCY_REAL","SINGLE_REAL","DOUBLE","DATETIME"}.contains(type)) {
+        // Nullable scalar indexes are read only through an exact native
+        // storage contract. Verify every non-null cached key before comparing.
+        try {
+            if(type=="DATETIME") {
+                if(value.metaType().id()!=QMetaType::QString || sqlFieldValue(qtFieldValue(value,type),type).toString()!=value.toString())
+                    throw VbaRuntimeError(3251,"Date key is not canonical");
+            } else {
+                const auto kind=value.metaType().id();const auto numeric=value.toDouble();
+                if((kind!=QMetaType::Double && kind!=QMetaType::Int && kind!=QMetaType::LongLong) || !std::isfinite(numeric))
+                    throw VbaRuntimeError(3251,"Numeric key storage is not proven");
+                if(kind==QMetaType::LongLong && (value.toLongLong() < -9007199254740992LL || value.toLongLong() > 9007199254740992LL))
+                    throw VbaRuntimeError(3251,"Numeric key comparison would lose integer precision");
+                if(sqlFieldValue(qtFieldValue(value,type),type).toDouble()!=numeric)
+                    throw VbaRuntimeError(3251,"Numeric key is not canonical");
+            }
+        } catch(const VbaRuntimeError&) {throw VbaRuntimeError(3251,"DAO: Nullable scalar index key lacks canonical storage proof");}
     } else if(type=="INTEGER1" || type=="INTEGER2" || type=="INTEGER4") {
         const auto kind=value.metaType().id();const auto n=value.toLongLong();
         const qint64 low=type=="INTEGER1"?0:type=="INTEGER2"?-32768:std::numeric_limits<qint32>::min(),high=type=="INTEGER1"?255:type=="INTEGER2"?32767:std::numeric_limits<qint32>::max();
@@ -3165,9 +3182,26 @@ NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source
             const bool integral=field->sourceType>=2&&field->sourceType<=4&&
                 declarations.value(key)==QString("INTEGER")+QString::number(field->sourceType==2?1:field->sourceType==3?2:4);
             const bool text=field->sourceType==10&&field->sourceSize>0;
+            // New scalar types must use the same intrinsic checked storage
+            // as explicitly authored fields and fully promoted make-tables.
+            const bool scalar=field->sourceType>=5&&field->sourceType<=8;
             if(selected->kind!=0||(selected->flags&(1|2|8))||selected->descending.contains(true)||
-               !field->nativeAttributes||!field->required.has_value()||*field->required||(!integral&&!text&&!decimal))
-                throw VbaRuntimeError(3251,"DAO: Nullable Index requires an owned ascending nonunique integral, Short Text or exact Decimal field");
+               !field->nativeAttributes||!field->required.has_value()||*field->required||(!integral&&!text&&!decimal&&!scalar))
+                throw VbaRuntimeError(3251,"DAO: Nullable Index requires an owned ascending nonunique checked scalar, Short Text or exact Decimal field");
+            if(scalar) {
+                const auto intrinsic=intrinsicMakeTableField(field->sourceType,field->sourceSize,name);
+                const QMap<int,QString> expected{{5,"CURRENCY_REAL"},{6,"SINGLE_REAL"},{7,"DOUBLE"},{8,"DATETIME"}};
+                ensureTableSql();QSqlQuery proof(db);
+                if(!proof.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name COLLATE NOCASE IN ('_la_table_schema','_la_access_indexes')"))queryFailure(proof);
+                proof.addBindValue(table);if(!proof.exec())queryFailure(proof);
+                if(proof.next())throw VbaRuntimeError(3251,"DAO: Nullable scalar index requires an unshadowed table and metadata");proof.finish();
+                if(!proof.exec("PRAGMA ignore_check_constraints")||!proof.next())queryFailure(proof);
+                if(proof.value(0).toInt()!=0)throw VbaRuntimeError(3251,"DAO: Nullable scalar index requires enabled CHECK constraints");proof.finish();
+                if(declarations.value(key)!=intrinsic.declaration || field->type!=expected.value(field->sourceType) ||
+                   (field->sourceType==8&&!field->canonicalDate.value_or(false)) ||
+                   !hasExactNativeCheck(tableSql,intrinsic.check,true))
+                    throw VbaRuntimeError(3251,"DAO: Nullable scalar index requires canonical native physical storage");
+            }
         }
         result.nullable.append(nullable);
         result.decimalShapes.append(QPair<int,int>{});
