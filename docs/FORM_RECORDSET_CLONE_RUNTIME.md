@@ -801,3 +801,44 @@ arguments are scalarized before rechecking the same editor and physical
 field, preventing reentrant default-member evaluation from redirecting the
 write. Independent master clones with displayed children, nested/readonly
 linked sources and the full Windows Access 11.0 event oracle remain open.
+
+## Unchanged original Kassa article-search ComboBox navigation
+
+The matching Access 11 handoff's actual `frmArtikel` form and VBA module are
+SHA-verified. The prior option-member MouseDown test switches the enabled and
+visible article-name, EAN and supplier search controls before selection of the
+option-group value. The original name and EAN ComboBoxes now also have a native
+end-to-end acceptance test: open the real populated list, choose an actual
+visible caption whose bound ArtikelNr is independently verified to identify
+one different row in the imported `tblArtikel`, and let the existing Qt
+activation execute the unchanged Access VBA AfterUpdate. The original code's
+`Me.Recordset.Clone`, `FindFirst` and assignment to `Me.Bookmark` move the form
+and live Recordset to the selected record, with matching new bookmarks. The
+record is not dirty and the complete typed physical article-row digest is
+unchanged. This is coverage of the existing native runtime, not a new DAO
+implementation or a claim that every article query/action is supported.
+
+The original supplier ComboBox is tested separately. Its unchanged AfterUpdate
+refers to `Me![Kombinationsfeld34]`, which is absent from both the supplied
+form definition and the actual `tblArtikel` schema. Genuine popup selection
+reaches that procedure and returns native error 2465 at line 84; the displayed
+record, bookmark and database row digest stay unchanged. The importer/runtime
+does not substitute `cmboLieferant` or manufacture the missing source control.
+The original missing linked child and this source-level mismatch remain
+explicit limitations; there is no independent Windows Access observation of
+this source error yet.
+
+This test is part of the existing original layout corpus and the separately
+pinned matching-source form diagnostic in `run-access2003-handoff.sh`. It does
+not change the original MDB/VBA, test count, broader catalogue totals or
+previous cash-float and receipt diagnostics.
+
+Archived reference: [Access 2003 RecordsetClone](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173229(v=office.11)),
+[Access 2003 Recordset](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173231(v=office.11)).
+
+Validation: exact-handoff article-only diagnostic and independent full
+cash-float-plus-article diagnostic both exit 0. Name and EAN original handlers
+complete with error 0; supplier records the expected native 2465 and keeps its
+record. All original cash-float cancellation/synthetic-authentication/rollback
+checks still pass. Fresh Release production libraries and core test pass;
+complete Linux CI is separate.

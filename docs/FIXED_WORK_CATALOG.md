@@ -348,7 +348,7 @@ keine Tests oder Teilpunkte allein zur Erhöhung einer Fortschrittszahl anlegen.
 - [x] **F150** — Automatically load real multicolumn combo choices on mouse/Alt+Down popup, preserve typed numeric-ID search drafts, and recover from RowSource errors.
 - [x] **F154** — Preserve control EventProcPrefix, expose bounded in-memory read/write and route supported native events through the explicit prefix; actual GUI/SQL validation, cancellation, keyboard and missing-binding regressions.
 - [x] **F159** — Restricted form Recordset.Clone + Form.Bookmark navigation through validation, shared saved values and original generated search regression: two successful native selections; third original missing-control reference remains error 2465.
-- [ ] **F160** — Full editable Form.Recordset, arrays/BLOBs, concurrent dynasets/locks/Seek, complete criteria/formatting and Access 2003 reference behavior.
+- [ ] **F160** — Exact original Kassa name/EAN popup navigation through Recordset.Clone/FindFirst/Bookmark: [scope](FORM_RECORDSET_CLONE_RUNTIME.md). Full editable Form.Recordset, arrays/BLOBs, concurrent dynasets/locks/Seek, complete criteria/formatting and Access 2003 reference behavior.
 - [ ] **F162** — Exact Access 2003 empty/whitespace list semantics, ColumnHeads, AddItem/RemoveItem, full ListBox and custom row-source callbacks.
 - [ ] **F173** — Complete insertion event pipeline, multi-record/external clipboard formats and Access 2003 reference behavior; unsupported contexts fail explicitly.
 - [x] **F176** — Active-form GoToRecord first/last/next/previous/absolute/new with offsets, explicit acActiveDataObject, save cancellation and new-row boundaries.

@@ -39,6 +39,7 @@
 #include <QLabel>
 #include <QKeyEvent>
 #include <QComboBox>
+#include <QAbstractItemView>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QMouseEvent>
@@ -1141,8 +1142,63 @@ void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& obje
         assert(group->member("Value",{}).asNumber()==mode.value&&button->isChecked()&&!article.hasUnsavedChanges());
         checkSearchFields(mode.field);
     }
+    // Exercise the real original unbound search combos, not just their
+    // visibility. Bound keys come from the actual displayed row source and
+    // are independently verified against the imported tblArtikel. Selection
+    // must use the native popup path, triggering the unchanged AfterUpdate.
+    const auto currentKey=[&] {
+        const auto rs=root->member("Recordset",{}).object;assert(rs);
+        const auto id=rs->item("ArtikelNr").asNumber();
+        assert(root->item("ArtikelNr").asNumber()==id);return id;
+    };
+    const auto switchMode=[&](const QString& name,const QString& field,int value) {
+        auto* button=article.findChild<QRadioButton*>("access-control-"+name);assert(button&&button->isEnabled()&&!button->isHidden());
+        QTest::mouseClick(button,Qt::LeftButton,Qt::NoModifier,QPoint(qMin(6,button->width()-1),button->height()/2));
+        assert(group->member("Value",{}).asNumber()==value);checkSearchFields(field);
+    };
+    const auto chooseArticle=[&](const QString& field,bool missingSource) {
+        using linaccess::VbaExecutionStatus;
+        auto* combo=article.findChild<QComboBox*>("access-control-"+field);assert(combo&&combo->isEnabled()&&!combo->isHidden());
+        const auto control=root->objectMember(field.toStdString(),{}).object;assert(control);
+        const auto previous=currentKey();const auto previousBookmark=root->member("Bookmark",{}).bytes;
+        control->member("Dropdown",{});QApplication::processEvents();
+        auto* view=combo->view();assert(view&&view->isVisible()&&view->model()->columnCount()>=2&&combo->count()>1);
+        auto target=-1;qlonglong wanted=0;
+        for(int row=0;row<combo->count();++row) {
+            bool valid=false;const auto key=combo->itemData(row).toLongLong(&valid);
+            if(!valid||key<=0||key==previous||combo->currentIndex()==row||view->model()->index(row,1).data().toString().isEmpty())continue;
+            QSqlQuery check(db);assert(check.prepare("SELECT count(*) FROM tblArtikel WHERE ArtikelNr=?"));check.addBindValue(key);
+            assert(check.exec()&&check.next());const bool unique=check.value(0).toInt()==1;check.finish();
+            if(unique){target=row;wanted=key;break;}
+        }
+        assert(target>=0&&wanted!=previous);
+        const auto index=view->model()->index(target,1);view->scrollTo(index,QAbstractItemView::PositionAtCenter);QApplication::processEvents();
+        const QRect hit=view->visualRect(index);assert(hit.isValid()&&view->viewport()->rect().contains(hit.center()));
+        QTest::qWait(QApplication::doubleClickInterval()+20);
+        QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,hit.center());QApplication::processEvents();
+        const auto result=article.eventResult("control:"+field+":AfterUpdate");
+        std::cout<<"Original article selection: mode="<<(missingSource?"supplier":field=="cmboEAN"?"EAN":"name")<<", status="<<(result?static_cast<int>(result->status):-1)<<", error="<<(result?result->errorNumber:-1)<<", line="<<(result?result->line:-1)<<'\n';
+        assert(result&&!article.hasUnsavedChanges());
+        if(missingSource) {
+            // The original supplier handler references Kombinationsfeld34,
+            // which is absent from both form and record source. Do not repair
+            // the archived VBA by silently substituting cmboLieferant.
+            assert(result->status==VbaExecutionStatus::Error&&result->errorNumber==2465);
+            assert(currentKey()==previous&&root->member("Bookmark",{}).bytes==previousBookmark);
+        } else {
+            assert(result->status==VbaExecutionStatus::Completed&&currentKey()==wanted);
+            const auto rs=root->member("Recordset",{}).object;assert(rs&&root->member("Bookmark",{}).bytes==rs->member("Bookmark",{}).bytes&&root->member("Bookmark",{}).bytes!=previousBookmark);
+        }
+    };
+    chooseArticle("cmboArtikelname",false);
+    switchMode("Option54","cmboEAN",2);chooseArticle("cmboEAN",false);
+    switchMode("Option56","cmboLieferant",3);
+    const auto parsed=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(articleLayout));for(const auto& item:parsed.controls)assert(item.name.compare("Kombinationsfeld34",Qt::CaseInsensitive)!=0);
+    {QSqlQuery fields(db);assert(fields.exec("PRAGMA table_info(tblArtikel)"));while(fields.next())assert(fields.value(1).toString().compare("Kombinationsfeld34",Qt::CaseInsensitive)!=0);fields.finish();}
+    chooseArticle("cmboLieferant",true);
     assert(article.close()&&unexpectedDialogs==0&&articleRows()==before);dismiss.stop();
     std::cout<<"Original article search: name, EAN and supplier fields switch on MouseDown before group selection; article row digest unchanged.\n";
+    std::cout<<"Original article selection: name and EAN navigate to actual selected records; supplier missing control refuses without changing record; row digest unchanged.\n";
 }
 
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
