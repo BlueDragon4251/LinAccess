@@ -274,7 +274,7 @@ drawing without reclaiming its reserved space. Group callbacks only run
 for included output pages. The original source rows and active record are
 restored after rendering.
 
-The first group scope is separate from detail callbacks. It admits the
+The first group scope, extended below to include detail callbacks, admits the
 actual named group Print procedures in the original module, uniquely
 bound source-field names, and the closed Cancel grammar; no calculated
 control aliases, CurrentRecord inference, dynamic appearance, layout
@@ -325,3 +325,36 @@ never reached. Repeat output, original source integrity, and rejection
 of multi-page layout, forced group break, Retreat, hidden Format section
 and pre-pagination Page access are verified. No complete Windows
 Access 11 reformatting or group-event parity is claimed.
+
+
+## Combined group and detail section callbacks
+
+Fixed grouped reports can now bind real detail Format/Print procedures
+alongside the group header/footer events. The original source module
+contains all actual named handlers; they share the closed typed source-
+field Cancel context. For grouped reports, no control alias, layout or
+appearance mutation, CurrentRecord inference, dynamic sections,
+HideDuplicates, repeated header or split detail is inferred.
+
+Whenever a Format handler is present, the entire original uncanceled
+report must fit one page with no forced breaks. The native traversal
+executes each group's opening Format events, the current detail Format
+event, and the closing Format events against their actual records before
+pagination. Cancellation omits only the corresponding band, never the
+source record or group scope. Included retained bands then execute their
+Print handlers; a Print cancellation preserves the reserved space.
+The resulting complete group and detail band coverage is validated
+before any drawing is published.
+
+The independent PDF regression uses the same interleaved two-group
+dataset and matched no-event baseline as above. Header A and detail
+A-last are Format-canceled; detail B-first and footer B are Print-
+canceled. The original last/first source data remain available to A's
+footer and B's header even though those detail bands are not drawn.
+A deliberately failing Print path for the Format-canceled detail is
+never reached. The retained markers and report end shift exactly the
+two omitted band heights, while the two Print cancellations stay blank.
+A second actual report binds only grouped detail Format/Print and
+shows both group headers and footers; its end moves only one height.
+Repeat output and failure preservation are checked. This is native
+Linux behavior for the bounded scope, not full Access 11 event parity.

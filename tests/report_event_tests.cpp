@@ -423,6 +423,53 @@ End Sub
         assert(query.exec("SELECT count(*) FROM native_group_print")&&query.next()&&query.value(0).toInt()==4);query.finish();
         assert(groupCombined.close()&&groupFormatted.close()&&groupFormatNormal.close());
 
+        // Combined group/detail event bindings use the same actual source
+        // group membership, even when individual detail bands are canceled.
+        const auto addDetailEvents=[](QByteArray layout){
+            layout.replace("Name =\"CustomerDetail\"","Name =\"CustomerDetail\"\nOnFormat =\"[Event Procedure]\"\nOnPrint =\"[Event Procedure]\"");return layout;
+        };
+        const auto groupedDetailCode=QByteArray(R"VBA(Private Sub CustomerDetail_Format(Cancel As Integer, FormatCount As Integer)
+If FormatCount = 1 And Me!row_marker = "GROUP_A_LAST" Then Cancel = True
+End Sub
+Private Sub CustomerDetail_Print(Cancel As Integer, PrintCount As Integer)
+If Me!row_marker = "GROUP_A_LAST" Then Cancel = 1 / 0
+If PrintCount = 1 And Me!row_marker = "GROUP_B_FIRST" Then Cancel = True
+End Sub
+)VBA");
+        const auto mixedGroupLayout=addDetailEvents(groupCombinedLayout),detailOnlyGroupLayout=addDetailEvents(groupFormatBaseline);
+        const auto mixedGroupCode=groupCombinedCode+groupedDetailCode;
+        AccessFormPreview mixedGroup("Group and detail callbacks",mixedGroupLayout,mixedGroupCode,db);
+        AccessFormPreview detailOnlyGroup("Grouped details only",detailOnlyGroupLayout,QByteArray("Option Explicit\n")+groupedDetailCode,db);
+        const auto mixedGroupPath=output.filePath("group-detail-mixed.pdf"),detailOnlyGroupPath=output.filePath("group-detail-only.pdf");
+        const auto mixedGenerated=mixedGroup.exportReportPdf(mixedGroupPath),onlyGenerated=detailOnlyGroup.exportReportPdf(detailOnlyGroupPath);
+        if(!mixedGenerated)std::cerr<<"Mixed group/detail error: "<<mixedGroup.property("la_report_output_error").toString().toStdString()<<"\n";
+        if(!onlyGenerated)std::cerr<<"Grouped detail error: "<<detailOnlyGroup.property("la_report_output_error").toString().toStdString()<<"\n";
+        assert(mixedGenerated&&onlyGenerated);
+        auto* mixedCurrent=mixedGroup.findChild<QLineEdit*>("access-control-RowText");assert(mixedCurrent&&mixedCurrent->text()=="GROUP_B_FIRST");
+        if(!textTool.isEmpty()){
+            const auto baseBox=textOf(formatGroupBasePath,"-bbox"),mixedBox=textOf(mixedGroupPath,"-bbox"),onlyBox=textOf(detailOnlyGroupPath,"-bbox");
+            const auto yOf=[](const QString& text,const QString& word){const QRegularExpression pattern("<word[^>]*yMin=\"([^\"]+)\"[^>]*>"+word+"</word>");const auto match=pattern.match(text);assert(match.hasMatch());return match.captured(1).toDouble();};
+            const auto delta=yOf(baseBox,"GROUP_A_LAST")-yOf(baseBox,"GROUP_A_FIRST");assert(delta>0);
+            for(const auto& actual:{mixedBox,onlyBox}){
+                assert(!actual.contains(">GROUP_A_LAST<")&&!actual.contains(">GROUP_B_FIRST<"));
+                assert(actual.contains(">FOOTER_A_LAST<")&&actual.contains(">HEADER_B_FIRST<")&&actual.contains(">GROUP_A_FIRST<")&&actual.contains(">GROUP_B_LAST<"));
+            }
+            assert(!mixedBox.contains(">HEADER_A_FIRST<")&&!mixedBox.contains(">FOOTER_B_LAST<"));
+            assert(onlyBox.contains(">HEADER_A_FIRST<")&&onlyBox.contains(">FOOTER_B_LAST<"));
+            assert(std::abs(yOf(baseBox,"GROUP_A_FIRST")-yOf(mixedBox,"GROUP_A_FIRST")-delta)<0.02);
+            assert(std::abs(yOf(baseBox,"GROUP_A_FIRST")-yOf(onlyBox,"GROUP_A_FIRST"))<0.01);
+            for(const auto* word:{"FOOTER_A_LAST","HEADER_B_FIRST","GROUP_B_LAST","GROUP_REPORT_END"}){
+                assert(std::abs(yOf(baseBox,word)-yOf(mixedBox,word)-2*delta)<0.03);
+                assert(std::abs(yOf(baseBox,word)-yOf(onlyBox,word)-delta)<0.02);
+            }
+        }
+        assert(mixedGroup.exportReportPdf(output.filePath("group-detail-repeat.pdf"))&&mixedCurrent->text()=="GROUP_B_FIRST");
+        auto mixedMulti=mixedGroupLayout;mixedMulti.replace("Name =\"CustomerDetail\"\nOnFormat", "Name =\"CustomerDetail\"\nForceNewPage =1\nOnFormat");refused(mixedMulti,mixedGroupCode);
+        auto mixedAppearance=mixedGroupCode;mixedAppearance.replace("If PrintCount = 1 And Me!row_marker = \"GROUP_B_FIRST\"","Me!RowText.FontSize = 9\nIf PrintCount = 1 And Me!row_marker = \"GROUP_B_FIRST\"");refused(mixedGroupLayout,mixedAppearance);
+        auto mixedUnknown=mixedGroupCode;mixedUnknown.replace("CustomerDetail_Format", "Nonexistent_Format");refused(mixedGroupLayout,mixedUnknown);
+        assert(query.exec("SELECT count(*) FROM native_group_print")&&query.next()&&query.value(0).toInt()==4);query.finish();
+        assert(mixedGroup.close()&&detailOnlyGroup.close());
+
         // Format runs before pagination and removes the entire band; Print
         // runs only on retained bands, leaving space when it cancels.
         assert(query.exec("UPDATE native_print_rows SET name='FORMAT_SKIP' WHERE id=2"));
