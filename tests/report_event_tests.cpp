@@ -15,6 +15,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QFontInfo>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -250,6 +251,81 @@ End Sub
             const auto copies=textOf(copiesPdf,"-layout");assert(copies.split(QChar('\f')).size()==7&&copies.count("SPLIT_TOP_ONE")==2&&copies.count("SPLIT_TOP_TWO")==2&&!copies.contains("SPLIT_BOTTOM"));
         }
         assert(query.exec("SELECT count(*) FROM native_split_print")&&query.next()&&query.value(0).toInt()==2);query.finish();
+        // Whole-page graphics are compiled from the original documented
+        // parameterless Page callback. The final split band is cancelled,
+        // but the existing third source page still gets exactly one border.
+        auto pageLayout=splitLayout;pageLayout.replace("Begin Report\n","Begin Report\nOnPage =\"[Event Procedure]\"\nScaleMode =1\n");
+        const auto pageCallback=QByteArray(R"VBA(Private Sub Report_Page()
+Me.Line(0, 0)-(Me.ScaleWidth, Me.ScaleHeight), , B
+End Sub
+)VBA");
+        const auto pageCode=splitCallback+pageCallback;
+        const auto parsedPage=linaccess::parseAccessFormLayout(QString::fromUtf8(pageLayout));assert(parsedPage.reportPageBinding=="[Event Procedure]"&&parsedPage.reportPrintLimitations.isEmpty()&&!parsedPage.reportPageGraphicsCustomized);
+        AccessFormPreview framed("Page graphics",pageLayout,pageCode,db);
+        const auto framedPdf=output.filePath("framed.pdf");
+        const bool pageGenerated=framed.exportReportPdf(framedPdf);
+        if(!pageGenerated)std::cerr<<"Page event: "<<framed.property("la_report_output_error").toString().toStdString()<<"\n";
+        assert(pageGenerated);
+        if(!textTool.isEmpty())assert(textOf(framedPdf,"-layout")==textOf(splitPdf,"-layout"));
+        const auto rasterTool=QStandardPaths::findExecutable("pdftoppm");
+        const auto rasterize=[&](const QString& file,const QString& prefix,int count){
+            QProcess raster;raster.start(rasterTool,{"-r","96","-png",file,prefix});assert(raster.waitForFinished(20000)&&raster.exitCode()==0);
+            QVector<QImage> images;for(int page=1;page<=count;++page){QImage image(prefix+"-"+QString::number(page)+".png");assert(!image.isNull());images.append(image.convertToFormat(QImage::Format_RGB32));}
+            assert(!QFileInfo::exists(prefix+"-"+QString::number(count+1)+".png"));return images;
+        };
+        QVector<QImage> framedPages;
+        if(!rasterTool.isEmpty()){
+            const auto plain=rasterize(splitPdf,output.filePath("plain-raster"),3);
+            framedPages=rasterize(framedPdf,output.filePath("frame-raster"),3);
+            QRect common;
+            for(int index=0;index<plain.size();++index){
+                const auto& original=plain[index];const auto& framedPage=framedPages[index];
+                assert(original.size()==framedPage.size());
+                QVector<int> rows(original.height()),columns(original.width());
+                QRect bounds;
+                for(int y=0;y<original.height();++y)for(int x=0;x<original.width();++x)
+                    if(qGray(original.pixel(x,y))>220&&qGray(framedPage.pixel(x,y))<100){++rows[y];++columns[x];bounds=bounds.united(QRect(x,y,1,1));}
+                // The four visible edges span the printable interior; the
+                // original content is unchanged, and the interior isn't filled.
+                if(bounds.width()<=original.width()*0.8||bounds.height()<=original.height()*0.8)
+                    std::cerr<<"Page border bounds "<<bounds.x()<<","<<bounds.y()<<" "<<bounds.width()<<"x"<<bounds.height()<<" of "<<original.width()<<"x"<<original.height()<<"\n";
+                assert(bounds.width()>original.width()*0.8&&bounds.height()>original.height()*0.8&&bounds.left()>0&&bounds.top()>0&&bounds.right()<original.width()-1&&bounds.bottom()<original.height()-1);
+                int horizontal=0,vertical=0;for(int y=0;y<rows.size();++y)if(rows[y]>bounds.width()*0.8)++horizontal;
+                for(int x=0;x<columns.size();++x)if(columns[x]>bounds.height()*0.8)++vertical;
+                assert(horizontal>=2&&horizontal<=4&&vertical>=2&&vertical<=4);
+                if(index==0)common=bounds;else assert(bounds==common);
+                assert(qGray(framedPage.pixel(bounds.center()))==qGray(original.pixel(bounds.center())));
+            }
+        }
+        framed.show();QApplication::setActiveWindow(&framed);QApplication::processEvents();
+        const auto reversedPdf=output.filePath("framed-copies.pdf");
+        QTimer::singleShot(0,&framed,[&]{
+            auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog);
+            auto* printer=dialog->printer();printer->setOutputFormat(QPrinter::PdfFormat);printer->setOutputFileName(reversedPdf);
+            printer->setPrintRange(QPrinter::AllPages);printer->setCopyCount(2);printer->setCollateCopies(true);printer->setPageOrder(QPrinter::LastPageFirst);
+            dialog->QDialog::done(QDialog::Accepted);
+        });
+        auto* framePrint=framed.findChild<QAction*>("access-report-print");assert(framePrint);framePrint->trigger();assert(QFileInfo::exists(reversedPdf));
+        if(!textTool.isEmpty()){
+            const auto pages=textOf(reversedPdf,"-layout").split(QChar('\f'));assert(pages.size()==7&&pages[0].trimmed().isEmpty()&&pages[1].contains("SPLIT_TOP_TWO")&&pages[2].contains("SPLIT_TOP_ONE")&&pages[3].trimmed().isEmpty());
+        }
+        if(!rasterTool.isEmpty()){const auto copies=rasterize(reversedPdf,output.filePath("reversed-raster"),6);for(int i=0;i<copies.size();++i)assert(copies[i]==framedPages[2-i%3]);}
+        QFile frameProtected(framedPdf);assert(frameProtected.open(QIODevice::ReadOnly));const auto frameBytes=frameProtected.readAll();frameProtected.close();
+        const auto refusedPage=[&](const QByteArray& badLayout,const QByteArray& badCode){
+            AccessFormPreview bad("Unsupported Page",badLayout,badCode,db);assert(!bad.exportReportPdf(framedPdf));assert(frameProtected.open(QIODevice::ReadOnly)&&frameProtected.readAll()==frameBytes);frameProtected.close();assert(bad.close());
+        };
+        auto filled=pageCode;filled.replace(", , B",", , BF");refusedPage(pageLayout,filled);
+        auto actionCode=pageCode;actionCode.replace("Me.Line","CurrentDb.Execute \"DELETE FROM native_split_print\"\nMe.Line");refusedPage(pageLayout,actionCode);
+        auto custom=pageLayout;custom.replace("ScaleMode =1","ScaleMode =3");refusedPage(custom,pageCode);
+        auto pageMacro=pageLayout;pageMacro.replace("OnPage =\"[Event Procedure]\"","OnPage =\"MacroBorder\"");refusedPage(pageMacro,pageCode);
+        refusedPage(pageLayout,splitCallback);
+        auto duplicate=pageLayout;duplicate.replace("ScaleMode =1","ScaleMode =1\nOnPage =\"[Event Procedure]\"");refusedPage(duplicate,pageCode);
+        assert(query.exec("SELECT count(*) FROM native_split_print")&&query.next()&&query.value(0).toInt()==2);query.finish();
+        auto pageOnlyLayout=splitBaseline;pageOnlyLayout.replace("Begin Report\n","Begin Report\nOnPage =\"[Event Procedure]\"\n");
+        AccessFormPreview pageOnly("Page only",pageOnlyLayout,pageCallback,db);
+        const auto pageOnlyPdf=output.filePath("page-only.pdf");assert(pageOnly.exportReportPdf(pageOnlyPdf));
+        if(!textTool.isEmpty())assert(textOf(pageOnlyPdf,"-layout")==textOf(splitBasePdf,"-layout"));
+        assert(pageOnly.close()&&framed.close());
         assert(splitEvents.close()&&splitNormal.close());
 
         // The group data is deliberately interleaved in the source query.

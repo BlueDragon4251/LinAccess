@@ -60,3 +60,33 @@ Supported section metadata and detail page-break writes now use an actual weakly
 cached [Section object](NATIVE_SECTION_OBJECT.md), including typed Report_Open
 execution and rebuilding an existing native preview. This does not add section
 Format/Print/Page callbacks or complete report event ordering.
+
+## Report-level Page graphics
+
+A root report `OnPage = "[Event Procedure]"` now recognizes the documented
+Access 2003 parameterless `Report_Page` procedure containing the following
+stateless page-border statement:
+
+    Me.Line(0, 0)-(Me.ScaleWidth, Me.ScaleHeight), , B
+
+The closed graphics compiler supports the default twip coordinate system and
+draws an unfilled black border in the native printable page interior. It
+preserves the independent section Format/Print validators and does not execute
+the Page procedure as unrestricted VBA. Each requested source page records
+its overlay in preflight after its section Print processing, including an
+entirely cancelled last band. The cached overlay replays after the bands for
+each printed page; copies and reverse order do not dispatch the event again.
+Unsupported bindings, bodies, custom graphics state, duplicate handlers and
+other unsupported event combinations refuse output before replacing a PDF.
+
+Actual three-page split-section PDFs preserve text and show four full edges
+including the last cancelled page. A reverse collated two-copy PDF reproduces
+the same six raster pages, including when a blank source page is printed first.
+The initial cosmetic-pen discrepancy on that blank first page is eliminated
+by recording four continuous filled edge strips, not a cosmetic stroke.
+Page-only output and actual section Print plus Page output are both exercised.
+This is a bounded native implementation, not general report drawing/VBA,
+custom scale/color/fill/method support, or Windows Access 11 visual parity.
+
+See [Access 2003 Page event](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211441(v=office.11))
+and [Line method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221362(v=office.11)).

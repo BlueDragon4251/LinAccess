@@ -117,6 +117,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     AccessFormLayout form;
     struct Block { QString type; int control{-1}; QString section; bool controlTemplate{}; int group{-1}; int breakSection{-1}; };
     QVector<Block> stack;
+    bool pageBindingSeen=false;
     QHash<QString, int> sections;
     QHash<QString,AccessControlFont> templateFonts;
     QHash<QString,QString> templateDefaults;
@@ -224,6 +225,24 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 (current.type=="BreakHeader"||current.type=="BreakFooter")&&!form.reportGroupPrintBindings.contains(current.section);
             const bool groupFormat=key=="OnFormat"&&!value.isEmpty()&&current.breakSection>=0&&current.control<0&&
                 (current.type=="BreakHeader"||current.type=="BreakFooter")&&!form.reportGroupFormatBindings.contains(current.section);
+            const bool pageProperty=key.compare("OnPage",Qt::CaseInsensitive)==0;
+            const bool rootReport=stack.size()==1&&current.type.compare("Report",Qt::CaseInsensitive)==0;
+            const bool pageBinding=pageProperty&&rootReport&&!pageBindingSeen;
+            if(pageProperty&&rootReport){
+                if(pageBindingSeen)form.reportPrintLimitations.append("OnPage");
+                else form.reportPageBinding=value;
+                pageBindingSeen=true;
+            }
+            if(rootReport){
+                const auto graphicsKey=key.toCaseFolded();
+                static const QSet<QString> drawingProperties{"scalemode","scaleleft","scaletop","scalewidth","scaleheight","currentx","currenty","drawwidth","drawstyle","drawmode","forecolor","backstyle","fillstyle","fillcolor"};
+                // Only the documented default twip coordinate system and
+                // default origin are initially proven. Do not ignore other
+                // explicit drawing state when dispatching report Page.
+                const bool defaultCoordinate=(graphicsKey=="scalemode"&&value=="1")||
+                    ((graphicsKey=="scaleleft"||graphicsKey=="scaletop"||graphicsKey=="currentx"||graphicsKey=="currenty")&&value=="0");
+                if(drawingProperties.contains(graphicsKey)&&!defaultCoordinate)form.reportPageGraphicsCustomized=true;
+            }
             if(groupFormat)form.reportGroupFormatBindings.insert(current.section,value);
             if(groupPrint)form.reportGroupPrintBindings.insert(current.section,value);
             if(detailPrint)form.reportDetailPrintBinding=value;
@@ -236,7 +255,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                     && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0)))
                 || ((key=="RunningSum" && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0))) && value!="0")
                 || ((key=="ForceNewPage" && current.type!="Section" && current.type!="FormHeader" && current.type!="FormFooter" && current.breakSection<0) && value!="0")
-                || ((key=="OnFormat" || key=="OnPrint" || key=="OnPage" || key=="OnRetreat") && !value.isEmpty() && !detailPrint && !detailFormat && !groupPrint && !groupFormat)
+                || ((key=="OnFormat" || key=="OnPrint" || pageProperty || key=="OnRetreat") && !value.isEmpty() && !detailPrint && !detailFormat && !groupPrint && !groupFormat && !pageBinding)
                 || (key=="Columns" && value!="1"))
                 form.reportPrintLimitations.append(key);
         }

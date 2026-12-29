@@ -148,6 +148,8 @@ struct AccessFormLayout {
     QMap<QString,QString> reportGroupFormatBindings; // Actual group section binding before pagination.
     QMap<QString,QString> reportGroupPrintBindings; // Exact group section key, not report-level event.
     QString reportDetailPrintBinding; // Bounded detail-section event procedure, not a report-level event.
+    QString reportPageBinding; // Exact report-level OnPage binding.
+    bool reportPageGraphicsCustomized{}; // Explicit settings outside the default drawing coordinate contract.
     QVector<AccessReportGroup> reportGroups;
     QVector<AccessReportGroupSection> reportGroupSections;
     QVector<AccessVisualControl> controls;

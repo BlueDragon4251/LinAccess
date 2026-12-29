@@ -30,6 +30,7 @@
 #include <QRegion>
 #include <QRegularExpression>
 #include <QPicture>
+#include <cmath>
 #include <QtMath>
 #include <QVBoxLayout>
 #include <QPrintPreviewWidget>
@@ -181,6 +182,40 @@ bool closedPrintExpression(const QString& expression,const QSet<QString>& names,
             if(after<expression.size()&&expression[after]=='('&&!pureCalls.contains(word)&&!QSet<QString>{"and","or","not","xor","mod"}.contains(word))return false;
         }
         at=match.capturedEnd();
+    }
+    return true;
+}
+// Compile the documented Access 2003 stateless whole-page border statement.
+// Return the unchanged surrounding module so the independent closed section
+// procedure validator still proves every other permitted callback.
+std::optional<QString> closedPageBorderModule(const QString& module) {
+    if(module.size()>16384||module.contains(QChar(0)))return {};
+    const auto flags=QRegularExpression::CaseInsensitiveOption;
+    const QRegularExpression header(R"(^(?:(?:Private|Public)\s+)?Sub\s+Report_Page\s*\(\s*\)\s*$)",flags);
+    const QRegularExpression border(R"(^Me\.Line\s*\(\s*0\s*,\s*0\s*\)\s*-\s*\(\s*Me\.ScaleWidth\s*,\s*Me\.ScaleHeight\s*\)\s*,\s*,\s*B\s*$)",flags);
+    const QRegularExpression end(R"(^End\s+Sub$)",flags);
+    QStringList rest;int step=0;bool seen=false;
+    for(const auto& raw:module.split('\n')){
+        const auto line=raw.trimmed();
+        if(step==0){
+            if(header.match(line).hasMatch()){if(seen)return {};seen=true;step=1;}
+            else rest.append(raw);
+        }else if(!line.isEmpty()&&!line.startsWith(QChar(39))){
+            if(step==1&&border.match(line).hasMatch())step=2;
+            else if(step==2&&end.match(line).hasMatch())step=0;
+            else return {};
+        }
+    }
+    if(!seen||step!=0)return {};
+    return rest.join('\n');
+}
+bool closedPageOnlyRemainder(const QString& module) {
+    const auto flags=QRegularExpression::CaseInsensitiveOption;
+    const QRegularExpression option(R"(^Option\s+(?:Explicit|Compare\s+(?:Database|Binary|Text))$)",flags);
+    const QRegularExpression attribute(R"attr(^Attribute\s+VB_Name\s*=\s*"[^"]*"$)attr",flags);
+    for(const auto& raw:module.split('\n')){
+        const auto line=raw.trimmed();
+        if(!line.isEmpty()&&!line.startsWith(QChar(39))&&!option.match(line).hasMatch()&&!attribute.match(line).hasMatch())return false;
     }
     return true;
 }
@@ -599,6 +634,20 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     if(!grouping) return false;
     for(const auto& limitation:layout_.reportPrintLimitations)
         if(grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection")) return false;
+    const bool pageBorder=!layout_.reportPageBinding.trimmed().isEmpty();
+    QString sectionModule=vba_;
+    if(pageBorder){
+        const auto pageFailure=[&]{setProperty("la_report_output_error","Bericht-Page-Ereignis: Nur der dokumentierte Seitenrahmen mit Standardkoordinaten wird unterstützt.");return false;};
+        if(layout_.reportPageGraphicsCustomized||layout_.reportPageBinding.trimmed().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)return pageFailure();
+        const auto section=closedPageBorderModule(vba_);
+        if(!section)return pageFailure();
+        sectionModule=*section;
+        const bool sectionEvents=!layout_.reportDetailPrintBinding.trimmed().isEmpty()||!layout_.reportDetailFormatBinding.trimmed().isEmpty()||
+            !layout_.reportGroupPrintBindings.isEmpty()||!layout_.reportGroupFormatBindings.isEmpty();
+        if(!sectionEvents&&!closedPageOnlyRemainder(sectionModule))return pageFailure();
+        for(auto event=layout_.events.cbegin();event!=layout_.events.cend();++event)
+            if(event.key()!="onpage"&&!event.value().trimmed().isEmpty())return pageFailure();
+    }
     const bool detailPrint=!layout_.reportDetailPrintBinding.trimmed().isEmpty();
     const bool detailFormat=!layout_.reportDetailFormatBinding.trimmed().isEmpty();
     QString printHandler,formatHandler;QMap<QString,QString> groupPrintHandlers,groupFormatHandlers;QMap<QString,int> groupEventLevels;QSet<QString> groupHeaderEvents;QMap<QString,int> printFields;QSet<QString> fontTargets,formatVisibility,printVisibility,visibilityReads;
@@ -644,7 +693,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if(bound)visibilityReads.insert(key);
             if(control.displayWhen!=2&&(control.type=="Label"||control.type=="Line"||control.type=="Rectangle"))visibilityControls.insert(key);
         }
-        if(!closedReportProcedures(vba_,printHandler.isEmpty()?QStringList{}:QStringList{printHandler},formatHandler.isEmpty()?QStringList{}:QStringList{formatHandler},names,fontControls,visibilityControls,visibilityReads,fontTargets,formatVisibility,printVisibility))return printFailure("Nur begrenzte Cancel-, Sichtbarkeits- und Print-Schriftzuweisungen werden unterstützt.");
+        if(!closedReportProcedures(sectionModule,printHandler.isEmpty()?QStringList{}:QStringList{printHandler},formatHandler.isEmpty()?QStringList{}:QStringList{formatHandler},names,fontControls,visibilityControls,visibilityReads,fontTargets,formatVisibility,printVisibility))return printFailure("Nur begrenzte Cancel-, Sichtbarkeits- und Print-Schriftzuweisungen werden unterstützt.");
     }
 
     if(groupedEvents){
@@ -700,7 +749,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         QStringList prints=groupPrintHandlers.values(),formats=groupFormatHandlers.values();
         if(detailPrint)prints.append(printHandler);
         if(detailFormat)formats.append(formatHandler);
-        if(!closedReportProcedures(vba_,prints,formats,names,{},{},{},fontTargets,formatVisibility,printVisibility))
+        if(!closedReportProcedures(sectionModule,prints,formats,names,{},{},{},fontTargets,formatVisibility,printVisibility))
             return printFailure("Gruppen-Format/Print unterstützt nur lesende Cancel-Prozeduren.");
     }
 
@@ -972,7 +1021,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         for(const auto& key:(format?formatVisibility:printVisibility))appearance[key].writableVisibility=true;
         ReportPrintReadHost host(std::move(values),appearance);
         std::vector<linaccess::VbaValue> args{linaccess::VbaValue::integer(0),linaccess::VbaValue::integer(static_cast<std::int16_t>(eventCount))};
-        const auto result=linaccess::executeVbaProcedureWithArguments(vba_.toUtf8().toStdString(),(groupHandler.isEmpty()?(format?formatHandler:printHandler):groupHandler).toStdString(),host,args);
+        const auto result=linaccess::executeVbaProcedureWithArguments(sectionModule.toUtf8().toStdString(),(groupHandler.isEmpty()?(format?formatHandler:printHandler):groupHandler).toStdString(),host,args);
         if(result.status!=linaccess::VbaExecutionStatus::Completed)throw std::runtime_error(result.explanation);
         if(changes)*changes=host.changes();
         return args[0].truthy();
@@ -1270,7 +1319,12 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         }
     }
     reportPrintPages_=pageNumber;
-    for (auto& band:bands) {
+    QVector<QVector<int>> pageBands(pageNumber+1);
+    for(int i=0;i<bands.size();++i)pageBands[bands[i].page].append(i);
+    QVector<QPicture> pageOverlays(pageBorder?pageNumber+1:0);
+    for(int sourcePage=1;sourcePage<=pageNumber;++sourcePage){
+    for(const int bandIndex:pageBands[sourcePage]){
+        auto& band=bands[bandIndex];
         resetControls();
         if(band.section=="Section" && band.record>0) applyGrowth(band.record-1);
         reportGroupRange_=band.group;
@@ -1323,13 +1377,30 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         canvas->render(&recording,QPoint(),QRegion(0,offset,canvas->width(),band.height));
         if (!recording.end()) return false;
     }
+        // Every source page has now completed its section Print processing,
+        // including a cancelled final band. Record its independent overlay
+        // before opening the printer; replay never dispatches another event.
+        if(pageBorder&&sourcePage>=first&&sourcePage<=last){
+            const qreal width=page.width()/scaleX,height=page.height()/scaleY;
+            if(!std::isfinite(width)||!std::isfinite(height)||width<=2||height<=2||width>10000||height>10000)
+                return printFailure("Ungültige Page-Zeichenfläche.");
+            QPainter overlay(&pageOverlays[sourcePage]);
+            if(!overlay.isActive())return false;
+            // Four filled one-logical-pixel edge strips give a closed
+            // unfilled frame. A QPicture stroke can become a cosmetic pen
+            // on a blank first PDF page before any band has supplied state.
+            overlay.fillRect(QRectF(0,0,width,1),Qt::black);
+            overlay.fillRect(QRectF(0,height-1,width,1),Qt::black);
+            overlay.fillRect(QRectF(0,1,1,height-2),Qt::black);
+            overlay.fillRect(QRectF(width-1,1,1,height-2),Qt::black);
+            if(!overlay.end())return false;
+        }
+    }
 
     const int copies=printer.outputFormat()==QPrinter::PdfFormat || !printer.supportsMultipleCopies() ? requestedCopies : 1;
     if(copies>1 && static_cast<qint64>(last-first+1)*copies>10000) return false;
     const bool collated=printer.collateCopies(),reverse=printer.pageOrder()==QPrinter::LastPageFirst;
     // Record each source page once; copies never rerun calculations or events.
-    QVector<QVector<int>> pageBands(pageNumber+1);
-    for(int i=0;i<bands.size();++i) pageBands[bands[i].page].append(i);
     if(copies>1) printer.setCopyCount(1);
     const auto restoreCopies=qScopeGuard([&] {if(copies>1) printer.setCopyCount(requestedCopies);});
     QPainter painter;
@@ -1345,6 +1416,11 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             painter.scale(double(band.commands.logicalDpiX())/printer.logicalDpiX(),
                           double(band.commands.logicalDpiY())/printer.logicalDpiY());
             const bool painted=band.commands.play(&painter);painter.restore();if(!painted) return false;
+        }
+        if(pageBorder){
+            auto& overlay=pageOverlays[sourcePage];
+            painter.save();painter.scale(double(overlay.logicalDpiX())/printer.logicalDpiX(),double(overlay.logicalDpiY())/printer.logicalDpiY());
+            const bool painted=overlay.play(&painter);painter.restore();if(!painted)return false;
         }
         return true;
     };
