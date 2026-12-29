@@ -245,6 +245,13 @@ public:
                 return linaccess::VbaValue::string(bytes(definition.onDblClick));
             throw linaccess::VbaRuntimeError(438,"OnDblClick control unsupported");
         }
+        if(key=="ongotfocus"||key=="onlostfocus") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"Focus event property takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"Focus event requires a form control");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&AccessFormPreview::supportsControlFocusEvents(definition))
+                return linaccess::VbaValue::string(bytes(key=="ongotfocus"?definition.onGotFocus:definition.onLostFocus));
+            throw linaccess::VbaRuntimeError(438,"Focus event control unsupported");
+        }
         if(key=="ondirty") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"OnDirty takes no arguments");
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"OnDirty requires a form control");
@@ -748,6 +755,19 @@ public:
                 update(widget);if(auto* list=dynamic_cast<AccessListBox*>(widget))update(list->viewport());return;
             }
             throw linaccess::VbaRuntimeError(438,"OnDblClick control unsupported");
+        }
+        if(key=="ongotfocus"||key=="onlostfocus") {
+            const QPointer<QWidget> initial(widget);
+            const auto binding=eventBindingValue(key=="ongotfocus"?"OnGotFocus":"OnLostFocus",value);
+            auto& current=checked();widget=control();
+            if(widget!=initial||current.layout_.kind!=linaccess::AccessDocumentKind::Form)
+                throw linaccess::VbaRuntimeError(438,"Focus event requires an available form control");
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)
+                throw linaccess::VbaRuntimeError(3251,"Focus event binding cannot change in the current record context");
+            for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&AccessFormPreview::supportsControlFocusEvents(definition)){
+                if(key=="ongotfocus")definition.onGotFocus=binding;else definition.onLostFocus=binding;return;
+            }
+            throw linaccess::VbaRuntimeError(438,"Focus event control unsupported");
         }
         if(key=="ondirty") {
             const QPointer<QWidget> initial(widget);

@@ -2827,7 +2827,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                         (!childLayout.events.isEmpty() && (!childCurrent || childLayout.events.size()!=1 || !childLayout.events.contains("oncurrent"))) || std::any_of(childLayout.controls.cbegin(),childLayout.controls.cend(),[](const auto& member){return member.type=="Subform";}))throw linaccess::VbaRuntimeError(3251,"Linked child must be a flat form with bounded events");
                     if(!nativeChild) {
                         if(control.nativeLinkedEditExisting || control.nativeLinkedAddNew || control.nativeLinkedDeleteExisting || !childLayout.events.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child is read-only in this scope");
-                        for(const auto& item:childLayout.controls)if(!item.onClick.isEmpty() || !item.onDblClick.isEmpty() || !item.onChange.isEmpty() || !item.onDirty.isEmpty() || !item.onUndo.isEmpty() || !item.onKeyDown.isEmpty() || !item.onKeyPress.isEmpty() || !item.onKeyUp.isEmpty() || !item.onMouseDown.isEmpty() || !item.onMouseUp.isEmpty() || !item.onMouseMove.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child has active input events");
+                        for(const auto& item:childLayout.controls)if(!item.onClick.isEmpty() || !item.onDblClick.isEmpty() || !item.onChange.isEmpty() || !item.onGotFocus.isEmpty() || !item.onLostFocus.isEmpty() || !item.onDirty.isEmpty() || !item.onUndo.isEmpty() || !item.onKeyDown.isEmpty() || !item.onKeyPress.isEmpty() || !item.onKeyUp.isEmpty() || !item.onMouseDown.isEmpty() || !item.onMouseUp.isEmpty() || !item.onMouseMove.isEmpty())throw linaccess::VbaRuntimeError(3251,"Imported linked child has active input events");
                         const auto source=linaccess::decodeVbaSource(code).toUtf8();const auto analysis=linaccess::analyzeVba(std::string_view(source.constData(),static_cast<size_t>(source.size())));
                         for(const auto& procedure:analysis.procedures){const auto name=QString::fromStdString(procedure.name).toCaseFolded();if(!name.endsWith("_afterupdate") && !name.endsWith("_beforeupdate"))throw linaccess::VbaRuntimeError(3251,"Imported linked child procedure is outside browsing scope");}
                     }
@@ -3086,15 +3086,52 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         auto* buddy=controls_.value(target.name.toCaseFolded()).data();
         if (label && buddy) label->setBuddy(buddy);
     }
-    connect(qApp,&QApplication::focusChanged,this,[this](QWidget* old,QWidget*) {
+    connect(qApp,&QApplication::focusChanged,this,[this](QWidget* old,QWidget* now) {
         if(!initialized_ || loading_ || closed_ || openCancelled_ || closing_ || reportAggregateCaching_) return;
+        ++nativeExecutionDepth();const auto execution=qScopeGuard([] {--nativeExecutionDepth();disposeClosedForms();});
         for(const auto& control:layout_.controls) if(controls_.value(control.name.toCaseFolded()).data()==old && control.type=="TextBox") {
-            ++nativeExecutionDepth();const auto execution=qScopeGuard([] {--nativeExecutionDepth();disposeClosedForms();});
             refreshFormattedControl(control.name);break;
         }
+        dispatchControlFocusTransition(old,now);
     });
     initializeControlDefaults(true);
     applyControlStates();
+}
+
+bool AccessFormPreview::supportsControlFocusEvents(const linaccess::AccessVisualControl& control) {
+    return control.optionGroupIndex<0 && QStringList{"TextBox","ComboBox","ListBox","CommandButton","CheckBox","ToggleButton","OptionButton"}.contains(control.type);
+}
+
+void AccessFormPreview::dispatchControlFocusTransition(QWidget* oldWidget,QWidget* newWidget) {
+    if (layout_.kind!=linaccess::AccessDocumentKind::Form || linkedSubform_ || dispatchingControlFocusEvents_ ||
+        recordCommandRunning_ || loading_ || closed_ || openCancelled_ || closing_ || !oldWidget || !newWidget) return;
+    const auto owner=[&](QWidget* widget) -> QString {
+        if(!widget)return {};
+        for(const auto& control:layout_.controls) {
+            if(!supportsControlFocusEvents(control))continue;
+            auto* candidate=controls_.value(control.name.toCaseFolded()).data();
+            if(candidate && (candidate==widget || candidate->isAncestorOf(widget)))return control.name;
+        }
+        return {};
+    };
+    const auto oldName=owner(oldWidget),newName=owner(newWidget);
+    if(oldName.isEmpty() || newName.isEmpty() || oldName==newName ||
+        owner(QApplication::focusWidget())!=newName || pendingControls_.contains(oldName)) return;
+    QScopedValueRollback<bool> dispatching(dispatchingControlFocusEvents_,true);
+    const auto binding=[&](const QString& name,bool received) {
+        for(const auto& control:layout_.controls)if(control.name==name)return received?control.onGotFocus:control.onLostFocus;
+        return QString{};
+    };
+    // These are post-transition notifications between two real controls in
+    // the same document. No events are invented for a popup, modal dialog,
+    // a different document or a control that never acquired focus.
+    const auto lost=binding(oldName,false);
+    if(!lost.trimmed().isEmpty()) {
+        const auto result=runControlBinding(oldName,"LostFocus",lost);
+        if(failed(result) || closed_ || openCancelled_ || owner(QApplication::focusWidget())!=newName)return;
+    }
+    const auto got=binding(newName,true);
+    if(!got.trimmed().isEmpty())(void)runControlBinding(newName,"GotFocus",got);
 }
 
 bool AccessFormPreview::supportsControlDefault(const linaccess::AccessVisualControl& control) {

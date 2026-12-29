@@ -266,7 +266,107 @@ End Sub
     assert(sql.exec("SELECT count(*) FROM undo_marker")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();shadowRoot->member("Undo",{});assert(shadowPreview.close());unchanged();
 }
 
+void testNativeControlFocusEvents() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-control-focus");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE focus_rows(id INTEGER PRIMARY KEY, first TEXT, second TEXT)"));
+    assert(sql.exec("INSERT INTO focus_rows VALUES(1,'old','second')"));
+    assert(sql.exec("CREATE TABLE focus_trace(event TEXT)"));
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="focus_rows"
+Begin Section
+Height =2400
+Begin TextBox
+Name ="first"
+ControlSource ="first"
+TabIndex =0
+OnLostFocus ="[Event Procedure]"
+BeforeUpdate ="[Event Procedure]"
+AfterUpdate ="[Event Procedure]"
+End
+Begin TextBox
+Name ="second"
+ControlSource ="second"
+TabIndex =1
+Top =400
+OnGotFocus ="[Event Procedure]"
+OnLostFocus ="[Event Procedure]"
+End
+Begin ComboBox
+Name ="choice"
+TabIndex =2
+Top =800
+OnGotFocus ="[Event Procedure]"
+OnLostFocus ="[Event Procedure]"
+End
+Begin CommandButton
+Name ="button"
+Caption ="Button"
+TabIndex =3
+Top =1200
+OnGotFocus ="[Event Procedure]"
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub first_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO focus_trace VALUES('before')"
+End Sub
+Sub first_AfterUpdate()
+CurrentDb.Execute "INSERT INTO focus_trace VALUES('after')"
+End Sub
+Sub first_LostFocus()
+CurrentDb.Execute "INSERT INTO focus_trace VALUES('first lost')"
+If Me.Tag = "redirect" Then Me.button.SetFocus
+End Sub
+Sub second_GotFocus()
+CurrentDb.Execute "INSERT INTO focus_trace VALUES('second got')"
+End Sub
+Sub second_LostFocus()
+CurrentDb.Execute "INSERT INTO focus_trace VALUES('second lost')"
+End Sub
+Sub choice_GotFocus()
+CurrentDb.Execute "INSERT INTO focus_trace VALUES('choice got')"
+End Sub
+Sub choice_LostFocus()
+CurrentDb.Execute "INSERT INTO focus_trace VALUES('choice lost')"
+End Sub
+Sub button_GotFocus()
+CurrentDb.Execute "INSERT INTO focus_trace VALUES('button got')"
+End Sub
+)VBA";
+    const auto authored=linaccess::nativeStoredForm("Focus events",{{"table","focus_rows"},{"fields",QJsonArray{"first","second"}},
+        {"controls",QJsonArray{QJsonObject{{"type","ComboBox"},{"name","choice"},{"row_source_type","Value List"},{"row_source","one;two"}},QJsonObject{{"type","CommandButton"},{"name","button"},{"caption","Button"}}}},
+        {"vba",QString::fromUtf8(code)}},db);
+    const auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(authored.layout));int count=0;
+    for(const auto& item:layout.controls)if(item.name=="first"||item.name=="second"||item.name=="choice"||item.name=="button"){
+        assert(item.name=="first" ? item.onLostFocus=="[Event Procedure]" : item.onGotFocus=="[Event Procedure]");++count;
+    }assert(count==4);
+    AccessFormPreview preview("Focus events",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto first=root->objectMember("first",{}).object,second=root->objectMember("second",{}).object,choice=root->objectMember("choice",{}).object;
+    assert(first&&second&&choice&&first->member("OnLostFocus",{}).asText()=="[Event Procedure]"&&second->member("OnGotFocus",{}).asText()=="[Event Procedure]");
+    auto* a=preview.findChild<QLineEdit*>("access-control-first");auto* b=preview.findChild<QLineEdit*>("access-control-second");auto* c=preview.findChild<QComboBox*>("access-control-choice");auto* button=preview.findChild<QPushButton*>("access-control-button");
+    assert(a&&b&&c&&c->lineEdit()&&button);
+    const auto trace=[&]{QStringList out;assert(sql.exec("SELECT event FROM focus_trace ORDER BY rowid"));while(sql.next())out<<sql.value(0).toString();sql.finish();return out;};
+    const auto clear=[&]{assert(sql.exec("DELETE FROM focus_trace"));};
+    a->setFocus();QApplication::processEvents();clear();a->selectAll();QTest::keyClicks(a,"changed");QTest::keyClick(a,Qt::Key_Tab);
+    assert(QApplication::focusWidget()==b&&trace()==QStringList({"before","after","first lost","second got"}));
+    assert(preview.hasUnsavedChanges()&&first->member("Value",{}).asText()=="changed");
+    assert(sql.exec("SELECT first FROM focus_rows")&&sql.next()&&sql.value(0).toString()=="old");sql.finish();
+    clear();second->member("SetFocus",{});assert(trace().isEmpty());
+    choice->member("SetFocus",{});assert((QApplication::focusWidget()==c||QApplication::focusWidget()==c->lineEdit())&&trace()==QStringList({"second lost","choice got"}));
+    clear();QTest::mouseClick(button,Qt::LeftButton);assert(button->hasFocus()&&trace()==QStringList({"choice lost","button got"}));
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges());a->setFocus();clear();
+    first->assign("OnLostFocus",VbaValue::string(""));second->assign("OnGotFocus",VbaValue::string(""));
+    QTest::keyClick(a,Qt::Key_Tab);assert(b->hasFocus()&&trace().isEmpty());a->setFocus();clear();
+    first->assign("OnLostFocus",VbaValue::string("[Event Procedure]"));second->assign("OnGotFocus",VbaValue::string("[Event Procedure]"));
+    root->assign("Tag",VbaValue::string("redirect"));b->setFocus();assert(button->hasFocus()&&trace()==QStringList({"first lost"})); // no stale second GotFocus
+    assert(!preview.hasUnsavedChanges()&&preview.close());
+}
+
 void testFormEvents() {
+    testNativeControlFocusEvents();
     testImplicitFormUndo();
     testBoundTextDirty();
     testBoundComboTextDirty();

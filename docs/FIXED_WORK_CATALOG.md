@@ -813,3 +813,9 @@ Bound original EKP/VKP Undo executes bare Undo, EAN/GebEAN dormant procedures
 remain unbound, numeric/text/Null Dirty and native Escape verified.
 Direct implicit form Undo / Call Undo and declaration shadowing checked.
 F057 remains broad open; 456/386/70 unchanged.
+
+Native control focus (2026-12-29): CONTROL_FOCUS_EVENTS.md.
+Actual direct same-form LostFocus/GotFocus, native author and dynamic bindings,
+keyboard/mouse/SetFocus/control update order, reentrant stale-target guard and
+exact original cash focus procedure. F058/F104 remain open for broader focus
+and pre-transition Enter/Exit, form lifecycle and Access11 oracle. 456/386/70 unchanged.

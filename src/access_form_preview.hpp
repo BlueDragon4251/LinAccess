@@ -148,6 +148,8 @@ private:
     linaccess::VbaExecutionResult formEvent(const QString& property,const QString& handler);
     void markDirty(const QString& control,bool userEdit=false);
     bool dispatchBufferedTextDirty(const QString& control,QWidget* widget);
+    void dispatchControlFocusTransition(QWidget* oldWidget,QWidget* newWidget);
+    static bool supportsControlFocusEvents(const linaccess::AccessVisualControl& control);
     void applyControlStates();
     bool flatTabScope() const;
     bool advanceTabFocus(bool next);
@@ -348,6 +350,7 @@ private:
     bool recordSelected_{};
     bool navigating_{};
     bool cyclingFocus_{};
+    bool dispatchingControlFocusEvents_{};
     bool initialized_{};
     bool deliveringKeyReplacement_{};
     bool dataTruncated_{};

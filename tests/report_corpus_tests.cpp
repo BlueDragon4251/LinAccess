@@ -1356,7 +1356,26 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
         const auto opened=form.eventResult("OnOpen"),loaded=form.eventResult("OnLoad");assert(opened&&opened->status==linaccess::VbaExecutionStatus::Completed&&loaded&&loaded->status==linaccess::VbaExecutionStatus::Completed);
-        verifyOriginalCashFloatCancel(db,form,code);assert(form.close());
+        verifyOriginalCashFloatCancel(db,form,code);
+        const auto originalFocusRows=cashRowDigest(db);
+        auto model=makePreviewFormObject(form),given=model->objectMember("Gegeben",{}).object;
+        auto display=model->objectMember("GegebenDisp",{}).object;
+        auto* displayWidget=form.findChild<QLineEdit*>("access-control-GegebenDisp");auto* otherWidget=form.findChild<QLineEdit*>("access-control-Andere");
+        assert(given&&display&&displayWidget&&otherWidget);
+        // A modal dialog has just closed. Restore actual native focus
+        // before testing a real within-document control transition.
+        QApplication::setActiveWindow(&form);otherWidget->setFocus();QApplication::processEvents();
+        assert(displayWidget->isVisible()&&displayWidget->isEnabled()&&otherWidget->hasFocus());
+        assert(display->member("OnGotFocus",{}).asText()=="[Event Procedure]");
+        given->assign("Value",linaccess::VbaValue::currency(12345));
+        assert(given->member("Value",{}).kind==linaccess::VbaValue::Kind::Currency);
+        display->member("SetFocus",{});QApplication::processEvents();
+        const auto gotFocus=form.eventResult("control:GegebenDisp:GotFocus");
+        std::cerr<<"Original cash focus: status="<<(gotFocus?static_cast<int>(gotFocus->status):-1)<<", error="<<(gotFocus?gotFocus->errorNumber:-1)<<", line="<<(gotFocus?gotFocus->line:-1)<<'\n';
+        assert(displayWidget->hasFocus()&&gotFocus&&gotFocus->status==linaccess::VbaExecutionStatus::Completed);
+        assert(given->member("Value",{}).kind==linaccess::VbaValue::Kind::Null&&cashRowDigest(db)==originalFocusRows);
+        std::cout<<"Original cash GegebenDisp GotFocus: prior unbound amount cleared; rows unchanged\n";
+        assert(form.close());
     }
     assert(db.rollback()&&cashRowDigest(db)==original);assert(db.transaction());
     verifySyntheticCashFloat(db,formName,definition,code);assert(db.rollback()&&cashRowDigest(db)==original);
