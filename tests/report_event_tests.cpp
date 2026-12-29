@@ -252,6 +252,98 @@ End Sub
         assert(query.exec("SELECT count(*) FROM native_split_print")&&query.next()&&query.value(0).toInt()==2);query.finish();
         assert(splitEvents.close()&&splitNormal.close());
 
+        // The group data is deliberately interleaved in the source query.
+        // Header/foot events receive the actual first/last row of the sorted group.
+        assert(query.exec("CREATE TABLE native_group_print(id INTEGER PRIMARY KEY, grp TEXT, row_marker TEXT, header_marker TEXT, footer_marker TEXT)"));
+        assert(query.exec("INSERT INTO native_group_print VALUES(1,'B','GROUP_B_FIRST','HEADER_B_FIRST','FOOTER_B_FIRST'),(2,'A','GROUP_A_FIRST','HEADER_A_FIRST','FOOTER_A_FIRST'),(3,'B','GROUP_B_LAST','HEADER_B_LAST','FOOTER_B_LAST'),(4,'A','GROUP_A_LAST','HEADER_A_LAST','FOOTER_A_LAST')"));query.finish();
+        const auto groupEventLayout=QByteArray(R"REPORT(Begin Report
+RecordSource ="SELECT id,grp,row_marker,header_marker,footer_marker FROM native_group_print ORDER BY id"
+Width =5000
+Begin BreakLevel
+ControlSource ="[grp]"
+SortOrder =0
+GroupHeader =-1
+GroupFooter =-1
+GroupOn =0
+GroupInterval =1
+KeepTogether =0
+End
+Begin BreakHeader
+Name ="CustomerHeader"
+BreakLevel =0
+Height =900
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="HeaderText"
+ControlSource ="header_marker"
+Width =4900
+Height =300
+End
+End
+Begin Section
+Name ="CustomerDetail"
+Height =900
+Begin TextBox
+Name ="RowText"
+ControlSource ="row_marker"
+Width =4900
+Height =300
+End
+End
+Begin BreakFooter
+Name ="CustomerFooter"
+BreakLevel =0
+Height =900
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="FooterText"
+ControlSource ="footer_marker"
+Width =4900
+Height =300
+End
+End
+End
+)REPORT");
+        const auto groupEventCode=QByteArray(R"VBA(Option Explicit
+Private Sub CustomerHeader_Print(Cancel As Integer, PrintCount As Integer)
+If PrintCount = 1 And Me!row_marker = "GROUP_A_FIRST" Then Cancel = True
+End Sub
+Private Sub CustomerFooter_Print(Cancel As Integer, PrintCount As Integer)
+If PrintCount = 1 And Me!row_marker = "GROUP_B_LAST" Then Cancel = True
+End Sub
+)VBA");
+        const auto groupParsed=linaccess::parseAccessFormLayout(QString::fromUtf8(groupEventLayout));
+        assert(groupParsed.reportGroupPrintBindings.size()==2&&groupParsed.reportDetailPrintBinding.isEmpty());
+        auto groupEventBaseline=groupEventLayout;groupEventBaseline.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+        AccessFormPreview groupNormal("Group print baseline",groupEventBaseline,{},db);
+        AccessFormPreview groupEvents("Group print events",groupEventLayout,groupEventCode,db);
+        const auto groupBasePath=output.filePath("group-event-baseline.pdf"),groupEventPath=output.filePath("group-event-actual.pdf");
+        auto* groupCurrent=groupEvents.findChild<QLineEdit*>("access-control-RowText");
+        assert(groupCurrent&&groupCurrent->text()=="GROUP_B_FIRST");
+        assert(groupNormal.exportReportPdf(groupBasePath));
+        const auto groupGenerated=groupEvents.exportReportPdf(groupEventPath);
+        if(!groupGenerated)std::cerr<<"Group Print error: "<<groupEvents.property("la_report_output_error").toString().toStdString()<<"\n";
+        assert(groupGenerated&&groupCurrent->text()=="GROUP_B_FIRST");
+        if(!textTool.isEmpty()){
+            const auto baselineText=textOf(groupBasePath,"-layout"),actualText=textOf(groupEventPath,"-layout");
+            assert(baselineText.contains("HEADER_A_FIRST")&&baselineText.contains("FOOTER_A_LAST")&&baselineText.contains("HEADER_B_FIRST")&&baselineText.contains("FOOTER_B_LAST"));
+            assert(!actualText.contains("HEADER_A_FIRST")&&actualText.contains("FOOTER_A_LAST")&&actualText.contains("HEADER_B_FIRST")&&!actualText.contains("FOOTER_B_LAST"));
+            assert(actualText.indexOf("GROUP_A_FIRST")<actualText.indexOf("GROUP_A_LAST")&&actualText.indexOf("GROUP_A_LAST")<actualText.indexOf("GROUP_B_FIRST")&&actualText.indexOf("GROUP_B_FIRST")<actualText.indexOf("GROUP_B_LAST"));
+            const auto baselineBox=textOf(groupBasePath,"-bbox"),actualBox=textOf(groupEventPath,"-bbox");
+            const auto yOf=[](const QString& text,const QString& word){const QRegularExpression pattern("<word[^>]*yMin=\"([^\"]+)\"[^>]*>"+word+"</word>");const auto match=pattern.match(text);assert(match.hasMatch());return match.captured(1).toDouble();};
+            for(const auto* word:{"GROUP_A_FIRST","GROUP_A_LAST","GROUP_B_FIRST","GROUP_B_LAST","HEADER_B_FIRST","FOOTER_A_LAST"})
+                assert(std::abs(yOf(baselineBox,word)-yOf(actualBox,word))<0.01);
+        }
+        assert(groupEvents.exportReportPdf(output.filePath("group-event-repeat.pdf"))&&groupCurrent->text()=="GROUP_B_FIRST");
+        auto missingGroup=groupEventLayout;missingGroup.replace("GroupInterval =1\n","");refused(missingGroup,groupEventCode);
+        auto repeatedGroup=groupEventLayout;repeatedGroup.replace("Name =\"CustomerHeader\"","Name =\"CustomerHeader\"\nRepeatSection =-1");refused(repeatedGroup,groupEventCode);
+        auto groupAppearance=groupEventCode;groupAppearance.replace("If PrintCount = 1","Me!HeaderText.FontSize = 9\nIf PrintCount = 1");refused(groupEventLayout,groupAppearance);
+        auto groupAlias=groupEventCode;groupAlias.replace("Me!row_marker","Me!HeaderText");refused(groupEventLayout,groupAlias);
+        auto unnamedGroup=groupEventLayout;unnamedGroup.replace("Name =\"CustomerFooter\"\n","");refused(unnamedGroup,groupEventCode);
+        auto groupMacro=groupEventLayout;groupMacro.replace("[Event Procedure]","NotAnEventProcedure");refused(groupMacro,groupEventCode);
+        assert(query.exec("SELECT count(*) FROM native_group_print")&&query.next()&&query.value(0).toInt()==4);query.finish();
+        assert(groupEvents.close()&&groupNormal.close());
+
         // Format runs before pagination and removes the entire band; Print
         // runs only on retained bands, leaving space when it cancels.
         assert(query.exec("UPDATE native_print_rows SET name='FORMAT_SKIP' WHERE id=2"));

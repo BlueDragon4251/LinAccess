@@ -259,3 +259,37 @@ PDF. The real print dialog refuses a selected-page slice run without
 replacing the existing PDF and accepts two collated copies (six pages,
 exactly two copies of each retained marker). This is native Linux output
 evidence, not a complete Access 11 pagination or page-range oracle.
+
+## Bounded actual grouped header/footer Print callbacks
+
+Access 2003's [Print event reference](https://learn.microsoft.com/en-us/previous-versions/office/aa211447(v=office.11))
+specifies that the group header receives the group's first detail record
+and the footer receives its last detail record. Imported named group
+sections now retain their actual OnPrint event binding. The renderer
+validates each event section against explicit group-level metadata, actual
+sorted half-open group ranges and the already-planned fixed band.
+The real named VBA handler executes with the appropriate typed source row,
+PrintCount=1, Page and Pages; a true Cancel suppresses that band's recorded
+drawing without reclaiming its reserved space. Group callbacks only run
+for included output pages. The original source rows and active record are
+restored after rendering.
+
+The first group scope is separate from detail callbacks. It admits the
+actual named group Print procedures in the original module, uniquely
+bound source-field names, and the closed Cancel grammar; no calculated
+control aliases, CurrentRecord inference, dynamic appearance, layout
+growth/shrink, running sums, HideDuplicates, repeated headers or split
+detail sections. Missing grouping metadata, unbound/malformed section
+names and other unsupported events refuse before output. Existing
+ungrouped detail callback behavior is unchanged.
+
+A real two-group report with interleaved original data independently
+verifies the sorted first/last rows: the first group header and the
+second group footer are canceled by conditions involving their actual
+source row. Baseline and actual PDF text/positions prove that all detail
+markers and retained bands stay at the same vertical positions. Repeat
+render preserves the source and current row. Missing grouping interval,
+repeated header, appearance mutation, unproven control alias, unnamed
+section and macro binding all preserve previous PDF output on refusal.
+Native Linux evidence does not establish full Windows Access 11
+group-event ordering or recover missing original grouping metadata.
