@@ -60,4 +60,23 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY
 echo "Exact-source report verification exit status: $status"
-exit "$status"
+# Independently exercise the actual matching-source form and its synthetic
+# authenticated variants; do not skip this diagnostic when the report fails.
+cashstatus=0
+QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 360 "$build/linaccess_access_layout_tests" "$work/payload/database-002/bridge" "$work/payload/database-002/Kassa_CSE_V2.0.mdb" --cash-float-only >"$work/cash-test.log" 2>&1 || cashstatus=$?
+python3 - "$work/cash-test.log" <<'PY_CASH'
+import pathlib,re,sys
+for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
+    line=line.strip()
+    if line in (
+        'Original cash-float InputBox: actual cancellation, unchanged cash/invoice/basket rows and restored focus verified.',
+        'Synthetic-authentication cash-float test: positive and negative exact Currency bookings, actual two dialogs, journal/invoice/header writes and rollback verified.',
+        'Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.'):
+        print(line)
+    if re.fullmatch(r'(?:Original InputBox cancel|Synthetic cash-float path): status=[0-9]+, error=[0-9]+, line=[0-9]+, dialogs=[0-9]+, unexpected=[01]',line):print(line)
+    match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
+    if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
+PY_CASH
+echo "Exact-source cash-float verification exit status: $cashstatus"
+if [[ $status != 0 ]]; then exit "$status"; fi
+exit "$cashstatus"

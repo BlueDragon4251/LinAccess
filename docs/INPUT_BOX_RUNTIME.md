@@ -41,8 +41,25 @@ pre/post stored row digests of the four cash/invoice/basket tables, and focus
 returned to Andere. It does not open the second dialog or certify the positive
 authentication/cash-float branch. No original password or credential was
 printed, copied into a test, or used as a dialog test value. The historical
-Bridge/MDB snapshots have different source hashes; this is not an exact-source
-Access 11 reference result.
+Bridge/MDB snapshots have different source hashes; that historical regression
+is not an Access 11 reference result. A second independent diagnostic now
+imports all 29 tables from the user's pinned, hash-verified matching Access 11
+handoff and the matching original form, VBA, and dependencies. On that exact
+source the original Cancel branch also completes without any saved row change.
+
+For the positive workflow, two actual native InputBox dialogs are exercised
+with an explicitly synthetic authentication token. Only the authentication
+comparison in an in-memory copy of the handler is replaced; no original
+credential is supplied or disclosed. The unchanged remaining business logic
+produces one invoice detail, one matching header, and two journal entries on
+each of positive and negative four-decimal Currency amounts. Tests verify the
+article/address/transaction mapping, actual signed amounts, linked invoice
+number, separator Nulls, basket row count, final focus and exact database-row
+digest after rollback. Both the historical and matching-source test projects
+are disposable; the exact handoff source bytes remain unchanged. This is native
+execution with synthetic authentication, not certification of the original
+credential check or of Access 11 behavior. The exact-source diagnostic runs
+independently of the report verification in CI; both must pass.
 
 Core and real modal GUI regressions exercise out-of-order named expressions,
 Prompt-only statement and positional Call forms, discarded OK/Cancel values

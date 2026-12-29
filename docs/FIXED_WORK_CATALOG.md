@@ -165,7 +165,7 @@ keine Tests oder Teilpunkte allein zur Erhöhung einer Fortschrittszahl anlegen.
 - [x] **F127** — Per-module Option Compare for relational strings; native Qt folding and explicit generic-host non-ASCII limits; original table-existence case failure fixed.
 - [x] **F131** — Native OpenForm continuation with persistent target, same-project unique instance reuse, canonical catalog Name, actual continuing Forms writes/save; imported Modal blocks UI without blocking VBA (OPEN_FORM_RUNTIME.md).
 - [x] **F156** — Native InputBox/InputBox$ expression results, optional positional slots, cancellation and text limits; shared dialog in both GUI hosts, actual bound SQL/paste/IME regression in the imported-layout host, explicit unsupported no-GUI/Windows Help contexts.
-- [ ] **F157** — Original InputBox procedure end-to-end with synthetic credential records; named/statement arguments, Windows Help and Access 2003 rendering oracle.
+- [ ] **F157** — Original InputBox Cancel and synthetic-authentication positive/negative cash-float workflow verified with exact-source Kassa test data: [scope](INPUT_BOX_RUNTIME.md). Original credential check, additional named Call compiler behavior, Windows Help/Access 2003 rendering oracle remain open.
 - [ ] **F164** — Full Eval grammar, function resolution/coercion and Access 2003 oracle.
 - [x] **F165** — Read-only native ComboBox ListCount with actual lazy row-source loading, preserved selection/Dirty state and VBA-to-SQL/Requery regression.
 - [x] **F187** — Original clock Timer handler through its original binding on a prepared project copy; two timestamps independently checked (not full startup).

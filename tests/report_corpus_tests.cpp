@@ -18,6 +18,7 @@
 #include "vba_source_codec.hpp"
 #include "vba_analyzer.hpp"
 #include "vba_qt_value.hpp"
+#include "vba_currency.hpp"
 #include "native_send_keys.hpp"
 #include "native_report_metadata.hpp"
 #include <QAction>
@@ -131,6 +132,76 @@ CashSnapshot cashSnapshot(QSqlDatabase db) {
     assert(check.exec("SELECT (SELECT COUNT(*) FROM tblJournal),"
                       "(SELECT COUNT(*) FROM tblRechnungenDetails),(SELECT COUNT(*) FROM tblRechnungskopf)") && check.next());
     return {check.value(0).toLongLong(),check.value(1).toLongLong(),check.value(2).toLongLong()};
+}
+
+QByteArray cashRowDigest(QSqlDatabase db) {
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for(const auto* name:{"tblJournal","tblRechnungenDetails","tblRechnungskopf","tblBon"}) {
+        QSqlQuery values(db);assert(values.exec("SELECT rowid,* FROM ["+QString(name)+"] ORDER BY rowid"));
+        while(values.next()) {QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<qint32(values.record().count());for(int i=0;i<values.record().count();++i)stream<<values.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(bytes);}
+        assert(!values.lastError().isValid());hash.addData(QByteArray(name));
+    }
+    return hash.result();
+}
+void verifyOriginalCashFloatCancel(QSqlDatabase db,AccessFormPreview& initialized,const QByteArray& code) {
+    const auto sourceText=linaccess::decodeVbaSource(code);
+    const QRegularExpression guarded(R"re(Private\s+Sub\s+Vorgabe_Click\(\)[\s\S]*?If\s+InputBox\("[^"]*"\)\s*=\s*"[^"]+"\s+Then)re",QRegularExpression::CaseInsensitiveOption);
+    assert(guarded.match(sourceText).hasMatch());
+    const auto before=cashRowDigest(db);int dialogs=0;bool unexpected=false;
+    QTimer cancel;QObject::connect(&cancel,&QTimer::timeout,&initialized,[&] {
+        auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!modal||modal==&initialized)return;
+        if(modal->objectName()!="access-input-box"){unexpected=true;modal->reject();return;}
+        ++dialogs;auto* button=modal->findChild<QPushButton*>("access-input-box-cancel");assert(button);button->click();
+    });
+    QApplication::setActiveWindow(&initialized);cancel.start(1);std::vector<linaccess::VbaValue> args;
+    const auto canceled=initialized.executeProcedure("Vorgabe_Click",args);cancel.stop();
+    if(canceled.status!=linaccess::VbaExecutionStatus::Completed||dialogs!=1||unexpected)
+        std::cerr<<"Original InputBox cancel: status="<<static_cast<int>(canceled.status)<<", error="<<canceled.errorNumber<<", line="<<canceled.line<<", dialogs="<<dialogs<<", unexpected="<<unexpected<<'\n';
+    assert(canceled.status==linaccess::VbaExecutionStatus::Completed&&dialogs==1&&!unexpected&&cashRowDigest(db)==before);
+    auto* target=initialized.findChild<QLineEdit*>("access-control-Andere");assert(target&&initialized.focusWidget()==target);
+    std::cout<<"Original cash-float InputBox: actual cancellation, unchanged cash/invoice/basket rows and restored focus verified.\n";
+}
+void verifySyntheticCashFloat(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
+    // Replace only the original authentication comparison in an in-memory
+    // test variant. Never read or copy the original credential into a test
+    // input; the hash-checked original source file and its cancel test stay intact.
+    auto synthetic=linaccess::decodeVbaSource(code);
+    const QRegularExpression gate(R"re(Private\s+Sub\s+Vorgabe_Click\(\)[\s\S]*?If\s+InputBox\("[^"]*"\)\s*=\s*("[^"]+")\s+Then)re",QRegularExpression::CaseInsensitiveOption);
+    const auto match=gate.match(synthetic);assert(match.hasMatch()&&match.capturedLength(1)>2);
+    const QString token="LinAccess-float-test-only";synthetic.replace(match.capturedStart(1),match.capturedLength(1),'"'+token+'"');
+    for(const qint64 delta:{12345LL,-23456LL}) {
+        const auto initial=cashRowDigest(db);QSqlQuery guard(db);assert(guard.exec("SAVEPOINT synthetic_cash_float"));guard.finish();
+        {
+            QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
+            AccessFormPreview form(formName,definition,synthetic.toUtf8(),db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+            const auto open=form.eventResult("OnOpen"),load=form.eventResult("OnLoad");assert(open&&open->status==linaccess::VbaExecutionStatus::Completed&&load&&load->status==linaccess::VbaExecutionStatus::Completed);
+            const auto model=makePreviewFormObject(form);const auto cash=model->item("Kasse");assert(cash.kind!=linaccess::VbaValue::Kind::Error);
+            const auto base=cash.kind==linaccess::VbaValue::Kind::Null?0:linaccess::convertCurrency(cash).currencyUnits;
+            const auto requested=linaccess::currencyBinary("+",linaccess::VbaValue::currency(base),linaccess::VbaValue::currency(delta));
+            const auto next=model->item("nextReNr");assert(next.kind!=linaccess::VbaValue::Kind::Null&&next.kind!=linaccess::VbaValue::Kind::Error);const auto number=next.asNumber();
+            const auto before=cashSnapshot(db);QSqlQuery check(db);assert(check.exec("SELECT COUNT(*) FROM tblBon")&&check.next());const auto basket=check.value(0).toLongLong();check.finish();
+            int dialogs=0;bool unexpected=false;QTimer respond;QObject::connect(&respond,&QTimer::timeout,&form,[&] {
+                auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!modal||modal==&form)return;
+                if(modal->objectName()!="access-input-box"||dialogs>=2){unexpected=true;modal->reject();return;}
+                auto* input=modal->findChild<QLineEdit*>("access-input-box-editor");auto* button=modal->findChild<QPushButton*>("access-input-box-ok");assert(input&&button);
+                input->setText(dialogs++==0?token:QString::fromStdString(requested.asText()));button->click();
+            });
+            respond.start(1);std::vector<linaccess::VbaValue> args;const auto result=form.executeProcedure("Vorgabe_Click",args);respond.stop();
+            if(result.status!=linaccess::VbaExecutionStatus::Completed||dialogs!=2||unexpected)std::cerr<<"Synthetic cash-float path: status="<<static_cast<int>(result.status)<<", error="<<result.errorNumber<<", line="<<result.line<<", dialogs="<<dialogs<<", unexpected="<<unexpected<<'\n';
+            assert(result.status==linaccess::VbaExecutionStatus::Completed&&dialogs==2&&!unexpected);
+            const auto after=cashSnapshot(db);assert(after.journal==before.journal+2&&after.details==before.details+1&&after.headers==before.headers+1);
+            const auto ticks=[&](int column){const auto value=check.value(column);assert(value.userType()==QMetaType::LongLong&&value.toLongLong()==delta);};
+            const int address=delta>0?4:3;const qint64 article=delta>0?99999999:99999998;
+            assert(check.exec("SELECT Preis,Summe,Menge,ReNr,ArtikelNr,Adressen_ID,Bezeichnung FROM tblRechnungenDetails ORDER BY rowid DESC LIMIT 1")&&check.next());ticks(0);ticks(1);assert(check.value(2).toDouble()==1&&check.value(3).toDouble()==number&&check.value(4).toLongLong()==article&&check.value(5).toInt()==address&&check.value(6).toString()=="Geldentnahme/Geldeinlage");check.finish();
+            assert(check.exec("SELECT Preis,Summe,Menge,ReNr,ArtikelNr,Adressen_ID,BuTyp,Bezeichnung,Datum FROM (SELECT rowid,* FROM tblJournal ORDER BY rowid DESC LIMIT 2) ORDER BY rowid")&&check.next());ticks(0);ticks(1);assert(check.value(2).toDouble()==1&&check.value(3).toDouble()==number&&check.value(4).toLongLong()==article&&check.value(5).toInt()==address&&check.value(6).toInt()==7&&check.value(7).toString()=="Geldentnahme/Geldeinlage"&&!check.value(8).isNull());
+            assert(check.next()&&check.value(7).toString()=="-----");for(int i:{0,1,2,3,4,5,6,8})assert(check.value(i).isNull());assert(!check.next());check.finish();
+            assert(check.exec("SELECT Summe,gegeben,[zurück],Adressen_ID,BuTyp,ReNr,Datum FROM tblRechnungskopf ORDER BY rowid DESC LIMIT 1")&&check.next());ticks(0);assert(check.value(1).toDouble()==0&&std::abs(check.value(2).toDouble()-delta/10000.0)<1e-12&&check.value(3).toInt()==address&&check.value(4).toInt()==10&&check.value(5).toDouble()==number&&!check.value(6).isNull());check.finish();
+            assert(check.exec("SELECT COUNT(*) FROM tblBon")&&check.next()&&check.value(0).toLongLong()==basket);check.finish();
+            auto* target=form.findChild<QLineEdit*>("access-control-Andere");assert(target&&form.focusWidget()==target);assert(form.close());
+        }
+        assert(guard.exec("ROLLBACK TO synthetic_cash_float")&&guard.exec("RELEASE synthetic_cash_float"));guard.finish();assert(cashRowDigest(db)==initial);
+    }
+    std::cout<<"Synthetic-authentication cash-float test: positive and negative exact Currency bookings, actual two dialogs, journal/invoice/header writes and rollback verified.\n";
 }
 
 void verifyOriginalCashPayment(QSqlDatabase db,AccessFormPreview& form,const CashSnapshot& before) {
@@ -1007,6 +1078,35 @@ void testReceiptMetadataOnly(const QDir& directory,const QJsonArray& objects,con
     db.close();
 }
 
+void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
+    // Exact user-selected Access 11 handoff. Keep this independent of the
+    // historical corpus's snapshot-specific state and expected row counts.
+    const QByteArray expected="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102";
+    {QFile input(mdb);assert(input.open(QIODevice::ReadOnly));QCryptographicHash hash(QCryptographicHash::Sha256);assert(hash.addData(&input)&&hash.result().toHex()==expected);}
+    QTemporaryDir temporary;assert(temporary.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","exact-cash-float");db.setDatabaseName(temporary.filePath("copy.linaccess"));assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));assert(linaccess::importAccessDatabase(db,mdb)==29);
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,status TEXT,format TEXT,source_sha256 TEXT)"));
+    QByteArray definition,code;const QString formName="frmRegistrierkasse";
+    for(const auto& item:objects){const auto artifact=item.toObject();const auto kind=artifact["kind"].toString(),name=artifact["name"].toString();
+        if(kind!="query"&&kind!="form"&&kind!="report"&&kind!="vba"&&kind!="macro"&&kind!="report_metadata"&&kind!="query_metadata")continue;
+        QFile input(directory.filePath(artifact["file"].toString()));assert(input.open(QIODevice::ReadOnly));const auto bytes=input.readAll();assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
+        if(kind=="form"&&name==formName)definition=bytes;
+        if(kind=="vba"&&name=="Form_"+formName){assert(artifact["sha256"].toString()=="6e8e0a0e41e1a1768cff4a0b79a07205c7b0f799eb8b465af5397843ce048ed8");code=bytes;}
+        assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();
+    }
+    assert(!definition.isEmpty()&&!code.isEmpty()&&linaccess::installAccessQueryViews(db)>0);
+    const auto original=cashRowDigest(db);assert(db.transaction());
+    {
+        QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
+        AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+        const auto opened=form.eventResult("OnOpen"),loaded=form.eventResult("OnLoad");assert(opened&&opened->status==linaccess::VbaExecutionStatus::Completed&&loaded&&loaded->status==linaccess::VbaExecutionStatus::Completed);
+        verifyOriginalCashFloatCancel(db,form,code);assert(form.close());
+    }
+    assert(db.rollback()&&cashRowDigest(db)==original);assert(db.transaction());
+    verifySyntheticCashFloat(db,formName,definition,code);assert(db.rollback()&&cashRowDigest(db)==original);
+    std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
+}
+
 void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     QTimer acknowledge;
     QObject::connect(&acknowledge,&QTimer::timeout,[] {
@@ -1576,37 +1676,7 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             std::cout<<"Original cash payment: button click, six journal entries, one invoice line, one header, cleared basket and rollback verified.\n";
             std::cout<<"Three original keyboard sale scenarios verified with the recovered MoveSize macro and both signs, then rolled back.\n";
             std::cout<<"Original With/GoToControl/SendKeys handlers: "<<keyboardHandlers<<", independent plain-text checks: "<<plainTextChecks<<", subsequent unresolved SQL workflow errors: "<<sourceWorkflowFailures<<'\n';
-            // The original cash-float handler has a nonempty authentication
-            // comparison. Exercise only its real cancel path; no credential
-            // or prompt contents are copied into the test or logged. Retain
-            // the actual initialized form, subforms and original SQL sources.
-            {
-                const auto sourceText=linaccess::decodeVbaSource(code);
-                const QRegularExpression guarded(R"re(Private\s+Sub\s+Vorgabe_Click\(\)[\s\S]*?If\s+InputBox\("[^"]*"\)\s*=\s*"[^"]+"\s+Then)re",QRegularExpression::CaseInsensitiveOption);
-                assert(guarded.match(sourceText).hasMatch());
-                const auto state=[&] {
-                    QCryptographicHash hash(QCryptographicHash::Sha256);
-                    for(const auto* name:{"tblJournal","tblRechnungenDetails","tblRechnungskopf","tblBon"}) {
-                        QSqlQuery values(db);assert(values.exec("SELECT rowid,* FROM ["+QString(name)+"] ORDER BY rowid"));
-                        while(values.next()) {QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<qint32(values.record().count());for(int i=0;i<values.record().count();++i)stream<<values.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(bytes);}
-                        assert(!values.lastError().isValid());hash.addData(QByteArray(name));
-                    }
-                    return hash.result();
-                };
-                const auto before=state();int dialogs=0;bool unexpected=false;
-                QTimer cancel;QObject::connect(&cancel,&QTimer::timeout,&initialized,[&] {
-                    auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!modal||modal==&initialized)return;
-                    if(modal->objectName()!="access-input-box"){unexpected=true;modal->reject();return;}
-                    ++dialogs;auto* button=modal->findChild<QPushButton*>("access-input-box-cancel");assert(button);button->click();
-                });
-                QApplication::setActiveWindow(&initialized);cancel.start(1);std::vector<linaccess::VbaValue> args;
-                const auto canceled=initialized.executeProcedure("Vorgabe_Click",args);cancel.stop();
-                if(canceled.status!=linaccess::VbaExecutionStatus::Completed||dialogs!=1||unexpected)
-                    std::cerr<<"Original InputBox cancel: status="<<static_cast<int>(canceled.status)<<", error="<<canceled.errorNumber<<", line="<<canceled.line<<", dialogs="<<dialogs<<", unexpected="<<unexpected<<'\n';
-                assert(canceled.status==linaccess::VbaExecutionStatus::Completed&&dialogs==1&&!unexpected&&state()==before);
-                auto* target=controlInDocument(initialized,"Andere");assert(target&&initialized.focusWidget()==target);
-                std::cout<<"Original cash-float InputBox: actual cancellation, unchanged cash/invoice/basket rows and restored focus verified.\n";
-            }
+            verifyOriginalCashFloatCancel(db,initialized,code);
             // Execute the unchanged four-position wizard handler, rather than
             // deriving execution success from syntax recognition.
             QString originalOpenProcedure,targetName; bool targetModal=false;
@@ -1644,6 +1714,7 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             std::cout<<"Complex original Form_Load completed; independently verified control Tags: "<<tags<<", available subforms: "<<subforms<<", calculated controls: "<<calculated<<", calculation error values: "<<calculationErrors<<'\n';
             ++completedInitializers;
         }
+        verifySyntheticCashFloat(db,formName,definition,code);
         assert(db.rollback());
     }
     assert(completedInitializers==1);

@@ -59,6 +59,7 @@ void testReportEvents();
 void testReportCorpus(const QDir&,const QJsonArray&,const QString&);
 void testReceiptSearchOnly(const QDir&,const QJsonArray&,const QString&);
 void testReceiptMetadataOnly(const QDir&,const QJsonArray&,const QString&);
+void testCashFloatOnly(const QDir&,const QJsonArray&,const QString&);
 void testOriginalControls(const QDir&,const QJsonArray&);
 void testOriginalAsciiKeyPress(const QDir&,const QJsonArray&);
 
@@ -69,6 +70,10 @@ int main(int argc, char** argv) {
     QFile manifest(directory.filePath("manifest.json"));
     assert(manifest.open(QIODevice::ReadOnly));
     const auto objects = QJsonDocument::fromJson(manifest.readAll()).object().value("objects").toArray();
+    if(argc==4&&QString::fromLocal8Bit(argv[3])=="--cash-float-only"){
+        testCashFloatOnly(directory,objects,QString::fromLocal8Bit(argv[2]));
+        return 0;
+    }
     if(argc==4&&QString::fromLocal8Bit(argv[3])=="--receipt-search-only"){
         testReceiptSearchOnly(directory,objects,QString::fromLocal8Bit(argv[2]));
         return 0;
