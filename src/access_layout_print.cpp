@@ -86,10 +86,10 @@ private:
     std::shared_ptr<ReportPrintReadObject> row_;
     QMap<QString,linaccess::VbaValue> values_;
 };
-bool closedPrintExpression(const QString& expression,const QSet<QString>& names) {
+bool closedPrintExpression(const QString& expression,const QSet<QString>& names,bool format) {
     if(expression.trimmed().isEmpty()||expression.size()>2048)return false;
     static const QRegularExpression token(R"lex(\G(?:\s+|("(?:[^"]|"")*")|(\[(?:[^\]]|\]\])+\])|([A-Za-z_][A-Za-z0-9_]*)|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|<>|<=|>=|[=<>+*/\^&!.,()\-]) )lex",QRegularExpression::ExtendedPatternSyntaxOption);
-    static const QSet<QString> keywords{"cancel","printcount","me","page","pages","currentrecord","true","false","null","empty","and","or","not","xor","mod","isnull","isempty","nz","abs","len","ucase","lcase","trim","cdec","ccur","cint","clng"};
+    static const QSet<QString> keywords{"cancel","me","currentrecord","true","false","null","empty","and","or","not","xor","mod","isnull","isempty","nz","abs","len","ucase","lcase","trim","cdec","ccur","cint","clng"};
     qsizetype at=0;int count=0;
     while(at<expression.size()){
         const auto match=token.match(expression,at);if(!match.hasMatch()||match.capturedStart()!=at||match.capturedEnd()<=at||++count>512)return false;
@@ -98,7 +98,8 @@ bool closedPrintExpression(const QString& expression,const QSet<QString>& names)
             if(!names.contains(field))return false;auto after=match.capturedEnd();while(after<expression.size()&&expression[after].isSpace())++after;if(after<expression.size()&&expression[after]=='(')return false;
         }
         if(!match.captured(3).isEmpty()){
-            const auto word=match.captured(3).toCaseFolded();if(!keywords.contains(word)&&!names.contains(word))return false;
+            const auto word=match.captured(3).toCaseFolded();const bool eventIdentifier=format?word=="formatcount":(word=="printcount"||word=="page"||word=="pages");
+            if(!eventIdentifier&&!keywords.contains(word)&&!names.contains(word))return false;
             // Do not turn a field identifier into an arbitrary function call.
             static const QSet<QString> pureCalls{"isnull","isempty","nz","abs","len","ucase","lcase","trim","cdec","ccur","cint","clng"};
             auto after=match.capturedEnd();while(after<expression.size()&&expression[after].isSpace())++after;
@@ -108,29 +109,39 @@ bool closedPrintExpression(const QString& expression,const QSet<QString>& names)
     }
     return true;
 }
-bool closedDetailPrintProcedure(const QString& module,const QString& handler,const QSet<QString>& names) {
+bool closedDetailProcedures(const QString& module,const QString& printHandler,const QString& formatHandler,const QSet<QString>& names) {
     if(module.size()>16384||module.contains(QChar(0)))return false;
-    if(!QRegularExpression("^[A-Za-z_][A-Za-z0-9_]*$").match(handler).hasMatch())return false;
     const auto flags=QRegularExpression::CaseInsensitiveOption;
-    const QRegularExpression header(QStringLiteral(R"(^(?:Private\s+|Public\s+)?Sub\s+)")+QRegularExpression::escape(handler)+
-        QStringLiteral(R"(\s*\(\s*(?:ByRef\s+)?Cancel\s+As\s+Integer\s*,\s*(?:(?:ByRef|ByVal)\s+)?PrintCount\s+As\s+Integer\s*\)$)"),flags);
+    const auto header=[&](const QString& handler,const QString& countName){
+        return QRegularExpression(QStringLiteral(R"(^(?:Private\s+|Public\s+)?Sub\s+)")+QRegularExpression::escape(handler)+
+            QStringLiteral(R"(\s*\(\s*(?:ByRef\s+)?Cancel\s+As\s+Integer\s*,\s*(?:(?:ByRef|ByVal)\s+)?)")+countName+
+            QStringLiteral(R"(\s+As\s+Integer\s*\)$)"),flags);
+    };
+    for(const auto& handler:{printHandler,formatHandler})
+        if(!handler.isEmpty()&&!QRegularExpression("^[A-Za-z_][A-Za-z0-9_]*$").match(handler).hasMatch())return false;
+    const auto printHeader=header(printHandler,"PrintCount"),formatHeader=header(formatHandler,"FormatCount");
     static const QRegularExpression option(R"( ^Option\s+(?:Explicit|Compare\s+(?:Database|Binary|Text))$ )",flags|QRegularExpression::ExtendedPatternSyntaxOption);
     static const QRegularExpression attribute(R"attr(^Attribute\s+VB_Name\s*=\s*"[^"]*"$)attr",flags);
     static const QRegularExpression assignment(R"(^Cancel\s*=\s*(.+)$)",flags);
     static const QRegularExpression conditional(R"(^(?:If|ElseIf)\s+(.+)\s+Then\s*(.*)$)",flags);
-    bool began=false,ended=false;int count=0;
+    bool active=false,format=false,printed=false,formatted=false;int count=0;
     for(auto line:module.split('\n')){
         line=line.trimmed();if(line.isEmpty()||line.startsWith(QChar(39)))continue;
-        if(++count>128||ended)return false;
-        if(!began){if(option.match(line).hasMatch()||attribute.match(line).hasMatch())continue;if(!header.match(line).hasMatch())return false;began=true;continue;}
-        if(line.compare("End Sub",Qt::CaseInsensitive)==0){ended=true;continue;}
+        if(++count>128)return false;
+        if(!active){
+            if(!printed&&!formatted&&(option.match(line).hasMatch()||attribute.match(line).hasMatch()))continue;
+            if(!printHandler.isEmpty()&&!printed&&printHeader.match(line).hasMatch()){active=true;format=false;continue;}
+            if(!formatHandler.isEmpty()&&!formatted&&formatHeader.match(line).hasMatch()){active=true;format=true;continue;}
+            return false;
+        }
+        if(line.compare("End Sub",Qt::CaseInsensitive)==0){active=false;if(format)formatted=true;else printed=true;continue;}
         if(line.compare("Else",Qt::CaseInsensitive)==0||line.compare("End If",Qt::CaseInsensitive)==0||line.compare("Exit Sub",Qt::CaseInsensitive)==0)continue;
-        const auto assign=assignment.match(line);if(assign.hasMatch()){if(!closedPrintExpression(assign.captured(1),names))return false;continue;}
-        const auto condition=conditional.match(line);if(!condition.hasMatch()||!closedPrintExpression(condition.captured(1),names))return false;
+        const auto assign=assignment.match(line);if(assign.hasMatch()){if(!closedPrintExpression(assign.captured(1),names,format))return false;continue;}
+        const auto condition=conditional.match(line);if(!condition.hasMatch()||!closedPrintExpression(condition.captured(1),names,format))return false;
         const auto action=condition.captured(2).trimmed();
-        if(!action.isEmpty()){const auto local=assignment.match(action);if(!local.hasMatch()||!closedPrintExpression(local.captured(1),names))return false;}
+        if(!action.isEmpty()){const auto local=assignment.match(action);if(!local.hasMatch()||!closedPrintExpression(local.captured(1),names,format))return false;}
     }
-    return began&&ended;
+    return !active&&printed==!printHandler.isEmpty()&&formatted==!formatHandler.isEmpty();
 }
 
 QString missingReportGroupSettings(const linaccess::AccessFormLayout& layout) {
@@ -470,16 +481,19 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     for(const auto& limitation:layout_.reportPrintLimitations)
         if(grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection")) return false;
     const bool detailPrint=!layout_.reportDetailPrintBinding.trimmed().isEmpty();
-    QString printHandler;QMap<QString,int> printFields;
-    const auto printFailure=[&](const QString& detail){setProperty("la_report_output_error",QString("Detail-Print-Ereignis: ")+detail);return false;};
-    if(detailPrint){
-        if(layout_.reportDetailPrintBinding.trimmed().compare("[Event Procedure]",Qt::CaseInsensitive)!=0||
+    const bool detailFormat=!layout_.reportDetailFormatBinding.trimmed().isEmpty();
+    QString printHandler,formatHandler;QMap<QString,int> printFields;
+    const auto printFailure=[&](const QString& detail){setProperty("la_report_output_error",QString("Detail-Format/Print-Ereignis: ")+detail);return false;};
+    if(detailPrint||detailFormat){
+        if((detailPrint&&layout_.reportDetailPrintBinding.trimmed().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)||
+           (detailFormat&&layout_.reportDetailFormatBinding.trimmed().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)||
            !grouping->levels.isEmpty()||layout_.sectionCanGrow.value("Section")||layout_.sectionCanShrink.value("Section"))
             return printFailure("Nur eine feste, ungruppierte Detail-Ereignisprozedur wird unterstützt.");
         const auto sectionName=layout_.sectionNames.value("Section");
         if(sectionName.isEmpty())return printFailure("Der tatsächliche Abschnittsname fehlt.");
-        printHandler=sectionName+"_Print";
-        const QSet<QString> reserved{"cancel","printcount","page","pages","currentrecord","me"};
+        if(detailPrint)printHandler=sectionName+"_Print";
+        if(detailFormat)formatHandler=sectionName+"_Format";
+        const QSet<QString> reserved{"cancel","printcount","formatcount","page","pages","currentrecord","me"};
         for(int i=0;i<dataColumns_.size();++i){
             const auto key=dataColumns_[i].toCaseFolded();
             if(key.isEmpty()||reserved.contains(key)||printFields.contains(key))return printFailure("Mehrdeutige Feldnamen.");
@@ -496,7 +510,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             printFields.insert(key,position);
         }
         QSet<QString> names;for(auto it=printFields.cbegin();it!=printFields.cend();++it)names.insert(it.key());
-        if(!closedDetailPrintProcedure(vba_,printHandler,names))return printFailure("Nur eine lesende Cancel-Prozedur mit PrintCount und Datensatzwerten wird unterstützt.");
+        if(!closedDetailProcedures(vba_,printHandler,formatHandler,names))return printFailure("Nur lesende Cancel-Prozeduren mit FormatCount/PrintCount und Datensatzwerten werden unterstützt.");
     }
 
     auto* canvas=findChild<QWidget*>("access-form-canvas");
@@ -751,6 +765,29 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if(detail+extra<0)return false;detailHeights[row]=detail+extra;
         }
     }
+    const auto cancelDetail=[&](int row,bool format,int pageNumber,int pageCount)->bool{
+        QMap<QString,linaccess::VbaValue> values;
+        for(auto it=printFields.cbegin();it!=printFields.cend();++it)
+            values.insert(it.key(),linaccess::qtFieldValue(recordRows_.at(row).at(it.value()),runningColumnTypes.value(it.value())));
+        if(!format){values.insert("page",linaccess::VbaValue::integer(pageNumber));values.insert("pages",linaccess::VbaValue::integer(pageCount));}
+        values.insert("currentrecord",linaccess::VbaValue::longInteger(row+1));
+        values.insert(format?"formatcount":"printcount",linaccess::VbaValue::integer(1));
+        ReportPrintReadHost host(std::move(values));
+        std::vector<linaccess::VbaValue> args{linaccess::VbaValue::integer(0),linaccess::VbaValue::integer(1)};
+        const auto result=linaccess::executeVbaProcedureWithArguments(vba_.toUtf8().toStdString(),(format?formatHandler:printHandler).toStdString(),host,args);
+        if(result.status!=linaccess::VbaExecutionStatus::Completed)throw std::runtime_error(result.explanation);
+        return args[0].truthy();
+    };
+    if(detailFormat){
+        // Prove no retreat or second formatting pass is needed even before
+        // applying Cancel. Unlike Print, Format cancellation consumes no height.
+        const qint64 originalHeight=qint64(detail)*recordRows_.size()+header+footer+height("FormHeader")+height("FormFooter");
+        if(!outputDetail||detail<=0||originalHeight>pageHeight||separateFooter||
+           layout_.detailForceNewPage||layout_.reportHeaderForceNewPage||layout_.reportFooterForceNewPage||!calculated.isEmpty())
+            return printFailure("Format benötigt einen festen einseitigen Bericht ohne Seitenumbrüche oder berechnete Steuerelemente.");
+        try{for(int row=0;row<recordRows_.size();++row)if(cancelDetail(row,true,0,0))detailHeights[row]=0;}
+        catch(const std::exception& error){return printFailure(QString::fromUtf8(error.what()));}
+    }
     const auto applyGrowth=[&](int row) {
         for(const auto& control:layout_.controls) {
             if(control.section!="Section") continue;
@@ -964,16 +1001,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         for(const auto& control:layout_.controls) if(control.section==band.section) {const auto widget=controls_.value(control.name.toCaseFolded());if(widget && widget->property("la_format_error").toInt()) return false;}
         if(detailPrint&&band.section=="Section"&&band.record>0&&band.page>=first&&band.page<=last){
             try{
-                QMap<QString,linaccess::VbaValue> values;
-                for(auto it=printFields.cbegin();it!=printFields.cend();++it)
-                    values.insert(it.key(),linaccess::qtFieldValue(recordRows_.at(band.record-1).at(it.value()),runningColumnTypes.value(it.value())));
-                values.insert("page",linaccess::VbaValue::integer(band.page));values.insert("pages",linaccess::VbaValue::integer(pageNumber));
-                values.insert("currentrecord",linaccess::VbaValue::longInteger(band.record));values.insert("printcount",linaccess::VbaValue::integer(1));
-                ReportPrintReadHost host(std::move(values));
-                std::vector<linaccess::VbaValue> args{linaccess::VbaValue::integer(0),linaccess::VbaValue::integer(1)};
-                const auto result=linaccess::executeVbaProcedureWithArguments(vba_.toUtf8().toStdString(),printHandler.toStdString(),host,args);
-                if(result.status!=linaccess::VbaExecutionStatus::Completed)return printFailure(QString::fromStdString(result.explanation));
-                if(args[0].truthy()){band.cancelled=true;continue;}
+                if(cancelDetail(band.record-1,false,band.page,pageNumber)){band.cancelled=true;continue;}
             }catch(const std::exception& error){return printFailure(QString::fromUtf8(error.what()));}
         }
         const int offset=qRound(layout_.sectionOffsets.value(band.section)/15.0)+band.slice;

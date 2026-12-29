@@ -219,7 +219,9 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         const auto current = stack.back();
         if (form.kind==AccessDocumentKind::Report) {
             const bool detailPrint=key=="OnPrint"&&!value.isEmpty()&&current.type=="Section"&&current.section=="Section"&&current.control<0&&current.breakSection<0&&form.reportDetailPrintBinding.isEmpty();
+            const bool detailFormat=key=="OnFormat"&&!value.isEmpty()&&current.type=="Section"&&current.section=="Section"&&current.control<0&&current.breakSection<0&&form.reportDetailFormatBinding.isEmpty();
             if(detailPrint)form.reportDetailPrintBinding=value;
+            if(detailFormat)form.reportDetailFormatBinding=value;
             if(current.type.compare("BreakLevel",Qt::CaseInsensitive)==0 && key=="ControlSource" && !value.trimmed().isEmpty())
                 form.reportPrintLimitations.append("BreakLevel");
             if ((((key=="CanShrink" && current.type!="Section" && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0))) || (key=="RepeatSection" && !(current.breakSection>=0 && current.type=="BreakHeader"))
@@ -228,7 +230,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                     && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0)))
                 || ((key=="RunningSum" && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0))) && value!="0")
                 || ((key=="ForceNewPage" && current.type!="Section" && current.type!="FormHeader" && current.type!="FormFooter" && current.breakSection<0) && value!="0")
-                || ((key=="OnFormat" || key=="OnPrint" || key=="OnPage" || key=="OnRetreat") && !value.isEmpty() && !detailPrint)
+                || ((key=="OnFormat" || key=="OnPrint" || key=="OnPage" || key=="OnRetreat") && !value.isEmpty() && !detailPrint && !detailFormat)
                 || (key=="Columns" && value!="1"))
                 form.reportPrintLimitations.append(key);
         }

@@ -169,6 +169,50 @@ End Sub
         auto badCode=code;badCode.replace("If PrintCount = 1 And Me!PrintName = \"PRINT_SKIP\" Then Cancel = True","DoCmd.RunSQL \"DELETE FROM native_print_rows\"");refused(layout,badCode);
         assert(query.exec("SELECT count(*) FROM native_print_rows")&&query.next()&&query.value(0).toInt()==3);query.finish();
         assert(report.close()&&normal.close());
+
+        // Format runs before pagination and removes the entire band; Print
+        // runs only on retained bands, leaving space when it cancels.
+        assert(query.exec("UPDATE native_print_rows SET name='FORMAT_SKIP' WHERE id=2"));
+        assert(query.exec("UPDATE native_print_rows SET name='PRINT_SKIP' WHERE id=3"));
+        assert(query.exec("INSERT INTO native_print_rows VALUES(4,'PRINT_KEEP_LAST')"));query.finish();
+        const auto formatCode=QByteArray(R"VBA(Option Explicit
+Private Sub SalesDetail_Format(Cancel As Integer, FormatCount As Integer)
+If FormatCount = 1 And Me!PrintName = "FORMAT_SKIP" Then Cancel = True
+End Sub
+)VBA");
+        const auto combinedCode=formatCode+QByteArray(R"VBA(Private Sub SalesDetail_Print(Cancel As Integer, PrintCount As Integer)
+If Me!PrintName = "FORMAT_SKIP" Then Cancel = 1 / 0
+If PrintCount = 1 And CurrentRecord = 3 And Me!PrintName = "PRINT_SKIP" Then Cancel = True
+End Sub
+)VBA");
+        auto formatOnly=layout;formatOnly.replace("OnPrint =", "OnFormat =");
+        const auto fullPath=output.filePath("all-four.pdf"),formatPath=output.filePath("format-only.pdf"),combinedPath=output.filePath("format-print.pdf");
+        AccessFormPreview full("Four records",noEvent,{},db);
+        AccessFormPreview formattedReport("Format only",formatOnly,formatCode,db);
+        AccessFormPreview combined("Format and Print",format,combinedCode,db);
+        assert(full.hasDataSource()&&full.exportReportPdf(fullPath));
+        assert(formattedReport.hasDataSource()&&formattedReport.exportReportPdf(formatPath));
+        assert(combined.hasDataSource()&&combined.exportReportPdf(combinedPath));
+        auto* combinedCurrent=combined.findChild<QLineEdit*>("access-control-PrintName");
+        assert(combinedCurrent&&combinedCurrent->text()=="PRINT_KEEP_FIRST");
+        if(!textTool.isEmpty()){
+            const auto only=textOf(formatPath,"-layout"),both=textOf(combinedPath,"-layout");
+            assert(only.contains("PRINT_KEEP_FIRST")&&!only.contains("FORMAT_SKIP")&&only.contains("PRINT_SKIP")&&only.contains("PRINT_KEEP_LAST"));
+            assert(both.contains("PRINT_KEEP_FIRST")&&!both.contains("FORMAT_SKIP")&&!both.contains("PRINT_SKIP")&&both.contains("PRINT_KEEP_LAST"));
+            const auto yOf=[](const QString& text,const QString& word){const QRegularExpression pattern("<word[^>]*yMin=\"([^\"]+)\"[^>]*>"+word+"</word>");const auto match=pattern.match(text);assert(match.hasMatch());return match.captured(1).toDouble();};
+            const auto all=textOf(fullPath,"-bbox"),actual=textOf(combinedPath,"-bbox"),onlyBox=textOf(formatPath,"-bbox");
+            const auto delta=yOf(all,"FORMAT_SKIP")-yOf(all,"PRINT_KEEP_FIRST");assert(delta>0);
+            assert(std::abs(yOf(actual,"PRINT_KEEP_FIRST")-yOf(all,"PRINT_KEEP_FIRST"))<0.01);
+            assert(std::abs(yOf(actual,"PRINT_KEEP_LAST")-yOf(all,"PRINT_KEEP_LAST")+delta)<0.02);
+            assert(std::abs(yOf(actual,"PRINT_KEEP_LAST")-yOf(onlyBox,"PRINT_KEEP_LAST"))<0.01);
+        }
+        auto multi=format;multi.replace("Height =900","Height =9000");refused(multi,combinedCode);
+        auto wrongPhase=formatCode;wrongPhase.replace("FormatCount = 1","Page = 1");refused(formatOnly,wrongPhase);
+        auto formatBreak=formatOnly;formatBreak.replace("Height =900","Height =900\nForceNewPage =1");refused(formatBreak,formatCode);
+        auto formatRetreat=formatOnly;formatRetreat.replace("OnFormat =", "OnRetreat =\"[Event Procedure]\"\nOnFormat =");refused(formatRetreat,formatCode);
+        assert(combined.exportReportPdf(output.filePath("format-repeat.pdf"))&&combinedCurrent->text()=="PRINT_KEEP_FIRST");
+        assert(query.exec("SELECT count(*) FROM native_print_rows")&&query.next()&&query.value(0).toInt()==4);query.finish();
+        assert(combined.close()&&formattedReport.close()&&full.close());
     }
 
     // RecordSource is set by the actual bound Open event before row loading.

@@ -144,6 +144,7 @@ struct AccessFormLayout {
     int reportPageHeader{},reportPageFooter{};
     std::optional<int> reportDateGrouping; // No guessed locale for imported reports.
     QStringList reportPrintLimitations;
+    QString reportDetailFormatBinding; // Bounded detail-section event procedure before pagination.
     QString reportDetailPrintBinding; // Bounded detail-section event procedure, not a report-level event.
     QVector<AccessReportGroup> reportGroups;
     QVector<AccessReportGroupSection> reportGroupSections;

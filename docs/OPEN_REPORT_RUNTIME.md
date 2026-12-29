@@ -140,14 +140,14 @@ section drawing without reducing its reserved vertical space.
 Access 2003 documents this ordering, the current record, the repeated
 PrintCount on split sections and blank-space cancellation in its
 [Print event reference](https://learn.microsoft.com/en-us/previous-versions/office/aa211447(v=office.11)).
-The native first scope requires one actual named event procedure, with
+The native first scope requires the actual named event procedure(s), with
 optional module Option/Attribute declarations and no shared module
 state, general external calls or vocabulary outside the bounded
 read-only Cancel-control grammar. Conditions and Cancel assignments
 are executed by the real engine, not simulated by the syntax gate.
 No database/application, object mutation, arbitrary expression
 binding, macro, other report-section event, layout mutation, grouped
-detail, split detail or Format/Retreat/Page event is silently ignored.
+detail, split detail or unsupported Format/Retreat/Page event is silently ignored.
 Unsupported handlers or layouts refuse actual output.
 
 The output validates the requested printer page range before executing
@@ -160,8 +160,39 @@ The native tests export a real three-row report and a matched
 no-event baseline, verify the current record remains unchanged,
 extract the PDF's visible text and compare the vertical positions
 of the retained first/last rows independently with the baseline.
-They also regenerate output and verify a rejected macro, Format,
+They also regenerate output and verify a rejected macro, missing Format procedure,
 Retreat, oversized split detail and a handler attempting an SQL
 action leave the previous PDF and source rows intact. These are
 native Linux output and actual VBA cancellation checks, not complete
 Access 11 report event sequencing or Windows output equivalence.
+
+
+## Bounded actual detail-section Format and combined Print events
+
+Access 2003 distinguishes the [Format event](https://learn.microsoft.com/en-us/previous-versions/office/aa211384(v=office.11))
+from Print: Format Cancel excludes the section from layout rather than
+leaving its reserved space blank. LinAccess now retains the detail
+section's exact OnFormat binding and runs the actual named VBA handler
+against the typed record before pagination, with ByRef Cancel and
+FormatCount=1. It shares the closed read-only grammar above, excluding
+Page, Pages and PrintCount from the pre-pagination context. If both
+handlers are bound, the Print procedure runs only for retained detail
+bands in the requested output range. Each handler receives the original
+source record number, not a renumbered result.
+
+The initial Format scope proves that all original fixed detail bands and
+headers/footers fit on one page before any cancellation; grouped,
+page-breaking, dynamic-height or calculated layouts remain unsupported.
+This deliberately avoids claiming FormatCount repeat/Retreat behavior
+without implementing the corresponding pagination passes. No changes to
+the stored source rows or report controls are permitted.
+
+The native tests export a four-record baseline, Format-only and combined
+Format/Print PDFs. Independent PDF text/position extraction checks that
+the Format-canceled band disappears entirely, while the Print-canceled
+band still occupies space. A deliberately failing Print path for the
+Format-canceled record is never reached. Repeat output preserves the
+current record and source count. Multi-page Format, page-state use during
+Format, page breaks and Retreat refuse output without replacing the
+previous PDF. These are native Linux checks, not a complete Access 11
+report-event oracle.
