@@ -23,7 +23,37 @@ PY
 if [[ ${2:-} == --check-only ]]; then exit 0; fi
 # As with an ordinary CTest run, a failing test must not suppress execution of
 # the other group. Both failures still fail the complete workflow.
+# Do not print LastTest.log: original application fixtures may emit content
+# from their records. Report only public C++ test source locations and fixed
+# numeric synthetic diagnostic labels, never assertion expressions or data.
+safe_failure_locations() {
+    python3 - "$build/Testing/Temporary/LastTest.log" <<'PYLOC'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+if not p.is_file():
+    print("No CTest failure log available")
+    raise SystemExit(0)
+locations = set()
+diagnostics = set()
+for line in p.read_text(errors="replace").splitlines():
+    m = re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b', line)
+    if m:
+        locations.add((m.group(1), int(m.group(2))))
+    m = re.search(r"terminate called after throwing an instance of '([A-Za-z0-9_:]+)'", line)
+    if m and m.group(1) in {"linaccess::VbaRuntimeError", "std::runtime_error", "std::logic_error", "std::bad_alloc", "std::exception"}:
+        diagnostics.add("C++ exception type: " + m.group(1))
+    m = re.fullmatch(r'(Caller named report refusal|OpenForm named filter error) expected=([0-9]+) actual=([0-9]+)', line.strip())
+    if m:
+        diagnostics.add(f"{m.group(1)} expected={m.group(2)} actual={m.group(3)}")
+for file, line in sorted(locations):
+    print(f"Assertion location: tests/{file}:{line}")
+for diagnostic in sorted(diagnostics):
+    print(diagnostic)
+if not locations and not diagnostics:
+    print("CTest failure had no allowlisted diagnostic")
+PYLOC
+}
 status=0
-ctest --test-dir "$build" -R "$heavy" --parallel 2 --timeout 120 --no-tests=error || status=1
-ctest --test-dir "$build" -E "$heavy" --parallel 1 --timeout 120 --no-tests=error || status=1
+ctest --test-dir "$build" -R "$heavy" --parallel 2 --timeout 120 --no-tests=error || { status=1; safe_failure_locations; }
+ctest --test-dir "$build" -E "$heavy" --parallel 1 --timeout 120 --no-tests=error || { status=1; safe_failure_locations; }
 exit "$status"
