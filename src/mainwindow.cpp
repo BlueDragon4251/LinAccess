@@ -3771,7 +3771,9 @@ void MainWindow::editForm(const QString& existingName) {
                 const bool table=linaccess::nativeFormWritableTable(db_,captured);
                 const auto options=linaccess::nativeFormOptions(*formOptions,table);
                 const bool query=!table && linaccess::nativeFormWritableQuery(db_,captured);
-                linaccess::validateNativeFormOptions(options,table,settings,query,query && linaccess::nativeFormUnfilteredQuery(db_,captured),query && linaccess::nativeFormCompleteProjection(db_,captured));
+                const bool full=query&&linaccess::nativeFormUnfilteredQuery(db_,captured);
+                linaccess::validateNativeFormOptions(options,table,settings,query,full,query && linaccess::nativeFormCompleteProjection(db_,captured),
+                    linaccess::nativeEntryStartViewProof(db_,captured,options,settings,table,full));
             }});checkProject();if(result && *result!=*startView) {*startView=*result;dialog.setWindowModified(true);if(history) history->record();}}
         catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
@@ -3784,7 +3786,9 @@ void MainWindow::editForm(const QString& existingName) {
             const auto result=editFormOptions(&dialog,*formOptions,writable,writableQuery,fullQueryWrites,completeProjection,[&](const auto& settings) {
                 checkProject();if(source->currentText()!=captured || linaccess::nativeFormWritableTable(db_,captured)!=writable) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");
                 const auto view=linaccess::nativeSourceView(startView->isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(*startView));
-                linaccess::validateNativeFormOptions(settings,writable,view,writableQuery && linaccess::nativeFormWritableQuery(db_,captured),fullQueryWrites && linaccess::nativeFormUnfilteredQuery(db_,captured),completeProjection && linaccess::nativeFormCompleteProjection(db_,captured));
+                const bool full=fullQueryWrites&&linaccess::nativeFormUnfilteredQuery(db_,captured);
+                linaccess::validateNativeFormOptions(settings,writable,view,writableQuery && linaccess::nativeFormWritableQuery(db_,captured),full,completeProjection && linaccess::nativeFormCompleteProjection(db_,captured),
+                    linaccess::nativeEntryStartViewProof(db_,captured,settings,view,writable,full));
             });
             checkProject();if(result && *result!=*formOptions) {*formOptions=*result;dialog.setWindowModified(true);if(history) history->record();}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}

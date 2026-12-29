@@ -175,6 +175,27 @@ inline bool nativeFormUnfilteredQuery(QSqlDatabase db,const QString& source) {
     try {const auto proof=nativeFormQueryWriteProof(db,source);return proof.predicate.isEmpty() && proof.completeUnaliased;}
     catch(const VbaRuntimeError&) {return false;}
 }
+// The designer and the final stored-form loader share the same closed
+// physical projection/filter proof as runtime DAO DataEntry. Ordinary
+// read-only source views are not restricted by this extra authoring check.
+inline bool nativeEntryStartViewProof(QSqlDatabase db,const QString& source,const NativeFormOptions& options,const NativeSourceView& view,bool writableTable,bool fullQueryWrites) {
+    if(!options.dataEntry||!options.additions||(!view.filterOn&&!view.orderOn))return false;
+    if(!writableTable&&!fullQueryWrites)throw VbaRuntimeError(3251,"Dateneingabe-Startansicht benötigt eine vollständige physische Tabelle oder ungefilterte Abfrage.");
+    const auto quoted=[](QString name){return '['+name.replace(']',"]]")+']';};
+    const auto proof=nativeFormQueryWriteProof(db,writableTable?"SELECT * FROM "+quoted(source.trimmed()):source.trimmed());
+    if(!proof.completeUnaliased||proof.parameterized||!proof.predicate.isEmpty()||
+       (writableTable&&proof.table.compare(source.trimmed(),Qt::CaseInsensitive)!=0))
+        throw VbaRuntimeError(3251,"Dateneingabe-Startansicht benötigt die vollständige ursprüngliche Tabelle.");
+    validateNativeSourceView(db,source,view);
+    if(view.filterOn){
+        const auto filter=nativeFormQueryWriteProof(db,"SELECT * FROM "+quoted(proof.table)+" WHERE ("+view.filter+")");
+        if(filter.table!=proof.table||!filter.completeUnaliased||filter.parameterized||!filter.ordering.isEmpty()||
+           filter.predicate.isEmpty()||filter.physicalFields!=proof.physicalFields)
+            throw VbaRuntimeError(3251,"Dateneingabe-Startfilter kann nicht physisch überprüft werden.");
+    }
+    if(view.orderOn)(void)accessOrderByClause(view.order,proof.visibleFields,writableTable?source.trimmed():QString{});
+    return true;
+}
 // Runtime adapter for owned _la_objects definitions, not an Access export or
 // an alteration of imported SaveAsText/VBA bytes.
 // A direct physical master supplies checked raw values; writes additionally
@@ -311,7 +332,8 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto options=nativeFormOptions(definition.value("form_options"),writableTable);
     const bool queryUpdates=!writableTable && definition.contains("form_options") && (options.edits || options.additions || options.deletions || options.dataEntry) && nativeFormWritableQuery(database,table);
     const bool fullQueryWrites=queryUpdates && nativeFormUnfilteredQuery(database,table);
-    if(definition.contains("form_options")) validateNativeFormOptions(options,writableTable,sourceView,queryUpdates,fullQueryWrites,queryUpdates && nativeFormCompleteProjection(database,table));
+    if(definition.contains("form_options")) validateNativeFormOptions(options,writableTable,sourceView,queryUpdates,fullQueryWrites,queryUpdates && nativeFormCompleteProjection(database,table),
+        nativeEntryStartViewProof(database,table,options,sourceView,writableTable,fullQueryWrites));
     QStringList names; QSet<QString> used;
     for(const auto& field:fields) {
         if(!field.isString() || field.toString().isEmpty())

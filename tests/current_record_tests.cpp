@@ -1981,6 +1981,35 @@ static void testDataEntryLiveRecordset(int sourceMode) {
         }
     }
     {
+        const auto start=NativeSourceView{"label <> 'excluded stored'","label DESC,id DESC",true,true};
+        QJsonObject definition{{"table",source},{"fields",QJsonArray{"id","label","amount"}},
+            {"form_options",NativeFormOptions{true,true,true,true}.definition()},{"start_view",start.definition()}};
+        const auto stored=nativeStoredForm("Stored entry start view",definition,db);
+        auto invalid=definition;invalid.insert("start_view",NativeSourceView{"Len([label])>0","id ASC",true,true}.definition());
+        int refusal=0;try{(void)nativeStoredForm("Unproven stored entry filter",invalid,db);}catch(const VbaRuntimeError& error){refusal=error.number;}assert(refusal==3251);
+        auto badOrder=definition;badOrder.insert("start_view",NativeSourceView{"id>=1","missing_column DESC",true,true}.definition());
+        refusal=0;try{(void)nativeStoredForm("Unproven stored entry sort",badOrder,db);}catch(const VbaRuntimeError& error){refusal=error.number;}assert(refusal!=0);
+        double firstId=0,secondId=0;
+        {
+            AccessFormPreview preview(stored.name,stored.layout,stored.code,db);preview.show();QApplication::processEvents();const auto form=makePreviewFormObject(preview),live=form->member("Recordset",{}).object;
+            assert(preview.hasDataSource()&&form->member("DataEntry",{}).truthy()&&form->member("FilterOn",{}).truthy()&&form->member("OrderByOn",{}).truthy()&&live->member("RecordCount",{}).asNumber()==0);
+            live->member("AddNew",{});live->assignItem("label",VbaValue::string("a stored"));live->member("Update",{});assert(live->member("RecordCount",{}).asNumber()==1);live->assign("Bookmark",live->member("LastModified",{}));firstId=live->item("id").asNumber();
+            auto clone=form->member("RecordsetClone",{}).object;assert(clone->member("Updatable",{}).truthy());clone->member("MoveFirst",{});
+            clone->member("AddNew",{});clone->assignItem("label",VbaValue::string("z stored"));clone->member("Update",{});clone->assign("Bookmark",clone->member("LastModified",{}));secondId=clone->item("id").asNumber();
+            clone->member("AddNew",{});clone->assignItem("label",VbaValue::string("excluded stored"));fail([&]{clone->member("Update",{});},3251);clone->member("CancelUpdate",{});
+            form->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==2);live->member("MoveFirst",{});assert(live->item("id").asNumber()==secondId);live->member("MoveNext",{});assert(live->item("id").asNumber()==firstId);
+            assert(preview.close());
+        }
+        {
+            AccessFormPreview preview(stored.name,stored.layout,stored.code,db);const auto form=makePreviewFormObject(preview),live=form->member("Recordset",{}).object;
+            assert(preview.hasDataSource()&&form->member("FilterOn",{}).truthy()&&form->member("OrderByOn",{}).truthy()&&live->member("RecordCount",{}).asNumber()==0);
+            form->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==4);
+            assert(preview.close());
+        }
+        assert(sql.exec("DELETE FROM entry_dao_probe WHERE id IN ("+QString::number(firstId,'f',0)+","+QString::number(secondId,'f',0)+")")&&sql.numRowsAffected()==2);sql.finish();
+        assert(sql.exec("SELECT id,label FROM entry_dao_probe ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="old first"&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="old second"&&!sql.next());sql.finish();
+    }
+    {
         AccessFormPreview preview(packet.name,packet.layout,packet.code,db);
         const auto form=makePreviewFormObject(preview),live=form->member("Recordset",{}).object;
         live->member("AddNew",{});live->assignItem("label",VbaValue::string("hidden entry"));live->member("Update",{});

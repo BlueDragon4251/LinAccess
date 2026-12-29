@@ -3953,6 +3953,48 @@ End Sub)VBA");
     }
     assert(check.exec("SELECT label FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.next() && check.value(0).toString()=="second" && check.next() && check.value(0).toString()=="changed in GUI" && !check.next());check.finish();
     assert(window.deleteDatabaseObject(2,"Native author unfiltered form").value("error").toInt()==0);
+    // Author verified DataEntry start views through both actual dialogs,
+    // persist a real saved query and reopen as a fresh entry session.
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Native author entry start");
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("Native author unfiltered query");
+        const auto entryOptions=[&]{
+            QTimer::singleShot(0,designer,[&]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-options-dialog");
+                for(const auto* option:{"edits","additions","deletions","data-entry"})dialog->findChild<QCheckBox*>(QString("native-form-option-")+option)->setChecked(true);
+                dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
+                assert(!dialog->isVisible());
+            });designer->findChild<QPushButton*>("native-form-options")->click();
+        };
+        entryOptions();
+        QTimer::singleShot(0,designer,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-source-view-dialog");
+            auto* filter=dialog->findChild<QLineEdit*>("native-source-filter");auto* order=dialog->findChild<QLineEdit*>("native-source-order");
+            dialog->findChild<QCheckBox*>("native-source-filter-on")->setChecked(true);dialog->findChild<QCheckBox*>("native-source-order-on")->setChecked(true);
+            filter->setText("Len([label])>0");order->setText("id ASC");
+            auto* ok=dialog->findChild<QDialogButtonBox*>("native-source-view-buttons")->button(QDialogButtonBox::Ok);ok->click();
+            assert(dialog->isVisible()&&!dialog->findChild<QLabel*>("native-source-view-status")->text().isEmpty());
+            filter->setText("label <> 'excluded start'");ok->click();assert(!dialog->isVisible());
+        });designer->findChild<QPushButton*>("native-form-source-view")->click();
+        entryOptions(); // revalidate the already-active start view through the other dialog.
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    const auto entryDefinition=QJsonDocument::fromJson(definition("form","Native author entry start")).object();
+    assert(entryDefinition.value("form_options").toObject().value("data_entry").toBool()&&entryDefinition.value("start_view").toObject().value("filter_on_load").toBool()&&entryDefinition.value("start_view").toObject().value("order_by_on_load").toBool());
+    double entryId=0;
+    for(int reopen=0;reopen<2;++reopen){
+        open("form","Native author entry start");auto preview=locate("Native author entry start");auto root=makePreviewFormObject(*preview);auto rows=root->member("Recordset",{}).object;
+        assert(preview->hasDataSource()&&root->member("DataEntry",{}).truthy()&&root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&rows->member("RecordCount",{}).asNumber()==0);
+        if(!reopen){
+            rows->member("AddNew",{});rows->assignItem("label",VbaValue::string("stored GUI entry"));rows->member("Update",{});entryId=rows->item("id").asNumber();assert(rows->member("RecordCount",{}).asNumber()==1);
+            rows->member("AddNew",{});rows->assignItem("label",VbaValue::string("excluded start"));int rejected=0;try{rows->member("Update",{});}catch(const VbaRuntimeError& e){rejected=e.number;}assert(rejected==3251);rows->member("CancelUpdate",{});
+            root->member("Requery",{});assert(rows->member("RecordCount",{}).asNumber()==1&&rows->item("id").asNumber()==entryId);
+        }else{root->assign("DataEntry",VbaValue::logical(false));assert(rows->member("RecordCount",{}).asNumber()==4);}
+        assert(preview->close());dispose();
+    }
+    assert(check.exec("DELETE FROM author_query_edit_probe WHERE id="+QString::number(entryId,'f',0)+" AND label='stored GUI entry'")&&check.numRowsAffected()==1);check.finish();
+    assert(window.deleteDatabaseObject(2,"Native author entry start").value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Native author unfiltered query").value("error").toInt()==0);
     QTimer::singleShot(0,&window,[&] {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-query-designer");

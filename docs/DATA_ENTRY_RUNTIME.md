@@ -211,3 +211,25 @@ rerouted to another physical table with an identical rowid is refused
 through both Edit and Requery; restoring its original SQL recovers
 only the committed original entry. Original rows and the coincidental
 other-table row remain unchanged. No Access 11 session oracle claim.
+
+## Saved start filter and sort in the form designer
+
+The native designer and stored-form loader now accept active startup filter
+and sort together with editable DataEntry when the underlying source is a
+verified complete keyed physical table or its complete unfiltered,
+unparameterized query. A shared proof independently validates the actual
+physical predicate and checked sort against the original field projection.
+Both designer dialogs and final persisted definition use that proof; an
+unproven function filter is rejected for the editable startup configuration
+rather than silently storing an unsupported writable view.
+
+Native direct, inline and saved-query tests open the persisted start view
+with both flags enabled, verify matching original rows remain hidden,
+exercise live and clone additions, roll back a nonmatching insert, requery
+the exact entry subset in sorted order, and reopen to a new empty session.
+A real desktop designer test saves both settings on a saved query, verifies
+the invalid filter stays in the dialog, opens/reopens the stored definition,
+and performs actual DAO writes without touching pre-entry rows. This
+remains a bounded native DataEntry scope; original query predicates,
+parameters, partial/aliased source projections, unverified Access 11
+session behavior and broader read-only start-view behavior are separate.
