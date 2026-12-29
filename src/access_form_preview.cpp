@@ -745,12 +745,12 @@ QVector<int> AccessFormPreview::liveRecordsetPhysicalOrder() const {
 }
 bool AccessFormPreview::dataEntryRecordsetSourceEligible() const {
     // Entry identities are a subset of a single physical table. The query
-    // variant intentionally accepts only its complete, unordered, unaliased
-    // projection; the existing physical-source proof revalidates the
+    // variant intentionally accepts only its complete, unaliased projection
+    // with an unfiltered original query; the existing physical-source proof revalidates the
     // actual query and schema before every DAO mutation.
     if(!layout_.allowAdditions||linkedSubform_||!subforms_.isEmpty()||filterOn_||orderByOn_)return false;
     if(!layout_.nativeQueryUpdateOnly)return true;
-    if(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||!queryWriteOrdering_.isEmpty()||recordParameters_||
+    if(!layout_.nativeQueryFullWrites||!queryWritePredicate_.isEmpty()||recordParameters_||
        queryWritePhysicalFields_!=dataColumns_||queryWriteVisibleFields_!=dataColumns_||physicalFormTable_.isEmpty())return false;
     const auto physical=db_.record(physicalFormTable_);
     if(physical.count()!=dataColumns_.size())return false;

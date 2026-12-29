@@ -1850,12 +1850,54 @@ static void testDataEntryLiveRecordset(int sourceMode) {
         assert(preview.close());
     }
     if(sourceMode!=0){
-        const auto ordered=nativeStoredForm("Ordered DataEntry",{{"table","SELECT * FROM entry_dao_probe ORDER BY id DESC"},{"fields",QJsonArray{"id","label","amount"}},
-            {"form_options",NativeFormOptions{true,true,true,true}.definition()}},db);
+        const QString orderedSql="SELECT * FROM entry_dao_probe ORDER BY label DESC,id DESC";
+        QString orderedSource=orderedSql;
+        if(sourceMode==2){
+            orderedSource="EntryOrderedQuery";
+            (void)makeDaoDatabase(db)->member("CreateQueryDef",{VbaValue::string(orderedSource.toStdString()),VbaValue::string(orderedSql.toStdString())});
+        }
+        const auto ordered=nativeStoredForm("Ordered DataEntry",{{"table",orderedSource},{"fields",QJsonArray{"id","label","amount"}},
+            {"form_options",NativeFormOptions{true,true,true,true}.definition()},
+            {"vba","Sub FirstOrdered()\nDim r As DAO.Recordset\nSet r=Me.Recordset\nr.AddNew\nr!label=\"a entry\"\nr.Update\nEnd Sub\n"}},db);
         AccessFormPreview orderedPreview(ordered.name,ordered.layout,ordered.code,db);
-        const auto root=makePreviewFormObject(orderedPreview),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
-        assert(orderedPreview.hasDataSource()&&live->member("RecordCount",{}).asNumber()==0&&!clone->member("Updatable",{}).truthy());
-        fail([&]{live->member("AddNew",{});},3251);
+        const auto root=makePreviewFormObject(orderedPreview),live=root->member("Recordset",{}).object;
+        auto initial=root->member("RecordsetClone",{}).object;
+        assert(orderedPreview.hasDataSource()&&live->member("RecordCount",{}).asNumber()==0&&initial->member("Updatable",{}).truthy());
+        std::vector<VbaValue> args;assert(orderedPreview.executeProcedure("FirstOrdered",args).status==VbaExecutionStatus::Completed);
+        assert(live->item("label").asText()=="a entry");const auto aId=live->item("id").asNumber();
+        live->member("AddNew",{});live->assignItem("label",VbaValue::string("z entry"));live->member("Update",{});
+        assert(live->item("id").asNumber()==aId&&live->member("RecordCount",{}).asNumber()==2);
+        live->member("MoveLast",{});assert(live->item("label").asText()=="z entry");const auto zId=live->item("id").asNumber();
+        live->member("MoveFirst",{});assert(live->item("id").asNumber()==aId);
+        auto clone=root->member("RecordsetClone",{}).object;clone->member("MoveFirst",{});
+        const auto originalBookmark=clone->member("Bookmark",{});clone->member("AddNew",{});clone->assignItem("label",VbaValue::string("m entry"));clone->member("Update",{});
+        assert(clone->member("Bookmark",{}).bytes==originalBookmark.bytes&&live->item("id").asNumber()==aId&&live->member("RecordCount",{}).asNumber()==3);
+        clone->assign("Bookmark",clone->member("LastModified",{}));assert(clone->item("label").asText()=="m entry");
+        live->member("MoveLast",{});assert(live->item("label").asText()=="m entry"); // appended until Requery
+        live->member("MoveFirst",{});assert(live->item("id").asNumber()==aId);
+        root->member("Requery",{});assert(live->item("id").asNumber()==aId&&live->member("RecordCount",{}).asNumber()==3);
+        fail([&]{clone->member("AddNew",{});},3420);clone->member("Close",{});
+        live->member("MoveFirst",{});assert(live->item("id").asNumber()==zId);
+        live->member("MoveNext",{});assert(live->item("label").asText()=="m entry");
+        live->member("MoveLast",{});assert(live->item("id").asNumber()==aId);
+        auto orderedClone=root->member("RecordsetClone",{}).object;orderedClone->member("MoveFirst",{});
+        orderedClone->member("Edit",{});orderedClone->assignItem("amount",VbaValue::currency(9007199254740993LL));orderedClone->member("Update",{});
+        assert(live->item("id").asNumber()==aId);
+        live->member("MoveFirst",{});assert(live->item("id").asNumber()==zId&&live->item("amount").currencyUnits==9007199254740993LL);
+        live->member("Edit",{});live->assignItem("label",VbaValue::string("changed sort"));
+        fail([&]{live->member("Update",{});},3251);live->member("CancelUpdate",{});assert(live->item("label").asText()=="z entry");
+        assert(sql.exec("SELECT amount,label FROM entry_dao_probe WHERE id="+QString::number(zId,'f',0))&&sql.next()&&sql.value(0).toLongLong()==9007199254740993LL&&sql.value(1).toString()=="z entry");sql.finish();
+        orderedClone->member("MoveNext",{});assert(orderedClone->item("label").asText()=="m entry");
+        orderedClone->member("Edit",{});orderedClone->assignItem("label",VbaValue::string("changed clone sort"));fail([&]{orderedClone->member("Update",{});},3251);orderedClone->member("CancelUpdate",{});
+        root->assign("OrderBy",VbaValue::string("id ASC"));fail([&]{root->assign("OrderByOn",VbaValue::logical(true));},3251);
+        root->assign("Filter",VbaValue::string("id=1"));fail([&]{root->assign("FilterOn",VbaValue::logical(true));},3251);
+        assert(!root->member("OrderByOn",{}).truthy()&&!root->member("FilterOn",{}).truthy());
+        orderedClone->member("Delete",{});assert(live->item("id").asNumber()==zId&&live->member("RecordCount",{}).asNumber()==2);
+        live->member("Delete",{});root->member("Requery",{});
+        assert(live->member("RecordCount",{}).asNumber()==1&&live->item("id").asNumber()==aId);
+        live->member("Delete",{});root->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==0);
+        root->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==2);
+        assert(sql.exec("SELECT id,label,amount FROM entry_dao_probe ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="old first"&&sql.value(2).toLongLong()==1234&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="old second"&&sql.value(2).toLongLong()==1234&&!sql.next());sql.finish();
         assert(orderedPreview.close());
         for(const auto* limited:{"SELECT id,label FROM entry_dao_probe","SELECT * FROM entry_dao_probe WHERE id=1"}){
             int refusal=0;try{(void)nativeStoredForm("Unsupported entry query",{{"table",limited},{"fields",QJsonArray{"id","label"}},

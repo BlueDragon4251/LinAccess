@@ -88,9 +88,9 @@ and table-identity checks before each mutation. The existing session
 identity set still includes only committed inserts from this entry
 session; no hidden pre-entry rows can be included by Requery. Trigger,
 self-cascade, active-draft, stale membership, linked-child, filter and
-sort restrictions remain unchanged. Ordered query-backed DAO entry,
-partial/filtered sources and complete Access 11 session behavior are
-separate scopes.
+sort restrictions remain unchanged. At this increment, original query ordering remained separate (extended
+below). Partial/filtered sources and complete Access 11 session
+behavior remain separate scopes.
 
 The existing full direct-table regression now also runs on two independent
 fresh databases with inline and saved query definitions. Real VBA first
@@ -99,6 +99,27 @@ independent LastModified/bookmarks, cancellation, deletion, Requery,
 trigger refusal and externally invalidated membership are verified
 without modifying pre-entry records. A changed saved QueryDef refuses
 both live and clone additions before any physical insert; the original
-query is restored. Ordered source and incomplete/filtered query entry
-continue to refuse this write scope. These are native Linux session
+query is restored. Incomplete/filtered query entry continues to refuse this write scope. These are native Linux session
 checks, not a Windows Access 2003 cursor oracle.
+
+## Original query ordering during an entry session
+
+The complete unfiltered, unaliased physical-query entry scope now
+also accepts the source query's proven ORDER BY. As with ordinary
+native dynasets (see [DAO dynaset ordering](DAO_DYNASET_ORDER.md)),
+new live or clone records append to the current snapshot before
+Requery, independently of its source sort. Requery reapplies the
+original query ordering to the session identity subset only.
+A live cursor retains its selected physical identity; old independent
+clone generations remain incapable of writing after Requery.
+Existing stable sort-field checks reject edits that would change the
+ordered snapshot, while non-sort-field edits remain writable.
+Additional form FilterOn/OrderByOn, partial/filtered/parameterized
+sources, arbitrary triggers and stale membership remain refused.
+
+Real inline and saved two-key descending query regressions verify
+VBA and independent additions, appended snapshot order, reordered
+entry rows on Requery, stable live/clone cursors, exact Currency
+edits, rolled-back live/clone sort-key writes and mixed deletion.
+The two original pre-entry rows remain invisible during the session
+and unmodified when DataEntry is disabled.
