@@ -40,7 +40,7 @@ struct AccessManagedIndexDeclaration {
 // Checked local Access SQL table authoring. Types are DAO DataTypeEnum values.
 struct AccessManagedTableDeclaration {
     struct Field {QString name;int type{},size{};bool required{},counter{};bool operator==(const Field&) const=default;};
-    struct Index {QString name;QStringList columns;bool primary{};bool operator==(const Index&) const=default;};
+    struct Index {QString name;QStringList columns;bool primary{},requiredOnly{};bool operator==(const Index&) const=default;};
     QString table;
     QVector<Field> fields;
     QVector<Index> indexes;
@@ -53,6 +53,14 @@ struct AccessManagedColumnDeclaration {
     Mode mode{Mode::Add};
     bool explicitJet{};
     bool operator==(const AccessManagedColumnDeclaration&) const=default;
+};
+struct AccessManagedConstraintDeclaration {
+    enum class Mode { Primary, Unique, Required, Foreign, Drop };
+    QString table,name,parent;
+    QStringList columns,parentColumns;
+    Mode mode{Mode::Primary};
+    bool updateCascade{},deleteCascade{};
+    bool operator==(const AccessManagedConstraintDeclaration&) const=default;
 };
 struct AccessQueryPlan {
     QString sql;
@@ -83,6 +91,7 @@ struct AccessQueryPlan {
     std::optional<AccessManagedIndexDeclaration> managedIndex;
     std::optional<AccessManagedTableDeclaration> managedTable;
     std::optional<AccessManagedColumnDeclaration> managedColumn;
+    std::optional<AccessManagedConstraintDeclaration> managedConstraint;
 };
 struct AccessQueryResult {
     QStringList columns;

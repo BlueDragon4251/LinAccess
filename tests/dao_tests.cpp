@@ -4862,6 +4862,67 @@ void testNativeNullableIndexSeek() {
     assert(sql.exec("SELECT COUNT(*),SUM(Payload) FROM NullableSeek")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==151);sql.finish();
 }
 
+void testManagedSqlNamedConstraints() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-sql-constraints");db.setDatabaseName(":memory:");assert(db.open());
+    const auto dao=makeDaoDatabase(db),tables=dao->member("TableDefs",{}).object,relations=dao->member("Relations",{}).object;QSqlQuery q(db);assert(q.exec("PRAGMA foreign_keys=ON"));q.finish();
+    const auto str=[](const char* value){return VbaValue::string(value);};
+    const auto run=[&](const char* sql){dao->member("Execute",{str(sql),VbaValue::integer(128)});};
+    const auto ddl=[&](const char* sql){run(sql);assert(dao->member("RecordsAffected",{}).asNumber()==0);};
+    const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual&&(!expected||actual==expected));};
+    const auto indexes=[&](const char* table){return tables->member("Item",{str(table)}).object->member("Indexes",{}).object;};
+    const auto index=[&](const char* table,const char* name){return indexes(table)->member("Item",{str(name)}).object;};
+    ddl("CREATE TABLE [Constraint parent] (A LONG, B SHORT, Label TEXT(8) NOT NULL, Flag BYTE, Payload LONGBINARY)");
+    assert(q.exec("INSERT INTO [Constraint parent] VALUES(1,2,'a',NULL,X'00FF'),(1,3,'b',7,X'02')"));q.finish();
+    const char* primary="ALTER TABLE [Constraint parent] ADD CONSTRAINT [Parent key] PRIMARY KEY (A,B)";
+    const auto plan=compileAccessQuery(primary);assert(plan.managedConstraint&&plan.managedConstraint->columns==QStringList({"A","B"})&&plan.daoQueryType==96);fail([&]{(void)accessActionSql(db,plan);},3251);
+    auto saved=dao->member("CreateQueryDef",{str("Add parent primary"),str(primary)}).object;assert(saved->member("Type",{}).asNumber()==96);saved->member("Execute",{});assert(saved->member("RecordsAffected",{}).asNumber()==0);
+    assert(index("Constraint parent","Parent key")->member("Primary",{}).truthy());
+    ddl("ALTER TABLE [Constraint parent] ADD CONSTRAINT LabelUnique UNIQUE (Label)");assert(index("Constraint parent","LabelUnique")->member("Unique",{}).truthy());
+    fail([&]{ddl("ALTER TABLE [Constraint parent] ADD CONSTRAINT FlagRequired NOT NULL (Flag)");},3314);
+    fail([&]{ddl("ALTER TABLE [Constraint parent] ADD CONSTRAINT NullableUnique UNIQUE (Flag)");},3251);
+    run("UPDATE [Constraint parent] SET Flag=0 WHERE B=2");ddl("ALTER TABLE [Constraint parent] ADD CONSTRAINT FlagRequired NOT NULL (Flag)");assert(index("Constraint parent","FlagRequired")->member("Required",{}).truthy()&&!index("Constraint parent","FlagRequired")->member("Unique",{}).truthy());
+    assert(!q.exec("UPDATE [Constraint parent] SET Flag=NULL WHERE B=2"));q.finish();ddl("ALTER TABLE [Constraint parent] DROP CONSTRAINT FlagRequired");run("UPDATE [Constraint parent] SET Flag=NULL WHERE B=2");
+    assert(q.exec("SELECT A,B,Label,Flag,Payload FROM [Constraint parent] ORDER BY B")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toInt()==2&&q.value(2).toString()=="a"&&q.value(3).isNull()&&q.value(4).toByteArray()==QByteArray::fromHex("00ff")&&q.next()&&q.value(1).toInt()==3&&q.value(4).toByteArray()==QByteArray::fromHex("02")&&!q.next());q.finish();
+    ddl("CREATE TABLE [Constraint child] (ID LONG NOT NULL CONSTRAINT ChildPK PRIMARY KEY, PA LONG, PB SHORT, Payload LONGBINARY)");
+    assert(q.exec("INSERT INTO [Constraint child] VALUES(10,1,2,X'AB00'),(11,99,3,X'01'),(12,NULL,NULL,X'03')"));q.finish();
+    const char* foreign="ALTER TABLE [Constraint child] ADD CONSTRAINT LinkParent FOREIGN KEY NO INDEX (PA,PB) REFERENCES [Constraint parent] (A,B) ON UPDATE CASCADE ON DELETE CASCADE;";
+    fail([&]{ddl(foreign);},3251);assert(relations->member("Count",{}).asNumber()==0&&indexes("Constraint child")->member("Count",{}).asNumber()==1);
+    run("UPDATE [Constraint child] SET PA=1 WHERE ID=11");ddl(foreign);assert(relations->member("Count",{}).asNumber()==1&&indexes("Constraint child")->member("Count",{}).asNumber()==1);
+    auto relation=relations->member("Item",{str("LinkParent")}).object;assert(relation->member("Table",{}).asText()=="Constraint parent"&&relation->member("ForeignTable",{}).asText()=="Constraint child"&&relation->member("Attributes",{}).asNumber()==4352&&relation->member("Fields",{str("A")}).object->member("ForeignName",{}).asText()=="PA");
+    assert(q.exec("PRAGMA main.foreign_key_list([Constraint child])")&&q.next()&&q.value(2).toString()=="Constraint parent"&&q.value(5).toString()=="CASCADE"&&q.value(6).toString()=="CASCADE"&&q.next()&&!q.next());q.finish();
+    fail([&]{ddl("ALTER TABLE [Constraint parent] DROP CONSTRAINT LinkParent");},3265);
+    fail([&]{ddl("ALTER TABLE [Constraint parent] DROP CONSTRAINT [Parent key]");},0);
+    fail([&]{run("INSERT INTO [Constraint child] (ID,PA,PB) VALUES(20,9,9)");},3146);
+    run("UPDATE [Constraint parent] SET A=5 WHERE B=2");assert(q.exec("SELECT PA,PB,Payload FROM [Constraint child] WHERE ID=10")&&q.next()&&q.value(0).toInt()==5&&q.value(1).toInt()==2&&q.value(2).toByteArray()==QByteArray::fromHex("ab00"));q.finish();
+    run("DELETE FROM [Constraint parent] WHERE B=3");assert(q.exec("SELECT ID,PA,Payload FROM [Constraint child] ORDER BY ID")&&q.next()&&q.value(0).toInt()==10&&q.value(1).toInt()==5&&q.next()&&q.value(0).toInt()==12&&q.value(1).isNull()&&q.value(2).toByteArray()==QByteArray::fromHex("03")&&!q.next());q.finish();
+    Host host(db);const auto result=executeVbaProcedure(R"VBA(Sub Run()
+CurrentDb.Execute "ALTER TABLE [Constraint child] DROP CONSTRAINT LinkParent", dbFailOnError
+CurrentDb.Execute "ALTER TABLE [Constraint child] ADD CONSTRAINT LinkImplicit FOREIGN KEY NO INDEX (PA,PB) REFERENCES [Constraint parent]", dbFailOnError
+End Sub)VBA","Run",host);assert(result.status==VbaExecutionStatus::Completed);
+    assert(relations->member("Item",{str("LinkImplicit")}).object->member("Attributes",{}).asNumber()==0);fail([&]{run("DELETE FROM [Constraint parent]");},3146);
+    ddl("ALTER TABLE [Constraint child] DROP CONSTRAINT LinkImplicit");assert(relations->member("Count",{}).asNumber()==0);run("INSERT INTO [Constraint child] (ID,PA,PB) VALUES(20,9,9)");
+    ddl("ALTER TABLE [Constraint parent] DROP CONSTRAINT [Parent key]");assert(indexes("Constraint parent")->member("Count",{}).asNumber()==1);run("INSERT INTO [Constraint parent] (A,B,Label) VALUES(NULL,NULL,'c')");
+    ddl("ALTER TABLE [Constraint parent] DROP CONSTRAINT LabelUnique");assert(indexes("Constraint parent")->member("Count",{}).asNumber()==0);
+    ddl("CREATE TABLE NamedRequired (N BYTE CONSTRAINT MRequired NOT NULL, V SHORT, W LONG, CONSTRAINT PairRequired NOT NULL(V,W), CONSTRAINT PairUnique UNIQUE(V,W))");
+    assert(index("NamedRequired","MRequired")->member("Required",{}).truthy()&&index("NamedRequired","PairRequired")->member("Required",{}).truthy()&&index("NamedRequired","PairUnique")->member("Unique",{}).truthy());
+    assert(!q.exec("INSERT INTO NamedRequired VALUES(NULL,2,3)"));q.finish();assert(!q.exec("INSERT INTO NamedRequired VALUES(1,NULL,3)"));q.finish();assert(q.exec("INSERT INTO NamedRequired VALUES(1,2,3)"));q.finish();
+    ddl("ALTER TABLE NamedRequired DROP CONSTRAINT MRequired");assert(q.exec("INSERT INTO NamedRequired VALUES(NULL,4,5)"));q.finish();
+    for(const auto* bad:{"ALTER TABLE [Constraint child] ADD CONSTRAINT Bad FOREIGN KEY (PA,PB) REFERENCES [Constraint parent](A,B)","ALTER TABLE [Constraint child] ADD CONSTRAINT Bad FOREIGN KEY NO INDEX (PA,PB) REFERENCES [Constraint parent](A,B) ON DELETE SET NULL","ALTER TABLE [Constraint child] ADD CONSTRAINT Bad UNIQUE (PA,PA)","ALTER TABLE [Constraint child] DROP CONSTRAINT ChildPK; DROP TABLE [Constraint child]"})fail([&]{ddl(bad);},3251);
+    assert(indexes("Constraint child")->member("Count",{}).asNumber()==1&&relations->member("Count",{}).asNumber()==0);
+    // SQL NO INDEX must preserve a preexisting checked unique child key and
+    // expose the one-to-one relation identity, without creating an index.
+    ddl("CREATE TABLE OneParent (ID LONG NOT NULL CONSTRAINT ParentPK PRIMARY KEY)");
+    ddl("CREATE TABLE OneChild (P LONG NOT NULL CONSTRAINT ChildUnique UNIQUE)");
+    run("INSERT INTO OneParent VALUES(5)");run("INSERT INTO OneChild VALUES(5)");
+    const char* one="ALTER TABLE OneChild ADD CONSTRAINT OneToOne FOREIGN KEY NO INDEX (P) REFERENCES OneParent";
+    auto engine=makeDaoEngine(db);engine->member("BeginTrans",{});fail([&]{ddl(one);},3251);engine->member("Rollback",{});assert(relations->member("Count",{}).asNumber()==0);
+    ddl(one);assert(relations->member("Item",{str("OneToOne")}).object->member("Attributes",{}).asNumber()==1&&indexes("OneChild")->member("Count",{}).asNumber()==1);
+    ddl("ALTER TABLE OneChild DROP CONSTRAINT OneToOne");assert(index("OneChild","ChildUnique")->member("Unique",{}).truthy());
+    assert(q.exec("SELECT P FROM OneChild")&&q.next()&&q.value(0).toInt()==5&&!q.next());q.finish();
+    ddl("CREATE INDEX OrdinaryOnly ON NamedRequired(N)");fail([&]{ddl("ALTER TABLE NamedRequired DROP CONSTRAINT OrdinaryOnly");},3251);assert(!index("NamedRequired","OrdinaryOnly")->member("Unique",{}).truthy());ddl("DROP INDEX OrdinaryOnly ON NamedRequired");
+}
+
 void testManagedSqlAlterColumns() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-alter-columns");db.setDatabaseName(":memory:");assert(db.open());
@@ -6041,6 +6102,7 @@ int main(int argc, char** argv) {
     testNativeManagedSqlIndexOptions();
     testManagedSqlCreateTable();
     testManagedSqlAlterColumns();
+    testManagedSqlNamedConstraints();
     testNativeDecimalIndexSeek();
     testNativeDecimalRelations();
     testNativeTextIndexSeek();

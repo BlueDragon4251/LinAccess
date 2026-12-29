@@ -146,6 +146,7 @@ void checkReservedCounterSchemaAction(QSqlDatabase db);
 std::optional<QString> executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
 void executeManagedTableDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
 void executeManagedColumnDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
+void executeManagedConstraintDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
 bool checkedDatasheetPageCatalog(QSqlDatabase db);
 void removeDatasheetPageCatalog(QSqlDatabase db,const QString& kind,const QString& name);
 void removeDroppedTableMetadata(QSqlDatabase db,const QStringList& before) {
@@ -334,6 +335,7 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
     if(!connectionUpdatable(db)) throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
     if(plan.managedTable){executeManagedTableDdl(db,plan,bindings);return 0;}
     if(plan.managedColumn){executeManagedColumnDdl(db,plan,bindings);return 0;}
+    if(plan.managedConstraint){executeManagedConstraintDdl(db,plan,bindings);return 0;}
     if(plan.managedIndex) {
         if(const auto legacy=executeManagedIndexDdl(db,plan,bindings)) {
             auto fallback=plan;fallback.managedIndex.reset();fallback.sql=fallback.compiledSql=*legacy;
@@ -4495,9 +4497,9 @@ void executeManagedTableDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QM
     if(proof.value(0).toInt()!=0)throw VbaRuntimeError(3251,"DAO: Managed SQL table requires enforced constraints");proof.finish();
     const auto str=[](const QString& name){return VbaValue::string(name.toStdString());};
     const auto table=std::make_shared<DetachedTableDefinition>(db,declaration.table);
-    QSet<QString> required,primary;
+    QSet<QString> required,impliedRequired;
     for(const auto& column:declaration.fields)if(column.required||column.counter)required.insert(column.name.toCaseFolded());
-    for(const auto& index:declaration.indexes)if(index.primary)for(const auto& name:index.columns)primary.insert(name.toCaseFolded());
+    for(const auto& index:declaration.indexes)if(index.primary||index.requiredOnly)for(const auto& name:index.columns)impliedRequired.insert(name.toCaseFolded());
     for(const auto& column:declaration.fields){
         auto field=table->member("CreateField",{str(column.name),VbaValue::integer(column.type),VbaValue::integer(column.size)}).object;
         field->assign("Required",VbaValue::logical(column.required));
@@ -4507,9 +4509,9 @@ void executeManagedTableDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QM
     for(const auto& definition:declaration.indexes){
         // Unlike SQLite, Jet's nullable unique-key behavior is not yet a
         // checked contract. Primary keys and explicitly required keys only.
-        if(!definition.primary)for(const auto& name:definition.columns)if(!required.contains(name.toCaseFolded())&&!primary.contains(name.toCaseFolded()))throw VbaRuntimeError(3251,"DAO: SQL unique constraint requires checked non-null keys");
+        if(!definition.primary&&!definition.requiredOnly)for(const auto& name:definition.columns)if(!required.contains(name.toCaseFolded())&&!impliedRequired.contains(name.toCaseFolded()))throw VbaRuntimeError(3251,"DAO: SQL unique constraint requires checked non-null keys");
         auto index=table->member("CreateIndex",{str(definition.name)}).object;
-        index->assign("Primary",VbaValue::logical(definition.primary));index->assign("Unique",VbaValue::logical(true));
+        index->assign("Primary",VbaValue::logical(definition.primary));index->assign("Unique",VbaValue::logical(!definition.requiredOnly));index->assign("Required",VbaValue::logical(definition.requiredOnly));
         for(const auto& name:definition.columns){auto field=index->member("CreateField",{str(name)}).object;index->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}
         table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
     }
@@ -5503,6 +5505,55 @@ void mutateNativeRelation(std::shared_ptr<NativeRelationCatalog> catalog,const V
     if(!rebuiltTable.isEmpty()) ++catalog->workspace->tableGenerations[rebuiltTable.toCaseFolded()];
     if(builder) {attached->publishGeneration(generation);builder->state_->attached=std::move(attached);}
     if(!settings.restore()) throw DaoStoredSchemaChange("DAO: Relation change stored; connection settings failed to restore, reopen the project");
+}
+
+void executeManagedConstraintDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
+    using Mode=AccessManagedConstraintDeclaration::Mode;
+    const auto fresh=compileAccessQuery(plan.source);
+    if(!fresh.managedConstraint||fresh.managedConstraint!=plan.managedConstraint||plan.sql!=fresh.sql||plan.compiledSql!=fresh.compiledSql||plan.daoQueryType!=96||!plan.parameters.isEmpty()||!bindings.isEmpty())throw VbaRuntimeError(3251,"DAO: Named constraint DDL plan changed; recompile it");
+    const auto declaration=*fresh.managedConstraint;checkReservedCounterSchemaAction(db);const auto workspace=workspaceState(db);QSqlQuery proof(db);
+    if(!proof.exec("PRAGMA ignore_check_constraints")||!proof.next())queryFailure(proof);if(proof.value(0).toInt()!=0)throw VbaRuntimeError(3251,"DAO: Named constraints require enforced checks");proof.finish();
+    const auto owner=[&](const QString& requested){
+        QString table;for(const auto& candidate:nativeTableNames(db))if(candidate.compare(requested,Qt::CaseInsensitive)==0){if(!table.isEmpty())throw VbaRuntimeError(3251,"DAO: Constraint table identity ambiguous");table=candidate;}
+        if(table.isEmpty())throw VbaRuntimeError(3078,"DAO: Constraint table missing");refuseAceSnapshotMutation(db,table);
+        proof.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name COLLATE NOCASE IN ('_la_table_schema','_la_access_indexes','_la_access_relations','_la_table_validation')");proof.addBindValue(table);if(!proof.exec())queryFailure(proof);if(proof.next())throw VbaRuntimeError(3251,"DAO: Named constraints require unshadowed tables and catalogs");proof.finish();
+        const auto columns=readTableSchemaColumns(db,table);proof.prepare("SELECT definition FROM main._la_table_schema WHERE table_name=? COLLATE NOCASE");proof.addBindValue(table);
+        if(!proof.exec()||!proof.next())throw VbaRuntimeError(3251,"DAO: Named constraints require owned table declarations");const auto document=QJsonDocument::fromJson(proof.value(0).toByteArray());if(proof.next()||!document.isArray()||document.array().size()!=columns.size()||columns.isEmpty())throw VbaRuntimeError(3251,"DAO: Incomplete or ambiguous constraint table declarations");proof.finish();
+        const auto metadata=document.array();for(int at=0;at<columns.size();++at){const auto& column=columns[at];const auto entry=metadata[at].toObject();if(entry.value("source_origin").toString()!="DAO_NATIVE"||entry.value("name").toString()!=column.name||!column.nativeAttributes||!column.required)throw VbaRuntimeError(3251,"DAO: Named constraints require owned native fields");}
+        for(const auto& cursor:workspace->nativeRecordsets)if(const auto active=cursor.lock();active&&active->catalogUsesTable(table))throw VbaRuntimeError(3211,"DAO: Close the table Recordset before changing constraints");
+        (void)readNativeIndexCatalog(db,table);return table;
+    };
+    const auto canonicalFields=[&](const QString& table,const QStringList& requested){const auto columns=readTableSchemaColumns(db,table);QStringList result;for(const auto& name:requested){QString actual;for(const auto& column:columns)if(column.name.compare(name,Qt::CaseInsensitive)==0)actual=column.name;if(actual.isEmpty())throw VbaRuntimeError(3265,"DAO: Constraint field not found");result.append(actual);}return result;};
+    const auto nonnull=[&](const QString& table,const QStringList& fields){QSet<QString> required;if(!proof.exec("PRAGMA main.table_info("+quote(table)+")"))queryFailure(proof);while(proof.next())if(proof.value(3).toBool())required.insert(proof.value(1).toString());proof.finish();for(const auto& field:fields)if(!required.contains(field))return false;return true;};
+    const auto str=[](const QString& value){return VbaValue::string(value.toStdString());};
+    const auto table=owner(declaration.table);const auto indexes=readNativeIndexCatalog(db,table);auto catalog=std::make_shared<NativeRelationCatalog>(db);const auto relations=catalog->read(table);
+    std::optional<AccessSourceIndex> currentIndex;std::optional<NativeRelationData> currentRelation;
+    for(const auto& index:indexes)if(index.source.name.compare(declaration.name,Qt::CaseInsensitive)==0)currentIndex=index.source;
+    for(const auto& relation:relations)if(relation.child==table&&relation.name.compare(declaration.name,Qt::CaseInsensitive)==0)currentRelation=relation;
+    if(declaration.mode==Mode::Drop){
+        if(currentIndex&&currentRelation)throw VbaRuntimeError(3251,"DAO: Named constraint identity ambiguous");
+        if(currentRelation){if(currentRelation->source!="DAO_NATIVE"||(currentRelation->attributes&2))throw VbaRuntimeError(3251,"DAO: Named drop requires an owned enforced relation");(void)owner(currentRelation->parent);mutateNativeRelation(catalog,str(currentRelation->name),true);return;}
+        if(!currentIndex)throw VbaRuntimeError(3265,"DAO: Named constraint not found on target table");
+        if(currentIndex->kind>1||(currentIndex->flags&~(1|8))||!(currentIndex->flags&(1|8)))throw VbaRuntimeError(3251,"DAO: Named drop requires a primary, unique or required index constraint");
+        mutateExistingTableIndex(db,table,str(currentIndex->name),true);return;
+    }
+    if(currentIndex||currentRelation)throw VbaRuntimeError(3191,"DAO: Named constraint already exists");
+    const auto fields=canonicalFields(table,declaration.columns);
+    if(declaration.mode==Mode::Foreign){
+        const auto parent=owner(declaration.parent);if(parent==table)throw VbaRuntimeError(3251,"DAO: Self-referencing SQL constraint is not yet verified");
+        QStringList parentFields;
+        if(declaration.parentColumns.isEmpty()){for(const auto& index:readNativeIndexCatalog(db,parent))if(index.source.kind==1)parentFields=index.source.columns;if(parentFields.isEmpty()||parentFields.size()!=fields.size())throw VbaRuntimeError(3251,"DAO: Foreign constraint needs a matching explicit or primary parent key");}
+        else parentFields=canonicalFields(parent,declaration.parentColumns);
+        quint32 attributes=(declaration.updateCascade?256u:0u)|(declaration.deleteCascade?4096u:0u);
+        if(checkedRelationKey(db,table,fields)){if(!nonnull(table,fields))throw VbaRuntimeError(3251,"DAO: Nullable unique child relation cardinality is unverified");attributes|=1u;}
+        const auto builder=std::make_shared<DetachedRelation>(db,declaration.name,parent,table,attributes);
+        for(int i=0;i<fields.size();++i){auto field=builder->member("CreateField",{str(parentFields[i])}).object;field->assign("ForeignName",str(fields[i]));builder->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}
+        mutateNativeRelation(catalog,VbaValue::reference(builder),false);return;
+    }
+    if(declaration.mode==Mode::Unique&&!nonnull(table,fields))throw VbaRuntimeError(3251,"DAO: Unique constraint requires checked non-null keys");
+    const auto index=createExistingTableIndex(db,table,declaration.name);index->assign("Primary",VbaValue::logical(declaration.mode==Mode::Primary));index->assign("Unique",VbaValue::logical(declaration.mode!=Mode::Required));index->assign("Required",VbaValue::logical(declaration.mode!=Mode::Unique));
+    for(const auto& name:fields){auto field=index->member("CreateField",{str(name)}).object;index->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}
+    mutateExistingTableIndex(db,table,VbaValue::reference(index),false);
 }
 
 class NativeRelations final : public VbaObject {

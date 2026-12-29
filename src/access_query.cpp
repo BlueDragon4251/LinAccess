@@ -2338,6 +2338,33 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
         const auto word=[&](qsizetype at,const char* expected){return at<tokens.size()&&tokens[at].kind==Token::Word&&tokens[at].value.compare(expected,Qt::CaseInsensitive)==0;};
         const auto sym=[&](qsizetype at,const char* expected){return at<tokens.size()&&symbol(tokens[at],expected);};
         const auto validName=[&](qsizetype at){return at<tokens.size()&&(tokens[at].kind==Token::Word||tokens[at].kind==Token::Identifier)&&!tokens[at].value.isEmpty()&&tokens[at].value.size()<=64&&tokens[at].value.trimmed()==tokens[at].value&&tokens[at].value.isValidUtf16()&&!tokens[at].value.contains(QChar(0));};
+        // A named Access constraint has an explicit catalog identity. The
+        // relation route supports the documented NO INDEX shape rather than
+        // inventing the identity/lifecycle of automatically generated indexes.
+        if(word(pos,"ALTER")&&word(pos+1,"TABLE")&&(word(pos+3,"ADD")||word(pos+3,"DROP"))&&word(pos+4,"CONSTRAINT")) {
+            using Mode=AccessManagedConstraintDeclaration::Mode;
+            const auto fail=[] {throw VbaRuntimeError(3251,"DAO: Unsupported Access named constraint DDL statement shape");};
+            if(pos||boundSource||!plan.parameters.isEmpty()||!validName(2)||!validName(5))fail();
+            AccessManagedConstraintDeclaration declaration;declaration.table=tokens[2].value;declaration.name=tokens[5].value;qsizetype at=6;
+            const auto list=[&](){QStringList fields;if(!sym(at,"("))fail();++at;for(;;){if(!validName(at)||fields.size()>=10||fields.contains(tokens[at].value,Qt::CaseInsensitive))fail();fields.append(tokens[at++].value);if(sym(at,",")){++at;continue;}if(!sym(at,")"))fail();++at;return fields;}};
+            if(word(3,"DROP"))declaration.mode=Mode::Drop;
+            else {
+                if(word(at,"PRIMARY")&&word(at+1,"KEY")){declaration.mode=Mode::Primary;at+=2;}
+                else if(word(at,"UNIQUE")){declaration.mode=Mode::Unique;++at;}
+                else if(word(at,"NOT")&&word(at+1,"NULL")){declaration.mode=Mode::Required;at+=2;}
+                else if(word(at,"FOREIGN")&&word(at+1,"KEY")&&word(at+2,"NO")&&word(at+3,"INDEX")){declaration.mode=Mode::Foreign;at+=4;}
+                else fail();
+                declaration.columns=list();
+                if(declaration.mode==Mode::Foreign){
+                    if(!word(at,"REFERENCES")||!validName(at+1))fail();declaration.parent=tokens[at+1].value;at+=2;
+                    if(sym(at,"(")){declaration.parentColumns=list();if(declaration.parentColumns.size()!=declaration.columns.size())fail();}
+                    if(word(at,"ON")&&word(at+1,"UPDATE")&&word(at+2,"CASCADE")){declaration.updateCascade=true;at+=3;}
+                    if(word(at,"ON")&&word(at+1,"DELETE")&&word(at+2,"CASCADE")){declaration.deleteCascade=true;at+=3;}
+                }
+            }
+            if(sym(at,";"))++at;if(at!=tokens.size())fail();
+            plan.managedConstraint=std::move(declaration);plan.daoQueryType=96;plan.source=source;plan.sql=plan.compiledSql="ALTER TABLE";return plan;
+        }
         // A public ALTER COLUMN statement is distinct from the physical
         // ALTER the native schema helper emits inside its savepoint.
         if(word(pos,"ALTER")&&word(pos+1,"TABLE")&&(word(pos+3,"ADD")||word(pos+3,"ALTER")||word(pos+3,"DROP"))&&word(pos+4,"COLUMN")) {
@@ -2378,7 +2405,7 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
                 const auto parseIndex=[&](QString column){
                     if(!word(at,"CONSTRAINT")||!validName(at+1))fail();
                     AccessManagedTableDeclaration::Index index;index.name=tokens[at+1].value;at+=2;
-                    if(word(at,"PRIMARY")&&word(at+1,"KEY")){index.primary=true;at+=2;}else if(word(at,"UNIQUE"))++at;else fail();
+                    if(word(at,"PRIMARY")&&word(at+1,"KEY")){index.primary=true;at+=2;}else if(word(at,"UNIQUE"))++at;else if(word(at,"NOT")&&word(at+1,"NULL")){index.requiredOnly=true;at+=2;}else fail();
                     if(!column.isEmpty())index.columns.append(column);
                     else {if(!sym(at,"("))fail();++at;for(;;){if(!validName(at)||index.columns.size()>=10)fail();index.columns.append(tokens[at++].value);if(sym(at,",")){++at;continue;}if(!sym(at,")"))fail();++at;break;}}
                     if(declaration.indexes.size()>=32)fail();declaration.indexes.append(index);
@@ -3250,7 +3277,7 @@ static bool sqlUsesExactCurrencyStorage(QSqlDatabase db,const QString& sql,QSet<
 }
 
 QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
-    if(plan.managedIndex||plan.managedTable||plan.managedColumn)throw VbaRuntimeError(3251,"DAO: Managed Access DDL requires the owned catalog executor");
+    if(plan.managedIndex||plan.managedTable||plan.managedColumn||plan.managedConstraint)throw VbaRuntimeError(3251,"DAO: Managed Access DDL requires the owned catalog executor");
     if(!plan.makeTable.isEmpty()) {
         const auto functions=nativeVbaSqlFunctionResultTypes(db); const auto tokens=tokenize(plan.source);
         for(qsizetype i=0;i+1<tokens.size();++i)

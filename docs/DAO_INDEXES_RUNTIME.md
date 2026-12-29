@@ -340,3 +340,30 @@ rows. The native builder explicitly checks emptiness and accepts only this
 internal DDL result descriptor (no actual row and no query error); general
 DAO Execute SELECT/RETURNING refusal is unchanged. The regression inserts an
 explicit required value after the operation and rejects an omitted value.
+
+### Named Access SQL constraints
+
+Checked local `ALTER TABLE ... ADD CONSTRAINT name PRIMARY KEY (...)`,
+`UNIQUE (...)` and `NOT NULL (...)` use the existing native Primary, Unique
+and Required index lifecycle. The corresponding named inline or table-level
+`NOT NULL` form is also accepted in checked typed CREATE TABLE. Explicit
+field-level Required metadata survives the drop of a constraint, while
+columns required only by the dropped constraint become nullable again.
+Duplicate/Null existing data are not changed to force a new constraint;
+ordinary unique constraints still require checked non-null members.
+
+`ALTER TABLE child ADD CONSTRAINT name FOREIGN KEY NO INDEX (...) REFERENCES
+parent [(...)] [ON UPDATE CASCADE] [ON DELETE CASCADE]` creates an actual
+native enforced relation with the original named, ordered field mapping.
+Omitted parent fields use the checked matching primary key. The explicit
+NO INDEX form preserves existing child indexes; default automatic foreign
+index creation/naming is deliberately not assumed. Existing relation type,
+parent uniqueness, exact storage and row preservation checks apply. The
+checked non-null unique child determines the native one-to-one flag. A
+nullable unique child, self-link, SET NULL action and ordinary FOREIGN KEY
+without NO INDEX remain unverified. DROP CONSTRAINT resolves an owned
+primary/unique/required index or an owned enforced relation on its child,
+not an arbitrary ordinary index, imported relation, or ambiguous identity.
+Related-key dependency checks and rollback remain active. This route does
+not claim full Access 11.0 error/catalog or automatic foreign-index parity.
+Reference: [Access 2003 CONSTRAINT](https://documentation.help/MS-Office-Access-2003/dasqlconstraint.htm).
