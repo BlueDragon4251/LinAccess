@@ -4027,7 +4027,32 @@ QVector<QPair<QString,QString>> savedMakeTableOrigins(QSqlDatabase db,const QVec
     bool owned=false;QString canonical,stored;
     try{stored=accessQuerySource(db,relation,&canonical,&owned);}
     catch(const VbaRuntimeError& error){if(error.number==3265)return {};throw;}
-    if(!owned)return {}; // Imported/foreign views are not covered by this proof.
+    if(!owned) {
+        // Original imported QueryDefs receive the same field provenance
+        // only for a uniquely identified, bounded single physical source.
+        // Leave complex imported/foreign view behavior outside this path.
+        const auto references=nativeSelectSourceReferences(stored);
+        if(!references||references->size()!=1)return {};
+        const auto raw=tokenize(stored);
+        if(!makeTableWord(raw,0,"SELECT"))return {};
+        for(qsizetype at=1;at<raw.size();++at)
+            if(makeTableWord(raw,at,"SELECT")||makeTableWord(raw,at,"JOIN")||makeTableWord(raw,at,"GROUP")||makeTableWord(raw,at,"HAVING"))return {};
+        QSqlQuery physical(db);
+        physical.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
+                         "AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+        physical.addBindValue(references->front());physical.addBindValue(references->front());
+        if(!physical.exec())failAccessQuery(physical);if(!physical.next())return {};physical.finish();
+        // View installation folds names; count using the same identity,
+        // not SQLite NOCASE alone (which only covers ASCII).
+        QSqlQuery catalog(db);if(!catalog.exec("SELECT name FROM main._la_access_artifacts WHERE kind='query'"))failAccessQuery(catalog);
+        int matches=0,rows=0;
+        while(catalog.next()) {
+            if(++rows>1000000)throw VbaRuntimeError(3251,"Imported make-table query catalog bound exceeded");
+            if(catalog.value(0).toString().toCaseFolded()==canonical.toCaseFolded())++matches;
+        }
+        if(catalog.lastError().isValid())failAccessQuery(catalog);
+        if(matches!=1)throw VbaRuntimeError(3251,"Imported make-table source query identity is ambiguous");
+    }
     const auto plan=compileAccessQuery(stored);
     if(!plan.parameters.isEmpty()||!plan.makeTable.isEmpty()||!plan.sql.startsWith("SELECT",Qt::CaseInsensitive))
         throw VbaRuntimeError(3251,"Saved make-table source no longer identifies an executable SELECT");

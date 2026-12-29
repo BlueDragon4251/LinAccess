@@ -139,15 +139,15 @@ prepared origin table and field must match. The same prepared SELECT is used
 for insertion. This preserves separately named
 capacities even when both tables have an identical source field name. Unmatched
 LEFT JOIN cells are nullable, and derived expressions receive no field capacity
-from their inputs. An owned, ordinary saved QueryDef over a single physical
+from their inputs. An owned or uniquely identified imported ordinary saved QueryDef over a single physical
 table also supports explicit projections and aliases, or a single inner or
 outer wildcard with an exactly verified physical expansion. The current catalog
 SQL, installed TEMP view, original inner and outer field mappings, and prepared
 physical origins must agree. The proof refuses stale or substituted view SQL;
 Database.Execute and detached QueryDef.Execute refresh bounded named sources
 before preparation (owned QueryDef.Execute already refreshes). Unrelated
-physical make-tables do not rebuild saved views. Derived fields, foreign/imported
-views, mixed or unproved wildcard expansions, compound or nested sources and
+physical make-tables do not rebuild saved views. Derived fields, foreign views, ambiguous imported query artifacts, mixed or
+unproved wildcard expansions, compound or nested sources and
 wildcard joins do not acquire this field provenance.
 For exact Decimal output, a joined or owned saved-source query additionally requires every output
 column to be a proven direct field. Each Decimal source must have its own

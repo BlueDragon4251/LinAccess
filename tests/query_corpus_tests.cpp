@@ -308,5 +308,47 @@ int main(int argc,char** argv) {
     assert(executedDerivedQueries==5 && sourceColumnMismatches==3);
     assert(counts["executed_no_access_reference_oracle"]>=72
         && counts["executed_with_test_parameters_no_access_reference_oracle"]>=5);
+    // Actual unchanged Access 2003 query, unique source artifact,
+    // real original Jet4 table and rows. Do not copy its AutoNumber field.
+    using namespace linaccess;
+    bool bookingArtifact=false;
+    for(const auto& object:definitions)if(object["name"].toString()=="qryBuchungstyp") {
+        assert(!bookingArtifact&&object["sha256"].toString()=="72fe24976a02d8c7159295fac301ee7b0e4f068154eb0913d232aa99becb8051");
+        bookingArtifact=true;
+    }
+    assert(bookingArtifact);
+    const auto rowsOf=[&](const QString& sql){
+        QSqlQuery read(db);assert(read.exec(sql));QList<QVariantList> rows;
+        while(read.next())rows.append(QVariantList{read.value(0),read.value(1)});
+        assert(!read.lastError().isValid());return rows;
+    };
+    const QString originalRowsSql="SELECT Art,Geldfluss FROM tblBuchungstyp ORDER BY Art,Geldfluss";
+    const auto bookingRows=rowsOf(originalRowsSql);assert(bookingRows.size()==15);
+    const auto originalType=database->member("TableDefs",{VbaValue::string("tblBuchungstyp")}).object->member("Fields",{VbaValue::string("Art")}).object;
+    assert(originalType->member("Type",{}).asNumber()==10&&originalType->member("Size",{}).asNumber()==50);
+    const auto copySql=[](const QString& target){return "SELECT Q.Art AS CopyArt,Q.Geldfluss AS CopyFlag INTO "+target+" FROM qryBuchungstyp AS Q";};
+    database->member("Execute",{VbaValue::string(copySql("OriginalBookingCopy").toStdString())});
+    assert(database->member("RecordsAffected",{}).asNumber()==15);
+    const auto copied=database->member("TableDefs",{VbaValue::string("OriginalBookingCopy")}).object;
+    const auto art=copied->member("Fields",{VbaValue::string("CopyArt")}).object;
+    const auto flag=copied->member("Fields",{VbaValue::string("CopyFlag")}).object;
+    assert(art->member("Type",{}).asNumber()==10&&art->member("Size",{}).asNumber()==50);
+    assert(flag->member("Type",{}).asNumber()==1&&flag->member("Size",{}).asNumber()==1);
+    assert(copied->member("Indexes",{}).object->member("Count",{}).asNumber()==0);
+    const auto copiedRowsSql="SELECT CopyArt,CopyFlag FROM OriginalBookingCopy ORDER BY CopyArt,CopyFlag";
+    assert(rowsOf(copiedRowsSql)==bookingRows);
+    art->assign("Size",VbaValue::longInteger(51));assert(art->member("Size",{}).asNumber()==51);
+    assert(rowsOf(copiedRowsSql)==bookingRows&&rowsOf(originalRowsSql)==bookingRows);
+    auto originalAgain=database->member("TableDefs",{VbaValue::string("tblBuchungstyp")}).object->member("Fields",{VbaValue::string("Art")}).object;
+    assert(originalAgain->member("Size",{}).asNumber()==50);
+    database->member("Execute",{VbaValue::string("DROP TABLE OriginalBookingCopy")});assert(!db.tables().contains("OriginalBookingCopy"));
+    assert(db.transaction());
+    assert(query.exec("INSERT INTO _la_access_artifacts(kind,name,source_bytes) SELECT kind,name,source_bytes FROM _la_access_artifacts WHERE kind='query' AND name='qryBuchungstyp'"));
+    int ambiguous=0;try{database->member("Execute",{VbaValue::string(copySql("AmbiguousBookingCopy").toStdString())});}
+    catch(const VbaRuntimeError& error){ambiguous=error.number;}
+    assert(ambiguous==3251&&!db.tables().contains("AmbiguousBookingCopy"));assert(db.rollback());
+    assert(query.exec("SELECT COUNT(*) FROM _la_access_artifacts WHERE kind='query' AND name='qryBuchungstyp'")&&query.next()&&query.value(0).toInt()==1);query.finish();
+    assert(rowsOf(originalRowsSql)==bookingRows);
+    std::cout<<"Original saved-query make-table: verified field types, size, unchanged 15 source rows and duplicate artifact refusal\n";
     std::cout << "100 original query artifacts classified on isolated copy; no complete Jet compatibility claim\n";
 }
