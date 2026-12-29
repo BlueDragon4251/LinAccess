@@ -877,6 +877,33 @@ QMap<QString,QPair<int,int>> checkedDecimalOperationShapes(QSqlDatabase db,const
     if(proof.value(0).toInt()!=0)throw VbaRuntimeError(3251,"Decimal operation requires enforced constraints");proof.finish();
     return checkedDecimalStorage(db,table,schema);
 }
+// Decimal relationship equality uses the canonical signed scale-28 binary
+// key, never a Double conversion. Require matching owned shapes and CHECKs.
+std::optional<QPair<int,int>> nativeDecimalRelationShape(QSqlDatabase db,const QString& table,const TableSchemaColumn& column) {
+    if(column.sourceType!=20 || column.type!="DECIMAL_EXACT" || column.physicalType.trimmed().compare("DECIMAL_EXACT",Qt::CaseInsensitive)!=0 ||
+       !column.nativeAttributes || *column.nativeAttributes!=1 || !column.required.has_value()) return {};
+    const auto shapes=checkedDecimalOperationShapes(db,table,{column});
+    const auto found=shapes.constFind(column.name.toCaseFolded());
+    if(found==shapes.cend()) return {};
+    return *found;
+}
+void verifyNativeDecimalRelationRows(QSqlDatabase db,const QString& table,const TableSchemaColumn& column,QPair<int,int> shape) {
+    SqliteExecutionBudget budget(db,100000000,30000);
+    QSqlQuery query(db);
+    if(!query.exec("SELECT "+quote(column.name)+" FROM main."+quote(table))) queryFailure(query);
+    qint64 count=0;
+    while(query.next()) {
+        if(++count>1000000) throw VbaRuntimeError(3251,"DAO: Decimal relation key row bound exceeded");
+        const auto value=query.value(0);if(value.isNull()) continue;
+        if(value.metaType().id()!=QMetaType::QByteArray) throw VbaRuntimeError(3251,"DAO: Decimal relation key is not canonical binary storage");
+        const auto bytes=value.toByteArray();
+        try {
+            if(!decimalFitsField(decimalFromSqlKey(std::vector<unsigned char>(bytes.cbegin(),bytes.cend())),shape.first,shape.second))
+                throw VbaRuntimeError(3251,"Decimal value outside declared shape");
+        } catch(const VbaRuntimeError&) {throw VbaRuntimeError(3251,"DAO: Decimal relation key lacks canonical precision/scale proof");}
+    }
+    if(query.lastError().isValid())queryFailure(query);
+}
 bool exactNativeCurrencyColumn(QSqlDatabase db,const QString& table,const TableSchemaColumn& column) {
     if(column.sourceType!=5 || !column.nativeAttributes || *column.nativeAttributes!=1 || !column.required || column.type!="CURRENCY_REAL") return false;
     QSqlQuery declared(db);if(!declared.exec("PRAGMA main.table_info("+quote(table)+")")) queryFailure(declared);
@@ -4496,6 +4523,20 @@ struct NativeRelationCatalog {
         }
         QVector<NativeRelationData> result;
         for(const auto& item:definitions) {
+            if(item.source=="DAO_NATIVE") {
+                // Only revalidate Decimal mappings here. Existing non-Decimal
+                // catalog reads retain their previous physical-key contract.
+                const auto decimalColumns=[&](const QString& name){QSet<QString> result;QSqlQuery fields(db);if(!fields.exec("PRAGMA main.table_info("+quote(name)+")"))queryFailure(fields);while(fields.next())if(fields.value(2).toString().trimmed().compare("DECIMAL_EXACT",Qt::CaseInsensitive)==0)result.insert(fields.value(1).toString());if(fields.lastError().isValid())queryFailure(fields);return result;};
+                const auto pd=decimalColumns(item.parent),cd=decimalColumns(item.child);
+                for(const auto& pair:item.columns) if(pd.contains(pair.first)||cd.contains(pair.second)) {
+                    const auto p=readTableSchemaColumns(db,item.parent),c=readTableSchemaColumns(db,item.child);
+                    const auto parent=std::find_if(p.cbegin(),p.cend(),[&](const auto& f){return f.name==pair.first;});
+                    const auto child=std::find_if(c.cbegin(),c.cend(),[&](const auto& f){return f.name==pair.second;});
+                    if(parent==p.cend()||child==c.cend()) throw VbaRuntimeError(3251,"DAO: Native relation field metadata unavailable");
+                    const auto a=nativeDecimalRelationShape(db,item.parent,*parent),b=nativeDecimalRelationShape(db,item.child,*child);
+                    if(!a||!b||*a!=*b)throw VbaRuntimeError(3251,"DAO: Decimal relation requires matching owned exact precision/scale");
+                }
+            }
             if(item.source=="DAO_NATIVE" && (item.attributes&1)) {
                 QStringList parentFields,childFields;for(const auto& pair:item.columns) {parentFields.append(pair.first);childFields.append(pair.second);}
                 if(!checkedRelationKey(db,item.parent,parentFields) || !checkedRelationKey(db,item.child,childFields)) throw VbaRuntimeError(3251,"DAO: Native one-to-one relation lacks checked unique keys");
@@ -5179,7 +5220,12 @@ void mutateNativeRelation(std::shared_ptr<NativeRelationCatalog> catalog,const V
             const auto p=findField(parentFields,field->name_),c=findField(childFields,field->foreign_);
             const auto pType=p.sourceType ? p.sourceType : provenDaoFieldType(p.type),cType=c.sourceType ? c.sourceType : provenDaoFieldType(c.type);
             if(pType<=0 || pType!=cType || pType==11 || pType==12 || pType==15 || (pType==10 && (p.sourceSize<=0 || p.sourceSize!=c.sourceSize))) throw VbaRuntimeError(3251,"DAO: Relation field types/capacities are not compatible and proven");
-            if((rebuild || (builder->state_->attributes&1)) && pType!=1 && pType!=2 && pType!=3 && pType!=4 && pType!=5 && pType!=6 && pType!=7 && pType!=8) throw VbaRuntimeError(3251,"DAO: Enforced relation requires matching numeric or canonical native Date fields");
+            if((rebuild || (builder->state_->attributes&1)) && pType!=1 && pType!=2 && pType!=3 && pType!=4 && pType!=5 && pType!=6 && pType!=7 && pType!=8 && pType!=20) throw VbaRuntimeError(3251,"DAO: Enforced relation requires matching numeric or canonical native Date fields");
+            if(pType==20) {
+                const auto a=nativeDecimalRelationShape(db,parent,p),b=nativeDecimalRelationShape(db,child,c);
+                if(!a||!b||*a!=*b)throw VbaRuntimeError(3251,"DAO: Decimal relation requires matching owned exact precision/scale");
+                verifyNativeDecimalRelationRows(db,parent,p,*a);verifyNativeDecimalRelationRows(db,child,c,*b);
+            }
             if(pType==6 && (rebuild || (builder->state_->attributes&1))) {
                 const auto nativeSingle=[&](const QString& table,const TableSchemaColumn& column) {if(!column.nativeAttributes || *column.nativeAttributes!=1 || !column.required) return false;QSqlQuery declared(db);if(!declared.exec("PRAGMA main.table_info("+quote(table)+")")) queryFailure(declared);while(declared.next()) if(declared.value(1).toString()==column.name) return declared.value(2).toString().trimmed().toUpper()=="SINGLE_REAL";return false;};
                 if(!nativeSingle(parent,p) || !nativeSingle(child,c)) throw VbaRuntimeError(3251,"DAO: Single relationship keys require native quantized Single fields on both sides");
@@ -5759,6 +5805,9 @@ QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& 
 
 bool nativeFieldHasExactCurrencyStorage(QSqlDatabase db,const QString& table,const QString& field) {
     workspaceState(db)->check();for(const auto& column:readTableSchemaColumns(db,table)) if(column.name.compare(field,Qt::CaseInsensitive)==0) return exactNativeCurrencyColumn(db,table,column);return false;
+}
+bool nativeFieldHasExactDecimalRelationStorage(QSqlDatabase db,const QString& table,const QString& field) {
+    workspaceState(db)->check();for(const auto& column:readTableSchemaColumns(db,table)) if(column.name.compare(field,Qt::CaseInsensitive)==0) return nativeDecimalRelationShape(db,table,column).has_value();return false;
 }
 bool nativeFieldHasCanonicalDateStorage(QSqlDatabase db,const QString& table,const QString& field) {
     workspaceState(db)->check();for(const auto& column:readTableSchemaColumns(db,table)) if(column.name.compare(field,Qt::CaseInsensitive)==0) return canonicalNativeDateColumn(db,table,column);return false;

@@ -13,6 +13,8 @@ QMap<QString,NativeFieldDisplayProperties> nativeTableFieldDisplayProperties(QSq
 QSet<QString> nativeFieldValidationStrictNulls(QSqlDatabase database,const QString& table);
 // True only for an owned native Currency declaration with exact supported storage.
 bool nativeFieldHasExactCurrencyStorage(QSqlDatabase database,const QString& table,const QString& field);
+// True only for an owned exact Decimal relationship key with enforced CHECK storage.
+bool nativeFieldHasExactDecimalRelationStorage(QSqlDatabase database,const QString& table,const QString& field);
 // True only for an owned native Date declaration with canonical storage.
 bool nativeFieldHasCanonicalDateStorage(QSqlDatabase database,const QString& table,const QString& field);
 // C++ desktop designer only: DAO CreateField(dbDecimal) cannot author

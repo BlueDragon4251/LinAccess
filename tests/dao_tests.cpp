@@ -4861,6 +4861,47 @@ void testNativeNullableIndexSeek() {
     assert(sql.exec("SELECT COUNT(*),SUM(Payload) FROM NullableSeek")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==151);sql.finish();
 }
 
+void testNativeDecimalRelations() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-decimal-relations");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);QSqlQuery q(db);assert(q.exec("PRAGMA foreign_keys=ON"));q.finish();
+    const auto build=[&](const char* name,int scale,bool unique){
+        auto table=dao->member("CreateTableDef",{VbaValue::string(name)}).object;
+        appendDesignerDecimalField(table,"KeyValue",28,scale,unique);
+        table->member("Fields",{}).object->member("Append",{table->member("CreateField",{VbaValue::string("Payload"),VbaValue::integer(11)})});
+        if(unique){auto index=table->member("CreateIndex",{VbaValue::string("UniqueKey")}).object;index->assign("Unique",VbaValue::logical(true));index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("KeyValue")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});}
+        dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    };
+    build("DecimalParent",4,true);build("DecimalChild",4,false);build("DecimalWrongShape",5,false);build("DecimalUniqueChild",4,true);
+    const auto low=sqlDecimalFieldValue(decimalLiteral("9007199254740993.0001"),28,4),high=sqlDecimalFieldValue(decimalLiteral("9007199254740993.0002"),28,4),orphan=sqlDecimalFieldValue(decimalLiteral("9007199254740993.0003"),28,4),negative=sqlDecimalFieldValue(decimalLiteral("-9007199254740993.0001"),28,4);
+    const auto insert=[&](const QString& name,const QVariant& value){assert(q.prepare("INSERT INTO "+name+"(KeyValue,Payload) VALUES(?,?)"));q.addBindValue(value);q.addBindValue(QByteArray::fromHex("0001ff"));const bool ok=q.exec();q.finish();return ok;};
+    const auto error=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==expected);};
+    const auto relation=[&](const char* name,const char* child,int flags){auto r=dao->member("CreateRelation",{VbaValue::string(name),VbaValue::string("DecimalParent"),VbaValue::string(child),VbaValue::longInteger(flags)}).object;auto field=r->member("CreateField",{VbaValue::string("KeyValue")}).object;field->assign("ForeignName",VbaValue::string("KeyValue"));r->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});return r;};
+    const auto append=[&](const auto& r){dao->member("Relations",{}).object->member("Append",{VbaValue::reference(r)});};
+    const auto remove=[&](const char* name){dao->member("Relations",{}).object->member("Delete",{VbaValue::string(name)});};
+    assert(nativeFieldHasExactDecimalRelationStorage(db,"DecimalParent","KeyValue"));
+    assert(insert("DecimalParent",low)&&insert("DecimalParent",high)&&insert("DecimalChild",low)&&insert("DecimalChild",high)&&insert("DecimalChild",QVariant{}));
+    error([&]{append(relation("WrongShape","DecimalWrongShape",256|4096));},3251);
+    auto mapping=relation("DecimalMapping","DecimalChild",256|4096);
+    assert(insert("DecimalChild",orphan));error([&]{append(mapping);},3251);
+    assert(q.exec("PRAGMA foreign_key_list(DecimalChild)")&&!q.next());q.finish();
+    assert(q.prepare("DELETE FROM DecimalChild WHERE KeyValue=?"));q.addBindValue(orphan);assert(q.exec()&&q.numRowsAffected()==1);q.finish();
+    assert(q.exec("PRAGMA ignore_check_constraints=ON"));q.finish();error([&]{append(mapping);},3251);
+    assert(q.exec("PRAGMA ignore_check_constraints=OFF"));q.finish();
+    assert(q.exec("CREATE TEMP TABLE DecimalParent(KeyValue BLOB)"));q.finish();error([&]{append(mapping);},3251);assert(q.exec("DROP TABLE temp.DecimalParent"));q.finish();
+    append(mapping);assert(!insert("DecimalChild",orphan));
+    assert(q.exec("PRAGMA foreign_key_list(DecimalChild)")&&q.next()&&q.value(2).toString()=="DecimalParent"&&q.value(5).toString()=="CASCADE"&&q.value(6).toString()=="CASCADE");q.finish();
+    assert(q.prepare("UPDATE DecimalParent SET KeyValue=? WHERE KeyValue=?"));q.addBindValue(negative);q.addBindValue(low);assert(q.exec()&&q.numRowsAffected()==1);q.finish();
+    assert(q.exec("SELECT KeyValue,Payload FROM DecimalChild ORDER BY rowid")&&q.next()&&q.value(0)==negative&&q.value(1).toByteArray()==QByteArray::fromHex("0001ff")&&q.next()&&q.value(0)==high&&q.next()&&q.value(0).isNull()&&!q.next());q.finish();
+    assert(q.prepare("DELETE FROM DecimalParent WHERE KeyValue=?"));q.addBindValue(negative);assert(q.exec());q.finish();
+    assert(q.exec("SELECT KeyValue FROM DecimalChild ORDER BY rowid")&&q.next()&&q.value(0)==high&&q.next()&&q.value(0).isNull()&&!q.next());q.finish();
+    error([&]{changeNativeDecimalFieldShape(db,"DecimalChild","KeyValue",28,5);},3251);
+    remove("DecimalMapping");assert(insert("DecimalChild",orphan));
+    assert(insert("DecimalUniqueChild",high));append(relation("DecimalOneToOne","DecimalUniqueChild",1|256|4096));assert(!insert("DecimalUniqueChild",high)&&!insert("DecimalUniqueChild",orphan));
+    assert(dao->member("Relations",{}).object->member("Count",{}).asNumber()==1);remove("DecimalOneToOne");
+    assert(dao->member("Relations",{}).object->member("Count",{}).asNumber()==0);
+}
+
 void testNativeDecimalIndexSeek() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-decimal-index-seek");db.setDatabaseName(":memory:");assert(db.open());
@@ -5726,6 +5767,7 @@ int main(int argc, char** argv) {
     testNativeConstraintIndexRename();
     testNativeNullableIndexSeek();
     testNativeDecimalIndexSeek();
+    testNativeDecimalRelations();
     testNativeTextIndexSeek();
     testNativePercentPosition();
     testNativeTransferText();

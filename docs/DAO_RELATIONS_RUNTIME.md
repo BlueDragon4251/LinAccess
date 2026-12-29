@@ -196,3 +196,25 @@ bei der Migration erhalten. GUI/DAO2/2 (6,11s), App gebaut. Keine vollständige
 Jet-Datums-/Locale-/Untersekundenparität;456/384/72 unverändert. Fortsetzung:
 native numerische Gültigkeitsregeln im DAO/Feldentwurf mit tatsächlicher
 Speicherprüfung und atomarer Bearbeitung, danach weitere offene Anforderungen.
+
+## Owned exact Decimal keys
+
+Matching native Designer-created Decimal fields can form a relationship when
+both have identical precision/scale, actual canonical binary declarations and
+enforced field CHECK constraints. The normal native unique/non-null parent
+key, checked one-to-one uniqueness, and reproducible child-table reconstruction
+requirements remain. Existing stored key cells are decoded and checked before
+creating the mapping; raw floating-point values, invalid encodings, mismatched
+shapes, disabled checks, shadowed schemas and unproven imported fields refuse.
+The stored link is a real foreign key and operates on the original exact bytes;
+update and delete cascades do not pass through Double or invent a rounded key.
+The relationship editor offers the same checked native Decimal fields. Decimal
+shape changes while a relation depends on the field are refused.
+
+Tests cover adjacent fractional numbers beyond Double's precision, orphan
+refusal, atomic retry, NULL child, unchanged BLOB payload, update/delete cascade,
+removal, one-to-one constraints and the native modal relationship editor. This
+is a bounded native implementation, not a live Access 11.0 comparative result.
+The Access 2003 [FieldSize reference](https://learn.microsoft.com/en-us/previous-versions/office/aa195877(v=office.11))
+and Microsoft [relationship documentation](https://support.microsoft.com/en-us/access/create-edit-or-delete-a-relationship)
+provide the general field-type and key constraints. F121/F014 remain open.
