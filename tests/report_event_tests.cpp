@@ -344,6 +344,85 @@ End Sub
         assert(query.exec("SELECT count(*) FROM native_group_print")&&query.next()&&query.value(0).toInt()==4);query.finish();
         assert(groupEvents.close()&&groupNormal.close());
 
+        // The entire unfiltered grouped layout fits one page; Format
+        // cancellation removes its band before pagination, unlike Print.
+        const auto addReportEnd=[](QByteArray layout){
+            assert(layout.endsWith("End\n"));layout.chop(4);
+            layout+=R"REPORT(Begin FormFooter
+Height =900
+Begin Label
+Name ="ReportEnd"
+Caption ="GROUP_REPORT_END"
+Width =4900
+Height =300
+End
+End
+End
+)REPORT";return layout;
+        };
+        const auto groupFormatBaseline=addReportEnd(groupEventBaseline);
+        auto groupFormatLayout=addReportEnd(groupEventLayout);groupFormatLayout.replace("OnPrint =","OnFormat =");
+        const auto groupFormatCode=QByteArray(R"VBA(Option Explicit
+Private Sub CustomerHeader_Format(Cancel As Integer, FormatCount As Integer)
+If FormatCount = 1 And Me!row_marker = "GROUP_A_FIRST" Then Cancel = True
+End Sub
+Private Sub CustomerFooter_Format(Cancel As Integer, FormatCount As Integer)
+If FormatCount = 1 And Me!row_marker = "GROUP_B_LAST" Then Cancel = True
+End Sub
+)VBA");
+        auto groupCombinedLayout=addReportEnd(groupEventLayout);
+        groupCombinedLayout.replace("Name =\"CustomerHeader\"","Name =\"CustomerHeader\"\nOnFormat =\"[Event Procedure]\"");
+        const auto groupCombinedCode=QByteArray(R"VBA(Option Explicit
+Private Sub CustomerHeader_Format(Cancel As Integer, FormatCount As Integer)
+If FormatCount = 1 And Me!row_marker = "GROUP_A_FIRST" Then Cancel = True
+End Sub
+Private Sub CustomerHeader_Print(Cancel As Integer, PrintCount As Integer)
+If Me!row_marker = "GROUP_A_FIRST" Then Cancel = 1 / 0
+End Sub
+Private Sub CustomerFooter_Print(Cancel As Integer, PrintCount As Integer)
+If PrintCount = 1 And Me!row_marker = "GROUP_B_LAST" Then Cancel = True
+End Sub
+)VBA");
+        const auto groupFormatParsed=linaccess::parseAccessFormLayout(QString::fromUtf8(groupFormatLayout));
+        assert(groupFormatParsed.reportGroupFormatBindings.size()==2&&groupFormatParsed.reportGroupPrintBindings.isEmpty());
+        AccessFormPreview groupFormatNormal("Group Format baseline",groupFormatBaseline,{},db);
+        AccessFormPreview groupFormatted("Group Format only",groupFormatLayout,groupFormatCode,db);
+        AccessFormPreview groupCombined("Group Format and Print",groupCombinedLayout,groupCombinedCode,db);
+        const auto formatGroupBasePath=output.filePath("group-format-baseline.pdf"),formatGroupPath=output.filePath("group-format.pdf"),combinedGroupPath=output.filePath("group-format-print.pdf");
+        assert(groupFormatNormal.exportReportPdf(formatGroupBasePath));
+        const auto formatGroupGenerated=groupFormatted.exportReportPdf(formatGroupPath),combinedGroupGenerated=groupCombined.exportReportPdf(combinedGroupPath);
+        if(!formatGroupGenerated)std::cerr<<"Group Format error: "<<groupFormatted.property("la_report_output_error").toString().toStdString()<<"\n";
+        if(!combinedGroupGenerated)std::cerr<<"Group combined error: "<<groupCombined.property("la_report_output_error").toString().toStdString()<<"\n";
+        assert(formatGroupGenerated&&combinedGroupGenerated);
+        auto* formatGroupCurrent=groupCombined.findChild<QLineEdit*>("access-control-RowText");
+        assert(formatGroupCurrent&&formatGroupCurrent->text()=="GROUP_B_FIRST");
+        if(!textTool.isEmpty()){
+            const auto baseBox=textOf(formatGroupBasePath,"-bbox"),formatBox=textOf(formatGroupPath,"-bbox"),combinedBox=textOf(combinedGroupPath,"-bbox");
+            const auto yOf=[](const QString& text,const QString& word){const QRegularExpression pattern("<word[^>]*yMin=\"([^\"]+)\"[^>]*>"+word+"</word>");const auto match=pattern.match(text);assert(match.hasMatch());return match.captured(1).toDouble();};
+            // Equal 900-twip detail and group heights. Measure the same
+            // control in two adjacent records; distinct text widgets can
+            // have different native text origins within their bands.
+            const auto delta=yOf(baseBox,"GROUP_A_LAST")-yOf(baseBox,"GROUP_A_FIRST");assert(delta>0);
+            for(const auto& actual:{formatBox,combinedBox}){
+                assert(!actual.contains("HEADER_A_FIRST")&&!actual.contains("FOOTER_B_LAST")&&actual.contains("HEADER_B_FIRST")&&actual.contains("FOOTER_A_LAST"));
+                for(const auto* word:{"GROUP_A_FIRST","GROUP_A_LAST","GROUP_B_FIRST","GROUP_B_LAST","HEADER_B_FIRST","FOOTER_A_LAST"}){
+                    const auto shift=yOf(baseBox,word)-yOf(actual,word);
+                    if(std::abs(shift-delta)>=0.02)std::cerr<<"Group Format position "<<word<<" shift "<<shift<<" expected "<<delta<<"\n";
+                    assert(std::abs(shift-delta)<0.02);
+                }
+            }
+            assert(std::abs(yOf(baseBox,"GROUP_REPORT_END")-yOf(formatBox,"GROUP_REPORT_END")-2*delta)<0.03);
+            assert(std::abs(yOf(baseBox,"GROUP_REPORT_END")-yOf(combinedBox,"GROUP_REPORT_END")-delta)<0.02);
+        }
+        assert(groupCombined.exportReportPdf(output.filePath("group-format-repeat.pdf"))&&formatGroupCurrent->text()=="GROUP_B_FIRST");
+        auto multiGroup=groupCombinedLayout;multiGroup.replace("Name =\"CustomerDetail\"\nHeight =900","Name =\"CustomerDetail\"\nHeight =9000");refused(multiGroup,groupCombinedCode);
+        auto breakGroup=groupFormatLayout;breakGroup.replace("Name =\"CustomerHeader\"","Name =\"CustomerHeader\"\nForceNewPage =1");refused(breakGroup,groupFormatCode);
+        auto retreatGroup=groupFormatLayout;retreatGroup.replace("Name =\"CustomerHeader\"","Name =\"CustomerHeader\"\nOnRetreat =\"[Event Procedure]\"");refused(retreatGroup,groupFormatCode);
+        auto pageFormatGroup=groupFormatCode;pageFormatGroup.replace("FormatCount = 1","Page = 1");refused(groupFormatLayout,pageFormatGroup);
+        auto hiddenFormatGroup=groupFormatLayout;hiddenFormatGroup.replace("Name =\"CustomerHeader\"","Name =\"CustomerHeader\"\nVisible =0");refused(hiddenFormatGroup,groupFormatCode);
+        assert(query.exec("SELECT count(*) FROM native_group_print")&&query.next()&&query.value(0).toInt()==4);query.finish();
+        assert(groupCombined.close()&&groupFormatted.close()&&groupFormatNormal.close());
+
         // Format runs before pagination and removes the entire band; Print
         // runs only on retained bands, leaving space when it cancels.
         assert(query.exec("UPDATE native_print_rows SET name='FORMAT_SKIP' WHERE id=2"));

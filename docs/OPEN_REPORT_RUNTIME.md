@@ -293,3 +293,35 @@ repeated header, appearance mutation, unproven control alias, unnamed
 section and macro binding all preserve previous PDF output on refusal.
 Native Linux evidence does not establish full Windows Access 11
 group-event ordering or recover missing original grouping metadata.
+
+## Bounded grouped Format and combined Print events
+
+Access 2003's [Format event reference](https://learn.microsoft.com/en-us/previous-versions/office/aa211384(v=office.11))
+describes group header/footer access to the first/last detail record and
+cancellation before layout. The renderer retains exact group OnFormat
+event bindings and accepts the actual named Format/Print handlers together.
+It first proves the entire original fixed grouped report, including each
+group's header/footer and every detail record, fits on one page. No repeated
+header, forced page breaks, separately paged footer, calculated control,
+growth/shrink or other dynamic section behavior is inferred. Hidden Format
+sections and multiple formatting passes/Retreat remain expressly unsupported.
+
+The native renderer executes the actual named Format handlers in sorted
+group traversal order against the typed first/last source record with
+FormatCount=1, before pagination. A true Cancel omits the corresponding
+group band entirely, without removing that group's records. Print runs
+only for the retained group bands in the requested output; a Print
+cancellation still leaves the original reserved space. Group scope
+coverage is revalidated against the Format cancellation decisions.
+The user-visible design, original data and active record are unchanged.
+
+The native two-group PDF tests compare a full no-event baseline against
+Format-only and combined Format/Print. Both omit the first header and
+second footer, but the report-end marker moves two band heights when
+both are Format-canceled and only one when the footer is Print-canceled.
+All unaffected record and group markers shift exactly one header height.
+A deliberately failing Print path for the Format-canceled header is
+never reached. Repeat output, original source integrity, and rejection
+of multi-page layout, forced group break, Retreat, hidden Format section
+and pre-pagination Page access are verified. No complete Windows
+Access 11 reformatting or group-event parity is claimed.

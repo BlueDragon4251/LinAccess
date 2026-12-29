@@ -222,6 +222,9 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             const bool detailFormat=key=="OnFormat"&&!value.isEmpty()&&current.type=="Section"&&current.section=="Section"&&current.control<0&&current.breakSection<0&&form.reportDetailFormatBinding.isEmpty();
             const bool groupPrint=key=="OnPrint"&&!value.isEmpty()&&current.breakSection>=0&&current.control<0&&
                 (current.type=="BreakHeader"||current.type=="BreakFooter")&&!form.reportGroupPrintBindings.contains(current.section);
+            const bool groupFormat=key=="OnFormat"&&!value.isEmpty()&&current.breakSection>=0&&current.control<0&&
+                (current.type=="BreakHeader"||current.type=="BreakFooter")&&!form.reportGroupFormatBindings.contains(current.section);
+            if(groupFormat)form.reportGroupFormatBindings.insert(current.section,value);
             if(groupPrint)form.reportGroupPrintBindings.insert(current.section,value);
             if(detailPrint)form.reportDetailPrintBinding=value;
             if(detailFormat)form.reportDetailFormatBinding=value;
@@ -233,7 +236,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                     && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0)))
                 || ((key=="RunningSum" && !(current.type=="TextBox" && (current.controlTemplate || current.control>=0))) && value!="0")
                 || ((key=="ForceNewPage" && current.type!="Section" && current.type!="FormHeader" && current.type!="FormFooter" && current.breakSection<0) && value!="0")
-                || ((key=="OnFormat" || key=="OnPrint" || key=="OnPage" || key=="OnRetreat") && !value.isEmpty() && !detailPrint && !detailFormat && !groupPrint)
+                || ((key=="OnFormat" || key=="OnPrint" || key=="OnPage" || key=="OnRetreat") && !value.isEmpty() && !detailPrint && !detailFormat && !groupPrint && !groupFormat)
                 || (key=="Columns" && value!="1"))
                 form.reportPrintLimitations.append(key);
         }
