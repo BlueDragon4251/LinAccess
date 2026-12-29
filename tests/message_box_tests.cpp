@@ -30,6 +30,11 @@ End Sub
 Sub Statement()
 MsgBox "statement", vbInformation
 Call MsgBox("called", vbOKOnly)
+MsgBox Title:="named title", Prompt:="named statement", Buttons:=vbOKOnly
+Call MsgBox(Buttons:=vbOKOnly, Prompt:="named call", Title:="call title")
+End Sub
+Sub NamedChoice()
+Me!answer=MsgBox(Title:="named choice", Buttons:=vbYesNo, Prompt:="named prompt")
 End Sub
 Sub Invalid(style As Long)
 Me!answer=MsgBox("invalid",style)
@@ -100,12 +105,20 @@ End Sub
     QTimer clicker;
     QObject::connect(&clicker,&QTimer::timeout,[&] {
         if (auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-            ++statements; box->button(QMessageBox::Ok)->click();
+            ++statements;
+            if(statements==3)assert(box->text()=="named statement"&&box->windowTitle()=="named title");
+            if(statements==4)assert(box->text()=="named call"&&box->windowTitle()=="call title");
+            box->button(QMessageBox::Ok)->click();
         }
     });
     clicker.start(1);
     assert(form.executeProcedure("Statement",none).status==linaccess::VbaExecutionStatus::Completed);
-    clicker.stop(); assert(statements==2);
+    clicker.stop(); assert(statements==4);
+    bool namedChoice=false;QTimer::singleShot(0,&form,[&] {
+        auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box&&box->text()=="named prompt"&&box->windowTitle()=="named choice");
+        namedChoice=true;box->button(QMessageBox::No)->click();
+    });
+    assert(form.executeProcedure("NamedChoice",none).status==linaccess::VbaExecutionStatus::Completed&&namedChoice&&object->item("answer").asNumber()==7);
     for (const int style:{4096,16384,6,768}) {
         std::vector<linaccess::VbaValue> args{linaccess::VbaValue::numeric(style)};
         const auto result=form.executeProcedure("Invalid",args);

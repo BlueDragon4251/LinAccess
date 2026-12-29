@@ -29,6 +29,16 @@ Sub AskDefault()
 Me.answer = InputBox$("default prompt")
 Me.Dirty = False
 End Sub
+Sub AskNamed()
+Me.answer = InputBox(Default:="named seed", Title:="named title", Prompt:="named prompt", YPos:=720)
+Me.Dirty = False
+End Sub
+Sub DiscardStatement()
+InputBox Prompt:="discard prompt"
+End Sub
+Sub DiscardCall()
+Call InputBox$("call prompt","call title","call seed")
+End Sub
 )VBA";
     AccessFormPreview form("input boxes",definition,code,db); form.show(); form.activateWindow(); QApplication::processEvents();
     const auto stored=[&] {
@@ -44,6 +54,12 @@ End Sub
             if (procedure=="Ask") {
                 assert(dialog->windowTitle()=="input title" && editor->text()=="seed" && editor->selectedText()=="seed");
                 auto* label=dialog->findChild<QLabel*>(); assert(label && label->text()=="<b>literal</b>" && label->textFormat()==Qt::PlainText);
+            } else if(procedure=="DiscardStatement") {
+                auto* label=dialog->findChild<QLabel*>();assert(label&&label->text()=="discard prompt"&&dialog->windowTitle()=="LinAccess"&&editor->text().isEmpty());
+            } else if(procedure=="AskNamed"||procedure=="DiscardCall") {
+                const auto prefix=procedure=="AskNamed"?QString("named"):QString("call");
+                assert(dialog->windowTitle()==prefix+" title"&&editor->selectedText()==prefix+" seed");
+                auto* label=dialog->findChild<QLabel*>();assert(label&&label->text()==prefix+" prompt");
             } else assert(dialog->windowTitle()=="LinAccess" && editor->text().isEmpty());
             delivered=true; interact(dialog,editor);
         });
@@ -71,5 +87,11 @@ End Sub
         QInputMethodEvent text; text.setCommitString(QString::fromUtf8("Grüße")); QApplication::sendEvent(editor,&text);
         QTest::keyClick(editor,Qt::Key_Return);
     });
-    assert(stored()==QString::fromUtf8("Grüße") && form.close());
+    assert(stored()==QString::fromUtf8("Grüße"));
+    ask("AskNamed",[](QDialog*,QLineEdit* editor){QTest::keyClicks(editor,"named answer");QTest::keyClick(editor,Qt::Key_Return);});
+    assert(stored()=="named answer");
+    ask("DiscardStatement",[](QDialog*,QLineEdit* editor){QTest::keyClicks(editor,"ignored");QTest::keyClick(editor,Qt::Key_Return);});
+    assert(stored()=="named answer");
+    ask("DiscardCall",[](QDialog*,QLineEdit* editor){QTest::keyClick(editor,Qt::Key_Escape);});
+    assert(stored()=="named answer"&&form.close());
 }

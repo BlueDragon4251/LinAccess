@@ -2,8 +2,14 @@
 
 VBA `InputBox(...)` and `InputBox$(...)` return an actual native Qt dialog result.
 Both the imported-layout host and the native table-form host use the same dialog.
-The parser accepts a required prompt and positional title/default/xpos/ypos,
-including omitted positional arguments. Explicit Null arguments fail with 94,
+The parser accepts a required prompt and positional or named title/default/xpos/ypos,
+including omitted positional arguments. Named arguments resolve by the documented
+case-insensitive parameter names and are evaluated in textual order in the native
+runtime. A Prompt-only named statement or positional `Call InputBox(...)` /
+`Call InputBox$(...)` discards only the return value; a matching local/project
+procedure retains ordinary precedence. Additional named arguments require an
+expression in the documented Access 2003 form. Multi-named explicit Call is
+conservatively refused pending a genuine Access 11 compiler comparison. Explicit Null arguments fail with 94,
 invalid argument counts with 450, position type mismatches with 13 and Long
 position overflow with 6. A host without a dialog context fails with 3251.
 Windows Help file/context arguments fail with 3251 before opening a dialog.
@@ -27,16 +33,28 @@ typed argument errors, optional slots, numeric conversion and explicit host abse
 Original-source inventory finds two InputBox calls in one original procedure in
 module SHA-256
 `6e8e0a0e41e1a1768cff4a0b79a07205c7b0f799eb8b465af5397843ce048ed8`.
-Both calls use positional arguments. This source inventory is not execution of
-that original procedure or proof of the original authentication workflow. The
-procedure also depends on form state and DAO; no original password or credential
-was printed, copied into a test, or used as a dialog test value.
+Both calls use positional arguments. The unchanged original
+`frmRegistrierkasse.Vorgabe_Click` now executes its real first-dialog Cancel
+branch on the fully initialized imported form/subforms in the historical
+Bridge/MDB regression project. The test verifies one native InputBox, exact
+pre/post stored row digests of the four cash/invoice/basket tables, and focus
+returned to Andere. It does not open the second dialog or certify the positive
+authentication/cash-float branch. No original password or credential was
+printed, copied into a test, or used as a dialog test value. The historical
+Bridge/MDB snapshots have different source hashes; this is not an exact-source
+Access 11 reference result.
 
-Boundaries remain: named argument syntax, statement-style invocation, Windows
-Help integration, exact Access 2003 dialog rendering, complete multi-monitor/
+Core and real modal GUI regressions exercise out-of-order named expressions,
+Prompt-only statement and positional Call forms, discarded OK/Cancel values
+that leave the record unchanged, shadowed local procedures, single evaluation
+and argument errors. Boundaries remain: exact Access 11 compiler behavior for
+additional named Call arguments, Access-specific paired HelpFile/Context
+behavior (no file opening), exact dialog rendering, complete multi-monitor/
 physical-DPI positioning and primary-selection clipboard behavior are not verified.
 The dialog title defaults to the host application name LinAccess. General VBA
 string coercion/Unicode semantics retain their separately documented limits.
 
-Contract reference (current documentation, not an Access 2003 execution oracle):
+Contract references (not an Access 2003 execution oracle):
+https://documentation.help/MS-Office-Access-2003/documentation.pdf#page=3052
+https://learn.microsoft.com/en-us/openspecs/microsoft_general_purpose_programming_languages/ms-vbal/64b763ff-9f5f-43cd-b247-c75557e51989
 https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/inputbox-function

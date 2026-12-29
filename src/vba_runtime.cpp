@@ -268,6 +268,9 @@ std::string lower(std::string text) {
     });
     return text;
 }
+bool nativeDialogStatementName(std::string_view name) {
+    const auto key=lower(std::string(name));return key=="msgbox"||key=="inputbox"||key=="inputbox$";
+}
 std::optional<std::pair<std::string,std::string>> automaticObjectDeclaration(const std::string& text) {
     static const std::regex declaration(R"(^([A-Za-z_\x80-\xFF][A-Za-z0-9_\x80-\xFF]*)\s+As\s+New\s+([A-Za-z_][A-Za-z0-9_.]*)$)",std::regex::icase);
     std::smatch match;if(!std::regex_match(text,match,declaration)) return {};
@@ -825,7 +828,7 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
     static const std::regex arrayElementType(R"(^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(?:\s*\*\s*([0-9]+|[A-Za-z_\x80-\xFF][A-Za-z0-9_\x80-\xFF]*[$%&!#@]?))?$)",std::regex::icase);
     static const std::regex midDollarTarget(R"(^Mid\$\s*\((.*)\)$)",std::regex::icase);
     static const std::regex stringAlignment(R"(^(LSet|RSet)\s+([A-Za-z_\x80-\xFF][A-Za-z0-9_\x80-\xFF]*[$%&!#@]?)\s*=\s*(.+)$)",std::regex::icase);
-    static const std::regex message(R"(^MsgBox(?:\s+(.+)|\((.*)\))$)", std::regex::icase);
+    static const std::regex dialogStatement(R"(^(MsgBox|InputBox\$?)(?:\s+(.+)|\((.*)\))?$)", std::regex::icase);
     static const std::regex debugPrint(R"(^Debug\s*\.\s*(?:Print\b|\?)\s*(.*)$)",std::regex::icase);
     static const std::regex debugAssert(R"(^Debug\s*\.\s*Assert\s+(.+)$)",std::regex::icase);
     static const std::regex evaluation(R"(^Eval(?:\s+(.+)|\((.*)\))$)",std::regex::icase);
@@ -1418,10 +1421,13 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
             const auto expr = trim(match[2].str());
             if (!validExpression(expr)) return {VbaExecutionStatus::Unsupported, "Set-Ausdruck", line};
             statements.push_back({Statement::Type::ObjectSet, match[1].str(), expr, line});
-        } else if (std::regex_match(source, match, message)) {
-            const auto expr = "MsgBox("+trim(match[1].matched ? match[1].str() : match[2].str())+")";
-            if (!validExpression(expr)) return {VbaExecutionStatus::Unsupported, "MsgBox argument syntax unsupported", line};
-            statements.push_back({Statement::Type::Evaluate, {}, expr, line});
+        } else if (!std::regex_match(source,variableAssignment)&&std::regex_match(source,match,dialogStatement)) {
+            // Treat dropped-result dialog calls like other procedure calls;
+            // the declared local/project procedure wins at runtime. Named
+            // builtin arguments use the existing expression binder exactly once.
+            const auto args=trim(match[2].matched?match[2].str():match[3].str());
+            for(const auto& arg:splitArguments(args))if(const auto parsed=callArgument(arg);(!parsed.expression.empty()&&!validExpression(parsed.expression))||(!parsed.name.empty()&&parsed.expression.empty()))return {VbaExecutionStatus::Unsupported,"Dialog argument syntax unsupported",line};
+            statements.push_back({Statement::Type::Call,match[1].str(),args,line});
         } else if(normalized=="stop") {
             statements.push_back({Statement::Type::DebugStop,{},{},line});
         } else if(std::regex_match(source,match,debugAssert)) {
@@ -1488,7 +1494,7 @@ VbaExecutionResult parseProcedureUncached(std::string_view module, std::string_v
             statements.push_back({Statement::Type::ControlVisible, name, expr, line,match[1].str()});
         } else if (std::regex_match(source, match, call)) {
             const auto args = match[2].str();
-            if (lower(match[1].str())=="msgbox" || lower(match[1].str())=="eval") {
+            if (lower(match[1].str())=="eval") {
                 const auto expression=match[1].str()+"("+args+")";
                 if (!validExpression(expression)) return {VbaExecutionStatus::Unsupported,"Builtin argument syntax unsupported",line};
                 statements.push_back({Statement::Type::Evaluate,{},expression,line}); continue;
@@ -2274,7 +2280,7 @@ static VbaExecutionResult executeProcedureImpl(std::string_view module,
                 if (external) declaration = validateVbaProcedure(*external, instruction.argument,&enumAliases);
             }
             if(declaration.status==VbaExecutionStatus::ProcedureMissing
-               && (lower(instruction.argument)=="doevents" || lower(instruction.argument)=="syscmd" || lower(instruction.argument)=="randomize")) continue;
+               && (nativeDialogStatementName(instruction.argument)||lower(instruction.argument)=="doevents" || lower(instruction.argument)=="syscmd" || lower(instruction.argument)=="randomize")) continue;
             if (declaration.status != VbaExecutionStatus::Completed)
                 return {VbaExecutionStatus::Unsupported, "Aufgerufene Prozedur nicht verfügbar oder nicht unterstützt", instruction.line};
         }
@@ -3429,6 +3435,18 @@ static VbaExecutionResult executeProcedureImpl(std::string_view module,
                     std::vector<VbaValue> actuals;
                     VbaArgumentReferences references;
                     const auto signature=resolver.argumentSignature(instruction.argument);
+                    if(!signature&&nativeDialogStatementName(instruction.argument)) {
+                        const auto name=lower(vbaIdentifierName(instruction.argument));
+                        if(locals.contains(name)||host.hasInstanceIdentifier(name))throw VbaRuntimeError(3251,"Dialog statement identifier is shadowed by a non-procedure member");
+                        // Access 2003 documents the multi-named InputBox form
+                        // as an expression. Until a live Access 11 oracle
+                        // resolves the explicit Call corner, keep discarded
+                        // results to positional or the first named Prompt.
+                        if(name=="inputbox")for(const auto& part:expressions){const auto argument=callArgument(part);if(!argument.name.empty()&&lower(argument.name)!="prompt")throw VbaRuntimeError(3251,"Use an InputBox expression for additional named arguments");}
+                        if(++effects>1000)throw std::runtime_error("VBA-Effektbudget erreicht");
+                        (void)evaluate(instruction.argument+"("+instruction.expression+")",true);
+                        break;
+                    }
                     for(const auto& expression:expressions) {
                         const auto parsed=callArgument(expression);
                         auto argument=parsed.expression.empty() ? VbaEvaluatedArgument{VbaValue::missing(),{}}

@@ -28,6 +28,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDataStream>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -1575,6 +1576,37 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             std::cout<<"Original cash payment: button click, six journal entries, one invoice line, one header, cleared basket and rollback verified.\n";
             std::cout<<"Three original keyboard sale scenarios verified with the recovered MoveSize macro and both signs, then rolled back.\n";
             std::cout<<"Original With/GoToControl/SendKeys handlers: "<<keyboardHandlers<<", independent plain-text checks: "<<plainTextChecks<<", subsequent unresolved SQL workflow errors: "<<sourceWorkflowFailures<<'\n';
+            // The original cash-float handler has a nonempty authentication
+            // comparison. Exercise only its real cancel path; no credential
+            // or prompt contents are copied into the test or logged. Retain
+            // the actual initialized form, subforms and original SQL sources.
+            {
+                const auto sourceText=linaccess::decodeVbaSource(code);
+                const QRegularExpression guarded(R"re(Private\s+Sub\s+Vorgabe_Click\(\)[\s\S]*?If\s+InputBox\("[^"]*"\)\s*=\s*"[^"]+"\s+Then)re",QRegularExpression::CaseInsensitiveOption);
+                assert(guarded.match(sourceText).hasMatch());
+                const auto state=[&] {
+                    QCryptographicHash hash(QCryptographicHash::Sha256);
+                    for(const auto* name:{"tblJournal","tblRechnungenDetails","tblRechnungskopf","tblBon"}) {
+                        QSqlQuery values(db);assert(values.exec("SELECT rowid,* FROM ["+QString(name)+"] ORDER BY rowid"));
+                        while(values.next()) {QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<qint32(values.record().count());for(int i=0;i<values.record().count();++i)stream<<values.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(bytes);}
+                        assert(!values.lastError().isValid());hash.addData(QByteArray(name));
+                    }
+                    return hash.result();
+                };
+                const auto before=state();int dialogs=0;bool unexpected=false;
+                QTimer cancel;QObject::connect(&cancel,&QTimer::timeout,&initialized,[&] {
+                    auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!modal||modal==&initialized)return;
+                    if(modal->objectName()!="access-input-box"){unexpected=true;modal->reject();return;}
+                    ++dialogs;auto* button=modal->findChild<QPushButton*>("access-input-box-cancel");assert(button);button->click();
+                });
+                QApplication::setActiveWindow(&initialized);cancel.start(1);std::vector<linaccess::VbaValue> args;
+                const auto canceled=initialized.executeProcedure("Vorgabe_Click",args);cancel.stop();
+                if(canceled.status!=linaccess::VbaExecutionStatus::Completed||dialogs!=1||unexpected)
+                    std::cerr<<"Original InputBox cancel: status="<<static_cast<int>(canceled.status)<<", error="<<canceled.errorNumber<<", line="<<canceled.line<<", dialogs="<<dialogs<<", unexpected="<<unexpected<<'\n';
+                assert(canceled.status==linaccess::VbaExecutionStatus::Completed&&dialogs==1&&!unexpected&&state()==before);
+                auto* target=controlInDocument(initialized,"Andere");assert(target&&initialized.focusWidget()==target);
+                std::cout<<"Original cash-float InputBox: actual cancellation, unchanged cash/invoice/basket rows and restored focus verified.\n";
+            }
             // Execute the unchanged four-position wizard handler, rather than
             // deriving execution success from syntax recognition.
             QString originalOpenProcedure,targetName; bool targetModal=false;

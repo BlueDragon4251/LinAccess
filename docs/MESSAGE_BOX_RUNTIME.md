@@ -10,8 +10,10 @@ buttons are supported. Escape/window close cannot dismiss groups without Cancel
 Positional omitted buttons/title are distinguished from an explicitly empty title.
 The default title is LinAccess. The runtime checks argument counts, Null arguments,
 Long conversion/overflow and returned button values. Windows system-modal/Help
-styles and Helpfile/Context arguments fail explicitly with 3251. Named arguments,
-Windows Help integration, complete integer subtype identity and a Windows Access
+styles and Helpfile/Context arguments fail explicitly with 3251. Named arguments in expression, statement and Call forms resolve by documented
+parameter names. Source-order evaluation and local procedure precedence are
+covered by core tests; the real dialog checks a named title, prompt, buttons
+and actual returned selection. Windows Help integration, complete integer subtype identity and a Windows Access
 visual/behavioral oracle remain open. Right-to-left/right-aligned text and the
 foreground request are translated to native Qt options; compositor behavior varies.
 An invalid/unavailable default button currently raises 5 rather than claiming an

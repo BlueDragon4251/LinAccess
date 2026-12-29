@@ -79,6 +79,7 @@ public:
     int dialogResult=1,dialogButtons=-1;
     std::optional<std::string> dialogTitle;
     bool inputHost=false;
+    int inputCalls=0;
     std::optional<linaccess::VbaInputBoxArguments> inputRequest;
     std::string inputResult;
     std::optional<std::string> evalModule;
@@ -112,7 +113,7 @@ public:
     void saveRecord() override { ++saves; }
     std::string inputBox(const linaccess::VbaInputBoxArguments& request) override {
         if (!inputHost) return VbaHost::inputBox(request);
-        inputRequest=request; return inputResult;
+        ++inputCalls; inputRequest=request; return inputResult;
     }
     bool rejectQuit=false;
     void quitApplication() override {
@@ -2474,6 +2475,76 @@ End Sub
             try { (void)evaluateVbaExpression(expression,host,{}); assert(false); }
             catch (const VbaRuntimeError& error) { assert(error.number==code); }
         }
+        // Named dialog arguments bind case-insensitively by their declared
+        // names, not textual order; omitted slots and explicit empty title differ.
+        host.inputResult="named answer";
+        assert(evaluateVbaExpression(R"VBA(InputBox$(Default:="seed",YPos:=720,Title:="",pRoMpT:="prompt"))VBA",host,{}).asText()=="named answer");
+        assert(host.inputRequest->prompt=="prompt"&&host.inputRequest->title&&host.inputRequest->title->empty()&&host.inputRequest->defaultValue=="seed"&&!host.inputRequest->xTwips&&host.inputRequest->yTwips==720);
+        assert(evaluateVbaExpression(R"VBA(MsgBox(Title:="named",Buttons:=vbYesNo,Prompt:="question"))VBA",host,{}).asNumber()==7&&host.dialogButtons==4&&host.dialogTitle=="named");
+        const auto beforeErrors=host.inputCalls;
+        for(const auto& [expression,code]:std::vector<std::pair<std::string,int>>{
+            {R"VBA(InputBox(Prompt:="x",Prompt:="y"))VBA",450},{R"VBA(InputBox(Title:="x"))VBA",450},
+            {R"VBA(InputBox(Bad:="x",Prompt:="y"))VBA",448},{R"VBA(InputBox(Prompt:="x","y"))VBA",450},
+            {"InputBox(Prompt:=Null)",94},{R"VBA(InputBox(Prompt:="x",HelpFile:="file"))VBA",3251},
+            {R"VBA(InputBox(Prompt:="x",XPos:=2147483648))VBA",6}}) {
+            try{(void)evaluateVbaExpression(expression,host,{});assert(false);}catch(const VbaRuntimeError& error){assert(error.number==code);}
+        }
+        assert(host.inputCalls==beforeErrors);
+        host.fields["Trace"]="";host.inputResult="answer";host.dialogResult=1;
+        const std::string calls=R"VBA(Function Mark(ByVal token As String) As String
+Me!Trace = Me!Trace & token
+Mark = token
+End Function
+Sub Run()
+Me!Answer = InputBox(Default:=Mark("D"), Prompt:=Mark("P"), Title:=Mark("T"), YPos:=720)
+Call InputBox$(Mark("Q"), Mark("C"), Mark("R"))
+InputBox Prompt:=Mark("S")
+MsgBox Title:=Mark("V"), Prompt:=Mark("W"), Buttons:=vbOKOnly
+Call MsgBox(Prompt:=Mark("X"), Title:=Mark("Y"))
+End Sub
+Sub Invalid()
+On Error Resume Next
+Call InputBox("x",,,,,"help")
+Me!DialogError = Err.Number
+End Sub
+Sub NamedDiscardUnsupported()
+On Error Resume Next
+InputBox Prompt:="x", Title:="extra"
+Me!NamedDiscardError = Err.Number
+Err.Clear
+Call InputBox(Prompt:="x", Title:="extra")
+Me!NamedCallError = Err.Number
+End Sub
+)VBA";
+        const auto run=executeVbaProcedure(calls,"Run",host);
+        assert(run.status==VbaExecutionStatus::Completed&&host.fields["Trace"]=="DPTQCRSVWXY"&&host.fields["Answer"]=="answer"&&host.inputCalls==beforeErrors+3);
+        assert(host.inputRequest->prompt=="S"&&!host.inputRequest->title&&host.inputRequest->defaultValue.empty()&&host.dialogTitle=="Y");
+        assert(executeVbaProcedure(calls,"Invalid",host).status==VbaExecutionStatus::Completed&&host.fields["DialogError"]=="3251"&&host.inputCalls==beforeErrors+3);
+        assert(executeVbaProcedure(calls,"NamedDiscardUnsupported",host).status==VbaExecutionStatus::Completed&&host.fields["NamedDiscardError"]=="3251"&&host.fields["NamedCallError"]=="3251"&&host.inputCalls==beforeErrors+3);
+        const auto callCount=host.inputCalls;const auto msgCount=host.messages.size();
+        const std::string shadow=R"VBA(Sub InputBox(ByVal Prompt As String)
+Me!Shadow = Prompt
+End Sub
+Sub MsgBox(ByVal Prompt As String)
+Me!MessageShadow = Prompt
+End Sub
+Sub Run()
+Call InputBox(Prompt:="local input")
+MsgBox "local.message"
+End Sub
+)VBA";
+        assert(executeVbaProcedure(shadow,"Run",host).status==VbaExecutionStatus::Completed&&host.fields["Shadow"]=="local input"&&host.fields["MessageShadow"]=="local.message"&&host.inputCalls==callCount&&host.messages.size()==msgCount);
+        const auto functionShadow=R"VBA(Function InputBox$(ByVal Prompt As String)
+Me!Shadow = Prompt
+InputBox$ = Prompt & "!"
+End Function
+Sub Run()
+Call InputBox$("typed local")
+End Sub
+)VBA";
+        assert(executeVbaProcedure(functionShadow,"Run",host).status==VbaExecutionStatus::Completed&&host.fields["Shadow"]=="typed local"&&host.inputCalls==callCount);
+        host.inputHost=false;const auto noHost=executeVbaProcedure("Sub Run()\nCall InputBox(\"x\")\nEnd Sub","Run",host);
+        assert(noHost.status==VbaExecutionStatus::Error&&noHost.errorNumber==3251);host.inputHost=true;
         host.dialogResult=0;
         try { (void)evaluateVbaExpression("MsgBox(\"x\")",host,{}); assert(false); }
         catch (const VbaRuntimeError& error) { assert(error.number==5); }
