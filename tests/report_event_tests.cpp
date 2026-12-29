@@ -365,7 +365,67 @@ End Sub
         auto invalidRgb=graphicsCode;invalidRgb.replace("RGB(255,0,0)","RGB(256,0,0)");refusedPage(graphicsLayout,invalidRgb);
         auto invalidOle=graphicsCode;invalidOle.replace("16711680","16777216");refusedPage(graphicsLayout,invalidOle);
         auto unsupportedFill=graphicsLayout;unsupportedFill.replace("FillStyle =1","FillStyle =0");refusedPage(unsupportedFill,graphicsCode);
-        assert(graphics.close()&&framed.close());
+        // Page branching sees the original source page, not the physical
+        // copy ordinal. No total-Pages TextBox is needed for Page alone.
+        const QByteArray conditionalCode=splitCallback+QByteArray(R"VBA(Private Sub Report_Page()
+If Me.Page Mod 2 = 0 Then
+Me.Line(1500,1500)-(2100,2100), RGB(0,0,255), BF
+Else
+Me.Line(1500,1500)-(2100,2100), RGB(255,0,0), BF
+End If
+If Page >= 2 Then Me.Line(2400,1500)-(3000,2100), RGB(0,255,0), BF
+End Sub
+)VBA");
+        AccessFormPreview conditionalPage("Conditional page drawings",pageLayout,conditionalCode,db);
+        const auto conditionalPdf=output.filePath("conditional.pdf");assert(conditionalPage.exportReportPdf(conditionalPdf));
+        if(!textTool.isEmpty())assert(textOf(conditionalPdf,"-layout")==textOf(splitPdf,"-layout"));
+        QVector<QImage> conditionalPages;QPoint pageOrigin;
+        if(!rasterTool.isEmpty()){
+            const auto& baseFrame=framedPages[2];int x0=baseFrame.width(),y0=baseFrame.height();
+            for(int y=0;y<baseFrame.height();++y)for(int x=0;x<baseFrame.width();++x)if(qGray(baseFrame.pixel(x,y))<100){x0=qMin(x0,x);y0=qMin(y0,y);}
+            pageOrigin=QPoint(x0,y0);conditionalPages=rasterize(conditionalPdf,output.filePath("conditional-raster"),3);
+            const auto sample=[&](int page,QPoint at){return conditionalPages[page].pixelColor(pageOrigin+at);};
+            assert(sample(0,QPoint(120,120))==Qt::red&&sample(1,QPoint(120,120))==Qt::blue&&sample(2,QPoint(120,120))==Qt::red);
+            assert(sample(0,QPoint(180,120))==Qt::white&&sample(1,QPoint(180,120))==Qt::green&&sample(2,QPoint(180,120))==Qt::green);
+        }
+        conditionalPage.show();QApplication::setActiveWindow(&conditionalPage);QApplication::processEvents();
+        const auto conditionalCopies=output.filePath("conditional-copies.pdf");
+        QTimer::singleShot(0,&conditionalPage,[&]{
+            auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog);
+            auto* printer=dialog->printer();printer->setOutputFormat(QPrinter::PdfFormat);printer->setOutputFileName(conditionalCopies);
+            printer->setPrintRange(QPrinter::AllPages);printer->setCopyCount(2);printer->setCollateCopies(true);printer->setPageOrder(QPrinter::LastPageFirst);
+            dialog->QDialog::done(QDialog::Accepted);
+        });
+        conditionalPage.findChild<QAction*>("access-report-print")->trigger();assert(QFileInfo::exists(conditionalCopies));
+        if(!rasterTool.isEmpty()){const auto copies=rasterize(conditionalCopies,output.filePath("conditional-copy-raster"),6);for(int i=0;i<copies.size();++i)assert(copies[i]==conditionalPages[2-i%3]);}
+        // VBA total Pages requires a real Pages-using TextBox in Access
+        // 2003. Exercise an actual visible PageFooter =Pages field.
+        const QByteArray lastPageCode=splitCallback+QByteArray(R"VBA(Private Sub Report_Page()
+If Page = Pages Then Me.Line(3300,1500)-(3900,2100), RGB(128,0,128), BF
+End Sub
+)VBA");
+        refusedPage(pageLayout,lastPageCode);
+        auto totalLayout=pageLayout;totalLayout.replace("End\nEnd\nEnd\n","End\nEnd\nBegin PageFooter\nHeight =450\nBegin TextBox\nName =\"FooterTotal\"\nControlSource =\"=Pages\"\nWidth =1200\nHeight =300\nEnd\nEnd\nEnd\n");
+        const auto totalParsed=linaccess::parseAccessFormLayout(QString::fromUtf8(totalLayout));
+        assert(totalParsed.sectionHeights.value("PageFooter")==450&&std::any_of(totalParsed.controls.cbegin(),totalParsed.controls.cend(),[](const auto& control){return control.name=="FooterTotal"&&control.controlSource=="=Pages";}));
+        AccessFormPreview lastPage("Last page graphic",totalLayout,lastPageCode,db);
+        const auto lastPagePdf=output.filePath("last-page.pdf");
+        if(!lastPage.exportReportPdf(lastPagePdf)){std::cerr<<"Pages event: "<<lastPage.property("la_report_output_error").toString().toStdString()<<"\n";assert(false);}
+        if(!textTool.isEmpty()){
+            const auto pages=textOf(lastPagePdf,"-layout").split(QChar('\f'));assert(pages.size()==4);
+            for(int i=0;i<3;++i)assert(QRegularExpression(R"((?:^|\n)\s*3\s*(?:\n|$))").match(pages[i]).hasMatch());
+        }
+        if(!rasterTool.isEmpty()){
+            const auto pages=rasterize(lastPagePdf,output.filePath("last-page-raster"),3);
+            assert(pages[0].pixelColor(pageOrigin+QPoint(240,120))==Qt::white&&pages[1].pixelColor(pageOrigin+QPoint(240,120))==Qt::white&&pages[2].pixelColor(pageOrigin+QPoint(240,120))==QColor(128,0,128));
+        }
+        auto badTotal=totalLayout;badTotal.replace("ControlSource =\"=Pages\"","ControlSource =\"=1\"");refusedPage(badTotal,lastPageCode);
+        auto zeroMod=conditionalCode;zeroMod.replace("Mod 2","Mod 0");refusedPage(pageLayout,zeroMod);
+        auto openBranch=conditionalCode;openBranch.replace("End If\n","");refusedPage(pageLayout,openBranch);
+        auto badCondition=conditionalCode;badCondition.replace("Page >= 2","CurrentRecord >= 2");refusedPage(pageLayout,badCondition);
+        auto invalidExecuted=conditionalCode;invalidExecuted.replace("2400,1500","999999,1500");refusedPage(pageLayout,invalidExecuted);
+        assert(query.exec("SELECT count(*) FROM native_split_print")&&query.next()&&query.value(0).toInt()==2);query.finish();
+        assert(lastPage.close()&&conditionalPage.close()&&graphics.close()&&framed.close());
         assert(splitEvents.close()&&splitNormal.close());
 
         // The group data is deliberately interleaved in the source query.

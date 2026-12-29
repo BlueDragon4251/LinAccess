@@ -115,3 +115,29 @@ still uses the identical edge-strip recording path, and the actual PDF
 test exercises red inset frame, numeric green and blue lines, explicit
 filled RGB rectangle, unchanged text and blank transparent interiors;
 invalid coordinates/colors/style preserve the prior output.
+
+### Source Page conditions
+
+Page graphics can use a closed numeric `If Page [Mod n] comparison value Then`
+condition, with `Me.Page` also accepted, literal nonnegative Integer operands,
+and comparisons =, <>, <, <=, >, >=. One-line If followed by a Line command
+and one-level multiline If/Else/End If with complete drawing commands are
+supported. The condition uses the original source page, never the physical
+print-copy ordinal. Unselected branches do not produce graphics; selected
+geometry must still be valid before output starts.
+
+For a total `Pages` reference the initial supported prerequisite is a real
+visible printable PageFooter TextBox with ControlSource `=Pages`, present
+on all pages. This follows the documented [Access 2003 Pages property
+prerequisite](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173184(v=office.11));
+the current [Page property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173185(v=office.11))
+does not require that field. The initial renderer refuses other total-Pages
+layouts rather than guessing the missing-control result in Access.
+
+Actual three-page PDFs with the final detail slice cancelled verify odd/even
+source-page colors, a later-page marker, exact reverse-collated raster
+replay, and a distinct last-page rectangle only when a real =Pages footer
+displays the independently verified total 3. Missing total field, invalid
+Mod, unsupported source references, malformed blocks and selected invalid
+drawing preserve prior output. This does not claim general VBA branching,
+nested conditions, manual page-number changes, or Access 11 visual parity.

@@ -192,11 +192,30 @@ struct PageCoordinate {
     int twips{};bool fromEdge{};
     qreal value(qreal size)const{return fromEdge?size-twips/15.0:twips/15.0;}
 };
+struct PageCondition {
+    int modulo{},literal{};bool total{};QString comparison;
+    bool matches(int page,int pages)const{
+        const int left=modulo?page%modulo:page,right=total?pages:literal;
+        if(comparison=="=")return left==right;if(comparison=="<>")return left!=right;
+        if(comparison=="<")return left<right;if(comparison=="<=")return left<=right;
+        if(comparison==">")return left>right;return left>=right;
+    }
+};
+std::optional<PageCondition> parsePageCondition(const QString& source) {
+    static const QRegularExpression expression(R"(^(?:Me\.)?Page(?:\s+Mod\s+([0-9]{1,5}))?\s*(<>|<=|>=|=|<|>)\s*((?:Me\.)?Pages|[0-9]{1,5})$)",QRegularExpression::CaseInsensitiveOption);
+    const auto match=expression.match(source.trimmed());if(!match.hasMatch())return {};
+    PageCondition result;result.comparison=match.captured(2);
+    if(!match.captured(1).isEmpty()){result.modulo=match.captured(1).toInt();if(result.modulo<1||result.modulo>32767)return {};}
+    result.total=match.captured(3).endsWith("Pages",Qt::CaseInsensitive);
+    if(!result.total){result.literal=match.captured(3).toInt();if(result.literal>32767)return {};}
+    return result;
+}
 struct PageDrawing {
     enum class Kind {Line,Border,Filled};
     PageCoordinate x1,y1,x2,y2;QColor color{Qt::black};Kind kind{Kind::Line};
+    std::optional<PageCondition> condition;bool whenTrue{true};
 };
-struct PageProgram {QString sectionModule;QVector<PageDrawing> drawings;};
+struct PageProgram {QString sectionModule;QVector<PageDrawing> drawings;bool usesPages{};};
 std::optional<PageDrawing> parsePageDrawing(const QString& line) {
     const auto flags=QRegularExpression::CaseInsensitiveOption;
     // Keep literal and edge-relative coordinates separate, and permit only
@@ -236,28 +255,51 @@ std::optional<PageProgram> closedPageGraphicsModule(const QString& module) {
     const QRegularExpression header(R"(^(?:(?:Private|Public)\s+)?Sub\s+Report_Page\s*\(\s*\)\s*$)",flags);
     const QRegularExpression end(R"(^End\s+Sub$)",flags);
     QStringList rest;bool active=false,seen=false;PageProgram program;
+    static const QRegularExpression conditional(R"(^If\s+(.+?)\s+Then(?:\s+(.*))?$)",flags);
+    static const QRegularExpression elseLine(R"(^Else$)",flags),endIf(R"(^End\s+If$)",flags);
+    std::optional<PageCondition> block;bool whenTrue=true;int branchCommands=0,conditions=0;
+    const auto append=[&](const QString& line,const std::optional<PageCondition>& condition,bool polarity){
+        if(program.drawings.size()>=32)return false;
+        auto drawing=parsePageDrawing(line);if(!drawing)return false;
+        drawing->condition=condition;drawing->whenTrue=polarity;program.drawings.append(*drawing);return true;
+    };
     for(const auto& raw:module.split('\n')){
         const auto line=raw.trimmed();
         if(!active){
             if(header.match(line).hasMatch()){if(seen)return {};seen=true;active=true;}
             else rest.append(raw);
         }else if(!line.isEmpty()&&!line.startsWith(QChar(39))){
-            if(end.match(line).hasMatch()){if(program.drawings.isEmpty())return {};active=false;}
-            else{
-                if(program.drawings.size()>=32)return {};
-                const auto drawing=parsePageDrawing(line);if(!drawing)return {};
-                program.drawings.append(*drawing);
+            if(end.match(line).hasMatch()){if(block||program.drawings.isEmpty())return {};active=false;continue;}
+            if(elseLine.match(line).hasMatch()){
+                if(!block||!whenTrue||!branchCommands)return {};whenTrue=false;branchCommands=0;continue;
             }
+            if(endIf.match(line).hasMatch()){
+                if(!block||!branchCommands)return {};block.reset();branchCommands=0;whenTrue=true;continue;
+            }
+            const auto part=conditional.match(line);
+            if(part.hasMatch()){
+                if(block||++conditions>16)return {};
+                const auto condition=parsePageCondition(part.captured(1));if(!condition)return {};
+                program.usesPages|=condition->total;
+                const auto tail=part.captured(2).trimmed();
+                if(tail.isEmpty()){block=condition;whenTrue=true;branchCommands=0;}
+                else if(!append(tail,condition,true))return {};
+                continue;
+            }
+            if(!append(line,block,whenTrue))return {};
+            if(block)++branchCommands;
         }
     }
     if(!seen||active)return {};
     program.sectionModule=rest.join('\n');return program;
 }
-bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,qreal width,qreal height){
+bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,qreal width,qreal height,int sourcePage,int pages){
+    if(sourcePage<1||sourcePage>pages||pages>32767)return false;
     if(!std::isfinite(width)||!std::isfinite(height)||width<=2||height<=2||width>10000||height>10000)return false;
     struct Paint {QRectF rectangle;QColor color;};
     QVector<Paint> paints;
     for(const auto& command:drawings){
+        if(command.condition&&command.condition->matches(sourcePage,pages)!=command.whenTrue)continue;
         const qreal x1=command.x1.value(width),x2=command.x2.value(width),y1=command.y1.value(height),y2=command.y2.value(height);
         if(qMin(x1,x2)<0||qMin(y1,y2)<0||qMax(x1,x2)>width||qMax(y1,y2)>height)return false;
         const qreal left=qMin(x1,x2),right=qMax(x1,x2),top=qMin(y1,y2),bottom=qMax(y1,y2);
@@ -275,6 +317,7 @@ bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,q
             }
         }
     }
+    if(paints.isEmpty())return true;
     // Filled edge strips avoid cosmetic-pen state on a blank first PDF page.
     QPainter overlay(&picture);if(!overlay.isActive())return false;
     for(const auto& paint:paints)overlay.fillRect(paint.rectangle,paint.color);
@@ -706,13 +749,13 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     for(const auto& limitation:layout_.reportPrintLimitations)
         if(grouping->levels.isEmpty() || (limitation!="GroupLevel" && limitation!="BreakLevel" && limitation!="BreakSection")) return false;
     const bool pageBorder=!layout_.reportPageBinding.trimmed().isEmpty();
-    QString sectionModule=vba_;QVector<PageDrawing> pageDrawings;
+    QString sectionModule=vba_;QVector<PageDrawing> pageDrawings;bool pageUsesTotal=false;
     if(pageBorder){
         const auto pageFailure=[&]{setProperty("la_report_output_error","Bericht-Page-Ereignis: Nur begrenzte absolute Linien und Rechtecke mit Standardkoordinaten werden unterstützt.");return false;};
         if(layout_.reportPageGraphicsCustomized||layout_.reportPageBinding.trimmed().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)return pageFailure();
         const auto section=closedPageGraphicsModule(vba_);
         if(!section)return pageFailure();
-        sectionModule=section->sectionModule;pageDrawings=section->drawings;
+        sectionModule=section->sectionModule;pageDrawings=section->drawings;pageUsesTotal=section->usesPages;
         const bool sectionEvents=!layout_.reportDetailPrintBinding.trimmed().isEmpty()||!layout_.reportDetailFormatBinding.trimmed().isEmpty()||
             !layout_.reportGroupPrintBindings.isEmpty()||!layout_.reportGroupFormatBindings.isEmpty();
         if(!sectionEvents&&!closedPageOnlyRemainder(sectionModule))return pageFailure();
@@ -832,6 +875,16 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         if(!grouping->levels[level].header.isEmpty() || !grouping->levels[level].footer.isEmpty()) runningGroup=level;
     QMap<QString,QStringList> calculated;
     const auto sectionOutput=[&](const QString& name){return layout_.sectionVisible.value(name,true)&&layout_.sectionDisplayWhen.value(name)!=2;};
+    if(pageUsesTotal){
+        // Access 2003 documents a Pages-using TextBox prerequisite. The
+        // initial proven form is a real printable page-footer =Pages field.
+        bool proven=false;
+        for(const auto& control:layout_.controls)
+            if(control.type=="TextBox"&&control.section=="PageFooter"&&control.visible&&control.displayWhen!=2&&
+               sectionOutput(control.section)&&layout_.sectionHeights.value(control.section)>0&&layout_.reportPageFooter==0&&
+               control.controlSource.trimmed().compare("=Pages",Qt::CaseInsensitive)==0)proven=true;
+        if(!proven)return printFailure("Page-Ereignis mit Pages benötigt ein sichtbares =Pages-Textfeld im Seitenfuß.");
+    }
     QStringList growers,shrinkers;QMap<QString,int> hideDupColumns;
     QMap<QString,QPair<int,int>> runningFooters; // control -> group level, physical source column
     auto runningColumnTypes=dataColumnTypes_;runningColumnTypes.resize(dataColumns_.size());
@@ -1453,7 +1506,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         // before opening the printer; replay never dispatches another event.
         if(pageBorder&&sourcePage>=first&&sourcePage<=last){
             const qreal width=page.width()/scaleX,height=page.height()/scaleY;
-            if(!recordPageGraphics(pageOverlays[sourcePage],pageDrawings,width,height))
+            if(!recordPageGraphics(pageOverlays[sourcePage],pageDrawings,width,height,sourcePage,pageNumber))
                 return printFailure("Ungültige oder nicht unterstützte Page-Zeichnung.");
         }
     }
@@ -1478,7 +1531,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                           double(band.commands.logicalDpiY())/printer.logicalDpiY());
             const bool painted=band.commands.play(&painter);painter.restore();if(!painted) return false;
         }
-        if(pageBorder){
+        if(pageBorder&&!pageOverlays[sourcePage].isNull()){
             auto& overlay=pageOverlays[sourcePage];
             painter.save();painter.scale(double(overlay.logicalDpiX())/printer.logicalDpiX(),double(overlay.logicalDpiY())/printer.logicalDpiY());
             const bool painted=overlay.play(&painter);painter.restore();if(!painted)return false;
