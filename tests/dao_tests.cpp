@@ -4463,6 +4463,108 @@ void testNativeNullableIndexSeek() {
     assert(sql.exec("SELECT COUNT(*),SUM(Payload) FROM NullableSeek")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==151);sql.finish();
 }
 
+void testNativeDecimalIndexSeek() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-decimal-index-seek");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("DecimalSeek")}).object;
+    for(const auto* name:{"id","Payload"}){
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(4)}).object;
+        field->assign("Required",VbaValue::logical(true));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    appendDesignerDecimalField(table,"Wide",28,4,true);
+    appendDesignerDecimalField(table,"Tiny",28,28,false);
+    const auto index=[&](const char* name,QStringList fields,bool primary=false,bool unique=false,bool desc=false){
+        auto value=table->member("CreateIndex",{VbaValue::string(name)}).object;
+        if(primary)value->assign("Primary",VbaValue::logical(true));
+        if(unique)value->assign("Unique",VbaValue::logical(true));
+        for(const auto& name:fields){
+            auto field=value->member("CreateField",{VbaValue::string(name.toStdString())}).object;
+            if(desc)field->assign("Attributes",VbaValue::longInteger(1));
+            value->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+        }
+        table->member("Indexes",{}).object->member("Append",{VbaValue::reference(value)});
+    };
+    index("PrimaryKey",{"id"},true);index("ByWide",{"Wide"});index("ByWideTiny",{"Wide","Tiny"});
+    index("ByTiny",{"Tiny"});index("DescWide",{"Wide"},false,false,true);
+    index("UniqueWideID",{"Wide","id"},false,true);
+    index("UniqueTinyID",{"Tiny","id"},false,true);index("DescTiny",{"Tiny"},false,false,true);
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    const auto negative2=decimalLiteral("-9007199254740993.0002"),negative1=decimalLiteral("-9007199254740993.0001"),
+        high1=decimalLiteral("9007199254740993.0001"),high2=decimalLiteral("9007199254740993.0002"),
+        high3=decimalLiteral("9007199254740993.0003"),zero=decimalLiteral("0"),
+        tiny1=decimalLiteral("0.0000000000000000000000000001"),tiny2=decimalLiteral("0.0000000000000000000000000002"),
+        null=VbaValue{},eq=VbaValue::string("=");
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("DecimalSeek")}).object;
+    const std::vector<std::pair<VbaValue,VbaValue>> values{{negative2,null},{negative1,tiny1},{zero,null},{high1,null},{high1,tiny1},{high1,tiny2},{high2,tiny2}};
+    for(int i=0;i<int(values.size());++i){
+        rows->member("AddNew",{});rows->assignItem("id",VbaValue::integer(i+1));rows->assignItem("Payload",VbaValue::integer(i+11));
+        rows->assignItem("Wide",values[i].first);rows->assignItem("Tiny",values[i].second);rows->member("Update",{});
+    }
+    const auto seek=[&](std::vector<VbaValue> args,int id){
+        rows->member("Seek",args);assert(!rows->member("NoMatch",{}).truthy()&&rows->item("id").asNumber()==id);
+    };
+    const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual==expected);};
+    rows->assign("Index",VbaValue::string("ByWide"));
+    seek({eq,negative2},1);seek({eq,negative1},2);seek({eq,zero},3);
+    seek({eq,high2},7);assert(rows->item("Wide").kind==VbaValue::Kind::Decimal&&rows->item("Wide").asText()==high2.asText());
+    seek({VbaValue::string(">="),decimalLiteral("9007199254740993.00015")},7);
+    seek({VbaValue::string("<"),negative1},1);
+    rows->assign("Index",VbaValue::string("ByWideTiny"));
+    seek({eq,high1},4);seek({eq,high1,null},4);seek({eq,high1,tiny1},5);seek({eq,high1,tiny2},6);
+    seek({VbaValue::string(">"),high1,tiny1},6);seek({VbaValue::string("<"),high1,tiny1},4);
+    seek({eq,high1,tiny1},5);
+    const auto bookmark=rows->member("Bookmark",{});
+    fail([&]{rows->member("Seek",{eq,VbaValue::string(high1.asText()),tiny1});},13);
+    fail([&]{rows->member("Seek",{eq,VbaValue::numeric(1),tiny1});},13);
+    fail([&]{rows->member("Seek",{eq,null,tiny1});},3251);
+    assert(rows->item("id").asNumber()==5);
+    auto clone=rows->member("Clone",{}).object;clone->member("Seek",{eq,high1,tiny2});
+    assert(clone->item("id").asNumber()==6&&rows->item("id").asNumber()==5);clone->member("Close",{});
+    QSqlQuery sql(db);assert(sql.exec("UPDATE DecimalSeek SET Payload=85 WHERE id=5"));sql.finish();
+    rows->member("Move",{VbaValue::integer(0)});assert(rows->item("Payload").asNumber()==85&&rows->item("Tiny").asText()==tiny1.asText());
+    rows->member("Seek",{eq,high3});assert(rows->member("NoMatch",{}).truthy());
+    rows->assign("Bookmark",bookmark);assert(rows->item("id").asNumber()==5);
+    rows->member("Edit",{});rows->assignItem("Tiny",tiny2);rows->member("Update",{});
+    assert(rows->item("Tiny").asText()==tiny2.asText());
+    rows->member("Edit",{});rows->assignItem("Tiny",tiny1);rows->member("Update",{});seek({eq,high1,tiny1},5);
+    rows->assign("Index",VbaValue::string("ByTiny"));rows->member("Seek",{eq,null});assert(!rows->member("NoMatch",{}).truthy()&&rows->item("Tiny").kind==VbaValue::Kind::Null);
+    rows->member("Seek",{VbaValue::string(">"),null});assert(rows->item("Tiny").asText()==tiny1.asText());
+    fail([&]{rows->assign("Index",VbaValue::string("UniqueTinyID"));},3251);
+    fail([&]{rows->assign("Index",VbaValue::string("DescTiny"));},3251);
+    rows->assign("Index",VbaValue::string("DescWide"));rows->member("MoveFirst",{});assert(rows->item("id").asNumber()==7);
+    seek({eq,negative1},2);fail([&]{rows->member("Seek",{VbaValue::string(">"),negative2});},3251);
+    rows->assign("Index",VbaValue::string("UniqueWideID"));seek({eq,high1,VbaValue::integer(6)},6);
+    // Disabled constraints must not authorize lookup on a stale proof.
+    assert(sql.exec("PRAGMA ignore_check_constraints=ON"));sql.finish();
+    fail([&]{rows->member("Seek",{eq,high1,VbaValue::integer(4)});},3251);
+    assert(rows->item("id").asNumber()==6);
+    assert(sql.exec("PRAGMA ignore_check_constraints=OFF"));sql.finish();
+    rows->member("Requery",{});seek({eq,high1,VbaValue::integer(4)},4);rows->member("Close",{});
+    Host host(db);const auto result=executeVbaProcedure(
+        "Sub Run()\nDim rs As DAO.Recordset\nSet rs=CurrentDb.OpenRecordset(\"DecimalSeek\",dbOpenTable)\nrs.Index=\"ByWideTiny\"\nrs.Seek Comparison:=\"=\",Key1:=CDec(\"9007199254740993.0001\"),Key2:=CDec(\"0.0000000000000000000000000001\")\nIf rs.NoMatch Or rs!id<>5 Then Err.Raise 5\nrs.Close\nEnd Sub","Run",host);
+    assert(result.status==VbaExecutionStatus::Completed);
+    // Real corrupted cells, even after checking is re-enabled, cannot
+    // enter an indexed snapshot. Restore the exact previous raw bytes.
+    assert(sql.exec("SELECT Wide FROM DecimalSeek WHERE id=2")&&sql.next());const auto original=sql.value(0);sql.finish();
+    for(const auto& invalid:{QVariant(QByteArray("bad")),sqlDecimalFieldValue(tiny1,28,28)}){
+        assert(sql.exec("PRAGMA ignore_check_constraints=ON"));sql.finish();
+        assert(sql.prepare("UPDATE DecimalSeek SET Wide=? WHERE id=2"));sql.addBindValue(invalid);assert(sql.exec());sql.finish();
+        assert(sql.exec("PRAGMA ignore_check_constraints=OFF"));sql.finish();
+        auto probe=dao->member("OpenRecordset",{VbaValue::string("DecimalSeek")}).object;
+        fail([&]{probe->assign("Index",VbaValue::string("ByWide"));},3251);probe->member("Close",{});
+        assert(sql.prepare("UPDATE DecimalSeek SET Wide=? WHERE id=2"));sql.addBindValue(original);assert(sql.exec());sql.finish();
+    }
+    auto restored=dao->member("OpenRecordset",{VbaValue::string("DecimalSeek")}).object;
+    restored->assign("Index",VbaValue::string("ByWide"));restored->member("Seek",{eq,negative1});assert(restored->item("id").asNumber()==2);restored->member("Close",{});
+    assert(sql.exec("SELECT id,Wide,Tiny,Payload FROM DecimalSeek ORDER BY id"));
+    for(int i=0;i<int(values.size());++i){
+        assert(sql.next()&&sql.value(0).toInt()==i+1&&sql.value(1)==sqlDecimalFieldValue(values[i].first,28,4)&&
+               (values[i].second.kind==VbaValue::Kind::Null?sql.value(2).isNull():sql.value(2)==sqlDecimalFieldValue(values[i].second,28,28))&&
+               sql.value(3).toInt()==(i==4?85:i+11));
+    }
+    assert(!sql.next());sql.finish();
+}
+
 void testNativeNumericTypeChanges() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-numeric-type-changes");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);auto database=linaccess::makeDaoDatabase(db);auto table=database->member("CreateTableDef",{VbaValue::string("NumberTypes")}).object;auto id=table->member("CreateField",{VbaValue::string("ID"),VbaValue::integer(4)}).object;id->assign("Attributes",VbaValue::longInteger(16));table->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});auto field=table->member("CreateField",{VbaValue::string("Measured"),VbaValue::integer(4)}).object;field->assign("DefaultValue",VbaValue::string("7"));field->assign("ValidationRule",VbaValue::string(">=0 Or Is Null"));field->assign("ValidationText",VbaValue::string("Nicht negativ"));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});auto index=table->member("CreateIndex",{VbaValue::string("MeasuredIndex")}).object;index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("Measured")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});database->member("Execute",{VbaValue::string("INSERT INTO NumberTypes DEFAULT VALUES")});database->member("Execute",{VbaValue::string("INSERT INTO NumberTypes(Measured) VALUES(NULL)")});
     const auto error=[](const std::function<void()>& operation,int expected) {int number=0;try {operation();}catch(const linaccess::VbaRuntimeError& failure) {number=failure.number;}assert(number==expected);};error([&] {field->assign("Type",VbaValue::integer(7));},383);error([&] {linaccess::changeNativeNumericFieldType(db,"NumberTypes","ID",7);},3251);auto rows=database->member("OpenRecordset",{VbaValue::string("NumberTypes")}).object;linaccess::changeNativeNumericFieldType(db,"NumberTypes","Measured",7);error([&] {(void)rows->item("Measured");},3420);rows->member("Requery",{});assert(rows->member("Fields",{VbaValue::string("Measured")}).object->member("Type",{}).asNumber()==7 && rows->item("Measured").asNumber()==7);rows->member("Close",{});assert(sql.exec("SELECT typeof(Measured),COUNT(*) FROM NumberTypes WHERE Measured=7") && sql.next() && sql.value(0).toString()=="real" && sql.value(1).toInt()==1);sql.finish();assert(sql.exec("SELECT COUNT(*) FROM NumberTypes WHERE Measured IS NULL") && sql.next() && sql.value(0).toInt()==1);sql.finish();
@@ -5223,6 +5325,7 @@ int main(int argc, char** argv) {
     testNativeDateIndexSeek();
     testNativeTableIndexSeek();
     testNativeNullableIndexSeek();
+    testNativeDecimalIndexSeek();
     testNativeTextIndexSeek();
     testNativePercentPosition();
     testNativeTransferText();

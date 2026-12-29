@@ -745,11 +745,23 @@ QMap<QString,QVariant> literalDefaultValues(QSqlDatabase db,const QVector<TableS
     for(int i=0;i<keys.size();++i) {auto value=values.value(i);for(const auto& field:columns) if(field.name.toCaseFolded()==keys[i] && (field.type=="SINGLE_REAL" || field.type.contains("DATE",Qt::CaseInsensitive))) {value=sqlFieldValue(fromSql(value),field.type);break;}result.insert(keys[i],value);}
     return result;
 }
-struct NativeRecordsetIndex {QString name;QStringList fields,types;QVector<bool> descending,nullable;QVector<int> textSizes;bool operator==(const NativeRecordsetIndex&) const=default;};
+struct NativeRecordsetIndex {QString name;QStringList fields,types;QVector<bool> descending,nullable;QVector<int> textSizes;QVector<QPair<int,int>> decimalShapes;bool operator==(const NativeRecordsetIndex&) const=default;};
 void verifyRecordsetIndexCell(const NativeRecordsetIndex& index,int field,const QVariant& value) {
     if(value.isNull()){if(!index.nullable.value(field))throw VbaRuntimeError(3251,"DAO: Unexpected Null in a required Seek index field");return;}
     const auto type=index.types[field];const int textSize=index.textSizes.value(field);
-    if(textSize>0) {
+    if(type=="DECIMAL_EXACT") {
+        const auto shape=index.decimalShapes.value(field);
+        if(value.metaType().id()!=QMetaType::QByteArray||shape.first<=0)
+            throw VbaRuntimeError(3251,"DAO: Decimal index requires proven exact binary storage");
+        const auto bytes=value.toByteArray();
+        try {
+            const auto decoded=decimalFromSqlKey(std::vector<unsigned char>(bytes.cbegin(),bytes.cend()));
+            if(!decimalFitsField(decoded,shape.first,shape.second))
+                throw VbaRuntimeError(3251,"DAO: Decimal index key outside its physical field precision/scale");
+        } catch(const VbaRuntimeError&) {
+            throw VbaRuntimeError(3251,"DAO: Decimal index key lacks canonical precision/scale proof");
+        }
+    } else if(textSize>0) {
         if(value.metaType().id()!=QMetaType::QString)throw VbaRuntimeError(13,"DAO: Text index requires text storage");const auto text=value.toString();
         if(!text.isValidUtf16() || text.contains(QChar::Null) || text.size()>textSize)throw VbaRuntimeError(3251,"DAO: Text index storage is not proven");
     } else if(type=="INTEGER1" || type=="INTEGER2" || type=="INTEGER4") {
@@ -1797,7 +1809,14 @@ private:
                 const auto& type=index.types[field];
                 const bool date=type.contains("DATE",Qt::CaseInsensitive);
                 const bool currency=type=="CURRENCY_REAL" || type=="CURRENCY_TICKS";
-                if(index.textSizes.value(field)>0) {
+                if(type=="DECIMAL_EXACT") {
+                    if(value.kind!=VbaValue::Kind::Decimal)throw VbaRuntimeError(13,"DAO: Decimal Seek requires an exact Decimal Variant");
+                    // Search bounds are not values being assigned to the
+                    // field. Keep their complete Decimal value, including
+                    // a bound between stored scale steps, without rounding.
+                    const auto encoded=decimalSqlKey(value);
+                    keys.append(QByteArray(reinterpret_cast<const char*>(encoded.data()),encoded.size()));
+                } else if(index.textSizes.value(field)>0) {
                     if(value.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"DAO: Text Seek requires a String");
                     const auto keyText=QString::fromUtf8(value.text);if(!keyText.isValidUtf16() || keyText.contains(QChar::Null) || keyText.size()>255 || keyText.toUtf8().toStdString()!=value.text)throw VbaRuntimeError(3251,"DAO: Text Seek key is outside the native bounded scope");keys.append(keyText);
                 } else {
@@ -1829,7 +1848,11 @@ private:
                     order=value.isNull()?-1:1;break;
                 }
                 if(index.textSizes.value(field)>0) {order=value.toString().toUtf8().compare(keys[field].toString().toUtf8());}
-                else if(index.types[field]=="CURRENCY_TICKS") {
+                else if(index.types[field]=="DECIMAL_EXACT") {
+                    // The 24-byte biased signed scale-28 key has canonical
+                    // lexicographic numeric order, matching the BLOB index.
+                    order=value.toByteArray().compare(keys[field].toByteArray());
+                } else if(index.types[field]=="CURRENCY_TICKS") {
                     // Adjacent ticks can have the same Double value. Subtraction can overflow, too.
                     const auto kind=value.metaType().id();
                     if(kind!=QMetaType::Int && kind!=QMetaType::LongLong) throw VbaRuntimeError(13,"DAO: Currency Seek requires integer ticks");
@@ -2942,7 +2965,8 @@ QVector<NativeIndexData> readNativeIndexCatalog(QSqlDatabase db,const QString& t
 }
 NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source,const QString& requested) {
     QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(source,Qt::CaseInsensitive)==0) {table=name;break;}if(table.isEmpty()) throw VbaRuntimeError(3251,"DAO: Index requires a physical main table");std::optional<AccessSourceIndex> selected;for(const auto& index:readNativeIndexCatalog(db,table)) if(index.source.name.compare(requested,Qt::CaseInsensitive)==0) selected=index.source;if(!selected) throw VbaRuntimeError(3265,"DAO: Index not found");const auto schema=readTableSchemaColumns(db,table);QSet<QString> required;QMap<QString,QString> declarations;QSqlQuery columns(db);if(!columns.exec("PRAGMA main.table_info("+quote(table)+")")) queryFailure(columns);while(columns.next()) {const auto name=columns.value(1).toString();if(columns.value(3).toBool()) required.insert(name.toCaseFolded());declarations.insert(name.toCaseFolded(),columns.value(2).toString().trimmed().toUpper());}
-    NativeRecordsetIndex result{selected->name,selected->columns,{},selected->descending,{},{}};
+    NativeRecordsetIndex result{selected->name,selected->columns,{},selected->descending,{},{},{}};
+    std::optional<QMap<QString,QPair<int,int>>> decimalShapes;
     QString tableSql;const auto ensureTableSql=[&]{if(!tableSql.isEmpty())return;QSqlQuery ddl(db);ddl.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");ddl.addBindValue(table);if(!ddl.exec())queryFailure(ddl);if(ddl.next())tableSql=ddl.value(0).toString();};
     for(const auto& name:selected->columns) {
         const auto key=name.toCaseFolded();
@@ -2950,6 +2974,7 @@ NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source
         for(const auto& column:schema) if(column.name==name) field=column;
         if(!field)throw VbaRuntimeError(3251,"DAO: Index field metadata unavailable");
         const bool nullable=!required.contains(key);
+        const bool decimal=field->sourceType==20&&field->type=="DECIMAL_EXACT"&&declarations.value(key)=="DECIMAL_EXACT";
         if(nullable) {
             // Only own native nonunique ascending indexes with included
             // NULL entries. Unique nullable keys and imported/descending
@@ -2958,10 +2983,19 @@ NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source
                 declarations.value(key)==QString("INTEGER")+QString::number(field->sourceType==2?1:field->sourceType==3?2:4);
             const bool text=field->sourceType==10&&field->sourceSize>0;
             if(selected->kind!=0||(selected->flags&(1|2|8))||selected->descending.contains(true)||
-               !field->nativeAttributes||!field->required.has_value()||*field->required||(!integral&&!text))
-                throw VbaRuntimeError(3251,"DAO: Nullable Index requires an owned ascending nonunique integral or Short Text field");
+               !field->nativeAttributes||!field->required.has_value()||*field->required||(!integral&&!text&&!decimal))
+                throw VbaRuntimeError(3251,"DAO: Nullable Index requires an owned ascending nonunique integral, Short Text or exact Decimal field");
         }
         result.nullable.append(nullable);
+        result.decimalShapes.append(QPair<int,int>{});
+        if(decimal) {
+            if(!field->nativeAttributes||!field->required.has_value())
+                throw VbaRuntimeError(3251,"DAO: Decimal index requires an owned native field");
+            if(!decimalShapes)decimalShapes=checkedDecimalOperationShapes(db,table,schema);
+            const auto shape=decimalShapes->constFind(key);
+            if(shape==decimalShapes->cend())throw VbaRuntimeError(3251,"DAO: Decimal index requires verified physical precision/scale");
+            result.types.append("DECIMAL_EXACT");result.textSizes.append(0);result.decimalShapes.last()=*shape;continue;
+        }
         auto declaration=declarations.value(key);declaration.remove(QRegularExpression("\\s+"));const auto shortText=QString("VARCHAR(")+QString::number(field->sourceSize)+")";
         if(field->sourceType==10 && field->nativeAttributes && field->sourceSize>0 && (declaration=="TEXT" || declaration==shortText)) {
             // Native BINARY comparison is deliberately not a Jet locale claim.

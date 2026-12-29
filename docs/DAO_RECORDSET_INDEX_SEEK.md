@@ -115,3 +115,31 @@ See also Microsoft's documented
 and [omitted trailing keys](https://learn.microsoft.com/en-us/office/vba/access/concepts/data-access-objects/find-a-record-in-a-table-type-dao-recordset).
 These documents guide the bounded native behavior, not a live
 Access 11.0 differential result.
+
+## Owned exact Decimal index keys
+
+A native designer-created Decimal field now participates in DAO
+Index/Seek with a checked original precision/scale and actual canonical
+24-byte signed scale-28 binary storage. The existing physical index
+catalog, source/constraint proofs, snapshot generation and actual
+cell checks all apply. Every loaded non-null indexed Decimal value
+must decode canonically and fit the declared physical precision/scale.
+Ordinary ascending nonunique nullable Decimal indexes reuse the
+Null-key contract above; unique or descending nullable indexes remain
+unsupported. Descending non-null indexes retain equality only.
+
+The exact Decimal Variant search bound is encoded without rounding,
+even when it lies between the stored field's scale increments.
+Comparison uses the same lexicographic binary ordering as the physical
+index, including negative values and adjacent Decimal keys which
+would collapse to one Double. String and floating point search
+keys are refused rather than silently coerced. Imported Decimal
+indexes and arbitrary BLOB keys are outside the current slice.
+
+Native tests exercise high adjacent positive and negative values,
+28-place fractions, composite Null/omitted keys, exact equality and
+ranges, independent cursor/bookmark behavior, Move(0), editing and
+Requery, named VBA Seek with CDec, disabled-check refusal, actual
+corrupt and out-of-shape storage refusal, and recovery of the original
+raw bytes. This establishes bounded native behavior, not an Access
+11.0 exact reference or a full Jet locale/dynaset claim.
