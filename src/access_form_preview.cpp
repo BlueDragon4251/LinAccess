@@ -523,6 +523,38 @@ linaccess::AccessQueryPlan controlSourcePlan(QSqlDatabase db,const QString& sour
     return linaccess::compileAccessQuery(sql);
 }
 
+
+// A field Caption is presentation metadata, not a result-column identity.
+// Keep explicit aliases and calculated expressions as projected; only inherit
+// a caption from a proved physical main-schema field of the same name.
+QStringList controlQueryHeadings(QSqlDatabase db,const linaccess::AccessQueryResult& result,int visibleColumns) {
+    auto headings=result.columns;
+    QMap<QString,QMap<QString,linaccess::NativeFieldDisplayProperties>> cache;
+    for(int i=0;i<qMin<qsizetype>(headings.size(),visibleColumns);++i) {
+        const auto origin=result.fieldOrigins.value(i);
+        if(origin.first.isEmpty()||origin.second!=headings[i]||origin.first.startsWith("_la_",Qt::CaseInsensitive)||origin.first.startsWith("sqlite_",Qt::CaseInsensitive))continue;
+        if(!cache.contains(origin.first)) {
+            QMap<QString,linaccess::NativeFieldDisplayProperties> display;
+            QSqlQuery physical(db);
+            physical.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+            physical.addBindValue(origin.first);physical.addBindValue(origin.first);
+            if(!physical.exec())throw linaccess::VbaRuntimeError(3251,"Control heading source verification failed");
+            const bool proven=physical.next()&&physical.value(0).toString()==origin.first;
+            physical.finish();
+            if(proven)try {display=linaccess::nativeTableFieldDisplayProperties(db,origin.first);}
+            catch(const linaccess::VbaRuntimeError& error) {
+                // Optional, unproved display properties must not replace a
+                // usable SQL label or invalidate otherwise readable rows.
+                if(error.number!=3251&&error.number!=3265&&error.number!=3420&&error.number!=5)throw;
+            }
+            cache.insert(origin.first,std::move(display));
+        }
+        const auto caption=cache.value(origin.first).value(origin.second.toCaseFolded()).caption;
+        if(caption&&!caption->isEmpty())headings[i]=*caption;
+    }
+    return headings;
+}
+
 std::optional<QMap<QString,QVariant>> promptDocumentParameters(QWidget* parent,const linaccess::AccessQueryPlan& plan,const std::function<void(const QMap<QString,QVariant>&)>& validate={}) {
     if(plan.parameters.size()>32) throw linaccess::VbaRuntimeError(3251,"Zu viele Dokumentparameter.");
     QDialog dialog(parent);dialog.setObjectName("native-document-parameter-dialog");dialog.setWindowTitle("Dokumentparameter");dialog.resize(560,qMin(500,150+45*static_cast<int>(plan.parameters.size())));
@@ -5021,7 +5053,7 @@ void AccessFormPreview::requeryControl(std::string_view name,std::optional<Value
         }
         if (control.boundColumn<0 || control.columnCount<1 || control.columnCount>255 || (!result.columns.empty() && control.boundColumn>result.columns.size()))
             throw linaccess::VbaRuntimeError(5,"Invalid row source column configuration");
-        QStringList headings=result.columns;
+        QStringList headings=!values&&!custom&&!fields ? controlQueryHeadings(db_,result,control.columnCount) : result.columns;
         int headingRows=control.columnHeads && !headings.isEmpty() ? 1 : 0;
         if(values && control.columnHeads) {
             headings.clear(); headingRows=result.rows.isEmpty() ? 0 : 1;

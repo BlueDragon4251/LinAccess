@@ -1,6 +1,8 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_list_box.hpp"
+#include "dao_database.hpp"
+#include "native_schema_editor.hpp"
 #include <QApplication>
 #include <QScreen>
 #include <QComboBox>
@@ -453,6 +455,56 @@ void testColumnHeads() {
         assert(view->model()->rowCount()==0 && pick->member("ListCount",{}).asNumber()==0);
         root->member("Undo",{}); assert(form.close());
         assert(sql.exec("SELECT choice FROM records WHERE id=1") && sql.next() && sql.value(0).toInt()==10); sql.finish();
+    }
+    // Real native field properties must affect presentation only, including
+    // a saved QueryDef, without changing selected rows or the record buffer.
+    auto database=linaccess::makeDaoDatabase(db);
+    auto native=database->member("CreateTableDef",{VbaValue::string("CaptionChoices")}).object;
+    for(const auto* name:{"id","label"}) {
+        auto args=std::vector<VbaValue>{VbaValue::string(name),VbaValue::integer(QString(name)=="id"?4:10)};
+        if(QString(name)=="label")args.push_back(VbaValue::longInteger(20));
+        auto field=native->member("CreateField",args).object;
+        auto caption=database->member("CreateProperty",{VbaValue::string("Caption"),VbaValue::integer(10),VbaValue::string(QString(name)=="id"?"Schlüssel":"Beschreibung Ä")}).object;
+        field->member("Properties",{}).object->member("Append",{VbaValue::reference(caption)});
+        native->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(native)});
+    database->member("Execute",{VbaValue::string("INSERT INTO CaptionChoices VALUES(10,'first')")});
+    database->member("Execute",{VbaValue::string("INSERT INTO CaptionChoices VALUES(20,'second')")});
+    database->member("CreateQueryDef",{VbaValue::string("CaptionQuery"),VbaValue::string("SELECT id,label FROM CaptionChoices ORDER BY id")});
+    for(const auto* kind:{"ListBox","ComboBox"}) {
+        linaccess::updateNativeFieldProperties(db,"CaptionChoices","label",{{"caption",VbaValue::string("Beschreibung Ä")}});
+        auto source=layout;source.replace("Begin ListBox",QByteArray("Begin ")+kind);
+        source.replace("SELECT id,label AS [Display label] FROM choices ORDER BY id","CaptionQuery");
+        AccessFormPreview form(QString::fromUtf8(kind),source,{},db);
+        form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),pick=root->objectMember("pick",{}).object;
+        auto* combo=form.findChild<QComboBox*>("access-control-pick");
+        auto* view=combo?qobject_cast<QTreeView*>(combo->view()):form.findChild<QTreeView*>("access-control-pick");
+        assert(view&&view->model()->rowCount()==2&&view->isColumnHidden(0));
+        const auto header=[&](int column){return view->model()->headerData(column,Qt::Horizontal).toString();};
+        assert(header(0)=="Schlüssel"&&header(1)=="Beschreibung Ä"&&pick->member("ListCount",{}).asNumber()==3);
+        assert(pick->member("Value",{}).asNumber()==10&&!form.hasUnsavedChanges());
+        pick->assign("Value",VbaValue::numeric(20));
+        linaccess::updateNativeFieldProperties(db,"CaptionChoices","label",{{"caption",VbaValue::string("Neuer Kopf")}});
+        pick->member("Requery",{});
+        assert(header(1)=="Neuer Kopf"&&pick->member("Value",{}).asNumber()==20&&form.hasUnsavedChanges());
+        assert(pick->member("Column",{VbaValue::numeric(1),VbaValue::numeric(1)}).asText()=="second");
+        pick->assign("ColumnHeads",VbaValue::logical(false));
+        assert(view->isHeaderHidden()&&pick->member("ListCount",{}).asNumber()==2);
+        pick->assign("ColumnHeads",VbaValue::logical(true));
+        assert(header(1)=="Neuer Kopf"&&pick->member("Value",{}).asNumber()==20&&form.hasUnsavedChanges());
+        root->member("Undo",{});
+        pick->assign("RowSource",VbaValue::string("SELECT id,label AS [Explicit Alias] FROM CaptionChoices ORDER BY id"));
+        assert(header(0)=="Schlüssel"&&header(1)=="Explicit Alias");
+        pick->assign("RowSource",VbaValue::string("SELECT id,label & '!' AS label FROM CaptionChoices ORDER BY id"));
+        assert(header(0)=="Schlüssel"&&header(1)=="label");
+        pick->assign("RowSource",VbaValue::string("SELECT id,label FROM CaptionChoices WHERE id<0"));
+        assert(header(1)=="Neuer Kopf"&&view->model()->rowCount()==0&&pick->member("ListCount",{}).asNumber()==1);
+        linaccess::updateNativeFieldProperties(db,"CaptionChoices","label",{{"caption",VbaValue{}}});
+        pick->member("Requery",{});assert(header(1)=="label");
+        root->member("Undo",{});assert(form.close());
+        assert(sql.exec("SELECT choice FROM records WHERE id=1")&&sql.next()&&sql.value(0).toInt()==10);sql.finish();
     }
     for(const auto* kind:{"ListBox","ComboBox"}) {
         const auto source=QByteArray("Begin Form\nBegin Section\nBegin ")+kind+

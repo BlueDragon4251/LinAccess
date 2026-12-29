@@ -9,6 +9,11 @@ Null/type failures use 94/13 and preserve the previous model/metadata. Runtime
 report assignment rejects with 3251; static report headers/read access work.
 
 Table/Query sources use the actual projected SQL field names/aliases as headers.
+A direct, independently proven physical source field with the same projected name
+inherits its verified Caption property, including through a saved QueryDef.
+An explicit different SQL alias or calculated result retains its projected label.
+Unproved, absent or empty captions fall back to the field name. Requery rereads
+metadata without changing data rows, bound column identity, or pending selection.
 Value Lists use their first ColumnCount-sized data row as headings, removing it
 from selectable model rows. Header labels are displayed by the real QHeaderView,
 including hidden-column behavior; they are not selectable data items. BoundColumn
@@ -25,7 +30,7 @@ Column/ItemData/ListIndex retain their documented bounded native data-index
 contracts. In particular invalid explicit indices still use the existing native
 5; exact Windows behavior at ListCount's extra heading boundary is unverified.
 Field List heading semantics explicitly reject with 3251, preserving prior state.
-Field captions beyond projected SQL names, complete Access header sizing,
+Query-level caption overrides, alias precedence edge cases, complete Access header sizing,
 Windows report mutation/printing/error order and all header/index edge behavior
 remain open. These are scoped native contracts, not a Windows Access oracle.
 
@@ -41,3 +46,5 @@ References:
 - https://learn.microsoft.com/en-us/office/vba/api/access.listbox.columnheads
 - https://learn.microsoft.com/en-us/office/vba/api/access.combobox.listcount
 - https://learn.microsoft.com/en-us/office/vba/api/access.combobox.column
+
+- https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224059(v=office.11)
