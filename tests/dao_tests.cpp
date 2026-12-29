@@ -3980,6 +3980,79 @@ void testNativeTransferText() {
     write(path,"Label\n\"😀\"\n");assert(transfer(0,"SourceRows",path)==1);const auto previous=read(legacy);refuses([&]{(void)transfer(2,"SourceRows",legacy,1252);});assert(read(legacy)==previous);
     database.reset();db.close();
 }
+void testExactDecimalDataExchange() {
+    using namespace linaccess;
+    QTemporaryDir tmp;assert(tmp.isValid());
+    const auto setup=[&](const QString& name){
+        auto db=QSqlDatabase::addDatabase("QSQLITE",name);db.setDatabaseName(tmp.filePath(name+".linaccess"));assert(db.open());installJetSqlFunctions(db);
+        // Synthetic physical source with the same exact check and shape
+        // contract as imported Jet Numeric. The destination itself is
+        // constructed through the real native SELECT INTO runtime.
+        QSqlQuery sql(db);assert(sql.exec("CREATE TABLE Seed(Wide DECIMAL_EXACT CHECK (linaccess_jet_decimal_field_valid(\"Wide\",28,4)),Tiny DECIMAL_EXACT CHECK (linaccess_jet_decimal_field_valid(\"Tiny\",28,28)))"));
+        assert(sql.exec("CREATE TABLE _la_table_schema(table_name TEXT PRIMARY KEY,definition BLOB NOT NULL)"));
+        assert(sql.prepare("INSERT INTO _la_table_schema VALUES('Seed',?)"));
+        sql.addBindValue(QJsonDocument(QJsonArray{
+            QJsonObject{{"name","Wide"},{"source_type","DECIMAL"},{"source_precision",28},{"source_scale",4}},
+            QJsonObject{{"name","Tiny"},{"source_type","DECIMAL"},{"source_precision",28},{"source_scale",28}}}).toJson(QJsonDocument::Compact));
+        assert(sql.exec());sql.finish();
+        auto dao=makeDaoDatabase(db);dao->member("Execute",{VbaValue::string("SELECT Wide,Tiny INTO DecimalRows FROM Seed")});
+        const QMap<QString,QPair<int,int>> expected{{"wide",{28,4}},{"tiny",{28,28}}};
+        assert(nativeTableDecimalTypes(db,"DecimalRows")==expected);
+        return db;
+    };
+    auto source=setup("decimal-exchange-source"),target=setup("decimal-exchange-target"),targetXml=setup("decimal-exchange-xml"),target16=setup("decimal-exchange-xml16");
+    const auto write=[](const QString& path,const QByteArray& data){QFile file(path);assert(file.open(QIODevice::WriteOnly|QIODevice::Truncate)&&file.write(data)==data.size());};
+    const auto read=[](const QString& path){QFile file(path);assert(file.open(QIODevice::ReadOnly));return file.readAll();};
+    const auto csv=[&](QSqlDatabase db,int mode,const QString& path,const char* name="DecimalRows"){return nativeTransferText(db,{VbaValue::integer(mode),VbaValue::string(""),VbaValue::string(name),VbaValue::string(path.toStdString()),VbaValue::logical(true)});};
+    const auto output=[&](int type,const char* name,const QString& path,const char* format){return nativeOutputTo(source,{VbaValue::integer(type),VbaValue::string(name),VbaValue::string(format),VbaValue::string(path.toStdString())});};
+    const auto xml=[&](int type,const char* name,const QString& path,int encoding=0){return nativeExportXml(source,{VbaValue::integer(type),VbaValue::string(name),VbaValue::string(path.toStdString()),VbaValue::missing(),VbaValue::missing(),VbaValue::missing(),VbaValue::integer(encoding)});};
+    const auto append=[&](QSqlDatabase db,const QString& path){return nativeImportXml(db,{VbaValue::string(path.toStdString()),VbaValue::integer(2)});};
+    const auto input=tmp.filePath("in.csv"),exported=tmp.filePath("out.csv"),html=tmp.filePath("out.html"),rtf=tmp.filePath("out.rtf"),xml8=tmp.filePath("out.xml"),xml16=tmp.filePath("out16.xml");
+    const QByteArray high="999999999999999999999999.9999",tiny="0.0000000000000000000000000001",negative="-9007199254740993.0001";
+    write(input,"Wide,Tiny\r\n"+high+","+tiny+"\r\n"+negative+",-"+tiny+"\r\n+000.00000,000.000000\r\n,\r\n");
+    assert(csv(source,0,input)==4);
+    assert(csv(source,2,exported)==4);
+    const auto exportedBytes=read(exported);
+    assert(exportedBytes.contains(high+","+tiny)&&exportedBytes.contains(negative+",-"+tiny)&&exportedBytes.contains("0,0\r\n")&&exportedBytes.endsWith(",\r\n"));
+    assert(csv(target,0,exported)==4);
+    assert(output(0,"DecimalRows",html,"HTML (*.html)")==4&&read(html).contains(high)&&read(html).contains("data-null=\"true\""));
+    assert(output(0,"DecimalRows",rtf,"Rich Text Format (*.rtf)")==4&&read(rtf).contains(negative));
+    assert(xml(0,"DecimalRows",xml8)==4&&xml(0,"DecimalRows",xml16,1)==4);
+    assert(append(targetXml,xml8)==4&&append(target16,xml16)==4);
+    for(auto db:{source,target,targetXml,target16}) {
+        QSqlQuery q(db);assert(q.exec("SELECT Wide,Tiny FROM DecimalRows ORDER BY rowid"));
+        assert(q.next()&&q.value(0).toByteArray().size()==24&&qtFieldText(q.value(0),"DECIMAL_EXACT").toUtf8()==high&&qtFieldText(q.value(1),"DECIMAL_EXACT").toUtf8()==tiny);
+        assert(q.next()&&qtFieldText(q.value(0),"DECIMAL_EXACT").toUtf8()==negative&&qtFieldText(q.value(1),"DECIMAL_EXACT").toUtf8()=="-"+tiny);
+        assert(q.next()&&qtFieldText(q.value(0),"DECIMAL_EXACT")=="0"&&qtFieldText(q.value(1),"DECIMAL_EXACT")=="0");
+        assert(q.next()&&q.value(0).isNull()&&q.value(1).isNull()&&!q.next());q.finish();
+    }
+    auto dao=makeDaoDatabase(source);
+    dao->member("CreateQueryDef",{VbaValue::string("ExactAliases"),VbaValue::string("SELECT Wide AS [Exact Wide],Tiny AS [Exact Tiny] FROM DecimalRows")});
+    assert(csv(source,2,exported,"ExactAliases")==4&&read(exported).contains("\"Exact Wide\"")&&read(exported).contains(high));
+    assert(output(1,"ExactAliases",html,"HTML (*.html)")==4&&read(html).contains(high));
+    assert(output(1,"ExactAliases",rtf,"Rich Text Format (*.rtf)")==4&&read(rtf).contains(tiny));
+    assert(xml(1,"ExactAliases",xml8)==4&&read(xml8).contains("<Exact_x0020_Wide>"+high+"</Exact_x0020_Wide>"));
+    dao->member("CreateQueryDef",{VbaValue::string("ExactComputed"),VbaValue::string("SELECT CDec('9007199254740993.0001') AS exact_value")});
+    assert(csv(source,2,exported,"ExactComputed")==1&&read(exported).contains("9007199254740993.0001"));
+
+    const auto refuse=[&](const auto& operation){bool failed=false;try{(void)operation();}catch(const VbaRuntimeError&){failed=true;}assert(failed);};
+    const auto count=[&](QSqlDatabase db){QSqlQuery q(db);assert(q.exec("SELECT count(*) FROM DecimalRows")&&q.next());return q.value(0).toInt();};
+    for(const auto& bad:QList<QByteArray>{"1.00001","1000000000000000000000000","1e-4","0.00000000000000000000000000001","not numeric"}){
+        write(input,"Wide,Tiny\r\n1,0\r\n"+bad+",0\r\n");
+        refuse([&]{return csv(target,0,input);});assert(count(target)==4);
+        write(xml8,"<dataroot><DecimalRows><Wide>1</Wide></DecimalRows><DecimalRows><Wide>"+bad+"</Wide></DecimalRows></dataroot>");
+        refuse([&]{return append(targetXml,xml8);});assert(count(targetXml)==4);
+    }
+    QSqlQuery src(source),dst(target);assert(dst.exec("PRAGMA ignore_check_constraints=ON"));
+    write(input,"Wide,Tiny\r\n1,0\r\n");refuse([&]{return csv(target,0,input);});assert(dst.exec("PRAGMA ignore_check_constraints=OFF"));assert(count(target)==4);
+    assert(dst.exec("CREATE TEMP TABLE DecimalRows(Wide DECIMAL_EXACT,Tiny DECIMAL_EXACT)"));
+    refuse([&]{return csv(target,0,input);});assert(dst.exec("DROP TABLE temp.DecimalRows"));
+    const auto old=read(html);assert(src.exec("PRAGMA ignore_check_constraints=ON"));assert(src.exec("INSERT INTO DecimalRows(Wide) VALUES(X'00')"));assert(src.exec("PRAGMA ignore_check_constraints=OFF"));src.finish();
+    refuse([&]{return output(0,"DecimalRows",html,"HTML (*.html)");});assert(read(html)==old);
+    assert(src.exec("CREATE TABLE BinaryRows(payload BLOB)"));assert(src.exec("INSERT INTO BinaryRows VALUES(X'80FF00')"));src.finish();
+    refuse([&]{return output(0,"BinaryRows",html,"HTML (*.html)");});assert(read(html)==old);
+    source.close();target.close();targetXml.close();target16.close();
+}
 void testNativeXmlAppend() {
     using namespace linaccess;
     QTemporaryDir tmp;assert(tmp.isValid());
@@ -4914,6 +4987,7 @@ int main(int argc, char** argv) {
     testNativeTextIndexSeek();
     testNativePercentPosition();
     testNativeTransferText();
+    testExactDecimalDataExchange();
     testNativeHtmlExport();
     testNativeXmlAppend();
     testNativeNumericTypeChanges();

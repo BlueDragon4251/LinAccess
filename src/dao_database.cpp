@@ -5404,8 +5404,11 @@ QByteArray transferEncode(const QString& value,int codePage) {
 QString transferCsvQuote(QString value) {value.replace('"',"\"\"");return '"'+value+'"';}
 struct TransferScalar {QString value;bool csvQuote{};};
 TransferScalar transferExportScalar(const QVariant& raw,const QString& type) {
-    if(type.contains("BLOB",Qt::CaseInsensitive) || type=="DECIMAL_EXACT")throw VbaRuntimeError(3251,"TransferText: binary or exact Decimal export is not implemented");
+    if(type.contains("BLOB",Qt::CaseInsensitive))throw VbaRuntimeError(3251,"TransferText: binary export is not implemented");
     if(raw.isNull())return {};
+    // Only the proven Decimal result type may decode the exact 24-byte
+    // storage key or canonical query text; generic blobs stay unsupported.
+    if(type=="DECIMAL_EXACT")return {QString::fromStdString(qtFieldValue(raw,type).asText()),false};
     if(raw.metaType().id()==QMetaType::QByteArray)throw VbaRuntimeError(3251,"TransferText: binary export is not implemented");
     if(type=="CURRENCY_TICKS" || type=="CURRENCY_REAL")return {QString::fromStdString(qtFieldValue(raw,type).asText()),false};
     if(type.contains("DATE",Qt::CaseInsensitive))return {sqlFieldValue(qtFieldValue(raw,type),"DATETIME").toString(),true};
@@ -5423,8 +5426,8 @@ QByteArray transferHtml(const AccessQueryResult& result,const QString& title,boo
         throw VbaRuntimeError(3035,"HTML export exceeds the cell limit");
     for(int i=0;i<result.columns.size();++i){
         const auto type=result.columnTypes.value(i,result.types.value(result.columns[i].toCaseFolded()));
-        if(type.contains("BLOB",Qt::CaseInsensitive)||type=="DECIMAL_EXACT")
-            throw VbaRuntimeError(3251,"HTML export does not support binary or exact Decimal fields");
+        if(type.contains("BLOB",Qt::CaseInsensitive))
+            throw VbaRuntimeError(3251,"HTML export does not support binary fields");
     }
     QByteArray output;
     const auto append=[&](const QString& text){
@@ -5475,8 +5478,8 @@ QByteArray transferRtf(const AccessQueryResult& result,const QString& title) {
         throw VbaRuntimeError(3035,"RTF export exceeds the native column or cell limit");
     for(int i=0;i<result.columns.size();++i){
         const auto type=result.columnTypes.value(i,result.types.value(result.columns[i].toCaseFolded()));
-        if(type.contains("BLOB",Qt::CaseInsensitive)||type=="DECIMAL_EXACT")
-            throw VbaRuntimeError(3251,"RTF export does not support binary or exact Decimal fields");
+        if(type.contains("BLOB",Qt::CaseInsensitive))
+            throw VbaRuntimeError(3251,"RTF export does not support binary fields");
     }
     QByteArray output;
     const auto append=[&](const QByteArray& bytes){
@@ -5546,8 +5549,8 @@ QByteArray transferXml(const AccessQueryResult& result,const QString& title,int 
     QStringList names,types;QSet<QString> seen;
     for(int i=0;i<result.columns.size();++i) {
         const auto type=result.columnTypes.value(i,result.types.value(result.columns[i].toCaseFolded()));
-        if(type.contains("BLOB",Qt::CaseInsensitive)||type=="DECIMAL_EXACT")
-            throw VbaRuntimeError(3251,"XML export does not support binary or exact Decimal fields");
+        if(type.contains("BLOB",Qt::CaseInsensitive))
+            throw VbaRuntimeError(3251,"XML export does not support binary fields");
         const auto name=xmlExportName(result.columns[i]);
         if(seen.contains(name))throw VbaRuntimeError(3251,"XML export requires distinct output field names");
         seen.insert(name);names.append(name);types.append(type);
@@ -5584,6 +5587,41 @@ void writeAtomicExport(const QFileInfo& file,const QByteArray& output) {
     if(!target.open(QIODevice::WriteOnly)||target.write(output)!=output.size()||!target.commit())
         throw VbaRuntimeError(75,"Output could not atomically write destination");
 }
+// Decimal fields imported from Jet or produced by a checked SELECT INTO
+// have source precision/scale and exact CHECK storage, not DAO_NATIVE
+// field attributes. Accept that independent proof only for Decimal.
+QMap<QString,QPair<int,int>> transferDecimalShapes(QSqlDatabase db,const QString& table,const QVector<TableSchemaColumn>& schema) {
+    bool any=false;for(const auto& field:schema)any|=field.sourceType==20||field.type=="DECIMAL_EXACT";
+    if(!any)return {};
+    QSqlQuery proof(db);if(!proof.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE"))
+        throw VbaRuntimeError(3146,"Decimal import storage proof unavailable");
+    proof.addBindValue(table);if(!proof.exec())queryFailure(proof);
+    if(proof.next())throw VbaRuntimeError(3251,"Decimal import requires an unshadowed physical table and catalog");proof.finish();
+    if(!proof.exec("PRAGMA ignore_check_constraints")||!proof.next())queryFailure(proof);
+    if(proof.value(0).toInt()!=0)throw VbaRuntimeError(3251,"Decimal import requires enforced constraints");proof.finish();
+    return checkedDecimalStorage(db,table,schema);
+}
+bool transferProvenDecimal(const TableSchemaColumn& field,const QMap<QString,QPair<int,int>>& shapes) {
+    return field.sourceType==20&&field.type=="DECIMAL_EXACT"&&shapes.contains(field.name.toCaseFolded());
+}
+bool transferSupportedScalar(const TableSchemaColumn& field) {
+    return field.sourceType>=1&&field.sourceType<=12&&field.sourceType!=9&&field.sourceType!=11;
+}
+VbaValue exactTransferDecimal(const QString& value) {
+    // DecimalLiteral itself rounds values outside the 96-bit/28-scale
+    // envelope. Normalize redundant zeroes and prove the invariant
+    // coefficient fits *before* invoking it, so no digit can disappear.
+    static const QRegularExpression fixed(R"(\A([+-]?)([0-9]+)(?:\.([0-9]+))?\z)");
+    if(value.size()>512)throw VbaRuntimeError(6,"Decimal input exceeds its supported bound");
+    const auto match=fixed.match(value);
+    if(!match.hasMatch())throw VbaRuntimeError(13,"Decimal import requires exact fixed-point text");
+    auto whole=match.captured(2),fraction=match.captured(3);
+    while(whole.size()>1&&whole.startsWith('0'))whole.remove(0,1);
+    while(fraction.endsWith('0'))fraction.chop(1);
+    if(fraction.size()>28||(whole=="0"?0:whole.size())+fraction.size()>28)
+        throw VbaRuntimeError(6,"Decimal import exceeds the exact Jet precision");
+    return decimalLiteral((match.captured(1)+whole+(fraction.isEmpty()?QString{}:"."+fraction)).toStdString());
+}
 VbaValue transferImportValue(const CsvField& cell,const TableSchemaColumn& field) {
     if(!cell.quoted && cell.value.empty())return {};
     const auto value=QString::fromUtf8(cell.value);if(value.toUtf8().toStdString()!=cell.value || value.contains(QChar::Null))throw VbaRuntimeError(3251,"TransferText: invalid field text");
@@ -5591,9 +5629,14 @@ VbaValue transferImportValue(const CsvField& cell,const TableSchemaColumn& field
     if(field.sourceType==1){const auto key=value.toCaseFolded();if(key=="true" || key=="1" || key=="-1")return VbaValue::logical(true);if(key=="false" || key=="0")return VbaValue::logical(false);throw VbaRuntimeError(13,"TransferText: invalid Boolean");}
     if(field.sourceType>=2 && field.sourceType<=4){static const QRegularExpression integer("^[+-]?[0-9]+$");bool valid=false;const auto n=value.toLongLong(&valid);if(!integer.match(value).hasMatch() || !valid || n<std::numeric_limits<qint32>::min() || n>std::numeric_limits<qint32>::max())throw VbaRuntimeError(13,"TransferText: invalid integral value");return VbaValue::longInteger(static_cast<qint32>(n));}
     if(field.sourceType==5)return convertCurrency(VbaValue::string(cell.value));
+    if(field.sourceType==20)return exactTransferDecimal(value);
     if(field.sourceType==6 || field.sourceType==7){bool valid=false;const auto number=value.toDouble(&valid);if(!valid || !std::isfinite(number))throw VbaRuntimeError(13,"TransferText: invalid floating value");return VbaValue::numeric(number);}
     if(field.sourceType==8){static const QRegularExpression iso("^[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2}:[0-9]{2})?$");if(!iso.match(value).hasMatch())throw VbaRuntimeError(13,"TransferText: Date must use ISO date/time text");return vbaDateValue(VbaValue::string(cell.value));}
     throw VbaRuntimeError(3251,"TransferText: target field type unsupported");
+}
+QVariant transferImportStorage(const CsvField& cell,const TableSchemaColumn& field) {
+    const auto value=transferImportValue(cell,field);
+    return field.sourceType==20?sqlDecimalFieldValue(value,field.decimalPrecision,field.decimalScale):sqlFieldValue(value,field.type);
 }
 }
 qlonglong nativeTransferDatabase(QSqlDatabase db,const std::vector<VbaValue>& arguments) {
@@ -5633,24 +5676,24 @@ qlonglong nativeTransferText(QSqlDatabase db,const std::vector<VbaValue>& argume
         const auto plan=compileAccessQuery(source);if(!plan.parameters.isEmpty() || !plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))throw VbaRuntimeError(3251,"TransferText export requires a named parameter-free SELECT or table");
         const auto result=executeAccessQueryPlan(db,plan,{});if(result.columns.isEmpty() || result.rows.size()*result.columns.size()>transferCellLimit)throw VbaRuntimeError(3035,"TransferText export exceeds the cell limit");
         if(mode==8){writeAtomicExport(file,transferHtml(result,table.isEmpty()?requested:table,header,codePage));return result.rows.size();}
-        for(const auto& type:result.columnTypes)if(type.contains("BLOB",Qt::CaseInsensitive)||type=="DECIMAL_EXACT")throw VbaRuntimeError(3251,"TransferText: binary or exact Decimal export is not implemented");
+        for(const auto& type:result.columnTypes)if(type.contains("BLOB",Qt::CaseInsensitive))throw VbaRuntimeError(3251,"TransferText: binary export is not implemented");
         QByteArray output;const auto line=[&](const QStringList& values){const auto bytes=transferEncode(values.join(',')+"\r\n",codePage);if(output.size()+bytes.size()>transferByteLimit)throw VbaRuntimeError(3035,"TransferText output exceeds size limit");output+=bytes;};
         if(header){QStringList fields;for(const auto& column:result.columns)fields.append(transferCsvQuote(column));line(fields);}for(const auto& row:result.rows){QStringList values;for(int i=0;i<row.size();++i)values.append(transferExportCell(row[i],result.columnTypes.value(i,result.types.value(result.columns[i].toCaseFolded()))));line(values);}
         QSaveFile target(file.absoluteFilePath());target.setDirectWriteFallback(false);if(!target.open(QIODevice::WriteOnly) || target.write(output)!=output.size() || !target.commit())throw VbaRuntimeError(75,"TransferText could not atomically write destination");return result.rows.size();
     }
     if(table.isEmpty() || !connectionUpdatable(db) || aceSnapshotReadOnly(db,table))throw VbaRuntimeError(3251,"TransferText import requires an existing writable native table");
-    const auto schema=readTableSchemaColumns(db,table);for(const auto& field:schema)if(!field.nativeAttributes)throw VbaRuntimeError(3251,"TransferText import requires owned native field declarations");
+    const auto schema=readTableSchemaColumns(db,table);const auto decimalShapes=transferDecimalShapes(db,table,schema);for(const auto& field:schema)if(!field.nativeAttributes&&!transferProvenDecimal(field,decimalShapes))throw VbaRuntimeError(3251,"TransferText import requires owned native scalar or proven exact Decimal fields");
     QFile input(file.absoluteFilePath());if(!input.open(QIODevice::ReadOnly))throw VbaRuntimeError(53,"TransferText input not found");if(input.size()>transferByteLimit)throw VbaRuntimeError(3035,"TransferText input exceeds size limit");const auto bytes=input.read(transferByteLimit+1);if(bytes.size()>transferByteLimit || input.error()!=QFileDevice::NoError)throw VbaRuntimeError(3035,"TransferText input exceeds size limit or read failed");input.close();
     const auto decoded=transferDecode(bytes,codePage).toUtf8();std::vector<std::vector<CsvField>> records;try{records=parseTransferCsv(std::string_view(decoded.constData(),decoded.size()));}catch(const std::exception&){throw VbaRuntimeError(13,"TransferText malformed delimited input");}
     const auto generated=generatedAccessColumns(db,table);QVector<TableSchemaColumn> selected;QStringList columns,placeholders;QSet<QString> seen;
-    const auto add=[&](const QString& name){int index=-1;for(int i=0;i<schema.size();++i)if(schema[i].name.compare(name,Qt::CaseInsensitive)==0){index=i;break;}if(index<0 || seen.contains(name.toCaseFolded()) || generated.contains(name.toCaseFolded()))throw VbaRuntimeError(3265,"TransferText header contains an unknown, duplicate or generated field");const auto& field=schema[index];if(field.sourceType<1 || field.sourceType>12 || field.sourceType==9 || field.sourceType==11)throw VbaRuntimeError(3251,"TransferText target type is not supported");seen.insert(field.name.toCaseFolded());selected.append(field);columns.append(quote(field.name));placeholders.append("?");};
+    const auto add=[&](const QString& name){int index=-1;for(int i=0;i<schema.size();++i)if(schema[i].name.compare(name,Qt::CaseInsensitive)==0){index=i;break;}if(index<0 || seen.contains(name.toCaseFolded()) || generated.contains(name.toCaseFolded()))throw VbaRuntimeError(3265,"TransferText header contains an unknown, duplicate or generated field");const auto& field=schema[index];if(!transferSupportedScalar(field)&&!transferProvenDecimal(field,decimalShapes))throw VbaRuntimeError(3251,"TransferText target type is not supported");seen.insert(field.name.toCaseFolded());selected.append(field);columns.append(quote(field.name));placeholders.append("?");};
     if(header){if(records.empty())throw VbaRuntimeError(13,"TransferText header is missing");for(const auto& field:records.front())add(QString::fromUtf8(field.value));}else for(const auto& field:schema)if(!generated.contains(field.name.toCaseFolded()))add(field.name);
     if(columns.isEmpty())throw VbaRuntimeError(3251,"TransferText has no writable fields");
     installJetSqlFunctions(db);AccessCounterSqlScope counters(db);static quint64 sequence=0;const auto savepoint="la_transfer_text_"+QString::number(++sequence);QSqlQuery control(db);if(!control.exec("SAVEPOINT "+savepoint))queryFailure(control);bool active=true;
     const auto rollback=qScopeGuard([&]{if(active){(void)control.exec("ROLLBACK TO "+savepoint);(void)control.exec("RELEASE "+savepoint);}});
     QSqlQuery insert(db);if(!insert.prepare("INSERT INTO main."+quote(table)+" ("+columns.join(',')+") VALUES ("+placeholders.join(',')+")"))queryFailure(insert);
     qlonglong rows=0;try{
-        {SqliteExecutionBudget budget(db);for(size_t row=header?1:0;row<records.size();++row){if(records[row].size()!=static_cast<size_t>(selected.size()))throw VbaRuntimeError(13,"TransferText row has wrong column count");for(int i=0;i<selected.size();++i)insert.bindValue(i,sqlFieldValue(transferImportValue(records[row][i],selected[i]),selected[i].type));if(!insert.exec())queryFailure(insert);insert.finish();++rows;}}
+        {SqliteExecutionBudget budget(db);for(size_t row=header?1:0;row<records.size();++row){if(records[row].size()!=static_cast<size_t>(selected.size()))throw VbaRuntimeError(13,"TransferText row has wrong column count");for(int i=0;i<selected.size();++i)insert.bindValue(i,transferImportStorage(records[row][i],selected[i]));if(!insert.exec())queryFailure(insert);insert.finish();++rows;}}
         if(!control.exec("RELEASE "+savepoint))queryFailure(control);active=false;counters.complete(true);return rows;
     }catch(...){if(active){const bool reverted=control.exec("ROLLBACK TO "+savepoint),released=control.exec("RELEASE "+savepoint);active=false;if(!reverted || !released)throw VbaRuntimeError(3146,"TransferText rollback failed; reopen project");counters.complete(false);}throw;}
 }
@@ -5786,7 +5829,7 @@ qlonglong nativeImportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments
             }
             if(table.isEmpty()||aceSnapshotReadOnly(db,table))throw VbaRuntimeError(3265,"ImportXML requires an existing writable table with the exact encoded name");
             if(!expectedTable.isEmpty()&&table.compare(expectedTable,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3265,"ImportXML data does not belong to the selected table");
-            schema=readTableSchemaColumns(db,table);
+            schema=readTableSchemaColumns(db,table);const auto decimalShapes=transferDecimalShapes(db,table,schema);
             if(!generatedAccessColumns(db,table).isEmpty())throw VbaRuntimeError(3251,"ImportXML generated key preservation is unsupported");
             QSqlQuery physical(db);if(!physical.exec("PRAGMA main.table_info("+quote(table)+")"))queryFailure(physical);
             QSet<QString> exactTicks;
@@ -5802,8 +5845,8 @@ qlonglong nativeImportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments
                 // do not reinterpret a generic REAL or untyped column.
                 const bool ticks=exactTicks.contains(key)&&field.type=="CURRENCY_TICKS"&&(field.sourceType==0||field.sourceType==5);
                 if(ticks)field.sourceType=5;
-                if((!field.nativeAttributes&&!ticks)||field.sourceType<1||field.sourceType>12||field.sourceType==9||field.sourceType==11)
-                    throw VbaRuntimeError(3251,"ImportXML requires supported owned native scalar fields or explicit Currency ticks");
+                if(!transferProvenDecimal(field,decimalShapes)&&((!field.nativeAttributes&&!ticks)||!transferSupportedScalar(field)))
+                    throw VbaRuntimeError(3251,"ImportXML requires supported owned native scalar fields, explicit Currency ticks or proven exact Decimal");
                 const auto encoded=xmlExportName(field.name);
                 if(names.contains(encoded))throw VbaRuntimeError(3251,"ImportXML encoded field names are ambiguous");
                 names.insert(encoded,i);columns.append(quote(field.name));placeholders.append("?");
@@ -5829,7 +5872,7 @@ qlonglong nativeImportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments
                 if(!exact.match(value).hasMatch())throw VbaRuntimeError(13,"ImportXML Currency requires an exact fixed-point decimal");
             }
             if(field.sourceType==8)value.replace('T',' ');
-            row[index]=sqlFieldValue(transferImportValue({value.toStdString(),true},field),field.type);
+            row[index]=transferImportStorage({value.toStdString(),true},field);
         }
         if(token!=QXmlStreamReader::EndElement||xml.name()!=rowName)malformed();
         for(int i=0;i<schema.size();++i)if(!seen.contains(i)&&mandatory.contains(schema[i].name.toCaseFolded()))

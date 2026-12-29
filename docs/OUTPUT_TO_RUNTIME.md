@@ -87,8 +87,8 @@ escape-like prefixes; this is not a claim of identical Access 11 name
 encoding for every Unicode identifier.
 
 XML output uses the existing bounded native scalar export and atomic
-replacement restrictions (one million cells, 16 MiB, no binary or exact
-Decimal fields). Invalid XML text, unsupported query/object types,
+replacement restrictions (one million cells, 16 MiB, no binary or
+unproven Decimal fields). Invalid XML text, unsupported query/object types,
 parameters, inappropriate destinations, schema/presentation/image outputs,
 nonzero flags, filters, and related data are explicitly refused. This scope
 does not yet implement XML schema or ImportXML, report presentation, or
@@ -141,3 +141,37 @@ creation or overwrite of a database. CSV retains its independent
 existing workflow. The UI tests operate the dialogs, inspect generated
 files and verify committed rows, including refusal of a valid XML file
 for the wrong selected table.
+
+
+## Exact Jet Decimal data exchange
+
+The existing CSV/HTML/RTF/XML scalar output path now carries proven
+Decimal values as exact invariant fixed-point text, including typed
+query projections and computed results. Encoded storage keys and
+canonical Decimal query text use the existing exact decoder, not a
+Double conversion. Binary values of other types remain unsupported;
+malformed Decimal storage refuses rather than replacing an existing
+output file. Null and numeric zero remain distinct in data output.
+
+Delimited import and explicit XML append also support existing Decimal
+fields with the exact source precision/scale and matching enforced
+physical CHECK constraint used by Jet Numeric import and the native
+SELECT INTO implementation. A Decimal declaration without this storage
+proof, a shadow table/catalog or disabled constraints cannot authorize
+the write. All other fields retain their existing import restrictions;
+this is not general mixed imported-table support. The parser accepts
+bounded invariant fixed-point text, normalizes redundant zeroes before
+Decimal conversion, rejects exponents and values exceeding 28 precision
+or target scale without rounding. Missing XML values and unquoted
+empty CSV fields remain Null; failed rows retain the existing atomic
+append rollback behavior.
+
+The native tests create exact physical destination tables with the
+real SELECT INTO runtime, import and export positive/negative 28-digit
+values, a 28-place fractional value, zero and Null, and round-trip CSV
+and both XML encodings through separate databases. They verify typed
+aliases and computed Decimal output, HTML/RTF text, rejection of
+overflow, excess scale, malformed values, disabled constraints and
+shadow sources, and unchanged output on invalid storage or binary
+content. This is native Linux Decimal data exchange, not byte-identical
+Access 11 or arbitrary schema import.
