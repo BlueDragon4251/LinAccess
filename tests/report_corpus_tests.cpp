@@ -1261,6 +1261,32 @@ void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& obje
         assert(!article.hasUnsavedChanges()&&sameValue(prior,field->member("Value",{}))&&articleRows()==before);
     }
     std::cout<<"Original article typed fields Dirty and Undo: prior typed values restored; rows unchanged\n";
+    // Reuse the populated actual name-selection list. Select a unique
+    // ASCII prefix of another real label without recording its contents.
+    auto nameCombo=root->objectMember("cmboArtikelname",{}).object;
+    auto* nameWidget=article.findChild<QComboBox*>("access-control-cmboArtikelname");
+    assert(nameCombo&&nameWidget&&nameWidget->lineEdit()&&nameCombo->member("AutoExpand",{}).truthy());
+    const auto previousAuto=currentKey();QString chosenLabel,prefix;qlonglong chosenKey=0;
+    for(int row=0;row<nameWidget->count()&&prefix.isEmpty();++row) {
+        const auto candidate=nameWidget->itemText(row);bool numeric=false;const auto key=nameWidget->itemData(row).toLongLong(&numeric);
+        if(!numeric||key==previousAuto||candidate.size()<2)continue;
+        for(int length=1;length<qMin<qsizetype>(candidate.size(),14);++length) {
+            const auto part=candidate.left(length);bool ascii=true;
+            for(const auto ch:part)if(!(ch.unicode()<128&&(ch.isLetterOrNumber()||ch==' '))){ascii=false;break;}
+            if(!ascii)break;
+            int matches=0;for(int other=0;other<nameWidget->count();++other)if(nameWidget->itemText(other).startsWith(part,Qt::CaseInsensitive))++matches;
+            if(matches==1){chosenLabel=candidate;prefix=part;chosenKey=key;break;}
+        }
+    }
+    assert(!prefix.isEmpty()&&chosenKey!=previousAuto&&chosenLabel.size()>prefix.size());
+    auto* nameEditor=nameWidget->lineEdit();nameEditor->setFocus();QApplication::processEvents();nameEditor->selectAll();QTest::keyClicks(nameEditor,prefix);
+    assert(nameEditor->text()==chosenLabel&&nameEditor->selectedText()==chosenLabel.mid(prefix.size()));
+    assert(currentKey()==previousAuto&&articleRows()==before);
+    QTest::keyClick(nameEditor,Qt::Key_Return);QApplication::processEvents();
+    const auto expanded=article.eventResult("control:cmboArtikelname:AfterUpdate");
+    assert(expanded&&expanded->status==VbaExecutionStatus::Completed&&currentKey()==chosenKey&&!article.hasUnsavedChanges()&&articleRows()==before);
+    std::cout<<"Original article AutoExpand: unique typed prefix completed and navigated to actual key; rows unchanged\n";
+
 
 
 

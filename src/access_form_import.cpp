@@ -132,7 +132,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,int> templateRunningSum;
     QHash<QString,int> templateDisplayWhen;
     QHash<QString,int> templateMultiSelect;
-    QHash<QString,bool> templateColumnHeads,templateLimitToList;
+    QHash<QString,bool> templateColumnHeads,templateLimitToList,templateAutoExpand;
     QHash<QString,int> templateListRows,templateListWidths;
     QHash<QString,bool> templateDefaultButtons;
     QHash<QString,bool> templateCancelButtons;
@@ -201,6 +201,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 item.multiSelect = templateMultiSelect.value(type);
                 item.columnHeads = templateColumnHeads.value(type);
                 item.limitToList = templateLimitToList.value(type);
+                item.autoExpand = templateAutoExpand.value(type,true);
                 item.listRows = templateListRows.value(type,16);
                 item.listWidthTwips = templateListWidths.value(type);
                 if (templateForeColors.contains(type)) item.foreColor=templateForeColors.value(type);
@@ -380,6 +381,12 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             const auto setting=accessBoolean(value,false);
             if(current.controlTemplate) templateDefaultButtons[current.type]=setting;
             else form.controls[current.control].defaultButton=setting;
+            continue;
+        }
+        if(key=="AutoExpand" && (current.controlTemplate || current.control>=0)) {
+            const auto setting=accessBoolean(value,true);
+            if(current.controlTemplate)templateAutoExpand[current.type]=setting;
+            else form.controls[current.control].autoExpand=setting;
             continue;
         }
         if(key=="LimitToList" && (current.controlTemplate || current.control>=0)) {

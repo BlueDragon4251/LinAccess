@@ -152,6 +152,8 @@ private:
     QString controlFocusOwner(QWidget* widget) const;
     bool permitControlExit(QWidget* oldWidget,QWidget* targetWidget);
     bool focusControlWithEvents(QWidget* oldWidget,QWidget* targetWidget,Qt::FocusReason reason);
+    static void configureComboAutoExpand(QComboBox* combo,bool enabled);
+    bool prepareComboAutoExpandInput(QObject* watched,const QKeyEvent* key);
     static bool supportsControlFocusEvents(const linaccess::AccessVisualControl& control);
     void applyControlStates();
     bool flatTabScope() const;

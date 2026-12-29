@@ -145,9 +145,9 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(columns>255 || bound>columns) throw VbaRuntimeError(5,"Invalid native list column configuration");
         if(!list && (columns!=1 || bound!=1 || !columnWidths.isEmpty())) throw VbaRuntimeError(5,"Only list controls have column properties");
         const int listRows=integer("list_rows",16,1),listWidth=integer("list_width_twips",0,0),multiSelect=integer("multi_select",0,0);
-        const bool columnHeads=flag("column_heads",false),limitToList=flag("limit_to_list",false);
+        const bool columnHeads=flag("column_heads",false),limitToList=flag("limit_to_list",false),autoExpand=flag("auto_expand",true);
         if(listRows>255||multiSelect>2)throw VbaRuntimeError(5,"Invalid list settings");
-        if(type!="ComboBox"&&(object.contains("list_rows")||object.contains("list_width_twips")||object.contains("limit_to_list")))throw VbaRuntimeError(5,"Popup settings require a ComboBox");
+        if(type!="ComboBox"&&(object.contains("list_rows")||object.contains("list_width_twips")||object.contains("limit_to_list")||object.contains("auto_expand")))throw VbaRuntimeError(5,"Popup settings require a ComboBox");
         if(type!="ListBox"&&object.contains("multi_select"))throw VbaRuntimeError(5,"Multiple selection requires a ListBox");
         if(!list&&object.contains("column_heads"))throw VbaRuntimeError(5,"Column headings require a list control");
         const auto widths=nativeColumnWidths(columnWidths);
@@ -181,6 +181,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
             if(object.contains("list_rows"))lines<<"            ListRows = "+QString::number(listRows);
             if(object.contains("list_width_twips"))lines<<"            ListWidth = "+QString::number(listWidth);
             if(object.contains("limit_to_list"))lines<<"            LimitToList = "+QString::number(limitToList?-1:0);
+            if(object.contains("auto_expand"))lines<<"            AutoExpand = "+QString::number(autoExpand?-1:0);
         }
         if(type=="ListBox"&&object.contains("multi_select"))lines<<"            MultiSelect = "+QString::number(multiSelect);
         const auto font=object.value("font");

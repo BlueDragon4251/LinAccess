@@ -825,3 +825,9 @@ Native Tab/SetFocus Exit cancellation before actual transfer, neutral-focus
 LostFocus/Enter/GotFocus sequence with actual Text focus check, native event
 bindings and real GUI regression. F058/F104 remain broad open for raw mouse,
 record/subform/form transitions and Access11 oracle. 456/386/70 unchanged.
+
+Native ComboBox AutoExpand (2026-12-29): COMBO_AUTOEXPAND_RUNTIME.md.
+Closed-popup real keyboard prefix, lazy list load, actual display column,
+accepted typed key vs pending text, designer checkbox, runtime disable/re-enable
+and original frmArtikel name navigation. F058/F162/F184 remain broad open for
+full popup/locale/duplicate/event oracle. 456/386/70 unchanged.

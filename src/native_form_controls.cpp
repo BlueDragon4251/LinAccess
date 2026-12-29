@@ -101,6 +101,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
         QDialog options(&dialog);options.setObjectName("native-form-list-options-dialog");options.setWindowTitle("Listeneigenschaften");auto* body=new QVBoxLayout(&options);
         auto* heads=new QCheckBox("Spaltenüberschriften", &options);heads->setObjectName("native-form-list-headings");heads->setChecked(initial.value("column_heads").toBool());body->addWidget(heads);
         auto* limit=new QCheckBox("Nur Werte aus der Liste zulassen",&options);limit->setObjectName("native-form-list-limit");limit->setChecked(initial.value("limit_to_list").toBool());limit->setEnabled(combo);limit->setVisible(combo);body->addWidget(limit);
+        auto* expand=new QCheckBox("Eingabe automatisch vervollständigen",&options);expand->setObjectName("native-form-list-auto-expand");expand->setChecked(initial.value("auto_expand").toBool(true));expand->setEnabled(combo);expand->setVisible(combo);body->addWidget(expand);
         auto* rowLabel=new QLabel("Sichtbare Listeneinträge (Kombinationsfeld)",&options);auto* rows=new QSpinBox(&options);rows->setObjectName("native-form-list-rows");rows->setRange(1,255);rows->setValue(initial.value("list_rows").toInt(16));rowLabel->setVisible(combo);rows->setVisible(combo);body->addWidget(rowLabel);body->addWidget(rows);
         auto* widthLabel=new QLabel("Popup-Breite in Twips (0 = Auto)",&options);auto* width=new QSpinBox(&options);width->setObjectName("native-form-list-width");width->setRange(0,32767);width->setSpecialValueText("Auto");width->setValue(initial.value("list_width_twips").toInt());widthLabel->setVisible(combo);width->setVisible(combo);body->addWidget(widthLabel);body->addWidget(width);
         auto* multiLabel=new QLabel("Mehrfachauswahl (Listenfeld)",&options);auto* multi=new QComboBox(&options);multi->setObjectName("native-form-list-multi");multi->addItems({"Keine","Einfach","Erweitert"});multi->setCurrentIndex(initial.value("multi_select").toInt());multiLabel->setVisible(!combo);multi->setVisible(!combo);body->addWidget(multiLabel);body->addWidget(multi);
@@ -109,7 +110,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
         QObject::connect(done,&QDialogButtonBox::rejected,&options,&QDialog::reject);QObject::connect(done,&QDialogButtonBox::accepted,&options,&QDialog::accept);
         if(options.exec()!=QDialog::Accepted)return;
         QJsonObject changed{{"column_heads",heads->isChecked()}};
-        if(combo){changed.insert("limit_to_list",limit->isChecked());changed.insert("list_rows",rows->value());changed.insert("list_width_twips",width->value());}
+        if(combo){changed.insert("limit_to_list",limit->isChecked());changed.insert("auto_expand",expand->isChecked());changed.insert("list_rows",rows->value());changed.insert("list_width_twips",width->value());}
         else changed.insert("multi_select",multi->currentIndex());
         item->setData(Qt::UserRole+3,changed);
     });

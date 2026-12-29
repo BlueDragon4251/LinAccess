@@ -68,6 +68,7 @@ struct AccessVisualControl {
     int listRows{16};
     int listWidthTwips{}; // zero means Auto
     bool limitToList{};
+    bool autoExpand{true};
     int multiSelect{};
     QString columnWidths;
     QString sourceObject;

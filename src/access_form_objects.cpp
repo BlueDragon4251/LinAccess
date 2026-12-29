@@ -196,6 +196,13 @@ public:
         auto& preview = checked();
         auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="autoexpand") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"AutoExpand takes no arguments");
+            (void)listCombo();
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)
+                return linaccess::VbaValue::logical(definition.autoExpand);
+            throw linaccess::VbaRuntimeError(2465,"ComboBox definition unavailable");
+        }
         if(key=="limittolist") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"LimitToList takes no arguments");
             (void)listCombo();for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)
@@ -685,6 +692,17 @@ public:
             }
             if(key=="default") button->setDefault(enabled);
             return;
+        }
+        if(key=="autoexpand") {
+            auto* combo=listCombo();
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||combo->view()->isVisible())throw linaccess::VbaRuntimeError(3251,"AutoExpand requires a stable native Form combo");
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null AutoExpand");
+            const bool enabled=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
+            for(auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0){
+                definition.autoExpand=enabled;AccessFormPreview::configureComboAutoExpand(combo,enabled);return;
+            }
+            throw linaccess::VbaRuntimeError(2465,"ComboBox definition unavailable");
         }
         if(key=="limittolist") {
             (void)listCombo();

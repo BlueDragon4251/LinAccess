@@ -89,6 +89,7 @@
 #include <QRadioButton>
 #include <QWheelEvent>
 #include <QComboBox>
+#include <QCompleter>
 #include <QStandardItemModel>
 #include <QTreeView>
 #include <QMainWindow>
@@ -2771,6 +2772,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
             auto* combo = new AccessComboBox(canvas);
             combo->setEditable(true);
             combo->setInsertPolicy(QComboBox::NoInsert);
+            configureComboAutoExpand(combo,control.autoExpand);
             combo->setMaxVisibleItems(control.listRows);
             combo->setProperty("la_access_list_width_twips",control.listWidthTwips);
             combo->preparePopup=[this,combo,name=control.name] {
@@ -3096,6 +3098,54 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
     });
     initializeControlDefaults(true);
     applyControlStates();
+}
+
+void AccessFormPreview::configureComboAutoExpand(QComboBox* combo,bool enabled) {
+    if(!combo||!combo->isEditable())return;
+    if(!enabled) {
+        QPointer<QCompleter> previous=combo->completer();
+        combo->setCompleter(nullptr);
+        if(previous&&previous->parent()==combo)previous->deleteLater();
+        return;
+    }
+    auto* completer=combo->completer();
+    if(!completer){completer=new QCompleter(combo);combo->setCompleter(completer);}
+    completer->setModel(combo->model());
+    completer->setCompletionColumn(combo->modelColumn());
+    completer->setCompletionMode(QCompleter::InlineCompletion);
+    completer->setCaseSensitivity(Qt::CaseInsensitive);
+    completer->setFilterMode(Qt::MatchStartsWith);
+    completer->setModelSorting(QCompleter::UnsortedModel);
+}
+
+bool AccessFormPreview::prepareComboAutoExpandInput(QObject* watched,const QKeyEvent* key) {
+    if(!key||loading_||!opened_||closed_||openCancelled_||closing_||layout_.kind!=linaccess::AccessDocumentKind::Form)return true;
+    if(key->text().isEmpty()||(key->modifiers()&(Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier)))return true;
+    for(const QChar ch:key->text())if(!ch.isPrint())return true;
+    for(const auto& control:layout_.controls) {
+        if(control.type!="ComboBox"||!control.autoExpand||control.rowSource.trimmed().isEmpty())continue;
+        auto* combo=dynamic_cast<AccessComboBox*>(controls_.value(control.name.toCaseFolded()).data());
+        if(!combo||!combo->isEditable()||!combo->lineEdit()||(watched!=combo&&watched!=combo->lineEdit())||
+            combo->property("la_rows_loaded").toBool()||combo->view()->isVisible()||combo->lineEdit()->isReadOnly())continue;
+        QPointer<AccessComboBox> alive=combo;QPointer<QLineEdit> line=combo->lineEdit();
+        const auto text=line->text();const int cursor=line->cursorPosition(),start=line->selectionStart();const auto length=line->selectedText().size();
+        const bool allSelected=start==0&&length==text.size()&&!text.isEmpty(),modified=line->isModified();
+        ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+        if(combo->preparePopup&&!combo->preparePopup())return !closed_&&!openCancelled_;
+        if(!alive||!line||closed_||openCancelled_)return false;
+        // Loading may replace a physical key with its display caption.
+        // Preserve the actual user's existing selected range/draft rather
+        // than silently substituting text before the next typed character.
+        const QSignalBlocker blocked(alive),editorBlocked(line);
+        if(allSelected)line->selectAll();
+        else {
+            if(line->text()!=text)line->setText(text);
+            if(start>=0&&length>0)line->setSelection(start,static_cast<int>(length));
+            else line->setCursorPosition(qBound(0,cursor,static_cast<int>(line->text().size())));
+        }
+        line->setModified(modified);return true;
+    }
+    return true;
 }
 
 bool AccessFormPreview::supportsControlFocusEvents(const linaccess::AccessVisualControl& control) {
@@ -5348,7 +5398,8 @@ void AccessFormPreview::requeryControl(std::string_view name,std::optional<Value
             if (width>0) view->setColumnWidth(column,width);
             if (width!=0 && displayColumn<0) displayColumn=column;
         }
-        if(list) list->setDisplayColumn(displayColumn<0 ? 0 : displayColumn); else combo->setModelColumn(displayColumn<0 ? 0 : displayColumn);
+        if(list) list->setDisplayColumn(displayColumn<0 ? 0 : displayColumn);
+        else {combo->setModelColumn(displayColumn<0 ? 0 : displayColumn);configureComboAutoExpand(combo,control.autoExpand);}
         widget->setProperty("la_rows_loaded",true);
         widget->setProperty("la_rows_error",0);
         widget->setProperty("la_header_rows",headingRows);
@@ -6254,6 +6305,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     }
     if ((event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease)
         && dispatchKeyboardEvent(watched,static_cast<QKeyEvent*>(event))) { event->accept(); return true; }
+    if (event->type()==QEvent::KeyPress && !prepareComboAutoExpandInput(watched,static_cast<QKeyEvent*>(event))) { event->accept(); return true; }
     if (event->type()==QEvent::KeyPress && handleDocumentKey(static_cast<QKeyEvent*>(event))) { event->accept(); return true; }
     if (event->type()==QEvent::KeyPress) {
         const auto* key=static_cast<QKeyEvent*>(event); const auto modifiers=key->modifiers() & ~Qt::KeypadModifier;

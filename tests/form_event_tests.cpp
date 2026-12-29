@@ -1,6 +1,7 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "native_stored_form.hpp"
+#include "native_form_controls.hpp"
 #include "dao_database.hpp"
 #include <QApplication>
 #include "vba_source_codec.hpp"
@@ -17,6 +18,8 @@
 #include <QCheckBox>
 #include <QLineEdit>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QTableWidget>
 #include <QPlainTextEdit>
 #include <QLabel>
 #include <QColor>
@@ -476,7 +479,82 @@ End Sub
     assert(b->hasFocus()&&trace()==QStringList({"lost","enter","got"})&&!preview.hasUnsavedChanges()&&preview.close());
 }
 
+void testNativeComboAutoExpand() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-combo-autoexpand");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE choice_rows(id INTEGER PRIMARY KEY, selected INTEGER)"));
+    assert(sql.exec("INSERT INTO choice_rows VALUES (1,2)"));
+    assert(sql.exec("CREATE TABLE choices(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(sql.exec("INSERT INTO choices VALUES (1,'Alpha'),(2,'Beta'),(3,'Alpine')"));
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="choice_rows"
+Begin Section
+Height =1200
+Begin ComboBox
+Name ="choice"
+ControlSource ="selected"
+RowSource ="SELECT id,label FROM choices ORDER BY id"
+RowSourceType ="Table/Query"
+BoundColumn =1
+ColumnCount =2
+ColumnWidths ="0;1440"
+End
+End
+End
+)FORM";
+    QJsonArray controls{QJsonObject{{"type","ComboBox"},{"name","choice"},{"control_source","selected"},{"row_source","SELECT id,label FROM choices ORDER BY id"},{"bound_column",1},{"column_count",2},{"column_widths","0;1440"}}};
+    QTimer::singleShot(0,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer);
+        auto* grid=designer->findChild<QTableWidget*>("native-form-controls-grid");auto* properties=designer->findChild<QPushButton*>("native-form-list-options");assert(grid&&properties&&grid->rowCount()==1);
+        grid->setCurrentCell(0,1);
+        QTimer::singleShot(0,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-list-options-dialog");
+            auto* expand=dialog->findChild<QCheckBox*>("native-form-list-auto-expand");auto* buttons=dialog->findChild<QDialogButtonBox*>("native-form-list-options-buttons");
+            assert(expand&&expand->isVisible()&&expand->isChecked()&&buttons);expand->setChecked(false);buttons->button(QDialogButtonBox::Ok)->click();
+        });
+        properties->click();
+        auto* buttons=designer->findChild<QDialogButtonBox*>(QString(),Qt::FindDirectChildrenOnly);assert(buttons&&buttons->button(QDialogButtonBox::Ok));buttons->button(QDialogButtonBox::Ok)->click();
+    });
+    assert(linaccess::editNativeFormControls(nullptr,controls,QStringList{"id"},QStringList{"id","selected"},"AutoExpand disabled"));
+    assert(controls.size()==1&&controls[0].toObject().contains("auto_expand")&&!controls[0].toObject().value("auto_expand").toBool());
+    const auto stored=linaccess::nativeStoredForm("AutoExpand disabled",{{"table","choice_rows"},{"fields",QJsonArray{"id"}},{"controls",controls}},db);
+    const auto authored=linaccess::parseAccessFormLayout(QString::fromUtf8(stored.layout));bool found=false;
+    for(const auto& item:authored.controls)if(item.name=="choice"){assert(!item.autoExpand);found=true;}assert(found);
+    AccessFormPreview preview("AutoExpand",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto choice=root->objectMember("choice",{}).object;
+    auto* combo=preview.findChild<QComboBox*>("access-control-choice");auto* save=preview.findChild<QPushButton*>("access-save-record");
+    assert(choice&&combo&&combo->lineEdit()&&save&&choice->member("AutoExpand",{}).truthy());
+    auto* line=combo->lineEdit();
+    const auto storedId=[&]{assert(sql.exec("SELECT selected FROM choice_rows")&&sql.next());const auto id=sql.value(0).toInt();sql.finish();return id;};
+    assert(combo->count()==0&&choice->member("Value",{}).asNumber()==2);
+    line->setFocus();line->selectAll();QTest::keyClicks(line,"A");
+    assert(combo->count()==3&&line->text()=="Alpha"&&line->selectedText()=="lpha");
+    assert(choice->member("Value",{}).asNumber()==2&&choice->member("Text",{}).asText()=="Alpha"&&storedId()==2&&preview.hasUnsavedChanges());
+    save->click();assert(storedId()==1&&!preview.hasUnsavedChanges()&&choice->member("Value",{}).asNumber()==1);
+    choice->assign("AutoExpand",VbaValue::logical(false));assert(!choice->member("AutoExpand",{}).truthy());
+    line->setFocus();line->selectAll();QTest::keyClicks(line,"Al");
+    assert(line->text()=="Al"&&line->selectedText().isEmpty()&&choice->member("Value",{}).asNumber()==1&&storedId()==1);
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&line->text()=="Alpha");
+    choice->member("Requery",{});line->setFocus();line->selectAll();QTest::keyClicks(line,"Alp");
+    assert(line->text()=="Alp"&&line->selectedText().isEmpty());root->member("Undo",{});
+    choice->assign("AutoExpand",VbaValue::logical(true));line->setFocus();line->selectAll();QTest::keyClicks(line,"Alp");
+    assert(line->text()=="Alpha"&&line->selectedText()=="ha");QTest::keyClicks(line,"i");
+    assert(line->text()=="Alpine"&&line->selectedText()=="ne"&&choice->member("Value",{}).asNumber()==1&&storedId()==1);
+    save->click();assert(storedId()==3&&!preview.hasUnsavedChanges()&&choice->member("Value",{}).asNumber()==3);
+    int error=0;try{choice->assign("AutoExpand",VbaValue{});}catch(const VbaRuntimeError& e){error=e.number;}assert(error==94&&choice->member("AutoExpand",{}).truthy());
+    assert(preview.close());
+    // An explicitly disabled native authoring definition must retain the
+    // literal typed draft even when its rows have already been loaded.
+    AccessFormPreview noExpand(stored.name,stored.layout,stored.code,db);noExpand.show();QApplication::setActiveWindow(&noExpand);QApplication::processEvents();
+    auto offRoot=makePreviewFormObject(noExpand),off=offRoot->objectMember("choice",{}).object;
+    auto* offCombo=noExpand.findChild<QComboBox*>("access-control-choice");assert(off&&offCombo&&offCombo->lineEdit()&&!off->member("AutoExpand",{}).truthy());
+    off->member("Requery",{});auto* offLine=offCombo->lineEdit();offLine->setFocus();offLine->selectAll();QTest::keyClicks(offLine,"A");
+    assert(offLine->text()=="A"&&offLine->selectedText().isEmpty()&&storedId()==3);
+    offRoot->member("Undo",{});assert(noExpand.close());
+}
+
 void testFormEvents() {
+    testNativeComboAutoExpand();
     testNativeCancellableControlExit();
     testNativeControlFocusEvents();
     testImplicitFormUndo();
