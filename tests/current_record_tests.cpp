@@ -1901,12 +1901,42 @@ static void testDataEntryLiveRecordset(int sourceMode) {
             fail([&]{orderedClone->member("AddNew",{});},3420);orderedClone->member("Close",{});
             live->member("MoveFirst",{});assert(live->item("id").asNumber()==aId);
             root->assign("OrderBy",VbaValue::string("label DESC,id DESC"));
-            // A direct form can filter its entry view, but a filtered
-            // DAO mutation is still outside this ordered scope.
+            // Filtering an entry view must never expose or alter matching
+            // pre-entry rows. AddNew may commit only within the actual filter.
             root->assign("Filter",VbaValue::string("id=1"));root->assign("FilterOn",VbaValue::logical(true));
             assert(live->member("RecordCount",{}).asNumber()==0);
-            fail([&]{live->member("AddNew",{});},3251);
+            live->member("AddNew",{});live->assignItem("label",VbaValue::string("refused"));
+            fail([&]{live->member("Update",{});},3251);live->member("CancelUpdate",{});
+            root->assign("OrderBy",VbaValue::string("id ASC"));
+            root->assign("Filter",VbaValue::string("label <> 'a entry'"));
+            assert(live->member("RecordCount",{}).asNumber()==2);
+            live->member("MoveFirst",{});assert(live->item("id").asNumber()==zId);
+            auto filtered=root->member("RecordsetClone",{}).object;assert(filtered->member("Updatable",{}).truthy());
+            filtered->member("MoveLast",{});assert(filtered->item("label").asText()=="m entry");
+            filtered->member("Edit",{});filtered->assignItem("amount",VbaValue::currency(9007199254740993LL));filtered->member("Update",{});
+            filtered->member("Edit",{});filtered->assignItem("label",VbaValue::string("a entry"));
+            fail([&]{filtered->member("Update",{});},3251);filtered->member("CancelUpdate",{});
+            live->member("Edit",{});live->assignItem("label",VbaValue::string("z edited"));live->member("Update",{});
+            assert(live->item("label").asText()=="z edited");
+            live->member("AddNew",{});live->assignItem("label",VbaValue::string("extra live"));live->member("Update",{});
+            live->assign("Bookmark",live->member("LastModified",{}));assert(live->item("label").asText()=="extra live");
+            filtered->member("AddNew",{});filtered->assignItem("label",VbaValue::string("extra clone"));filtered->member("Update",{});
+            filtered->assign("Bookmark",filtered->member("LastModified",{}));assert(filtered->item("label").asText()=="extra clone"&&live->item("label").asText()=="extra live");
+            filtered->member("AddNew",{});filtered->assignItem("label",VbaValue::string("a entry"));
+            fail([&]{filtered->member("Update",{});},3251);filtered->member("CancelUpdate",{});
+            assert(live->member("RecordCount",{}).asNumber()==4);
+            filtered->member("Delete",{});assert(live->item("label").asText()=="extra live");
+            live->member("Delete",{});root->member("Requery",{});
+            assert(live->member("RecordCount",{}).asNumber()==2);
+            live->member("MoveFirst",{});assert(live->item("label").asText()=="z edited");
+            live->member("Edit",{});live->assignItem("label",VbaValue::string("z entry"));live->member("Update",{});
+            // External changes to hidden session membership must be caught,
+            // not confused with an ordinary filtered-out row.
+            assert(sql.exec("UPDATE entry_dao_probe SET label='became visible' WHERE id="+QString::number(aId,'f',0)));sql.finish();
+            fail([&]{live->member("Edit",{});},3420);
+            assert(sql.exec("UPDATE entry_dao_probe SET label='a entry' WHERE id="+QString::number(aId,'f',0)));sql.finish();
             root->assign("FilterOn",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==3);
+            root->assign("OrderBy",VbaValue::string("label DESC,id DESC"));
             live->member("MoveFirst",{});assert(live->item("id").asNumber()==zId);
             orderedClone=root->member("RecordsetClone",{}).object;orderedClone->member("MoveFirst",{});orderedClone->member("MoveNext",{});
             assert(orderedClone->item("label").asText()=="m entry");
@@ -1926,6 +1956,33 @@ static void testDataEntryLiveRecordset(int sourceMode) {
             int refusal=0;try{(void)nativeStoredForm("Unsupported entry query",{{"table",limited},{"fields",QJsonArray{"id","label"}},
                 {"form_options",NativeFormOptions{true,true,true,true}.definition()}},db);}catch(const VbaRuntimeError& error){refusal=error.number;}assert(refusal==3251);
         }
+    }
+    if(sourceMode==0){
+        AccessFormPreview preview(packet.name,packet.layout,packet.code,db);
+        const auto form=makePreviewFormObject(preview),live=form->member("Recordset",{}).object;
+        live->member("AddNew",{});live->assignItem("label",VbaValue::string("hidden entry"));live->member("Update",{});
+        const auto hiddenId=live->item("id").asNumber();
+        live->member("AddNew",{});live->assignItem("label",VbaValue::string("visible entry"));live->member("Update",{});
+        live->assign("Bookmark",live->member("LastModified",{}));const auto visibleId=live->item("id").asNumber();
+        // General read filters continue to work, but the physical mutation
+        // proof refuses functions in an otherwise valid read-only view.
+        form->assign("Filter",VbaValue::string("Len([label])>0"));form->assign("FilterOn",VbaValue::logical(true));
+        assert(preview.hasDataSource()&&live->member("RecordCount",{}).asNumber()==2);
+        fail([&]{live->member("Edit",{});},3251);
+        form->assign("Filter",VbaValue::string("label='visible entry'"));
+        assert(live->item("id").asNumber()==visibleId&&live->member("RecordCount",{}).asNumber()==1);
+        auto clone=form->member("RecordsetClone",{}).object;clone->member("MoveFirst",{});
+        live->member("Edit",{});live->assignItem("amount",VbaValue::currency(9999));
+        assert(sql.exec("DELETE FROM entry_dao_probe WHERE id="+QString::number(hiddenId,'f',0)));sql.finish();
+        fail([&]{live->member("Update",{});},3420);live->member("CancelUpdate",{});
+        fail([&]{clone->member("Edit",{});},3420);fail([&]{live->member("AddNew",{});},3420);
+        assert(sql.exec("SELECT amount FROM entry_dao_probe WHERE id="+QString::number(visibleId,'f',0))&&sql.next()&&sql.value(0).toLongLong()==1234);sql.finish();
+        form->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==1);
+        fail([&]{live->member("Delete",{});},3420);
+        // Initial rows and the surviving committed entry remain unchanged.
+        form->assign("DataEntry",VbaValue::logical(false));assert(live->member("RecordCount",{}).asNumber()==3);
+        assert(sql.exec("SELECT id,label FROM entry_dao_probe ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="old first"&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="old second"&&sql.next()&&sql.value(0).toDouble()==visibleId&&sql.value(1).toString()=="visible entry"&&!sql.next());sql.finish();
+        assert(preview.close());
     }
     db.close();
 }

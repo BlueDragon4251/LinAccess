@@ -1261,7 +1261,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
         void discard(){editor.reset();target.reset();observed.clear();adding=false;}
         void update(){
             if(adding) {
-                auto& p=checkedAddition();const auto inserted=linaccess::updateDaoFormRowAdder(editor,p.rowIds_);
+                auto& p=checkedAddition();const auto inserted=linaccess::updateDaoFormRowAdder(editor,p.recordsetPreviousIds(),p.layout_.dataEntry&&p.filterOn_?std::function<void(bool)>([&p](bool){p.verifyEntryFilterMembership();}):std::function<void(bool)>{});
                 discard();lastModified.reset();
                 if(p.layout_.dataEntry)p.dataEntryRows_.insert(inserted.rowid);
                 p.rowIds_.append(QVariant::fromValue(inserted.rowid));p.recordRows_.append(inserted.values);
@@ -1277,7 +1277,7 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             }
             const auto at=checkedPosition();auto& p=*form;const auto bookmark=*target;
             const auto order=p.liveRecordsetPhysicalOrder();auto row=p.recordRows_[at];
-            const auto physical=linaccess::updateDaoFormRowEditor(editor);
+            const auto physical=linaccess::updateDaoFormRowEditor(editor,p.layout_.dataEntry&&p.filterOn_?std::function<void(bool)>([&p](bool){p.verifyEntryFilterMembership();}):std::function<void(bool)>{});
             for(int i=0;i<order.size();++i)if(order[i]>=0)row[order[i]]=physical[i];
             // The physical write completed: never retry because of a
             // subsequent view refresh. All cursors retain their positions.
@@ -1292,8 +1292,8 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             bool valid=false;const auto id=p.rowIds_[at].toLongLong(&valid);if(!valid)throw Error(3251,"Form clone physical row identity unavailable");
             const int ordinal=int(at)+1,old=p.currentRecordIndex_;
             const auto master=p.linkedRecordsetMasterPredicate();
-            const auto membership=master.isEmpty()?QString{}:p.queryWritePredicate_.isEmpty()?master:"("+p.queryWritePredicate_+") AND "+master;
-            linaccess::deleteDaoFormRow(p.db_,p.physicalFormTable_,id,p.dataColumns_,p.recordRows_[at],p.rowIds_,p.recordRows_,membership,master);
+            const auto membership=master.isEmpty()?p.entryFilterMembershipPredicate():p.queryWritePredicate_.isEmpty()?master:"("+p.queryWritePredicate_+") AND "+master;
+            linaccess::deleteDaoFormRow(p.db_,p.physicalFormTable_,id,p.dataColumns_,p.recordRows_[at],p.rowIds_,p.recordRows_,membership,master,p.layout_.dataEntry&&p.filterOn_?std::function<void(bool)>([&p,id](bool after){p.verifyEntryFilterMembership(after?std::optional<qlonglong>(id):std::nullopt);}):std::function<void(bool)>{});
             if(p.layout_.dataEntry)p.dataEntryRows_.remove(id);
             p.recordRows_.removeAt(at);p.rowIds_.removeAt(at);
             p.formRecordsetNoMatch_.reset();

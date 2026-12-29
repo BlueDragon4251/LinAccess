@@ -142,8 +142,36 @@ entry form as well as inline and named queries. It exercises an
 explicit qualified form OrderBy, VBA first insert, live and clone
 AddNew, high Currency edit, sort-key refusals, active order changes
 with identity preservation and old clone invalidation, and mixed
-deletion. A temporary direct-form filter matches an old physical row;
-the entry recordset shows no rows and DAO AddNew refuses. Disabling
-the filter restores the three original entry rows, not the pre-entry
-rows. All original rows remain unchanged after leaving DataEntry.
+deletion. All original rows remain unchanged after leaving DataEntry.
 Query entry with an additional form sort/filter is still refused.
+
+## Direct entry forms with active FilterOn
+
+A deterministic direct-table form filter with the complete original
+physical projection permits a bounded native DAO entry scope,
+including the already-supported active form ordering. The filter
+must pass the physical editable-query predicate proof and agree with
+the actual loaded filter query for the entire session identity set.
+Every visible identity must be a session member; hidden entry rows
+must still exist, including when they are not in the visible snapshot.
+No pre-entry row is made visible by a matching predicate.
+
+Live and independent clone Edit, AddNew and Delete reuse the same
+verified filter membership guard within the physical DAO savepoint.
+An edit leaving the filter, a new row not matching it, or a stale
+session observation is refused with the draft/physical rows intact.
+AddNew checks the full entry identity set for identity reuse and
+capacity, not just visible rows. Requery reapplies the filter; turning
+FilterOn off restores only remaining session rows. Query-backed entry
+overlays, unproven predicates, outer transactions, arbitrary target
+triggers, self-cascades and sort-key changes stay outside this scope.
+This is guarded native behavior, not a claim that every Access 11
+filtered dynaset mutation has the same result.
+
+The direct-table regression exercises matching hidden pre-entry rows,
+an empty filtered entry view, live/clone matching and refused additions,
+exact Currency edits, rolled-back edits that leave the filter, visible
+deletion, Requery and restoring the session without the filter. It also
+checks an external hidden row becoming visible, an external hidden
+row deletion during a staged edit, and a valid general read filter
+whose function predicate cannot be used for DAO mutations.
