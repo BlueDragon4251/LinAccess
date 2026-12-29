@@ -94,6 +94,10 @@ public:
     virtual void enterModule(std::string_view) {}
     virtual void leaveModule() noexcept {}
     virtual bool hasInstanceIdentifier(std::string_view) { return false; }
+    // Explicit, statement-only native instance method fallback. Modules
+    // without an applicable document context must not acquire these APIs.
+    virtual bool hasImplicitInstanceMethod(std::string_view) { return false; }
+    virtual void invokeImplicitInstanceMethod(std::string_view) { throw VbaRuntimeError(438,"Implicit instance method unavailable"); }
     virtual bool hasClassInstance() const { return false; }
     virtual std::string projectClassName(std::string_view name) {if(!knowsClassType(name)) throw VbaRuntimeError(3251,"Project class type is unavailable");return std::string(name);}
     virtual bool knowsClassType(std::string_view) { return false; }

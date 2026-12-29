@@ -1395,6 +1395,15 @@ public:
     bool hasInstanceIdentifier(std::string_view name) override {
         return instanceScope() && (recordProperty(name) || preview_.controls_.contains(preview_.controlMemberName(QString::fromUtf8(name.data(),name.size())).toCaseFolded()));
     }
+    bool hasImplicitInstanceMethod(std::string_view name) override {
+        return instanceScope() && preview_.layout_.kind==linaccess::AccessDocumentKind::Form &&
+            QString::fromUtf8(name.data(),name.size()).compare("Undo",Qt::CaseInsensitive)==0 && !hasInstanceIdentifier(name);
+    }
+    void invokeImplicitInstanceMethod(std::string_view name) override {
+        requireInstance();
+        if(!hasImplicitInstanceMethod(name))throw linaccess::VbaRuntimeError(438,"Implicit form method unavailable");
+        (void)makePreviewFormObject(preview_)->member("Undo",{});
+    }
     std::shared_ptr<linaccess::VbaModuleState> moduleState(std::string_view source) override {
         if (source!=preview_.vba_.toUtf8().toStdString() && !linaccess::isVbaClassModule(source))
             return linaccess::standardVbaModuleState(preview_.db_,source);

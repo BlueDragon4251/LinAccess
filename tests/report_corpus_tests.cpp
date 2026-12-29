@@ -1220,6 +1220,48 @@ void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& obje
     assert(article.hasUnsavedChanges()&&descriptionLine->text()=="LinAccess VBA Text draft"&&articleRows()==before);
     root->member("Undo",{});assert(!article.hasUnsavedChanges()&&descriptionControl->member("Value",{}).asText()==accepted.asText()&&articleRows()==before);
     std::cout<<"Original article VBA Text Dirty: accepted value preserved, draft undone; rows unchanged\n";
+    // Prove the other unchanged article-field procedures against the actual
+    // selected original record, including exact Currency where available.
+    const auto sameValue=[](const VbaValue& a,const VbaValue& b) {
+        if(a.kind!=b.kind)return false;
+        if(a.kind==VbaValue::Kind::Currency)return a.currencyUnits==b.currencyUnits;
+        if(a.kind==VbaValue::Kind::Number)return a.number==b.number;
+        if(a.kind==VbaValue::Kind::Null || a.kind==VbaValue::Kind::Empty)return true;
+        return a.asText()==b.asText();
+    };
+    struct DirtyCase { const char* field;const char* temporary;bool undoEvent; };
+    for(const DirtyCase item:std::vector<DirtyCase>{{"EAN","EANTmp",false},{"GebEAN","GebEANTmp",false},{"EKP","EKPTmp",true},{"VKP","VKPTmp",true},{"Adressen_ID","LieferantTmp",false}}) {
+        const QString name=QString::fromLatin1(item.field);
+        auto field=root->objectMember(item.field,{}).object,buffer=root->objectMember(item.temporary,{}).object;
+        auto* editor=article.findChild<QLineEdit*>("access-control-"+name);
+        assert(field&&buffer&&editor&&editor->isEnabled()&&!editor->isReadOnly());
+        const auto prior=field->member("Value",{});
+        buffer->assign("Value",VbaValue::string("LinAccess synthetic typed sentinel"));
+        assert(!sameValue(prior,buffer->member("Value",{})));
+        const auto originalText=editor->text();const QString draft=originalText=="12345"?"23456":"12345";
+        editor->setFocus();QApplication::processEvents();editor->selectAll();QTest::keyClicks(editor,draft);
+        const auto outcome=article.eventResult("control:"+name+":Dirty");
+        std::cerr<<"Original article typed Dirty: field="<<item.field<<", kind="<<static_cast<int>(prior.kind)<<", result-kind="<<static_cast<int>(buffer->member("Value",{}).kind)<<", status="<<(outcome?static_cast<int>(outcome->status):-1)<<", error="<<(outcome?outcome->errorNumber:-1)<<'\n';
+        assert(outcome&&outcome->status==VbaExecutionStatus::Completed&&sameValue(prior,buffer->member("Value",{})));
+        assert(article.hasUnsavedChanges()&&sameValue(prior,field->member("Value",{}))&&articleRows()==before);
+        if(item.undoEvent) {
+            assert(field->member("OnUndo",{}).asText()=="[Event Procedure]");
+            QTest::keyClick(editor,Qt::Key_Escape);
+            const auto undo=article.eventResult("control:"+name+":Undo");
+            std::cerr<<"Original article field Undo: field="<<item.field<<", status="<<(undo?static_cast<int>(undo->status):-1)<<", error="<<(undo?undo->errorNumber:-1)<<", line="<<(undo?undo->line:-1)<<'\n';
+            assert(undo&&undo->status==VbaExecutionStatus::Completed);
+        } else {
+            // Access exported procedures may exist but are not bound in
+            // this original layout. Native Escape must restore the field
+            // without implicitly binding those dormant procedures.
+            assert(field->member("OnUndo",{}).asText().empty());
+            QTest::keyClick(editor,Qt::Key_Escape);
+            assert(!article.eventResult("control:"+name+":Undo"));
+        }
+        assert(!article.hasUnsavedChanges()&&sameValue(prior,field->member("Value",{}))&&articleRows()==before);
+    }
+    std::cout<<"Original article typed fields Dirty and Undo: prior typed values restored; rows unchanged\n";
+
 
 
 

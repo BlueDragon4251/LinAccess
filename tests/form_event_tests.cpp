@@ -196,7 +196,78 @@ End Sub
     root->member("Undo",{});assert(preview.close());
 }
 
+void testImplicitFormUndo() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","implicit-form-undo");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE undo_items(id INTEGER PRIMARY KEY, label TEXT, qty INTEGER)"));
+    assert(sql.exec("INSERT INTO undo_items VALUES(1,'old',10)"));
+    assert(sql.exec("CREATE TABLE undo_marker(id INTEGER)"));
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="undo_items"
+Begin Section
+Height =2000
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+OnUndo ="[Event Procedure]"
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub UndoBare()
+Undo
+End Sub
+Sub UndoCall()
+Call Undo()
+End Sub
+Sub UndoBadArity()
+Call Undo(1)
+End Sub
+Sub UndoShadow()
+Dim Undo As Integer
+Undo = 4
+Undo
+End Sub
+Sub label_Undo(Cancel As Integer)
+Undo
+End Sub
+)VBA";
+    AccessFormPreview preview("Implicit form Undo",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto label=root->objectMember("label",{}).object,qty=root->objectMember("qty",{}).object;
+    auto* line=preview.findChild<QLineEdit*>("access-control-label");assert(label&&qty&&line);
+    const auto unchanged=[&] {assert(sql.exec("SELECT label,qty FROM undo_items WHERE id=1")&&sql.next()&&sql.value(0).toString()=="old"&&sql.value(1).toInt()==10);sql.finish();};
+    const auto draft=[&]{label->assign("Value",VbaValue::string("draft"));qty->assign("Value",VbaValue::integer(20));assert(preview.hasUnsavedChanges());};
+    std::vector<VbaValue> args;
+    for(const auto* procedure:{"UndoBare","UndoCall"}) {
+        draft();const auto result=preview.executeProcedure(procedure,args);
+        assert(result.status==VbaExecutionStatus::Completed&&!preview.hasUnsavedChanges()&&label->member("Value",{}).asText()=="old"&&qty->member("Value",{}).asNumber()==10);unchanged();
+    }
+    draft();const auto bad=preview.executeProcedure("UndoBadArity",args);assert(bad.status!=VbaExecutionStatus::Completed&&bad.errorNumber==450&&preview.hasUnsavedChanges());
+    const auto shadow=preview.executeProcedure("UndoShadow",args);assert(shadow.status!=VbaExecutionStatus::Completed&&preview.hasUnsavedChanges());root->member("Undo",{});
+    line->setFocus();line->selectAll();QTest::keyClicks(line,"draft");QTest::keyClick(line,Qt::Key_Escape);
+    const auto event=preview.eventResult("control:label:Undo");assert(event&&event->status==VbaExecutionStatus::Completed&&!preview.hasUnsavedChanges()&&line->text()=="old");unchanged();assert(preview.close());
+    // An actual declared procedure named Undo must still win name
+    // resolution rather than invoking the implicit form method.
+    const QByteArray shadowCode=R"VBA(Sub Undo()
+CurrentDb.Execute "INSERT INTO undo_marker VALUES(1)"
+End Sub
+Sub RunUndo()
+Undo
+End Sub
+)VBA";
+    AccessFormPreview shadowPreview("Local Undo procedure",source,shadowCode,db);auto shadowRoot=makePreviewFormObject(shadowPreview);shadowRoot->assignItem("label",VbaValue::string("keep draft"));
+    assert(shadowPreview.executeProcedure("RunUndo",args).status==VbaExecutionStatus::Completed&&shadowPreview.hasUnsavedChanges());
+    assert(sql.exec("SELECT count(*) FROM undo_marker")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();shadowRoot->member("Undo",{});assert(shadowPreview.close());unchanged();
+}
+
 void testFormEvents() {
+    testImplicitFormUndo();
     testBoundTextDirty();
     testBoundComboTextDirty();
     testInsertionEvents();

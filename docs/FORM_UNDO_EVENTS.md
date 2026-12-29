@@ -44,3 +44,39 @@ and [OnUndo Property](https://learn.microsoft.com/en-us/previous-versions/office
 document the cancellable event, form/control scope and valid binding types.
 Exact Access 11.0 oracle, cancel-button coexistence, Undo Typing, nonfocused
 control event timing and other control kinds remain open.
+
+## Implicit form Undo statement and original article fields (29 December 2026)
+
+A document's own form module now resolves a standalone, zero-argument
+`Undo` or `Call Undo()` statement to its existing Form.Undo member, only
+when there is no declared procedure of that name or shadowing local/control
+identifier. The fallback is explicitly form-instance and statement scoped:
+standard modules, reports and arbitrary implicit methods do not acquire
+this API. Arguments are refused. Native tests verify both statement forms
+clear a two-field draft without changing physical rows, bad arity and a
+shadowing variable preserve the draft, and an actual declared Sub Undo
+retains dispatch precedence instead of undoing the form.
+
+The existing cancellable control Undo operation remains guarded against
+recursive record commands. A bare Undo inside that event now resolves
+without an unsupported-procedure error; the outer field restoration still
+owns the isolated edit. This does not claim synchronous nested Form.Undo
+semantics for multiple independently edited fields or full Access 11
+event ordering.
+
+In the exact user-provided Access 11 frmArtikel source, controls EAN and
+GebEAN contain text, EKP and VKP expose numeric values, and the selected
+record has a Null Adressen_ID. Native keyboard edits call each unchanged
+Dirty procedure and preserve the previous accepted typed value in its
+original temporary control. The original source includes dormant Undo
+procedures for EAN and GebEAN, but no OnUndo binding there; Escape restores
+those controls without binding dormant code. EKP and VKP explicitly bind
+their unchanged Undo event procedures, each containing bare Undo. Actual
+Escape runs both successfully and restores the prior numeric values.
+Adressen_ID also restores its original Null after native Escape. The
+complete article row digest is unchanged across each temporary edit and
+rollback. This verifies the actual numeric types in that source, not a
+claim that EKP and VKP are Currency fields.
+
+These checks extend the existing pinned original cash/article corpus and
+do not modify original source definitions or user data.

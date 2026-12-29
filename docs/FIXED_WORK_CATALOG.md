@@ -807,3 +807,9 @@ Editable ComboBox typing and VBA Text assignment, TextBox VBA Text,
 previous-field shortcut and real Zoom, checked prior accepted Value,
 pending Text, cancellation/Undo and original article source. Full popup-only
 and Access 11 event order remain open (F057); 456/386/70 unchanged.
+
+Implicit form Undo (2026-12-29): FORM_UNDO_EVENTS.md.
+Bound original EKP/VKP Undo executes bare Undo, EAN/GebEAN dormant procedures
+remain unbound, numeric/text/Null Dirty and native Escape verified.
+Direct implicit form Undo / Call Undo and declaration shadowing checked.
+F057 remains broad open; 456/386/70 unchanged.

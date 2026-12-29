@@ -2280,7 +2280,7 @@ static VbaExecutionResult executeProcedureImpl(std::string_view module,
                 if (external) declaration = validateVbaProcedure(*external, instruction.argument,&enumAliases);
             }
             if(declaration.status==VbaExecutionStatus::ProcedureMissing
-               && (nativeDialogStatementName(instruction.argument)||lower(instruction.argument)=="doevents" || lower(instruction.argument)=="syscmd" || lower(instruction.argument)=="randomize")) continue;
+               && (nativeDialogStatementName(instruction.argument)||lower(instruction.argument)=="doevents" || lower(instruction.argument)=="syscmd" || lower(instruction.argument)=="randomize" || host.hasImplicitInstanceMethod(instruction.argument))) continue;
             if (declaration.status != VbaExecutionStatus::Completed)
                 return {VbaExecutionStatus::Unsupported, "Aufgerufene Prozedur nicht verfügbar oder nicht unterstützt", instruction.line};
         }
@@ -3435,6 +3435,13 @@ static VbaExecutionResult executeProcedureImpl(std::string_view module,
                     std::vector<VbaValue> actuals;
                     VbaArgumentReferences references;
                     const auto signature=resolver.argumentSignature(instruction.argument);
+                    if(!signature&&host.hasImplicitInstanceMethod(instruction.argument)) {
+                        const auto name=lower(vbaIdentifierName(instruction.argument));
+                        if(locals.contains(name)||host.hasInstanceIdentifier(name))throw VbaRuntimeError(3251,"Implicit instance statement identifier is shadowed");
+                        if(!expressions.empty())throw VbaRuntimeError(450,"Implicit instance method takes no arguments");
+                        if(++effects>1000)throw std::runtime_error("VBA-Effektbudget erreicht");
+                        host.invokeImplicitInstanceMethod(instruction.argument);break;
+                    }
                     if(!signature&&nativeDialogStatementName(instruction.argument)) {
                         const auto name=lower(vbaIdentifierName(instruction.argument));
                         if(locals.contains(name)||host.hasInstanceIdentifier(name))throw VbaRuntimeError(3251,"Dialog statement identifier is shadowed by a non-procedure member");
