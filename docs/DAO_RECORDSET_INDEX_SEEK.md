@@ -143,3 +143,17 @@ Requery, named VBA Seek with CDec, disabled-check refusal, actual
 corrupt and out-of-shape storage refusal, and recovery of the original
 raw bytes. This establishes bounded native behavior, not an Access
 11.0 exact reference or a full Jet locale/dynaset claim.
+
+### Renaming native secondary indexes
+
+An existing ordinary nonunique native secondary Index can be renamed through
+`TableDef.Indexes(name).Name` or its named `Properties("Name").Value`.
+The physical index and native metadata are changed in a single savepoint;
+field order, sort directions, other index definitions and stored values are
+verified unchanged. The edited object and its retained Fields/Name property
+follow the rename. Reacquire or refresh independent catalog handles; reselect
+the new name on a table Recordset. Duplicate names, physical name conflicts,
+named-index SQL dependencies, shadowed metadata and outer transactions are
+refused before mutation. Original, primary, unique and constraint-bearing
+index names remain protected; case-only rename and original Access 11
+object-lifetime parity have not been verified.

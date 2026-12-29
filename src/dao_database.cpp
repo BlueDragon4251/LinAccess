@@ -3025,6 +3025,7 @@ NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source
     return result;
 }
 using NativeIndexReader=std::function<QVector<NativeIndexData>()>;
+std::pair<NativeIndexReader,NativeIndexData> renameNativeIndex(QSqlDatabase db,const QString& table,const NativeIndexData& expected,const QString& renamed);
 // A named Property is a live view of its owner. Reuse the owner's generation,
 // rollback and provenance checks on every access, including metadata reads.
 // A partial list of proven names cannot provide Access ordinals or Count.
@@ -3176,7 +3177,16 @@ public:
         if(lower(name)!="properties" || args.size()!=1) throw VbaRuntimeError(438,"DAO: Unsupported indexed catalog assignment");
         member("Properties",args).object->assign("Value",value);
     }
-    void assign(std::string_view,const VbaValue&) override { check(); throw VbaRuntimeError(383,"DAO: Imported index metadata is read-only"); }
+    void assign(std::string_view name,const VbaValue& value) override {
+        check();
+        if(lower(name)!="name" || data_.source.kind!=0 || data_.source.flags!=0)
+            throw VbaRuntimeError(383,"DAO: Constraint-bearing or original index metadata is read-only");
+        const auto evaluated=scalarVbaValue(value);check();
+        if(evaluated.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"DAO: Null index name");
+        if(evaluated.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(13,"DAO: Index name requires text");
+        auto replacement=renameNativeIndex(db_,table_,data_,text(evaluated.asText()));
+        reader_=std::move(replacement.first);data_=std::move(replacement.second);
+    }
 private:
     NativeIndexReader reader_; NativeIndexData data_; QSqlDatabase db_;QString table_;std::weak_ptr<VbaObject> fields_;
     std::weak_ptr<VbaObject> properties_;
@@ -4691,6 +4701,76 @@ bool mutateNativeSchemaIndex(QSqlDatabase db,const QString& table,const VbaValue
     if(!query.exec("RELEASE "+savepoint)) queryFailure(query);completed=true;++workspace->tableFieldRevisions[table.toCaseFolded()];
     if(builder) {builder->state_->data=added;builder->state_->appended=true;builder->state_->table->attached=std::move(attached);builder->state_->attachedIndex=std::move(binding);}
     if(!settings.restore()) throw DaoStoredSchemaChange("DAO: Schema index change stored; connection settings failed to restore, reopen the project");return true;
+}
+
+// Rename only a verified native ordinary secondary index. SQLite has no
+// ALTER INDEX; replace the physical index and its logical name atomically.
+std::pair<NativeIndexReader,NativeIndexData> renameNativeIndex(QSqlDatabase db,const QString& table,const NativeIndexData& expected,const QString& renamed) {
+    refuseAceSnapshotMutation(db,table);checkReservedCounterSchemaAction(db);
+    const auto workspace=workspaceState(db);
+    if(renamed.isEmpty()||renamed.trimmed()!=renamed||renamed.size()>64||renamed.contains(QChar(0))||!renamed.isValidUtf16())
+        throw VbaRuntimeError(5,"DAO: Invalid index name");
+    if(expected.source.kind!=0||expected.source.flags!=0)throw VbaRuntimeError(383,"DAO: Index name is read-only");
+    if(!workspace->savepoints.isEmpty()||sqlite3_get_autocommit(workspace->connection)==0)
+        throw VbaRuntimeError(3251,"DAO: Index rename requires transaction completion");
+    const auto makeReader=[&]() -> NativeIndexReader {
+        const auto version=nativeSchemaVersion(db),rollback=workspace->rollbackRevision,generation=workspace->tableGenerations.value(table.toCaseFolded());
+        return [db,table,workspace,version,rollback,generation] {
+            workspace->check();
+            if(workspace->rollbackRevision!=rollback||workspace->tableGenerations.value(table.toCaseFolded())!=generation||nativeSchemaVersion(db)!=version)
+                throw VbaRuntimeError(3420,"DAO: Renamed index metadata invalidated");
+            return readNativeIndexCatalog(db,table);
+        };
+    };
+    SqliteExecutionBudget budget(db,100000000,30000);
+    QSqlQuery query(db);const auto savepoint="la_index_rename_"+QUuid::createUuid().toString(QUuid::Id128);
+    if(!query.exec("SAVEPOINT "+savepoint))queryFailure(query);
+    bool completed=false;const auto rollback=qScopeGuard([&] {if(!completed){query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);}});
+    query.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE OR name='_la_access_indexes' COLLATE NOCASE");
+    query.addBindValue(table);if(!query.exec())queryFailure(query);
+    if(query.next())throw VbaRuntimeError(3251,"DAO: Index rename cannot use shadowed metadata");query.finish();
+    const auto columns=readTableSchemaColumns(db,table);QStringList names;
+    for(const auto& column:columns){
+        if(!column.nativeAttributes||!column.required.has_value())throw VbaRuntimeError(383,"DAO: Original index names are read-only");
+        if(column.name.compare("rowid",Qt::CaseInsensitive)==0)throw VbaRuntimeError(3251,"DAO: Index rename requires unshadowed row identity");
+        names.append(column.name);
+    }
+    const auto current=readNativeIndexCatalog(db,table);int position=-1;
+    for(int i=0;i<current.size();++i){
+        if(current[i]==expected)position=i;
+        else if(current[i].source.name.compare(renamed,Qt::CaseInsensitive)==0)throw VbaRuntimeError(3191,"DAO: Duplicate index name");
+    }
+    if(position<0)throw VbaRuntimeError(3420,"DAO: Index changed before rename");
+    if(renamed==expected.source.name){auto reader=makeReader();if(!query.exec("RELEASE "+savepoint))queryFailure(query);completed=true;return {std::move(reader),expected};}
+    if(renamed.compare(expected.source.name,Qt::CaseInsensitive)==0)throw VbaRuntimeError(3251,"DAO: Case-only index rename is unsupported");
+    query.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE");query.addBindValue(table+"_"+renamed);
+    if(!query.exec())queryFailure(query);if(query.next())throw VbaRuntimeError(3191,"DAO: Physical index name already exists");query.finish();
+    for(const auto* schema:{"main.sqlite_schema","temp.sqlite_schema"}){
+        if(!query.exec(QString("SELECT type,tbl_name,sql FROM ")+schema+" WHERE type IN ('view','trigger') AND sql IS NOT NULL"))queryFailure(query);
+        while(query.next()){
+            if(nativeSchemaUsesIndexHints(query.value(2).toString()))throw VbaRuntimeError(3251,"DAO: Named-index SQL dependencies require explicit reconstruction");
+            if(query.value(0).toString()=="trigger"&&query.value(1).toString().compare("_la_access_indexes",Qt::CaseInsensitive)==0)
+                throw VbaRuntimeError(3251,"DAO: Index catalog mutation triggers are unsupported");
+        }
+        query.finish();
+    }
+    checkNativeForeignKeys(db);const auto digest=nativeTableValueDigest(db,table,names);
+    auto root=QJsonDocument::fromJson(expected.definition).object();auto entries=root.value("indexes").toArray();
+    if(entries.size()!=current.size()||entries[position].toObject().value("name").toString()!=expected.source.name)
+        throw VbaRuntimeError(3420,"DAO: Index metadata changed before rename");
+    auto entry=entries[position].toObject();entry.insert("name",renamed);entries[position]=entry;root.insert("indexes",entries);
+    const auto encoded=QJsonDocument(root).toJson(QJsonDocument::Compact);auto definitions=checkedAccessSourceIndexes(encoded,names);
+    auto wanted=current;for(int i=0;i<wanted.size();++i){wanted[i].definition=encoded;if(i==position)wanted[i].source.name=renamed;if(definitions[i]!=wanted[i].source)throw VbaRuntimeError(3251,"DAO: Index rename changed definition");}
+    QStringList fields;for(int i=0;i<expected.source.columns.size();++i)fields.append(quote(expected.source.columns[i])+(expected.source.descending[i]?" DESC":" ASC"));
+    if(!query.exec("DROP INDEX main."+quote(table+"_"+expected.source.name))||!query.exec("CREATE INDEX main."+quote(table+"_"+renamed)+" ON "+quote(table)+" ("+fields.join(',')+")"))queryFailure(query);
+    query.prepare("UPDATE main._la_access_indexes SET definition=? WHERE table_name=? COLLATE NOCASE AND CAST(definition AS TEXT)=?");
+    query.addBindValue(QString::fromUtf8(encoded));query.addBindValue(table);query.addBindValue(QString::fromUtf8(expected.definition));
+    if(!query.exec()||query.numRowsAffected()!=1)throw VbaRuntimeError(3251,"DAO: Index catalog changed during rename");query.finish();
+    auto reader=makeReader();const auto after=reader();
+    if(after!=wanted||nativeTableValueDigest(db,table,names)!=digest)throw VbaRuntimeError(3251,"DAO: Index rename verification failed");
+    checkNativeForeignKeys(db);
+    auto updated=after[position];if(!query.exec("RELEASE "+savepoint))queryFailure(query);completed=true;
+    return {std::move(reader),std::move(updated)};
 }
 
 quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QString& renamed) {

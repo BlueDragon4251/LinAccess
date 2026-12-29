@@ -4379,6 +4379,63 @@ void testNativeTableIndexSeek() {
     Host host(db);const auto result=linaccess::executeVbaProcedure("Sub Run()\nDim rs As DAO.Recordset\nSet rs=CurrentDb.OpenRecordset(\"SeekRows\",dbOpenTable)\nrs.Index=\"ByAB\"\nrs.Seek Key2:=1,Comparison:=\"=\",Key1:=3\nIf rs.NoMatch Or rs!ID<>20 Then Err.Raise 5\nrs.Close\nEnd Sub","Run",host);assert(result.status==linaccess::VbaExecutionStatus::Completed);
 }
 
+void testNativeIndexRename() {
+    using linaccess::VbaValue;
+    QTemporaryDir directory;assert(directory.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-index-rename");db.setDatabaseName(directory.filePath("index-rename.sqlite"));assert(db.open());
+    QSqlQuery sql(db);auto database=linaccess::makeDaoDatabase(db),tables=database->member("TableDefs",{}).object;
+    const auto str=[](const char* value){return VbaValue::string(value);};
+    auto table=database->member("CreateTableDef",{str("RenameKeys")}).object;
+    for(const auto* name:{"ID","A","B"}){auto field=table->member("CreateField",{str(name),VbaValue::integer(4)}).object;field->assign("Required",VbaValue::logical(true));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}
+    const auto add=[&](const char* name,QStringList fields,bool primary,bool unique,bool descending){
+        auto index=table->member("CreateIndex",{str(name)}).object;if(primary)index->assign("Primary",VbaValue::logical(true));if(unique)index->assign("Unique",VbaValue::logical(true));
+        for(int i=0;i<fields.size();++i){auto field=index->member("CreateField",{VbaValue::string(fields[i].toStdString())}).object;if(i==0&&descending)field->assign("Attributes",VbaValue::longInteger(1));index->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}
+        table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+    };
+    add("PrimaryKey",{"ID"},true,false,false);add("UniqueB",{"B"},false,true,false);add("ByAB",{"A","B"},false,false,true);
+    tables->member("Append",{VbaValue::reference(table)});
+    assert(sql.exec("INSERT INTO RenameKeys VALUES(1,7,10),(2,9,20),(3,7,30)"));
+    const auto error=[](const std::function<void()>& operation,int expected){int number=0;try{operation();}catch(const linaccess::VbaRuntimeError& e){number=e.number;if(number!=expected)std::cerr<<"Index rename error="<<number<<": "<<e.what()<<'\n';}assert(number==expected);};
+    auto native=tables->member("Item",{str("RenameKeys")}).object;
+    const auto current=[&](){return native->member("Indexes",{str("ByAB")}).object;};
+    auto index=current();
+    error([&]{index->assign("Name",str("UniqueB"));},3191);
+    error([&]{index->assign("Name",str("byab"));},3251);
+    error([&]{index->assign("Name",str(""));},5);
+    error([&]{index->assign("Name",VbaValue{});},94);
+    error([&]{index->assign("Name",VbaValue::integer(12));},13);
+    error([&]{native->member("Indexes",{str("UniqueB")}).object->assign("Name",str("Other"));},383);
+    index->assign("Name",str("ByAB"));assert(index->member("Name",{}).asText()=="ByAB");
+    assert(sql.exec("CREATE TABLE rename_collision(v INTEGER)"));assert(sql.exec("CREATE INDEX RenameKeys_Occupied ON rename_collision(v)"));error([&]{current()->assign("Name",str("Occupied"));},3191);
+    assert(sql.exec("CREATE TEMP VIEW rename_hint AS SELECT A FROM main.RenameKeys INDEXED BY RenameKeys_ByAB"));error([&]{current()->assign("Name",str("NewIndex"));},3251);assert(sql.exec("DROP VIEW rename_hint"));
+    assert(sql.exec("CREATE VIEW rename_hint AS SELECT A FROM RenameKeys INDEXED BY RenameKeys_ByAB"));error([&]{current()->assign("Name",str("NewIndex"));},3251);assert(sql.exec("DROP VIEW rename_hint"));
+    assert(sql.exec("CREATE TEMP TABLE _la_access_indexes(bad)"));error([&]{current()->assign("Name",str("NewIndex"));},3251);assert(sql.exec("DROP TABLE temp._la_access_indexes"));
+    auto engine=linaccess::makeDaoEngine(db);engine->member("BeginTrans",{});error([&]{current()->assign("Name",str("NewIndex"));},3251);engine->member("Rollback",{});
+    auto indexes=native->member("Indexes",{}).object;index=indexes->member("Item",{str("ByAB")}).object;
+    auto oldUnique=indexes->member("Item",{str("UniqueB")}).object;auto oldFields=native->member("Fields",{}).object;
+    auto fields=index->member("Fields",{}).object;auto name=index->member("Properties",{str("Name")}).object;
+    auto rows=database->member("OpenRecordset",{str("RenameKeys")}).object;rows->assign("Index",str("ByAB"));rows->member("Seek",{str("="),VbaValue::integer(7),VbaValue::integer(30)});assert(rows->item("ID").asNumber()==3);
+    index->assign("Name",str("New Index"));assert(name->scalarValue().asText()=="New Index"&&fields->member("Count",{}).asNumber()==2);
+    assert(fields->member("Item",{VbaValue::integer(0)}).object->member("Attributes",{}).asNumber()==1&&fields->member("Item",{VbaValue::integer(1)}).object->member("Name",{}).asText()=="B");
+    error([&]{oldUnique->member("Name",{});},3420);error([&]{oldFields->member("Count",{});},3420);error([&]{indexes->member("Count",{});},3420);
+    error([&]{rows->member("Seek",{str("="),VbaValue::integer(7),VbaValue::integer(30)});},3265);
+    indexes->member("Refresh",{});assert(indexes->member("Count",{}).asNumber()==3&&indexes->member("Item",{VbaValue::integer(2)}).object->member("Name",{}).asText()=="New Index");
+    error([&]{indexes->member("Item",{str("ByAB")});},3265);
+    name->assign("Value",str("Newer Index"));assert(index->member("Name",{}).asText()=="Newer Index"&&fields->member("Count",{}).asNumber()==2);
+    rows->assign("Index",str("Newer Index"));rows->member("Seek",{str("="),VbaValue::integer(7),VbaValue::integer(30)});assert(rows->item("ID").asNumber()==3);rows->member("Close",{});
+    Host host(db);const auto result=linaccess::executeVbaProcedure(R"VBA(Sub RenameIndex()
+Dim ix As DAO.Index
+Set ix=CurrentDb.TableDefs("RenameKeys").Indexes("Newer Index")
+ix.Name="Final Index"
+If ix.Name<>"Final Index" Then Err.Raise 5
+End Sub)VBA","RenameIndex",host);
+    assert(result.status==linaccess::VbaExecutionStatus::Completed);
+    assert(sql.exec("SELECT ID,A,B FROM RenameKeys ORDER BY ID")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toInt()==7&&sql.value(2).toInt()==10&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toInt()==9&&sql.value(2).toInt()==20&&sql.next()&&sql.value(0).toInt()==3&&sql.value(1).toInt()==7&&sql.value(2).toInt()==30&&!sql.next());sql.finish();
+    assert(sql.exec("SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name='RenameKeys' AND name LIKE 'RenameKeys_%' ORDER BY name")&&sql.next()&&sql.value(0).toString()=="RenameKeys_Final Index"&&sql.next()&&sql.value(0).toString()=="RenameKeys_UniqueB"&&!sql.next());sql.finish();
+    db.close();assert(db.open());auto reopened=linaccess::makeDaoDatabase(db);
+    auto final=reopened->member("OpenRecordset",{str("RenameKeys")}).object;final->assign("Index",str("Final Index"));final->member("MoveFirst",{});assert(final->item("ID").asNumber()==2);final->member("Close",{});
+}
+
 void testNativeNullableIndexSeek() {
     using linaccess::VbaValue;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-nullable-index-seek");db.setDatabaseName(":memory:");assert(db.open());
@@ -5324,6 +5381,7 @@ int main(int argc, char** argv) {
     testNativeFieldDisplayProperties();
     testNativeDateIndexSeek();
     testNativeTableIndexSeek();
+    testNativeIndexRename();
     testNativeNullableIndexSeek();
     testNativeDecimalIndexSeek();
     testNativeTextIndexSeek();
