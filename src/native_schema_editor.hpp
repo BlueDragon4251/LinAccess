@@ -19,6 +19,11 @@ bool nativeFieldHasCanonicalDateStorage(QSqlDatabase database,const QString& tab
 // the Jet Decimal type. Do not expose this builder helper as a VBA member.
 void appendDesignerDecimalField(const std::shared_ptr<VbaObject>& detachedTable,const QString& name,
                                 int precision,int scale,bool required,const QString& defaultSource={});
+// Native desktop field designer for existing owned tables. No DAO CREATEFIELD
+// extension is exposed to VBA.
+void appendDesignerDecimalFieldToExisting(QSqlDatabase database,const QString& table,const QString& name,
+                                          int precision,int scale,bool required,const QString& defaultSource={});
+
 // Atomic same-type native field edit: Required, DefaultValue, AllowZeroLength,
 // bounded ValidationRule/ValidationText, Text Size, or a separate Name rename.
 // Existing values are never truncated or filled.

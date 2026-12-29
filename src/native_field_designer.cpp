@@ -28,11 +28,14 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     auto* createPage=new QWidget(tabs);auto* createLayout=new QVBoxLayout(createPage);auto* form=new QFormLayout;
     auto* name=new QLineEdit(createPage);name->setObjectName("native-field-name");name->setMaxLength(64);form->addRow("Neues Feld",name);
     auto* type=new QComboBox(createPage);type->setObjectName("native-field-type");
-    const QMap<int,QString> typeNames{{1,"Ja/Nein"},{2,"Byte"},{3,"Ganzzahl (16 Bit)"},{4,"Lange Ganzzahl (32 Bit)"},{5,"Währung (4 Dezimalstellen)"},{6,"Gleitkommazahl (Single)"},{7,"Gleitkommazahl (Double)"},{8,"Datum/Uhrzeit"},{10,"Text"},{11,"Binärdaten"},{12,"Langer Text (Memo)"}};
-    for(const int code:{10,12,2,3,4,5,6,7,8,1,11}) type->addItem(typeNames.value(code),code);form->addRow("Datentyp",type);
+    const QMap<int,QString> typeNames{{1,"Ja/Nein"},{2,"Byte"},{3,"Ganzzahl (16 Bit)"},{4,"Lange Ganzzahl (32 Bit)"},{5,"Währung (4 Dezimalstellen)"},{6,"Gleitkommazahl (Single)"},{7,"Gleitkommazahl (Double)"},{8,"Datum/Uhrzeit"},{10,"Text"},{11,"Binärdaten"},{12,"Langer Text (Memo)"},{20,"Decimal (exakt)"}};
+    for(const int code:{10,12,2,3,4,5,6,7,8,1,11,20}) type->addItem(typeNames.value(code),code);form->addRow("Datentyp",type);
     const auto currencyRange=QString("Vier Nachkommastellen; unterstützte Beträge von −549.755.813.887,9999 bis +549.755.813.887,9999.");
     type->setItemData(type->findData(5),currencyRange,Qt::ToolTipRole);
     auto* size=new QSpinBox(createPage);size->setObjectName("native-field-size");size->setRange(1,255);size->setValue(255);form->addRow("Textgröße",size);
+    auto* precision=new QSpinBox(createPage);precision->setObjectName("native-field-decimal-precision");precision->setRange(1,28);precision->setValue(18);precision->setEnabled(false);form->addRow("Decimal-Präzision",precision);
+    auto* scale=new QSpinBox(createPage);scale->setObjectName("native-field-decimal-scale");scale->setRange(0,28);scale->setEnabled(false);form->addRow("Decimal-Nachkommastellen",scale);
+
     auto* required=new QCheckBox("Eingabe erforderlich",createPage);required->setObjectName("native-field-required");form->addRow(QString{},required);
     auto* allowZero=new QCheckBox("Leere Zeichenfolge zulassen",createPage);allowZero->setObjectName("native-field-allow-zero");allowZero->setChecked(true);form->addRow(QString{},allowZero);
     auto* defaultValue=new QLineEdit(createPage);defaultValue->setObjectName("native-field-default");defaultValue->setMaxLength(255);defaultValue->setPlaceholderText("Literal (auch mit =); Datum: #JJJJ-MM-TT# / #M/T/JJJJ# oder Date()/Now()/Time()");form->addRow("Standardwert",defaultValue);createLayout->addLayout(form);
@@ -78,13 +81,15 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
         auto quoted=tableName;quoted.replace('"',"\"\"");QSet<QString> protectedFields=generatedAccessColumns(database,tableName);
         QSqlQuery keys(database);if(!keys.exec("PRAGMA main.table_info(\""+quoted+"\")")) throw VbaRuntimeError(3146,"Feldeigenschaften konnten nicht gelesen werden");
         while(keys.next()) if(keys.value(5).toInt()>0) protectedFields.insert(keys.value(1).toString().toCaseFolded());keys.finish();
-        struct Entry {QStringList values;bool protectedField;};QVector<Entry> entries;bool native=true;const auto fieldOwnership=nativeTableFieldDisplayProperties(database,tableName);
+        struct Entry {QStringList values;bool protectedField;};QVector<Entry> entries;bool native=true;const auto fieldOwnership=nativeTableFieldDisplayProperties(database,tableName);const auto decimalShapes=nativeTableDecimalTypes(database,tableName);
         for(const auto& value:table->member("Fields",{}).object->enumerate()) {
             const auto field=value.object;const auto fieldName=QString::fromStdString(field->member("Name",{}).asText());
             const auto kind=property(field,"Type"),capacity=property(field,"Size"),mandatory=property(field,"Required"),initial=property(field,"DefaultValue"),attributes=property(field,"Attributes"),rule=property(field,"ValidationRule");
             native=native && fieldOwnership.value(fieldName.toCaseFolded()).nativeOwned;
             const auto code=kind.kind==VbaValue::Kind::Number ? static_cast<int>(kind.number) : 0;QString displayedSize="Nicht verfügbar";
             if(code==11 || code==12) displayedSize="Variabel";else if(capacity.kind==VbaValue::Kind::Number) displayedSize=QString::number(static_cast<int>(capacity.number))+(code==10 ? " Zeichen" : " Byte");
+            else if(code==20&&decimalShapes.contains(fieldName.toCaseFolded())){const auto shape=decimalShapes.value(fieldName.toCaseFolded());displayedSize=QString("Präzision %1, Dezimalstellen %2").arg(shape.first).arg(shape.second);}
+
             entries.append({{fieldName,typeNames.value(code,"Nicht verfügbar"),displayedSize,mandatory.kind==VbaValue::Kind::Boolean ? (mandatory.boolean ? "ja" : "nein") : "Nicht verfügbar",initial.kind==VbaValue::Kind::Text ? QString::fromStdString(initial.text) : "Nicht verfügbar",rule.kind==VbaValue::Kind::Text ? QString::fromStdString(rule.text) : "Nicht verfügbar"},protectedFields.contains(fieldName.toCaseFolded())});
         }
         allNative=native;tabs->setTabEnabled(recordTab,allNative);append->setEnabled(allNative);list->setRowCount(0);int selection=0;
@@ -101,7 +106,8 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
             const auto kind=property(field,"Type"),capacity=property(field,"Size"),mandatory=property(field,"Required"),initial=property(field,"DefaultValue"),attributes=property(field,"Attributes");
             selectedType=kind.kind==VbaValue::Kind::Number ? static_cast<int>(kind.number) : 0;
             const bool movable=allNative && mandatory.kind==VbaValue::Kind::Boolean && attributes.kind==VbaValue::Kind::Number && list->rowCount()>1;position->setRange(0,qMax(0,list->rowCount()-1));position->setValue(row);position->setEnabled(movable);move->setEnabled(movable);
-            const bool eligible=allNative && mandatory.kind==VbaValue::Kind::Boolean && attributes.kind==VbaValue::Kind::Number && !(static_cast<int>(attributes.number)&16) && (selectedType!=10 || capacity.kind==VbaValue::Kind::Number);
+            const bool decimalProven=selectedType!=20||nativeTableDecimalTypes(database,tableName).contains(selectedName->text().toCaseFolded());
+            const bool eligible=decimalProven&&allNative && mandatory.kind==VbaValue::Kind::Boolean && attributes.kind==VbaValue::Kind::Number && !(static_cast<int>(attributes.number)&16) && (selectedType!=10 || capacity.kind==VbaValue::Kind::Number);
             const auto display=nativeTableFieldDisplayProperties(database,tableName).value(selectedName->text().toCaseFolded());propertyCaption->setText(display.caption.value_or(QString{}));propertyDescription->setText(display.description.value_or(QString{}));propertyFormat->setText(display.format.value_or(QString{}));const bool displayEditable=display.nativeOwned;propertyCaption->setEnabled(displayEditable);propertyDescription->setEnabled(displayEditable);propertyFormat->setEnabled(displayEditable);saveDisplay->setEnabled(displayEditable);
             const int numeric=targetType->findData(selectedType);targetType->setCurrentIndex(numeric);targetType->setEnabled(eligible && numeric>=0);changeType->setEnabled(eligible && numeric>=0);
             propertyRequired->setChecked(mandatory.kind==VbaValue::Kind::Boolean && mandatory.boolean);propertyRequired->setEnabled(eligible);
@@ -116,7 +122,7 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     try {table=makeDaoDatabase(database)->member("TableDefs",{VbaValue::string(tableName.toStdString())}).object;reload();}
     catch(const std::exception& problem) {error(problem);return;}
     QObject::connect(list,&QTableWidget::itemSelectionChanged,&dialog,[&] {updateDelete();loadProperties();});updateDelete();loadProperties();
-    QObject::connect(type,&QComboBox::currentIndexChanged,&dialog,[&] {const int code=type->currentData().toInt();validation->setEnabled(code==1 || code==2 || code==3 || code==4 || code==5 || code==6 || code==7 || code==8 || code==10 || code==12);validationText->setEnabled(validation->isEnabled());size->setEnabled(code==10);allowZero->setEnabled(type->currentData().toInt()==10 || type->currentData().toInt()==12);});
+    QObject::connect(type,&QComboBox::currentIndexChanged,&dialog,[&] {const int code=type->currentData().toInt();validation->setEnabled(code==1 || code==2 || code==3 || code==4 || code==5 || code==6 || code==7 || code==8 || code==10 || code==12);validationText->setEnabled(validation->isEnabled());size->setEnabled(code==10);allowZero->setEnabled(type->currentData().toInt()==10 || type->currentData().toInt()==12);precision->setEnabled(code==20);scale->setEnabled(code==20);});
     const auto refreshAfterCommit=[&](const QString& message) {status->setText(message);try {reload();updateDelete();}catch(const std::exception& problem) {disable();QMessageBox::warning(&dialog,"Änderung gespeichert",message+"\nDie Feldliste konnte nicht neu geladen werden: "+QString::fromUtf8(problem.what()));}};
     const auto storedFailure=[&](const DaoStoredSchemaChange& problem) {disable();status->setText("Änderung gespeichert. Bitte das Projekt neu öffnen.");QMessageBox::warning(&dialog,"Änderung gespeichert",status->text()+"\n"+QString::fromUtf8(problem.what()));};
     const auto loadRecordRule=[&] {
@@ -136,7 +142,12 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     });
     QObject::connect(append,&QPushButton::clicked,&dialog,[&] {
         if(!catalogValid) return;const auto fieldName=name->text().trimmed();
-        try {const auto code=type->currentData().toInt();auto field=table->member("CreateField",{VbaValue::string(fieldName.toStdString()),VbaValue::integer(static_cast<std::int16_t>(code)),VbaValue::longInteger(code==10 ? size->value() : 0)}).object;
+        try {const auto code=type->currentData().toInt();
+            if(code==20){
+                appendDesignerDecimalFieldToExisting(database,tableName,fieldName,precision->value(),scale->value(),required->isChecked(),defaultValue->text().trimmed());
+                refreshAfterCommit("Feld angelegt: "+fieldName);return;
+            }
+            auto field=table->member("CreateField",{VbaValue::string(fieldName.toStdString()),VbaValue::integer(static_cast<std::int16_t>(code)),VbaValue::longInteger(code==10 ? size->value() : 0)}).object;
             field->assign("Required",VbaValue::logical(required->isChecked()));if(code==10 || code==12) field->assign("AllowZeroLength",VbaValue::logical(allowZero->isChecked()));if(validationText->isEnabled() && !validationText->text().isEmpty()) field->assign("ValidationText",VbaValue::string(validationText->text().toStdString()));if(validation->isEnabled() && !validation->text().trimmed().isEmpty()) field->assign("ValidationRule",VbaValue::string(validation->text().trimmed().toStdString()));if(!defaultValue->text().trimmed().isEmpty()) field->assign("DefaultValue",VbaValue::string(defaultValue->text().trimmed().toStdString()));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
         } catch(const std::exception& problem) {error(problem);return;}refreshAfterCommit("Feld angelegt: "+fieldName);
     });

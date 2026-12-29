@@ -19,6 +19,7 @@
 #include <bit>
 #include <limits>
 #include "native_relation_designer.hpp"
+#include "native_field_designer.hpp"
 #include "native_datasheet_page_store.hpp"
 #include <QInputDialog>
 #include "mainwindow.hpp"
@@ -6198,6 +6199,27 @@ int main(int argc,char** argv) {
         {linaccess::AccessTableModel model(nullptr,db);model.setTable("authored_decimal");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());
             const auto cell=model.index(0,model.fieldIndex("precise"));assert(model.setData(cell,"-9007199254740993.0001")&&!model.setData(cell,"0.00001"));assert(model.submitTransactionally());}
         assert(authored.exec("SELECT precise FROM authored_decimal")&&authored.next()&&linaccess::qtFieldText(authored.value(0),"DECIMAL_EXACT")=="-9007199254740993.0001");authored.finish();
+        QTimer::singleShot(0,&window,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-field-designer");
+            auto* list=dialog->findChild<QTableWidget*>("native-field-list");assert(list&&list->rowCount()==3);
+            auto* create=dialog->findChild<QPushButton*>("native-field-create");auto* type=dialog->findChild<QComboBox*>("native-field-type");
+            auto* precision=dialog->findChild<QSpinBox*>("native-field-decimal-precision"),*scale=dialog->findChild<QSpinBox*>("native-field-decimal-scale");
+            assert(type->findData(20)>=0&&!precision->isEnabled()&&!scale->isEnabled());type->setCurrentIndex(type->findData(20));assert(precision->isEnabled()&&scale->isEnabled()&&!dialog->findChild<QLineEdit*>("native-field-validation")->isEnabled());
+            dialog->findChild<QLineEdit*>("native-field-name")->setText("fraction");dialog->findChild<QLineEdit*>("native-field-default")->setText("-0.0000000000000000000000000001");
+            precision->setValue(4);scale->setValue(5);
+            QTimer::singleShot(0,dialog,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->accept();});create->click();assert(list->rowCount()==3&&db.record("authored_decimal").count()==3);
+            precision->setValue(28);scale->setValue(28);create->click();assert(list->rowCount()==4&&db.record("authored_decimal").count()==4);
+            for(int row=0;row<list->rowCount();++row)if(list->item(row,0)->text()=="fraction")list->setCurrentCell(row,0);
+            assert(list->item(list->currentRow(),1)->text().contains("Decimal")&&list->item(list->currentRow(),2)->text().contains("Präzision 28")&&list->item(list->currentRow(),2)->text().contains("Dezimalstellen 28"));
+            dialog->findChild<QTabWidget*>("native-field-editor-tabs")->setCurrentIndex(1);
+            auto* initial=dialog->findChild<QLineEdit*>("native-field-property-default");assert(initial->isEnabled()&&initial->text()=="-0.0000000000000000000000000001");
+            assert(!dialog->findChild<QLineEdit*>("native-field-property-validation")->isEnabled());
+            initial->setText("0.1234567890123456789012345678");dialog->findChild<QCheckBox*>("native-field-property-required")->setChecked(true);dialog->findChild<QPushButton*>("native-field-property-save")->click();assert(initial->text()=="0.1234567890123456789012345678");
+            dialog->reject();
+        });linaccess::editNativeFields(&window,db,"authored_decimal");
+        assert(authored.exec("SELECT precise,fraction FROM authored_decimal WHERE id=1")&&authored.next()&&linaccess::qtFieldText(authored.value(0),"DECIMAL_EXACT")=="-9007199254740993.0001"&&linaccess::qtFieldText(authored.value(1),"DECIMAL_EXACT")=="-0.0000000000000000000000000001");authored.finish();
+        assert(authored.exec("INSERT INTO authored_decimal DEFAULT VALUES"));assert(authored.exec("SELECT precise,fraction FROM authored_decimal WHERE id=2")&&authored.next()&&linaccess::qtFieldText(authored.value(0),"DECIMAL_EXACT")=="9007199254740993.0001"&&linaccess::qtFieldText(authored.value(1),"DECIMAL_EXACT")=="0.1234567890123456789012345678");authored.finish();
+
         assert(authored.exec("SELECT qty,label,enabled FROM authored_defaults") && authored.next());
         assert(authored.value(0).toInt()==7 && authored.value(1).toString()=="ui value" && authored.value(2).toInt()==-1); authored.finish();
         auto wizardTable=linaccess::makeDaoDatabase(db)->member("TableDefs",{linaccess::VbaValue::string("authored_defaults")}).object;assert(wizardTable->member("Fields",{linaccess::VbaValue::string("moment")}).object->member("DefaultValue",{}).asText()=="=#2026-11-08#");auto wizardMoney=wizardTable->member("Fields",{linaccess::VbaValue::string("wizard_currency")}).object;assert(wizardMoney->member("Type",{}).asNumber()==5 && wizardMoney->member("Size",{}).asNumber()==8);

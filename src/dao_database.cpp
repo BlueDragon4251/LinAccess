@@ -3466,13 +3466,16 @@ QString nativeDecimalDdlPlaceholder(const QString& name,const QString& physical,
     replacements.insert(quote(name)+" TEXT DEFAULT '"+marker+"'",physical);
     return schemaJetName(name)+" TEXT DEFAULT '"+marker+"'";
 }
-AccessQueryPlan compileNativeTableDdl(const QString& table,const QStringList& definitions,const QMap<QString,QString>& replacements) {
-    auto plan=compileAccessQuery("CREATE TABLE "+schemaJetName(table)+" ("+definitions.join(',')+")");
+AccessQueryPlan compileNativeDecimalDdl(const QString& source,const QMap<QString,QString>& replacements) {
+    auto plan=compileAccessQuery(source);
     for(auto it=replacements.cbegin();it!=replacements.cend();++it) {
         if(plan.sql.count(it.key())!=1)throw VbaRuntimeError(3251,"Decimal compiled field identity unavailable");
         plan.sql.replace(it.key(),it.value());
     }
     return plan;
+}
+AccessQueryPlan compileNativeTableDdl(const QString& table,const QStringList& definitions,const QMap<QString,QString>& replacements) {
+    return compileNativeDecimalDdl("CREATE TABLE "+schemaJetName(table)+" ("+definitions.join(',')+")",replacements);
 }
 QString nativeCurrencyDefaultSql(QString token) {
     token=token.trimmed();if(token.startsWith('=')) token=token.mid(1).trimmed();
@@ -3911,6 +3914,8 @@ private:
     QSqlDatabase db_;QSqlQuery query_;int foreignKeys_{},legacy_{};bool changed_{};
 };
 void appendNativeCounter(QSqlDatabase db,const QString& table,const QString& column);
+QPair<qint64,QByteArray> nativeTableValueDigest(QSqlDatabase db,const QString& table,const QStringList& columns,const QSet<QString>& numericColumns);
+
 
 void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValue& value,bool erase) {
     refuseAceSnapshotMutation(db,table);
@@ -3925,6 +3930,8 @@ void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValu
         if(!builder->owner_->existing->valid()) throw VbaRuntimeError(3420,"DAO: Field builder table invalidated");
     }
     const bool addCounter=builder && (builder->attributes_&16);
+    const bool addDecimal=builder&&builder->type_==20&&builder->designerDecimalShape_.has_value();
+
     NativeSchemaSettings settings(db);
     if(addCounter) settings.begin(false);
     auto& fieldRevision=workspace->tableFieldRevisions[table.toCaseFolded()];
@@ -3946,6 +3953,24 @@ void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValu
         if(!query.exec()) queryFailure(query);
         if(query.next()) {const auto encoded=query.value(0).toString().toUtf8();if(query.next()) throw VbaRuntimeError(3251,"DAO: Index metadata ambiguous");indexMetadata=QJsonDocument::fromJson(encoded).object();}query.finish();
         if(indexMetadata) (void)readNativeIndexCatalog(db,table);
+    }
+    QMap<QString,QPair<int,int>> expectedDecimalShapes;QStringList previousNames;QPair<qint64,QByteArray> previousValues;
+    if(addDecimal){
+        if(!indexMetadata||metadata.size()!=columns.size())throw VbaRuntimeError(3251,"Decimal addition requires complete native table and index declarations");
+        for(const auto& item:metadata)if(item.toObject().value("source_origin").toString()!="DAO_NATIVE")throw VbaRuntimeError(3251,"Decimal addition requires an owned native table");
+        for(const auto& column:columns){
+            if(!column.nativeAttributes||!column.required||QSet<QString>{"rowid","_rowid_","oid"}.contains(column.name.toCaseFolded()))
+                throw VbaRuntimeError(3251,"Decimal addition requires proven native fields and row identity");
+        }
+        if(!query.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE OR name='_la_access_indexes' COLLATE NOCASE"))queryFailure(query);
+        query.addBindValue(table);if(!query.exec())queryFailure(query);
+        if(query.next())throw VbaRuntimeError(3251,"Decimal addition requires unshadowed source and catalogs");query.finish();
+        if(!query.exec("PRAGMA ignore_check_constraints")||!query.next())queryFailure(query);
+        if(query.value(0).toInt()!=0)throw VbaRuntimeError(3251,"Decimal addition requires enforced constraints");query.finish();
+        expectedDecimalShapes=checkedDecimalOperationShapes(db,table,columns);
+        for(const auto& column:columns)if((column.type=="DECIMAL_EXACT"||column.sourceType==20)&&!expectedDecimalShapes.contains(column.name.toCaseFolded()))
+            throw VbaRuntimeError(3251,"Existing Decimal storage shape is not proven");
+        previousNames=names;previousValues=nativeTableValueDigest(db,table,previousNames,{});
     }
     QString fieldName;
     if(erase) {
@@ -3978,7 +4003,13 @@ void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValu
         fieldName=builder->name_;if(names.contains(fieldName,Qt::CaseInsensitive)) throw VbaRuntimeError(3191,"DAO: Duplicate field name");
         const auto definition=builder->definition();
         if(addCounter) appendNativeCounter(db,table,fieldName);
-        else executeAction(db,compileAccessQuery("ALTER TABLE "+schemaJetName(table)+" ADD COLUMN "+definition),{});
+        else if(addDecimal){
+            if(fieldName.startsWith("_la_",Qt::CaseInsensitive)||QSet<QString>{"rowid","_rowid_","oid"}.contains(fieldName.toCaseFolded()))
+                throw VbaRuntimeError(3251,"Decimal field name is reserved");
+            QMap<QString,QString> replacements;const auto placeholder=nativeDecimalDdlPlaceholder(fieldName,definition,replacements);
+            executeAction(db,compileNativeDecimalDdl("ALTER TABLE "+schemaJetName(table)+" ADD COLUMN "+placeholder,replacements),{});
+            expectedDecimalShapes.insert(fieldName.toCaseFolded(),*builder->designerDecimalShape_);
+        }else executeAction(db,compileAccessQuery("ALTER TABLE "+schemaJetName(table)+" ADD COLUMN "+definition),{});
         names.append(fieldName);metadata.append(builder->metadata());
     }
     if(!query.exec("CREATE TABLE IF NOT EXISTS main._la_table_schema(table_name TEXT PRIMARY KEY,definition TEXT NOT NULL)")) queryFailure(query);
@@ -3989,7 +4020,16 @@ void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValu
         if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"DAO: Index metadata changed during field mutation");
         (void)readNativeIndexCatalog(db,table);
     }
-    (void)readTableSchemaColumns(db,table);
+    const auto storedColumns=readTableSchemaColumns(db,table);
+    if(addDecimal){
+        if(checkedDecimalStorage(db,table,storedColumns)!=expectedDecimalShapes||nativeTableValueDigest(db,table,previousNames,{})!=previousValues)
+            throw VbaRuntimeError(3251,"Decimal addition changed existing values or physical storage shape");
+        const auto token=canonicalDecimalDefault(builder->default_,*builder->designerDecimalShape_);
+        const auto expected=token.isEmpty()||token=="NULL"?QVariant{}:sqlDecimalFieldValue(exactTransferDecimal(token),builder->designerDecimalShape_->first,builder->designerDecimalShape_->second);
+        QSqlQuery check(db);if(!check.prepare("SELECT count(*) FROM main."+quote(table)+" WHERE "+quote(fieldName)+" IS NOT ?"))queryFailure(check);
+        check.addBindValue(expected);if(!check.exec()||!check.next())queryFailure(check);
+        if(check.value(0).toLongLong()!=0)throw VbaRuntimeError(3251,"Decimal addition produced an unexpected existing-row value");
+    }
     std::shared_ptr<TableDefinition> attached;std::shared_ptr<VbaObject> fieldBinding;
     if(builder) {attached=std::make_shared<TableDefinition>(db,table);fieldBinding=attached->member("Fields",{VbaValue::string(fieldName.toStdString())}).object;}
     if(!query.exec("RELEASE "+savepoint)) queryFailure(query);completed=true;++fieldRevision;
@@ -5405,6 +5445,17 @@ void appendDesignerDecimalField(const std::shared_ptr<VbaObject>& detachedTable,
     const auto table=std::dynamic_pointer_cast<DetachedTableDefinition>(detachedTable);
     if(!table||defaultSource.size()>255)throw VbaRuntimeError(3251,"Native Decimal designer requires a valid detached table/default");
     table->appendDesignerDecimal(name,precision,scale,required,defaultSource);
+}
+void appendDesignerDecimalFieldToExisting(QSqlDatabase db,const QString& requested,const QString& name,int precision,int scale,bool required,const QString& defaultSource) {
+    auto workspace=workspaceState(db);workspace->check();
+    if(defaultSource.size()>255)throw VbaRuntimeError(3251,"Native Decimal default exceeds the designer limit");
+    QString table;for(const auto& candidate:nativeTableNames(db))if(candidate.compare(requested,Qt::CaseInsensitive)==0){if(!table.isEmpty())throw VbaRuntimeError(3251,"Decimal table name ambiguous");table=candidate;}
+    if(table.isEmpty())throw VbaRuntimeError(3265,"Decimal destination table unavailable");
+    auto owner=std::make_shared<DetachedTableState>();owner->db=db;owner->workspace=workspace;owner->name=table;owner->existing=std::make_shared<TableDefinition>(db,table);
+    auto field=std::make_shared<DetachedField>(owner,name,20,0);
+    field->designerDecimalShape_=QPair<int,int>{precision,scale};field->required_=required;field->default_=canonicalDecimalDefault(defaultSource,*field->designerDecimalShape_);
+    (void)field->definition();
+    mutateExistingTableField(db,table,VbaValue::reference(field),false);
 }
 QMap<QString,QPair<int,int>> nativeTableDecimalTypes(QSqlDatabase db,const QString& requested) {
     workspaceState(db)->check();QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(requested,Qt::CaseInsensitive)==0) {table=name;break;}if(table.isEmpty()) return {};

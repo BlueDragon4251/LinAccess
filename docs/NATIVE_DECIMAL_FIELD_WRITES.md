@@ -127,3 +127,36 @@ the copied next id and defaults independently. They compare the
 original raw selected values before and after each schema operation
 and after reopening. No broader Access 11 schema-oracle equivalence
 is asserted.
+
+
+## Add Decimal fields to existing native tables
+
+The existing-table desktop field editor now exposes Decimal with explicit
+precision and scale, shows the independently verified shape instead of
+fabricating a DAO Field.Size, and offers the native Required/default
+property controls. Text capacity, general validation-rule and numeric
+datatype-conversion controls stay separate.
+
+The designer-only native addition uses a validated detached field and
+the existing checked ALTER TABLE/savepoint/catalog path. A populated
+ordinary native table can add an exact encoded literal default (existing
+rows receive the native ADD COLUMN default), or add a nullable field
+without a default. Before committing, the old row identities and all
+previous field values are hashed and compared, all existing and added
+Decimal shapes are checked, and every new physical value is verified
+against the exact default or Null. Invalid precision/scale, incompatible
+Required without a default, disabled constraints, shadow catalogs or
+unproven ownership refuse without partial schema/catalog changes.
+Public DAO CreateField(dbDecimal) on an existing table remains
+unsupported for the same Access DAO compatibility reason.
+
+Tests execute the actual existing-table desktop dialog, reject an invalid
+shape, create a 28-place fractional field and verify its displayed shape,
+edit its Required/default through the dialog, preserve an old exact row,
+and confirm that only new rows receive the changed default. The native
+DAO/SQL regression also adds nullable and defaulted Decimal fields to a
+populated table, verifies existing-row byte identity and the independent
+AutoNumber frontier, rejects invalid additions, and checks reopening.
+The desktop operation is not a claim about exact Access 11 backfill
+semantics, arbitrary imported schema changes or unsupported type/shape
+migration.

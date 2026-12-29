@@ -4048,9 +4048,27 @@ void testNativeDesignerDecimal() {
     assert(nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes&&physical("DecimalDesignerCopy")==original&&physical("DecimalDesigner")==original);
     assert(q.exec("INSERT INTO DecimalDesignerCopy DEFAULT VALUES"));assert(q.exec("SELECT id,Wide,label FROM DecimalDesignerCopy ORDER BY id DESC LIMIT 1")&&q.next()&&q.value(0).toInt()==4&&qtFieldText(q.value(1),"DECIMAL_EXACT")=="-999999999999999999999999.9999"&&q.value(2).toString()=="new default");q.finish();
     assert(physical("DecimalDesigner")==original);
-    assert(q.exec("PRAGMA ignore_check_constraints=ON"));refuse([&]{(void)copyNativeTable(db,"DecimalDesigner","RefusedCopy");});assert(!db.tables().contains("RefusedCopy"));assert(q.exec("PRAGMA ignore_check_constraints=OFF"));
-    db.close();assert(db.open());installJetSqlFunctions(db);assert(nativeTableDecimalTypes(db,"DecimalDesigner")==shapes&&nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes);
-    assert(q.exec("SELECT count(*) FROM DecimalDesigner")&&q.next()&&q.value(0).toInt()==2);q.finish();assert(q.exec("SELECT count(*) FROM DecimalDesignerCopy")&&q.next()&&q.value(0).toInt()==3);q.finish();db.close();
+    assert(q.exec("PRAGMA ignore_check_constraints=ON"));refuse([&]{(void)copyNativeTable(db,"DecimalDesigner","RefusedCopy");});assert(!db.tables().contains("RefusedCopy"));
+    refuse([&]{appendDesignerDecimalFieldToExisting(db,"DecimalDesigner","Rejected",28,4,false,"1");});assert(q.exec("PRAGMA ignore_check_constraints=OFF"));
+    const auto columnCount=[&]{return db.record("DecimalDesigner").count();};
+    assert(columnCount()==4);
+    refuse([&]{appendDesignerDecimalFieldToExisting(db,"DecimalDesigner","Rejected",4,5,false);});
+    refuse([&]{appendDesignerDecimalFieldToExisting(db,"DecimalDesigner","Rejected",28,4,true);});
+    refuse([&]{appendDesignerDecimalFieldToExisting(db,"DecimalDesigner","Rejected",28,4,false,"1.00001");});
+    assert(columnCount()==4&&physical("DecimalDesigner")==original&&nativeTableDecimalTypes(db,"DecimalDesigner")==shapes);
+    auto existing=dao->member("TableDefs",{VbaValue::string("DecimalDesigner")}).object;
+    auto unsupported=existing->member("CreateField",{VbaValue::string("PublicDecimal"),VbaValue::integer(20)}).object;
+    refuse([&]{existing->member("Fields",{}).object->member("Append",{VbaValue::reference(unsupported)});});assert(columnCount()==4);
+    appendDesignerDecimalFieldToExisting(db,"DecimalDesigner","AddedExact",28,28,true,"0.0000000000000000000000000001");
+    appendDesignerDecimalFieldToExisting(db,"DecimalDesigner","AddedNullable",17,5,false);
+    auto afterShapes=shapes;afterShapes.insert("addedexact",{28,28});afterShapes.insert("addednullable",{17,5});
+    assert(columnCount()==6&&nativeTableDecimalTypes(db,"DecimalDesigner")==afterShapes&&physical("DecimalDesigner")==original);
+    assert(q.exec("SELECT AddedExact,AddedNullable FROM DecimalDesigner ORDER BY id"));
+    for(int i=0;i<2;++i)assert(q.next()&&qtFieldText(q.value(0),"DECIMAL_EXACT")=="0.0000000000000000000000000001"&&q.value(1).isNull());assert(!q.next());q.finish();
+    assert(q.exec("INSERT INTO DecimalDesigner DEFAULT VALUES"));assert(q.exec("SELECT id,AddedExact,AddedNullable FROM DecimalDesigner ORDER BY id DESC LIMIT 1")&&q.next()&&q.value(0).toInt()==4&&qtFieldText(q.value(1),"DECIMAL_EXACT")=="0.0000000000000000000000000001"&&q.value(2).isNull());q.finish();
+    assert(nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes);
+    db.close();assert(db.open());installJetSqlFunctions(db);assert(nativeTableDecimalTypes(db,"DecimalDesigner")==afterShapes&&nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes);
+    assert(q.exec("SELECT count(*) FROM DecimalDesigner")&&q.next()&&q.value(0).toInt()==3);q.finish();assert(q.exec("SELECT count(*) FROM DecimalDesignerCopy")&&q.next()&&q.value(0).toInt()==3);q.finish();db.close();
 }
 void testExactDecimalDataExchange() {
     using namespace linaccess;
