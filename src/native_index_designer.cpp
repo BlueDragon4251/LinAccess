@@ -24,7 +24,8 @@ void editNativeIndexes(QWidget* parent,QSqlDatabase database,const QString& tabl
     auto* options=new QHBoxLayout;
     auto* primary=new QCheckBox("Primärschlüssel",&dialog);primary->setObjectName("native-index-primary");options->addWidget(primary);
     auto* unique=new QCheckBox("Eindeutig",&dialog);unique->setObjectName("native-index-unique");options->addWidget(unique);QObject::connect(primary,&QCheckBox::toggled,&dialog,[unique](bool checked) {if(checked) unique->setChecked(true);unique->setEnabled(!checked);});
-    auto* required=new QCheckBox("Keine Nullwerte",&dialog);required->setObjectName("native-index-required");options->addWidget(required);layout->addLayout(options);
+    auto* required=new QCheckBox("Keine Nullwerte",&dialog);required->setObjectName("native-index-required");options->addWidget(required);
+    auto* ignoreNulls=new QCheckBox("Nullwerte ignorieren",&dialog);ignoreNulls->setObjectName("native-index-ignore-nulls");ignoreNulls->setToolTip("Ein einzelnes, aufsteigendes, nicht eindeutiges Feld; Null-Datensätze bleiben in der Tabelle.");options->addWidget(ignoreNulls);layout->addLayout(options);
     auto* grid=new QTableWidget(0,2,&dialog);grid->setObjectName("native-index-fields");grid->setHorizontalHeaderLabels({"Feld","Sortierung"});grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);layout->addWidget(grid);
     auto* rowButtons=new QHBoxLayout;
     auto* addField=new QPushButton("+ Indexfeld",&dialog);addField->setObjectName("native-index-add-field");rowButtons->addWidget(addField);
@@ -43,7 +44,7 @@ void editNativeIndexes(QWidget* parent,QSqlDatabase database,const QString& tabl
             const auto primary=index->member("Primary",{}).truthy(),isUnique=index->member("Unique",{}).truthy();
             QStringList columns;
             for(const auto& field:index->member("Fields",{}).object->enumerate()) columns.append(QString::fromStdString(field.object->member("Name",{}).asText())+(field.object->member("Attributes",{}).asNumber()==1 ? " ↓" : " ↑"));
-            entries.append({indexName,indexName+" — "+columns.join(", ")+(primary ? " (Primärschlüssel)" : isUnique ? " (eindeutig)" : ""),primary});
+            entries.append({indexName,indexName+" — "+columns.join(", ")+(primary ? " (Primärschlüssel)" : isUnique ? " (eindeutig)" : "")+(index->member("IgnoreNulls",{}).truthy()?" (ohne Nullwerte)":""),primary});
         }
         list->clear();for(const auto& entry:entries) {auto* item=new QListWidgetItem(entry.label,list);item->setData(Qt::UserRole,entry.name);item->setData(Qt::UserRole+1,entry.primary);}
         if(list->count()) list->setCurrentRow(0);
@@ -57,13 +58,19 @@ void editNativeIndexes(QWidget* parent,QSqlDatabase database,const QString& tabl
             catch(const VbaRuntimeError& error) {if(error.number!=3251) throw;}
         }
     } catch(const std::exception& error) {failure(error);return;}
+    const auto updateIgnore=[&] {
+        const auto* direction=grid->rowCount()==1?qobject_cast<QComboBox*>(grid->cellWidget(0,1)):nullptr;
+        const bool eligible=!primary->isChecked()&&!unique->isChecked()&&!required->isChecked()&&direction&&direction->currentIndex()==0;
+        if(!eligible)ignoreNulls->setChecked(false);ignoreNulls->setEnabled(eligible);
+    };
+    for(auto* option:{primary,unique,required})QObject::connect(option,&QCheckBox::toggled,&dialog,[&]{updateIgnore();});
     const auto addRow=[&] {
         if(grid->rowCount()>=10 || fields.isEmpty()) return;
         const auto row=grid->rowCount();grid->insertRow(row);auto* field=new QComboBox(grid);field->addItems(fields);grid->setCellWidget(row,0,field);
-        auto* direction=new QComboBox(grid);direction->addItems({"Aufsteigend","Absteigend"});grid->setCellWidget(row,1,direction);grid->setCurrentCell(row,0);
+        auto* direction=new QComboBox(grid);direction->addItems({"Aufsteigend","Absteigend"});grid->setCellWidget(row,1,direction);QObject::connect(direction,&QComboBox::currentIndexChanged,&dialog,[&]{updateIgnore();});grid->setCurrentCell(row,0);updateIgnore();
     };
     QObject::connect(addField,&QPushButton::clicked,&dialog,addRow);addRow();
-    QObject::connect(removeField,&QPushButton::clicked,&dialog,[&] {if(grid->currentRow()>=0) grid->removeRow(grid->currentRow());});
+    QObject::connect(removeField,&QPushButton::clicked,&dialog,[&] {if(grid->currentRow()>=0) grid->removeRow(grid->currentRow());updateIgnore();});
     bool catalogValid=true;
     QObject::connect(list,&QListWidget::currentRowChanged,&dialog,[&] {const auto* item=list->currentItem();remove->setEnabled(catalogValid && item);});
     remove->setEnabled(list->currentItem());
@@ -78,7 +85,7 @@ void editNativeIndexes(QWidget* parent,QSqlDatabase database,const QString& tabl
         if(!catalogValid) return;
         try {
             auto index=table->member("CreateIndex",{VbaValue::string(name->text().toStdString())}).object;
-            index->assign("Unique",VbaValue::logical(unique->isChecked()));index->assign("Required",VbaValue::logical(required->isChecked()));index->assign("Primary",VbaValue::logical(primary->isChecked()));
+            index->assign("Unique",VbaValue::logical(unique->isChecked()));index->assign("Required",VbaValue::logical(required->isChecked()));index->assign("Primary",VbaValue::logical(primary->isChecked()));index->assign("IgnoreNulls",VbaValue::logical(ignoreNulls->isChecked()));
             auto columns=index->member("Fields",{}).object;
             for(int row=0;row<grid->rowCount();++row) {
                 const auto fieldName=qobject_cast<QComboBox*>(grid->cellWidget(row,0))->currentText();

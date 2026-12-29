@@ -4862,6 +4862,59 @@ void testNativeNullableIndexSeek() {
     assert(sql.exec("SELECT COUNT(*),SUM(Payload) FROM NullableSeek")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==151);sql.finish();
 }
 
+void testNativeIgnoreNullsIndex() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-ignore-nulls-index");db.setDatabaseName(":memory:");assert(db.open());
+    const auto dao=makeDaoDatabase(db),tables=dao->member("TableDefs",{}).object,table=dao->member("CreateTableDef",{VbaValue::string("IgnoreRows")}).object;
+    for(const auto& [name,type]:std::vector<std::pair<const char*,int>>{{"ID",4},{"N",4},{"Label",10}}){auto f=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::integer(type==10?20:0)}).object;f->assign("Required",VbaValue::logical(std::string(name)=="ID"));if(type==10)f->assign("AllowZeroLength",VbaValue::logical(true));table->member("Fields",{}).object->member("Append",{VbaValue::reference(f)});}
+    auto primary=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;primary->assign("Primary",VbaValue::logical(true));primary->member("Fields",{}).object->member("Append",{primary->member("CreateField",{VbaValue::string("ID")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(primary)});
+    const auto builder=[&](const std::shared_ptr<VbaObject>& owner,const char* name,QStringList fields,bool unique=false,bool desc=false){auto i=owner->member("CreateIndex",{VbaValue::string(name)}).object;i->assign("IgnoreNulls",VbaValue::logical(true));i->assign("Unique",VbaValue::logical(unique));for(const auto& n:fields){auto f=i->member("CreateField",{VbaValue::string(n.toStdString())}).object;if(desc)f->assign("Attributes",VbaValue::longInteger(1));i->member("Fields",{}).object->member("Append",{VbaValue::reference(f)});}return i;};
+    const auto append=[&](const auto& owner,const auto& i){owner->member("Indexes",{}).object->member("Append",{VbaValue::reference(i)});};
+    auto n=builder(table,"ByN",{"N"});assert(n->member("IgnoreNulls",{}).truthy());append(table,n);tables->member("Append",{VbaValue::reference(table)});assert(n->member("IgnoreNulls",{}).truthy());
+    const auto current=[&](const char* name){return dao->member("TableDefs",{VbaValue::string(name)}).object;};
+    const auto index=[&](const char* name,const char* i){return current(name)->member("Indexes",{VbaValue::string(i)}).object;};
+    const auto fail=[](const auto& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual==expected);};
+    fail([&]{append(current("IgnoreRows"),builder(current("IgnoreRows"),"BadMulti",{"N","Label"}));},3251);
+    fail([&]{append(current("IgnoreRows"),builder(current("IgnoreRows"),"BadUnique",{"N"},true));},3251);
+    fail([&]{append(current("IgnoreRows"),builder(current("IgnoreRows"),"BadDesc",{"N"},false,true));},3251);
+    auto label=builder(current("IgnoreRows"),"ByLabel",{"Label"});append(current("IgnoreRows"),label);assert(label->member("IgnoreNulls",{}).truthy());
+    assert(current("IgnoreRows")->member("Indexes",{}).object->member("Count",{}).asNumber()==3);
+    QSqlQuery q(db);assert(q.exec("INSERT INTO IgnoreRows VALUES(1,NULL,'a'),(2,5,NULL),(3,-2,'z'),(4,5,'')"));q.finish();
+    const auto null=VbaValue{},eq=VbaValue::string("="),gt=VbaValue::string(">");
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("IgnoreRows"),VbaValue::integer(1)}).object;
+    rows->member("AddNew",{});rows->assignItem("ID",VbaValue::integer(5));rows->assignItem("Label",VbaValue::string("b"));rows->member("Update",{});const auto hidden=rows->member("LastModified",{});rows->assign("Bookmark",hidden);assert(rows->item("N").kind==VbaValue::Kind::Null);
+    assert(index("IgnoreRows","ByN")->member("DistinctCount",{}).asNumber()==2);assert(index("IgnoreRows","ByLabel")->member("DistinctCount",{}).asNumber()==4);
+    rows->assign("Index",VbaValue::string("ByN"));assert(rows->member("RecordCount",{}).asNumber()==3);rows->member("MoveFirst",{});assert(rows->item("ID").asNumber()==3);
+    rows->member("Seek",{eq,null});assert(rows->member("NoMatch",{}).truthy());rows->member("Seek",{gt,null});assert(!rows->member("NoMatch",{}).truthy()&&rows->item("ID").asNumber()==3);
+    fail([&]{rows->assign("Bookmark",hidden);},3159);
+    rows->member("Edit",{});rows->assignItem("N",null);fail([&]{rows->member("Update",{});},3251);rows->member("CancelUpdate",{});assert(rows->item("N").asNumber()==-2);
+    rows->member("AddNew",{});rows->assignItem("ID",VbaValue::integer(6));fail([&]{rows->member("Update",{});},3251);rows->member("CancelUpdate",{});
+    rows->assign("Index",VbaValue::string("ByLabel"));assert(rows->member("RecordCount",{}).asNumber()==4);rows->member("Seek",{eq,VbaValue::string("")});assert(rows->item("ID").asNumber()==4);
+    auto clone=rows->member("Clone",{}).object;clone->member("Seek",{eq,VbaValue::string("a")});assert(clone->item("ID").asNumber()==1&&rows->item("ID").asNumber()==4);clone->member("Close",{});
+    rows->assign("Index",VbaValue::string(""));assert(rows->member("RecordCount",{}).asNumber()==5);rows->assign("Bookmark",rows->member("LastModified",{}));assert(rows->item("ID").asNumber()==5);
+    rows->assign("Index",VbaValue::string("ByN"));rows->member("AddNew",{});rows->assignItem("ID",VbaValue::integer(6));rows->assignItem("N",VbaValue::integer(9));rows->member("Update",{});rows->member("Seek",{eq,VbaValue::integer(9)});assert(rows->item("ID").asNumber()==6);rows->member("Delete",{});rows->member("Close",{});
+    assert(q.exec("SELECT COUNT(*) FROM IgnoreRows INDEXED BY IgnoreRows_ByN WHERE N IS NOT NULL")&&q.next()&&q.value(0).toInt()==3);q.finish();
+    auto renamed=index("IgnoreRows","ByN");renamed->assign("Name",VbaValue::string("NWithoutNull"));assert(renamed->member("IgnoreNulls",{}).truthy());
+    updateNativeFieldProperties(db,"IgnoreRows","N",{{"DefaultValue",VbaValue::string("7")}});assert(index("IgnoreRows","NWithoutNull")->member("IgnoreNulls",{}).truthy());
+    assert(copyNativeTable(db,"IgnoreRows","IgnoreCopy")=="IgnoreCopy");assert(index("IgnoreCopy","NWithoutNull")->member("DistinctCount",{}).asNumber()==2);
+    current("IgnoreCopy")->assign("Name",VbaValue::string("IgnoreRenamed"));assert(index("IgnoreRenamed","NWithoutNull")->member("IgnoreNulls",{}).truthy());
+    assert(q.exec("SELECT COUNT(*) FROM IgnoreRenamed INDEXED BY IgnoreRenamed_NWithoutNull WHERE N IS NOT NULL")&&q.next()&&q.value(0).toInt()==3);q.finish();
+    // Partial predicate cannot be substituted with a superficially similar index.
+    assert(q.exec("DROP INDEX IgnoreRenamed_NWithoutNull"));q.finish();assert(q.exec("CREATE INDEX IgnoreRenamed_NWithoutNull ON IgnoreRenamed(N ASC) WHERE N>0"));q.finish();
+    fail([&]{(void)current("IgnoreRenamed")->member("Indexes",{}).object->member("Count",{});},3251);
+    assert(q.exec("DROP INDEX IgnoreRenamed_NWithoutNull"));q.finish();assert(q.exec(R"SQL(CREATE INDEX "IgnoreRenamed_NWithoutNull" ON "IgnoreRenamed" ("N" ASC) WHERE "N" IS NOT NULL)SQL"));q.finish();
+    current("IgnoreRenamed")->member("Indexes",{}).object->member("Delete",{VbaValue::string("NWithoutNull")});assert(current("IgnoreRenamed")->member("Indexes",{}).object->member("Count",{}).asNumber()==2);
+    assert(q.exec("SELECT COUNT(*) FROM IgnoreRenamed")&&q.next()&&q.value(0).toInt()==5);q.finish();
+    Host host(db);const auto result=executeVbaProcedure(R"VBA(Sub Run()
+Dim rs As DAO.Recordset
+Set rs=CurrentDb.OpenRecordset("IgnoreRows",dbOpenTable)
+rs.Index="NWithoutNull"
+rs.Seek ">",Null
+If rs.NoMatch Or rs!N<>-2 Then Err.Raise 5
+rs.Close
+End Sub)VBA","Run",host);assert(result.status==VbaExecutionStatus::Completed);
+}
+
 void testNativeNullableScalarIndexSeek() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-nullable-scalar-seek");db.setDatabaseName(":memory:");assert(db.open());
@@ -5816,6 +5869,7 @@ int main(int argc, char** argv) {
     testNativeConstraintIndexRename();
     testNativeNullableIndexSeek();
     testNativeNullableScalarIndexSeek();
+    testNativeIgnoreNullsIndex();
     testNativeDecimalIndexSeek();
     testNativeDecimalRelations();
     testNativeTextIndexSeek();

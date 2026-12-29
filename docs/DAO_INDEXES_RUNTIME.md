@@ -197,3 +197,31 @@ notes that Jet statistics can be stale after deletions or rollback; LinAccess
 reports actual native cardinality rather than recreating stale values or
 inventing original source statistics. Unknown/partial/collated/IgnoreNulls
 indices still refuse under the existing catalog proof.
+
+## Native single-field IgnoreNulls indexes
+
+The detached DAO Index IgnoreNulls property and native index dialog now create
+an actual SQLite partial index for an owned nullable Byte/Integer/Long or
+Short Text field. The supported index is nonunique, ascending and has exactly
+one field: the physical predicate is precisely `field IS NOT NULL`. A null row
+remains stored in the table. The catalog matches index identity, field/order,
+partial flag and exact predicate; an arbitrary partial index is not accepted.
+The ordinary index lifecycle (create, delete, rename, table schema rebuild,
+copy and table rename) retains the predicate. DistinctCount excludes Null.
+
+Selecting that index on a table-type DAO recordset excludes Null rows from
+navigation/Seek; clearing Index restores the full table. Same-recordset
+bookmark tokens of previously observed excluded rows survive index selection
+when the underlying row still exists. Setting a selected IgnoreNulls key to
+Null and saving is explicitly refused before writing; clear the index first.
+Non-Null inserts and edits are supported. Multi-column, unique, required,
+descending, imported and ambiguous partial indexes remain outside this slice,
+as do exact original Access 11.0 cursor edge-case comparisons.
+
+Microsoft's [DAO IgnoreNulls single-field example](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/index-ignorenulls-property-dao)
+shows that selecting an index with IgnoreNulls enabled omits the Null-keyed
+record without deleting it. Tests cover table membership vs index membership,
+Seek, hidden bookmark recovery, actual writes and rejection before a Null-key
+write, physical partial indexes and predicate substitution refusal, native
+metadata/lifecycle and the real desktop index-creation dialog. No new CTest or
+catalog ID; F121/F054 remain broad requirements.

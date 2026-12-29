@@ -927,7 +927,7 @@ QMap<QString,QVariant> literalDefaultValues(QSqlDatabase db,const QVector<TableS
     for(int i=0;i<keys.size();++i) {auto value=values.value(i);for(const auto& field:columns) if(field.name.toCaseFolded()==keys[i] && (field.type=="SINGLE_REAL" || field.type.contains("DATE",Qt::CaseInsensitive))) {value=sqlFieldValue(fromSql(value),field.type);break;}result.insert(keys[i],value);}
     return result;
 }
-struct NativeRecordsetIndex {QString name;QStringList fields,types;QVector<bool> descending,nullable;QVector<int> textSizes;QVector<QPair<int,int>> decimalShapes;bool operator==(const NativeRecordsetIndex&) const=default;};
+struct NativeRecordsetIndex {QString name;QStringList fields,types;QVector<bool> descending,nullable;QVector<int> textSizes;QVector<QPair<int,int>> decimalShapes;bool ignoreNulls{};bool operator==(const NativeRecordsetIndex&) const=default;};
 void verifyRecordsetIndexCell(const NativeRecordsetIndex& index,int field,const QVariant& value) {
     if(value.isNull()){if(!index.nullable.value(field))throw VbaRuntimeError(3251,"DAO: Unexpected Null in a required Seek index field");return;}
     const auto type=index.types[field];const int textSize=index.textSizes.value(field);
@@ -989,7 +989,7 @@ struct RecordsetData {
     QMap<QString,bool> requiredFields,allowZeroLengthFields;
     QVector<QVariantList> rows;
     QVector<QVariant> ids;
-    QVector<quint64> bookmarks;
+    QVector<quint64> bookmarks;QMap<qlonglong,quint64> ignoredBookmarks;
     // Native dynaset/snapshot population is separate from backing rows.
     // Shared bookmark tokens retain the observed count across cursor clones,
     // successful edits and reordering after a mutation.
@@ -2138,6 +2138,7 @@ private:
         QMap<qlonglong,quint64> previousTokens;
         QMap<Recordset*,QVariant> previousRows;
         if (!invalidate && table_) {
+            previousTokens=data_->ignoredBookmarks;
             for (qsizetype i=0;i<data_->ids.size();++i) previousTokens.insert(data_->ids[i].toLongLong(),data_->bookmarks[i]);
             for (auto* cursor:data_->cursors)
                 if (!cursor->deleted_ && cursor->position_>=0 && cursor->position_<data_->ids.size()) previousRows.insert(cursor,data_->ids[cursor->position_]);
@@ -2221,7 +2222,9 @@ private:
         data_->rowIdentity=physicalRowIdentity(db_,source_);std::optional<NativeRecordsetIndex> selected;QString order;if(!indexName_.isEmpty()) {selected=checkedRecordsetIndex(db_,source_,indexName_);QStringList terms;for(int field=0;field<selected->fields.size();++field) terms.append(quote(selected->fields[field])+(selected->textSizes.value(field)>0?" COLLATE BINARY":"")+(selected->descending[field] ? " DESC" : " ASC"));terms.append(data_->rowIdentity+" ASC");order=" ORDER BY "+terms.join(',');}
         if(indexName_.isEmpty() && !queryOrdering_.isEmpty()) {auto terms=queryOrdering_;terms.append(data_->rowIdentity+" ASC");order=" ORDER BY "+terms.join(',');}
         QStringList selection;for(int i=0;i<queryProjection_.size();++i) selection.append(quote(queryProjection_[i])+" AS "+quote(queryOutputNames_[i]));
-        exec(query,"SELECT "+data_->rowIdentity+","+(queryBased_ ? selection.join(',') : QString("*"))+" FROM main." + quote(source_)+(queryWhere_.isEmpty() ? QString{} : " WHERE ("+queryWhere_+")")+order);data_->selectedIndex=std::move(selected);
+        QStringList predicates;if(!queryWhere_.isEmpty())predicates.append("("+queryWhere_+")");
+        if(selected&&selected->ignoreNulls)predicates.append(quote(selected->fields.front())+" IS NOT NULL");
+        exec(query,"SELECT "+data_->rowIdentity+","+(queryBased_ ? selection.join(',') : QString("*"))+" FROM main."+quote(source_)+(predicates.isEmpty()?QString{}:" WHERE "+predicates.join(" AND "))+order);data_->selectedIndex=std::move(selected);
         const int offset = table_ ? 1 : 0;
         data_->columns.clear(); data_->rows.clear(); data_->ids.clear(); position_ = 0;
         const int end = query.record().count();
@@ -2237,7 +2240,15 @@ private:
             if(data_->selectedIndex)for(int field=0;field<indexColumns.size();++field)verifyRecordsetIndexCell(*data_->selectedIndex,field,row.value(indexColumns[field]));
             data_->rows.append(row);
         }
-        if (query.lastError().isValid()) queryFailure(query);
+        if (query.lastError().isValid()) queryFailure(query);query.finish();
+        data_->ignoredBookmarks.clear();
+        if(!invalidate && data_->selectedIndex && data_->selectedIndex->ignoreNulls && !previousTokens.isEmpty()) {
+            // Preserve bookmarks only for previous physical rows that still
+            // exist but were excluded by the current index predicate.
+            if(!query.exec("SELECT "+data_->rowIdentity+" FROM main."+quote(source_)+" WHERE "+quote(data_->selectedIndex->fields.front())+" IS NULL"))queryFailure(query);
+            qint64 count=0;while(query.next()) {if(++count>100000)throw VbaRuntimeError(3251,"DAO: Excluded index row bound exceeded");const auto id=query.value(0).toLongLong();if(previousTokens.contains(id))data_->ignoredBookmarks.insert(id,previousTokens.value(id));}
+            if(query.lastError().isValid())queryFailure(query);query.finish();
+        }
         if(!invalidate && recordsetType_==2 && !original.ids.isEmpty()) {
             QHash<qlonglong,qsizetype> positions;
             for(qsizetype i=0;i<data_->ids.size();++i) positions.insert(data_->ids[i].toLongLong(),i);
@@ -2258,6 +2269,8 @@ private:
         require(!closed_ && !readOnly_ && mode_ != Mode::Browse, "DAO: No editable record buffer");
         checkPhysicalSource();
         const bool adding = mode_ == Mode::Add;
+        if(data_->selectedIndex && data_->selectedIndex->ignoreNulls && pending_.value(column(data_->selectedIndex->fields.front())).isNull())
+            throw VbaRuntimeError(3251,"DAO: Clear IgnoreNulls Index before saving a Null index key");
         if(!adding) {
             current();
             if(!editObservation_ || editObservation_->token!=data_->bookmarks[position_] || editObservation_->id!=data_->ids[position_])
@@ -3100,6 +3113,18 @@ std::shared_ptr<VbaObject> QueryDefinition::fields() {
     }
     return collection;
 }
+// Only ordinary, single ascending fields have an unambiguous bounded
+// IgnoreNulls contract. Never reinterpret an imported logical index or a
+// multi-column/unique/required combination as a partial native index.
+void validateIgnoreNullsShape(const AccessSourceIndex& index) {
+    if((index.flags&2) && (index.kind!=0 || index.flags!=2 || index.columns.size()!=1 || index.descending.size()!=1 || index.descending.front()))
+        throw VbaRuntimeError(3251,"DAO: IgnoreNulls requires one ascending ordinary nonunique index field");
+}
+QString nativeSecondaryIndexSql(const QString& table,const AccessSourceIndex& index,bool qualified=true) {
+    validateIgnoreNullsShape(index);
+    QStringList fields;for(int i=0;i<index.columns.size();++i)fields.append(quote(index.columns[i])+(index.descending[i]?" DESC":" ASC"));
+    return QString("CREATE ")+((index.flags&1)?"UNIQUE ":"")+"INDEX "+(qualified?"main.":"")+quote(table+"_"+index.name)+" ON "+quote(table)+" ("+fields.join(',')+")"+((index.flags&2)?" WHERE "+quote(index.columns.front())+" IS NOT NULL":QString{});
+}
 struct NativeIndexData {
     AccessSourceIndex source;
     QByteArray definition;
@@ -3128,13 +3153,12 @@ QVector<NativeIndexData> readNativeIndexCatalog(QSqlDatabase db,const QString& t
     QVector<AccessSourceIndex> source;
     try { source=checkedAccessSourceIndexes(definition,columns); }
     catch(const std::exception&) { throw VbaRuntimeError(3251,"DAO: Original index definitions cannot be verified"); }
-    struct Actual { QString name,origin; bool unique{}; QStringList columns; QVector<bool> descending; };
+    struct Actual { QString name,origin; bool unique{},partial{}; QStringList columns; QVector<bool> descending; };
     QVector<Actual> actual;
     if(!query.exec("PRAGMA main.index_list("+quote(table)+")")) queryFailure(query);
     while(query.next()) {
         if(actual.size()>=4096) throw VbaRuntimeError(3251,"DAO: Index catalog bound exceeded");
-        if(query.value(4).toBool()) throw VbaRuntimeError(3251,"DAO: Partial indexes are unsupported");
-        Actual index; index.name=query.value(1).toString(); index.unique=query.value(2).toBool(); index.origin=query.value(3).toString();
+        Actual index; index.name=query.value(1).toString(); index.unique=query.value(2).toBool(); index.origin=query.value(3).toString();index.partial=query.value(4).toBool();
         QSqlQuery fields(db); if(!fields.exec("PRAGMA main.index_xinfo("+quote(index.name)+")")) queryFailure(fields);
         while(fields.next()) if(fields.value(5).toBool()) {
             if(fields.value(1).toInt()<0 || fields.value(4).toString()!="BINARY") throw VbaRuntimeError(3251,"DAO: Expression/collated index metadata unsupported");
@@ -3144,18 +3168,31 @@ QVector<NativeIndexData> readNativeIndexCatalog(QSqlDatabase db,const QString& t
     }
     QVector<NativeIndexData> result; int primaryCount=0;
     for(const auto& index:source) {
-        if(index.kind==2 || (index.flags&~(128|8|2|1)) || (index.flags&2)) throw VbaRuntimeError(3251,"DAO: Logical/unknown/IgnoreNulls index semantics unsupported");
+        if(index.kind==2 || (index.flags&~(128|8|2|1))) throw VbaRuntimeError(3251,"DAO: Logical/unknown index semantics unsupported");
+        validateIgnoreNullsShape(index);
+        if(index.flags&2) {
+            const auto schema=readTableSchemaColumns(db,table);bool owned=false;
+            for(const auto& field:schema)if(field.name==index.columns.front())owned=field.nativeAttributes.has_value()&&field.required.has_value()&&!*field.required&&!required.value(field.name)&&((field.sourceType>=2&&field.sourceType<=4)||field.sourceType==10);
+            if(!owned)throw VbaRuntimeError(3251,"DAO: IgnoreNulls requires an owned nullable integral or Short Text field");
+        }
         if(index.flags&8) for(const auto& field:index.columns) if(!required.value(field)) throw VbaRuntimeError(3251,"DAO: Required index constraint is unproven");
         int found=-1;
         if(index.kind==1) { ++primaryCount; if(index.columns!=primary) throw VbaRuntimeError(3251,"DAO: Original primary key does not match table"); }
         for(int i=0;i<actual.size();++i) {
             const auto& native=actual[i];
             const bool identity=index.kind==1 ? native.origin=="pk" : native.origin=="c" && native.name==table+"_"+index.name;
-            if(identity && native.unique==((index.flags&1)!=0) && native.columns==index.columns && native.descending==index.descending) {
+            if(identity && native.unique==((index.flags&1)!=0) && native.partial==((index.flags&2)!=0) && native.columns==index.columns && native.descending==index.descending) {
                 if(found>=0) throw VbaRuntimeError(3251,"DAO: Native index identity ambiguous"); found=i;
             }
         }
-        if(found>=0) actual.removeAt(found);
+        if(found>=0) {
+            if(index.flags&2) {
+                QSqlQuery ddl(db);ddl.prepare("SELECT sql FROM main.sqlite_schema WHERE type='index' AND name=? AND tbl_name=?");ddl.addBindValue(actual[found].name);ddl.addBindValue(table);
+                if(!ddl.exec()||!ddl.next())queryFailure(ddl);
+                const auto sql=ddl.value(0).toString();if(ddl.next()||!equivalentNativeSchemaSql(sql,nativeSecondaryIndexSql(table,index,false)))throw VbaRuntimeError(3251,"DAO: IgnoreNulls physical predicate is not proven");
+            }
+            actual.removeAt(found);
+        }
         else if(!(index.kind==1 && index.columns.size()==1 && !index.descending[0] && types.value(index.columns[0]).compare("INTEGER",Qt::CaseInsensitive)==0))
             throw VbaRuntimeError(3251,"DAO: Original index does not match native constraint");
         result.append({index,definition});
@@ -3165,7 +3202,7 @@ QVector<NativeIndexData> readNativeIndexCatalog(QSqlDatabase db,const QString& t
 }
 NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source,const QString& requested) {
     QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(source,Qt::CaseInsensitive)==0) {table=name;break;}if(table.isEmpty()) throw VbaRuntimeError(3251,"DAO: Index requires a physical main table");std::optional<AccessSourceIndex> selected;for(const auto& index:readNativeIndexCatalog(db,table)) if(index.source.name.compare(requested,Qt::CaseInsensitive)==0) selected=index.source;if(!selected) throw VbaRuntimeError(3265,"DAO: Index not found");const auto schema=readTableSchemaColumns(db,table);QSet<QString> required;QMap<QString,QString> declarations;QSqlQuery columns(db);if(!columns.exec("PRAGMA main.table_info("+quote(table)+")")) queryFailure(columns);while(columns.next()) {const auto name=columns.value(1).toString();if(columns.value(3).toBool()) required.insert(name.toCaseFolded());declarations.insert(name.toCaseFolded(),columns.value(2).toString().trimmed().toUpper());}
-    NativeRecordsetIndex result{selected->name,selected->columns,{},selected->descending,{},{},{}};
+    NativeRecordsetIndex result{selected->name,selected->columns,{},selected->descending,{},{},{},static_cast<bool>(selected->flags&2)};
     std::optional<QMap<QString,QPair<int,int>>> decimalShapes;
     QString tableSql;const auto ensureTableSql=[&]{if(!tableSql.isEmpty())return;QSqlQuery ddl(db);ddl.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");ddl.addBindValue(table);if(!ddl.exec())queryFailure(ddl);if(ddl.next())tableSql=ddl.value(0).toString();};
     for(const auto& name:selected->columns) {
@@ -3185,7 +3222,7 @@ NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source
             // New scalar types must use the same intrinsic checked storage
             // as explicitly authored fields and fully promoted make-tables.
             const bool scalar=field->sourceType>=5&&field->sourceType<=8;
-            if(selected->kind!=0||(selected->flags&(1|2|8))||selected->descending.contains(true)||
+            if(selected->kind!=0||(selected->flags&(1|8))||selected->descending.contains(true)||
                !field->nativeAttributes||!field->required.has_value()||*field->required||(!integral&&!text&&!decimal&&!scalar))
                 throw VbaRuntimeError(3251,"DAO: Nullable Index requires an owned ascending nonunique checked scalar, Short Text or exact Decimal field");
             if(scalar) {
@@ -3243,7 +3280,7 @@ NativeRecordsetIndex checkedRecordsetIndex(QSqlDatabase db,const QString& source
 }
 using NativeIndexReader=std::function<QVector<NativeIndexData>()>;
 bool nativeIndexNameWritable(const AccessSourceIndex& index) {
-    return (index.flags&~(1|8))==0&&(index.kind==0||(index.kind==1&&(index.flags&1)));
+    return (index.flags&~(1|8|2))==0&&(index.kind==0||(index.kind==1&&(index.flags&1)));
 }
 std::pair<NativeIndexReader,NativeIndexData> renameNativeIndex(QSqlDatabase db,const QString& table,const NativeIndexData& expected,const QString& renamed);
 // A named Property is a live view of its owner. Reuse the owner's generation,
@@ -3386,9 +3423,9 @@ public:
         if(key=="distinctcount") {
             // Live native cardinality of the verified physical key tuple, not
             // a guessed/stale original Jet index-statistics value.
-            if(!db_.isOpen() || data_.source.columns.isEmpty() || (data_.source.flags&2))throw VbaRuntimeError(3251,"DAO: Index cardinality unavailable");
+            if(!db_.isOpen() || data_.source.columns.isEmpty())throw VbaRuntimeError(3251,"DAO: Index cardinality unavailable");
             QStringList columns;for(const auto& field:data_.source.columns)columns.append(quote(field)+" COLLATE BINARY");
-            SqliteExecutionBudget budget(db_);QSqlQuery count(db_);if(!count.exec("SELECT COUNT(*) FROM (SELECT DISTINCT "+columns.join(',')+" FROM main."+quote(table_)+")") || !count.next())queryFailure(count);
+            SqliteExecutionBudget budget(db_);QSqlQuery count(db_);if(!count.exec("SELECT COUNT(*) FROM (SELECT DISTINCT "+columns.join(',')+" FROM main."+quote(table_)+((data_.source.flags&2)?" WHERE "+quote(data_.source.columns.front())+" IS NOT NULL":QString{})+")") || !count.next())queryFailure(count);
             const auto result=longCount(count.value(0).toLongLong());count.finish();check();return result;
         }
         throw VbaRuntimeError(3251,"DAO: Index property unsupported");
@@ -4006,7 +4043,7 @@ public:
         if(key=="primary") return VbaValue::logical(state_->data.kind==1);
         if(key=="unique") return VbaValue::logical(state_->data.flags&1);
         if(key=="required") return VbaValue::logical(state_->data.flags&8);
-        if(key=="ignorenulls") return VbaValue::logical(false);
+        if(key=="ignorenulls") return VbaValue::logical(state_->data.flags&2);
         throw VbaRuntimeError(3251,"DAO: Index member unsupported");
     }
     void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
@@ -4023,7 +4060,7 @@ public:
         if(key=="primary") {state_->data.kind=enabled ? 1 : 0;if(enabled) state_->data.flags|=1;return;}
         if(key=="unique") {if(!enabled && state_->data.kind==1) throw VbaRuntimeError(3251,"DAO: Primary index must be unique");state_->data.flags=enabled ? state_->data.flags|1 : state_->data.flags&~1;return;}
         if(key=="required") {state_->data.flags=enabled ? state_->data.flags|8 : state_->data.flags&~8;return;}
-        if(key=="ignorenulls" && !enabled) return;
+        if(key=="ignorenulls") {state_->data.flags=enabled?state_->data.flags|2:state_->data.flags&~2;return;}
         throw VbaRuntimeError(3251,"DAO: Index option unsupported");
     }
     std::shared_ptr<DetachedIndexState> state_;std::shared_ptr<DetachedIndexFields> fields_;
@@ -4119,7 +4156,7 @@ public:
                 data.columns.append(canonical);data.descending.append(indexField->descending_);
                 if(data.kind==1 || (data.flags&8)) requiredColumns.insert(canonical.toCaseFolded());
             }
-            indexes.append(data);
+            validateIgnoreNullsShape(data);indexes.append(data);
         }
         QStringList definitions;QSet<QString> names;QMap<QString,QString> decimalPhysicalDefinitions;
         for(const auto& field:fields_->fields_) {
@@ -4152,7 +4189,7 @@ public:
         for(int position=0;position<indexes.size();++position) {
             const auto& index=indexes[position];QStringList columns;QJsonArray entries;
             for(int i=0;i<index.columns.size();++i) {columns.append(quote(index.columns[i])+(index.descending[i] ? " DESC" : " ASC"));entries.append(QJsonObject{{"name",index.columns[i]},{"descending",index.descending[i]}});}
-            if(index.kind!=1 && !query.exec(QString("CREATE ")+((index.flags&1) ? "UNIQUE " : "")+"INDEX "+quote(name+"_"+index.name)+" ON "+quote(name)+" ("+columns.join(',')+")")) queryFailure(query);
+            if(index.kind!=1 && !query.exec(nativeSecondaryIndexSql(name,index))) queryFailure(query);
             indexMetadata.append(QJsonObject{{"name",index.name},{"kind",index.kind},{"flags",index.flags},{"fields",entries}});
         }
         const auto indexDefinition=QJsonDocument(QJsonObject{{"version",1},{"source_table",name},{"columns",indexColumns},{"indexes",indexMetadata}}).toJson(QJsonDocument::Compact);
@@ -4394,7 +4431,7 @@ void mutateExistingTableIndex(QSqlDatabase db,const QString& table,const VbaValu
             definition.columns.append(canonical);definition.descending.append(field->descending_);
             expressions.append(quote(canonical)+(field->descending_ ? " DESC" : " ASC"));
         }
-        if(!query.exec(QString("CREATE ")+((definition.flags&1) ? "UNIQUE " : "")+"INDEX main."+quote(table+"_"+definition.name)+" ON "+quote(table)+" ("+expressions.join(',')+")")) queryFailure(query);
+        if(!query.exec(nativeSecondaryIndexSql(table,definition))) queryFailure(query);
         definitions.append(definition);
     }
     QJsonArray entries,names;for(const auto& column:columnNames) names.append(column);
@@ -4927,7 +4964,7 @@ bool mutateNativeSchemaIndex(QSqlDatabase db,const QString& table,const VbaValue
             if(canonical.isEmpty()) throw VbaRuntimeError(3265,"DAO: Schema index field missing");if(type<=0 || type==11 || type==12 || type==15) throw VbaRuntimeError(3251,"DAO: Schema index field type unsupported");
             if(seen.contains(canonical.toCaseFolded())) throw VbaRuntimeError(3191,"DAO: Duplicate schema index field");seen.insert(canonical.toCaseFolded());added.columns.append(canonical);added.descending.append(field->descending_);
         }
-        if(added.kind==1) added.flags|=1;definitions.append(added);
+        if(added.kind==1) added.flags|=1;validateIgnoreNullsShape(added);definitions.append(added);
     }
     query.prepare("SELECT definition FROM main._la_access_indexes WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);if(!query.exec() || !query.next()) throw VbaRuntimeError(3251,"DAO: Schema index metadata unavailable");const auto previous=query.value(0);if(query.next()) throw VbaRuntimeError(3251,"DAO: Schema index metadata ambiguous");query.finish();
     QJsonArray entries,columnNames;for(const auto& name:names) columnNames.append(name);
@@ -4935,7 +4972,7 @@ bool mutateNativeSchemaIndex(QSqlDatabase db,const QString& table,const VbaValue
     const auto encoded=QJsonDocument(QJsonObject{{"version",1},{"source_table",table},{"columns",columnNames},{"indexes",entries}}).toJson(QJsonDocument::Compact);(void)checkedAccessSourceIndexes(encoded,names);
     if(workspace->tableFieldRevisions.value(table.toCaseFolded())==std::numeric_limits<quint64>::max()) throw VbaRuntimeError(6,"DAO: Field schema revision overflow");
     rebuildNativeRelationTable(db,table,relations,relations,{},definitions);
-    if(builder && added.kind!=1) {QStringList fields;for(int i=0;i<added.columns.size();++i) fields.append(quote(added.columns[i])+(added.descending[i] ? " DESC" : " ASC"));if(!query.exec(QString("CREATE ")+((added.flags&1) ? "UNIQUE " : "")+"INDEX main."+quote(table+"_"+added.name)+" ON "+quote(table)+" ("+fields.join(',')+")")) queryFailure(query);}
+    if(builder && added.kind!=1) {QStringList fields;for(int i=0;i<added.columns.size();++i) fields.append(quote(added.columns[i])+(added.descending[i] ? " DESC" : " ASC"));if(!query.exec(nativeSecondaryIndexSql(table,added))) queryFailure(query);}
     query.prepare("UPDATE main._la_access_indexes SET definition=? WHERE table_name=? COLLATE NOCASE AND definition=?");query.addBindValue(QString::fromUtf8(encoded));query.addBindValue(table);query.addBindValue(previous);if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"DAO: Schema index metadata changed during write");
     (void)readNativeIndexCatalog(db,table);(void)readTableSchemaColumns(db,table);(void)catalog->read(table);
     std::shared_ptr<TableDefinition> attached;std::shared_ptr<VbaObject> binding;if(builder) {attached=std::make_shared<TableDefinition>(db,table);binding=attached->member("Indexes",{VbaValue::string(added.name.toStdString())}).object;}
@@ -5008,7 +5045,7 @@ std::pair<NativeIndexReader,NativeIndexData> renameNativeIndex(QSqlDatabase db,c
     if(!primary){
         QStringList fields;for(int i=0;i<expected.source.columns.size();++i)fields.append(quote(expected.source.columns[i])+(expected.source.descending[i]?" DESC":" ASC"));
         if(!query.exec("DROP INDEX main."+quote(table+"_"+expected.source.name))||
-           !query.exec(QString("CREATE ")+((expected.source.flags&1)?"UNIQUE ":"")+"INDEX main."+quote(table+"_"+renamed)+" ON "+quote(table)+" ("+fields.join(',')+")"))queryFailure(query);
+           !query.exec(nativeSecondaryIndexSql(table,wanted[position].source)))queryFailure(query);
     }
     query.prepare("UPDATE main._la_access_indexes SET definition=? WHERE table_name=? COLLATE NOCASE AND CAST(definition AS TEXT)=?");
     query.addBindValue(QString::fromUtf8(encoded));query.addBindValue(table);query.addBindValue(QString::fromUtf8(expected.definition));
@@ -5045,7 +5082,7 @@ quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QSt
     if(!query.exec("ALTER TABLE main."+quote(table)+" RENAME TO "+quote(renamed))) queryFailure(query);
     for(const auto& item:indexes) if(item.source.kind!=1) {
         const auto& index=item.source;QStringList fields;for(int i=0;i<index.columns.size();++i) fields.append(quote(index.columns[i])+(index.descending[i] ? " DESC" : " ASC"));
-        if(!query.exec("DROP INDEX main."+quote(table+"_"+index.name)) || !query.exec(QString("CREATE ")+((index.flags&1) ? "UNIQUE " : "")+"INDEX main."+quote(renamed+"_"+index.name)+" ON "+quote(renamed)+" ("+fields.join(',')+")")) queryFailure(query);
+        if(!query.exec("DROP INDEX main."+quote(table+"_"+index.name)) || !query.exec(nativeSecondaryIndexSql(renamed,index))) queryFailure(query);
     }
     for(const auto& storage:{QString("_la_table_schema"),QString("_la_counter32_sequences"),QString("_la_counter32_steps"),QString("_la_counter_sequences"),QString("_la_table_validation")}) if(db.tables().contains(storage)) {
         query.prepare("UPDATE main."+quote(storage)+" SET table_name=? WHERE table_name=? COLLATE NOCASE");query.addBindValue(renamed);query.addBindValue(table);if(!query.exec()) queryFailure(query);if(storage=="_la_table_schema" && query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"DAO: Native table declaration changed during rename");
@@ -5818,7 +5855,7 @@ QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& 
     rebuildNativeRelationTable(db,table,{},{},{},{},destination,{},{},destination);
     for(const auto& item:indexes) if(item.source.kind!=1) {
         const auto& index=item.source;QStringList keys;for(int i=0;i<index.columns.size();++i) keys.append(quote(index.columns[i])+(index.descending[i] ? " DESC" : " ASC"));
-        if(!query.exec(QString("CREATE ")+((index.flags&1) ? "UNIQUE " : "")+"INDEX main."+quote(destination+"_"+index.name)+" ON "+quote(destination)+" ("+keys.join(',')+")")) queryFailure(query);
+        if(!query.exec(nativeSecondaryIndexSql(destination,index))) queryFailure(query);
     }
     for(const auto& pair:QList<QPair<QString,QString>>{{"_la_table_schema",fields},{"_la_access_indexes",indexDefinition}}) {
         query.prepare("INSERT INTO main."+quote(pair.first)+"(table_name,definition) VALUES(?,?)");query.addBindValue(destination);query.addBindValue(pair.second);if(!query.exec()) queryFailure(query);
