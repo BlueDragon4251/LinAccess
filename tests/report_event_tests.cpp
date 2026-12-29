@@ -4,6 +4,8 @@
 #include "native_macro_storage.hpp"
 #include "native_report_grouping.hpp"
 #include "native_report_metadata.hpp"
+#include "native_report_embedded_raster.hpp"
+#include <QtEndian>
 #include <QJsonDocument>
 #include "native_report_group_designer.hpp"
 #include <QTableWidget>
@@ -113,6 +115,34 @@ End
         auto pagebreak=edge;pagebreak.replace("Begin Line\n", "Begin PageBreak\nName =\"HardBreak\"\nTop =900\nEnd\nBegin Line\n");
         AccessFormPreview limited("Page break not implemented",pagebreak,{},db);
         assert(!limited.exportReportPdf(invalidPdf)&&limited.property("la_report_output_error").toString().contains("ReportPageBreak")&&limited.close());
+    }
+    {
+        // Independent, tiny synthetic classic EMF raster: four distinct
+        // colors with bottom-up 24-bit rows and two bytes of row padding.
+        QByteArray emf(108,'\0');
+        const auto put=[](QByteArray& data,int at,quint32 value){qToLittleEndian(value,reinterpret_cast<uchar*>(data.data()+at));};
+        put(emf,0,1);put(emf,4,108);put(emf,16,1);put(emf,20,1);put(emf,40,0x464d4520);put(emf,44,0x10000);put(emf,52,8);
+        const auto append=[&](quint32 type,std::initializer_list<quint32> values){QByteArray rec(8+4*values.size(),'\0');put(rec,0,type);put(rec,4,rec.size());int pos=8;for(const auto v:values){put(rec,pos,v);pos+=4;}emf+=rec;};
+        append(17,{8});append(11,{2,2});append(9,{2,2});append(10,{0,0});append(21,{3});
+        QByteArray transfer(136,'\0');put(transfer,0,81);put(transfer,4,136);put(transfer,16,1);put(transfer,20,1);put(transfer,40,2);put(transfer,44,2);put(transfer,48,80);put(transfer,52,40);put(transfer,56,120);put(transfer,60,16);put(transfer,68,0x00cc0020);put(transfer,72,2);put(transfer,76,2);put(transfer,80,40);put(transfer,84,2);put(transfer,88,2);put(transfer,92,0x00180001);put(transfer,100,16);
+        transfer.replace(120,16,QByteArray::fromHex("ff000000ffff00000000ff00ff000000"));emf+=transfer;
+        append(14,{0,16,20});put(emf,48,emf.size());QByteArray picture(8,'\0');put(picture,0,14);picture+=emf;
+        const auto sourceFor=[](const QByteArray& picture){
+            QByteArray source="Begin Report\nWidth =3000\nRecordSource =\"ranked\"\nBegin Section\nHeight =1500\nBegin Image\nName =\"RasterFixture\"\nWidth =1500\nHeight =1500\nSizeMode =1\nPictureData = Begin\n";
+            for(int at=0;at<picture.size();at+=32)source+="0x"+picture.mid(at,32).toHex()+",\n";
+            return source+"End\nEnd\nEnd\nEnd\n";
+        };
+        const auto imageSource=sourceFor(picture);const auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(imageSource));assert(layout.controls.size()==1&&layout.controls.front().embeddedPicture==picture);
+        const auto raster=linaccess::decodeNativeReportEmbeddedRaster(layout.controls.front());assert(raster.size()==QSize(2,2));
+        assert(raster.pixelColor(0,0)==QColor(Qt::red)&&raster.pixelColor(1,0)==QColor(Qt::green)&&raster.pixelColor(0,1)==QColor(Qt::blue)&&raster.pixelColor(1,1)==QColor(Qt::yellow));
+        AccessFormPreview imageReport("Synthetic embedded raster",imageSource,{},db);auto* image=imageReport.findChild<QWidget*>("access-control-RasterFixture");assert(image&&image->property("la_report_raster_size").toSize()==QSize(2,2));
+        QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("image.pdf");assert(imageReport.exportReportPdf(pdf)&&QFileInfo(pdf).size()>0&&imageReport.close());
+        if(const auto rasterTool=QStandardPaths::findExecutable("pdftoppm");!rasterTool.isEmpty()){
+            QProcess reader;const auto prefix=output.filePath("image-raster");reader.start(rasterTool,{"-r","96","-png",pdf,prefix});assert(reader.waitForFinished(20000)&&reader.exitCode()==0);QImage page(prefix+"-1.png");assert(!page.isNull());
+            std::array<int,4> count{};for(int y=0;y<page.height();++y)for(int x=0;x<page.width();++x){const auto c=page.pixelColor(x,y);if(c==QColor(Qt::red))++count[0];if(c==QColor(Qt::green))++count[1];if(c==QColor(Qt::blue))++count[2];if(c==QColor(Qt::yellow))++count[3];}for(const auto n:count)assert(n>25);
+        }
+        auto corrupted=picture;put(corrupted,8+108,70);auto broken=layout.controls.front();broken.embeddedPicture=corrupted;assert(linaccess::decodeNativeReportEmbeddedRaster(broken).isNull());broken.embeddedPicture=picture.chopped(1);assert(linaccess::decodeNativeReportEmbeddedRaster(broken).isNull());broken=layout.controls.front();broken.pictureType=1;assert(linaccess::decodeNativeReportEmbeddedRaster(broken).isNull());
+        AccessFormPreview invalid("Invalid embedded raster",sourceFor(corrupted),{},db);const auto invalidPdf=output.filePath("invalid.pdf");assert(!invalid.exportReportPdf(invalidPdf)&&!QFileInfo::exists(invalidPdf)&&invalid.close());
     }
     const QByteArray source = R"REPORT(Begin Report
 Caption ="Report title"

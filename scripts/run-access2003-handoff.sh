@@ -54,7 +54,7 @@ python3 - "$work/test.log" <<'PY'
 import pathlib,re,sys
 for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     line=line.strip()
-    if re.fullmatch(r'Recovered receipt (BON|A4) (verified-groups=[35]|output=pdf pages=[0-9]+ bounds=A4 profile=A4-portrait-10mm|output=refused guard=(?:[A-Za-z]+) profile=A4-portrait-10mm)',line):
+    if re.fullmatch(r'Recovered receipt (BON|A4) (verified-groups=[35]|embedded-raster=946x396|bounds=(?:source|widget)-(?:Label|TextBox|Rectangle|Line|Image)(?:--?[0-9]+){6}|output=pdf pages=[0-9]+ bounds=A4 profile=A4-portrait-10mm|output=refused guard=(?:[A-Za-z]+) profile=A4-portrait-10mm)',line):
         print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')

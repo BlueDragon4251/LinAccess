@@ -19,6 +19,7 @@
 #include "native_stored_report.hpp"
 #include "native_report_metadata.hpp"
 #include "native_report_control_geometry.hpp"
+#include "native_report_embedded_raster.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_report_aggregate.hpp"
 #include "native_report_running.hpp"
@@ -119,6 +120,13 @@
 #include <stdexcept>
 
 namespace {
+class AccessReportRaster final : public QWidget {
+public:
+    AccessReportRaster(QImage image,QWidget* parent):QWidget(parent),image_(std::move(image)) {setProperty("la_report_raster_verified",true);setProperty("la_report_raster_size",image_.size());}
+protected:
+    void paintEvent(QPaintEvent*) override {QPainter painter(this);painter.setRenderHint(QPainter::SmoothPixmapTransform);painter.drawImage(rect(),image_);}
+private: QImage image_;
+};
 class AccessReportHorizontalLine final : public QWidget {
 public:
     AccessReportHorizontalLine(QColor color,bool solid,QWidget* parent):QWidget(parent),color_(color),solid_(solid) {}
@@ -2821,6 +2829,10 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 auto* label=new QLabel("Unterformular nicht verfügbar ("+QString::number(number)+")",canvas);
                 label->setWordWrap(true); widget=label;
             }
+        } else if(control.type=="Image" && layout_.kind==linaccess::AccessDocumentKind::Report) {
+            const auto image=linaccess::decodeNativeReportEmbeddedRaster(control);
+            if(!image.isNull())widget=new AccessReportRaster(image,canvas);
+            else {auto* unavailable=new QLabel("Eingebettetes Bild nicht verfügbar",canvas);unavailable->setWordWrap(true);widget=unavailable;}
         } else if(control.type=="Line" && layout_.kind==linaccess::AccessDocumentKind::Report && linaccess::nativeReportControlGeometry(layout_,control)) {
             widget=new AccessReportHorizontalLine(resolveOleColor(control.lineBorderColor),control.lineBorderStyle==1,canvas);
         } else if (control.type == "Rectangle" || control.type == "Line") {
@@ -2881,9 +2893,12 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         if (!dynamic_cast<AccessFormPreview*>(widget)) widget->installEventFilter(this);
         if (auto* combo=qobject_cast<QComboBox*>(widget); combo && combo->isEditable()) combo->lineEdit()->installEventFilter(this);
         if (auto* button=qobject_cast<QPushButton*>(widget)) { button->setAutoDefault(false); button->setDefault(control.type=="CommandButton" && control.defaultButton); }
-        if(const auto reportGeometry=linaccess::nativeReportControlGeometry(layout_,control))widget->setGeometry(*reportGeometry);
-        else widget->setGeometry(pixels(control.left), pixels(control.top),
-                            qMax(12, pixels(control.width)), qMax(14, pixels(control.height)));
+        const QRect interactiveGeometry(pixels(control.left),pixels(control.top),qMax(12,pixels(control.width)),qMax(14,pixels(control.height)));
+        const auto reportGeometry=linaccess::nativeReportControlGeometry(layout_,control);
+        const int reportTop=qRound(layout_.sectionOffsets.value(control.section)/15.0),reportBottom=qRound((qint64(layout_.sectionOffsets.value(control.section))+layout_.sectionHeights.value(control.section))/15.0);
+        const bool exceedsReport=interactiveGeometry.x()<0||interactiveGeometry.right()>=qRound(layout_.width/15.0)||interactiveGeometry.y()<reportTop||interactiveGeometry.bottom()>=reportBottom;
+        if(reportGeometry&&(control.type=="Line"||control.type=="Image"||exceedsReport))widget->setGeometry(*reportGeometry);
+        else widget->setGeometry(interactiveGeometry);
         if(control.tabPageIndex>=0 && control.optionGroupIndex<0) {
             const auto& page=layout_.controls[control.tabPageIndex];auto* pageWidget=controls_.value(page.name.toCaseFolded()).data();if(!pageWidget)throw linaccess::VbaRuntimeError(3251,"Tab page is unavailable");
             const auto geometry=widget->geometry();widget->setParent(pageWidget);widget->setGeometry(geometry.translated(-pixels(page.left),-pixels(page.top)));

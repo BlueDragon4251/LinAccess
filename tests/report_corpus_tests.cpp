@@ -1,3 +1,4 @@
+#include "native_report_embedded_raster.hpp"
 #include "vba_debugger.hpp"
 #include "access_form_preview.hpp"
 #include "access_list_box.hpp"
@@ -609,11 +610,13 @@ void observeRecoveredReceiptPdf(AccessFormPreview& report,const QString& pdf,con
         // Diagnostic coverage only: the genuine group recovery must work,
         // but the next independent output guard may still refuse the report.
         const auto classify=[&]{
-            for(const auto* item:{"ReportGroupPlan","ReportControlType","ReportControlSource","ReportControlSection","ReportControlBounds","ReportControlWidget","ReportPageBounds","ReportPageBreak","ReportUnsupported","GroupInterval","GroupOn","SortOrder","BreakLevel","KeepTogether","GroupHeader","GroupFooter","ForceNewPage","CanGrow","CanShrink","HideDuplicates","Format","Retreat","Print","VBA","Abschnitt","Gruppe","Seite","Ausdruck","Steuerelement","Feld","Summen","Summe","Aggregat","Layout"})
+            for(const auto* item:{"ReportGroupPlan","ReportControlType","ReportEmbeddedRaster","ReportControlSource","ReportControlSection","ReportControlBounds","ReportControlWidget","ReportPageBounds","ReportPageBreak","ReportUnsupported","GroupInterval","GroupOn","SortOrder","BreakLevel","KeepTogether","GroupHeader","GroupFooter","ForceNewPage","CanGrow","CanShrink","HideDuplicates","Format","Retreat","Print","VBA","Abschnitt","Gruppe","Seite","Ausdruck","Steuerelement","Feld","Summen","Summe","Aggregat","Layout"})
                 if(error.contains(item,Qt::CaseInsensitive))return item;
             return "other";
         };
         const auto category=classify();
+        const auto boundsCode=report.property("la_report_bounds_code").toString();
+        if(QRegularExpression("^(source|widget)-(Label|TextBox|Rectangle|Line|Image)(--?[0-9]+){6}$").match(boundsCode).hasMatch())std::cerr<<"Recovered receipt "<<label<<" bounds="<<boundsCode.toStdString()<<"\n";
         std::cerr<<"Recovered receipt "<<label<<" output=refused guard="<<category<<" profile=A4-portrait-10mm\n";
         // Still reject regression to the originally missing group metadata.
         assert(!error.contains("GroupInterval"));
@@ -879,6 +882,15 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     {
         AccessFormPreview report("Druck A4 Auswahl",a4ReportLayout,a4ReportCode,db);
         report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+        if(recovered){
+            int images=0;for(const auto& control:a4Definition.controls)if(control.type=="Image"){
+                ++images;const auto raster=linaccess::decodeNativeReportEmbeddedRaster(control).convertToFormat(QImage::Format_RGB888);
+                assert(raster.size()==QSize(946,396));QCryptographicHash sha(QCryptographicHash::Sha256);
+                for(int y=0;y<raster.height();++y)sha.addData(QByteArrayView(reinterpret_cast<const char*>(raster.constScanLine(y)),raster.width()*3));
+                assert(sha.result().toHex()=="39ca71da84156d72aa593f17b1065bdacbb6c079d8f72d188a50ad0aacc46133");
+                const auto* widget=report.findChild<QWidget*>("access-control-"+control.name);assert(widget&&widget->property("la_report_raster_verified").toBool()&&widget->property("la_report_raster_size").toSize()==raster.size());
+            }assert(images==1);std::cerr<<"Recovered receipt A4 embedded-raster=946x396\n";
+        }
         const auto activated=report.eventResult("OnActivate");
         std::cerr<<"Original A4 report: data="<<report.hasDataSource()<<", activate="<<(activated?static_cast<int>(activated->status):-1)<<", error="<<(activated?activated->errorNumber:0)<<"\n";
         assert(report.hasDataSource()&&activated&&activated->status==linaccess::VbaExecutionStatus::Completed);

@@ -736,7 +736,7 @@ bool AccessFormPreview::renderLayout(QPrinter& printer) {
     return painter.end();
 }
 bool AccessFormPreview::renderReport(QPrinter& printer) {
-    setProperty("la_report_output_error",QString{});
+    setProperty("la_report_output_error",QString{});setProperty("la_report_bounds_code",QString{});
     for (const auto* event:{"OnOpen","OnLoad","OnActivate","OnCurrent","OnNoData"})
         if (const auto result=eventResult(event);result && (result->status==linaccess::VbaExecutionStatus::Error
             || result->status==linaccess::VbaExecutionStatus::Unsupported)) return false;
@@ -893,7 +893,11 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     const auto controlFailure=[&](const char* reason){setProperty("la_report_output_error",QString::fromUtf8(reason));return false;};
     for (const auto& control:layout_.controls) {
         if (control.type!="Label" && control.type!="TextBox" && control.type!="Rectangle"
-            && control.type!="Line") return controlFailure("ReportControlType: Nicht unterstützter Steuerelementtyp.");
+            && control.type!="Line" && control.type!="Image") return controlFailure("ReportControlType: Nicht unterstützter Steuerelementtyp.");
+        if(control.type=="Image") {
+            const auto* image=controls_.value(control.name.toCaseFolded()).data();
+            if(!image||!image->property("la_report_raster_verified").toBool())return controlFailure("ReportEmbeddedRaster: Nicht unterstütztes eingebettetes Bild.");
+        }
         if(control.runningSum) {
             if(control.type!="TextBox" || (control.runningSum!=1 && control.runningSum!=2))return false;
             if(control.section=="Section") {if(control.runningSum==1 && runningGroup<0)return false;}
@@ -939,9 +943,13 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             // Hidden zero-height fields can still supply logical calculations;
             // they never receive a fabricated printable minimum height.
             if(hiddenZero)continue;
-            if(!linaccess::nativeReportControlGeometry(layout_,control))return controlFailure("ReportControlBounds: Ungültige Originalkoordinaten oder Linienart.");
+            const auto boundsFailure=[&](const char* reason,const char* stage){
+                setProperty("la_report_bounds_code",QString("%1-%2-%3-%4-%5-%6-%7-%8").arg(stage,control.type).arg(control.left).arg(control.top-layout_.sectionOffsets.value(control.section)).arg(control.width).arg(control.height).arg(section.value()).arg(layout_.width));
+                return controlFailure(reason);
+            };
+            if(!linaccess::nativeReportControlGeometry(layout_,control))return boundsFailure("ReportControlBounds: Ungültige Originalkoordinaten oder Linienart.","source");
             if (widget->x()<0 || widget->geometry().right()>=qRound(layout_.width/15.0)
-                || widget->y()<top || widget->geometry().bottom()>=bottom) return controlFailure("ReportControlBounds: Steuerelement ausserhalb des Abschnitts.");
+                || widget->y()<top || widget->geometry().bottom()>=bottom) return boundsFailure("ReportControlBounds: Steuerelement ausserhalb des Abschnitts.","widget");
         } else return controlFailure("ReportControlWidget: Fehlendes Steuerelement.");
     }
     if(layout_.reportPrintLimitations.contains("PageBreak"))return controlFailure("ReportPageBreak: Diese Seitenumbruch-Steuerelemente werden noch nicht vollständig unterstützt.");

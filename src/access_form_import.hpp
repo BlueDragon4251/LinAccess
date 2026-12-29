@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QByteArray>
 #include <QStringList>
 #include <QVector>
 #include <QMap>
@@ -48,6 +49,9 @@ struct AccessVisualControl {
     int backStyle{1};
     qint32 lineBorderColor{};
     int lineBorderWidth{},lineBorderStyle{1};
+    QByteArray embeddedPicture;
+    bool pictureDataSeen{},pictureDataInvalid{};
+    int pictureSizeMode{},pictureType{};
     int optionValue{1};
     int optionGroupIndex{-1};
     int attachedControlIndex{-1};

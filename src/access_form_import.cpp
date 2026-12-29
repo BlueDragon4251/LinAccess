@@ -115,7 +115,7 @@ bool isControl(const QString& type) {
 
 AccessFormLayout parseAccessFormLayout(const QString& source) {
     AccessFormLayout form;
-    struct Block { QString type; int control{-1}; QString section; bool controlTemplate{}; int group{-1}; int breakSection{-1}; };
+    struct Block { QString type; int control{-1}; QString section; bool controlTemplate{}; int group{-1}; int breakSection{-1};int pictureControl{-1}; };
     QVector<Block> stack;
     bool pageBindingSeen=false;
     QHash<QString, int> sections;
@@ -140,8 +140,19 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression property(R"(^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$)");
     const auto lines = saveAsTextLines(source);
+    qsizetype pictureTotal=0;
     for (const auto& rawLine : lines) {
         const auto line = rawLine.trimmed();
+        if(!stack.isEmpty()&&stack.back().pictureControl>=0&&line.compare("End",Qt::CaseInsensitive)!=0){
+            auto& picture=form.controls[stack.back().pictureControl];
+            if(!picture.pictureDataInvalid) {
+                static const QRegularExpression hex(R"(^0x([0-9a-fA-F]+)\s*,?$)");
+                const auto match=hex.match(line);const auto digits=match.captured(1);
+                if(!match.hasMatch()||digits.size()%2||digits.size()>8192||pictureTotal+digits.size()/2>8*1024*1024){picture.pictureDataInvalid=true;picture.embeddedPicture.clear();}
+                else {picture.embeddedPicture.append(QByteArray::fromHex(digits.toLatin1()));pictureTotal+=digits.size()/2;}
+            }
+            continue;
+        }
         const auto start = begin.match(line);
         if (start.hasMatch()) {
             const auto type = start.captured(1);
@@ -270,7 +281,13 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         static const QRegularExpression binaryBegin(R"(^(?:\{[0-9, \t-]+\}\s*)?Begin$)",
             QRegularExpression::CaseInsensitiveOption);
         if (binaryBegin.match(assignment.captured(2).trimmed()).hasMatch()) {
-            stack.push_back({"BinaryProperty", -1, current.section});
+            int pictureControl=-1;
+            if(form.kind==AccessDocumentKind::Report&&key=="PictureData"&&current.type=="Image"&&current.control>=0) {
+                pictureControl=current.control;auto& picture=form.controls[pictureControl];
+                if(picture.pictureDataSeen){picture.pictureDataInvalid=true;picture.embeddedPicture.clear();}
+                picture.pictureDataSeen=true;
+            }
+            stack.push_back({"BinaryProperty", -1, current.section,false,-1,-1,pictureControl});
             continue;
         }
         const auto integer = [&] { bool ok = false; const int result = value.toInt(&ok); return ok ? result : 0; };
@@ -467,6 +484,10 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "Top") {control.top=integer();if(control.type=="Page")control.pageTopKnown=true;}
             else if(key=="Style" && control.type=="Tab") {bool valid=false;const auto style=value.toInt(&valid);if(!valid || style<0 || style>2)throw std::runtime_error("Invalid Access tab Style");control.tabStyle=style;}
             else if(key=="PageIndex" && control.type=="Page") {bool valid=false;const auto order=value.toInt(&valid);if(!valid || order<0 || order>63)throw std::runtime_error("Invalid tab page index");control.pageOrder=order;}
+            else if(control.type=="Image"&&(key=="SizeMode"||key=="PictureType")) {
+                bool valid=false;const auto setting=value.toInt(&valid);if(!valid)control.pictureDataInvalid=true;
+                else if(key=="SizeMode")control.pictureSizeMode=setting;else control.pictureType=setting;
+            }
             else if (key == "Width") control.width = integer();
             else if (key == "Height") control.height = integer();
             else if (key == "Visible") control.visible = accessBoolean(value,true);
@@ -556,6 +577,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             }
         }
     }
+    for(const auto& block:stack)if(block.pictureControl>=0){form.controls[block.pictureControl].pictureDataInvalid=true;form.controls[block.pictureControl].embeddedPicture.clear();}
     for (auto it=sections.cbegin();it!=sections.cend();++it)
         form.sectionHeights.insert(it.key(),it.value());
     // Reports place the report footer before the final page footer in preview.
