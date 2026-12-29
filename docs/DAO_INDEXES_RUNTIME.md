@@ -240,13 +240,39 @@ table with unshadowed metadata; open table Recordsets are refused.
 The bounded grammar still supports only one ascending nullable owned
 Byte/Integer/Long or Short Text field, nonunique, not Primary/Required.
 Multiple statements, DESC, UNIQUE, missing or unproven fields and unsupported
-shapes refuse without catalog/physical changes. WITH DISALLOW NULL remains
-a separate unsupported SQL shape, not an alias for IGNORE NULL. Existing
-ordinary SQLite-compatible CREATE INDEX behavior is retained; the checked
-SQL DROP INDEX ON route is limited to IgnoreNulls. Existing DAO index lifecycle
-remains unchanged. Tests cover DAO Execute, saved QueryDef, actual VBA,
+IgnoreNulls shapes refuse without catalog/physical changes. WITH DISALLOW NULL
+is a separate SQL shape, not an alias for IGNORE NULL (see below). Tests cover DAO Execute, saved QueryDef, actual VBA,
 zero-valued and empty-String keys, collision and transaction rollback.
 No new CTest or catalog ID. Access 2003 [CREATE INDEX](https://documentation.help/MS-Office-Access-2003/dasqlcreateindex.htm)
 and [DROP](https://documentation.help/MS-Office-Access-2003/dasqldrop.htm)
 syntax define the intended source route; live Access 11.0 error parity remains
 open.
+
+### Ordinary, unique, primary and required Access SQL indexes
+
+The managed grammar also handles ordinary `CREATE INDEX`, `CREATE UNIQUE INDEX`,
+`WITH PRIMARY` and `WITH DISALLOW NULL` on owned native Access tables, including
+up to ten ascending/descending direct fields. PRIMARY creates the real unique
+non-null primary constraint; DISALLOW NULL creates the existing Required index
+constraint, optionally unique. Existing Null or duplicate data are not changed
+to satisfy a new constraint: the checked schema migration refuses and rolls
+back. Ordinary unique SQL indexes require structurally non-null fields unless
+PRIMARY/DISALLOW NULL supplies that proof. Access 11.0 exact nullable-unique
+semantics have not been assumed. The previous single-field IgnoreNulls scope
+remains unchanged. `DROP INDEX name ON table` removes the checked native index
+through the same DAO catalog and protected schema reconstruction, including
+primary and required indexes. Explicit field Required metadata is preserved.
+
+The compiled action is deliberately incomplete and can only be executed by
+the index catalog route. For ordinary documented direct CREATE INDEX on a
+legacy physical table with no Access index catalog, the executor preserves
+the prior SQLite-compatible physical index behavior; it never falls back
+when an existing Access index catalog would be corrupted. Existing raw SQL
+syntax outside this bounded grammar is not newly claimed as Access parity.
+Tests exercise actual DAO Execute, saved QueryDef, VBA, physical composite
+primary and secondary index direction, SQL required/unique enforcement,
+atomic duplicate/Null and outer-transaction refusal, deletion and recovery
+of nullable fields with exact row/BLOB preservation. Access 2003
+[reference](https://documentation.help/MS-Office-Access-2003/documentation.pdf#page=1443)
+and [Microsoft SQL index reference](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/create-index-statement-microsoft-access-sql)
+provide the original option meanings. No new CTest or catalog ID.

@@ -2280,34 +2280,56 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
     }
     require(pos < tokens.size(), "Jet SQL: query body required");
     {
-        // Access CREATE INDEX ... WITH IGNORE NULL and DROP INDEX ... ON table
-        // have a catalog-aware native route. Keep generic CREATE INDEX behavior
-        // unchanged and never emit executable SQLite partial-index SQL here.
+        // Parse the documented Access 2003 CREATE INDEX options and DROP
+        // INDEX ... ON table. Ordinary legacy tables can still use their
+        // former checked direct SQLite grammar; owned tables need the catalog.
+        using Mode=AccessManagedIndexDeclaration::Mode;
         const auto word=[&](qsizetype at,const char* expected){return at<tokens.size()&&tokens[at].kind==Token::Word&&tokens[at].value.compare(expected,Qt::CaseInsensitive)==0;};
         const auto name=[&](qsizetype at){return at<tokens.size()&&(tokens[at].kind==Token::Word||tokens[at].kind==Token::Identifier)&&!tokens[at].value.isEmpty()&&tokens[at].value.size()<=64&&tokens[at].value.trimmed()==tokens[at].value&&tokens[at].value.isValidUtf16()&&!tokens[at].value.contains(QChar(0));};
         const auto sym=[&](qsizetype at,const char* expected){return at<tokens.size()&&symbol(tokens[at],expected);};
-        const bool createIndex=word(pos,"CREATE")&&(word(pos+1,"INDEX")||(word(pos+1,"UNIQUE")&&word(pos+2,"INDEX")));
+        const bool unique=word(pos+1,"UNIQUE");
+        const bool createIndex=word(pos,"CREATE")&&word(pos+(unique?2:1),"INDEX");
         const bool dropIndex=word(pos,"DROP")&&word(pos+1,"INDEX");
-        bool ignore=false,dropOn=false;
-        if(createIndex)for(qsizetype at=pos+2;at<tokens.size();++at)ignore|=word(at,"WITH")&&word(at+1,"IGNORE")&&word(at+2,"NULL");
-        if(dropIndex)for(qsizetype at=pos+2;at<tokens.size();++at)dropOn|=word(at,"ON");
-        if(ignore||dropOn) {
-            const auto refuse=[] {throw VbaRuntimeError(3251,"DAO: Access managed index DDL requires one owned ascending nonunique IgnoreNulls field or DROP INDEX name ON table");};
-            if(pos!=0||!plan.parameters.isEmpty()||boundSource)refuse();
-            const auto end=tokens.size()-(sym(tokens.size()-1,";")?1:0);
-            if(ignore) {
-                if(!word(1,"INDEX")||!name(2)||!word(3,"ON")||!name(4)||!sym(5,"(")||!name(6))refuse();
-                qsizetype at=7;if(word(at,"ASC"))++at;
-                if(!sym(at,")")||!word(at+1,"WITH")||!word(at+2,"IGNORE")||!word(at+3,"NULL")||at+4!=end)refuse();
-                plan.managedIndex=AccessManagedIndexDeclaration{tokens[4].value,tokens[2].value,tokens[6].value,false};
-            } else {
-                if(end!=5||!name(2)||!word(3,"ON")||!name(4))refuse();
-                plan.managedIndex=AccessManagedIndexDeclaration{tokens[4].value,tokens[2].value,{},true};
+        bool special=false;
+        if(createIndex)for(qsizetype at=pos+2;at<tokens.size();++at)special|=word(at,"WITH")&&(word(at+1,"PRIMARY")||((word(at+1,"IGNORE")||word(at+1,"DISALLOW"))&&word(at+2,"NULL")));
+        if(dropIndex)for(qsizetype at=pos+2;at<tokens.size();++at)special|=word(at,"ON");
+        const auto end=tokens.size()-(sym(tokens.size()-1,";")?1:0);
+        const auto parse=[&]() -> std::optional<AccessManagedIndexDeclaration> {
+            if(pos!=0||!plan.parameters.isEmpty()||boundSource)return {};
+            AccessManagedIndexDeclaration result;
+            if(dropIndex&&special) {
+                if(end!=5||!name(2)||!word(3,"ON")||!name(4))return {};
+                result.table=tokens[4].value;result.index=tokens[2].value;result.mode=Mode::Drop;return result;
             }
-            plan.daoQueryType=96;plan.source=source;
-            plan.sql=plan.compiledSql=ignore?"CREATE INDEX":"DROP INDEX"; // Deliberately incomplete, never an executable fallback.
+            if(!createIndex)return {};
+            qsizetype at=unique?3:2;
+            if(!name(at)||!word(at+1,"ON")||!name(at+2)||!sym(at+3,"("))return {};
+            result.index=tokens[at].value;result.table=tokens[at+2].value;result.unique=unique;at+=4;
+            while(at<end) {
+                if(!name(at)||result.columns.size()>=10)return {};
+                result.columns.append(tokens[at++].value);bool descending=false;
+                if(word(at,"ASC")||word(at,"DESC")){descending=word(at,"DESC");++at;}
+                result.descending.append(descending);
+                if(sym(at,",")){++at;continue;}
+                if(!sym(at,")"))return {};break;
+            }
+            if(result.columns.isEmpty()||!sym(at,")"))return {};++at;
+            if(word(at,"WITH")) {
+                ++at;if(word(at,"PRIMARY")){result.mode=Mode::Primary;++at;}
+                else if(word(at,"IGNORE")&&word(at+1,"NULL")){result.mode=Mode::IgnoreNulls;at+=2;}
+                else if(word(at,"DISALLOW")&&word(at+1,"NULL")){result.mode=Mode::DisallowNull;at+=2;}
+                else return {};
+            }
+            if(at!=end)return {};
+            if(result.mode==Mode::IgnoreNulls&&(result.columns.size()!=1||result.descending.front()||unique))return {};
+            return result;
+        };
+        if(auto declaration=parse()) {
+            plan.managedIndex=std::move(declaration);plan.daoQueryType=96;plan.source=source;
+            plan.sql=plan.compiledSql=plan.managedIndex->mode==Mode::Drop?"DROP INDEX":"CREATE INDEX";
             return plan;
         }
+        if(special)throw VbaRuntimeError(3251,"DAO: Access managed index DDL has an unsupported field list, option or statement shape");
     }
     const auto crosstab=expandFixedCrosstab(tokens,pos,fields);
     if(tokens[pos].kind==Token::Word) {

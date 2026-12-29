@@ -143,7 +143,7 @@ QString physicalRowIdentity(QSqlDatabase db,const QString& table) {
 QStringList nativeTableNames(QSqlDatabase db);
 void observeNativeTableCatalog(QSqlDatabase db,const QStringList& before);
 void checkReservedCounterSchemaAction(QSqlDatabase db);
-void executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
+std::optional<QString> executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings);
 bool checkedDatasheetPageCatalog(QSqlDatabase db);
 void removeDatasheetPageCatalog(QSqlDatabase db,const QString& kind,const QString& name);
 void removeDroppedTableMetadata(QSqlDatabase db,const QStringList& before) {
@@ -330,7 +330,13 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
 qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
     if (plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3065,"DAO: Execute cannot run a SELECT query");
     if(!connectionUpdatable(db)) throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
-    if(plan.managedIndex) {executeManagedIndexDdl(db,plan,bindings);return 0;}
+    if(plan.managedIndex) {
+        if(const auto legacy=executeManagedIndexDdl(db,plan,bindings)) {
+            auto fallback=plan;fallback.managedIndex.reset();fallback.sql=fallback.compiledSql=*legacy;
+            return executeAction(db,fallback,bindings);
+        }
+        return 0;
+    }
     const bool makeTable=!plan.makeTable.isEmpty();
     const bool schemaAction=plan.daoQueryType==96; // Checked compiler dbQDDL classification, including whitespace/comments.
     if(schemaAction || makeTable) checkReservedCounterSchemaAction(db);
@@ -4453,7 +4459,8 @@ void mutateExistingTableIndex(QSqlDatabase db,const QString& table,const VbaValu
     if(builder) {builder->state_->data=definitions.last();builder->state_->appended=true;builder->state_->table->attached=std::move(attached);builder->state_->attachedIndex=std::move(indexBinding);}
 }
 
-void executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
+std::optional<QString> executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<QString,QVariant>& bindings) {
+    using Mode=AccessManagedIndexDeclaration::Mode;
     // Reparse the complete original SQL. A modified plan cannot redirect the
     // checked name or use the non-executable marker as raw SQL.
     const auto fresh=compileAccessQuery(plan.source);
@@ -4463,23 +4470,42 @@ void executeManagedIndexDdl(QSqlDatabase db,const AccessQueryPlan& plan,const QM
     checkReservedCounterSchemaAction(db);const auto workspace=workspaceState(db);
     QString table;for(const auto& name:nativeTableNames(db))if(name.compare(declaration.table,Qt::CaseInsensitive)==0){if(!table.isEmpty())throw VbaRuntimeError(3251,"DAO: Managed index table identity ambiguous");table=name;}
     if(table.isEmpty())throw VbaRuntimeError(3078,"DAO: Managed index target table unavailable");
-    for(const auto& weak:workspace->nativeRecordsets)if(const auto cursor=weak.lock();cursor&&cursor->catalogUsesTable(table))
-        throw VbaRuntimeError(3211,"DAO: Close the table Recordset before changing its indexes");
     QSqlQuery proof(db);proof.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name COLLATE NOCASE IN ('_la_table_schema','_la_access_indexes')");proof.addBindValue(table);
     if(!proof.exec())queryFailure(proof);if(proof.next())throw VbaRuntimeError(3251,"DAO: Managed index DDL requires unshadowed table and metadata");proof.finish();
     const auto columns=readTableSchemaColumns(db,table);bool owned=!columns.isEmpty();for(const auto& column:columns)owned&=column.nativeAttributes.has_value()&&column.required.has_value();
-    if(!owned)throw VbaRuntimeError(3251,"DAO: Managed index DDL requires an owned native table");
+    bool existingCatalog=false;
+    if(!proof.exec("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='_la_access_indexes' COLLATE NOCASE"))queryFailure(proof);
+    const bool hasCatalog=proof.next();proof.finish();if(hasCatalog){proof.prepare("SELECT 1 FROM main._la_access_indexes WHERE table_name=? COLLATE NOCASE");proof.addBindValue(table);if(!proof.exec())queryFailure(proof);existingCatalog=proof.next();proof.finish();}
+    if(!owned) {
+        // Preserve the established ordinary direct-index behavior only when
+        // this table has no owned/imported Access index catalog to damage.
+        if(declaration.mode!=Mode::Ordinary||existingCatalog)throw VbaRuntimeError(3251,"DAO: Managed index DDL requires an owned native table");
+        QStringList fields;for(int at=0;at<declaration.columns.size();++at)fields.append(quote(declaration.columns[at])+(declaration.descending[at]?" DESC":" ASC"));
+        return QString("CREATE ")+(declaration.unique?"UNIQUE ":"")+"INDEX "+quote(declaration.index)+" ON "+quote(table)+" ("+fields.join(',')+")";
+    }
+    for(const auto& weak:workspace->nativeRecordsets)if(const auto cursor=weak.lock();cursor&&cursor->catalogUsesTable(table))
+        throw VbaRuntimeError(3211,"DAO: Close the table Recordset before changing its indexes");
     const auto indexes=readNativeIndexCatalog(db,table);
-    if(declaration.drop) {
+    if(declaration.mode==Mode::Drop) {
         std::optional<AccessSourceIndex> selected;for(const auto& index:indexes)if(index.source.name.compare(declaration.index,Qt::CaseInsensitive)==0)selected=index.source;
         if(!selected)throw VbaRuntimeError(3265,"DAO: Index not found");
-        if(selected->flags!=2)throw VbaRuntimeError(3251,"DAO: SQL DROP INDEX currently requires a checked native IgnoreNulls index");
-        mutateExistingTableIndex(db,table,VbaValue::string(selected->name.toStdString()),true);return;
+        if(selected->kind>1||(selected->flags&~(1|2|8)))throw VbaRuntimeError(3251,"DAO: SQL DROP INDEX requires a checked native index");
+        mutateExistingTableIndex(db,table,VbaValue::string(selected->name.toStdString()),true);return {};
+    }
+    // Jet nullable unique-index duplicate semantics remain unverified. Only
+    // claim the ordinary unique SQL route for structurally non-null fields;
+    // DISALLOW NULL and PRIMARY install their constraints through DAO.
+    if(declaration.unique&&declaration.mode==Mode::Ordinary) {
+        QSet<QString> required;if(!proof.exec("PRAGMA main.table_info("+quote(table)+")"))queryFailure(proof);while(proof.next())if(proof.value(3).toBool())required.insert(proof.value(1).toString().toCaseFolded());proof.finish();
+        for(const auto& column:declaration.columns)if(!required.contains(column.toCaseFolded()))throw VbaRuntimeError(3251,"DAO: SQL Unique index requires checked non-null keys or DISALLOW NULL");
     }
     auto index=createExistingTableIndex(db,table,declaration.index);
-    index->assign("IgnoreNulls",VbaValue::logical(true));
-    index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string(declaration.column.toStdString())})});
-    mutateExistingTableIndex(db,table,VbaValue::reference(index),false);
+    index->assign("Unique",VbaValue::logical(declaration.unique||declaration.mode==Mode::Primary));
+    index->assign("Primary",VbaValue::logical(declaration.mode==Mode::Primary));
+    index->assign("Required",VbaValue::logical(declaration.mode==Mode::DisallowNull||declaration.mode==Mode::Primary));
+    index->assign("IgnoreNulls",VbaValue::logical(declaration.mode==Mode::IgnoreNulls));
+    for(int at=0;at<declaration.columns.size();++at){auto field=index->member("CreateField",{VbaValue::string(declaration.columns[at].toStdString())}).object;field->assign("Attributes",VbaValue::longInteger(declaration.descending[at]?1:0));index->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}
+    mutateExistingTableIndex(db,table,VbaValue::reference(index),false);return {};
 }
 
 class TableDefinitions final : public VbaObject {

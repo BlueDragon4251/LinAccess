@@ -29,8 +29,12 @@ struct AccessCounterDeclaration {
 // A narrowly parsed Access 2003 index statement. It must execute through
 // the DAO-owned index catalog, never through an unmanaged SQLite statement.
 struct AccessManagedIndexDeclaration {
-    QString table,index,column;
-    bool drop{};
+    enum class Mode { Ordinary, IgnoreNulls, DisallowNull, Primary, Drop };
+    QString table,index;
+    QStringList columns;
+    QVector<bool> descending;
+    Mode mode{Mode::Ordinary};
+    bool unique{};
     bool operator==(const AccessManagedIndexDeclaration&) const=default;
 };
 struct AccessQueryPlan {
