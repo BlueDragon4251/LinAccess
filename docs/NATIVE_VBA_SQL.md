@@ -112,8 +112,25 @@ without executing their bodies, create real CURRENCY_REAL/DATETIME columns and c
 actual source rows inside the existing savepoint. Failure rolls back the new table.
 Unproven output types stay untyped rather than being guessed from observed values.
 Duplicate/empty typed output names and complex typed UNION/TOP/ranked/RIGHT JOIN
-shapes are refused3251. Index/default/validation/AutoNumber propagation and complete
-Jet make-table metadata remain open.
+shapes are refused3251. Full Jet make-table metadata remain open. The
+[Microsoft SELECT INTO reference](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/select-into-statement-microsoft-access-sql)
+distinguishes inherited data type and field size from other field/table
+properties. Do not copy source indexes, defaults, required flags or validation
+rules to a make-table result merely because the source defines them.
+
+For a direct, unshadowed physical source field, a lexical projection witness
+(including qualified names, aliases and a single wildcard) must agree with the
+prepared SQLite column origin. Supported source field metadata then supplies
+Short Text capacity, Memo, Byte, Integer, Long, Single, Double, Yes/No or
+Long Binary types, with a matching storage type. The newly created table
+has its own intrinsic type/capacity CHECKs and DAO_SELECT_INTO field metadata;
+no source data values are used to infer type or length. The reader checks the
+destination declaration and exact CHECK before accepting this metadata. A
+new, empty index catalog records the destination’s independent index identity.
+The prior Currency/Date/Decimal paths remain independent. Other properties
+are not copied. Expression-derived type/size, generated AutoNumber semantics,
+complex sources, general native field design on these results and exact
+Access 2003 comparison remain open.
 Unaliased supported function projections use their original expression as the native
 column label, keeping internal result-guard names out of the displayed field name.
 This is not a claim of Windows Access's generated Expr1000 naming rules.

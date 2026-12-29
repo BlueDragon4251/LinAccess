@@ -4013,7 +4013,7 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
     }
 
     const auto sourceTypes=sqliteColumnTypes(db,relation);
-    if(!decimalOutput && !sourceTypes.values().contains("DECIMAL_EXACT")) return result;
+    const bool decimalSource=sourceTypes.values().contains("DECIMAL_EXACT");
     QVector<QString> directFields;
     auto first=body+1;
     if(makeTableWord(tokens,first,"DISTINCT") || makeTableWord(tokens,first,"DISTINCTROW") || makeTableWord(tokens,first,"ALL")) ++first;
@@ -4027,15 +4027,27 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
             projection.resize(projection.size()-2);
         const bool untyped=result.types.value(directFields.size()).isEmpty();
         directFields.append(directMakeTableField(projection,qualifier));
-        if(untyped && directFields.last().isEmpty()) for(const auto& token:projection) {
+        if(decimalSource && untyped && directFields.last().isEmpty()) for(const auto& token:projection) {
             if((token.kind==Token::Word || token.kind==Token::Identifier)
                 && sourceTypes.value(token.value.toCaseFolded())=="DECIMAL_EXACT")
                 throw VbaRuntimeError(3251,"Decimal make-table expression requires a direct physical field");
         }
         first=at+1;
     }
-    if(!decimalOutput) return result;
     const bool wildcard=directFields.size()==1 && directFields.front()=="*";
+    // Do not infer direct field provenance from expression results, even
+    // when SQLite happens to expose an origin for the expression.
+    const bool simpleStorage=!select.hiddenRank && !select.topLimit && select.daoQueryType==0 && select.rightJoinSql.isEmpty();
+    if(simpleStorage && (wildcard || directFields.size()==result.columns.size())) {
+        result.directOrigins.resize(result.columns.size());
+        for(qsizetype at=0;at<result.columns.size();++at) {
+            const auto origin=origins.value(at);
+            if(origin.first.compare(relation,Qt::CaseInsensitive)==0 && !origin.second.isEmpty()
+                && (wildcard || origin.second.compare(directFields[at],Qt::CaseInsensitive)==0))
+                result.directOrigins[at]=origin;
+        }
+    }
+    if(!decimalOutput) return result;
     if(!wildcard && directFields.size()!=result.columns.size())
         throw VbaRuntimeError(3251,"Decimal make-table output mapping is ambiguous");
     const auto shapes=nativeTableDecimalTypes(db,relation);

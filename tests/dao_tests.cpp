@@ -4134,6 +4134,92 @@ void testNativeDesignerDecimal() {
     db.close();assert(db.open());installJetSqlFunctions(db);assert(nativeTableDecimalTypes(db,"DecimalDesigner")==afterShapes&&nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes&&nativeTableDecimalTypes(db,"ShapeCopy")==afterShapes);
     assert(q.exec("SELECT count(*) FROM DecimalDesigner")&&q.next()&&q.value(0).toInt()==3);q.finish();assert(q.exec("SELECT count(*) FROM DecimalDesignerCopy")&&q.next()&&q.value(0).toInt()==3);q.finish();db.close();
 }
+void testMakeTableDirectFieldStorage() {
+    using namespace linaccess;
+    QTemporaryDir tmp;assert(tmp.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-make-table-field-storage");db.setDatabaseName(tmp.filePath("typed.linaccess"));assert(db.open());installJetSqlFunctions(db);
+    auto dao=makeDaoDatabase(db);
+    const auto run=[&](const QString& sql){dao->member("Execute",{VbaValue::string(sql.toStdString())});};
+    auto table=dao->member("CreateTableDef",{VbaValue::string("TypedSource")}).object;
+    const std::vector<std::tuple<QString,int,int>> fields{{"Label",10,7},{"Notes",12,0},{"ByteValue",2,1},{"ShortValue",3,2},{"LongValue",4,4},{"SingleValue",6,4},{"DoubleValue",7,8},{"Flag",1,1},{"Payload",11,0}};
+    for(const auto& [name,type,size]:fields) {
+        std::vector<VbaValue> args{VbaValue::string(name.toStdString()),VbaValue::integer(type)};
+        if(type==10)args.push_back(VbaValue::longInteger(size));
+        auto field=table->member("CreateField",args).object;
+        if(type==10) {
+            field->assign("Required",VbaValue::logical(true));field->assign("AllowZeroLength",VbaValue::logical(false));
+            field->assign("DefaultValue",VbaValue::string("\"Alpha\""));field->assign("ValidationRule",VbaValue::string("Like \"A*\""));
+        }
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    }
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    QSqlQuery q(db);
+    assert(q.exec("CREATE UNIQUE INDEX SourceLabel ON TypedSource(Label)"));
+    assert(q.exec("INSERT INTO TypedSource VALUES('Alpha','memo contents',255,-32768,2147483647,0.5,1.25,-1,X'0001FF')"));
+    assert(q.exec("INSERT INTO TypedSource VALUES('Aβ',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)"));
+    const auto sourceDigest=[&]{
+        QSqlQuery read(db);assert(read.exec("SELECT * FROM TypedSource ORDER BY Label"));QList<QVariantList> rows;
+        while(read.next()){QVariantList row;for(int i=0;i<read.record().count();++i)row.append(read.value(i));rows.append(row);}return rows;
+    };
+    const auto original=sourceDigest();
+    auto make=dao->member("CreateQueryDef",{VbaValue::string("TypedMake"),VbaValue::string("PARAMETERS [minimum] Long; SELECT T.Label AS [Short Label], T.Notes,T.ByteValue,T.ShortValue,T.LongValue,T.SingleValue,T.DoubleValue,T.Flag,T.Payload INTO TypedCopy FROM TypedSource AS T WHERE T.LongValue >= [minimum] OR T.LongValue Is Null")}).object;
+    make->member("Parameters",{VbaValue::string("minimum")}).object->assign("Value",VbaValue::longInteger(0));
+    make->member("Execute",{});assert(make->member("RecordsAffected",{}).asNumber()==2);
+    const auto check=[&](const QString& name,bool alias){
+        auto created=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
+        assert(created->member("Indexes",{}).object->member("Count",{}).asNumber()==0);
+        for(const auto& [field,type,size]:fields) {
+            const auto key=alias&&field=="Label"?QString("Short Label"):field;
+            auto actual=created->member("Fields",{VbaValue::string(key.toStdString())}).object;
+            assert(actual->member("Type",{}).asNumber()==type&&actual->member("Size",{}).asNumber()==size);
+        }
+        return created;
+    };
+    auto copied=check("TypedCopy",true);
+    assert(q.exec("SELECT * FROM TypedCopy ORDER BY [Short Label]"));QList<QVariantList> copiedRows;
+    while(q.next()){QVariantList row;for(int i=0;i<q.record().count();++i)row.append(q.value(i));copiedRows.append(row);}q.finish();assert(copiedRows==original);
+    // Intrinsic field sizes are retained. Source Required/validation,
+    // default and unique index do not become destination restrictions.
+    assert(q.exec("INSERT INTO TypedCopy DEFAULT VALUES"));assert(q.exec("INSERT INTO TypedCopy([Short Label]) VALUES('Alpha'),(''),('B')"));
+    assert(q.exec("SELECT COUNT(*) FROM TypedCopy WHERE [Short Label] IS NULL")&&q.next()&&q.value(0).toInt()==1);q.finish();
+    const auto fails=[&](const auto& operation,int expected=0){int code=0;try{operation();}catch(const VbaRuntimeError& error){code=error.number;}assert(code&&(!expected||code==expected));};
+    fails([&]{run("INSERT INTO TypedCopy([Short Label]) VALUES('12345678')");},3163);
+    assert(!q.exec("INSERT INTO TypedCopy(ByteValue) VALUES(256)"));q.finish();
+    assert(!q.exec("INSERT INTO TypedCopy(ShortValue) VALUES(32768)"));q.finish();
+    assert(!q.exec("INSERT INTO TypedCopy(Payload) VALUES('not a blob')"));q.finish();
+    fails([&]{make->member("Execute",{});},3010);
+    run("SELECT T.* INTO EmptyTyped FROM TypedSource T WHERE LongValue < 0");assert(dao->member("RecordsAffected",{}).asNumber()==0);check("EmptyTyped",false);
+    run("SELECT * INTO CopiedAgain FROM TypedCopy WHERE [Short Label]='Alpha'");
+    check("CopiedAgain",true);assert(dao->member("RecordsAffected",{}).asNumber()==2);
+    fails([&]{run("INSERT INTO CopiedAgain([Short Label]) VALUES('12345678')");},3163);
+    assert(db.transaction());run("SELECT * INTO RolledBack FROM TypedSource");check("RolledBack",false);assert(db.rollback());assert(!db.tables().contains("RolledBack"));
+    assert(q.exec("SELECT COUNT(*) FROM _la_table_schema WHERE table_name='RolledBack'")&&q.next()&&q.value(0).toInt()==0);q.finish();
+    // Reject malformed source data, without leaving a partial destination.
+    assert(db.transaction());assert(q.exec("PRAGMA ignore_check_constraints=ON"));assert(q.exec("UPDATE TypedSource SET Label='too long for target' WHERE Label='Alpha'"));assert(q.exec("PRAGMA ignore_check_constraints=OFF"));
+    fails([&]{run("SELECT * INTO FailedTyped FROM TypedSource");},3163);
+    assert(!db.tables().contains("FailedTyped"));assert(q.exec("SELECT COUNT(*) FROM _la_table_schema WHERE table_name='FailedTyped'")&&q.next()&&q.value(0).toInt()==0);q.finish();assert(db.rollback());
+    assert(sourceDigest()==original);
+    // Projection expressions have no source-field capacity proof.
+    run("SELECT Label & '!' AS Derived INTO ComputedText FROM TypedSource");
+    assert(q.exec("SELECT Derived FROM ComputedText WHERE Derived='Alpha!'")&&q.next());q.finish();
+    assert(q.exec("CREATE TABLE ImportedStorage(Label TEXT CHECK(linaccess_jet_text_capacity(\"Label\",5)),ByteValue INTEGER,DoubleValue REAL)"));
+    assert(q.prepare("INSERT INTO _la_table_schema VALUES('ImportedStorage',?)"));
+    q.addBindValue(QJsonDocument(QJsonArray{
+        QJsonObject{{"name","Label"},{"source_origin","MDBTOOLS_MYSQL"},{"source_type","VARCHAR"},{"source_size",5}},
+        QJsonObject{{"name","ByteValue"},{"source_origin","MDBTOOLS_MYSQL"},{"source_type","TINYINT"}},
+        QJsonObject{{"name","DoubleValue"},{"source_origin","MDBTOOLS_MYSQL"},{"source_type","DOUBLE"}}}).toJson(QJsonDocument::Compact));
+    assert(q.exec());q.finish();assert(q.exec("INSERT INTO ImportedStorage VALUES('hello',255,1.25)"));
+    run("SELECT * INTO ImportedCopy FROM ImportedStorage");
+    auto imported=dao->member("TableDefs",{VbaValue::string("ImportedCopy")}).object;
+    for(const auto& [field,type,size]:std::vector<std::tuple<QString,int,int>>{{"Label",10,5},{"ByteValue",2,1},{"DoubleValue",7,8}}) {
+        auto actual=imported->member("Fields",{VbaValue::string(field.toStdString())}).object;
+        assert(actual->member("Type",{}).asNumber()==type&&actual->member("Size",{}).asNumber()==size);
+    }
+    assert(q.exec("SELECT Label,ByteValue,DoubleValue FROM ImportedCopy")&&q.next()&&q.value(0).toString()=="hello"&&q.value(1).toInt()==255&&q.value(2).toDouble()==1.25);q.finish();
+    db.close();assert(db.open());installJetSqlFunctions(db);dao=makeDaoDatabase(db);check("TypedCopy",true);check("EmptyTyped",false);check("CopiedAgain",true);assert(sourceDigest()==original);
+    db.close();
+}
+
 void testExactDecimalDataExchange() {
     using namespace linaccess;
     QTemporaryDir tmp;assert(tmp.isValid());
@@ -5432,6 +5518,7 @@ int main(int argc, char** argv) {
     testNativeTextIndexSeek();
     testNativePercentPosition();
     testNativeTransferText();
+    testMakeTableDirectFieldStorage();
     testExactDecimalDataExchange();
     testNativeDesignerDecimal();
     testExactDecimalValidationRules();

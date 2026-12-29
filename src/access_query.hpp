@@ -99,6 +99,7 @@ struct AccessMakeTableSource {
     QString sql;
     QStringList columns;
     QVector<QString> types;
+    QVector<QPair<QString,QString>> directOrigins; // Lexically direct projection plus matching SQLite origin.
     QVector<QPair<int,int>> decimalShapes; // Empty unless an exact Decimal output requires explicit storage.
 };
 // Recover the SELECT source and check the provenance of any exact Decimal outputs.

@@ -186,8 +186,31 @@ QString canonicalDecimalDefault(QString token,QPair<int,int> shape) {
 QString decimalFieldCheck(const QString& name,QPair<int,int> shape) {
     return "linaccess_jet_decimal_field_valid("+quote(name)+','+QString::number(shape.first)+','+QString::number(shape.second)+')';
 }
-QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select) {
+struct MakeTableFieldStorage {
+    QString declaration,sourceType,check;
+    int size{};
+};
+MakeTableFieldStorage intrinsicMakeTableField(int code,int size,const QString& name) {
+    const auto column=quote(name);
+    if(code==10 && size>0 && size<=255)
+        return {"VARCHAR("+QString::number(size)+")","VARCHAR","linaccess_jet_text_capacity("+column+','+QString::number(size)+')',size};
+    if(code==11 || code==12)
+        return {code==11?"BLOB":"TEXT",code==11?"BLOB":"MEMO",column+" IS NULL OR typeof("+column+")='"+QString(code==11?"blob":"text")+"'"};
+    const QMap<int,QPair<QString,QString>> integer{{1,{"BOOLEAN","BOOLEAN"}},{2,{"INTEGER1","TINYINT"}},{3,{"INTEGER2","SMALLINT"}},{4,{"INTEGER4","INT"}}};
+    if(integer.contains(code)) {
+        const auto mapping=integer.value(code);
+        return {mapping.first,mapping.second,column+" IS NULL OR (typeof("+column+")='integer' AND "+column+"=linaccess_jet_field_store('"+mapping.first+"',"+column+"))"};
+    }
+    if(code==6)return {"SINGLE_REAL","SINGLE",column+" IS NULL OR (typeof("+column+") IN ('integer','real') AND "+column+"=linaccess_jet_field_store('SINGLE_REAL',"+column+"))"};
+    if(code==7)return {"DOUBLE","DOUBLE",column+" IS NULL OR (typeof("+column+") IN ('integer','real') AND abs("+column+")<=1.7976931348623157e308)"};
+    return {};
+}
+QVector<MakeTableFieldStorage> makeTableDirectStorage(QSqlDatabase db,const AccessMakeTableSource& select);
+void verifyMakeTableDirectStorage(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& fields);
+QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& directFields) {
     const bool decimal=!select.decimalShapes.isEmpty();
+    const bool intrinsic=std::any_of(directFields.cbegin(),directFields.cend(),[](const auto& field){return !field.declaration.isEmpty();});
+    const bool managed=decimal || intrinsic;
     const QSet<QString> allowed{"CURRENCY_REAL","DATETIME","DATE","TEXT","BOOLEAN","INTEGER1","INTEGER2",
                                 "INTEGER4","INTEGER","INT","REAL","DOUBLE","FLOAT"};
     QSet<QString> names;
@@ -207,29 +230,42 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
             metadata.append(QJsonObject{{"name",name},{"sqlite_type",type},{"source_type","DECIMAL"},
                                         {"source_origin","DAO_SELECT_INTO"},{"source_precision",shape.first},{"source_scale",shape.second}});
             expectedShapes.insert(key,shape);
+        } else if(!directFields.value(at).declaration.isEmpty()) {
+            const auto field=directFields[at];
+            definition+=" "+field.declaration+" CHECK ("+field.check+')';
+            metadata.append(QJsonObject{{"name",name},{"sqlite_type",field.declaration},{"source_type",field.sourceType},
+                                        {"source_origin","DAO_SELECT_INTO"},{"source_size",field.size}});
         } else if(type=="CURRENCY_TICKS") {
             definition+=" CURRENCY_TICKS CHECK ("+quote(name)+" IS NULL OR typeof("+quote(name)+")='integer')";
-        } else if(allowed.contains(type) || (decimal && type=="SINGLE_REAL")) definition+=" "+type;
+        } else if(allowed.contains(type) || ((decimal || intrinsic) && type=="SINGLE_REAL")) definition+=" "+type;
+        else if(intrinsic) {
+            // Use only bounded affinities for unproved projections, rather
+            // than copying other source declarations or field properties.
+            if(type.contains("CHAR") || type.contains("CLOB") || type.contains("TEXT")) definition+=" TEXT";
+            else if(type.contains("INT")) definition+=" INTEGER";
+            else if(type.contains("REAL") || type.contains("FLOA") || type.contains("DOUB")) definition+=" REAL";
+            else if(!type.isEmpty() && !type.contains("BLOB")) definition+=" NUMERIC";
+        }
         definitions.append(definition);
     }
     if(definitions.isEmpty()) throw VbaRuntimeError(3251,"Make-table columns unavailable");
     QSqlQuery query(db);
-    const auto target=(decimal ? QString("main.") : QString{})+quote(table);
-    if(decimal) {
+    const auto target=(managed ? QString("main.") : QString{})+quote(table);
+    if(managed) {
         if(table.startsWith("_la_",Qt::CaseInsensitive) || table.startsWith("sqlite_",Qt::CaseInsensitive))
-            throw VbaRuntimeError(3251,"Decimal make-table destination name is reserved");
-        query.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE");
+            throw VbaRuntimeError(3251,"Typed make-table destination name is reserved");
+        query.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name COLLATE NOCASE IN ('_la_table_schema','_la_access_indexes')");
         query.addBindValue(table);
         if(!query.exec()) queryFailure(query);
-        if(query.next()) throw VbaRuntimeError(3251,"Decimal make-table destination or catalog has a TEMP shadow");
+        if(query.next()) throw VbaRuntimeError(3251,"Typed make-table destination or catalog has a TEMP shadow");
         query.finish();
         if(!query.exec("PRAGMA ignore_check_constraints") || !query.next()) queryFailure(query);
-        if(query.value(0).toInt()!=0) throw VbaRuntimeError(3251,"Decimal make-table requires enforced constraints");
+        if(query.value(0).toInt()!=0) throw VbaRuntimeError(3251,"Typed make-table requires enforced constraints");
         query.finish();
     }
     if(!query.exec("CREATE TABLE "+target+" ("+definitions.join(',')+")")) queryFailure(query);
     query.finish();
-    if(decimal) {
+    if(managed) {
         if(!query.exec("CREATE TABLE IF NOT EXISTS main._la_table_schema(table_name TEXT PRIMARY KEY,definition TEXT NOT NULL)"))
             queryFailure(query);
         query.prepare("INSERT INTO main._la_table_schema(table_name,definition) SELECT ?,? WHERE NOT EXISTS "
@@ -238,10 +274,23 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
         query.addBindValue(QJsonDocument(metadata).toJson(QJsonDocument::Compact));
         query.addBindValue(table);
         if(!query.exec()) queryFailure(query);
-        if(query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"Decimal make-table destination metadata already exists");
+        if(query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"Typed make-table destination metadata already exists");
         query.finish();
-        if(nativeTableDecimalTypes(db,table)!=expectedShapes)
+        if(decimal && nativeTableDecimalTypes(db,table)!=expectedShapes)
             throw VbaRuntimeError(3251,"Decimal make-table destination storage is not proven");
+        if(intrinsic) {
+            // A newly created table has a proven empty index collection.
+            // Never inherit source index identities or unique constraints.
+            QJsonArray columns;for(const auto& name:select.columns)columns.append(name);
+            const auto indexes=QString::fromUtf8(QJsonDocument(QJsonObject{{"version",1},{"source_table",table},{"columns",columns},{"indexes",QJsonArray{}}}).toJson(QJsonDocument::Compact));
+            if(!query.exec("CREATE TABLE IF NOT EXISTS main._la_access_indexes(table_name TEXT PRIMARY KEY,definition TEXT NOT NULL)"))queryFailure(query);
+            query.prepare("INSERT INTO main._la_access_indexes(table_name,definition) SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM main._la_access_indexes WHERE table_name=? COLLATE NOCASE)");
+            query.addBindValue(table);query.addBindValue(indexes);query.addBindValue(table);
+            if(!query.exec())queryFailure(query);
+            if(query.numRowsAffected()!=1)throw VbaRuntimeError(3251,"Typed make-table index metadata already exists");
+            query.finish();
+            verifyMakeTableDirectStorage(db,table,select,directFields);
+        }
     }
     return "INSERT INTO "+target+' '+select.sql;
 }
@@ -272,9 +321,11 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
             QString action;
             if(makeTable) {
                 const auto select=accessMakeTableSource(db,plan);
-                if(!select.decimalShapes.isEmpty() || select.types.contains("CURRENCY_REAL") || select.types.contains("CURRENCY_TICKS")
+                const auto directFields=makeTableDirectStorage(db,select);
+                const bool intrinsic=std::any_of(directFields.cbegin(),directFields.cend(),[](const auto& field){return !field.declaration.isEmpty();});
+                if(intrinsic || !select.decimalShapes.isEmpty() || select.types.contains("CURRENCY_REAL") || select.types.contains("CURRENCY_TICKS")
                     || select.types.contains("DATETIME") || select.types.contains("DATE"))
-                    action=createTypedMakeTable(db,plan.makeTable,select);
+                    action=createTypedMakeTable(db,plan.makeTable,select,directFields);
             }
             if(action.isEmpty()) action=accessActionSql(db,plan);
             if (!query.prepare(action)) queryFailure(query);
@@ -470,7 +521,7 @@ QString closedNativeTableDefault(const QString& source,int fieldType) {
     if(stored.metaType().id()==QMetaType::Double||stored.metaType().id()==QMetaType::Float)return QString::number(stored.toDouble(),'g',17);
     return QString::number(stored.toLongLong());
 }
-struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource; };
+struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType; };
 using TableSchemaReader=std::function<QVector<TableSchemaColumn>()>;
 using NativeFieldSetter=std::function<TableSchemaReader(const QString&,std::string_view,const VbaValue&)>;
 std::shared_ptr<VbaObject> makeNativeFieldProperties(TableSchemaReader reader,QString field,NativeFieldSetter setter={},std::function<VbaValue(std::string_view)> intrinsic={});
@@ -531,6 +582,7 @@ QString nativeStoredFieldDefault(const TableSchemaColumn& column) {
     return column.literalDefault;
 }
 QMap<QString,QPair<int,int>> checkedDecimalStorage(QSqlDatabase db,const QString& table,const QVector<TableSchemaColumn>& columns);
+bool hasExactNativeCheck(const QString& sql,const QString& expected);
 QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString& tableName) {
     QSqlQuery shadow(db);
     shadow.prepare("SELECT 1 FROM temp.sqlite_schema WHERE type IN ('table','view') AND (name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE)");
@@ -541,12 +593,15 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
     const auto types=sqliteColumnTypes(db,tableName);
     QSqlQuery query(db);
     if(!query.exec("PRAGMA main.table_info("+quote(tableName)+")")) queryFailure(query);
-    QVector<TableSchemaColumn> columns;QMap<QString,bool> notNull;
+    QVector<TableSchemaColumn> columns;QMap<QString,bool> notNull;QMap<QString,QString> declarations;
+    std::optional<QString> makeTableSql;
     while(query.next()) {
         const auto name=query.value(1).toString();
         columns.push_back({name,types.value(name.toCaseFolded()),0,0,sqliteLiteralDefaultSql(query.value(4),types.value(name.toCaseFolded())),!query.value(4).isNull()});
         columns.last().storedDefault=query.value(4).toString();
         notNull.insert(name.toCaseFolded(),query.value(3).toBool());
+        columns.last().physicalType=query.value(2).toString().trimmed().toUpper();
+        declarations.insert(name.toCaseFolded(),columns.last().physicalType);
     }
     if(query.lastError().isValid()) queryFailure(query);
     if(columns.isEmpty()) throw VbaRuntimeError(3420,"DAO main-schema table unavailable");
@@ -575,9 +630,21 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
                     : source=="CURRENCY" ? 5 : source=="SINGLE" ? 6 : source=="DOUBLE" ? 7 : (source=="DATE" || source=="DATETIME") ? 8
                     : (source=="DECIMAL" || source=="NUMERIC") ? 20 : source=="VARCHAR" ? 10 : source=="BLOB" ? 11 : (source=="MEMO" || (source=="TEXT" && origin=="MDBTOOLS_MYSQL")) ? 12 : source=="GUID" ? 15 : source=="ACE_ATTACHMENT_KEY" ? 101 : -1;
                 bool found=false;
-                if(size>0 && (code!=10 || (origin!="MDBTOOLS_MYSQL" && origin!="DAO_NATIVE"))) throw VbaRuntimeError(3251,"DAO source field capacity provenance unavailable");
+                if(size>0 && (code!=10 || (origin!="MDBTOOLS_MYSQL" && origin!="DAO_NATIVE" && origin!="DAO_SELECT_INTO"))) throw VbaRuntimeError(3251,"DAO source field capacity provenance unavailable");
                 for(auto& column:columns) if(column.name.toCaseFolded()==name) {
                     column.sourceType=code;column.sourceSize=static_cast<int>(size);
+                    if(origin=="DAO_SELECT_INTO" && code!=20) {
+                        const auto field=intrinsicMakeTableField(code,column.sourceSize,column.name);
+                        if(field.declaration.isEmpty() || declarations.value(name)!=field.declaration || source!=field.sourceType)
+                            throw VbaRuntimeError(3251,"DAO make-table source field storage is not proven");
+                        if(!makeTableSql) {
+                            QSqlQuery proof(db);proof.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");
+                            proof.addBindValue(tableName);if(!proof.exec()||!proof.next())queryFailure(proof);
+                            makeTableSql=proof.value(0).toString();
+                        }
+                        if(!hasExactNativeCheck(*makeTableSql,field.check))
+                            throw VbaRuntimeError(3251,"DAO make-table field constraint is not proven");
+                    }
                     if(code==101) {
                         if(!attachmentEvidence) attachmentEvidence=daoAttachmentEvidence(db,tableName);
                         bool exact=false;
@@ -679,6 +746,43 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
         }
     }
     return columns;
+}
+QVector<MakeTableFieldStorage> makeTableDirectStorage(QSqlDatabase db,const AccessMakeTableSource& select) {
+    QVector<MakeTableFieldStorage> result(select.columns.size());
+    QMap<QString,QVector<TableSchemaColumn>> schemas;
+    for(qsizetype at=0;at<select.directOrigins.size();++at) {
+        const auto origin=select.directOrigins[at];
+        if(origin.first.isEmpty() || origin.first.startsWith("_la_",Qt::CaseInsensitive) || origin.first.startsWith("sqlite_",Qt::CaseInsensitive))continue;
+        if(!schemas.contains(origin.first))schemas.insert(origin.first,readTableSchemaColumns(db,origin.first));
+        const auto& schema=schemas.constFind(origin.first).value();
+        for(const auto& column:schema) if(column.name==origin.second) {
+            // Use only an independently typed field, never the first value.
+            // Generated Counter behavior and arbitrary expressions keep
+            // their existing paths. Imported text has physical TEXT backing.
+            if(column.generatorAttributes>=0 || column.sourceType<=0)break;
+            const auto field=intrinsicMakeTableField(column.sourceType,column.sourceSize,select.columns[at]);
+            if(field.declaration.isEmpty())break;
+            auto physical=column.physicalType;physical.remove(QRegularExpression("\\s+"));
+            const auto code=column.sourceType;
+            bool backing=physical==field.declaration;
+            if(code==10)backing|=physical=="TEXT";
+            else if(code>=1 && code<=4)backing|=physical=="INTEGER" || physical=="INT" || (code==1 && physical=="BOOL");
+            else if(code==6 || code==7)backing|=physical=="REAL";
+            if(!backing)break;
+            result[at]=field;break;
+        }
+    }
+    return result;
+}
+void verifyMakeTableDirectStorage(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& fields) {
+    const auto actual=readTableSchemaColumns(db,table);
+    if(actual.size()!=select.columns.size())throw VbaRuntimeError(3251,"Typed make-table output count changed");
+    for(qsizetype at=0;at<fields.size();++at) if(!fields[at].declaration.isEmpty()) {
+        const auto& field=actual[at];
+        const auto expected=intrinsicMakeTableField(field.sourceType,field.sourceSize,field.name);
+        if(field.name!=select.columns[at] || expected.declaration!=fields[at].declaration || expected.sourceType!=fields[at].sourceType || expected.size!=fields[at].size)
+            throw VbaRuntimeError(3251,"Typed make-table field metadata changed");
+    }
 }
 bool hasExactNativeCheck(const QString& sql,const QString& expected) {
     const auto opaque=[&](qsizetype& at) {
