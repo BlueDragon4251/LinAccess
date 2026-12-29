@@ -4,6 +4,7 @@
 #include "access_table_model.hpp"
 #include <QDateTime>
 #include <QFile>
+#include <QCryptographicHash>
 #include "dao_database.hpp"
 #include "native_output_to.hpp"
 #include "native_schema_editor.hpp"
@@ -6085,8 +6086,56 @@ End Function
 )VBA";
     for(const auto& probe:std::vector<std::pair<const char*,int>>{{"NativeDaoArrayProbe",60},{"ClosedDaoArrayProbe",3420}}) {const auto result=linaccess::executeVbaProcedure(source,probe.first,host);if(result.status!=linaccess::VbaExecutionStatus::Completed) std::cerr<<"DAO array "<<probe.first<<": "<<result.explanation<<" line "<<result.line<<" error "<<result.errorNumber<<"\n";assert(result.status==linaccess::VbaExecutionStatus::Completed && result.typedReturnValue->number==probe.second);}
 }
+void testProvenImportedQueryDefType() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","proven-imported-querytype");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,value INTEGER)"));
+    assert(q.exec("INSERT INTO records VALUES (1,9)"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB,source_sha256 TEXT)"));
+    const QString origin(64,'a'),otherOrigin(64,'b');
+    const QByteArray select="SELECT id,value FROM records;",update="UPDATE records SET value=1;",cross="TRANSFORM Sum(value) SELECT id FROM records GROUP BY id PIVOT id;";
+    const auto put=[&](const QString& name,const QByteArray& source) {
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query',?,'source_only','access-query-sql',?,?)"));
+        q.addBindValue(name);q.addBindValue(source);q.addBindValue(origin);assert(q.exec());q.finish();
+    };
+    put("OriginalSelect",select);put("OriginalUpdate",update);put("OriginalCrosstab",cross);
+    const auto row=[&](const QString& name,const QByteArray& source,int type,const QString& status="metadata_only"){
+        return QJsonObject{{"name",name},{"query_type",type},{"status",status},{"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex())}};
+    };
+    const QJsonArray rows{row("OriginalSelect",select,0),row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),row("OriginalCrosstab",cross,16)};
+    const auto sidecar=[&](const QJsonArray& entries,const QString& hash=QString(64,'a'),bool executed=false,bool duplicate=false){
+        if(!duplicate)assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='query_metadata'"));
+        const auto bytes=QJsonDocument(QJsonObject{{"format","linaccess-access-query-fields-v1"},{"records_executed",executed},{"queries",entries}}).toJson(QJsonDocument::Compact);
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query_metadata','(DAO query fields)','metadata_only','access-dao-field-metadata',?,?)"));
+        q.addBindValue(bytes);q.addBindValue(hash);assert(q.exec());q.finish();
+    };
+    sidecar(rows);
+    auto database=makeDaoDatabase(db);
+    const auto get=[&](const char* name){return database->member("QueryDefs",{VbaValue::string(name)}).object;};
+    auto first=get("OriginalSelect"),action=get("OriginalUpdate"),unsupported=get("OriginalCrosstab");
+    assert(first->member("Type",{}).asNumber()==0&&first->member("Type",{}).numericType==VbaValue::NumericType::Integer);
+    assert(action->member("Type",{}).asNumber()==48&&unsupported->member("Type",{}).asNumber()==16);
+    assert(unsupported->member("SQL",{}).asText()==cross.toStdString());
+    bool rejected=false;try{(void)unsupported->member("OpenRecordset",{});}catch(const std::exception&){rejected=true;}assert(rejected);
+    assert(q.exec("SELECT value FROM records")&&q.next()&&q.value(0).toInt()==9);q.finish(); // metadata never executed UPDATE
+    auto record=first->member("OpenRecordset",{}).object;assert(record&&record->item("value").asNumber()==9);record->member("Close",{});
+    const auto refuse=[&]{int error=0;try{(void)first->member("Type",{});}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);};
+    sidecar(rows,otherOrigin);refuse();sidecar(rows,origin,true);refuse();
+    auto badRows=rows;auto bad=badRows[0].toObject();bad["sql_sha256"]=QString(64,'c');badRows[0]=bad;sidecar(badRows);refuse();
+    badRows=rows;bad=badRows[0].toObject();bad["query_type"]=99;badRows[0]=bad;sidecar(badRows);refuse();
+    badRows=rows;badRows.append(rows[0]);sidecar(badRows);refuse();
+    sidecar(rows);sidecar(rows,origin,false,true);refuse();sidecar(rows);
+    assert(first->member("Type",{}).asNumber()==0);
+    int readOnly=0;try{first->assign("Type",VbaValue::integer(48));}catch(const VbaRuntimeError& e){readOnly=e.number;}assert(readOnly==383);
+    // Detached SQL changes cannot keep the original classification.
+    first->assign("SQL",VbaValue::string("SELECT id FROM records;"));refuse();
+    assert(q.exec("SELECT value FROM records")&&q.next()&&q.value(0).toInt()==9);q.finish();
+    unsupported->member("Close",{});
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    testProvenImportedQueryDefType();
     testProjectErrorContexts();
     testNativeDaoArrays();
     testNativeIntrinsicFieldProperties();

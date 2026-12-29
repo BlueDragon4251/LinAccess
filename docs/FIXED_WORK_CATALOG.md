@@ -831,3 +831,8 @@ Closed-popup real keyboard prefix, lazy list load, actual display column,
 accepted typed key vs pending text, designer checkbox, runtime disable/re-enable
 and original frmArtikel name navigation. F058/F162/F184 remain broad open for
 full popup/locale/duplicate/event oracle. 456/386/70 unchanged.
+
+Proven original QueryDef.Type (2026-12-30): DAO_QUERYDEF_TYPE.md.
+Both exact Access11 source DBs, 117 matching SQL hashes and DAO Type metadata,
+read-only inspection independent of query execution; native/unsupported
+execution boundaries preserved. F068/F121 remain broader open, 456/386/70 unchanged.

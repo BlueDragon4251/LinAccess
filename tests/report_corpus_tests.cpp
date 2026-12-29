@@ -1360,6 +1360,50 @@ void testOriginalArticleMouseSearch(const QDir& directory,const QJsonArray& obje
     std::cout<<"Original article selection: name and EAN navigate to actual selected records; supplier missing control refuses without changing record; row digest unchanged.\n";
 }
 
+void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
+    using namespace linaccess;
+    // The pinned Access-11 handoff contains the exact SQL and independent
+    // DAO QueryDef metadata for each selected original database. No query or
+    // VBA is executed merely to read its metadata.
+    const auto basename=QFileInfo(mdb).fileName();
+    const bool kassa=basename=="Kassa_CSE_V2.0.mdb";
+    const bool keks=basename=="Keksrezepte.mdb";assert(kassa||keks);
+    const QByteArray expected=kassa?"d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102":"04a0ce0a02ce410575aa4317f503964a35e522f24aa88bfe847b7fcbf7aeb01f";
+    QFile input(mdb);assert(input.open(QIODevice::ReadOnly));QCryptographicHash sourceHash(QCryptographicHash::Sha256);assert(sourceHash.addData(&input)&&sourceHash.result().toHex()==expected);input.close();
+    QFile manifest(directory.filePath("manifest.json"));assert(manifest.open(QIODevice::ReadOnly));const auto info=QJsonDocument::fromJson(manifest.readAll()).object();
+    assert(info["access"].toObject()["version"].toString()=="11.0"&&info["source"].toObject()["sha256"].toString().toLatin1().toLower()==expected);
+    auto db=QSqlDatabase::addDatabase("QSQLITE",kassa?"exact-kassa-querytype":"exact-keks-querytype");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB,source_sha256 TEXT)"));
+    QMap<QString,QByteArray> sqlHashes;QJsonArray metadata;
+    for(const auto& item:objects) {
+        const auto artifact=item.toObject();const auto kind=artifact["kind"].toString(),name=artifact["name"].toString();
+        if(kind!="query"&&kind!="query_metadata")continue;
+        QFile blob(directory.filePath(artifact["file"].toString()));assert(blob.open(QIODevice::ReadOnly));const auto bytes=blob.readAll();
+        assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
+        if(kind=="query"){assert(!sqlHashes.contains(name));sqlHashes.insert(name,QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());}
+        else {assert(metadata.isEmpty());const auto payload=QJsonDocument::fromJson(bytes).object();assert(payload["format"].toString()=="linaccess-access-query-fields-v1"&&payload["records_executed"].isBool()&&!payload["records_executed"].toBool());metadata=payload["queries"].toArray();}
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES(?,?,?,?,?,?)"));
+        q.addBindValue(kind);q.addBindValue(name);q.addBindValue(artifact["status"].toString());q.addBindValue(artifact["format"].toString());q.addBindValue(bytes);q.addBindValue(QString::fromLatin1(expected));assert(q.exec());q.finish();
+    }
+    const int expectedCount=kassa?98:19;assert(sqlHashes.size()==expectedCount&&metadata.size()==expectedCount);
+    auto database=makeDaoDatabase(db);int selects=0,updates=0;QSet<QString> seen;
+    for(const auto& item:metadata) {
+        const auto entry=item.toObject();const auto name=entry["name"].toString();assert(sqlHashes.contains(name)&&!seen.contains(name));
+        seen.insert(name);assert(sqlHashes.value(name)==entry["sql_sha256"].toString().toLatin1().toLower());
+        const int expectedType=entry["query_type"].toInt(-1);assert(expectedType==0||expectedType==48);
+        auto def=database->member("QueryDefs",{VbaValue::string(name.toStdString())}).object;
+        const auto type=def->member("Type",{});assert(type.numericType==VbaValue::NumericType::Integer&&type.asNumber()==expectedType);
+        if(expectedType==0)++selects;else ++updates;
+        def->member("Close",{});
+    }
+    assert(selects==(kassa?96:19)&&updates==(kassa?2:0));
+    // Metadata inspection needs no physical original tables and performs no
+    // action query. The only persisted table is the disposable artifact catalog.
+    assert(db.tables(QSql::Tables)==QStringList{"_la_access_artifacts"});
+    std::cout<<"Exact original QueryDef.Type: source="<<(kassa?"Kassa":"Keks")<<", queries="<<expectedCount<<", select="<<selects<<", update="<<updates<<"; matching SQL provenance, no query executed\n";
+    db.close();
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.

@@ -41,13 +41,35 @@ with zipfile.ZipFile(path) as archive:
     assert not h['external_or_credential_connection']
     k=next(x for x in h['databases'] if x['filename']=='Kassa_CSE_V2.0.mdb')
     assert k['folder']=='database-002' and k['sha256']=='d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102'
+    r=next(x for x in h['databases'] if x['filename']=='Keksrezepte.mdb')
+    assert r['folder']=='database-001' and r['sha256']=='04a0ce0a02ce410575aa4317f503964a35e522f24aa88bfe847b7fcbf7aeb01f'
     for name,entry in entries.items():
-        if not name.startswith('database-002/'):continue
+        if not name.startswith(('database-002/','database-001/')):continue
         target=dest.joinpath(*name.split('/'));target.parent.mkdir(parents=True,exist_ok=True)
         with archive.open(entry) as source,target.open('xb') as output:shutil.copyfileobj(source,output)
 print('Pinned Access 11 handoff SHA and all member hashes verified.')
 PY
 if [[ ${2:-} == --verify-only ]]; then exit 0; fi
+metadataoverall=0
+# Inspect actual DAO metadata for both selected databases without executing
+# any stored SQL or importing data into the development checkout.
+for folder in database-001 database-002; do
+    filename=Keksrezepte.mdb
+    if [[ $folder == database-002 ]]; then filename=Kassa_CSE_V2.0.mdb; fi
+    metastatus=0
+    QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 90 "$build/linaccess_access_layout_tests" "$work/payload/$folder/bridge" "$work/payload/$folder/$filename" --query-type-metadata-only >"$work/querytype-$folder.log" 2>&1 || metastatus=$?
+    python3 - "$work/querytype-$folder.log" <<'PY_TYPE'
+import pathlib,re,sys
+for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
+    line=line.strip()
+    if re.fullmatch(r'Exact original QueryDef.Type: source=(?:Kassa|Keks), queries=[0-9]+, select=[0-9]+, update=[0-9]+; matching SQL provenance, no query executed',line):print(line)
+    match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
+    if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
+PY_TYPE
+    echo "Exact-source query type verification $folder exit status: $metastatus"
+    if (( metastatus != 0 )); then metadataoverall=$metastatus; fi
+done
+if [[ ${2:-} == --query-type-only ]]; then exit "$metadataoverall"; fi
 status=0
 QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 240 "$build/linaccess_access_layout_tests" "$work/payload/database-002/bridge" "$work/payload/database-002/Kassa_CSE_V2.0.mdb" --receipt-metadata-only >"$work/test.log" 2>&1 || status=$?
 python3 - "$work/test.log" <<'PY'
@@ -98,5 +120,6 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY_CASH
 echo "Exact-source cash-float verification exit status: $cashstatus"
+if [[ $metadataoverall != 0 ]]; then exit "$metadataoverall"; fi
 if [[ $status != 0 ]]; then exit "$status"; fi
 exit "$cashstatus"

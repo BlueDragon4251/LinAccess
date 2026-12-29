@@ -2517,6 +2517,53 @@ void copyDatasheetPageCatalog(QSqlDatabase db,const QString& kind,const QString&
     query.prepare("INSERT INTO main._la_datasheet_page_setup(kind,name,layout) VALUES(?,?,?)");query.addBindValue(kind);query.addBindValue(newKey);query.addBindValue(raw);
     if(!query.exec() || query.numRowsAffected()!=1) queryFailure(query);
 }
+// The Access 11 bridge hashes the exact UTF-8 QueryDef.SQL bytes while
+// reading its DAO Type, without executing the query. A named imported
+// query may use that evidence only for the same source database and SQL.
+struct ImportedQueryIdentity {QString sourceHash;QByteArray sqlHash;};
+std::optional<ImportedQueryIdentity> importedQueryIdentity(QSqlDatabase db,const QString& name,const QString& source) {
+    QSqlQuery query(db);
+    if(!query.prepare("SELECT name,status,format,source_sha256,source_bytes FROM main._la_access_artifacts WHERE kind='query' AND name=? COLLATE NOCASE LIMIT 2"))return {};
+    query.addBindValue(name);if(!query.exec()||!query.next())return {};
+    const auto actualName=query.value(0).toString(),status=query.value(1).toString(),format=query.value(2).toString(),hash=query.value(3).toString().toLower();
+    const auto bytes=query.value(4).toByteArray();
+    if(query.next()||query.lastError().isValid()||actualName!=name||status!="source_only"||format!="access-query-sql"||
+        !QRegularExpression("^[0-9a-f]{64}$").match(hash).hasMatch()||bytes.isEmpty()||bytes!=source.toUtf8()||
+        QString::fromUtf8(bytes).toUtf8()!=bytes)return {};
+    return ImportedQueryIdentity{hash,QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()};
+}
+std::optional<int> provenImportedQueryType(QSqlDatabase db,const QString& name,const QString& source,const ImportedQueryIdentity& expected) {
+    const auto current=importedQueryIdentity(db,name,source);
+    if(!current||current->sourceHash!=expected.sourceHash||current->sqlHash!=expected.sqlHash)return {};
+    QSqlQuery query(db);
+    if(!query.prepare("SELECT status,format,source_bytes FROM main._la_access_artifacts WHERE kind='query_metadata' AND name='(DAO query fields)' AND source_sha256=? COLLATE NOCASE LIMIT 2"))return {};
+    query.addBindValue(expected.sourceHash);if(!query.exec()||!query.next())return {};
+    const auto status=query.value(0).toString(),format=query.value(1).toString();const auto bytes=query.value(2).toByteArray();
+    if(query.next()||query.lastError().isValid()||status!="metadata_only"||format!="access-dao-field-metadata"||bytes.isEmpty()||bytes.size()>10000000)return {};
+    QJsonParseError error;const auto document=QJsonDocument::fromJson(bytes,&error);
+    if(error.error!=QJsonParseError::NoError||!document.isObject())return {};
+    const auto object=document.object();const auto executed=object.value("records_executed");
+    const auto rows=object.value("queries");
+    if(object.value("format").toString()!="linaccess-access-query-fields-v1"||!executed.isBool()||executed.toBool()||!rows.isArray()||rows.toArray().size()>10000)return {};
+    std::optional<int> type;bool matched=false;
+    for(const auto& item:rows.toArray()) {
+        if(!item.isObject())return {};
+        const auto row=item.toObject();const auto queryName=row.value("name");
+        if(!queryName.isString()||queryName.toString().isEmpty())return {};
+        if(queryName.toString().compare(name,Qt::CaseInsensitive)!=0)continue;
+        if(matched||queryName.toString()!=name)return {};
+        matched=true;const auto scope=row.value("status").toString();
+        if(scope!="metadata_only"&&scope!="partial_metadata"&&scope!="not_inspected_nonlocal_or_action")return {};
+        if(row.value("sql_sha256").toString().toLatin1().toLower()!=expected.sqlHash)return {};
+        const auto value=row.value("query_type");if(!value.isDouble())return {};
+        const auto code=value.toInt(-1);
+        static const QSet<int> daoTypes{0,16,32,48,64,80,96,112,128,144,160,224,240};
+        if(!daoTypes.contains(code)||value.toDouble()!=code)return {};
+        type=code;
+    }
+    return type;
+}
+
 class QueryDefinition;
 class QueryParameter final : public VbaObject {
 public:
@@ -2549,12 +2596,22 @@ public:
         return {};
     }
     QueryDefinition(QSqlDatabase db, QString source,QString name={},bool owned=false)
-        : db_(std::move(db)), source_(std::move(source)), plan_(source_.trimmed().isEmpty() ? AccessQueryPlan{} : compileAccessQuery(source_)),name_(std::move(name)),owned_(owned),workspace_(workspaceState(db_)) {
+        : db_(std::move(db)), source_(std::move(source)),name_(std::move(name)),owned_(owned),workspace_(workspaceState(db_)) {
         if(owned_) namedGeneration_=workspace_->queryGenerations.value(name_.toCaseFolded());
+        else if(!name_.isEmpty()) importedIdentity_=importedQueryIdentity(db_,name_,source_);
+        try {plan_=source_.trimmed().isEmpty()?AccessQueryPlan{}:compileAccessQuery(source_);}
+        catch(const std::exception&) {
+            // Metadata inspection of a proven original query does not
+            // require backend support for its SQL. Preserve the exact
+            // compiler refusal for every execution/plan-dependent member.
+            if(!importedIdentity_||!provenImportedQueryType(db_,name_,source_,*importedIdentity_))throw;
+            planFailure_=std::current_exception();
+        }
     }
     VbaValue member(std::string_view name, const std::vector<VbaValue>& args) override {
         refresh();
         const auto key = lower(name);
+        if(planFailure_&&key!="type"&&key!="name"&&key!="sql"&&key!="close")std::rethrow_exception(planFailure_);
         if(key=="fields") {
             auto collection=fields();
             return args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)
@@ -2587,7 +2644,11 @@ public:
         if (key == "sql") return VbaValue::string(source_.toUtf8().toStdString());
         if (key == "name") return VbaValue::string(name_.toStdString());
         if(key=="type") {
-            if(!name_.isEmpty() && !owned_) throw VbaRuntimeError(3251,"DAO: Imported QueryDef type metadata is unavailable");
+            if(!name_.isEmpty() && !owned_) {
+                const auto type=importedIdentity_?provenImportedQueryType(db_,name_,source_,*importedIdentity_):std::optional<int>{};
+                if(!type)throw VbaRuntimeError(3251,"DAO: Imported QueryDef type metadata is unavailable or unproven");
+                return VbaValue::integer(static_cast<std::int16_t>(*type));
+            }
             if(plan_.daoQueryType<0) throw VbaRuntimeError(3251,"DAO: QueryDef type is not proven for this source");
             return VbaValue::integer(static_cast<std::int16_t>(plan_.daoQueryType));
         }
@@ -2700,7 +2761,7 @@ private:
     }
     std::shared_ptr<VbaObject> parameters();
     void installSource(const QString& source,const AccessQueryPlan& plan) {
-        source_=source; plan_=plan; values_.clear(); parameterObjects_.clear(); ++generation_;
+        source_=source; plan_=plan;planFailure_={}; values_.clear(); parameterObjects_.clear(); ++generation_;
     }
     void alive() const {
         workspace_->check(); if(closed_) throw VbaRuntimeError(3420,"DAO: QueryDef is closed");
@@ -2737,6 +2798,8 @@ private:
     QSqlDatabase db_;
     QString source_;
     AccessQueryPlan plan_;
+    std::optional<ImportedQueryIdentity> importedIdentity_;
+    std::exception_ptr planFailure_;
     QMap<QString,QVariant> values_;
     std::weak_ptr<VbaObject> parameters_;
     std::weak_ptr<VbaObject> fields_;

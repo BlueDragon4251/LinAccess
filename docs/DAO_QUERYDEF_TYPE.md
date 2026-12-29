@@ -32,3 +32,42 @@ open; fixed456/384/72 unchanged. No Windows Access2003 execution oracle.
 
 References: [QueryDef.Type](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/querydef-type-property-dao),
 [QueryDefTypeEnum](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/querydeftypeenum-enumeration-dao).
+
+## Proven original Access 11 query metadata (30 December 2026)
+
+The optional bridge DAO metadata sidecar now supplies Type for an imported
+named QueryDef when the provenance is demonstrably intact. The query must
+be a unique original source-only access-query-sql artifact, with its exact
+canonical UTF-8 SQL bytes and a valid source database SHA-256. A unique
+metadata-only access-dao-field-metadata sidecar must carry that same source
+database hash, the expected format and records_executed=false. Its unique
+matching query entry must have the exact canonical name, recognized DAO
+integer type and SHA-256 of those same UTF-8 SQL bytes. The classification
+is read from the recorded DAO metadata, not inferred from the backend SQL.
+Duplicate entries, a missing/failed sidecar, differing database or SQL
+hashes, invalid codes and metadata indicating query execution are refused.
+An imported QueryDef whose temporary SQL changes cannot retain the
+original Type.
+
+A metadata-proven imported definition may expose Name, SQL and Type even if
+its SQL cannot be compiled by LinAccess. The original compilation error is
+retained and rethrown for execution or plan-dependent operations. This is
+metadata inspection only; it does not add passthrough, crosstab or other
+unsupported SQL execution. Native owned/anonymous classifications and
+previous imported-without-provenance refusal remain unchanged.
+
+Synthetic DAO tests check exact Integer SELECT and UPDATE metadata, genuine
+SELECT execution, a metadata-proven crosstab refusal on OpenRecordset,
+source-hash and SQL-hash mismatch, duplicate entry/sidecar, invalid type,
+records_executed flag, read-only Type and temporary modified SQL refusal.
+The original pinned Access 11 two-database handoff has 117 matched query
+definitions in total: Keksrezepte 19 SELECT, Kassa 96 SELECT and 2 UPDATE.
+The exact-handoff verifier checks both MDB/manifest and artifact hashes,
+then reads every recorded Type in an independent disposable artifact-only
+database. No source table is imported for this check and no original query
+or VBA is executed; only safe counts are printed. Existing actual original
+cash/article and report checks remain separate.
+
+These 117 proven original metadata entries are not 117 successful query
+executions. General original field/parameter metadata, source replacement
+generation and complete Jet grammar remain open.

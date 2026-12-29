@@ -791,7 +791,13 @@ void testComboAutoPopup() {
     auto* keys=keyboard.findChild<QComboBox*>("access-control-pick"); assert(keys && keys->count()==0); keys->setFocus();
     QTest::keyClick(keys,Qt::Key_Down,Qt::AltModifier); QApplication::processEvents();
     assert(keys->count()==2 && keys->view()->isVisible() && keys->currentText()=="second"); keys->hidePopup(); assert(keyboard.close());
-    AccessFormPreview draft("typed popup",layout,{},db); draft.show(); QApplication::setActiveWindow(&draft); QApplication::processEvents();
+    // This regression is specifically the literal pending-text case. With
+    // Access 2003's default AutoExpand=Yes, "sec" completes to "second"
+    // before the first popup; explicitly disable completion to exercise
+    // preservation of a partial draft on lazy popup loading.
+    auto literalLayout=layout;literalLayout.replace("Begin ComboBox\nName =\"pick\"","Begin ComboBox\nAutoExpand =0\nName =\"pick\"");
+    assert(literalLayout!=layout);
+    AccessFormPreview draft("typed popup",literalLayout,{},db); draft.show(); QApplication::setActiveWindow(&draft); QApplication::processEvents();
     auto* typed=draft.findChild<QComboBox*>("access-control-pick"); assert(typed && typed->count()==0);
     typed->setFocus(); typed->lineEdit()->selectAll(); QTest::keyClicks(typed->lineEdit(),"sec");
     QTest::keyClick(typed,Qt::Key_Down,Qt::AltModifier); QApplication::processEvents();
@@ -800,6 +806,20 @@ void testComboAutoPopup() {
     QTest::mouseClick(typedView->viewport(),Qt::LeftButton,Qt::NoModifier,typedView->visualRect(typed->model()->index(0,1)).center()); QApplication::processEvents();
     assert(makePreviewFormObject(draft)->item("pick").asNumber()==1 && draft.close());
     assert(query.exec("SELECT choice FROM records WHERE id=1") && query.next() && query.value(0).toInt()==1); query.finish();
+    // Independently keep the default completion case: the list is lazily
+    // loaded before typing, completed text survives opening the actual
+    // popup, and the previous bound key does not change until selection.
+    AccessFormPreview expanded("typed autoexpanded popup",layout,{},db);expanded.show();QApplication::setActiveWindow(&expanded);QApplication::processEvents();
+    auto* autocomplete=expanded.findChild<QComboBox*>("access-control-pick");assert(autocomplete&&autocomplete->count()==0);
+    autocomplete->setFocus();autocomplete->lineEdit()->selectAll();QTest::keyClicks(autocomplete->lineEdit(),"sec");
+    assert(autocomplete->count()==2&&autocomplete->currentText()=="second"&&autocomplete->lineEdit()->selectedText()=="ond");
+    assert(makePreviewFormObject(expanded)->item("pick").asNumber()==1);
+    QTest::keyClick(autocomplete,Qt::Key_Down,Qt::AltModifier);QApplication::processEvents();
+    assert(autocomplete->count()==2&&autocomplete->view()->isVisible()&&autocomplete->currentText()=="second");
+    auto* autoView=qobject_cast<QTreeView*>(autocomplete->view());assert(autoView);
+    QTest::qWait(QApplication::doubleClickInterval()+20);
+    QTest::mouseClick(autoView->viewport(),Qt::LeftButton,Qt::NoModifier,autoView->visualRect(autocomplete->model()->index(0,1)).center());QApplication::processEvents();
+    assert(makePreviewFormObject(expanded)->item("pick").asNumber()==1&&expanded.close());
     auto failedLayout=layout; failedLayout.replace("RecordSource =\"records\"",""); failedLayout.replace("ControlSource =\"choice\"","");
     failedLayout.replace("SELECT id,label FROM choices ORDER BY id","SELECT id,label FROM pending ORDER BY id");
     AccessFormPreview recovery("popup recovery",failedLayout,{},db); recovery.show(); QApplication::setActiveWindow(&recovery); QApplication::processEvents();

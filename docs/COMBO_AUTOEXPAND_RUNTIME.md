@@ -47,3 +47,13 @@ successful committed lookup.
 References: [Access 2003 AutoExpand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223909(v=office.11)),
 [LimitToList](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196277(v=office.11))
 and [BoundColumn](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223987(v=office.11)).
+
+The portable layout regression for opening a popup with a literal typed
+partial draft now explicitly sets AutoExpand=No, as required for that
+literal-text scenario under the Access 2003 default of Yes. Its original
+assertions (unloaded list, literal pending text retained when popup loads,
+actual selected key and saved row) remain in place. A separate default-Yes
+scenario verifies the completed label and selected suffix, real popup
+opening with the completed draft, unchanged bound key before selection,
+and actual selection/save. The native dynamic-combo suite exercises both
+rather than requiring default-enabled expansion to behave as disabled.
