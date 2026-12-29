@@ -35,7 +35,7 @@ trigger/rekey behavior or arbitrary row identity.
 
 Bound physical form writes are documented in NATIVE_DECIMAL_FORM_WRITES.md;
 bounded physical SQL actions in NATIVE_DECIMAL_SQL_ACTIONS.md.
-Native Decimal field creation, arbitrary SQL action conversion, non-NULL source defaults, complete DAO properties, regional coercions,
+Native Decimal field creation is described below. Arbitrary SQL action conversion, non-NULL source defaults, complete DAO properties, regional coercions,
 rounding-at-scale behavior and original-format write/round trips remain open.
 F014/F017/F055/F067/F068/F340 remain open; fixed456/386/70 unchanged.
 
@@ -50,3 +50,43 @@ App/helper build and existing GUI/import bundle passed: 2/2 in17.78s
 Exact non-NULL Decimal numeric literal defaults now use the bounded encoded
 path in [EXACT_DECIMAL_DEFAULTS.md](EXACT_DECIMAL_DEFAULTS.md). General
 Decimal default expressions and native field property editing remain open.
+
+
+## Native desktop Decimal table design
+
+The desktop new-table designer offers DECIMAL alongside the existing
+numeric types, with explicit precision (1–28) and scale (0–precision).
+The original text-size and AllowZeroLength controls remain dedicated to
+Text/Memo. A Decimal field may be required or nullable and have an
+optional invariant fixed-point literal default, including an optional
+leading equals sign. The exact parser validates precision and scale
+before encoding the 24-byte ordered key; the original literal never
+passes through a floating-point SQL expression. Required Null defaults,
+overflow, excess scale and unsupported general expressions refuse before
+the table is created.
+
+The C++ designer-only builder reuses native table, field/index,
+AutoNumber, and metadata creation with one savepoint. It substitutes
+only a uniquely identified internal compiled DDL field placeholder with
+the locally constructed quoted Decimal definition; arbitrary user SQL
+is never substituted. The physical definition includes the exact
+precision/scale CHECK and encoded literal default. A shadow table or
+catalog, disabled constraints or mismatched resulting storage refuses
+rather than committing a partial schema. The persisted precision and
+scale are independently read back before commit. Public VBA/DAO
+CreateField(dbDecimal) does not gain a fabricated Jet DAO creation method;
+Microsoft's [CREATE TABLE reference](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/create-table-statement-microsoft-access-sql)
+distinguishes DAO support from the underlying Decimal field type.
+The [SQL data types reference](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/sql-data-types)
+specifies the precision/scale bounds.
+
+Tests exercise the actual desktop dialog, invalid scale and invalid
+default without partial creation, a mixed table with AutoNumber and
+Text, exact default storage and datasheet edit. The native DAO tests
+also verify an independent 28-digit default, a 28-place fractional
+value, AddNew/Edit/Update, exact-fit refusal, reopening the database,
+and the public unsupported DAO creation path. Metadata reports the
+proven Decimal type and default, not an invented DAO Field.Size.
+The new creation does not claim arbitrary SQL Decimal DDL, later schema
+reconstruction or field-property/precision-scale migration, complete
+default-buffer presentation or Access 11 oracle equivalence.

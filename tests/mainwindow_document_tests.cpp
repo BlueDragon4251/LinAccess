@@ -6151,7 +6151,7 @@ int main(int argc,char** argv) {
         QTimer::singleShot(0,&window,[&] {
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()); assert(dialog && dialog->objectName()=="native-table-designer");
             dialog->findChild<QLineEdit*>("native-table-name")->setText("authored_defaults");
-            auto* grid=dialog->findChild<QTableWidget*>("native-table-fields"); assert(grid && grid->columnCount()==6);
+            auto* grid=dialog->findChild<QTableWidget*>("native-table-fields"); assert(grid && grid->columnCount()==8);
             grid->item(0,0)->setText("qty"); qobject_cast<QComboBox*>(grid->cellWidget(0,1))->setCurrentText("INTEGER");
             grid->item(0,2)->setText("ja"); grid->item(0,3)->setText("Now()");
             auto* buttons=dialog->findChild<QDialogButtonBox*>(); assert(buttons);
@@ -6181,6 +6181,23 @@ int main(int argc,char** argv) {
         assert(authored.exec("PRAGMA table_info('authored_manual_id')") && authored.next() && authored.value(1).toString()=="id" && authored.value(5).toInt()==0 && !authored.next());authored.finish();assert(authored.exec("INSERT INTO authored_manual_id DEFAULT VALUES"));assert(authored.exec("SELECT id FROM authored_manual_id") && authored.next() && authored.value(0).toString()=="manual");authored.finish();assert(linaccess::jetLongAccessColumns(db,"authored_manual_id").isEmpty());
 
         QTimer::singleShot(0,&window,[&] {auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-table-designer");dialog->findChild<QLineEdit*>("native-table-name")->setText("authored_id_only");dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();});action(window,"+ Tabelle")->trigger();assert(authored.exec("INSERT INTO authored_id_only DEFAULT VALUES"));assert(authored.exec("SELECT id FROM authored_id_only") && authored.next() && authored.value(0).toInt()==1);authored.finish();assert(linaccess::jetLongAccessColumns(db,"authored_id_only").contains("id"));
+        QTimer::singleShot(0,&window,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-table-designer");
+            dialog->findChild<QLineEdit*>("native-table-name")->setText("authored_decimal");
+            auto* grid=dialog->findChild<QTableWidget*>("native-table-fields");auto* save=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save);
+            grid->item(0,0)->setText("precise");qobject_cast<QComboBox*>(grid->cellWidget(0,1))->setCurrentText("DECIMAL");
+            assert(grid->item(0,6)->flags().testFlag(Qt::ItemIsEditable)&&grid->item(0,7)->flags().testFlag(Qt::ItemIsEditable));
+            grid->item(0,6)->setText("28");grid->item(0,7)->setText("29");grid->item(0,3)->setText("=9007199254740993.0001");grid->item(0,2)->setText("ja");
+            QTimer::singleShot(0,dialog,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->accept();});save->click();assert(dialog->isVisible()&&!db.tables().contains("authored_decimal"));
+            grid->item(0,7)->setText("3");
+            QTimer::singleShot(0,dialog,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->accept();});save->click();assert(dialog->isVisible()&&!db.tables().contains("authored_decimal"));
+            grid->item(0,7)->setText("4");
+            dialog->findChild<QPushButton*>("native-table-add-field")->click();grid->item(1,0)->setText("label");grid->item(1,3)->setText("\"text\"");save->click();
+        });action(window,"+ Tabelle")->trigger();
+        assert(authored.exec("INSERT INTO authored_decimal DEFAULT VALUES"));assert(authored.exec("SELECT id,precise,label FROM authored_decimal")&&authored.next()&&authored.value(0).toInt()==1&&linaccess::qtFieldText(authored.value(1),"DECIMAL_EXACT")=="9007199254740993.0001"&&authored.value(2).toString()=="text");authored.finish();
+        {linaccess::AccessTableModel model(nullptr,db);model.setTable("authored_decimal");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());
+            const auto cell=model.index(0,model.fieldIndex("precise"));assert(model.setData(cell,"-9007199254740993.0001")&&!model.setData(cell,"0.00001"));assert(model.submitTransactionally());}
+        assert(authored.exec("SELECT precise FROM authored_decimal")&&authored.next()&&linaccess::qtFieldText(authored.value(0),"DECIMAL_EXACT")=="-9007199254740993.0001");authored.finish();
         assert(authored.exec("SELECT qty,label,enabled FROM authored_defaults") && authored.next());
         assert(authored.value(0).toInt()==7 && authored.value(1).toString()=="ui value" && authored.value(2).toInt()==-1); authored.finish();
         auto wizardTable=linaccess::makeDaoDatabase(db)->member("TableDefs",{linaccess::VbaValue::string("authored_defaults")}).object;assert(wizardTable->member("Fields",{linaccess::VbaValue::string("moment")}).object->member("DefaultValue",{}).asText()=="=#2026-11-08#");auto wizardMoney=wizardTable->member("Fields",{linaccess::VbaValue::string("wizard_currency")}).object;assert(wizardMoney->member("Type",{}).asNumber()==5 && wizardMoney->member("Size",{}).asNumber()==8);

@@ -3980,6 +3980,51 @@ void testNativeTransferText() {
     write(path,"Label\n\"😀\"\n");assert(transfer(0,"SourceRows",path)==1);const auto previous=read(legacy);refuses([&]{(void)transfer(2,"SourceRows",legacy,1252);});assert(read(legacy)==previous);
     database.reset();db.close();
 }
+void testNativeDesignerDecimal() {
+    using namespace linaccess;
+    QTemporaryDir tmp;assert(tmp.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-decimal-designer");db.setDatabaseName(tmp.filePath("designer.linaccess"));assert(db.open());
+    auto dao=makeDaoDatabase(db);
+    const auto newTable=[&](const char* name){return dao->member("CreateTableDef",{VbaValue::string(name)}).object;};
+    const auto refuse=[&](const auto& operation){bool failed=false;try{operation();}catch(const VbaRuntimeError&){failed=true;}assert(failed);};
+    auto invalid=newTable("InvalidDecimal");
+    auto publicField=invalid->member("CreateField",{VbaValue::string("D"),VbaValue::integer(20)}).object;
+    refuse([&]{invalid->member("Fields",{}).object->member("Append",{VbaValue::reference(publicField)});});
+    refuse([&]{appendDesignerDecimalField(invalid,"D",29,4,false);});
+    refuse([&]{appendDesignerDecimalField(invalid,"D",10,11,false);});
+    refuse([&]{appendDesignerDecimalField(invalid,"D",28,4,false,"1.00001");});
+    refuse([&]{appendDesignerDecimalField(invalid,"D",28,4,true,"Null");});
+    assert(invalid->member("Fields",{}).object->member("Count",{}).asNumber()==0&&!db.tables().contains("InvalidDecimal"));
+    auto table=newTable("DecimalDesigner");
+    auto id=table->member("CreateField",{VbaValue::string("id"),VbaValue::integer(4)}).object;
+    id->assign("Attributes",VbaValue::longInteger(16));table->member("Fields",{}).object->member("Append",{VbaValue::reference(id)});
+    auto label=table->member("CreateField",{VbaValue::string("label"),VbaValue::integer(10),VbaValue::longInteger(20)}).object;
+    table->member("Fields",{}).object->member("Append",{VbaValue::reference(label)});
+    const std::string exact="999999999999999999999999.9999";
+    appendDesignerDecimalField(table,"Wide",28,4,true,QString::fromStdString(exact));
+    appendDesignerDecimalField(table,"Tiny",28,28,false);
+    auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;
+    index->assign("Primary",VbaValue::logical(true));index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});
+    table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    const QMap<QString,QPair<int,int>> shapes{{"wide",{28,4}},{"tiny",{28,28}}};
+    assert(nativeTableDecimalTypes(db,"DecimalDesigner")==shapes);
+    auto field=table->member("Fields",{VbaValue::string("Wide")}).object;
+    assert(field->member("Type",{}).asNumber()==20&&field->member("Required",{}).truthy()&&field->member("DefaultValue",{}).asText()==exact);
+    refuse([&]{(void)field->member("Size",{});});
+    QSqlQuery q(db);assert(q.exec("INSERT INTO DecimalDesigner DEFAULT VALUES"));
+    assert(q.exec("SELECT id,Wide,Tiny FROM DecimalDesigner")&&q.next()&&q.value(0).toInt()==1&&qtFieldText(q.value(1),"DECIMAL_EXACT").toStdString()==exact&&q.value(2).isNull());q.finish();
+    auto records=dao->member("OpenRecordset",{VbaValue::string("DecimalDesigner")}).object;
+    assert(records->member("Updatable",{}).truthy()&&records->item("Wide").asText()==exact);
+    records->member("AddNew",{});assert(records->item("Wide").asText()==exact);
+    records->assignItem("Tiny",decimalLiteral("0.0000000000000000000000000001"));records->member("Update",{});
+    records->assign("Bookmark",records->member("LastModified",{}));assert(records->item("id").asNumber()==2&&records->item("Tiny").asText()=="0.0000000000000000000000000001");
+    records->member("Edit",{});refuse([&]{records->assignItem("Wide",decimalLiteral("1.00001"));});
+    records->assignItem("Wide",decimalLiteral("-9007199254740993.0001"));records->member("Update",{});
+    records->member("Close",{});assert(q.exec("SELECT Wide FROM DecimalDesigner WHERE id=2")&&q.next()&&qtFieldText(q.value(0),"DECIMAL_EXACT")=="-9007199254740993.0001");q.finish();
+    db.close();assert(db.open());installJetSqlFunctions(db);assert(nativeTableDecimalTypes(db,"DecimalDesigner")==shapes);
+    assert(q.exec("SELECT count(*) FROM DecimalDesigner")&&q.next()&&q.value(0).toInt()==2);q.finish();db.close();
+}
 void testExactDecimalDataExchange() {
     using namespace linaccess;
     QTemporaryDir tmp;assert(tmp.isValid());
@@ -4988,6 +5033,7 @@ int main(int argc, char** argv) {
     testNativePercentPosition();
     testNativeTransferText();
     testExactDecimalDataExchange();
+    testNativeDesignerDecimal();
     testNativeHtmlExport();
     testNativeXmlAppend();
     testNativeNumericTypeChanges();

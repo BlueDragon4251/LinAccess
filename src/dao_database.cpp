@@ -173,6 +173,7 @@ void removeDroppedTableMetadata(QSqlDatabase db,const QStringList& before) {
         }
     }
 }
+VbaValue exactTransferDecimal(const QString& value);
 QString decimalFieldCheck(const QString& name,QPair<int,int> shape) {
     return "linaccess_jet_decimal_field_valid("+quote(name)+','+QString::number(shape.first)+','+QString::number(shape.second)+')';
 }
@@ -858,7 +859,7 @@ public:
                     const auto key=data_->columns[i].toCaseFolded();
                     data_->fieldOrigins[i]={physicalMetadataSource,field.name};
                     data_->daoTypes.insert(key,field.sourceType);
-                    const auto size=field.sourceType==10?(field.sourceSize>0?field.sourceSize:-1):static_cast<int>(fixedDaoFieldSize(field.sourceType).number);
+                    const auto size=field.sourceType==20?-1:field.sourceType==10?(field.sourceSize>0?field.sourceSize:-1):static_cast<int>(fixedDaoFieldSize(field.sourceType).number);
                     data_->definitionSizes.insert(key,size);
                     if(const auto expression=nativeFieldDefaultExpression(field))data_->defaultExpressions.insert(key,*expression);
                     if(field.required)data_->requiredFields.insert(key,*field.required);
@@ -3473,7 +3474,7 @@ public:
         const auto value=scalarVbaValue(raw);if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null schema field property");
         const auto key=lower(name);
         if(key=="name") {name_=text(value.asText());return;}
-        if(key=="type") {const auto next=static_cast<int>(coerceVbaModuleValue(value,"integer").number);if(scalarDefaultSource_&&next!=type_)throw VbaRuntimeError(3251,"DAO: Clear the calculated default before changing the field type");type_=next;
+        if(key=="type") {const auto next=static_cast<int>(coerceVbaModuleValue(value,"integer").number);if(scalarDefaultSource_&&next!=type_)throw VbaRuntimeError(3251,"DAO: Clear the calculated default before changing the field type");if(next!=type_)designerDecimalShape_.reset();type_=next;
             if(type_!=10) {const DetachedField intrinsic(owner_,name_,type_,0);size_=intrinsic.size_;}
             attributes_=(type_==10 || type_==11 || type_==12) ? 2 : 1;return;}
         if(key=="size") {const auto size=static_cast<int>(coerceVbaModuleValue(value,"long").number);if(type_==10) size_=size;return;}
@@ -3500,14 +3501,34 @@ public:
         throw VbaRuntimeError(3251,"DAO: Detached field assignment unsupported");
     }
     QJsonObject metadata() const {
-        const auto source=type_==1 ? "BOOLEAN" : type_==2 ? "TINYINT" : type_==3 ? "SMALLINT" : type_==4 ? "INT" : type_==5 ? "CURRENCY" : type_==6 ? "SINGLE" : type_==7 ? "DOUBLE" : type_==8 ? "DATETIME" : type_==10 ? "VARCHAR" : type_==11 ? "BLOB" : "MEMO";
-        auto object=QJsonObject{{"name",name_},{"source_type",source},{"source_origin","DAO_NATIVE"},{"source_size",type_==10 ? size_ : 0},{"native_attributes",attributes_},{"native_required",required_}};if(scalarDefaultSource_)object.insert("native_scalar_default_source",*scalarDefaultSource_);if(type_==10 || type_==12) object.insert("native_allow_zero_length",allowZeroLength_);if(type_==8) {object.insert("native_date_canonical",canonicalDate_);if(dateDefaultSource_)object.insert("native_date_default_source",*dateDefaultSource_);}if(!validationRule_.isEmpty()) {object.insert("native_validation_rule",validationRule_);if(validationStrictNull_)object.insert("native_validation_strict_null",true);}if(!validationText_.isEmpty()) object.insert("native_validation_text",validationText_);if(caption_) {object.insert("native_caption",*caption_);object.insert("native_caption_id",captionIdentity_);}if(description_) {object.insert("native_description",*description_);object.insert("native_description_id",descriptionIdentity_);}if(format_) {object.insert("native_format",*format_);object.insert("native_format_id",formatIdentity_);}return object;
+        const auto source=type_==1 ? "BOOLEAN" : type_==2 ? "TINYINT" : type_==3 ? "SMALLINT" : type_==4 ? "INT" : type_==5 ? "CURRENCY" : type_==6 ? "SINGLE" : type_==7 ? "DOUBLE" : type_==8 ? "DATETIME" : type_==10 ? "VARCHAR" : type_==11 ? "BLOB" : type_==20 ? "DECIMAL" : "MEMO";
+        auto object=QJsonObject{{"name",name_},{"source_type",source},{"source_origin","DAO_NATIVE"},{"source_size",type_==10 ? size_ : 0},{"native_attributes",attributes_},{"native_required",required_}};if(scalarDefaultSource_)object.insert("native_scalar_default_source",*scalarDefaultSource_);if(type_==10 || type_==12) object.insert("native_allow_zero_length",allowZeroLength_);if(type_==8) {object.insert("native_date_canonical",canonicalDate_);if(dateDefaultSource_)object.insert("native_date_default_source",*dateDefaultSource_);}if(!validationRule_.isEmpty()) {object.insert("native_validation_rule",validationRule_);if(validationStrictNull_)object.insert("native_validation_strict_null",true);}if(!validationText_.isEmpty()) object.insert("native_validation_text",validationText_);if(caption_) {object.insert("native_caption",*caption_);object.insert("native_caption_id",captionIdentity_);}if(description_) {object.insert("native_description",*description_);object.insert("native_description_id",descriptionIdentity_);}if(format_) {object.insert("native_format",*format_);object.insert("native_format_id",formatIdentity_);}if(type_==20&&designerDecimalShape_){object.insert("source_precision",designerDecimalShape_->first);object.insert("source_scale",designerDecimalShape_->second);}return object;
     }
     QString definition(bool storedDateLiteral=false) const {
         if(name_.isEmpty() || name_.trimmed()!=name_ || name_.size()>64 || name_.contains(QChar(0)) || !name_.isValidUtf16()) throw VbaRuntimeError(5,"DAO: Invalid field name");
         if(attributes_&16) {
             if(type_!=4 || !default_.isEmpty() || !validationRule_.isEmpty() || !validationText_.isEmpty()) throw VbaRuntimeError(3251,"DAO: AutoNumber requires a Long field without a scalar default or numeric ValidationRule");
             return schemaJetName(name_)+" COUNTER";
+        }
+        if(type_==20) {
+            if(!designerDecimalShape_||designerDecimalShape_->first<1||designerDecimalShape_->first>28||
+               designerDecimalShape_->second<0||designerDecimalShape_->second>designerDecimalShape_->first||
+               !validationRule_.isEmpty()||!validationText_.isEmpty()||scalarDefaultSource_)
+                throw VbaRuntimeError(3251,"Decimal creation requires a native designer precision/scale");
+            const auto shape=*designerDecimalShape_;
+            const auto column=quote(name_);
+            auto result=column+" DECIMAL_EXACT"+(required_?" NOT NULL":"");
+            if(!default_.isEmpty()){
+                auto token=default_.trimmed();if(token.startsWith('='))token=token.mid(1).trimmed();
+                if(token.compare("NULL",Qt::CaseInsensitive)==0){
+                    if(required_)throw VbaRuntimeError(3314,"Required Decimal default cannot be Null");
+                    result+=" DEFAULT NULL";
+                }else {
+                    const auto encoded=sqlDecimalFieldValue(exactTransferDecimal(token),shape.first,shape.second).toByteArray();
+                    result+=" DEFAULT X'"+QString::fromLatin1(encoded.toHex())+"'";
+                }
+            }
+            return result+" CHECK ("+decimalFieldCheck(name_,shape)+")";
         }
         QString type;
         switch(type_) {
@@ -3538,7 +3559,7 @@ public:
         if(!validationRule_.isEmpty()) result+=" CHECK (linaccess_jet_validation("+nativeFieldValidationPredicate(type_,validationRule_,column,validationStrictNull_)+(validationText_.isEmpty() ? QString{} : ",'"+QString(validationText_).replace("'","''")+"'")+"))";
         return result;
     }
-    std::shared_ptr<VbaObject> attachedField_;std::shared_ptr<DetachedTableState> owner_;QString name_;int type_{},size_{},attributes_{};bool required_{},appended_{},allowZeroLength_{true},canonicalDate_{true},validationStrictNull_{};QString default_,validationRule_,validationText_;std::optional<QString> dateDefaultSource_,scalarDefaultSource_,caption_,description_,format_;QString captionIdentity_,descriptionIdentity_,formatIdentity_;
+    std::shared_ptr<VbaObject> attachedField_;std::shared_ptr<DetachedTableState> owner_;QString name_;int type_{},size_{},attributes_{};bool required_{},appended_{},allowZeroLength_{true},canonicalDate_{true},validationStrictNull_{};QString default_,validationRule_,validationText_;std::optional<QString> dateDefaultSource_,scalarDefaultSource_,caption_,description_,format_;QString captionIdentity_,descriptionIdentity_,formatIdentity_;std::optional<QPair<int,int>> designerDecimalShape_;
 };
 class DetachedFields final : public VbaObject {
 public:
@@ -3721,6 +3742,12 @@ public:
         if(key=="validationrule" || key=="validationtext") {auto rule=state_->recordRule;if(key=="validationrule")rule.rule=text(value.asText()).trimmed();else rule.message=text(value.asText());checkRecordRuleText(rule);state_->recordRule=std::move(rule);return;}
         if(key=="attributes" ? coerceVbaModuleValue(value,"long").number!=0 : !value.asText().empty()) throw VbaRuntimeError(3251,"DAO: Linked/system TableDef creation is not implemented");
     }
+    void appendDesignerDecimal(const QString& name,int precision,int scale,bool required,const QString& defaultSource) {
+        state_->workspace->check();if(state_->attached)throw VbaRuntimeError(3219,"Designer requires a detached table");
+        auto field=std::make_shared<DetachedField>(state_,name,20,0);
+        field->designerDecimalShape_=QPair<int,int>{precision,scale};field->required_=required;field->default_=defaultSource;
+        fields_->member("Append",{VbaValue::reference(field)});
+    }
     void append(QSqlDatabase db) {
         state_->workspace->check();if(state_->attached || workspaceState(db)!=state_->workspace) throw VbaRuntimeError(3219,"DAO: TableDef belongs to a different or attached database");
         const auto name=state_->name;
@@ -3745,10 +3772,21 @@ public:
             }
             indexes.append(data);
         }
-        QStringList definitions;QSet<QString> names;
+        QStringList definitions;QSet<QString> names;QMap<QString,QString> decimalPhysicalDefinitions;
         for(const auto& field:fields_->fields_) {
             if(names.contains(field->name_.toCaseFolded())) throw VbaRuntimeError(3191,"DAO: Duplicate field name");
             names.insert(field->name_.toCaseFolded());auto definition=field->definition();
+            // The Access SQL compiler deliberately refuses DECIMAL_EXACT
+            // in DDL. Keep its normal Counter/index/table compilation, then
+            // substitute only this internally generated physical field.
+            // No arbitrary input is substituted: the name is quoted,
+            // shape is bounded, default is a verified encoded literal.
+            if(field->type_==20&&field->designerDecimalShape_){
+                const auto marker="la_decimal_"+QUuid::createUuid().toString(QUuid::Id128);
+                const auto placeholder=quote(field->name_)+" TEXT DEFAULT '"+marker+"'";
+                decimalPhysicalDefinitions.insert(placeholder,definition);
+                definition=schemaJetName(field->name_)+" TEXT DEFAULT '"+marker+"'";
+            }
             if(requiredColumns.contains(field->name_.toCaseFolded()) && !field->required_ && !(field->attributes_&16)) definition+=" NOT NULL";
             definitions.append(definition);
         }
@@ -3758,10 +3796,24 @@ public:
         }
         QVector<NativeRecordRuleColumn> ruleColumns;for(const auto& field:fields_->fields_)ruleColumns.append({field->name_,field->type_,field->canonicalDate_});
         const auto validation=recordValidationClause(state_->recordRule,ruleColumns);if(!validation.isEmpty())definitions.append(validation);
-        QSqlQuery query(db);const auto savepoint="la_schema_builder_"+QUuid::createUuid().toString(QUuid::Id128);
+        QMap<QString,QPair<int,int>> decimalShapes;for(const auto& field:fields_->fields_)if(field->type_==20&&field->designerDecimalShape_)decimalShapes.insert(field->name_.toCaseFolded(),*field->designerDecimalShape_);
+        QSqlQuery query(db);
+        if(!decimalShapes.isEmpty()){
+            if(!query.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE OR name='_la_access_indexes' COLLATE NOCASE"))queryFailure(query);
+            query.addBindValue(name);if(!query.exec())queryFailure(query);
+            if(query.next())throw VbaRuntimeError(3251,"Decimal designer requires unshadowed table and catalogs");query.finish();
+            if(!query.exec("PRAGMA ignore_check_constraints")||!query.next())queryFailure(query);
+            if(query.value(0).toInt()!=0)throw VbaRuntimeError(3251,"Decimal designer requires enforced constraints");query.finish();
+        }
+        const auto savepoint="la_schema_builder_"+QUuid::createUuid().toString(QUuid::Id128);
         if(!query.exec("SAVEPOINT "+savepoint)) queryFailure(query);
         bool completed=false;const auto rollback=qScopeGuard([&] {if(!completed) {query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);}});
-        executeAction(db,compileAccessQuery("CREATE TABLE "+schemaJetName(name)+" ("+definitions.join(',')+")"),{});
+        auto plan=compileAccessQuery("CREATE TABLE "+schemaJetName(name)+" ("+definitions.join(',')+")");
+        for(auto it=decimalPhysicalDefinitions.cbegin();it!=decimalPhysicalDefinitions.cend();++it) {
+            if(plan.sql.count(it.key())!=1)throw VbaRuntimeError(3251,"Decimal designer compiled field identity unavailable");
+            plan.sql.replace(it.key(),it.value());
+        }
+        executeAction(db,plan,{});
         QJsonArray indexMetadata,indexColumns;for(const auto& field:fields_->fields_) indexColumns.append(field->name_);
         for(int position=0;position<indexes.size();++position) {
             const auto& index=indexes[position];QStringList columns;QJsonArray entries;
@@ -3778,6 +3830,8 @@ public:
         query.prepare("INSERT INTO main._la_table_schema(table_name,definition) VALUES(?,?)");query.addBindValue(name);query.addBindValue(QJsonDocument(metadata).toJson(QJsonDocument::Compact));
         if(!query.exec()) queryFailure(query);
         writeNativeRecordRule(db,name,state_->recordRule);
+        if(!decimalShapes.isEmpty()&&nativeTableDecimalTypes(db,name)!=decimalShapes)
+            throw VbaRuntimeError(3251,"Decimal designer storage proof changed; table creation rolled back");
         (void)readNativeIndexCatalog(db,name);
         const auto attached=std::make_shared<TableDefinition>(db,name);
         QVector<std::shared_ptr<VbaObject>> fieldBindings,indexBindings;
@@ -5288,6 +5342,11 @@ bool nativeFieldHasExactCurrencyStorage(QSqlDatabase db,const QString& table,con
 }
 bool nativeFieldHasCanonicalDateStorage(QSqlDatabase db,const QString& table,const QString& field) {
     workspaceState(db)->check();for(const auto& column:readTableSchemaColumns(db,table)) if(column.name.compare(field,Qt::CaseInsensitive)==0) return canonicalNativeDateColumn(db,table,column);return false;
+}
+void appendDesignerDecimalField(const std::shared_ptr<VbaObject>& detachedTable,const QString& name,int precision,int scale,bool required,const QString& defaultSource) {
+    const auto table=std::dynamic_pointer_cast<DetachedTableDefinition>(detachedTable);
+    if(!table||defaultSource.size()>255)throw VbaRuntimeError(3251,"Native Decimal designer requires a valid detached table/default");
+    table->appendDesignerDecimal(name,precision,scale,required,defaultSource);
 }
 QMap<QString,QPair<int,int>> nativeTableDecimalTypes(QSqlDatabase db,const QString& requested) {
     workspaceState(db)->check();QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(requested,Qt::CaseInsensitive)==0) {table=name;break;}if(table.isEmpty()) return {};

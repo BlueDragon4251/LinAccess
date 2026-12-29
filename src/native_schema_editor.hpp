@@ -15,6 +15,10 @@ QSet<QString> nativeFieldValidationStrictNulls(QSqlDatabase database,const QStri
 bool nativeFieldHasExactCurrencyStorage(QSqlDatabase database,const QString& table,const QString& field);
 // True only for an owned native Date declaration with canonical storage.
 bool nativeFieldHasCanonicalDateStorage(QSqlDatabase database,const QString& table,const QString& field);
+// C++ desktop designer only: DAO CreateField(dbDecimal) cannot author
+// the Jet Decimal type. Do not expose this builder helper as a VBA member.
+void appendDesignerDecimalField(const std::shared_ptr<VbaObject>& detachedTable,const QString& name,
+                                int precision,int scale,bool required,const QString& defaultSource={});
 // Atomic same-type native field edit: Required, DefaultValue, AllowZeroLength,
 // bounded ValidationRule/ValidationText, Text Size, or a separate Name rename.
 // Existing values are never truncated or filled.

@@ -2803,24 +2803,31 @@ void MainWindow::showAccessArtifact(int id) {
 void MainWindow::newTable() {
     if (!hasProject()) return;
     QDialog dialog(this); dialog.setObjectName("native-table-designer");
-    dialog.setWindowTitle("Neue Tabelle"); dialog.resize(760,440);
+    dialog.setWindowTitle("Neue Tabelle"); dialog.resize(1020,480);
     auto* outer=new QVBoxLayout(&dialog);
     auto* name=new QLineEdit(&dialog); name->setObjectName("native-table-name"); name->setPlaceholderText("Tabellenname"); outer->addWidget(name);
     outer->addWidget(new QLabel("Felder",&dialog));
     auto* automaticKey=new QCheckBox("AutoWert-Primärschlüssel id anlegen",&dialog);automaticKey->setObjectName("native-table-automatic-key");automaticKey->setChecked(true);outer->addWidget(automaticKey);
-    auto* grid=new QTableWidget(0,6,&dialog); grid->setObjectName("native-table-fields");
-    grid->setHorizontalHeaderLabels({"Feldname","Datentyp","Pflichtfeld (ja/nein)","Standardwert (optional)","Textgröße (1–255)","Leere Zeichenfolge zulassen"});
+    auto* grid=new QTableWidget(0,8,&dialog); grid->setObjectName("native-table-fields");
+    grid->setHorizontalHeaderLabels({"Feldname","Datentyp","Pflichtfeld (ja/nein)","Standardwert (optional)","Textgröße (1–255)","Leere Zeichenfolge zulassen","Präzision (1–28)","Dezimalstellen"});
     grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch); outer->addWidget(grid);
-    outer->addWidget(new QLabel("TEXT: wählbare Feldgröße bis 255 Zeichen; MEMO: längerer Text.",&dialog));
+    outer->addWidget(new QLabel("TEXT: bis 255 Zeichen; MEMO: längerer Text; DECIMAL: exakte Präzision und Dezimalstellen.",&dialog));
     outer->addWidget(new QLabel("Standardwerte: Literal, optional mit =; Datum auch #ISO-Datum#, Date(), Now() oder Time().",&dialog));
     const auto addRow=[grid] {
         const int row=grid->rowCount(); grid->insertRow(row);
         grid->setItem(row,0,new QTableWidgetItem());
-        auto* type=new QComboBox(grid); type->addItems({"TEXT","MEMO","BYTE","SMALLINT","INTEGER","CURRENCY","SINGLE","REAL","DATE","BOOLEAN","BLOB"}); type->setItemData(type->findText("CURRENCY"),"Vier Nachkommastellen; unterstützte Beträge von −549.755.813.887,9999 bis +549.755.813.887,9999.",Qt::ToolTipRole); grid->setCellWidget(row,1,type);
+        auto* type=new QComboBox(grid); type->addItems({"TEXT","MEMO","BYTE","SMALLINT","INTEGER","CURRENCY","SINGLE","REAL","DATE","BOOLEAN","BLOB","DECIMAL"}); type->setItemData(type->findText("CURRENCY"),"Vier Nachkommastellen; unterstützte Beträge von −549.755.813.887,9999 bis +549.755.813.887,9999.",Qt::ToolTipRole); grid->setCellWidget(row,1,type);
         grid->setItem(row,2,new QTableWidgetItem("nein")); grid->setItem(row,3,new QTableWidgetItem());
         auto* allowZero=new QCheckBox(grid);allowZero->setChecked(true);grid->setCellWidget(row,5,allowZero);
         auto* size=new QTableWidgetItem("255");grid->setItem(row,4,size);
-        connect(type,&QComboBox::currentTextChanged,grid,[size,allowZero](const QString& value) {allowZero->setEnabled(value=="TEXT" || value=="MEMO");size->setFlags(value=="TEXT" ? Qt::ItemIsEnabled|Qt::ItemIsSelectable|Qt::ItemIsEditable : Qt::ItemFlags{});});
+        auto* precision=new QTableWidgetItem("18");auto* scale=new QTableWidgetItem("0");
+        precision->setFlags(Qt::ItemFlags{});scale->setFlags(Qt::ItemFlags{});
+        grid->setItem(row,6,precision);grid->setItem(row,7,scale);
+        connect(type,&QComboBox::currentTextChanged,grid,[size,allowZero,precision,scale](const QString& value) {
+            const auto editable=Qt::ItemIsEnabled|Qt::ItemIsSelectable|Qt::ItemIsEditable;
+            allowZero->setEnabled(value=="TEXT" || value=="MEMO");size->setFlags(value=="TEXT" ? editable : Qt::ItemFlags{});
+            const auto decimal=value=="DECIMAL"?editable:Qt::ItemFlags{};precision->setFlags(decimal);scale->setFlags(decimal);
+        });
     };
     auto* plus=addButton(outer,"+ Feld"); plus->setObjectName("native-table-add-field"); connect(plus,&QPushButton::clicked,&dialog,addRow); addRow();
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel,&dialog); outer->addWidget(buttons);
@@ -2830,7 +2837,7 @@ void MainWindow::newTable() {
         if(tableName.isEmpty() || tableName.startsWith("_la_",Qt::CaseInsensitive) || tableName.startsWith("sqlite_",Qt::CaseInsensitive)) {
             messageError(&dialog,"Ungültiger/reservierter Tabellenname"); return;
         }
-        struct FieldSpec {QString name,type,defaultValue;bool required;int size;bool allowZero;};QVector<FieldSpec> fields;std::set<QString> seen;if(automaticKey->isChecked()) seen.insert("id");
+        struct FieldSpec {QString name,type,defaultValue;bool required;int size;bool allowZero;int precision{},scale{};};QVector<FieldSpec> fields;std::set<QString> seen;if(automaticKey->isChecked()) seen.insert("id");
         for(int row=0;row<grid->rowCount();++row) {
             const auto field=grid->item(row,0)->text().trimmed(); if(field.isEmpty()) continue;
             if(field.startsWith("_la_",Qt::CaseInsensitive) || seen.contains(field.toCaseFolded())) {
@@ -2842,7 +2849,17 @@ void MainWindow::newTable() {
             if(type=="TEXT") {bool valid=false;size=grid->item(row,4)->text().trimmed().toInt(&valid);if(!valid || size<1 || size>255) {messageError(&dialog,"Für Textfelder eine Feldgröße von 1 bis 255 eingeben.");return;}}
             const auto required=grid->item(row,2)->text().trimmed().toLower();
             if(required!="ja" && required!="nein" && !required.isEmpty()) { messageError(&dialog,"Pflichtfeld muss ja oder nein sein"); return; }
-            const auto token=grid->item(row,3)->text().trimmed(); QString defaultSql;bool authoredDate=false;
+            const auto token=grid->item(row,3)->text().trimmed();
+            if(type=="DECIMAL"){
+                bool validPrecision=false,validScale=false;const auto precision=grid->item(row,6)->text().trimmed().toInt(&validPrecision),scale=grid->item(row,7)->text().trimmed().toInt(&validScale);
+                if(!validPrecision||!validScale||precision<1||precision>28||scale<0||scale>precision){
+                    messageError(&dialog,"DECIMAL: Präzision 1 bis 28, Dezimalstellen 0 bis Präzision.");return;
+                }
+                // Validate and encode the original literal in the internal
+                // designer helper, not via a floating SQLite SELECT result.
+                fields.append({field,type,token,required=="ja",0,false,precision,scale});continue;
+            }
+            QString defaultSql;bool authoredDate=false;
             if(type=="DATE" && linaccess::nativeDateDefaultSql(token)) {defaultSql=" DEFAULT "+token;authoredDate=true;}
             else if(!token.isEmpty()) {
                 std::optional<QString> literal;try {if(type=="DATE") {literal=linaccess::nativeDateLiteralSql(token);authoredDate=literal.has_value();}if(!literal) literal=linaccess::accessLiteralDefaultSql(token);}catch(const linaccess::VbaRuntimeError&) {messageError(&dialog,"Datum-Standardwert als gültiges ISO- oder US-Datum eingeben, etwa #2026-11-08# oder #11/8/2026#.");return;}
@@ -2889,6 +2906,7 @@ void MainWindow::newTable() {
                 id->assign("Attributes",VbaValue::longInteger(16));catalog->member("Append",{VbaValue::reference(id)});
             }
             for(const auto& spec:fields) {
+                if(spec.type=="DECIMAL"){linaccess::appendDesignerDecimalField(table,spec.name,spec.precision,spec.scale,spec.required,spec.defaultValue);continue;}
                 const int type=spec.type=="TEXT" ? 10 : spec.type=="MEMO" ? 12 : spec.type=="BYTE" ? 2 : spec.type=="SMALLINT" ? 3 : spec.type=="INTEGER" ? 4 : spec.type=="CURRENCY" ? 5 : spec.type=="SINGLE" ? 6 : spec.type=="REAL" ? 7 : spec.type=="DATE" ? 8 : spec.type=="BOOLEAN" ? 1 : 11;
                 auto field=table->member("CreateField",{VbaValue::string(spec.name.toStdString()),VbaValue::integer(static_cast<std::int16_t>(type)),VbaValue::longInteger(spec.size)}).object;
                 field->assign("Required",VbaValue::logical(spec.required));if(type==10 || type==12) field->assign("AllowZeroLength",VbaValue::logical(spec.allowZero));
