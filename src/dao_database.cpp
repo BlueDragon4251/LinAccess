@@ -174,6 +174,15 @@ void removeDroppedTableMetadata(QSqlDatabase db,const QStringList& before) {
     }
 }
 VbaValue exactTransferDecimal(const QString& value);
+QString canonicalDecimalDefault(QString token,QPair<int,int> shape) {
+    token=token.trimmed();if(token.isEmpty())return {};
+    if(token.startsWith('='))token=token.mid(1).trimmed();
+    if(token.isEmpty())throw VbaRuntimeError(13,"Decimal default literal is missing");
+    if(token.compare("NULL",Qt::CaseInsensitive)==0)return "NULL";
+    const auto value=exactTransferDecimal(token);
+    (void)sqlDecimalFieldValue(value,shape.first,shape.second);
+    return QString::fromStdString(value.asText());
+}
 QString decimalFieldCheck(const QString& name,QPair<int,int> shape) {
     return "linaccess_jet_decimal_field_valid("+quote(name)+','+QString::number(shape.first)+','+QString::number(shape.second)+')';
 }
@@ -509,6 +518,13 @@ QString nativeStoredFieldDefault(const TableSchemaColumn& column) {
     if(!column.hasDefault) return {};
     if(column.sourceType==8) if(const auto clock=nativeDateDefaultExpression(column.storedDefault)) return *clock;
     if(column.literalDefault.isEmpty()) throw VbaRuntimeError(3251,"DAO: Nonliteral default reconstruction unsupported");
+    if(column.sourceType==20){
+        if(column.literalDefault=="NULL")return "NULL";
+        if(!column.literalDefault.startsWith("X'"))throw VbaRuntimeError(3251,"Decimal default storage is not an exact encoded literal");
+        const auto value=nativeFieldDefaultExpression(column);
+        if(!value)throw VbaRuntimeError(3251,"Decimal default is not proven");
+        return *value;
+    }
     if(column.sourceType==5 && column.nativeAttributes && column.type=="CURRENCY_REAL") {
         return column.literalDefault=="NULL"?QString("Null"):QString::fromStdString(convertCurrency(VbaValue::string(column.literalDefault.toStdString())).asText());
     }
@@ -691,6 +707,20 @@ QMap<QString,QPair<int,int>> checkedDecimalStorage(QSqlDatabase db,const QString
         if(hasExactNativeCheck(sql,check)) result.insert(column.name.toCaseFolded(),{column.decimalPrecision,column.decimalScale});
     }
     return result;
+}
+// Decimal fields imported from Jet or produced by a checked SELECT INTO
+// have source precision/scale and exact CHECK storage, not DAO_NATIVE
+// field attributes. Accept that independent proof only for Decimal.
+QMap<QString,QPair<int,int>> checkedDecimalOperationShapes(QSqlDatabase db,const QString& table,const QVector<TableSchemaColumn>& schema) {
+    bool any=false;for(const auto& field:schema)any|=field.sourceType==20||field.type=="DECIMAL_EXACT";
+    if(!any)return {};
+    QSqlQuery proof(db);if(!proof.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE"))
+        throw VbaRuntimeError(3146,"Decimal storage proof unavailable");
+    proof.addBindValue(table);if(!proof.exec())queryFailure(proof);
+    if(proof.next())throw VbaRuntimeError(3251,"Decimal operation requires an unshadowed physical table and catalog");proof.finish();
+    if(!proof.exec("PRAGMA ignore_check_constraints")||!proof.next())queryFailure(proof);
+    if(proof.value(0).toInt()!=0)throw VbaRuntimeError(3251,"Decimal operation requires enforced constraints");proof.finish();
+    return checkedDecimalStorage(db,table,schema);
 }
 bool exactNativeCurrencyColumn(QSqlDatabase db,const QString& table,const TableSchemaColumn& column) {
     if(column.sourceType!=5 || !column.nativeAttributes || *column.nativeAttributes!=1 || !column.required || column.type!="CURRENCY_REAL") return false;
@@ -3428,6 +3458,22 @@ private:
 };
 // Detached DAO schema objects; mutations become physical only at TableDefs.Append.
 QString schemaJetName(QString name) {return '['+name.replace("]","]]")+']';}
+QString nativeDecimalDdlPlaceholder(const QString& name,const QString& physical,QMap<QString,QString>& replacements) {
+    // The ordinary Access SQL compiler does not implement DECIMAL_EXACT
+    // DDL. Compile a unique internal placeholder, then replace exactly
+    // that full generated field with the validated native definition.
+    const auto marker="la_decimal_"+QUuid::createUuid().toString(QUuid::Id128);
+    replacements.insert(quote(name)+" TEXT DEFAULT '"+marker+"'",physical);
+    return schemaJetName(name)+" TEXT DEFAULT '"+marker+"'";
+}
+AccessQueryPlan compileNativeTableDdl(const QString& table,const QStringList& definitions,const QMap<QString,QString>& replacements) {
+    auto plan=compileAccessQuery("CREATE TABLE "+schemaJetName(table)+" ("+definitions.join(',')+")");
+    for(auto it=replacements.cbegin();it!=replacements.cend();++it) {
+        if(plan.sql.count(it.key())!=1)throw VbaRuntimeError(3251,"Decimal compiled field identity unavailable");
+        plan.sql.replace(it.key(),it.value());
+    }
+    return plan;
+}
 QString nativeCurrencyDefaultSql(QString token) {
     token=token.trimmed();if(token.startsWith('=')) token=token.mid(1).trimmed();
     if(token.compare("Null",Qt::CaseInsensitive)==0) return "NULL";
@@ -3487,6 +3533,9 @@ public:
         if(key=="validationrule") {const auto rule=text(value.asText()).trimmed();if(!rule.isEmpty() && ((attributes_&16) || !nativeFieldValidationAllowed(type_,canonicalDate_))) throw VbaRuntimeError(3251,"DAO: ValidationRule requires native numeric, canonical Date, Text or Memo non-counter fields");const bool strict=!rule.isEmpty()&&type_>=1&&type_<=8&&(validationStrictNull_||rule!=validationRule_);(void)nativeFieldValidationPredicate(type_,rule,schemaJetName(name_),strict);validationRule_=rule;validationStrictNull_=strict;return;}
         if(key=="defaultvalue") {
             const auto token=text(value.asText());
+            if(type_==20&&designerDecimalShape_){
+                default_=canonicalDecimalDefault(token,*designerDecimalShape_);return;
+            }
             const bool dateSource=type_==8&&!token.isEmpty()&&(nativeDateDefaultSql(token)||nativeDateLiteralSql(token));
             if(dateSource&&canonicalDate_&&(token.size()>255||token.contains(QChar(0))||!token.isValidUtf16()))throw VbaRuntimeError(3251,"DAO: Native Date default source exceeds its bounded length");
             QString literal=token;std::optional<QString> scalarSource;
@@ -3519,7 +3568,7 @@ public:
             const auto column=quote(name_);
             auto result=column+" DECIMAL_EXACT"+(required_?" NOT NULL":"");
             if(!default_.isEmpty()){
-                auto token=default_.trimmed();if(token.startsWith('='))token=token.mid(1).trimmed();
+                const auto token=canonicalDecimalDefault(default_,shape);
                 if(token.compare("NULL",Qt::CaseInsensitive)==0){
                     if(required_)throw VbaRuntimeError(3314,"Required Decimal default cannot be Null");
                     result+=" DEFAULT NULL";
@@ -3745,7 +3794,7 @@ public:
     void appendDesignerDecimal(const QString& name,int precision,int scale,bool required,const QString& defaultSource) {
         state_->workspace->check();if(state_->attached)throw VbaRuntimeError(3219,"Designer requires a detached table");
         auto field=std::make_shared<DetachedField>(state_,name,20,0);
-        field->designerDecimalShape_=QPair<int,int>{precision,scale};field->required_=required;field->default_=defaultSource;
+        field->designerDecimalShape_=QPair<int,int>{precision,scale};field->required_=required;field->default_=canonicalDecimalDefault(defaultSource,*field->designerDecimalShape_);
         fields_->member("Append",{VbaValue::reference(field)});
     }
     void append(QSqlDatabase db) {
@@ -3776,17 +3825,7 @@ public:
         for(const auto& field:fields_->fields_) {
             if(names.contains(field->name_.toCaseFolded())) throw VbaRuntimeError(3191,"DAO: Duplicate field name");
             names.insert(field->name_.toCaseFolded());auto definition=field->definition();
-            // The Access SQL compiler deliberately refuses DECIMAL_EXACT
-            // in DDL. Keep its normal Counter/index/table compilation, then
-            // substitute only this internally generated physical field.
-            // No arbitrary input is substituted: the name is quoted,
-            // shape is bounded, default is a verified encoded literal.
-            if(field->type_==20&&field->designerDecimalShape_){
-                const auto marker="la_decimal_"+QUuid::createUuid().toString(QUuid::Id128);
-                const auto placeholder=quote(field->name_)+" TEXT DEFAULT '"+marker+"'";
-                decimalPhysicalDefinitions.insert(placeholder,definition);
-                definition=schemaJetName(field->name_)+" TEXT DEFAULT '"+marker+"'";
-            }
+            if(field->type_==20&&field->designerDecimalShape_)definition=nativeDecimalDdlPlaceholder(field->name_,definition,decimalPhysicalDefinitions);
             if(requiredColumns.contains(field->name_.toCaseFolded()) && !field->required_ && !(field->attributes_&16)) definition+=" NOT NULL";
             definitions.append(definition);
         }
@@ -3808,12 +3847,7 @@ public:
         const auto savepoint="la_schema_builder_"+QUuid::createUuid().toString(QUuid::Id128);
         if(!query.exec("SAVEPOINT "+savepoint)) queryFailure(query);
         bool completed=false;const auto rollback=qScopeGuard([&] {if(!completed) {query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);}});
-        auto plan=compileAccessQuery("CREATE TABLE "+schemaJetName(name)+" ("+definitions.join(',')+")");
-        for(auto it=decimalPhysicalDefinitions.cbegin();it!=decimalPhysicalDefinitions.cend();++it) {
-            if(plan.sql.count(it.key())!=1)throw VbaRuntimeError(3251,"Decimal designer compiled field identity unavailable");
-            plan.sql.replace(it.key(),it.value());
-        }
-        executeAction(db,plan,{});
+        executeAction(db,compileNativeTableDdl(name,definitions,decimalPhysicalDefinitions),{});
         QJsonArray indexMetadata,indexColumns;for(const auto& field:fields_->fields_) indexColumns.append(field->name_);
         for(int position=0;position<indexes.size();++position) {
             const auto& index=indexes[position];QStringList columns;QJsonArray entries;
@@ -4365,6 +4399,12 @@ void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVect
     SqliteExecutionBudget budget(db,100000000,30000);
     checkNativeForeignKeys(db);
     const auto columns=readTableSchemaColumns(db,table);const auto indexes=readNativeIndexCatalog(db,table);
+    const auto decimalShapes=checkedDecimalOperationShapes(db,table,columns);
+    for(const auto& column:columns)if(column.sourceType==20||column.type=="DECIMAL_EXACT"){
+        if(!decimalShapes.contains(column.name.toCaseFolded()))throw VbaRuntimeError(3251,"Decimal reconstruction requires exact source shape");
+        const auto change=changes.value(column.name.toCaseFolded());
+        if(change.type||change.size)throw VbaRuntimeError(3251,"Decimal type/shape changes require a dedicated migration");
+    }
     QSqlQuery query(db);query.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=?");query.addBindValue(table);
     if(!query.exec() || !query.next()) throw VbaRuntimeError(3251,"DAO: Relation table definition unavailable");const auto originalSql=query.value(0).toString();query.finish();
     if(originalSql.size()>1024*1024) throw VbaRuntimeError(3251,"DAO: Relation table definition bound exceeded");
@@ -4377,17 +4417,22 @@ void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVect
     QSet<QString> required,nextRequired;
     for(const auto& index:indexes) if(index.source.kind==1 || (index.source.flags&8)) for(const auto& field:index.source.columns) required.insert(field.toCaseFolded());
     for(const auto& index:following) if(index.kind==1 || (index.flags&8)) for(const auto& field:index.columns) nextRequired.insert(field.toCaseFolded());
-    QStringList definitions,modifiedDefinitions,names;QSet<QString> numericColumns;for(auto it=changes.cbegin();it!=changes.cend();++it) if(it.value().type) numericColumns.insert(it.key());
+    QStringList definitions,modifiedDefinitions,names;QMap<QString,QString> originalDecimalDefinitions,modifiedDecimalDefinitions;QSet<QString> numericColumns;for(auto it=changes.cbegin();it!=changes.cend();++it) if(it.value().type) numericColumns.insert(it.key());
     auto owner=std::make_shared<DetachedTableState>();owner->db=db;owner->workspace=workspaceState(db);owner->name=table;
     for(const auto& column:columns) {
         if(column.name.compare("rowid",Qt::CaseInsensitive)==0 || column.name.compare("_rowid_",Qt::CaseInsensitive)==0 || column.name.compare("oid",Qt::CaseInsensitive)==0) throw VbaRuntimeError(3251,"DAO: Shadowed row identity migration unsupported");
         if(!declarations.contains(column.name.toCaseFolded()) || !column.nativeAttributes || !column.required) throw VbaRuntimeError(3251,"DAO: Native field properties incomplete for migration");
         DetachedField field(owner,column.name,column.sourceType,column.sourceSize);field.attributes_=*column.nativeAttributes;field.required_=*column.required;field.allowZeroLength_=column.allowZeroLength.value_or(true);field.canonicalDate_=column.canonicalDate.value_or(false);field.validationRule_=column.validationRule;field.validationText_=column.validationText;field.validationStrictNull_=column.validationStrictNull;field.dateDefaultSource_=column.dateDefaultSource;
+        if(column.sourceType==20)field.designerDecimalShape_=decimalShapes.value(column.name.toCaseFolded());
         if(!(field.attributes_&16) && column.hasDefault) field.default_=nativeStoredFieldDefault(column);
-        const auto definition=[&](const DetachedField& value,const QSet<QString>& mandatory) {auto result=value.attributes_&16 ? schemaJetName(column.name)+" INT NOT NULL DEFAULT ("+accessCounterDefault(table,column.name)+")" : value.definition(true);if(mandatory.contains(column.name.toCaseFolded()) && !value.required_ && !(value.attributes_&16)) result+=" NOT NULL";return result;};
-        definitions.append(definition(field,required));
+        const auto definition=[&](const DetachedField& value,const QSet<QString>& mandatory,QMap<QString,QString>& replacements) {
+            auto result=value.attributes_&16 ? schemaJetName(column.name)+" INT NOT NULL DEFAULT ("+accessCounterDefault(table,column.name)+")" : value.definition(true);
+            if(value.type_==20&&value.designerDecimalShape_)result=nativeDecimalDdlPlaceholder(column.name,result,replacements);
+            if(mandatory.contains(column.name.toCaseFolded()) && !value.required_ && !(value.attributes_&16)) result+=" NOT NULL";return result;
+        };
+        definitions.append(definition(field,required,originalDecimalDefinitions));
         if(changes.contains(column.name.toCaseFolded())) {const auto change=changes.value(column.name.toCaseFolded());if(change.type) field.type_=*change.type;if(change.required) field.required_=*change.required;if(change.allowZeroLength) field.allowZeroLength_=*change.allowZeroLength;if(change.size) field.size_=*change.size;if(change.defaultValue) field.default_=*change.defaultValue;if(change.validationRule) field.validationRule_=*change.validationRule;if(change.validationStrictNull)field.validationStrictNull_=*change.validationStrictNull;if(change.validationText) field.validationText_=*change.validationText;}
-        auto modified=definition(field,nextRequired);if((field.attributes_&16) && !counterDestination.isEmpty()) modified=schemaJetName(column.name)+" INT NOT NULL DEFAULT ("+accessCounterDefault(counterDestination,column.name)+")";modifiedDefinitions.append(modified);names.append(column.name);
+        auto modified=definition(field,nextRequired,modifiedDecimalDefinitions);if((field.attributes_&16) && !counterDestination.isEmpty()) modified=schemaJetName(column.name)+" INT NOT NULL DEFAULT ("+accessCounterDefault(counterDestination,column.name)+")";modifiedDefinitions.append(modified);names.append(column.name);
     }
     if(!reorderedColumns.isEmpty()) {if(reorderedColumns.size()!=names.size()) throw VbaRuntimeError(3251,"DAO: Incomplete field reorder");QStringList ordered;QSet<QString> seen;for(const auto& name:reorderedColumns) {const int index=names.indexOf(name);if(index<0 || seen.contains(name.toCaseFolded())) throw VbaRuntimeError(3251,"DAO: Invalid field reorder");seen.insert(name.toCaseFolded());ordered.append(modifiedDefinitions[index]);}modifiedDefinitions=ordered;}
     if(!appendedCounter.isEmpty())
@@ -4400,23 +4445,26 @@ void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVect
     for(auto& column:afterRuleColumns)if(changes.contains(column.name.toCaseFolded()) && changes.value(column.name.toCaseFolded()).type)column.type=*changes.value(column.name.toCaseFolded()).type;
     const auto oldCheck=recordValidationClause(currentRule,beforeRuleColumns),newCheck=recordValidationClause(desiredRule,afterRuleColumns);
     if(!oldCheck.isEmpty())definitions.append(oldCheck);if(!newCheck.isEmpty())modifiedDefinitions.append(newCheck);
-    const auto makeSql=[&](const QString& target,const QVector<NativeRelationData>& relations,const QStringList& columns) {
+    const auto makeSql=[&](const QString& target,const QVector<NativeRelationData>& relations,const QStringList& columns,const QMap<QString,QString>& replacements) {
         auto parts=columns;
         for(const auto& relation:relations) if(relation.child.compare(table,Qt::CaseInsensitive)==0 && !(relation.attributes&2)) {
             if(relation.attributes&~(1u|256u|4096u)) throw VbaRuntimeError(3251,"DAO: Relation attributes require unsupported migration");
             QStringList parentFields,childFields;for(const auto& pair:relation.columns) {parentFields.append(schemaJetName(pair.first));childFields.append(schemaJetName(pair.second));}
             parts.append("FOREIGN KEY ("+childFields.join(',')+") REFERENCES "+schemaJetName(relation.parent)+" ("+parentFields.join(',')+") ON UPDATE "+((relation.attributes&256) ? "CASCADE" : "NO ACTION")+" ON DELETE "+((relation.attributes&4096) ? "CASCADE" : "NO ACTION"));
         }
-        return compileAccessQuery("CREATE TABLE "+schemaJetName(target)+" ("+parts.join(',')+")").sql;
+        return compileNativeTableDdl(target,parts,replacements).sql;
     };
-    if(!equivalentNativeSchemaSql(originalSql,makeSql(table,before,definitions))) throw VbaRuntimeError(3251,"DAO: Unknown/custom table constraints prevent safe reconstruction");
+    if(!equivalentNativeSchemaSql(originalSql,makeSql(table,before,definitions,originalDecimalDefinitions))) throw VbaRuntimeError(3251,"DAO: Unknown/custom table constraints prevent safe reconstruction");
     QSet<QString> retainedIndexes;for(const auto& index:following) if(index.kind!=1) retainedIndexes.insert(table+"_"+index.name);
     QVector<QString> objects;query.prepare("SELECT name,type,sql FROM main.sqlite_schema WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name");query.addBindValue(table);
     if(!query.exec()) queryFailure(query);qint64 objectBytes=0;
     while(query.next()) {if(replacementIndexes && query.value(1).toString()=="index" && !retainedIndexes.contains(query.value(0).toString())) continue;const auto sql=query.value(2).toString();objectBytes+=sql.size();if(objects.size()>=4096 || objectBytes>4*1024*1024) throw VbaRuntimeError(3251,"DAO: Relation schema object bound exceeded");objects.append(sql);}query.finish();
     const auto original=nativeTableValueDigest(db,table,names,numericColumns);
     const auto temporary=copyDestination.isEmpty() ? "_la_relation_rebuild_"+QUuid::createUuid().toString(QUuid::Id128) : copyDestination;
-    if(!query.exec(makeSql(temporary,after,modifiedDefinitions))) queryFailure(query);
+    if(!query.exec(makeSql(temporary,after,modifiedDefinitions,modifiedDecimalDefinitions))) queryFailure(query);
+    if(!decimalShapes.isEmpty()&&checkedDecimalStorage(db,temporary,columns)!=decimalShapes)
+        throw VbaRuntimeError(3251,"Decimal reconstructed storage shape changed");
+
     QStringList quoted{"rowid"};for(const auto& name:names) quoted.append(quote(name));
     const auto oldProjection=quoted.join(',');
     auto newProjection=oldProjection,copyProjection=oldProjection;
@@ -4434,6 +4482,9 @@ void rebuildNativeRelationTable(QSqlDatabase db,const QString& table,const QVect
     if(!query.exec("DROP TABLE main."+quote(table)) || !query.exec("ALTER TABLE main."+quote(temporary)+" RENAME TO "+quote(table))) queryFailure(query);
     for(const auto& sql:objects) if(!query.exec(sql)) queryFailure(query);
     if(nativeTableValueDigest(db,table,names,numericColumns)!=original) throw VbaRuntimeError(3251,"DAO: Relation migration final value verification failed");
+    if(!decimalShapes.isEmpty()&&checkedDecimalStorage(db,table,columns)!=decimalShapes)
+        throw VbaRuntimeError(3251,"Decimal final storage shape changed");
+
     if(!appendedCounter.isEmpty()) {
         createJetLongCounter(db,table,appendedCounter,static_cast<qint32>(original.first));
         protectAccessCounterUpdates(db,table,appendedCounter);
@@ -4673,6 +4724,13 @@ TableSchemaReader updateNativeFieldPropertiesImpl(QSqlDatabase db,const QString&
     if(evaluated.contains("name")) {if(evaluated.size()!=1) throw VbaRuntimeError(3251,"DAO: Rename must be a separate field operation");if(evaluated.value("name").kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null field name");return renameNativeField(db,table,column,text(evaluated.value("name").asText()));}
     auto owner=std::make_shared<DetachedTableState>();owner->db=db;owner->workspace=workspace;owner->name=table;
     DetachedField field(owner,column.name,column.sourceType,column.sourceSize);field.attributes_=*column.nativeAttributes;field.required_=*column.required;field.allowZeroLength_=column.allowZeroLength.value_or(true);field.canonicalDate_=column.canonicalDate.value_or(false);field.validationRule_=column.validationRule;field.validationText_=column.validationText;field.validationStrictNull_=column.validationStrictNull;field.dateDefaultSource_=column.dateDefaultSource;field.scalarDefaultSource_=column.scalarDefaultSource;
+    if(column.sourceType==20){
+        const auto shapes=checkedDecimalOperationShapes(db,table,columns);
+        if(!shapes.contains(column.name.toCaseFolded()))throw VbaRuntimeError(3251,"Decimal field property requires proven shape");
+        for(auto it=evaluated.cbegin();it!=evaluated.cend();++it)if(it.key()!="required"&&it.key()!="defaultvalue")
+            throw VbaRuntimeError(3251,"Decimal supports exact default and Required changes only");
+        field.designerDecimalShape_=shapes.value(column.name.toCaseFolded());
+    }
     const QMap<int,QString> numericTypes{{1,"BOOLEAN"},{2,"INTEGER1"},{3,"INTEGER2"},{4,"INTEGER4"},{5,"CURRENCY_REAL"},{6,"SINGLE_REAL"},{7,"REAL"}};
     if(evaluated.contains("datatype")) {if(column.scalarDefaultSource)throw VbaRuntimeError(3251,"DAO: Clear the calculated default before changing the field type");if(evaluated.size()!=1 || !numericTypes.contains(column.sourceType)) throw VbaRuntimeError(3251,"DAO: Numeric type conversion must be a separate native numeric field operation");const int type=static_cast<int>(coerceVbaModuleValue(evaluated.value("datatype"),"long").asNumber());if(!numericTypes.contains(type)) throw VbaRuntimeError(3251,"DAO: Numeric target type unsupported");field.type_=type;}
     const auto lossless=[&](const QVariant& value) {if(value.isNull()) return;const auto type=value.metaType().id();if(type!=QMetaType::Int && type!=QMetaType::LongLong && type!=QMetaType::Double && type!=QMetaType::Float && type!=QMetaType::Bool) throw VbaRuntimeError(3251,"DAO: Non-numeric value/default prevents numeric type conversion");const auto converted=sqlFieldValue(fromSql(value),numericTypes.value(field.type_));if(std::bit_cast<quint64>(value.toDouble())!=std::bit_cast<quint64>(converted.toDouble())) throw VbaRuntimeError(3251,"DAO: Numeric type conversion would change a value or default");};
@@ -4683,7 +4741,7 @@ TableSchemaReader updateNativeFieldPropertiesImpl(QSqlDatabase db,const QString&
     }
     if(evaluated.contains("datatype") && !field.default_.isEmpty()) {QSqlQuery value(db);if(!value.exec("SELECT "+*accessLiteralDefaultSql(field.default_)) || !value.next()) queryFailure(value);lossless(value.value(0));if(field.type_==5 && !value.value(0).isNull()) field.default_=QString::fromStdString(qtFieldValue(value.value(0),"CURRENCY_REAL").asText());}
     (void)field.definition();
-    if(evaluated.contains("defaultvalue") && !field.scalarDefaultSource_ && !field.default_.isEmpty() && !(field.type_==8 && nativeDateDefaultSql(field.default_))) {
+    if(field.type_!=20 && evaluated.contains("defaultvalue") && !field.scalarDefaultSource_ && !field.default_.isEmpty() && !(field.type_==8 && nativeDateDefaultSql(field.default_))) {
         QSqlQuery literal(db);if(!literal.exec("SELECT "+*(field.type_==8 && nativeDateLiteralSql(field.default_) ? nativeDateLiteralSql(field.default_) : accessLiteralDefaultSql(field.default_))) || !literal.next()) queryFailure(literal);const auto scalar=literal.value(0);literal.finish();
         if(field.type_==11 && !scalar.isNull()) throw VbaRuntimeError(3251,"DAO: Binary fields support only Null defaults");
         const auto stored=sqlFieldValue(fromSql(scalar),column.type);
@@ -4695,7 +4753,7 @@ TableSchemaReader updateNativeFieldPropertiesImpl(QSqlDatabase db,const QString&
     }
     if(field.type_==10 && !field.default_.isEmpty()) {QSqlQuery literal(db);if(!literal.exec("SELECT "+*accessLiteralDefaultSql(field.default_)) || !literal.next()) queryFailure(literal);if(!literal.value(0).isNull() && literal.value(0).toString().size()>field.size_) throw VbaRuntimeError(3163,"DAO: Existing default exceeds new Text capacity");}
     const auto oldDefault=nativeStoredFieldDefault(column);
-    if(field.type_==column.sourceType && field.required_==*column.required && field.size_==(field.type_==10 ? column.sourceSize : static_cast<int>(fixedDaoFieldSize(field.type_).number)) && field.default_==oldDefault && field.dateDefaultSource_==column.dateDefaultSource && field.scalarDefaultSource_==column.scalarDefaultSource && field.validationRule_==column.validationRule && field.validationStrictNull_==column.validationStrictNull && field.validationText_==column.validationText && field.allowZeroLength_==column.allowZeroLength.value_or(true) && (!evaluated.contains("allowzerolength") || column.allowZeroLength.has_value())) return currentNativeFieldReader(db,table);
+    if(field.type_==column.sourceType && field.required_==*column.required && (field.type_==20 || field.size_==(field.type_==10 ? column.sourceSize : static_cast<int>(fixedDaoFieldSize(field.type_).number))) && field.default_==oldDefault && field.dateDefaultSource_==column.dateDefaultSource && field.scalarDefaultSource_==column.scalarDefaultSource && field.validationRule_==column.validationRule && field.validationStrictNull_==column.validationStrictNull && field.validationText_==column.validationText && field.allowZeroLength_==column.allowZeroLength.value_or(true) && (!evaluated.contains("allowzerolength") || column.allowZeroLength.has_value())) return currentNativeFieldReader(db,table);
     checkReservedCounterSchemaAction(db);
     NativeSchemaSettings settings(db);settings.begin(false);
     QSqlQuery query(db);const auto savepoint="la_field_properties_"+QUuid::createUuid().toString(QUuid::Id128);
@@ -5646,20 +5704,6 @@ void writeAtomicExport(const QFileInfo& file,const QByteArray& output) {
     if(!target.open(QIODevice::WriteOnly)||target.write(output)!=output.size()||!target.commit())
         throw VbaRuntimeError(75,"Output could not atomically write destination");
 }
-// Decimal fields imported from Jet or produced by a checked SELECT INTO
-// have source precision/scale and exact CHECK storage, not DAO_NATIVE
-// field attributes. Accept that independent proof only for Decimal.
-QMap<QString,QPair<int,int>> transferDecimalShapes(QSqlDatabase db,const QString& table,const QVector<TableSchemaColumn>& schema) {
-    bool any=false;for(const auto& field:schema)any|=field.sourceType==20||field.type=="DECIMAL_EXACT";
-    if(!any)return {};
-    QSqlQuery proof(db);if(!proof.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE"))
-        throw VbaRuntimeError(3146,"Decimal import storage proof unavailable");
-    proof.addBindValue(table);if(!proof.exec())queryFailure(proof);
-    if(proof.next())throw VbaRuntimeError(3251,"Decimal import requires an unshadowed physical table and catalog");proof.finish();
-    if(!proof.exec("PRAGMA ignore_check_constraints")||!proof.next())queryFailure(proof);
-    if(proof.value(0).toInt()!=0)throw VbaRuntimeError(3251,"Decimal import requires enforced constraints");proof.finish();
-    return checkedDecimalStorage(db,table,schema);
-}
 bool transferProvenDecimal(const TableSchemaColumn& field,const QMap<QString,QPair<int,int>>& shapes) {
     return field.sourceType==20&&field.type=="DECIMAL_EXACT"&&shapes.contains(field.name.toCaseFolded());
 }
@@ -5741,7 +5785,7 @@ qlonglong nativeTransferText(QSqlDatabase db,const std::vector<VbaValue>& argume
         QSaveFile target(file.absoluteFilePath());target.setDirectWriteFallback(false);if(!target.open(QIODevice::WriteOnly) || target.write(output)!=output.size() || !target.commit())throw VbaRuntimeError(75,"TransferText could not atomically write destination");return result.rows.size();
     }
     if(table.isEmpty() || !connectionUpdatable(db) || aceSnapshotReadOnly(db,table))throw VbaRuntimeError(3251,"TransferText import requires an existing writable native table");
-    const auto schema=readTableSchemaColumns(db,table);const auto decimalShapes=transferDecimalShapes(db,table,schema);for(const auto& field:schema)if(!field.nativeAttributes&&!transferProvenDecimal(field,decimalShapes))throw VbaRuntimeError(3251,"TransferText import requires owned native scalar or proven exact Decimal fields");
+    const auto schema=readTableSchemaColumns(db,table);const auto decimalShapes=checkedDecimalOperationShapes(db,table,schema);for(const auto& field:schema)if(!field.nativeAttributes&&!transferProvenDecimal(field,decimalShapes))throw VbaRuntimeError(3251,"TransferText import requires owned native scalar or proven exact Decimal fields");
     QFile input(file.absoluteFilePath());if(!input.open(QIODevice::ReadOnly))throw VbaRuntimeError(53,"TransferText input not found");if(input.size()>transferByteLimit)throw VbaRuntimeError(3035,"TransferText input exceeds size limit");const auto bytes=input.read(transferByteLimit+1);if(bytes.size()>transferByteLimit || input.error()!=QFileDevice::NoError)throw VbaRuntimeError(3035,"TransferText input exceeds size limit or read failed");input.close();
     const auto decoded=transferDecode(bytes,codePage).toUtf8();std::vector<std::vector<CsvField>> records;try{records=parseTransferCsv(std::string_view(decoded.constData(),decoded.size()));}catch(const std::exception&){throw VbaRuntimeError(13,"TransferText malformed delimited input");}
     const auto generated=generatedAccessColumns(db,table);QVector<TableSchemaColumn> selected;QStringList columns,placeholders;QSet<QString> seen;
@@ -5888,7 +5932,7 @@ qlonglong nativeImportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments
             }
             if(table.isEmpty()||aceSnapshotReadOnly(db,table))throw VbaRuntimeError(3265,"ImportXML requires an existing writable table with the exact encoded name");
             if(!expectedTable.isEmpty()&&table.compare(expectedTable,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3265,"ImportXML data does not belong to the selected table");
-            schema=readTableSchemaColumns(db,table);const auto decimalShapes=transferDecimalShapes(db,table,schema);
+            schema=readTableSchemaColumns(db,table);const auto decimalShapes=checkedDecimalOperationShapes(db,table,schema);
             if(!generatedAccessColumns(db,table).isEmpty())throw VbaRuntimeError(3251,"ImportXML generated key preservation is unsupported");
             QSqlQuery physical(db);if(!physical.exec("PRAGMA main.table_info("+quote(table)+")"))queryFailure(physical);
             QSet<QString> exactTicks;

@@ -87,6 +87,43 @@ also verify an independent 28-digit default, a 28-place fractional
 value, AddNew/Edit/Update, exact-fit refusal, reopening the database,
 and the public unsupported DAO creation path. Metadata reports the
 proven Decimal type and default, not an invented DAO Field.Size.
-The new creation does not claim arbitrary SQL Decimal DDL, later schema
-reconstruction or field-property/precision-scale migration, complete
-default-buffer presentation or Access 11 oracle equivalence.
+The new creation does not claim arbitrary SQL Decimal DDL, precision-
+scale or datatype migration, complete default-buffer presentation or
+Access 11 oracle equivalence.
+
+
+## Exact owned Decimal schema reconstruction and copy
+
+Native schema reconstruction now carries already-verified owned
+Decimal fields through the same generated physical DDL as initial
+designer creation. The original source shape and exact CHECK must
+match, constraints must remain enabled, and a shadow source or field
+catalog refuses. Existing default BLOBs are decoded only through the
+proven Decimal representation, and re-encoded as the same exact
+literal. The original schema comparison, row-identity/value digest,
+foreign-key checks, index metadata, savepoint rollback and AutoNumber
+frontier verification remain active. The temporary and final physical
+tables are checked for matching Decimal constraints before accepting
+the migration. Imported or unproven field metadata is not made
+schema-editable.
+
+For owned Decimal fields, DAO/native schema property operations can
+change Required and the invariant fixed-point DefaultValue without
+rounding. Changing another field's default or ordinal position, and
+copying an ordinary native table, preserve exact stored Decimal bytes
+and defaults. An incompatible existing Null, invalid or excess-scale
+default, unproven shape, or disabled constraints rejects the operation
+without committing partial changes. The default can be cleared or
+set to Null only when compatible with the field declaration; numeric
+datatype conversion and precision/scale changes still require a
+separate explicit migration.
+
+The native tests create an AutoNumber/Text/Decimal table, populate
+high-precision and very small fractional values, delete the highest
+allocated key, change the text default and field order, reject
+Required on an existing Null and invalid Decimal defaults, change
+Decimal Required/default, copy the exact existing rows, and verify
+the copied next id and defaults independently. They compare the
+original raw selected values before and after each schema operation
+and after reopening. No broader Access 11 schema-oracle equivalence
+is asserted.

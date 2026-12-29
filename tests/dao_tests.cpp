@@ -4022,8 +4022,35 @@ void testNativeDesignerDecimal() {
     records->member("Edit",{});refuse([&]{records->assignItem("Wide",decimalLiteral("1.00001"));});
     records->assignItem("Wide",decimalLiteral("-9007199254740993.0001"));records->member("Update",{});
     records->member("Close",{});assert(q.exec("SELECT Wide FROM DecimalDesigner WHERE id=2")&&q.next()&&qtFieldText(q.value(0),"DECIMAL_EXACT")=="-9007199254740993.0001");q.finish();
-    db.close();assert(db.open());installJetSqlFunctions(db);assert(nativeTableDecimalTypes(db,"DecimalDesigner")==shapes);
-    assert(q.exec("SELECT count(*) FROM DecimalDesigner")&&q.next()&&q.value(0).toInt()==2);q.finish();db.close();
+    // The full typed row bytes and counter frontier must survive schema
+    // reconstruction and copy, including the removed highest id.
+    assert(q.exec("INSERT INTO DecimalDesigner DEFAULT VALUES"));assert(q.exec("DELETE FROM DecimalDesigner WHERE id=3"));q.finish();
+    const auto physical=[&](const QString& name){
+        QSqlQuery read(db);assert(read.exec("SELECT id,Wide,Tiny,label FROM "+name+" ORDER BY id"));
+        QList<QVariantList> rows;while(read.next())rows.append({read.value(0),read.value(1),read.value(2),read.value(3)});return rows;
+    };
+    const auto original=physical("DecimalDesigner");
+    const auto fieldOf=[&](const char* name){return dao->member("TableDefs",{VbaValue::string("DecimalDesigner")}).object->member("Fields",{VbaValue::string(name)}).object;};
+    fieldOf("label")->assign("DefaultValue",VbaValue::string("\"new default\""));
+    assert(physical("DecimalDesigner")==original&&nativeTableDecimalTypes(db,"DecimalDesigner")==shapes);
+    fieldOf("label")->assign("OrdinalPosition",VbaValue::longInteger(3));
+    assert(physical("DecimalDesigner")==original&&nativeTableDecimalTypes(db,"DecimalDesigner")==shapes);
+    assert(q.exec("PRAGMA table_info('DecimalDesigner')")&&q.next()&&q.value(1).toString()=="id"&&q.next()&&q.value(1).toString()=="Wide"&&q.next()&&q.value(1).toString()=="Tiny"&&q.next()&&q.value(1).toString()=="label");q.finish();
+    refuse([&]{fieldOf("Tiny")->assign("Required",VbaValue::logical(true));});assert(physical("DecimalDesigner")==original);
+    assert(!fieldOf("Tiny")->member("Required",{}).truthy());
+    refuse([&]{fieldOf("Wide")->assign("DefaultValue",VbaValue::string("1.23456"));});
+    refuse([&]{fieldOf("Wide")->assign("DefaultValue",VbaValue::string("="));});
+    assert(fieldOf("Wide")->member("DefaultValue",{}).asText()==exact&&physical("DecimalDesigner")==original);
+    fieldOf("Wide")->assign("Required",VbaValue::logical(false));assert(!fieldOf("Wide")->member("Required",{}).truthy());
+    fieldOf("Wide")->assign("DefaultValue",VbaValue::string("=-999999999999999999999999.9999"));
+    assert(fieldOf("Wide")->member("DefaultValue",{}).asText()=="-999999999999999999999999.9999"&&physical("DecimalDesigner")==original);
+    assert(copyNativeTable(db,"DecimalDesigner","DecimalDesignerCopy")=="DecimalDesignerCopy");
+    assert(nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes&&physical("DecimalDesignerCopy")==original&&physical("DecimalDesigner")==original);
+    assert(q.exec("INSERT INTO DecimalDesignerCopy DEFAULT VALUES"));assert(q.exec("SELECT id,Wide,label FROM DecimalDesignerCopy ORDER BY id DESC LIMIT 1")&&q.next()&&q.value(0).toInt()==4&&qtFieldText(q.value(1),"DECIMAL_EXACT")=="-999999999999999999999999.9999"&&q.value(2).toString()=="new default");q.finish();
+    assert(physical("DecimalDesigner")==original);
+    assert(q.exec("PRAGMA ignore_check_constraints=ON"));refuse([&]{(void)copyNativeTable(db,"DecimalDesigner","RefusedCopy");});assert(!db.tables().contains("RefusedCopy"));assert(q.exec("PRAGMA ignore_check_constraints=OFF"));
+    db.close();assert(db.open());installJetSqlFunctions(db);assert(nativeTableDecimalTypes(db,"DecimalDesigner")==shapes&&nativeTableDecimalTypes(db,"DecimalDesignerCopy")==shapes);
+    assert(q.exec("SELECT count(*) FROM DecimalDesigner")&&q.next()&&q.value(0).toInt()==2);q.finish();assert(q.exec("SELECT count(*) FROM DecimalDesignerCopy")&&q.next()&&q.value(0).toInt()==3);q.finish();db.close();
 }
 void testExactDecimalDataExchange() {
     using namespace linaccess;
