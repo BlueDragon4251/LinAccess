@@ -1869,6 +1869,35 @@ void verifyOriginalImportedTableCopy(QSqlDatabase db) {
     independentDb->member("TableDefs",{}).object->member("Delete",{VbaValue::string(afterName.toStdString())});
     assert(!db.tables().contains(afterName)&&totals(source)==original&&meta(source)==originalMeta);
     std::cout<<"Original Kassa imported table rename: exact 27 field declarations, index, 7 rows and Currency preserved; old field handle invalidated; source unchanged\n";
+
+    // Also rename a second independent copy of the real managed counter table.
+    // The old generated default and both observer identities must disappear,
+    // with the allocator frontiers carried across without consuming an ID.
+    const QString counterBefore="LA imported counter before rename",counterAfter="LA imported counter after rename";
+    assert(copyNativeTable(db,counterSource,counterBefore)==counterBefore);
+    const auto counterMeta=meta(counterBefore);
+    auto counterRenameDb=makeDaoDatabase(db),counterRenameDef=counterRenameDb->member("TableDefs",{VbaValue::string(counterBefore.toStdString())}).object;
+    assert(q.exec("CREATE TRIGGER la_test_counter_rename_guard AFTER INSERT ON [LA imported counter before rename] BEGIN SELECT 1; END"));
+    int renameRefused=0;try{counterRenameDef->assign("Name",VbaValue::string(counterAfter.toStdString()));}catch(const VbaRuntimeError& error){renameRefused=error.number;}
+    assert(renameRefused==3251&&db.tables().contains(counterBefore)&&!db.tables().contains(counterAfter));
+    assert(q.exec("DROP TRIGGER la_test_counter_rename_guard"));q.finish();
+    counterRenameDef->assign("Name",VbaValue::string(counterAfter.toStdString()));
+    assert(counterRenameDef->member("Name",{}).asText()==counterAfter.toStdString()&&!db.tables().contains(counterBefore));
+    assert(meta(counterAfter)==counterMeta&&frontier(counterAfter,true)==sourceFrontier&&frontier(counterAfter,false)==sourceLegacy);
+    assert(q.exec("SELECT COUNT(*) FROM [LA imported counter after rename]")&&q.next()&&q.value(0).toInt()==1000);q.finish();
+    for(const auto* storage:{"_la_counter32_sequences","_la_counter_sequences"}) {
+        assert(q.prepare("SELECT COUNT(*) FROM "+QString(storage)+" WHERE table_name=?"));q.addBindValue(counterBefore);assert(q.exec()&&q.next()&&q.value(0).toInt()==0);q.finish();
+    }
+    auto renamedCounterRows=counterRenameDb->member("OpenRecordset",{VbaValue::string(counterAfter.toStdString()),VbaValue::integer(2)}).object;
+    renamedCounterRows->member("AddNew",{});assert(renamedCounterRows->item("ID").asNumber()==sourceFrontier+1);
+    renamedCounterRows->assignItem("ArtNrOP",VbaValue{});renamedCounterRows->assignItem("vergeben",VbaValue::longInteger(0));renamedCounterRows->member("Update",{});
+    renamedCounterRows->member("Close",{});renamedCounterRows.reset();counterRenameDef.reset();
+    assert(frontier(counterAfter,true)==sourceFrontier+1&&frontier(counterSource,true)==sourceFrontier&&frontier(counterSource,false)==sourceLegacy);
+    assert(q.exec("SELECT COUNT(*) FROM [LA imported counter after rename]")&&q.next()&&q.value(0).toInt()==1001);q.finish();
+    assert(q.exec("SELECT COUNT(*) FROM [tblTmpArtNrOP]")&&q.next()&&q.value(0).toInt()==1000);q.finish();
+    counterRenameDb->member("TableDefs",{}).object->member("Delete",{VbaValue::string(counterAfter.toStdString())});
+    assert(!db.tables().contains(counterAfter)&&frontier(counterSource,true)==sourceFrontier&&frontier(counterSource,false)==sourceLegacy);
+    std::cout<<"Original Kassa imported counter rename: 1000 rows and both frontiers preserved; new allocation and old identity removal verified\n";
 }
 
 void verifyOriginalImportedQueryCopy(QSqlDatabase db) {

@@ -5736,10 +5736,37 @@ quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QSt
     }
     const auto indexes=readNativeIndexCatalog(db,table);auto catalog=std::make_shared<NativeRelationCatalog>(db);const auto relations=catalog->read(table);
     for(const auto& relation:relations) if((relation.parent==table || relation.child==table) && (!native||relation.source!="DAO_NATIVE")) throw VbaRuntimeError(3251,"DAO: Relationship-bearing imported table rename is not yet supported");
-    QString importMetadata;
+    QString importMetadata;QStringList importedCounters;QMap<QString,qint32> importedFrontiers,importedSteps;QMap<QString,qlonglong> importedLegacy;
+    std::optional<ImportedPhysicalTableCopy> importProof;
     if(!native) {
-        if(!generatedAccessColumns(db,table).isEmpty()||!jetLongAccessColumns(db,table).isEmpty())throw VbaRuntimeError(3251,"DAO: Imported counter table rename requires generator rebinding");
-        verifyNativeCopyCounterTriggers(db,table,{});
+        QSet<QString> declared;for(const auto& column:columns)if(column.generatorAttributes==17){importedCounters.append(column.name);declared.insert(column.name.toCaseFolded());}
+        if(generatedAccessColumns(db,table)!=declared||jetLongAccessColumns(db,table)!=declared)throw VbaRuntimeError(3251,"DAO: Imported table rename requires proven managed Long generators");
+        verifyNativeCopyCounterTriggers(db,table,importedCounters);
+        for(const auto& column:importedCounters) {
+            const auto state=currentAccessCounterReservation(db,{table,column,0,false,true});
+            if(state.value<std::numeric_limits<qint32>::min()||state.value>std::numeric_limits<qint32>::max())throw VbaRuntimeError(3251,"DAO: Imported counter frontier invalid");
+            importedFrontiers.insert(column,static_cast<qint32>(state.value));
+        }
+        if(db.tables().contains("_la_counter_sequences")) {
+            query.prepare("SELECT column_name,value,typeof(value) FROM main._la_counter_sequences WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+            if(!query.exec())queryFailure(query);
+            while(query.next()) {
+                const auto column=query.value(0).toString();const auto value=query.value(1).toLongLong();
+                if(!importedCounters.contains(column)||importedLegacy.contains(column)||query.value(2).toString()!="integer"||value<0)throw VbaRuntimeError(3251,"DAO: Imported legacy counter witness invalid");
+                importedLegacy.insert(column,value);
+            }
+            if(query.lastError().isValid())queryFailure(query);query.finish();
+        }
+        if(db.tables().contains("_la_counter32_steps")) {
+            query.prepare("SELECT column_name,increment,typeof(increment) FROM main._la_counter32_steps WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+            if(!query.exec())queryFailure(query);
+            while(query.next()) {
+                const auto column=query.value(0).toString();const auto value=query.value(1).toLongLong();
+                if(!importedCounters.contains(column)||importedSteps.contains(column)||query.value(2).toString()!="integer"||value<1||value>std::numeric_limits<qint32>::max())throw VbaRuntimeError(3251,"DAO: Imported counter increment invalid");
+                importedSteps.insert(column,static_cast<qint32>(value));
+            }
+            if(query.lastError().isValid())queryFailure(query);query.finish();
+        }
         // Reject stale destination metadata even when its physical table is
         // absent; never inherit a prior logical table's field/index state.
         for(const auto* storage:{"_la_table_schema","_la_access_indexes","_la_counter32_sequences","_la_counter32_steps","_la_counter_sequences","_la_table_validation"})if(db.tables().contains(storage,Qt::CaseInsensitive)) {
@@ -5751,7 +5778,7 @@ quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QSt
         query.prepare("SELECT definition FROM main._la_table_schema WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
         if(!query.exec()||!query.next())throw VbaRuntimeError(3251,"DAO: Imported table declarations unavailable");
         importMetadata=query.value(0).toString();if(query.next())throw VbaRuntimeError(3251,"DAO: Imported table declarations ambiguous");query.finish();
-        (void)importedPhysicalTableCopy(db,table,renamed,columns,indexes,importMetadata);
+        importProof=importedPhysicalTableCopy(db,table,renamed,columns,indexes,importMetadata);
     }
     if(!query.exec("SELECT sql FROM main.sqlite_schema WHERE type IN ('view','trigger') AND sql IS NOT NULL")) queryFailure(query);
     while(query.next()) if(nativeSchemaUsesIndexHints(query.value(0).toString())) throw VbaRuntimeError(3251,"DAO: Named-index SQL dependencies require explicit reconstruction");query.finish();
@@ -5763,23 +5790,57 @@ quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QSt
     // destination name. Metadata are rebound before any generator is exposed.
     if(native)rebuildNativeRelationTable(db,table,relations,relations,{},{},renamed);
     const bool rebuildQueryViews=!native&&suspendManagedQueryViewsForSchemaRename(db,query);
+    if(!importedCounters.isEmpty()) {
+        // The proven destination DDL has new bound counter default literals.
+        // Recreate only the physical table in a uniquely named scratch
+        // table, explicitly inserting every row identity and field value.
+        // No generator runs until the final table and catalog are rebound.
+        const auto scratch="_la_import_rename_"+QUuid::createUuid().toString(QUuid::Id128);
+        const auto prefix="CREATE TABLE "+quote(renamed);
+        if(!importProof||!importProof->targetSql.startsWith(prefix+" ("))throw VbaRuntimeError(3251,"DAO: Imported counter rename DDL witness unavailable");
+        if(!query.exec("CREATE TABLE "+quote(scratch)+importProof->targetSql.mid(prefix.size())))queryFailure(query);
+        QStringList projection{"rowid"};for(const auto& name:names)projection.append(quote(name));const auto list=projection.join(',');
+        {SqliteExecutionBudget budget(db,100000000,30000);
+         if(!query.exec("INSERT INTO main."+quote(scratch)+" ("+list+") SELECT "+list+" FROM main."+quote(table)+" ORDER BY rowid"))queryFailure(query);}
+        query.finish();
+        if(nativeTableValueDigest(db,scratch,names)!=digest)throw VbaRuntimeError(3251,"DAO: Imported counter rename changed row identity");
+        if(!query.exec("DROP TABLE main."+quote(table))||!query.exec("ALTER TABLE main."+quote(scratch)+" RENAME TO "+quote(table)))queryFailure(query);
+        for(const auto& storage:QList<QPair<QString,qsizetype>>{{"_la_counter32_sequences",importedFrontiers.size()},{"_la_counter_sequences",importedLegacy.size()}})if(db.tables().contains(storage.first)) {
+            query.prepare("DELETE FROM main."+quote(storage.first)+" WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+            if(!query.exec()||query.numRowsAffected()!=storage.second)throw VbaRuntimeError(3251,"DAO: Counter frontier catalog changed during rename");query.finish();
+        }
+    }
     if(!query.exec("PRAGMA legacy_alter_table=OFF") || !query.exec("PRAGMA legacy_alter_table") || !query.next() || query.value(0).toInt()!=0) throw VbaRuntimeError(3251,"DAO: Table reference propagation unavailable");query.finish();
     if(!query.exec("ALTER TABLE main."+quote(table)+" RENAME TO "+quote(renamed))) queryFailure(query);
     for(const auto& item:indexes) if(item.source.kind!=1) {
         const auto& index=item.source;QStringList fields;for(int i=0;i<index.columns.size();++i) fields.append(quote(index.columns[i])+(index.descending[i] ? " DESC" : " ASC"));
-        if(!query.exec("DROP INDEX main."+quote(table+"_"+index.name)) || !query.exec(nativeSecondaryIndexSql(renamed,index))) queryFailure(query);
+        if((importedCounters.isEmpty()&&!query.exec("DROP INDEX main."+quote(table+"_"+index.name)))||!query.exec(nativeSecondaryIndexSql(renamed,index)))queryFailure(query);
     }
     for(const auto& storage:{QString("_la_table_schema"),QString("_la_counter32_sequences"),QString("_la_counter32_steps"),QString("_la_counter_sequences"),QString("_la_table_validation")}) if(db.tables().contains(storage)) {
         query.prepare("UPDATE main."+quote(storage)+" SET table_name=? WHERE table_name=? COLLATE NOCASE");query.addBindValue(renamed);query.addBindValue(table);if(!query.exec()) queryFailure(query);if(storage=="_la_table_schema" && query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"DAO: Native table declaration changed during rename");
     }
     query.prepare("UPDATE main._la_access_indexes SET table_name=?,definition=? WHERE table_name=? COLLATE NOCASE AND definition=?");query.addBindValue(renamed);query.addBindValue(QString::fromUtf8(nextIndexes));query.addBindValue(table);query.addBindValue(previousIndexes);if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"DAO: Index metadata changed during rename");
     if(db.tables().contains("_la_access_relations")) for(const auto& side:{QString("parent"),QString("child")}) {query.prepare("UPDATE main._la_access_relations SET "+side+"_table=? WHERE "+side+"_table=? COLLATE NOCASE");query.addBindValue(renamed);query.addBindValue(table);if(!query.exec()) queryFailure(query);}
+    for(auto it=importedLegacy.cbegin();it!=importedLegacy.cend();++it) {
+        createAccessCounter(db,renamed,it.key());
+        query.prepare("UPDATE main._la_counter_sequences SET value=? WHERE table_name=? AND column_name=?");query.addBindValue(it.value());query.addBindValue(renamed);query.addBindValue(it.key());
+        if(!query.exec()||query.numRowsAffected()!=1)queryFailure(query);query.finish();
+    }
+    for(const auto& column:importedCounters){createJetLongCounter(db,renamed,column,importedFrontiers.value(column));protectAccessCounterUpdates(db,renamed,column);}
     renameDatasheetPageCatalog(db,"table",table,renamed);
     if(nativeTableValueDigest(db,renamed,names)!=digest) throw VbaRuntimeError(3251,"DAO: Rename changed stored values/row identities");
     const auto renamedColumns=readTableSchemaColumns(db,renamed);const auto renamedIndexes=readNativeIndexCatalog(db,renamed);
     if(!native) {
         (void)importedPhysicalTableCopy(db,renamed,table,renamedColumns,renamedIndexes,importMetadata);
-        verifyNativeCopyCounterTriggers(db,renamed,{});
+        verifyNativeCopyCounterTriggers(db,renamed,importedCounters);
+        for(const auto& column:importedCounters)if(currentAccessCounterReservation(db,{renamed,column,0,false,true}).value!=importedFrontiers.value(column))throw VbaRuntimeError(3251,"DAO: Counter frontier changed during rename");
+        for(auto it=importedLegacy.cbegin();it!=importedLegacy.cend();++it)if(currentAccessCounterReservation(db,{renamed,it.key(),0,false,false}).value!=it.value())throw VbaRuntimeError(3251,"DAO: Legacy counter witness changed during rename");
+        QMap<QString,qint32> renamedSteps;
+        if(db.tables().contains("_la_counter32_steps")) {
+            query.prepare("SELECT column_name,increment FROM main._la_counter32_steps WHERE table_name=?");query.addBindValue(renamed);
+            if(!query.exec())queryFailure(query);while(query.next())renamedSteps.insert(query.value(0).toString(),query.value(1).toInt());if(query.lastError().isValid())queryFailure(query);query.finish();
+        }
+        if(renamedSteps!=importedSteps)throw VbaRuntimeError(3251,"DAO: Counter increments changed during rename");
         query.prepare("SELECT definition FROM main._la_table_schema WHERE table_name=?");query.addBindValue(renamed);
         if(!query.exec()||!query.next()||query.value(0).toString()!=importMetadata||query.next())throw VbaRuntimeError(3251,"DAO: Rename changed imported field declarations");query.finish();
     }

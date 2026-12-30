@@ -69,3 +69,15 @@ properties and updated verified index column names are checked. The same
 managed-query-view reconstruction protects unrelated unresolved Access views.
 Other imported field property changes remain outside this bounded operation;
 relations, generated counters, unproven fields and custom triggers are refused.
+
+Ordinary rename of proven standalone imported managed Long counter tables
+now rebinds the generator and exact managed/legacy observer identities to
+the new physical name. In the schema transaction, a scratch table is
+created from the independently reconstructed destination DDL and every
+rowid and typed value is copied explicitly without allocating any ID.
+The stored Jet and legacy frontiers, increments, indexes, field declarations
+and datasheet setup are preserved. No custom trigger or relationship is
+silently omitted. The original 1000-row article-number source copy is
+renamed, a custom trigger refusal is exercised, and the next generated ID
+is verified against the unchanged source frontier. Imported field renames
+on counter-bearing tables remain outside the prior bounded field operation.
