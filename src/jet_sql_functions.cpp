@@ -531,6 +531,8 @@ void selected_choose_typed(sqlite3_context* context,int count,sqlite3_value** ar
 void selected_switch_typed(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Switch",2,1000,true);}
 void stringCStr(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"CStr",1,1,false);}
 void stringCStrTyped(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"CStr",1,1,true);}
+void stringStrConv(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"StrConv",2,3,false);}
+void stringStrConvTyped(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"StrConv",2,3,true);}
 void stringStr(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Str",1,1,false);}
 void stringStrTyped(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Str",1,1,true);}
 void stringLeft(sqlite3_context* context,int count,sqlite3_value** args) noexcept {boundScalarSqlFunction(context,count,args,"Left",2,2,false);}
@@ -1418,6 +1420,7 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_ucase_string",-1,&stringUCaseString,nullptr,nullptr);
     ensure("linaccess_jet_ucase_string_typed",-1,&stringUCaseStringTyped,nullptr,nullptr);
     ensure("linaccess_jet_strreverse_typed",-1,&stringReverseTyped,nullptr,nullptr);
+    ensure("linaccess_jet_strconv_typed",-1,&stringStrConvTyped,nullptr,nullptr);
     ensure("linaccess_jet_instrrev_typed",-1,&stringInStrRevTyped,nullptr,nullptr);
     ensure("linaccess_jet_cbool",-1,&convert_cbool,nullptr,nullptr);
     ensure("linaccess_jet_cbool_typed",-1,&convert_cbool_typed,nullptr,nullptr);
@@ -1522,6 +1525,7 @@ void installJetSqlFunctions(QSqlDatabase db) {
     ensure("linaccess_jet_chrw",-1,&stringChrW,nullptr,nullptr);
     ensure("linaccess_jet_chrw_typed",-1,&stringChrWTyped,nullptr,nullptr);
     ensure("linaccess_jet_strreverse",-1,&stringReverse,nullptr,nullptr);
+    ensure("linaccess_jet_strconv",-1,&stringStrConv,nullptr,nullptr);
     ensure("linaccess_jet_instrrev",-1,&stringInStrRev,nullptr,nullptr);
     ensure("linaccess_jet_datediff",-1,&calendarDatediff,nullptr,nullptr);
     ensure("linaccess_jet_datediff_typed",-1,&calendarDatediffTyped,nullptr,nullptr);

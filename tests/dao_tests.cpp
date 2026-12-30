@@ -6490,6 +6490,44 @@ void testRootCurrencyAssignmentExact() {
     QLocale::setDefault(previous);
 }
 
+void testNativeSqlStrConv() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-sql-strconv");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE SqlNames(ID INTEGER4 PRIMARY KEY,RawText TEXT,Mode INTEGER2,OutputText TEXT)"));
+    assert(q.exec("INSERT INTO SqlNames VALUES(1,'äÖÜ ÖÖS',3,'old1'),(2,'Привет',1,'old2'),(4,'ß',3,'old4')"));q.finish();
+    assert(q.prepare("INSERT INTO SqlNames VALUES(3,?,2,'old3')"));q.addBindValue(QString("ÄB")+QChar(0)+"ÖD");assert(q.exec());q.finish();
+    const auto rows=[&](const QString& sql){return dao->member("OpenRecordset",{VbaValue::string(sql.toStdString())}).object;};
+    const auto run=[&](const QString& sql){dao->member("Execute",{VbaValue::string(sql.toStdString()),VbaValue::integer(128)});};
+    const auto fail=[&](const QString& sql,int expected,bool action=false){int code=0;try{if(action)run(sql);else rows(sql);}catch(const VbaRuntimeError& error){code=error.number;}assert(code==expected);};
+    const auto definition=dao->member("CreateQueryDef",{VbaValue::string("NativeNames"),VbaValue::string("SELECT ID,StrConv(RawText,Mode) AS DisplayName FROM SqlNames WHERE ID<4 ORDER BY ID")}).object;
+    const auto selected=definition->member("OpenRecordset",{}).object;
+    assert(selected->item("DisplayName").asText()=="Äöü Öös");
+    QVector<QString> types;const auto names=accessQueryColumns(db,compileAccessQuery("SELECT ID,StrConv(RawText,Mode) AS DisplayName FROM SqlNames WHERE ID<4 ORDER BY ID"),&types);
+    assert(names.value(1)=="DisplayName"&&types.value(1)=="TEXT");
+    // A computed String may become dbText or dbMemo in Jet. Without an
+    // Access field receipt, the native Text result kind must not invent
+    // a specific DAO field type or size.
+    int typeError=0;try{selected->member("Fields",{VbaValue::string("DisplayName")}).object->member("Type",{});}catch(const VbaRuntimeError& error){typeError=error.number;}assert(typeError==3251);
+    selected->member("MoveNext",{});assert(selected->item("DisplayName").asText()=="ПРИВЕТ");
+    selected->member("MoveNext",{});assert(selected->item("DisplayName").asText()==std::string("äb\0öd",7));selected->member("MoveNext",{});assert(selected->member("EOF",{}).truthy());selected->member("Close",{});
+    auto dependent=rows("SELECT DisplayName FROM NativeNames WHERE ID=1 AND StrConv(DisplayName,2)='äöü öös'");
+    assert(dependent->item("DisplayName").asText()=="Äöü Öös");dependent->member("Close",{});
+    auto parameter=dao->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS p INTEGER; SELECT StrConv(RawText,p) AS DisplayName FROM SqlNames WHERE ID=1")}).object;
+    parameter->member("Parameters",{VbaValue::string("p")}).object->assign("Value",VbaValue::integer(1));
+    auto upper=parameter->member("OpenRecordset",{}).object;assert(upper->item("DisplayName").asText()=="ÄÖÜ ÖÖS");upper->member("Close",{});
+    auto scalar=rows("SELECT StrConv('a-B öZ',CInt(3)) AS Proper,Len(StrConv('äB',3)) AS Size");
+    assert(scalar->item("Proper").asText()=="A-b Öz"&&scalar->item("Size").asNumber()==2);scalar->member("Close",{});
+    run("UPDATE SqlNames SET OutputText=StrConv(RawText,Mode) WHERE ID<4");
+    assert(q.exec("SELECT OutputText FROM SqlNames ORDER BY ID")&&q.next()&&q.value(0).toString()=="Äöü Öös"&&q.next()&&q.value(0).toString()=="ПРИВЕТ"&&q.next()&&q.value(0).toString()==QString("äb")+QChar(0)+"öd"&&q.next()&&q.value(0).toString()=="old4");q.finish();
+    fail("UPDATE SqlNames SET OutputText=StrConv(RawText,3)",3251,true);
+    auto unchanged=rows("SELECT OutputText FROM SqlNames WHERE ID=2");assert(unchanged->item("OutputText").asText()=="ПРИВЕТ");unchanged->member("Close",{});
+    assert(q.exec("SELECT RawText FROM SqlNames ORDER BY ID")&&q.next()&&q.value(0).toString()=="äÖÜ ÖÖS"&&q.next()&&q.value(0).toString()=="Привет"&&q.next()&&q.value(0).toString()==QString("ÄB")+QChar(0)+"ÖD"&&q.next()&&q.value(0).toString()=="ß");q.finish();
+    for(const auto& [sql,expected]:QList<QPair<QString,int>>{{"SELECT StrConv('abc')",450},{"SELECT StrConv('abc',Null)",94},{"SELECT StrConv(Null,3)",3251},{"SELECT StrConv('ä',1,1031)",3251},{"SELECT StrConv(12,3)",3251},{"SELECT StrConv(CCur(7.5),3)",3251},{"SELECT StrConv('ß',3)",3251}})
+        fail(sql,expected);
+    assert(q.exec("SELECT COUNT(*),SUM(ID) FROM SqlNames")&&q.next()&&q.value(0).toInt()==4&&q.value(1).toInt()==10);q.finish();
+}
+
 void testLocalizedExplicitSqlCasts() {
     using namespace linaccess;
     const QLocale previous;
@@ -7019,6 +7057,7 @@ int main(int argc, char** argv) {
     testImportedComputedScalarMakeTableTypes();
     testImportedGroupedMakeTableOrigins();
     testLocalizedExplicitSqlCasts();
+    testNativeSqlStrConv();
     testRootCurrencyAssignmentExact();
     testImportedQueryOverlay();
     testProjectErrorContexts();

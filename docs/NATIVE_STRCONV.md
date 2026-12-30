@@ -32,3 +32,21 @@ newer than that package. No new Windows or full-suite claim.
 
 Public contracts (not an Access execution oracle): MS-VBAL6.1.1.14 and
 6.1.2.11.1.37; https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/strconv-function
+
+## Saved queries and action SQL
+
+The same bounded function is now registered in native Access SQL, with
+two or three positional arguments and a native Text result kind. A computed
+String has no proven Jet dbText versus dbMemo Field.Type/Size without an
+Access receipt; that DAO metadata boundary remains intact.
+Both the raw callback and the proven-input typed callback invoke the
+common evaluator. In particular, a proven Currency or numeric source
+is not silently interpreted as a String, and an explicit LCID remains
+unsupported. Native query projections, dependent saved queries, predicates,
+typed parameters and action SQL can use the supported conversion modes.
+The test cases cover actual table rows, Unicode and embedded NUL,
+saved QueryDef reuse, a typed parameter, native Text kind and the unproven
+DAO metadata boundary, and
+rollback of a multi-row update on an unsupported mapping. Source rows
+remain unchanged. This does not claim Windows Access 2003 query-engine
+regional or Null/coercion parity.
