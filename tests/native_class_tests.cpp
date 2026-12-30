@@ -70,6 +70,9 @@ Option Explicit
 Public Function Upper(ByVal value As String) As String
 Upper=UCase$(value)
 End Function
+Public Function Proper(ByVal value As String) As String
+Proper=StrConv(value,vbProperCase)
+End Function
 Public Function Price() As Currency
 Price=CCur("7,5"*2)
 End Function
@@ -79,13 +82,17 @@ End Function
         const QLocale previous;QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
         auto helper=evaluateVbaObjectExpression("New NativeCaseHelper",caseHost,{}).object;
         assert(helper&&helper->member("Upper",{VbaValue::string("äöü")}).asText()=="ÄÖÜ"&&helper->member("Price",{}).currencyUnits==150000);
+        assert(helper->member("Proper",{VbaValue::string("äÖÜ  ÖÖS")}).asText()=="Äöü  Öös");
         std::vector<VbaValue> caseArgs{VbaValue::string("ÄÖÜ")};
         const auto outcome=executeVbaProcedureWithArguments("Function NativeLower(ByVal value As String) As String\nNativeLower=StrConv(value,vbLowerCase)\nEnd Function","NativeLower",caseHost,caseArgs);
         assert(outcome.status==VbaExecutionStatus::Completed&&outcome.typedReturnValue->asText()=="äöü");
+        caseArgs={VbaValue::string("äÖÜ  ÖÖS")};
+        const auto proper=executeVbaProcedureWithArguments("Function NativeProper(ByVal value As String) As String\nNativeProper=StrConv(value,vbProperCase)\nEnd Function","NativeProper",caseHost,caseArgs);
+        assert(proper.status==VbaExecutionStatus::Completed&&proper.typedReturnValue->asText()=="Äöü  Öös");
         const QByteArray caseLayout=R"FORM(Begin Form
 Width =4000
 Begin Section
-Height =1200
+Height =1600
 Begin TextBox
 Name ="InputValue"
 Width =1800
@@ -105,12 +112,19 @@ Top =800
 Width =1800
 Height =300
 End
+Begin TextBox
+Name ="ProperValue"
+ControlSource ="=StrConv([InputValue],3)"
+Top =1200
+Width =1800
+Height =300
+End
 End
 End
 )FORM";
         AccessFormPreview caseForm("Native Unicode case",caseLayout,{},db,&window);auto form=makePreviewFormObject(caseForm);
         form->assignItem("InputValue",VbaValue::string("ÄbCöü😀"));
-        assert(form->item("UpperValue").asText()=="ÄBCÖÜ😀"&&form->item("LowerValue").asText()=="äbcöü😀");
+        assert(form->item("UpperValue").asText()=="ÄBCÖÜ😀"&&form->item("LowerValue").asText()=="äbcöü😀"&&form->item("ProperValue").asText()=="Äbcöü😀");
         assert(caseForm.close());helper.reset();QLocale::setDefault(previous);
         assert(sql.exec("DELETE FROM main._la_objects WHERE kind='class' AND name='NativeCaseHelper'"));sql.finish();
     }

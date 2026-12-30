@@ -130,17 +130,22 @@ int main(int argc,char** argv) {
     QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
 
     // The native provider admits reversible one-to-one mappings, while
-    // leaving String/Null rules, proper case and explicit LCID restrictions.
+    // keeping the documented proper-case separators and explicit LCID restrictions.
     assert(eval(R"(UCase$("äöü éñ 😀"))").asText()=="ÄÖÜ ÉÑ 😀");
     assert(eval(R"(LCase("ÄÖÜ ÉÑ ПРИВЕТ"))").asText()=="äöü éñ привет");
     assert(eval(R"(StrConv("äöü",vbUpperCase))").asText()=="ÄÖÜ");
     assert(eval(R"(StrConv("ÄÖÜ",vbLowerCase))").asText()=="äöü");
+    assert(eval(R"(StrConv("äÖÜ ÖÖS éLÈVE ПРИВЕТ o'NEIL a-B weiß",vbProperCase))").asText()=="Äöü Öös Élève Привет O'neil A-b Weiß");
+    assert(eval(R"(StrConv("😀ABC",vbProperCase))").asText()=="😀abc");
+    assert(eval(R"(StrConv("äB" & Chr(0) & "öD",vbProperCase))").asText()==std::string("Äb\0Öd",7));
+    assert(eval(R"(StrConv("äB" & Chr(9) & "öD",vbProperCase))").asText()=="Äb\tÖd");
+    assert(eval(R"(StrConv("äB öD",vbProperCase))").asText()=="Äb öd");
     assert(eval(R"(LCase("ß"))").asText()=="ß");
     assert(eval(R"(UCase("ä" & Chr(0) & "ö"))").asText()==std::string("Ä\0Ö",5));
     assert(eval("UCase(Null)").kind==VbaValue::Kind::Null);
     for(const auto& [expression,wanted]:std::vector<std::pair<const char*,int>>{
         {R"(UCase("ß"))",3251},{R"(LCase("İ"))",3251},{R"(UCase("ς"))",3251},
-        {R"(StrConv("ä",vbProperCase))",3251},{R"(StrConv("ä",vbUpperCase,1031))",3251},{"LCase$(Null)",94}}) {
+        {R"(StrConv("ß",vbProperCase))",3251},{R"(StrConv("İ",vbProperCase))",3251},{R"(StrConv("ä",vbUpperCase,1031))",3251},{"LCase$(Null)",94}}) {
         int failure=0;try{(void)eval(expression);}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==wanted);
     }
 

@@ -2632,9 +2632,36 @@ private:
                     (void)utf16String(mapped);
                     return VbaValue::string(std::move(mapped));
                 }
+                // The native host already proves stable Unicode case mappings.
+                // Keep the documented SBCS separators and the original ASCII
+                // positional rule; do not broaden them to Unicode whitespace,
+                // apostrophes, or hyphens. Lower the whole input first so the
+                // host can still reject context-sensitive mappings, then map
+                // only the first scalar after a separator to uppercase.
+                if(std::any_of(text.begin(),text.end(),[](unsigned char ch){return ch>127;})) {
+                    const auto original=utf16String(text);
+                    auto lower=utf16String(host_->mapStringCase(text,false));
+                    if(lower.size()!=original.size())throw error("StrConv expanded case mapping is unsupported",3251);
+                    const auto separator=[](char16_t ch){return ch==0||ch==9||ch==10||ch==11||ch==12||ch==13||ch==32;};
+                    for(std::size_t i=0;i<lower.size();++i)
+                        if(separator(lower[i])!=separator(original[i])||(separator(original[i])&&lower[i]!=original[i]))
+                            throw error("StrConv case mapping changed a word separator",3251);
+                    bool initial=true;
+                    for(std::size_t i=0;i<lower.size();) {
+                        const auto ch=lower[i];
+                        const std::size_t width=ch>=0xd800&&ch<=0xdbff?2:1;
+                        if(initial&&!separator(ch)) {
+                            const auto mapped=utf16String(host_->mapStringCase(utf8String(std::u16string_view(lower).substr(i,width)),true));
+                            if(mapped.size()!=width||std::any_of(mapped.begin(),mapped.end(),separator))
+                                throw error("StrConv expanded case mapping is unsupported",3251);
+                            lower.replace(i,width,mapped);
+                        }
+                        initial=separator(ch);i+=width;
+                    }
+                    return VbaValue::string(utf8String(lower));
+                }
                 bool initial=true;
                 for(auto& ch:text) {
-                    if(static_cast<unsigned char>(ch)>127) throw error("StrConv non-ASCII conversion requires a Windows locale adapter",3251);
                     const bool separator=ch==0 || ch==9 || ch==10 || ch==11 || ch==12 || ch==13 || ch==32;
                     const bool upper=conversion==1 || (conversion==3 && initial);
                     if(upper && ch>='a' && ch<='z') ch-=('a'-'A');

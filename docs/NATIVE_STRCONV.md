@@ -9,9 +9,13 @@ Scalar native object defaults are read once. No host/symbol/result cache is adde
 
 This is an explicitly bounded native function, not complete StrConv parity.
 The native Qt hosts also support bounded reversible one-to-one Unicode
-pairs for upper/lower modes, through the same provider as UCase/LCase.
-The standalone core remains ASCII-only; proper-case, contextual/expanded
-case mappings, codepage/East-Asian conversion, explicit LCID, non-text and
+pairs for upper/lower/proper modes, through the same provider as UCase/LCase.
+The standalone core remains ASCII-only. Non-ASCII proper case lowercases
+through the checked host (which rejects unproven contextual mappings), then
+uppercases the first Unicode scalar after each of the same seven delimiters.
+The mapping preserves UTF-16 length and delimiters; NUL and surrogate pairs
+are tested. Non-breaking space, apostrophe and hyphen are not new separators.
+Contextual/expanded case mappings, codepage/East-Asian conversion, explicit LCID, non-text and
 Null source contracts outside that scope refuse 3251 rather than claiming
 unobserved Windows behavior. Null
 conversion/LCID uses the existing checked numeric argument coercion. Source

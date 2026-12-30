@@ -626,7 +626,7 @@ End Function)VBA","ConvertWords",host);
     assert(converted.status==VbaExecutionStatus::Completed && converted.typedReturnValue->kind==VbaValue::Kind::Text && converted.typedReturnValue->asText()=="Hello World");
     for(const auto& [expression,code]:std::vector<std::pair<std::string,int>>{
         {"StrConv(\"x\")",450},{"StrConv(,1)",450},{"StrConv(\"x\",)",450},
-        {"StrConv(\"x\",vbWide)",3251},{"StrConv(\"ö\",vbUpperCase)",3251},
+        {"StrConv(\"x\",vbWide)",3251},{"StrConv(\"ö\",vbUpperCase)",3251},{"StrConv(\"ö\",vbProperCase)",3251},
         {"StrConv(Null,1)",3251},{"StrConv(42,1)",3251},{"StrConv(\"x\",1,1033)",3251},
         {"StrConv(\"x\",Null)",94},{"StrConv(\"x\",1,Null)",94},
         {"UCase$(Null)",94},{"LCase()",450},{"UCase(\"ö\")",3251},
