@@ -1,3 +1,4 @@
+#include <functional>
 #include "native_project_gui_extensions.hpp"
 #include "native_macro_storage.hpp"
 #include "execution_capabilities.hpp"
@@ -3221,7 +3222,7 @@ End Function)VBA"}});
 
 // Author one independent native application through the real MainWindow
 // dialogs, not by inserting object definitions directly into the catalog.
-void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
+void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());
     const auto project=directory.filePath("Authored application.linaccess");
@@ -3337,6 +3338,7 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
         dialog->findChild<QPushButton*>("native-report-save")->click();
     });
     action(window,"+ Bericht")->trigger();
+    phase("authored: initial form and report saved");
     // Close/reopen before evaluating the saved query and report. This ensures
     // the whole application runs from durable definitions rather than drafts.
     openProject(window,oldProject);
@@ -3350,6 +3352,7 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
     auto* tabs=window.findChild<QTabWidget*>();assert(tabs);const auto previousTabs=tabs->count();
     QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input);input->reject();});
     open("query","Author amounts");assert(tabs->count()==previousTabs);
+    phase("authored: project reopened and scoped query checked");
     // A changed saved SQL definition while the parameter dialog is open
     // must not be evaluated through the previously compiled SELECT.
     QSqlQuery revision(db);assert(revision.exec("SELECT definition FROM main._la_objects WHERE kind='query' AND name='Author amounts'") && revision.next());
@@ -3373,6 +3376,7 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
     auto* out=tabs->currentWidget()->findChild<QTableView*>("native-query-view");assert(out && out->model()->rowCount()==2);
     assert(out->model()->index(0,0).data().toInt()==1 && out->model()->index(1,0).data().toInt()==3);
     assert(out->model()->index(0,2).data().toString()=="North" && out->model()->index(1,2).data().toString()=="South");
+    phase("authored: parameter and query identity checked");
     // A new designer may not overwrite a saved query simply by typing
     // the same name. An action query opens its design, never runs on
     // activation in the navigator.
@@ -3440,6 +3444,7 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
     assert(check.exec("SELECT note FROM author_detail WHERE id=1") && check.next() && check.value(0).toString()=="alpha");check.finish();
     assert(window.closeQueryDocument(1,"Author edit",0).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Author edit").value("error").toInt()==0);
+    phase("authored: editable query and stale SQL checked");
     // Native form/report creation and later editing share strict catalog
     // revision semantics. A case-insensitive duplicate is not an implicit
     // overwrite, nor can a stale design replace an externally modified row.
@@ -3503,6 +3508,7 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db) {
     const auto definition=[&](const QString& kind,const QString& name) {
         QSqlQuery q(db);assert(q.prepare("SELECT definition FROM main._la_objects WHERE kind=? AND name=?"));q.addBindValue(kind);q.addBindValue(name);assert(q.exec());return q.next()?q.value(0).toByteArray():QByteArray{};
     };
+    phase("authored: original native form/report edits and catalog checked");
     // Author a separate cumulative group footer without changing the existing
     // report's ordinary per-group totals. Save, reopen and export the result.
     QTimer::singleShot(0,&window,[&] {
@@ -3550,6 +3556,7 @@ End Sub
 )VBA",db,&window);
     std::vector<VbaValue> none;assert(copier.executeProcedure("CopySaved",none).status==VbaExecutionStatus::Completed);
     assert(definition("query","Query copy")==queryDef && linaccess::datasheet_page_store::read(db,"query","Query copy").raw==queryPageRaw && copier.close());dispose();
+    phase("authored: cumulative footer and native object copy checked");
     // Import-format SQL source stays immutable while an explicitly independent
     // copy is edited in the real designer and executed from the saved catalog.
     const QString importedName="Archived SQL original",copiedName="Archived SQL editable",runtimeName="Archived SQL runtime";
@@ -3623,6 +3630,7 @@ End Sub
         assert(hidden.close());
     }
     assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection)&&overlayAction->isEnabled());
+    phase("authored: imported query copy and overlay checked");
     // Import and native queries use the same SQL designer. Untouched close
     // and unchanged save (including CRLF normalized by Qt) keep only the
     // original archive definition and don't establish a logical override.
@@ -3724,6 +3732,7 @@ End
     for(const auto& name:{"Author group","Group renamed","RUNTIME group","Macro administrator","Macro action renamed","Active macro"}) assert(window.deleteDatabaseObject(4,name).value("error").toInt()==0);
     assert(check.prepare("DELETE FROM main._la_access_artifacts WHERE id=?"));check.addBindValue(archivedMacro);assert(check.exec());check.finish();
     assert(check.exec("DROP TABLE macro_admin_rows"));check.finish();
+    phase("authored: macro groups and catalog checked");
     // Display observed native project dependencies without executing SQL,
     // rewriting caller code or treating unknown scopes as absent.
     assert(linaccess::nativeSelectSourceReferences("SELECT 'FROM fake' AS label FROM [author_detail] WHERE note='JOIN fake'")==std::optional<QStringList>{QStringList{"author_detail"}});
@@ -3917,6 +3926,7 @@ End Sub)VBA");
     assert(check.exec("SELECT COUNT(*) FROM author_report_open_trace") && check.next() && check.value(0).toInt()==5);check.finish();
     assert(check.exec("DROP TABLE author_report_open_trace"));check.finish();
     assert(window.deleteDatabaseObject(3,"Parameterized author report").value("error").toInt()==0);
+    phase("authored: dependency and report operations checked");
     // Actual design-time form data modes; the original composed project
     // remains untouched and the scratch table is removed before export.
     assert(check.exec("CREATE TABLE author_mode_probe(v TEXT)") && check.exec("INSERT INTO author_mode_probe VALUES('existing')"));check.finish();
@@ -3985,6 +3995,7 @@ End Sub)VBA");
         }
         assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     }
+    phase("authored: read-only and entry-only modes checked");
     // Author the actual Snapshot choice, rather than only manipulating
     // AllowEdits. Keep the saved setting through native history and reopen.
     QTimer::singleShot(0,&window,[&] {
@@ -4097,6 +4108,7 @@ End Sub)VBA");
     }
     assert(check.exec("SELECT label FROM author_query_edit_probe ORDER BY id") && check.next() && check.value(0).toString()=="hidden" && check.next() && check.value(0).toString()=="second" && check.next() && check.value(0).toString()=="changed in GUI" && !check.next());check.finish();
     assert(window.deleteDatabaseObject(2,"Native author unfiltered form").value("error").toInt()==0);
+    phase("authored: saved snapshot and form options checked");
     // Author verified DataEntry start views through both actual dialogs,
     // persist a real saved query and reopen as a fresh entry session.
     QTimer::singleShot(0,&window,[&]{
@@ -4356,6 +4368,7 @@ End Sub)VBA");
     assert(window.deleteDatabaseObject(2,"Native author typed parameter form").value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Native author typed parameter query").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_typed_parameter_probe"));check.finish();
+    phase("authored: all saved entry view cases checked");
     // Author a checked Currency predicate and enter an amount beyond the
     // exact Double range through the actual manual parameter dialog.
     assert(check.exec("CREATE TABLE author_currency_parameter_probe(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS,note TEXT)"));
@@ -4393,6 +4406,7 @@ End Sub)VBA");
     assert(window.deleteDatabaseObject(2,"Native author currency parameter form").value("error").toInt()==0);
     assert(window.deleteDatabaseObject(1,"Native author currency parameter query").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_currency_parameter_probe"));check.finish();
+    phase("authored: typed exact currency parameter checked");
     // Native authoring of a bound option group with independently named,
     // signed values. The user need not handwrite imported layout syntax.
     assert(check.exec("CREATE TABLE author_option_probe(id INTEGER PRIMARY KEY,choice INTEGER)"));assert(check.exec("INSERT INTO author_option_probe VALUES(1,1)"));check.finish();
@@ -4446,6 +4460,7 @@ End Sub)VBA");
     assert(check.exec("SELECT id,choice FROM author_option_probe ORDER BY id") && check.next() && check.value(0).toInt()==1 && check.value(1).toInt()==2 && check.next() && check.value(0).toInt()==2 && check.value(1).toInt()==-3 && !check.next());check.finish();
     assert(optionForm->close());dispose();open("form","Native author options form");optionForm=locate("Native author options form");assert(optionForm->findChild<QAbstractButton*>("access-control-ChoiceTwo")->isChecked());assert(optionForm->close());dispose();
     assert(window.deleteDatabaseObject(2,"Native author options form").value("error").toInt()==0);assert(check.exec("DROP TABLE author_option_probe"));assert(check.exec("DROP TABLE author_option_trace"));check.finish();
+    phase("authored: bound group and choices checked");
     // Build an actual native child and embed it by name in a newly authored
     // parent. Source validation never opens a form or runs its VBA.
     assert(check.exec("CREATE TABLE author_subform_probe(id INTEGER PRIMARY KEY,note TEXT)"));assert(check.exec("INSERT INTO author_subform_probe VALUES(1,'embedded original')"));check.finish();
@@ -4490,6 +4505,7 @@ End Sub)VBA");
     auto linkedRoot=makePreviewFormObject(*linkedChild);for(const auto& prop:{"AllowEdits","FilterOn","AllowAdditions","AllowDeletions"}) {int err=0;try{linkedRoot->assign(prop,VbaValue::logical(true));}catch(const VbaRuntimeError& error){err=error.number;}assert(err==3251);}
     assert(linkedChild->hasDataSource() && childSelector->count()==3 && childNote->isReadOnly());assert(linkedParent->close());dispose();
     assert(window.deleteDatabaseObject(2,"Native linked parent").value("error").toInt()==0);
+    phase("authored: embedded child and master browsing checked");
     // Explicit existing-row opt-in uses the same native authoring surface;
     // navigation saves a child draft while the original master is current.
 
@@ -4527,6 +4543,7 @@ End Sub)VBA");
     assert(check.exec("INSERT INTO author_link_master VALUES(1,'A')"));check.finish();makePreviewFormObject(*editableChild)->member("Undo",{});
     assert(editableParent->close());dispose();assert(window.deleteDatabaseObject(2,"Native linked editable parent").value("error").toInt()==0);
     assert(check.exec("DROP TRIGGER author_partial_child"));assert(check.exec("DROP TRIGGER author_partial_parent"));assert(check.exec("DROP TABLE author_partial_audit"));check.finish();
+    phase("authored: linked editing and master failure checked");
     // Explicit linked insert supplies the active master key itself, not
     // a writable field value or a default from a previous master.
     QTimer::singleShot(0,&window,[&] {
@@ -4584,6 +4601,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     currentSelector->setCurrentIndex(2);assert(currentNote->text()=="A2" && currentRoot->member("Tag",{}).asText()=="A2" && linkTrace()==QStringList({"A1 linked edit","external","A1 linked edit","A2"}));
     currentMaster->setCurrentIndex(3);assert(currentSelector->count()==1 && linkTrace()==QStringList({"A1 linked edit","external","A1 linked edit","A2"}));
     assert(currentParent->close());dispose();assert(window.deleteDatabaseObject(2,"Native linked current parent").value("error").toInt()==0);assert(window.deleteDatabaseObject(2,"Native linked current child").value("error").toInt()==0);assert(check.exec("DROP TABLE author_link_current_trace"));check.finish();
+    phase("authored: linked insert and Current event checked");
     // Query-backed linked browsing uses a proven projected integer alias,
     // preserves joins, and refuses a changed saved query until reopening.
     const QString linkedQuery="SELECT d.id,d.parent_id AS linked_parent,p.caption AS master_caption,d.note FROM author_link_child AS d INNER JOIN author_link_master AS p ON d.parent_id=p.id ORDER BY d.id";
@@ -4626,6 +4644,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
 
 
 
+    phase("authored: projected and text master keys checked");
     // Composite links match whole persisted tuples, not just the first
     // component, and use the same guarded native edits/additions/deletions.
     assert(check.exec("CREATE TABLE author_composite_master(region INTEGER NOT NULL,code TEXT NOT NULL COLLATE BINARY,caption TEXT,PRIMARY KEY(region,code))"));assert(check.exec("CREATE TABLE author_composite_child(id INTEGER PRIMARY KEY,parent_region INTEGER,parent_code TEXT COLLATE BINARY,note TEXT)"));
@@ -4653,6 +4672,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     }
     assert(window.deleteDatabaseObject(2,"Composite child").value("error").toInt()==0);assert(check.exec("DROP TABLE author_composite_child"));assert(check.exec("DROP TABLE author_composite_master"));check.finish();
 
+    phase("authored: composite links checked");
     // Native authoring (not merely import) builds a real Tab/Page hierarchy
     // of bound controls; the saved JSON keeps explicit container names.
     assert(check.exec("CREATE TABLE author_tabs(id INTEGER PRIMARY KEY,title TEXT,score INTEGER)"));assert(check.exec("INSERT INTO author_tabs VALUES(1,'first',10),(2,'second',20)"));check.finish();
@@ -4689,6 +4709,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     open("report","Visual detail report");auto visualDoc=locate("Visual detail report");assert(visualDoc && visualDoc->hasDataSource());const auto visualPdf=directory.filePath("visual-detail.pdf");assert(visualDoc->exportReportPdf(visualPdf));const auto pdfReader=QStandardPaths::findExecutable("pdftotext");if(!pdfReader.isEmpty()){QProcess extract;extract.start(pdfReader,{"-layout",visualPdf,"-"});assert(extract.waitForFinished(10000) && extract.exitCode()==0);const auto plain=extract.readAllStandardOutput();assert(plain.contains("updated title") && plain.contains("42") && plain.contains("second") && plain.contains("20"));}assert(visualDoc->close());dispose();assert(window.deleteDatabaseObject(3,"Visual detail report").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_tabs"));check.finish();
 
+    phase("authored: page hierarchy and form/report field geometry checked");
     // Bound field properties are now actual designer controls, not only
     // inherited table metadata. The tests use existing author data unchanged.
     const auto editFields=[&](QDialog* designer,bool form) {
@@ -4769,6 +4790,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     assert(makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("id")}).object->member("DisplayWhen",{}).asNumber()==2);
     assert(styledReport->close());dispose();
     assert(window.deleteDatabaseObject(3,"Styled field report").value("error").toInt()==0);
+    phase("authored: bound field properties checked");
     // Generated group-header labels and details must all honour the field
     // mode across actual designer save/reopen, not only the column caption.
     assert(check.exec("CREATE TABLE author_print_groups(group_marker TEXT,row_marker TEXT,qty INTEGER)"));
@@ -4818,6 +4840,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     }
     assert(window.deleteDatabaseObject(3,"Grouped print visibility").value("error").toInt()==0);
     assert(check.exec("DROP TABLE author_print_groups"));check.finish();
+    phase("authored: group header and detail output checked");
     // Rename a configured startup form and preserve that exact setting in the
     // same mutation. A running form cannot be renamed or deleted.
     linaccess::saveNativeStartupForm(db,{},"Entry copy");
@@ -4846,6 +4869,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     check.prepare("DELETE FROM main._la_access_artifacts WHERE id=?");check.addBindValue(archived);assert(check.exec());check.finish();
     assert(definition("form","Author entry")==formDef && definition("report","Author report")==reportDef && definition("query","Author amounts")==queryDef);
     assert(check.exec("SELECT COUNT(*) FROM author_detail") && check.next() && check.value(0).toInt()==4);check.finish();
+    phase("authored: startup form rename checked");
     // Table copy is a physical data+schema operation, not SELECT INTO.
     // Refuse related/custom-trigger sources rather than silently dropping
     // behaviour; successfully clone an owned standalone native table.
@@ -4894,6 +4918,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     assert(!check.exec("UPDATE author_copy_target SET id=17 WHERE id=16"));check.finish();
     assert(window.deleteDatabaseObject(0,"author_copy_target").value("error").toInt()==0 && window.deleteDatabaseObject(0,"author_copy_source").value("error").toInt()==0);
     assert(!db.tables().contains("author_copy_target") && !db.tables().contains("author_copy_source"));
+    phase("authored: native table copy and allocator checked");
     // The usual Copy action also supports an independently proven imported
     // standalone table. Keep its exact physical Currency representation and
     // source field declarations, rather than relabelling it as DAO_NATIVE.
@@ -4928,6 +4953,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     copiedImportRows->member("Edit",{});copiedImportRows->assignItem("amount",VbaValue::currency(12346));copiedImportRows->member("Update",{});copiedImportRows->member("Close",{});
     assert(check.exec("SELECT amount FROM imported_copy_source WHERE id=1")&&check.next()&&check.value(0).toLongLong()==12345);check.finish();
     assert(check.exec("SELECT amount FROM imported_copy_target WHERE id=1")&&check.next()&&check.value(0).toLongLong()==12346);check.finish();
+    phase("authored: imported table copy checked");
     // An unmodelled physical trigger must never disappear silently in a copy.
     assert(check.exec("CREATE TRIGGER imported_copy_guard AFTER INSERT ON imported_copy_source BEGIN SELECT 1; END"));
     assert(window.copyDatabaseObject("imported_trigger_copy",0,importedTable).value("error").toInt()==3251&&!db.tables().contains("imported_trigger_copy"));
@@ -6020,7 +6046,8 @@ int main(int argc,char** argv) {
     QObject::connect(&watchdog,&QTimer::timeout,[&] {
         auto* modal=QApplication::activeModalWidget();
         std::cerr<<"Synthetic main-window document test timed out after "<<lastCompletedPhase
-                 <<"; modal="<<(modal ? modal->metaObject()->className() : "none")<<'\n';
+                 <<"; modal="<<(modal ? modal->metaObject()->className() : "none")
+                 <<"; object="<<(modal?modal->objectName().toStdString():"none")<<'\n';
         std::abort();
     });
     // Refresh only after test sections complete so an unattended modal dialog still times out.
@@ -7066,7 +7093,7 @@ End Sub
 
     testNativeLookupDesigner();phase("native lookup designer roundtrip");
     testInheritedLookupWizard(window,db);phase("native lookup form wizard snapshot");
-    exerciseAuthoredApplication(window,db);phase("integrated authored application");
+    exerciseAuthoredApplication(window,db,phase);phase("integrated authored application");
     assert(window.close()); dispose();phase("finished"); watchdog.stop();
     std::cout<<"Main window: native project/explorer opening, independent nonmodal form/report lifetime, deduplication, modal metadata, cancellation, SQL save and retained close/MsgBox passed\n";
 }

@@ -23,3 +23,23 @@ References:
 [CloseButton](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224028(v=office.11)),
 [MinMaxButtons](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa172733(v=office.11)),
 [BorderStyle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223974(v=office.11)).
+
+Native form design can retain ControlBox, CloseButton and MinMaxButtons
+in the existing opening-options dialog. The settings are independent:
+a hidden control box suppresses the title-bar buttons without losing
+the user's separately selected minimize/maximize choice. Restoring
+defaults re-enables all three settings. Nondefault window decorations
+write form options version 7 with explicit chrome and AutoCenter;
+versions 1–6 still load with their original shape and default window
+settings. Clearing the nondefault decorations returns the appropriate
+older canonical version. Report design and authored BorderStyle remain
+outside this package; imported BorderStyle metadata and its decoration
+rules remain supported. A saved version 7 form requires this or a later
+LinAccess build.
+
+The integrated authored-application GUI regression contains many
+independent table, query, form, report and linked-record scenarios. Its
+existing 20-second watchdog is restarted only after verified logical
+subscenarios, not from modal event loops. A stuck dialog still expires
+with the last completed substep and modal identity; the individual
+assertions and timeout length remain intact.

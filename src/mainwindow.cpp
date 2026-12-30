@@ -318,15 +318,21 @@ std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& pri
     auto* navigation=checkbox("native-form-option-navigation-buttons","Datensatznavigation anzeigen (NavigationButtons)",initial.navigationButtons);
     auto* marker=checkbox("native-form-option-record-selectors","Datensatzmarkierer anzeigen (RecordSelectors)",initial.recordSelectors);
     auto* center=checkbox("native-form-option-auto-center","Fenster beim Öffnen zentrieren (AutoCenter)",initial.autoCenter);
+    auto* windowRow=new QHBoxLayout();
+    auto* controlBox=new QCheckBox("Systemmenü (ControlBox)",&dialog);controlBox->setObjectName("native-form-option-control-box");controlBox->setChecked(initial.controlBox);windowRow->addWidget(controlBox);
+    auto* closeButton=new QCheckBox("Schließen (CloseButton)",&dialog);closeButton->setObjectName("native-form-option-close-button");closeButton->setChecked(initial.closeButton);windowRow->addWidget(closeButton);
+    layout->addLayout(windowRow);
+    auto* minMax=new QComboBox(&dialog);minMax->setObjectName("native-form-option-min-max-buttons");minMax->setAccessibleName("Minimieren und Maximieren (MinMaxButtons)");
+    minMax->addItems({"Fensterschaltflächen: Keine","Fensterschaltflächen: Minimieren","Fensterschaltflächen: Maximieren","Fensterschaltflächen: Beide"});minMax->setCurrentIndex(initial.minMaxButtons);layout->addWidget(minMax);
     auto* scroll=new QComboBox(&dialog);scroll->setObjectName("native-form-option-scroll-bars");scroll->setAccessibleName("Scrollleisten (ScrollBars)");
     scroll->addItems({"Scrollleisten: Keine","Scrollleisten: Horizontal","Scrollleisten: Vertikal","Scrollleisten: Beide"});scroll->setCurrentIndex(initial.scrollBars);layout->addWidget(scroll);
     auto* status=new QLabel(&dialog);status->setObjectName("native-form-options-status");status->setWordWrap(true);layout->addWidget(status);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel|QDialogButtonBox::RestoreDefaults,&dialog);buttons->setObjectName("native-form-options-buttons");layout->addWidget(buttons);
     std::optional<QJsonObject> result;
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    QObject::connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[&] {edits->setChecked(writable);additions->setChecked(writable);deletions->setChecked(writable);entry->setChecked(false);preview->setChecked(false);snapshot->setChecked(false);cycle->setCurrentIndex(0);navigation->setChecked(true);marker->setChecked(true);center->setChecked(false);scroll->setCurrentIndex(3);status->clear();});
+    QObject::connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[&] {edits->setChecked(writable);additions->setChecked(writable);deletions->setChecked(writable);entry->setChecked(false);preview->setChecked(false);snapshot->setChecked(false);cycle->setCurrentIndex(0);navigation->setChecked(true);marker->setChecked(true);center->setChecked(false);controlBox->setChecked(true);closeButton->setChecked(true);minMax->setCurrentIndex(3);scroll->setCurrentIndex(3);status->clear();});
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {
-        const linaccess::NativeFormOptions candidate{edits->isChecked(),additions->isChecked(),deletions->isChecked(),entry->isChecked(),preview->isChecked(),cycle->currentIndex(),snapshot->isChecked()?2:0,navigation->isChecked(),scroll->currentIndex(),marker->isChecked(),center->isChecked()};validate(candidate);
+        const linaccess::NativeFormOptions candidate{edits->isChecked(),additions->isChecked(),deletions->isChecked(),entry->isChecked(),preview->isChecked(),cycle->currentIndex(),snapshot->isChecked()?2:0,navigation->isChecked(),scroll->currentIndex(),marker->isChecked(),center->isChecked(),controlBox->isChecked(),closeButton->isChecked(),minMax->currentIndex()};validate(candidate);
         const auto defaults=linaccess::nativeFormOptions(QJsonValue(QJsonValue::Undefined),writable);
         result=candidate.definition()==defaults.definition()?QJsonObject{}:candidate.definition();dialog.accept();
     }catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));}});

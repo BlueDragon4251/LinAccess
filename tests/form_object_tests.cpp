@@ -676,6 +676,26 @@ End
     for(const auto bad:{QJsonValue(false),QJsonValue(1),QJsonValue(QString("true"))}) {
         auto invalid=v6;invalid.insert("auto_center",bad);int error=0;try{(void)nativeFormOptions(invalid,true);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==5);
     }
+    for(const auto& previous:{v2,v3,v4,v5,v6}) {
+        const auto options=nativeFormOptions(previous,true);assert(options.controlBox&&options.closeButton&&options.minMaxButtons==3);
+    }
+    auto windowChrome=fromV1;windowChrome.controlBox=false;windowChrome.closeButton=false;windowChrome.minMaxButtons=1;
+    const auto v7=windowChrome.definition();assert(v7.value("version")==7&&v7.size()==15&&v7.value("auto_center")==QJsonValue(false));
+    auto windowRoundtrip=nativeFormOptions(v7,true);
+    assert(!windowRoundtrip.controlBox&&!windowRoundtrip.closeButton&&windowRoundtrip.minMaxButtons==1&&!windowRoundtrip.autoCenter&&windowRoundtrip.definition()==v7);
+    windowRoundtrip.controlBox=true;windowRoundtrip.closeButton=true;windowRoundtrip.minMaxButtons=3;assert(windowRoundtrip.definition()==v2);
+    auto centeredWindow=combinedRoundtrip;centeredWindow.autoCenter=true;centeredWindow.closeButton=false;
+    const auto combinedWindow=nativeFormOptions(centeredWindow.definition(),true);
+    assert(combinedWindow.autoCenter&&!combinedWindow.closeButton&&!combinedWindow.recordSelectors&&combinedWindow.recordsetType==2);
+    for(const auto& [key,value]:QList<QPair<QString,QJsonValue>>{{"control_box",QJsonValue(0)},{"close_button",QJsonValue(QString("false"))},{"min_max_buttons",QJsonValue(4)},{"min_max_buttons",QJsonValue(1.5)},{"auto_center",QJsonValue(0)}}) {
+        auto malformed=v7;malformed.insert(key,value);int reason=0;
+        try{(void)nativeFormOptions(malformed,true);}catch(const VbaRuntimeError& error){reason=error.number;}assert(reason==5);
+    }
+    const auto windowPacket=nativeStoredForm("Authored window chrome",{{"table","NavRows"},{"fields",QJsonArray{"ID","Label"}},{"form_options",v7}},db);
+    AccessFormPreview windowPreview(windowPacket.name,windowPacket.layout,windowPacket.code,db);
+    auto windowRoot=makePreviewFormObject(windowPreview);
+    assert(!windowRoot->member("ControlBox",{}).truthy()&&!windowRoot->member("CloseButton",{}).truthy()&&windowRoot->member("MinMaxButtons",{}).asNumber()==1);
+    assert(!windowPreview.windowFlags().testFlag(Qt::WindowSystemMenuHint)&&!windowPreview.windowFlags().testFlag(Qt::WindowCloseButtonHint)&&!windowPreview.windowFlags().testFlag(Qt::WindowMinimizeButtonHint)&&windowPreview.close());
     const auto centerPacket=nativeStoredForm("Authored centered form",{{"table","NavRows"},{"fields",QJsonArray{"ID","Label"}},{"form_options",v6}},db);
     QMainWindow owningProject;owningProject.setGeometry(120,80,1200,900);owningProject.show();QApplication::processEvents();
     AccessFormPreview centeredPreview(centerPacket.name,centerPacket.layout,centerPacket.code,db,&owningProject);
