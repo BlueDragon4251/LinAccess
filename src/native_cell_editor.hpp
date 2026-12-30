@@ -5,6 +5,7 @@
 #include <QStandardItemModel>
 #include <QTableView>
 #include <QHeaderView>
+#include <limits>
 #include "access_table_model.hpp"
 #include <QMetaProperty>
 #include <QModelIndex>
@@ -14,8 +15,9 @@ namespace linaccess {
 // itemData, and the original selection index is tracked independently.
 class NativeLookupCellEditor final : public QComboBox {
 public:
-    NativeLookupCellEditor(QWidget* parent,const NativeTableLookup& lookup):QComboBox(parent) {
-        setObjectName("native-table-lookup-editor");setEditable(false);
+    NativeLookupCellEditor(QWidget* parent,const NativeTableLookup& lookup):QComboBox(parent),freeText_(lookup.allowFreeText) {
+        setObjectName("native-table-lookup-editor");setEditable(freeText_);
+        if(freeText_){setInsertPolicy(QComboBox::NoInsert);setCompleter(nullptr);lineEdit()->setMaxLength(std::numeric_limits<int>::max());}
         auto* choices=new QStandardItemModel(this);choices->setColumnCount(lookup.visibleWidths.size());
         const auto add=[&](const QStringList& display,const QVariant& key,const QStringList& witness){
             QList<QStandardItem*> cells;
@@ -37,21 +39,39 @@ public:
                 if(lines>1)popup->setRowHeight(row+1,qMin(240,popup->verticalHeader()->defaultSectionSize()*lines));
             }
         }
+        if(freeText_) {
+            connect(lineEdit(),&QLineEdit::textEdited,this,[this](const QString& text){typed_=true;typedText_=text;});
+            connect(view(),&QAbstractItemView::pressed,this,[this]{typed_=false;});
+            connect(this,qOverload<int>(&QComboBox::activated),this,[this](int selected) {
+                // Enter on a typed exact match can also emit activated.
+                // Preserve deliberate text (including a literal "(Null)")
+                // unless the user actually changed the selected item.
+                if(typed_&&lineEdit()->text()==typedText_)return;
+                typed_=false;if(selected==0)lineEdit()->clear();
+            });
+        }
     }
     void initialize(const QVariant& key) {
         const QSignalBlocker blocker(this);
         int selected=key.isNull()?0:-1;
         if(!key.isNull())for(int i=1;i<count();++i)if(nativeReportLookupKey(itemData(i))==nativeReportLookupKey(key)){selected=i;break;}
-        setCurrentIndex(selected);initial_=selected;
+        setCurrentIndex(selected);initial_=selected;original_=key;typed_=false;
+        if(freeText_ && (selected<0 || key.isNull()))lineEdit()->setText(key.isNull()?QString{}:key.toString());
     }
-    bool changed() const {return currentIndex()>=0&&currentIndex()!=initial_;}
+    bool changed() const {
+        if(freeText_&&typed_)return original_.isNull()||lineEdit()->text()!=original_.toString();
+        return currentIndex()>=0&&currentIndex()!=initial_;
+    }
     bool commit(const QModelIndex& target) {
         if(!changed())return true;
         auto* model=qobject_cast<AccessTableModel*>(const_cast<QAbstractItemModel*>(target.model()));
-        if(!model || !model->commitLookupChoice(target,currentData(),currentData(Qt::UserRole+1).toStringList()))return false;
-        initial_=currentIndex();return true;
+        if(!model)return false;
+        const bool accepted=freeText_&&typed_?model->commitLookupText(target,lineEdit()->text()):
+            model->commitLookupChoice(target,currentData(),currentData(Qt::UserRole+1).toStringList());
+        if(!accepted)return false;
+        initialize(target.data(Qt::EditRole));return true;
     }
-private:int initial_{-1};
+private:int initial_{-1};bool freeText_{},typed_{};QVariant original_;QString typedText_;
 };
 inline bool nativeCellEditorChanged(QWidget* editor,const QModelIndex& target) {
     if(!editor || !target.isValid()) return true;

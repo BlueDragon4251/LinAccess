@@ -1,6 +1,7 @@
 #pragma once
 #include "access_field_presentation.hpp"
 #include "access_query.hpp"
+#include "access_value_list.hpp"
 #include "native_column_widths.hpp"
 #include "access_table_import.hpp"
 #include "vba_qt_value.hpp"
@@ -23,6 +24,7 @@ struct NativeTableLookupChoice {
 struct NativeTableLookup {
     QVector<NativeTableLookupChoice> choices;
     QVector<int> visibleWidths;
+    bool allowFreeText{};
     QHash<QString,int> keyRows;
     const NativeTableLookupChoice* choice(const QVariant& value) const {
         const auto key=nativeReportLookupKey(value);
@@ -38,6 +40,29 @@ struct NativeTableLookup {
 // hidden first column, one or two visible cells, LimitToList and no headings.
 // Never execute original SQL, callbacks, expressions or missing references.
 inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const QJsonObject& presentation,const QString& fieldType) {
+    if(presentation.value("displaycontrol")==111 && presentation.value("rowsourcetype")=="Value List" &&
+       presentation.value("boundcolumn")==1 && presentation.value("columncount")==1 &&
+       presentation.value("columnheads")==false && presentation.value("limittolist").isBool() &&
+       presentation.value("rowsource").isString() && fieldType=="TEXT") {
+        NativeTableLookup result;result.visibleWidths={-1};result.allowFreeText=!presentation.value("limittolist").toBool();
+        if(presentation.contains("columnwidths")) {
+            const auto widths=nativeColumnWidths(presentation.value("columnwidths").toString());
+            if(widths.size()!=1||widths.first()==0)return {};
+            result.visibleWidths=widths;
+        }
+        const auto values=parseAccessValueList(presentation.value("rowsource").toString(),1);
+        QSet<QString> seen;qsizetype units=0;
+        for(const auto& row:values.rows) {
+            const auto key=row.value(0);const auto identity=nativeReportLookupKey(key);
+            if(!identity||!identity->startsWith("T:")||seen.contains(identity->toCaseFolded()))
+                throw VbaRuntimeError(3251,"Value List text key is unavailable or ambiguous");
+            const auto caption=key.toString();if(caption.contains(QChar(0)))throw VbaRuntimeError(3251,"Value List text contains NUL");
+            seen.insert(identity->toCaseFolded());units+=caption.size()+identity->size();if(units>4000000)throw VbaRuntimeError(3035,"Value List text limit exceeded");
+            result.keyRows.insert(*identity,result.choices.size());
+            result.choices.append({key,caption,{caption},{*identity}});
+        }
+        return result;
+    }
     if(presentation.value("displaycontrol")!=111 || presentation.value("rowsourcetype")!="Table/Query" ||
        presentation.value("boundcolumn")!=1 || (presentation.value("columncount")!=2 && presentation.value("columncount")!=3) ||
        presentation.value("columnheads")!=false || presentation.value("limittolist")!=true ||

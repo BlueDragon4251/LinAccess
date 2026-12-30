@@ -88,7 +88,9 @@ bool AccessTableModel::refreshTypes() {
             if(it.value().format) formats_.insert(it.key(),*it.value().format);
             if(it.value().nativeOwned) nativeOwnedFields_.insert(it.key());
             if(it.value().sourcePresentation && it.value().sourcePresentation->value("displaycontrol")==111 &&
-               it.value().sourcePresentation->value("limittolist")==true) {
+               (it.value().sourcePresentation->value("limittolist")==true ||
+                (it.value().sourcePresentation->value("rowsourcetype")=="Value List" &&
+                 it.value().sourcePresentation->value("limittolist")==false))) {
                 try {
                     const auto lookup=nativeTableLookup(database(),*it.value().sourcePresentation,types_.value(it.key()));
                     if(lookup) {lookupDefinitions_.insert(it.key(),*it.value().sourcePresentation);lookups_.insert(it.key(),*lookup);}
@@ -524,7 +526,7 @@ QVariant AccessTableModel::data(const QModelIndex& index,int role) const {
             if(!stored.isNull()) {
                 const auto caption=lookup->caption(stored);
                 if(caption && role==Qt::DisplayRole)return *caption;
-                if(!caption && role==Qt::DisplayRole)return QString("Nicht zugeordnet (%1)").arg(stored.toString());
+                if(!caption && role==Qt::DisplayRole)return lookup->allowFreeText?stored.toString():QString("Nicht zugeordnet (%1)").arg(stored.toString());
                 return QString("Gespeicherter Schlüssel: %1").arg(stored.toString());
             }
         }
@@ -620,6 +622,20 @@ bool AccessTableModel::commitLookupChoice(const QModelIndex& index,const QVarian
         if(!setData(index,key,Qt::EditRole))return false;
         return true;
     } catch(const VbaRuntimeError& error){return reject(error.number);}
+    catch(const std::exception&){return reject(3251);}
+}
+bool AccessTableModel::commitLookupText(const QModelIndex& index,const QString& text) {
+    if(!index.isValid()||index.model()!=this||!flags(index).testFlag(Qt::ItemIsEditable))return reject(2448);
+    const auto field=record().fieldName(index.column()).toCaseFolded();
+    if(!lookupDefinitions_.contains(field)||!lookups_.value(field).allowFreeText)return reject(3251);
+    try {
+        const auto current=nativeTableFieldDisplayProperties(database(),tableName()).value(field).sourcePresentation;
+        if(!current||*current!=lookupDefinitions_.value(field))return reject(3197);
+        const auto fresh=nativeTableLookup(database(),*current,types_.value(field));
+        if(!fresh||!fresh->allowFreeText)return reject(3251);
+        // An explicitly typed empty string is distinct from selecting Null.
+        return setData(index,QVariant(text.isEmpty()?QStringLiteral(""):text),Qt::EditRole);
+    }catch(const VbaRuntimeError& error){return reject(error.number);}
     catch(const std::exception&){return reject(3251);}
 }
 bool AccessTableModel::setRawModelData(const QModelIndex& index,const QVariant& value,int role) {

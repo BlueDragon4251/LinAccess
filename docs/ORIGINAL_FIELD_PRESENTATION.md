@@ -77,3 +77,23 @@ unchanged, then accepts the restored selection into the pending buffer and
 reverts it without changing the original stored relationship. The previous
 Keks physical-save test remains intact. Full Access formatting, arbitrary
 lookup SQL and other configurations are not claimed.
+
+## Single-column text Value List
+
+A proven one-column text Value List with BoundColumn 1 and no headings can
+now be used in a real table editor, including the original Kassa
+tblAdressen.Anrede field (LimitToList No). The original four list entries
+are retained as distinct typed text keys. The editor uses NoInsert;
+selecting a known item stores its key, whereas keyboard-entered free text
+is sent directly to the bound field without adding it to the list or
+consulting stale itemData. An unlisted value remains visible as itself.
+An explicit Null selection and an explicitly typed empty string are
+distinct, and untouched Null is never converted automatically.
+
+The actual disposable Kassa import test uses the independently exported
+four plain source entries and genuine Qt keyboard text entry/backspace:
+listed selection, arbitrary new pending value, Null choice, intentional
+zero-length text, and verification of unchanged physical data followed by
+reverting the pending edit. The Keks and Kassa limited lookup tests still
+pass. Other unrestricted Table/Query configurations, native lookup
+authoring and full Access formatting remain separate work.

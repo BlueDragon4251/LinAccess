@@ -2,6 +2,7 @@
 #include "access_field_presentation.hpp"
 #include "access_table_delegate.hpp"
 #include <QTableView>
+#include <QTest>
 #include "access_floating_metadata.hpp"
 #include "dao_database.hpp"
 #include "vba_qt_value.hpp"
@@ -139,6 +140,50 @@ void verifyOriginalArticleLookup(QSqlDatabase db) {
     std::cout<<"Original Kassa article lookup: rows="<<count<<"; two visible columns; stale numeric witness refused; pending key reverted\n";
 }
 
+void verifyOriginalSalutationList(QSqlDatabase db,const QJsonObject& inventory) {
+    QStringList expected;
+    for(const auto& item:inventory.value("tables").toArray())if(item.toObject().value("name")=="tblAdressen") {
+        for(const auto& field:item.toObject().value("fields").toArray())if(field.toObject().value("name")=="Anrede") {
+            const auto source=field.toObject().value("properties").toObject().value("RowSource").toObject();
+            assert(source.value("status")=="read");const auto raw=source.value("value").toString();
+            // The observed original list has four simple unquoted entries.
+            assert(!raw.contains('"'));for(const auto& value:raw.split(';')){assert(!value.trimmed().isEmpty());expected.append(value.trimmed());}
+        }
+    }
+    assert(expected.size()==4);
+    AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);
+    model.setTable("tblAdressen");assert(model.select()&&model.rowCount()>0);
+    const auto index=model.index(0,model.fieldIndex("Anrede"));
+    const auto old=index.data(Qt::EditRole),pk=model.index(0,model.fieldIndex("AdressenID_P")).data(Qt::EditRole);
+    assert(!pk.isNull());
+    const auto list=model.lookupChoices(index);assert(list&&list->allowFreeText&&list->choices.size()==expected.size());
+    for(int row=0;row<expected.size();++row)assert(list->choices[row].key.toString()==expected[row]);
+    QTableView view;view.setModel(&model);AccessTableDelegate delegate(&view);view.setItemDelegate(&delegate);QStyleOptionViewItem option;
+    auto* editor=dynamic_cast<NativeLookupCellEditor*>(delegate.createEditor(&view,option,index));assert(editor&&editor->isEditable());
+    delegate.setEditorData(editor,index);assert(!editor->changed()&&editor->count()==expected.size()+1);
+    // Select a real listed key that differs from the original field value.
+    int selected=1;while(selected<editor->count()&&nativeReportLookupKey(editor->itemData(selected))==nativeReportLookupKey(old))++selected;
+    assert(selected<editor->count());editor->setCurrentIndex(selected);assert(commitNativeCellEditor(editor,index)&&!editor->changed());
+    assert(index.data(Qt::EditRole).toString()==expected[selected-1]);
+    // Free text must override any previous selected itemData; it is not
+    // inserted into the value list or interpreted as a known selection.
+    editor->lineEdit()->selectAll();QTest::keyClicks(editor->lineEdit(),"LA-TEST-313");
+    assert(editor->changed()&&commitNativeCellEditor(editor,index)&&!editor->changed());
+    assert(index.data(Qt::EditRole).toString()=="LA-TEST-313"&&index.data().toString()=="LA-TEST-313"&&editor->count()==expected.size()+1);
+    // Explicit Null choice, then actual user typing/backspace yields an
+    // explicitly empty string rather than accidentally restoring Null.
+    editor->setCurrentIndex(0);assert(editor->changed()&&commitNativeCellEditor(editor,index));assert(index.data(Qt::EditRole).isNull());
+    QTest::keyClicks(editor->lineEdit(),"x");QTest::keyClick(editor->lineEdit(),Qt::Key_Backspace);
+    assert(editor->changed()&&commitNativeCellEditor(editor,index));
+    assert(!index.data(Qt::EditRole).isNull()&&index.data(Qt::EditRole).toString().isEmpty());
+    // Uncommitted changes do not alter the original physical native row.
+    QSqlQuery q(db);assert(q.prepare("SELECT Anrede FROM tblAdressen WHERE AdressenID_P=?"));q.addBindValue(pk);assert(q.exec()&&q.next());
+    assert(q.value(0).isNull()==old.isNull()&&q.value(0).toString()==old.toString());q.finish();
+    model.revertRow(0);assert(index.data(Qt::EditRole).isNull()==old.isNull()&&index.data(Qt::EditRole).toString()==old.toString());
+    delete editor;
+    std::cout<<"Original Kassa Value List: four choices; free text; Null distinct from empty; pending changes reverted\n";
+}
+
 }
 void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     const auto sha=digest(mdb);const bool kassa=sha=="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102";
@@ -235,7 +280,7 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
         std::cout<<"Original absent text constraints: two empty strings refused, Null accepted, rollback verified\n";
     }
     verifyOmittedDefault(db,kassa);
-    if(kassa)verifyOriginalArticleLookup(db);
+    if(kassa){verifyOriginalArticleLookup(db);verifyOriginalSalutationList(db,root);}
     assert(digest(mdb)==sha);
 }
 void testOriginalTableDefaultsOnly(const QString& mdb) {
