@@ -1,3 +1,4 @@
+#include <cmath>
 #include "native_control_lock.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
@@ -561,6 +562,11 @@ public:
             if (preview.layout_.kind!=linaccess::AccessDocumentKind::Form || (!qobject_cast<QLineEdit*>(widget) && !qobject_cast<QComboBox*>(widget)))
                 throw linaccess::VbaRuntimeError(3251,"Control Undo adapter requires a form text/combo editor");
             (void)preview.undoControlEdit(name_); return {};
+        }
+        if(key=="decimalplaces") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"DecimalPlaces takes no arguments");
+            if(!qobject_cast<QLineEdit*>(widget))throw linaccess::VbaRuntimeError(3251,"DecimalPlaces adapter requires a TextBox");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)return linaccess::VbaValue::byte(static_cast<unsigned char>(definition.decimalPlaces));
         }
         if(key=="format") {
             if(!args.empty()) throw linaccess::VbaRuntimeError(450,"Format takes no arguments");
@@ -1134,22 +1140,30 @@ public:
                 return;
             }
         }
-        if(key=="format") {
+        if(key=="format" || key=="decimalplaces") {
             if(!qobject_cast<QLineEdit*>(widget) || preview.reportAggregateCaching_) throw linaccess::VbaRuntimeError(3251,"Format mutation is unavailable for this context");
             const auto scalar=linaccess::scalarVbaValue(value);
             (void)checked();widget=control();
-            if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null Format");
-            if(scalar.kind!=linaccess::VbaValue::Kind::Text) throw linaccess::VbaRuntimeError(13,"Format requires a String");
-            const auto mask=text(scalar.text);
-            if(mask.size()>1024 || mask.contains(QChar(0)) || !mask.isValidUtf16()) throw linaccess::VbaRuntimeError(5,"Invalid Format mask");
+            if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null display property");
+            QString requestedMask;int requestedPlaces=255;
+            if(key=="format") {
+                if(scalar.kind!=linaccess::VbaValue::Kind::Text) throw linaccess::VbaRuntimeError(13,"Format requires a String");
+                requestedMask=text(scalar.text);
+                if(requestedMask.size()>1024 || requestedMask.contains(QChar(0)) || !requestedMask.isValidUtf16()) throw linaccess::VbaRuntimeError(5,"Invalid Format mask");
+            }else {
+                if(scalar.kind!=linaccess::VbaValue::Kind::Number)throw linaccess::VbaRuntimeError(13,"DecimalPlaces requires a numeric integer");
+                const auto places=scalar.asNumber();if(!std::isfinite(places)||std::floor(places)!=places||places<0||(places>15&&places!=255))throw linaccess::VbaRuntimeError(5,"Invalid DecimalPlaces");
+                requestedPlaces=static_cast<int>(places);
+            }
             for(auto& definition:preview.layout_.controls) if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 if(preview.pendingControls_.contains(definition.name) || preview.bufferedTextControls_.contains(definition.name) || preview.validatingControl_.compare(definition.name,Qt::CaseInsensitive)==0) throw linaccess::VbaRuntimeError(3251,"Changing Format during a pending control edit is not implemented");
                 const auto actual=preview.getFieldValue(bytes(name_));
                 (void)checked();widget=control();
-                if(!mask.isEmpty() && actual.kind!=linaccess::VbaValue::Kind::Null && actual.kind!=linaccess::VbaValue::Kind::Error) (void)linaccess::formatAccessValue(actual,bytes(mask),true);
+                const auto mask=key=="format"?requestedMask:definition.format;const int places=key=="decimalplaces"?requestedPlaces:definition.decimalPlaces;
+                if(!mask.isEmpty() && actual.kind!=linaccess::VbaValue::Kind::Null && actual.kind!=linaccess::VbaValue::Kind::Error) (void)linaccess::formatAccessTableNumber(actual,bytes(mask),places);
                 const auto prior=preview.formattedControlValues_.value(name_.toCaseFolded());
                 const auto raw=prior ? widget->property("la_format_raw_text").toString() : qobject_cast<QLineEdit*>(widget)->text();
-                definition.format=mask;
+                definition.format=mask;definition.decimalPlaces=places;
                 {const QSignalBlocker blocked(widget);qobject_cast<QLineEdit*>(widget)->setText(raw);}
                 preview.displayFormattedControl(widget,name_,actual,raw);
                 if(preview.reportPageView_) preview.reportPageView_->setProperty("la_report_pages_valid",false);

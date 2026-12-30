@@ -42,6 +42,7 @@ struct AccessVisualControl {
     QString validationText;
     QString inputMask;
     QString format;
+    int decimalPlaces{255};
     AccessControlFont font;
     int textAlign{};
     std::optional<qint32> foreColor;

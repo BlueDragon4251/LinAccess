@@ -208,3 +208,15 @@ Lookup metadata and original read-only properties are independent. Named
 formats apply the stored precision; custom masks keep their explicit digits.
 The tests cover actual DAO storage and field-designer reopen of a native
 SQLite project, not Windows Access 11 runtime equivalence.
+
+TextBox precision is now retained from the Access layout (including
+control-type templates and individual overrides). Actual PDF text is checked
+for both rounded example rows without changing the source. The same effective numeric
+precision is applied in the form display, formatted search and report
+format precheck. VBA can read or change the TextBox Byte property independently
+of Format; existing pending editor protections and the unrounded Value remain.
+The original handoff declares four Keks Fixed/3 controls and one Kassa
+Fixed/2 control verified against the actual source. The Keks nutrient source
+is missing, so only its layout metadata, not its runtime, is verified.
+ComboBox layout precision is retained, but numeric caption formatting and
+newly generated form/report inheritance need separate verification.

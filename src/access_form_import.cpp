@@ -124,7 +124,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,QString> templateDefaults;
     QHash<QString,QString> templateValidationRules;
     QHash<QString,QString> templateValidationTexts;
-    QHash<QString,int> templateAlignments;
+    QHash<QString,int> templateAlignments,templateDecimalPlaces;
     QHash<QString,qint32> templateForeColors;
     qint32 templateLineBorderColor{};int templateLineBorderWidth{},templateLineBorderStyle=1,templateLineHeight=0;
     QHash<QString,qint32> templateBackColors;
@@ -199,6 +199,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 item.validationRule = templateValidationRules.value(type);
                 item.validationText = templateValidationTexts.value(type);
                 item.textAlign = templateAlignments.value(type);
+                item.decimalPlaces = templateDecimalPlaces.value(type,255);
                 item.multiSelect = templateMultiSelect.value(type);
                 item.columnHeads = templateColumnHeads.value(type);
                 item.limitToList = templateLimitToList.value(type);
@@ -455,6 +456,13 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 throw std::runtime_error("Invalid imported color Long");
             if (current.controlTemplate) (key=="ForeColor" ? templateForeColors : templateBackColors)[current.type]=static_cast<qint32>(color);
             else (key=="ForeColor" ? form.controls[current.control].foreColor : form.controls[current.control].backColor)=static_cast<qint32>(color);
+            continue;
+        }
+        if (key=="DecimalPlaces" && (current.type=="TextBox" || current.type=="ComboBox") && (current.controlTemplate || current.control>=0)) {
+            bool valid=false;const auto places=value.toInt(&valid);
+            if(!valid || places<0 || (places>15 && places!=255))throw std::runtime_error("Invalid imported DecimalPlaces");
+            if(current.controlTemplate)templateDecimalPlaces[current.type]=places;
+            else form.controls[current.control].decimalPlaces=places;
             continue;
         }
         if (key=="TextAlign" && (current.controlTemplate || current.control>=0)) {

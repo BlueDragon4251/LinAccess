@@ -5013,7 +5013,7 @@ void AccessFormPreview::displayFormattedControl(QWidget* widget,const QString& n
         const QSignalBlocker blocked(widget);
         if(control.format.isEmpty() || (line && line->hasFocus() && !line->isReadOnly())) {setText(widget,editing,value.kind==linaccess::VbaValue::Kind::Null);return;}
         if(value.kind==linaccess::VbaValue::Kind::Null || value.kind==linaccess::VbaValue::Kind::Error) return;
-        try {setText(widget,QString::fromStdString(linaccess::formatAccessValue(value,control.format.toUtf8().toStdString(),true).asText()));}
+        try {setText(widget,QString::fromStdString(linaccess::formatAccessTableNumber(value,control.format.toUtf8().toStdString(),control.decimalPlaces).asText()));}
         catch(const linaccess::VbaRuntimeError& failure) {widget->setProperty("la_format_error",failure.number);setText(widget,"#Fehler ("+QString::number(failure.number)+")");}
         return;
     }
@@ -5918,13 +5918,13 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
     if(search->text!=text || search->field!=field || search->mode!=mode || search->sensitive!=caseSensitive || search->direction!=direction || search->formatted!=formatted || search->wildcards!=wildcards || search->formatControl!=formatControl || !linaccess::sameNativeFindValue(search->value,sought)) {
         search->text=text; search->field=field; search->mode=mode; search->sensitive=caseSensitive; search->direction=direction; search->value=sought;search->formatted=formatted;search->wildcards=wildcards;search->formatControl=formatControl;search->advance=false;
     }
-    QVector<int> columns,echoes;QStringList masks,controls;QVector<bool> precise;
+    QVector<int> columns,echoes,decimalPlaces;QStringList masks,controls;QVector<bool> precise;
     if(formatted) {
         for(const auto& control:self->layout_.controls) {
             const int column=columnIndex(control.controlSource,self->dataColumns_);const auto widget=self->controls_.value(control.name.toCaseFolded());
             if(control.type!="TextBox" || !control.visible || !widget || !widget->isVisibleTo(self.data()) || !qobject_cast<QLineEdit*>(widget.data()) || column<0 || (!field.isEmpty() && self->dataColumns_[column].compare(field,Qt::CaseInsensitive)!=0) || (!formatControl.isEmpty() && control.name.compare(formatControl,Qt::CaseInsensitive)!=0)) continue;
             if(linaccess::nativeFindFieldKind(self->dataTypes_.value(self->dataColumns_[column].toCaseFolded()))==linaccess::NativeFindFieldKind::Unsupported) continue;
-            columns<<column;masks<<control.format;controls<<control.name;precise<<widget->property("la_format_ever_set").toBool();echoes<<qobject_cast<QLineEdit*>(widget.data())->echoMode();
+            columns<<column;masks<<control.format;decimalPlaces<<control.decimalPlaces;controls<<control.name;precise<<widget->property("la_format_ever_set").toBool();echoes<<qobject_cast<QLineEdit*>(widget.data())->echoMode();
         }
     } else for(int column=0;column<self->dataColumns_.size();++column) {
         const auto& name=self->dataColumns_[column];const auto type=self->dataTypes_.value(name.toCaseFolded());
@@ -5963,7 +5963,7 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
             if(formatted) {
                 const auto type=self->dataTypes_.value(self->dataColumns_[column].toCaseFolded());const auto actual=editedValue ? *editedValue : linaccess::qtFieldValue(value,type);
                 if(actual.kind==linaccess::VbaValue::Kind::Null) continue;
-                candidate=!masks[selection].isEmpty() ? QString::fromStdString(linaccess::formatAccessValue(actual,masks[selection].toStdString(),true).asText()) : precise[selection] && actual.kind==linaccess::VbaValue::Kind::Number ? QString::number(actual.number,'g',std::numeric_limits<double>::max_digits10) : linaccess::qtFieldText(editedValue ? self->boundFieldSqlValue(actual,self->dataColumns_[column],type) : value,type);
+                candidate=!masks[selection].isEmpty() ? QString::fromStdString(linaccess::formatAccessTableNumber(actual,masks[selection].toStdString(),decimalPlaces[selection]).asText()) : precise[selection] && actual.kind==linaccess::VbaValue::Kind::Number ? QString::number(actual.number,'g',std::numeric_limits<double>::max_digits10) : linaccess::qtFieldText(editedValue ? self->boundFieldSqlValue(actual,self->dataColumns_[column],type) : value,type);
             }
             if(formatted) {
                 if(candidate.contains(QChar(0)) || !candidate.isValidUtf16()) throw VbaRuntimeError(3251,"Formatted search cell is not representable");

@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QLocale>
 #include <QRegularExpression>
 
 #include <QComboBox>
@@ -37,6 +38,8 @@
 #include <QStyle>
 #include <QStyleOptionButton>
 #include <QTemporaryDir>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QMessageBox>
 #include <QTimer>
 #ifdef NDEBUG
@@ -122,6 +125,94 @@ void testInheritedTableLookupControls() {
     assert(line->text()=="Beta"&&preview.hasUnsavedChanges()&&choice->member("Value",{}).asNumber()==1);
     save->click();assert(!preview.hasUnsavedChanges()&&choice->member("Value",{}).asNumber()==2);
     QSqlQuery q(db);assert(q.exec("SELECT Choice FROM LookupFormRows")&&q.next()&&q.value(0).toInt()==2);q.finish();assert(preview.close());
+}
+
+void testTextBoxDecimalPlaces() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","textbox-decimal-places");db.setDatabaseName(":memory:");assert(db.open());
+    const auto oldLocale=QLocale();QLocale::setDefault(QLocale::c());
+    auto dao=makeDaoDatabase(db);const auto run=[&](const char* statement){dao->member("Execute",{VbaValue::string(statement)});};
+    run("CREATE TABLE FormPrecision (ID LONG NOT NULL CONSTRAINT PrecisionPK PRIMARY KEY, Amount DOUBLE, Note TEXT(20))");
+    run("INSERT INTO FormPrecision VALUES(1,12.3456,'first')");run("INSERT INTO FormPrecision VALUES(2,23.4567,'second')");
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="FormPrecision"
+Width =5000
+Begin TextBox
+DecimalPlaces =3
+End
+Begin Section
+Height =1600
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Format ="Fixed"
+Width =2000
+Height =300
+End
+Begin TextBox
+Name ="Rounded"
+ControlSource ="Amount"
+Format ="Fixed"
+DecimalPlaces =0
+Top =400
+Width =2000
+Height =300
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Top =800
+Width =2000
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub FindSecond()
+Me!Rounded.SetFocus
+DoCmd.FindRecord "23",1,False,2,True,-1,True
+End Sub
+)VBA";
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(source));assert(parsed.controls.size()==3&&parsed.controls[0].decimalPlaces==3&&parsed.controls[1].decimalPlaces==0);
+    AccessFormPreview preview("Precision form",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto amount=root->objectMember("Amount",{}).object;auto rounded=root->objectMember("Rounded",{}).object;
+    auto* a=preview.findChild<QLineEdit*>("access-control-Amount");auto* b=preview.findChild<QLineEdit*>("access-control-Rounded");auto* note=preview.findChild<QLineEdit*>("access-control-Note");assert(a&&b&&note);note->setFocus();QApplication::processEvents();
+    assert(amount->member("DecimalPlaces",{}).numericType==VbaValue::NumericType::Byte&&amount->member("DecimalPlaces",{}).asNumber()==3);
+    assert(rounded->member("DecimalPlaces",{}).asNumber()==0&&a->text()=="12.346"&&b->text()=="12"&&amount->scalarValue().asNumber()==12.3456);
+    const auto refuse=[](const auto& operation,int expected){int error=0;try{operation();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+    refuse([&]{amount->assign("DecimalPlaces",VbaValue::integer(16));},5);assert(a->text()=="12.346");
+    amount->assign("DecimalPlaces",VbaValue::byte(4));assert(a->text()=="12.3456"&&!root->member("Dirty",{}).truthy());
+    amount->assign("Format",VbaValue::string("0.00"));assert(a->text()=="12.35"&&amount->member("DecimalPlaces",{}).asNumber()==4);
+    amount->assign("Format",VbaValue::string("Fixed"));assert(a->text()=="12.3456");
+    a->setFocus();QApplication::processEvents();assert(a->text().toDouble()==12.3456);
+    std::vector<VbaValue> args;assert(preview.executeProcedure("FindSecond",args).status==VbaExecutionStatus::Completed&&root->member("CurrentRecord",{}).asNumber()==2);
+    note->setFocus();QApplication::processEvents();assert(b->text()=="23"&&a->text()=="23.4567"&&rounded->scalarValue().asNumber()==23.4567);
+    QSqlQuery check(db);assert(check.exec("SELECT Amount FROM FormPrecision ORDER BY ID")&&check.next()&&check.value(0).toDouble()==12.3456&&check.next()&&check.value(0).toDouble()==23.4567);check.finish();
+    assert(!root->member("Dirty",{}).truthy()&&preview.close());
+    const QByteArray reportSource=R"REPORT(Begin Report
+Width =5000
+RecordSource ="FormPrecision"
+Begin Section
+Height =900
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Format ="Fixed"
+DecimalPlaces =3
+Width =3000
+Height =300
+End
+End
+End
+)REPORT";
+    AccessFormPreview report("Precision report",reportSource,{},db);assert(report.hasDataSource());
+    QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("precision.pdf");assert(report.exportReportPdf(pdf));
+    auto reportModel=makePreviewFormObject(report);assert(reportModel->objectMember("Amount",{}).object->member("DecimalPlaces",{}).asNumber()==3);
+    if(const auto reader=QStandardPaths::findExecutable("pdftotext");!reader.isEmpty()) {
+        QProcess process;process.start(reader,{"-layout",pdf,"-"});assert(process.waitForFinished(10000)&&process.exitCode()==0);
+        const auto text=process.readAllStandardOutput();assert(text.contains("12.346")&&text.contains("23.457")&&!text.contains("12.3456")&&!text.contains("23.4567"));
+    }
+    assert(report.close());QLocale::setDefault(oldLocale);
 }
 
 void testBoundTextDirty() {
@@ -807,6 +898,7 @@ void testFormEvents() {
     testBoundTextDirty();
     testBoundComboTextDirty();
     testInheritedTableLookupControls();
+    testTextBoxDecimalPlaces();
     testInsertionEvents();
     testChangeEvents();
     testTimerEvents();

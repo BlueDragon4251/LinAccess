@@ -1,6 +1,8 @@
 #include "access_table_import.hpp"
 #include "access_field_presentation.hpp"
 #include "access_format.hpp"
+#include "access_form_import.hpp"
+#include "vba_source_codec.hpp"
 #include <QLocale>
 #include "access_table_delegate.hpp"
 #include <QTableView>
@@ -253,6 +255,17 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     assert(kassa||sha=="04a0ce0a02ce410575aa4317f503964a35e522f24aa88bfe847b7fcbf7aeb01f");
     QFile inventory(QFileInfo(mdb).dir().filePath("access11-inventory.json"));assert(inventory.open(QIODevice::ReadOnly));
     const auto root=QJsonDocument::fromJson(inventory.readAll()).object();
+    // These are actual declarations in the pinned handoff. The missing Keks
+    // nutrient source is not reconstructed or executed.
+    {
+        QFile source(QFileInfo(mdb).dir().filePath(kassa?"bridge/objects/000025_form.txt":"bridge/objects/000001_form.txt"));assert(source.open(QIODevice::ReadOnly));
+        const auto layout=parseAccessFormLayout(decodeVbaSource(source.readAll()));int found=0;
+        for(const auto& item:layout.controls)if(item.type=="TextBox"&&item.format=="Fixed"&&item.decimalPlaces==(kassa?2:3)) {
+            if(kassa)assert(item.name=="MengeInterim");else assert(item.name=="Eiweiß (g)"||item.name=="Fett (g)"||item.name=="Kohlenhydrate (g)"||item.name=="Kilokalorien (kcal)");++found;
+        }
+        assert(found==(kassa?1:4));std::cout<<"Original textbox precision: source="<<(kassa?"Kassa":"Keks")<<"; explicit Fixed controls="<<found<<"\n";
+    }
+
     assert(root.value("access_version").toString().startsWith("11")&&root.value("format")=="linaccess-access11-inventory-v1"&&root.value("source_sha256").toString().toLatin1()==sha);
     auto dao=makeDaoDatabase(db);int tables=0,fields=0,explicitDefaults=0,empty=0,unavailableEmpty=0,implicitBoolean=0,requiredCount=0,zeroCount=0;QMap<QString,int> presentationCounts;
     for(const auto& item:root.value("tables").toArray()){
