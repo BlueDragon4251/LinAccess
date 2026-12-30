@@ -118,7 +118,19 @@ Height =300
 End
 End
 End)FORM";
-    AccessFormPreview form("RecordFieldsForm",source,{},db,&window);form.show();QApplication::processEvents();auto root=makePreviewFormObject(form);auto field=root->objectItem("hidden").object;auto note=root->objectItem("note").object;auto visible=root->objectItem("visible").object;auto* calculated=form.findChild<QLineEdit*>("access-control-CalculatedControl");assert(field && field->isNativeType("access.formfield") && field->member("Name",{}).asText()=="hidden" && field->scalarValue().number==20 && calculated->text()=="21");assert(visible->isNativeType("access.control") && root->member("Controls",{}).object->member("Count",{}).number==2);
+    const QByteArray ownCode=R"VBA(Sub ChangeOwnFields()
+Me.hidden=Me.hidden+2
+Me!note="local field"
+Me!visible=12
+End Sub
+Sub RefuseMissingOwnField()
+Me.NotAField=5
+End Sub
+)VBA";
+    AccessFormPreview form("RecordFieldsForm",source,ownCode,db,&window);form.show();QApplication::processEvents();auto root=makePreviewFormObject(form);auto field=root->objectItem("hidden").object;auto note=root->objectItem("note").object;auto visible=root->objectItem("visible").object;auto* calculated=form.findChild<QLineEdit*>("access-control-CalculatedControl");assert(field && field->isNativeType("access.formfield") && field->member("Name",{}).asText()=="hidden" && field->scalarValue().number==20 && calculated->text()=="21");assert(visible->isNativeType("access.control") && root->member("Controls",{}).object->member("Count",{}).number==2);
+    std::vector<VbaValue> ownArguments;assert(form.executeProcedure("ChangeOwnFields",ownArguments).status==linaccess::VbaExecutionStatus::Completed);
+    assert(field->scalarValue().asNumber()==22&&note->scalarValue().asText()=="local field"&&visible->scalarValue().asNumber()==12&&calculated->text()=="23"&&root->member("Dirty",{}).truthy());
+    const auto invalid=form.executeProcedure("RefuseMissingOwnField",ownArguments);assert(invalid.errorNumber==2465);root->member("Undo",{});assert(field->scalarValue().asNumber()==20&&!root->member("Dirty",{}).truthy());
     linaccess::NativeStandardModuleHost host(&window,db,[] {});const auto commands=host.applicationObject()->member("DoCmd",{}).object;
     const auto run=linaccess::executeVbaProcedure(R"VBA(Public Sub ChangeUnboundRecordField()
 Forms!RecordFieldsForm!hidden=Forms!RecordFieldsForm!hidden+5

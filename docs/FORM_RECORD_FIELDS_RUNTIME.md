@@ -34,3 +34,26 @@ retain a failed CHECK-constrained draft, undo without writing, insert a new row
 from actual defaults and refuse AutoNumber/readonly/stale writes. Control.Undo
 uses actual keyboard input and preserves the independent hidden-field draft.
 The existing layout check passes (11.32s). No new CTest target is added.
+
+The form-instance VBA statement adapter now also resolves explicit `Me.field`
+and `Me!field` assignments through that same checked field reference when no
+matching control exists. Actual controls and module members retain precedence,
+and an aliased bound field routes to its real control. Unknown names still
+fail rather than materializing a new field.
+
+The explicit self-reference regression uses an actual native form with hidden
+fields, a calculated control and a bound control whose name differs from its
+field name. It verifies both statement spellings, checked draft visibility,
+alias routing, unknown field error 2465 and Undo. The full native desktop
+regression and core, DAO, date-format and table-import tests pass.
+
+A disposable probe with the verified original Kassa Access 11 export advances
+the unchanged `SF_ENDE_Münzliste_Click` procedure beyond its hidden field
+assignments. It inserts 19 records across the original journal/header/detail/
+basket tables and removes its temporary coin-list row before Close reports
+2501. The entire probe is rolled back. This is **not** a completed original
+daily-close workflow: the procedure deletes its own current table row while
+the form still has edits, and native close must not silently overwrite or
+discard a conflicting draft. The exact Access 2003 outcome and the posted
+values need separate reference verification; do not retry an already partly
+executed posting handler merely because the final Close failed.

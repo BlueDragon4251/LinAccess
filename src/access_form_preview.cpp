@@ -1565,7 +1565,14 @@ public:
         if (auto value=preview_.getModuleMember(name,false)) return *value;
         return preview_.getFieldValue(memberControlName(name));
     }
-    void setControlValue(std::string_view name,const linaccess::VbaValue& value) override { requireInstance(); preview_.setFieldValue(name,value); }
+    void setControlValue(std::string_view name,const linaccess::VbaValue& value) override {
+        requireInstance();
+        // Me!name may be a genuine record-source field with no widget.
+        // Preserve the actual control path and use the same checked native
+        // field reference as Forms!name!field for the fallback.
+        if(preview_.controls_.value(QString::fromUtf8(name.data(),name.size()).toCaseFolded()))preview_.setFieldValue(name,value);
+        else makePreviewFormObject(preview_)->objectItem(name).object->assign("Value",value);
+    }
     void setFieldValue(std::string_view name,const linaccess::VbaValue& value) override {
         requireInstance();
         const auto key = QString::fromUtf8(name.data(),name.size()).toCaseFolded();
@@ -1580,7 +1587,7 @@ public:
             throw linaccess::VbaRuntimeError(438,"Form property is read-only");
         if (key == "dirty") { setField(name,value.asField()); return; }
         if (preview_.setModuleMember(name,value,false)) return;
-        preview_.setFieldValue(memberControlName(name),value);
+        setControlValue(memberControlName(name),value);
     }
     void setField(std::string_view name, std::optional<std::string> value) override {
         const auto key = QString::fromUtf8(name.data(),name.size()).toCaseFolded();
