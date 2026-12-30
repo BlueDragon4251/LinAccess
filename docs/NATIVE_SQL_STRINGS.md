@@ -20,8 +20,10 @@ their order. numericOnly continues to refuse rewriting unproven Date/Currency
 operators. Resolver restrictions on joins, subqueries, source lineage and
 HAVING contexts are not removed. This is no general Jet/locale proof. Native
 UTF-8 storage still cannot represent isolated UTF-16 surrogates; the existing
-checked conversion remains. Non-ASCII comparison requiring a locale provider
-refuses3251; no complete text/database collation is claimed.
+checked conversion remains. Explicit Text comparison now uses the bounded
+Qt Unicode case-insensitive adapter (see NATIVE_SQL_SEARCH_TRIM.md);
+database collation remains guarded. No complete linguistic comparison is
+claimed.
 
 App/DAO/Currency query targets built. The existing DAO bundle first passed in
 2.78s for the shared string family. After extending the same work through scalar

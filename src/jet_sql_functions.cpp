@@ -269,6 +269,14 @@ void qbColor(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
 // a form, database-object or UI context. SQL data are bound values, never code.
 class ScalarStringHost final : public VbaHost {
 public:
+    int compareStrings(std::string_view left,std::string_view right,VbaCompareMode mode) override {
+        // Explicit vbTextCompare uses the same bounded Unicode case
+        // comparison as native forms. Database collation is a different
+        // contract; keep the existing fail-closed provider there.
+        if(mode!=VbaCompareMode::Text)return VbaHost::compareStrings(left,right,mode);
+        (void)vbaStringCodeUnits(left);(void)vbaStringCodeUnits(right);
+        return QString::compare(QString::fromUtf8(left.data(),left.size()),QString::fromUtf8(right.data(),right.size()),Qt::CaseInsensitive);
+    }
     bool isNumericText(std::string_view text) override {return isAccessNumericText(text);}
     VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);}
     VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return accessCalendarName(month,number,abbreviated,firstDay);}

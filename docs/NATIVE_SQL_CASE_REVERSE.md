@@ -8,8 +8,9 @@ The prior basic SQL callbacks remain registered under the same internal names;
 String-result variants and typed callbacks are added.
 
 Existing bounds are retained: case conversion is ASCII only and rejects
-non-ASCII3251; comparison requiring locale support remains guarded. Reverse
-operations use the shared UTF-16 contract, including existing isolated-surrogate
+non-ASCII3251; explicit Text search comparison now uses the bounded Qt
+Unicode adapter (see NATIVE_SQL_SEARCH_TRIM.md), distinct from Database
+collation. Reverse operations use the shared UTF-16 contract, including existing isolated-surrogate
 limits. StrReverse(Null) raises94, while nullable case/search calls propagate
 Null and $ case calls raise94. No new Windows case/collation claim.
 

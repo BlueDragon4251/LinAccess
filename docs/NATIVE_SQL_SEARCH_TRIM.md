@@ -10,9 +10,15 @@ only accepts the documented native text/null/integer result kinds.
 Two-/three-/four-argument InStr, optional comparison, typed Boolean operands,
 ASCII-space trimming, String-result Null94 and range/arity errors follow the
 shared evaluator. Binary comparisons use native UTF-16 order. Text/database
-comparisons remain the existing bounded ASCII/provider contract: non-ASCII
-comparison requiring locale support and LCID search modes refuse3251. This is
-not complete Jet locale or Windows string behavior. Isolated surrogate/storage
+comparisons now distinguish explicit Text mode from Database mode. Text
+uses the existing native Qt Unicode case-insensitive comparison without
+linguistic expansion/contraction, normalization or database collation.
+Explicit Text comparison reproduces the recorded Access 11 Eval examples
+for accented ä versus a, and the binary/text UTF-16 positions in Äbcä;
+actual SQL tests also cover stored input rows, supplementary characters,
+reverse searches and Replace. Database comparison remains the bounded
+ASCII/provider contract and LCID modes refuse 3251. This is not complete
+Jet locale or Windows string behavior. Isolated surrogate/storage
 and existing source resolver bounds remain.
 
 App/DAO built; existing dao_execution passed1/1 in2.79s (2.80s total). Actual DAO

@@ -2478,7 +2478,7 @@ End Function
     assert(pieces->item("prefix").text=="A😀" && pieces->item("suffix").text=="😀B" && pieces->item("middle").text=="😀" && pieces->item("tail").text=="cd");
     assert(pieces->item("flag").text=="True" && pieces->item("replaced").text=="ok" && pieces->item("replacement").text=="True" && pieces->item("limited").text=="xAa");
     assert(pieces->item("positive").text==" .1001" && pieces->item("negative").text=="-1" && pieces->item("empty").kind==linaccess::VbaValue::Kind::Null && pieces->item("beyond").kind==linaccess::VbaValue::Kind::Text && pieces->item("beyond").text.empty() && pieces->item("dateStart").text=="bc");pieces->member("Close",{});
-    for(const auto& failure:std::vector<std::pair<std::string,int>>{{"SELECT Left('x',-1)",5},{"SELECT Mid('x',0)",5},{"SELECT Right('x',NULL)",94},{"SELECT Left$(NULL,1)",94},{"SELECT Mid$(NULL,1)",94},{"SELECT Right$(NULL,1)",94},{"SELECT Str(NULL)",94},{"SELECT Replace(NULL,'a','b')",94},{"SELECT Replace('x','x','y',0)",5},{"SELECT Replace('x','x','y',1,1,9)",5},{"SELECT Replace('Ä','ä','x',1,-1,1)",3251}}) {
+    for(const auto& failure:std::vector<std::pair<std::string,int>>{{"SELECT Left('x',-1)",5},{"SELECT Mid('x',0)",5},{"SELECT Right('x',NULL)",94},{"SELECT Left$(NULL,1)",94},{"SELECT Mid$(NULL,1)",94},{"SELECT Right$(NULL,1)",94},{"SELECT Str(NULL)",94},{"SELECT Replace(NULL,'a','b')",94},{"SELECT Replace('x','x','y',0)",5},{"SELECT Replace('x','x','y',1,1,9)",5},{"SELECT Replace('Ä','ä','x',1,-1,2)",3251}}) {
         int error=0;try{(void)database->member("OpenRecordset",{linaccess::VbaValue::string(failure.first)});}catch(const linaccess::VbaRuntimeError& actual){error=actual.number;}
         if(error!=failure.second) std::cerr<<"Native string adapter error: "<<failure.first<<" actual="<<error<<" expected="<<failure.second<<'\n';assert(error==failure.second);
     }
@@ -2496,10 +2496,24 @@ End Function
     assert(searched->item("binary").asNumber()==-1 && searched->item("binary").numericType==linaccess::VbaValue::NumericType::Integer && searched->item("folded").asNumber()==0 && searched->item("typed").asNumber()==0);
     assert(searched->item("flag").text=="True" && searched->item("trimmed").text=="x" && searched->item("leading").text=="x  " && searched->item("trailing").text=="  x");
     assert(searched->item("nullSearch").kind==linaccess::VbaValue::Kind::Null && searched->item("nullCompare").kind==linaccess::VbaValue::Kind::Null && searched->item("nullTrim").kind==linaccess::VbaValue::Kind::Null);searched->member("Close",{});
-    for(const auto& failure:std::vector<std::pair<std::string,int>>{{"SELECT Trim$(NULL)",94},{"SELECT LTrim$(NULL)",94},{"SELECT RTrim$(NULL)",94},{"SELECT InStr(0,'x','x')",5},{"SELECT InStr(1,'x','x',1031)",3251},{"SELECT StrComp('Ä','ä',1)",3251},{"SELECT Trim('x','x')",450}}) {
+    for(const auto& failure:std::vector<std::pair<std::string,int>>{{"SELECT Trim$(NULL)",94},{"SELECT LTrim$(NULL)",94},{"SELECT RTrim$(NULL)",94},{"SELECT InStr(0,'x','x')",5},{"SELECT InStr(1,'x','x',1031)",3251},{"SELECT StrComp('Ä','ä',2)",3251},{"SELECT Trim('x','x')",450}}) {
         int error=0;try{(void)database->member("OpenRecordset",{linaccess::VbaValue::string(failure.first)});}catch(const linaccess::VbaRuntimeError& actual){error=actual.number;}
         if(error!=failure.second) std::cerr<<"Native search/trim adapter error: "<<failure.first<<" actual="<<error<<" expected="<<failure.second<<'\n';assert(error==failure.second);
     }
+    // Genuine Access 11 Eval reference records Ä/ä UTF-16 search
+    // positions and the ordering of ä versus unaccented a. The SQL
+    // adapter uses the existing Qt host's explicit Text compare subset.
+    const auto unicode=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT StrComp('Ä','ä',1) AS folded,StrComp('ä','a',1) AS accented,StrComp('Ä','ä',0) AS binary,InStr(1,'Äbcä','ä',0) AS binarypos,InStr(1,'Äbcä','ä',1) AS textpos,InStr(1,'😀Äbcä','ä',1) AS surrogatepos,InStrRev('Äbcä','Ä',-1,1) AS reversepos,Replace('Äbcä','ä','x',1,-1,1) AS replaced,Replace('Äbcä','ä','x',1,-1,0) AS binaryreplace")}).object;
+    assert(unicode->item("folded").asNumber()==0&&unicode->item("accented").asNumber()==1&&unicode->item("binary").asNumber()==-1);
+    assert(unicode->item("binarypos").asNumber()==4&&unicode->item("textpos").asNumber()==1&&unicode->item("surrogatepos").asNumber()==3&&unicode->item("reversepos").asNumber()==4);
+    assert(unicode->item("replaced").asText()=="xbcx"&&unicode->item("binaryreplace").asText()=="Äbcx");
+    assert(unicode->item("folded").numericType==linaccess::VbaValue::NumericType::Integer&&unicode->item("textpos").numericType==linaccess::VbaValue::NumericType::Long);unicode->member("Close",{});
+    assert(sql.exec("CREATE TABLE unicode_search(id INTEGER4,label TEXT)"));
+    assert(sql.exec("INSERT INTO unicode_search VALUES(1,'Äbcä'),(2,'xyz'),(3,'a'),(4,'ä'),(5,NULL)"));sql.finish();
+    const auto matched=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT id FROM unicode_search WHERE InStr(1,label,'ä',1)>0 ORDER BY id")}).object;
+    for(int id:{1,4}){assert(!matched->member("EOF",{}).boolean&&matched->item("id").asNumber()==id);matched->member("MoveNext",{});}assert(matched->member("EOF",{}).boolean);matched->member("Close",{});
+    const auto equal=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT id FROM unicode_search WHERE StrComp(label,'Ä',1)=0")}).object;
+    assert(equal->item("id").asNumber()==4);equal->member("MoveNext",{});assert(equal->member("EOF",{}).boolean);equal->member("Close",{});
     const auto cases=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT UCase$(CBool(1)) AS upper,LCase$(CBool(1)) AS lower,StrReverse(CBool(1)) AS reversed,InStrRev('😀ab😀b','b') AS position,InStrRev(CBool(1),'r') AS typedPosition,InStrRev('AaAa','a',-1,1) AS folded,LCase(NULL) AS noLower,UCase(NULL) AS noUpper,InStrRev(NULL,'x') AS noPosition")}).object;
     assert(cases->item("upper").text=="TRUE" && cases->item("lower").text=="true" && cases->item("reversed").text=="eurT");
     assert(cases->item("position").asNumber()==7 && cases->item("position").numericType==linaccess::VbaValue::NumericType::Long && cases->item("typedPosition").asNumber()==2 && cases->item("folded").asNumber()==4);
