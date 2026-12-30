@@ -3552,9 +3552,22 @@ QString accessOrderByClause(const QString& orderBy,const QStringList& columns,co
     if(selectedFields)*selectedFields=fields;
     return " ORDER BY "+parts.join(',');
 }
-AccessQueryPlan sortAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& source,const QString& orderBy) {
+QString accessDirectOrderQualifier(QSqlDatabase db,const QString& source,const QStringList& columns) {
+    if(source.isEmpty()||columns.isEmpty()||source.startsWith("_la_",Qt::CaseInsensitive)||source.startsWith("sqlite_",Qt::CaseInsensitive))return {};
+    QSqlQuery proof(db);
+    if(!proof.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view'))"))return {};
+    proof.addBindValue(source);proof.addBindValue(source);
+    if(!proof.exec()||!proof.next())return {};
+    const auto table=proof.value(0).toString();if(proof.next()||proof.lastError().isValid())return {};proof.finish();
+    if(!proof.exec("PRAGMA main.table_info("+identifier(table)+")"))return {};
+    QStringList fields;while(proof.next())fields.append(proof.value(1).toString());
+    if(proof.lastError().isValid()||fields!=columns)return {};
+    return table;
+}
+AccessQueryPlan sortAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& source,const QString& orderBy,const QString& directSource) {
     if(orderBy.trimmed().isEmpty()) return source;
-    const auto clause=accessOrderByClause(orderBy,accessQueryColumns(db,source));
+    const auto columns=accessQueryColumns(db,source);
+    const auto clause=accessOrderByClause(orderBy,columns,accessDirectOrderQualifier(db,directSource,columns));
     auto sorted=filterAccessQueryPlan(db,source,"True"); sorted.sql+=clause;if(sorted.currencyParameterDerived) sorted.compiledSql=sorted.sql;
     return sorted;
 }

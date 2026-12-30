@@ -1655,6 +1655,55 @@ void verifyOriginalCoinList(QSqlDatabase db) {
     std::cout<<"Original Kassa closeout: opening, five date-linked sums, cleared date, original coin normalization and total verified; rollback unchanged\n";
 }
 
+// Real original report with complete group sidecar and a physical source.
+// No printer or original database writes; verify native preview and PDF.
+void verifyOriginalCoinReport(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("SELECT source_bytes FROM _la_access_artifacts WHERE kind='report' AND name='Münzliste'")&&q.next());const auto bytes=q.value(0).toByteArray();assert(!q.next());q.finish();
+    auto layout=parseAccessFormLayout(decodeVbaSource(bytes));assert(layout.recordSource=="tblMünzlisteJournal"&&layout.orderByOnLoad&&layout.orderBy=="tblMünzlisteJournal.MüLiID DESC");
+    assert(recoverReportGroupMetadata(layout,db,"Münzliste",bytes));assert(layout.reportGroups.size()==2&&layout.reportGroupSections.size()==4&&layout.reportPageBreaks.size()==1);
+    const auto marker=layout.reportPageBreaks.front();const auto bandHeight=layout.sectionHeights.value(marker.section);assert(marker.top==893&&bandHeight==907&&qRound(marker.top/15.0)==qRound(bandHeight/15.0));
+    const QString sumFormat="#,##0.00 €;-#,##0.00 €";int sumControls=0;
+    for(const auto& control:layout.controls)if(control.controlSource.startsWith("=Sum(")) {assert(control.format==sumFormat);++sumControls;}assert(sumControls==6);
+    const auto tableDigest=[&]{QCryptographicHash hash(QCryptographicHash::Sha256);assert(q.exec("SELECT rowid,* FROM [tblMünzlisteJournal] ORDER BY rowid"));while(q.next()){QByteArray data;QDataStream stream(&data,QIODevice::WriteOnly);for(int i=0;i<q.record().count();++i)stream<<q.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(data);}assert(!q.lastError().isValid());q.finish();return hash.result();};
+    const auto fullBefore=tableDigest();
+    const auto witness=[](const QVariantList& row){QByteArray result;QDataStream data(&result,QIODevice::WriteOnly);for(const auto& v:row)data<<(v.isNull()?QStringLiteral("<Null>"):v.toString());assert(data.status()==QDataStream::Ok);return result;};
+    assert(q.exec("SELECT [MüLiID],Tagesdatum,ISTGeld,SOLLGeld,KassaDifferenz FROM [tblMünzlisteJournal] ORDER BY [MüLiID] DESC"));
+    QMap<QByteArray,int> expected;QSet<QString> dates;QMap<QString,int> amountTextCount;int rows=0;
+    while(q.next()){QVariantList row;for(int i=0;i<5;++i)row.append(q.value(i));++expected[witness(row)];++rows;dates.insert(row[1].toString());for(int i=2;i<5;++i)if(!row[i].isNull())++amountTextCount[qtFieldText(row[i],"CURRENCY_TICKS")];}
+    assert(!q.lastError().isValid()&&rows==7&&dates.size()==6);q.finish();const auto before=expected;
+    // Independently sum the actual integer ticks in every original inner
+    // and outer group, then apply the saved footer display mask.
+    for(const auto* groups:{"[MüLiID]","[MüLiID],Tagesdatum"}) {
+        assert(q.exec(QString("SELECT SUM(ISTGeld),SUM(SOLLGeld),SUM(KassaDifferenz) FROM [tblMünzlisteJournal] GROUP BY ")+groups));
+        while(q.next())for(int i=0;i<3;++i)if(!q.value(i).isNull())++amountTextCount[QString::fromStdString(formatAccessValue(qtFieldValue(q.value(i),"CURRENCY_TICKS"),sumFormat.toStdString(),true).asText()).normalized(QString::NormalizationForm_KC)];
+        assert(!q.lastError().isValid());q.finish();
+    }
+    AccessFormPreview report("Münzliste",bytes,{},db);report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+    auto root=makePreviewFormObject(report);auto* selector=report.findChild<QComboBox*>("access-record-selector");assert(report.hasDataSource()&&selector&&selector->count()==rows+1);
+    qlonglong previous=std::numeric_limits<qlonglong>::max();
+    for(int i=1;i<=rows;++i) {
+        selector->setCurrentIndex(i);QApplication::processEvents();
+        const auto id=root->item("MüLiID").asNumber();assert(id<=previous);previous=static_cast<qlonglong>(id);QVariantList actual{QVariant::fromValue(previous),QString::fromStdString(root->item("Tagesdatum").asText())};
+        for(const auto* name:{"ISTGeld","SOLLGeld","KassaDifferenz"}){const auto value=root->item(name);assert(value.kind==VbaValue::Kind::Currency||value.kind==VbaValue::Kind::Null);actual.append(value.kind==VbaValue::Kind::Null?QVariant{}:QVariant::fromValue(static_cast<qlonglong>(value.currencyUnits)));}
+        const auto key=witness(actual);assert(expected.value(key)>0);--expected[key];
+    }
+    for(const auto count:expected)assert(!count);
+    QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("original-coin-journal.pdf");assert(report.exportReportPdf(pdf)&&QFileInfo(pdf).size()>0);
+    QProcess info;info.start("pdfinfo",{pdf});assert(info.waitForFinished(15000)&&info.exitCode()==0);const auto pdfInfo=QString::fromUtf8(info.readAllStandardOutput());assert(QRegularExpression(R"((?m)^Pages:\s+7\s*$)").match(pdfInfo).hasMatch());
+    QProcess extract;extract.start("pdftotext",{"-layout",pdf,"-"});assert(extract.waitForFinished(15000)&&extract.exitCode()==0);const auto text=QString::fromUtf8(extract.readAllStandardOutput()).normalized(QString::NormalizationForm_KC);
+    int pages=0;for(const auto& page:text.split(QChar(12)))if(!page.trimmed().isEmpty())++pages;assert(pages==7);
+    for(const auto& date:dates)assert(text.contains(date));
+    int occurrences=0;for(auto it=amountTextCount.cbegin();it!=amountTextCount.cend();++it) {
+        const QRegularExpression token("(?<![0-9.,+-])"+QRegularExpression::escape(it.key())+"(?![0-9.,])");
+        auto matches=token.globalMatch(text);int actual=0;while(matches.hasNext()){matches.next();++actual;}
+        assert(actual>=it.value());occurrences+=it.value();
+    }
+    assert(amountTextCount.size()==44&&occurrences==51);
+    assert(report.close());assert(q.exec("SELECT [MüLiID],Tagesdatum,ISTGeld,SOLLGeld,KassaDifferenz FROM [tblMünzlisteJournal]"));QMap<QByteArray,int> after;while(q.next()){QVariantList row;for(int i=0;i<5;++i)row.append(q.value(i));++after[witness(row)];}assert(!q.lastError().isValid()&&before==after);q.finish();assert(tableDigest()==fullBefore);
+    std::cout<<"Original Kassa coin journal report: 7 source rows, 7 PDF pages, 6 date strings and 51 detail/group amount occurrences verified; source unchanged\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -1703,6 +1752,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     verifySyntheticCashFloat(db,formName,definition,code);assert(db.rollback()&&cashRowDigest(db)==original);
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
     verifyOriginalCoinList(db);
+    verifyOriginalCoinReport(db);
     testOriginalArticleMouseSearch(directory,objects,db);
 }
 

@@ -3585,7 +3585,7 @@ void AccessFormPreview::loadRecords() {
                     plan=linaccess::filterAccessQueryPlan(db_,plan,condition);
                 }
                 if (filterOn_) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
-                if(orderByOn_) plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_);
+                if(orderByOn_) plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_,linkedSubform_?QString{}:source);
                 auto result = linaccess::executeAccessQueryPlan(db_,plan,linaccess::bindAccessQueryParameters(plan,recordParameters_?recordParameters_->values:QMap<QString,QVariant>{}));
                 if(linkedSubform_&&linkedSubform_->unboundTextMaster) {
                     const auto& link=*linkedSubform_;const int index=columnIndex(link.pairs[0].child,result.columns);
@@ -3874,7 +3874,7 @@ void AccessFormPreview::setRecordSourceState(const QString& requested) {
         if(!recordParameters_ && !plan.parameters.isEmpty()) throw VbaRuntimeError(3061,"New form source requires unsupplied parameters");
         result.sql=plan.source;
         if(filterOn_ && !filter_.trimmed().isEmpty())plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
-        if(orderByOn_ && !orderBy_.trimmed().isEmpty())plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_);
+        if(orderByOn_ && !orderBy_.trimmed().isEmpty())plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_,candidate);
         result.columns=linaccess::accessQueryColumns(db_,plan,&result.types);
         if(result.columns.isEmpty() || result.columns.size()>2000) throw VbaRuntimeError(3251,"Candidate form fields unavailable");
         QSet<QString> keys;for(const auto& column:result.columns){if(column.isEmpty() || keys.contains(column.toCaseFolded()))throw VbaRuntimeError(3251,"Ambiguous candidate form fields");keys.insert(column.toCaseFolded());}
@@ -4003,7 +4003,7 @@ void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
     const bool reload=orderByOn_!=enabled || (enabled && orderBy_!=orderBy);
     if(!reload || (!enabled && layout_.recordSource.trimmed().isEmpty())) { orderBy_=orderBy; orderByOn_=enabled; return; }
     if(layout_.recordSource.trimmed().isEmpty() || !dataSourceAvailable_) throw linaccess::VbaRuntimeError(3251,"Sort source unavailable");
-    if(enabled) (void)linaccess::accessOrderByClause(orderBy,dataColumns_,directTable_ && !layout_.nativeQueryUpdateOnly ? layout_.recordSource.trimmed() : QString{});
+    if(enabled) (void)linaccess::accessOrderByClause(orderBy,dataColumns_,!layout_.nativeQueryUpdateOnly&&!linkedSubform_ ? linaccess::accessDirectOrderQualifier(db_,layout_.recordSource.trimmed(),dataColumns_) : QString{});
     QScopedValueRollback<bool> changing(changingOrder_,true);
     if(!saveRecord()) throw linaccess::VbaRuntimeError(2501,"Sort change cancelled");
     const auto oldOrder=orderBy_; const bool oldEnabled=orderByOn_; const auto oldIndex=currentRecordIndex_;

@@ -155,7 +155,10 @@ void refreshAccessMakeTableViews(QSqlDatabase db,const AccessQueryPlan& plan);
 AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPlan& plan);
 AccessQueryPlan filterAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& source,const QString& criteria);
 QString accessOrderByClause(const QString& orderBy,const QStringList& columns,const QString& tableQualifier={},QStringList* selectedFields=nullptr);
-AccessQueryPlan sortAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& source,const QString& orderBy);
+// Only a directly named, unshadowed physical source with the complete
+// same output names may qualify an outer OrderBy field.
+QString accessDirectOrderQualifier(QSqlDatabase db,const QString& source,const QStringList& columns);
+AccessQueryPlan sortAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& source,const QString& orderBy,const QString& directSource={});
 int installAccessQueryViews(QSqlDatabase db, bool freshConnection = false);
 QString accessQuerySource(QSqlDatabase db, const QString& name,QString* canonical=nullptr,bool* owned=nullptr,bool allowEmpty=false);
 // Editable keyed single-table sources. Explicit field projections require an output mapping.

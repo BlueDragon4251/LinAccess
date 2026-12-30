@@ -94,3 +94,42 @@ their saved settings. The existing native event test executes the actual VBA
 handler, exercises getters, a post-open write refusal, sorted grouped PDF
 content, and a bad interval preventing report output. These are native tests,
 not an independent Access 2003 output oracle. F050/F085/F087 remain open.
+
+## Original Kassa coin-journal report: native PDF evidence
+
+An actual original read-only report can retain a stored table-qualified
+OrderBy. Only an unshadowed, directly named main physical table with the
+complete matching output columns supplies the qualifier for the outer
+selection. A different qualifier, an incomplete projection, a TEMP shadow
+or an unproven query does not acquire this permission. The native sort and
+optional filter still use the checked selection wrapper.
+
+The existing bounded outer-footer PageBreak adapter also accepts a marker
+just before the literal section end if both coordinates round to the same
+native 96-dpi logical pixel. There is then no remaining output pixel after
+the marker; every actual control must still end no later than its exact
+twip coordinate. A true earlier pixel, overlapping controls or unsupported
+event/section combinations remain refused. This is native rendering
+geometry, not a claim about exact Access printer coordinates.
+
+The pinned source Access 11 report `Münzliste` declares physical
+`tblMünzlisteJournal`, its qualified descending order and two verified
+groups (four bands). Its actual marker is at 893 twips in a 907-twip
+outer footer, the same native 60-pixel boundary. After the above changes
+the unchanged report renders a seven-page A4 PDF from all seven actual
+rows. The exact-source test compares the native preview's sorted typed
+rows against the independently queried multiset, six distinct date strings,
+and the minimum 51 exact displayed amount occurrences (19 detail values
+and 32 inner/outer sums; 44 distinct strings). The latter are independently
+summed as integer Currency ticks and formatted using the six original
+footer controls' stored mask. The extracted PDF contains all expected
+amount occurrences, and the complete original journal-table digest is
+unchanged. No real print job or final cash-closeout posting is executed.
+
+Local exact-source PDF and synthetic page-break tests pass, as do the
+six existing core, desktop, DAO, date-format, projection and table import
+regressions (77.30 seconds). This is one original local native output
+proof, not a Windows Access 2003 pixel comparison. Three other original
+daily reports have unavailable group metadata and continue to refuse
+output; BON/A4 still have the separate missing lookup source. The fixed
+catalogue and existing test count are unchanged.

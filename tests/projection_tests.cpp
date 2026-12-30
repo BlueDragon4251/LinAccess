@@ -12,6 +12,23 @@ int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
     auto db=QSqlDatabase::addDatabase("QSQLITE"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE [Physical table] (id INTEGER PRIMARY KEY, label TEXT)"));
+    assert(query.exec("INSERT INTO [Physical table] VALUES (1,'one'),(2,'two'),(3,'three')"));query.finish();
+    {
+        const auto base=linaccess::compileAccessQuery("SELECT * FROM [Physical table]");
+        const auto filter=linaccess::filterAccessQueryPlan(db,base,"id>1");
+        const auto sorted=linaccess::sortAccessQueryPlan(db,filter,"[Physical table].[id] DESC","Physical table");
+        const auto rows=linaccess::executeAccessQueryPlan(db,sorted,{});
+        assert(rows.rows.size()==2&&rows.rows[0][0].toInt()==3&&rows.rows[1][0].toInt()==2);
+        const auto refused=[](const auto& operation){int error=0;try{operation();}catch(const linaccess::VbaRuntimeError& e){error=e.number;}assert(error==3251);};
+        refused([&]{(void)linaccess::sortAccessQueryPlan(db,base,"Other.id DESC","Physical table");});
+        refused([&]{(void)linaccess::sortAccessQueryPlan(db,base,"[Physical table].id DESC");});
+        const auto projection=linaccess::compileAccessQuery("SELECT id FROM [Physical table]");
+        refused([&]{(void)linaccess::sortAccessQueryPlan(db,projection,"[Physical table].id DESC","Physical table");});
+        assert(query.exec("CREATE TEMP VIEW [Physical table] AS SELECT 9 AS id,'shadow' AS label"));
+        refused([&]{(void)linaccess::sortAccessQueryPlan(db,base,"[Physical table].id DESC","Physical table");});
+        assert(query.exec("DROP VIEW temp.[Physical table]"));assert(query.exec("DROP TABLE [Physical table]"));query.finish();
+    }
     assert(query.exec("CREATE TABLE a(id INTEGER,flag INTEGER)"));
     assert(query.exec("CREATE TABLE b(id INTEGER,flag INTEGER)"));
     assert(query.exec("CREATE TABLE c(id INTEGER)"));

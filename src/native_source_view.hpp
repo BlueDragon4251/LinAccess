@@ -33,7 +33,7 @@ inline void validateNativeSourceView(QSqlDatabase db,const QString& source,const
     // Validate saved inactive criteria too, without evaluating any rows or
     // invoking user functions. Runtime still obeys the separate on-load flags.
     if(!settings.filter.isEmpty()) plan=filterAccessQueryPlan(db,plan,settings.filter);
-    if(!settings.order.isEmpty()) plan=sortAccessQueryPlan(db,plan,settings.order);
+    if(!settings.order.isEmpty()) plan=sortAccessQueryPlan(db,plan,settings.order,source);
     if(accessQueryColumns(db,plan).isEmpty()) throw VbaRuntimeError(3251,"Startfilter/Sortierung konnte nicht vorbereitet werden.");
 }
 template<class Quote> inline QStringList nativeSourceViewProperties(const NativeSourceView& settings,Quote quoted) {

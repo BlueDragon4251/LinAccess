@@ -1325,7 +1325,16 @@ End)BAND");
             auto owner=makePreviewFormObject(hard);assert(owner->member("Section",{linaccess::VbaValue::integer(6)}).object->member("ForceNewPage",{}).asNumber()==0);
             if(!groupTextTool.isEmpty()) {QProcess read;read.start(groupTextTool,{"-layout",hardPdf,"-"});assert(read.waitForFinished(10000)&&read.exitCode()==0);const auto pages=QString::fromUtf8(read.readAllStandardOutput()).split(QChar(12));assert(pages[0].contains("AROW1")&&pages[0].contains("AROW2")&&pages[0].contains("TOTAL_3")&&!pages[0].contains("BROW1")&&pages[1].contains("BROW1")&&pages[1].contains("BROW2")&&pages[1].contains("TOTAL_9"));}
             assert(hard.close());
-            auto unsupported=source;unsupported.replace("Top ="+QByteArray::number(height)+"\nEnd\n","Top ="+QByteArray::number(height-1)+"\nEnd\n");
+            // The marker can lie just before the literal end only if
+            // both coordinates are the same native output pixel and all
+            // actual controls end before it in twips.
+            int extended=height+15;while(qRound((extended-1)/15.0)!=qRound(extended/15.0))++extended;
+            auto near=source;const auto heightAt=near.indexOf("Height ="+QByteArray::number(height)+"\n",start);assert(heightAt>=0);
+            near.replace(heightAt,QByteArray("Height ="+QByteArray::number(height)+"\n").size(),"Height ="+QByteArray::number(extended)+"\n");
+            near.replace("Top ="+QByteArray::number(height)+"\nEnd\n","Top ="+QByteArray::number(extended-1)+"\nEnd\n");
+            AccessFormPreview adjacent("Same output pixel footer break",near,{},db,nullptr,false,{},std::nullopt,0,-1,packet.recordSource);
+            assert(adjacent.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==2&&adjacent.exportReportPdf(output.filePath("same-pixel-break.pdf"))&&adjacent.close());
+            auto unsupported=source;unsupported.replace("Top ="+QByteArray::number(height)+"\nEnd\n","Top ="+QByteArray::number(height-30)+"\nEnd\n");
             AccessFormPreview invalid("Inside footer control break",unsupported,{},db,nullptr,false,{},std::nullopt,0,-1,packet.recordSource);const auto badPdf=output.filePath("inside-break.pdf");assert(!invalid.exportReportPdf(badPdf)&&!QFileInfo::exists(badPdf)&&invalid.close());
         }
         {
