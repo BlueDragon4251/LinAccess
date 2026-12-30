@@ -479,6 +479,22 @@ Me.Line -Step(600,0), RGB(0,128,255)
 Me.Line Step(0,150)-Step(-300,450), RGB(0,128,255)
 Me.PSet Step(300,0), RGB(128,0,255)
 Me.Circle Step(600,300), 300, RGB(64,128,0)
+Me.ScaleMode = 3
+Me.PSet Step(50,0), RGB(255,64,0)
+Me.Line -Step(30,0), RGB(160,0,80)
+Me.ScaleMode = 2
+Me.PSet Step(15,0), RGB(12,120,255)
+Me.ScaleMode = 5
+Me.PSet(1.5,2.5), 16711680
+Me.ScaleMode = 6
+Me.PSet(50.8,50.8), RGB(255,0,0)
+Me.ScaleMode = 7
+Me.PSet(7.62,5.08), RGB(0,255,0)
+Me.ScaleMode = 4
+Me.Line(60,12)-(65,12), RGB(128,0,128)
+Me.PSet(65,13), RGB(0,0,255)
+Me.ScaleMode = 1
+Me.Circle Step(300,0), 150, RGB(0,128,128)
 End Sub
 )VBA");
         auto graphicsLayout=pageLayout;graphicsLayout.replace("ScaleMode =1","ScaleMode =1\nDrawWidth =1\nDrawStyle =0\nFillStyle =1\nForeColor =0");
@@ -510,6 +526,10 @@ End Sub
             assert(closeColor(QPoint(360,160),QColor(128,0,255)));
             assert(closeColor(QPoint(420,180),QColor(64,128,0))&&closeColor(QPoint(400,160),QColor(64,128,0)));
             assert(closeColor(QPoint(400,180),Qt::white)&&closeColor(QPoint(350,135),Qt::white));
+            assert(closeColor(QPoint(465,180),QColor(160,0,80))&&closeColor(QPoint(500,180),QColor(12,120,255)));
+            assert(closeColor(QPoint(144,240),Qt::blue)&&closeColor(QPoint(192,192),Qt::red)&&closeColor(QPoint(288,192),Qt::green));
+            assert(closeColor(QPoint(500,192),QColor(128,0,128))&&closeColor(QPoint(520,208),Qt::blue));
+            assert(closeColor(QPoint(550,208),QColor(0,128,128))&&closeColor(QPoint(540,208),Qt::white));
             // Every source page gets the same static drawing, not only page 3.
             for(const auto& rendered:graphicsPages)assert(rendered.pixelColor(origin+QPoint(50,50))==image.pixelColor(origin+QPoint(50,50)));
         }
@@ -523,6 +543,9 @@ End Sub
         auto relativeOutside=graphicsCode;relativeOutside.replace("Step(300,0)","Step(-999999,0)");refusedPage(graphicsLayout,relativeOutside);
         auto relativeEdge=graphicsCode;relativeEdge.replace("Step(300,0)","Step(Me.ScaleWidth,0)");refusedPage(graphicsLayout,relativeEdge);
         auto partialCircle=graphicsCode;partialCircle.replace("450, RGB(0,128,128)","450, RGB(0,128,128), 0, 1");refusedPage(graphicsLayout,partialCircle);
+        auto customScale=graphicsCode;customScale.replace("Me.ScaleMode = 3","Me.ScaleMode = 0");refusedPage(graphicsLayout,customScale);
+        auto invalidScale=graphicsCode;invalidScale.replace("Me.ScaleMode = 3","Me.ScaleMode = 8");refusedPage(graphicsLayout,invalidScale);
+        auto characterCircle=graphicsCode;characterCircle.replace("Me.ScaleMode = 1","Me.ScaleMode = 4");refusedPage(graphicsLayout,characterCircle);
         auto invalidRgb=graphicsCode;invalidRgb.replace("RGB(255,0,0)","RGB(256,0,0)");refusedPage(graphicsLayout,invalidRgb);
         auto invalidOle=graphicsCode;invalidOle.replace("16711680","16777216");refusedPage(graphicsLayout,invalidOle);
         auto unsupportedFill=graphicsLayout;unsupportedFill.replace("FillStyle =1","FillStyle =0");refusedPage(unsupportedFill,graphicsCode);

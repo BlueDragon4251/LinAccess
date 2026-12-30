@@ -171,7 +171,7 @@ sets its center. Only an executed conditional drawing changes the cursor.
 The initial incoming Page position is not assumed, so an initial Step or
 omitted Line start is refused instead of inventing section state. Edge
 expressions as offsets, out-of-bounds geometry, arbitrary variables and
-custom scale remain refused.
+custom coordinate scales remain refused.
 
 The genuine PDF raster test checks chained omitted-start and relative lines,
 positive and negative offsets, a relative point and a relative circle
@@ -179,3 +179,21 @@ against independently calculated absolute locations. A relative-first,
 omitted-first and out-of-bounds offset preserve the prior output. These
 are bounded native cursor semantics, not an unrestricted VBA drawing engine.
 See Access 2003 [Line](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221362(v=office.11)), [CurrentX](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224170(v=office.11)), [PSet](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221546(v=office.11)), and [Circle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221156(v=office.11)).
+
+### Standard ScaleMode units within the Page program
+
+Closed literal ScaleMode assignments 1–7 now select twips, points, pixels,
+character units, inches, millimeters or centimeters for subsequent Page
+graphics. Coordinates and circle radii accept bounded fractional literals;
+ScaleWidth/Height edge offsets and Step use the selected unit. The proven
+96-logical-pixel report canvas converts physical units accordingly (the
+character mode uses separate 120/240 twip axes), while the established
+physical cursor remains in place across changes. Circle is refused in
+nonuniform character mode until radius semantics are established. Custom
+mode 0, invalid values, arbitrary expressions, custom origin and nondefault
+saved graphics state remain outside this bounded Page program.
+
+Actual PDF raster samples cover chained pixel/point cursor movement, exact
+inches, millimeters, centimeters and distinct character axes, and a return
+to twips. Custom/invalid scale and character-mode Circle preserve prior
+output. Source: [Access 2003 ScaleMode](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196565(v=office.11)).

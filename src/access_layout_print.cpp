@@ -194,8 +194,8 @@ bool closedPrintExpression(const QString& expression,const QSet<QString>& names,
 // complete absolute twip coordinates, no mutable graphics cursor, and an
 // optional literal OLE RGB color. No arbitrary VBA expression is evaluated.
 struct PageCoordinate {
-    int twips{};bool fromEdge{};
-    qreal value(qreal size)const{return fromEdge?size-twips/15.0:twips/15.0;}
+    qreal units{};bool fromEdge{};
+    qreal value(qreal size,qreal pixelsPerUnit)const{return fromEdge?size-units*pixelsPerUnit:units*pixelsPerUnit;}
 };
 struct PageCondition {
     int modulo{},literal{};bool total{};QString comparison;
@@ -216,9 +216,9 @@ std::optional<PageCondition> parsePageCondition(const QString& source) {
     return result;
 }
 struct PageDrawing {
-    enum class Kind {Line,Border,Filled,Point,Circle};
+    enum class Kind {Line,Border,Filled,Point,Circle,ScaleMode};
     PageCoordinate x1,y1,x2,y2;QColor color{Qt::black};Kind kind{Kind::Line};
-    std::optional<PageCondition> condition;bool whenTrue{true};int radiusTwips{};
+    std::optional<PageCondition> condition;bool whenTrue{true};qreal radiusUnits{};int scaleMode{1};
     bool relativeStart{},relativeEnd{},omittedStart{};
 };
 struct PageProgram {QString sectionModule;QVector<PageDrawing> drawings;bool usesPages{};};
@@ -226,25 +226,28 @@ std::optional<PageDrawing> parsePageDrawing(const QString& line) {
     const auto flags=QRegularExpression::CaseInsensitiveOption;
     // Keep literal and edge-relative coordinates separate, and permit only
     // an explicit RGB triple or an ordinary 24-bit Access color Long.
-    static const auto x=QString(R"((?:[+-]?[0-9]{1,6}|Me\.ScaleWidth(?:\s*-\s*[0-9]{1,6})?))");
-    static const auto y=QString(R"((?:[+-]?[0-9]{1,6}|Me\.ScaleHeight(?:\s*-\s*[0-9]{1,6})?))");
+    static const auto magnitude=QString(R"((?:[0-9]{1,6}(?:\.[0-9]{1,4})?|\.[0-9]{1,4}))");
+    static const auto x=QString("(?:[+-]?")+magnitude+R"(|Me\.ScaleWidth(?:\s*-\s*)"+magnitude+")?)";
+    static const auto y=QString("(?:[+-]?")+magnitude+R"(|Me\.ScaleHeight(?:\s*-\s*)"+magnitude+")?)";
+    static const QRegularExpression setScale(R"(^Me\.ScaleMode\s*=\s*([1-7])$)",flags);
+    if(const auto scale=setScale.match(line);scale.hasMatch()){PageDrawing command;command.kind=PageDrawing::Kind::ScaleMode;command.scaleMode=scale.captured(1).toInt();return command;}
     static const QString color=R"((?:[0-9]{1,8}|RGB\s*\(\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*\)))";
     static const QRegularExpression statement(QString(R"(^Me\.Line\s*(?:(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+
         R"()\s*\)\s*)?-\s*(?:(?<endStep>Step)\s*)?\(\s*(?<x2>)"+x+R"()\s*,\s*(?<y2>)"+y+
         R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"()?\s*(?:,\s*(?<style>BF|B))?)?\s*$)",flags);
     static const QRegularExpression point(QString(R"(^Me\.PSet\s*(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
-    static const QRegularExpression circle(QString(R"(^Me\.Circle\s*(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*,\s*(?<radius>[0-9]{1,6})\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
+    static const QRegularExpression circle(QString(R"(^Me\.Circle\s*(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*,\s*(?<radius>)"+magnitude+R"()\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
     auto match=statement.match(line);auto kind=PageDrawing::Kind::Line;
     if(!match.hasMatch()){match=point.match(line);kind=PageDrawing::Kind::Point;}
     if(!match.hasMatch()){match=circle.match(line);kind=PageDrawing::Kind::Circle;}
     if(!match.hasMatch())return {};
     const auto coordinate=[](QString source)->PageCoordinate{
-        source=source.trimmed();if(!source.startsWith("Me.",Qt::CaseInsensitive))return {source.toInt(),false};
-        const auto minus=source.indexOf('-');return {minus<0?0:source.mid(minus+1).trimmed().toInt(),true};
+        source=source.trimmed();if(!source.startsWith("Me.",Qt::CaseInsensitive))return {source.toDouble(),false};
+        const auto minus=source.indexOf('-');return {minus<0?0.0:source.mid(minus+1).trimmed().toDouble(),true};
     };
     const auto x1=coordinate(match.captured("x1")),y1=coordinate(match.captured("y1"));
     PageDrawing command{x1,y1,kind==PageDrawing::Kind::Line?coordinate(match.captured("x2")):x1,kind==PageDrawing::Kind::Line?coordinate(match.captured("y2")):y1};
-    command.kind=kind;if(kind==PageDrawing::Kind::Circle){command.radiusTwips=match.captured("radius").toInt();if(command.radiusTwips<=15)return {};}
+    command.kind=kind;if(kind==PageDrawing::Kind::Circle){command.radiusUnits=match.captured("radius").toDouble();if(command.radiusUnits<=0)return {};}
     command.relativeStart=!match.captured("startStep").isEmpty();
     command.relativeEnd=kind==PageDrawing::Kind::Line&&!match.captured("endStep").isEmpty();
     command.omittedStart=kind==PageDrawing::Kind::Line&&match.captured("x1").isEmpty();
@@ -320,16 +323,34 @@ bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,q
     // known. Access 2003 defines the Line ending point relative to the
     // resolved start, and PSet/Circle Step relative to the current point.
     std::optional<QPointF> current;
+    qreal scaleX=1.0/15.0,scaleY=scaleX;
     for(const auto& command:drawings){
         if(command.condition&&command.condition->matches(sourcePage,pages)!=command.whenTrue)continue;
-        qreal x1=command.x1.value(width),y1=command.y1.value(height);
+        if(command.kind==PageDrawing::Kind::ScaleMode){
+            // The Qt report coordinate canvas uses 96 logical pixels/inch.
+            // Access 2003 defines the standard modes, including different
+            // horizontal and vertical character units. The physical cursor
+            // stays in place while the coordinate magnitudes change.
+            switch(command.scaleMode){
+                case 1:scaleX=scaleY=1.0/15.0;break;
+                case 2:scaleX=scaleY=96.0/72.0;break;
+                case 3:scaleX=scaleY=1;break;
+                case 4:scaleX=8;scaleY=16;break;
+                case 5:scaleX=scaleY=96;break;
+                case 6:scaleX=scaleY=96.0/25.4;break;
+                case 7:scaleX=scaleY=96.0/2.54;break;
+                default:return false;
+            }
+            continue;
+        }
+        qreal x1=command.x1.value(width,scaleX),y1=command.y1.value(height,scaleY);
         if(command.relativeStart||command.omittedStart){
             if(!current)return false;
             if(command.omittedStart){x1=current->x();y1=current->y();}
             else{x1+=current->x();y1+=current->y();}
         }
         const bool line=command.kind==PageDrawing::Kind::Line||command.kind==PageDrawing::Kind::Border||command.kind==PageDrawing::Kind::Filled;
-        qreal x2=line?command.x2.value(width):x1,y2=line?command.y2.value(height):y1;
+        qreal x2=line?command.x2.value(width,scaleX):x1,y2=line?command.y2.value(height,scaleY):y1;
         if(command.relativeEnd){x2+=x1;y2+=y1;}
         if(qMin(x1,x2)<0||qMin(y1,y2)<0||qMax(x1,x2)>width||qMax(y1,y2)>height)return false;
         current=QPointF(x2,y2);
@@ -339,7 +360,8 @@ bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,q
         if(command.kind==PageDrawing::Kind::Point){
             add(QRectF(qBound(0.0,x1-0.5,width-1),qBound(0.0,y1-0.5,height-1),1,1));
         }else if(command.kind==PageDrawing::Kind::Circle){
-            const qreal radius=command.radiusTwips/15.0;
+            if(scaleX!=scaleY)return false; // Nonuniform character-mode circle radius is not established.
+            const qreal radius=command.radiusUnits*scaleX;
             if(radius<=1||x1-radius-0.5<0||y1-radius-0.5<0||x1+radius+0.5>width||y1+radius+0.5>height)return false;
             QPainterPath ring;ring.setFillRule(Qt::OddEvenFill);
             ring.addEllipse(QPointF(x1,y1),radius+0.5,radius+0.5);
