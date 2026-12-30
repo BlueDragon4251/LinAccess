@@ -80,3 +80,30 @@ refreshes newly acquired fields and leaves older clone declarations intact.
 An unowned raw alias still refuses physical rule and origin metadata.
 This does not expose a writable TableDef, generic query metadata or a full
 Access 2003 reference claim.
+
+## Proven imported Jet field declarations
+
+The same exact physical column/type mapping now allows the independently
+verified original Jet field declarations captured by the importer. Live
+Form.Recordset and RecordsetClone expose SourceTable, SourceField, Type,
+Size, individually proven Required and AllowZeroLength, and the original
+DefaultValue expression (including proven absence rather than synthesized
+Boolean storage defaults). This works even when the form's current
+recordset is empty. Source aliases require the existing editable-query
+projection proof. Missing/unproven metadata, unknown types, attachment
+keys and generic query snapshots do not gain additional metadata. Imported
+ValidationRule/ValidationText and Attributes remain unproven here and are
+not synthesized; this does not add table-definition mutation or full
+Properties enumeration.
+
+The pinned Access 11 inventories independently verify all 316 Kassa and
+9 Keks fields on frozen physical snapshots and independent clones, with
+original type, size, source names, defaults, and 388 field constraints.
+Both complete exact-source diagnostics passed, preserving all prior
+lookup and default tests. The unchanged original empty Kassa Münzliste
+form also exposes the three selected physical DAO declarations through
+its real live Recordset and Clone. Its date-linked sums, original coin
+normalization and transaction rollback still pass. The local desktop,
+DAO, core, format and table-import tests pass (5/5, 72.41 seconds).
+The fixed catalogue remains unchanged; no new CTest or full Access
+2003 parity claim.

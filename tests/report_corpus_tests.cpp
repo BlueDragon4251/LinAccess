@@ -1622,7 +1622,24 @@ void verifyOriginalCoinList(QSqlDatabase db) {
         QString label;QVector<AccessQueryResult> sourceRows;
         for(const auto& child:children) {const auto layout=parseAccessFormLayout(decodeVbaSource(bytes("form",child)));auto result=executeAccessQueryPlan(db,compileAccessQuery(layout.recordSource),{});if(label.isEmpty()){const auto index=result.columns.indexOf("Datum");assert(index>=0&&!result.rows.isEmpty());label=result.rows.first()[index].toString();}sourceRows.append(std::move(result));}
         assert(QRegularExpression("^[0-9]{2}\\.[0-9]{2}\\.[0-9]{4}$").match(label).hasMatch());
-        auto coinRoot=makePreviewFormObject(*actual);QApplication::setActiveWindow(actual);auto* date=actual->findChild<QLineEdit*>("access-control-Tagesdatum");auto* next=actual->findChild<QLineEdit*>("access-control-1 Euro");assert(date&&next);
+        auto coinRoot=makePreviewFormObject(*actual);
+        // Original form is empty, but its physical DAO field declarations
+        // still have their exact source identity and metadata.
+        auto liveFields=coinRoot->member("Recordset",{}).object->member("Fields",{}).object;
+        auto coinClone=coinRoot->member("RecordsetClone",{}).object;
+        auto schema=makeDaoDatabase(db)->member("TableDefs",{VbaValue::string("tblMünzliste")}).object->member("Fields",{}).object;
+        assert(liveFields->member("Count",{}).asNumber()==schema->member("Count",{}).asNumber());
+        for(const char* name:{"ISTGeld","Bediener","MüLiID"}) {
+            auto field=liveFields->member("Item",{VbaValue::string(name)}).object;
+            auto independent=coinClone->member("Fields",{VbaValue::string(name)}).object;
+            auto expected=schema->member("Item",{VbaValue::string(name)}).object;
+            assert(field->member("SourceTable",{}).asText()=="tblMünzliste"&&field->member("SourceField",{}).asText()==name);
+            for(const char* property:{"Type","Size","Required"})assert(field->member(property,{}).asNumber()==expected->member(property,{}).asNumber());
+            assert(field->member("DefaultValue",{}).asText()==expected->member("DefaultValue",{}).asText());
+            assert(independent->member("SourceField",{}).asText()==name&&!field->member("DataUpdatable",{}).truthy());
+        }
+        liveFields.reset();coinClone.reset();schema.reset();
+        QApplication::setActiveWindow(actual);auto* date=actual->findChild<QLineEdit*>("access-control-Tagesdatum");auto* next=actual->findChild<QLineEdit*>("access-control-1 Euro");assert(date&&next);
         date->setFocus();date->selectAll();QTest::keyClicks(date,label);next->setFocus();QApplication::processEvents();const auto after=actual->eventResult("control:Tagesdatum:AfterUpdate");assert(after&&after->status==VbaExecutionStatus::Completed);
         int exact=0;for(int j=0;j<children.size();++j){const auto& data=sourceRows[j];const int i=data.columns.indexOf("Datum");assert(i>=0);int match=-1;for(int n=0;n<data.rows.size();++n)if(data.rows[n][i].toString()==label){assert(match<0);match=n;}assert(match>=0);
             auto control=coinRoot->objectMember(children[j].toStdString(),{}).object;auto childForm=control->member("Form",{}).object;auto record=childForm->member("Recordset",{}).object;

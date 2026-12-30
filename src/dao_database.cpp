@@ -1167,7 +1167,13 @@ public:
             if(exact) {
                 data_->fieldOrigins.resize(data_->columns.size());
                 for(int i=0;i<mapping.size();++i) {
-                    const auto& field=schema[mapping[i]];if(!field.nativeAttributes||field.sourceType<=0||field.sourceType==101)continue;
+                    const auto& field=schema[mapping[i]];
+                    // A matching original Jet declaration can supply the
+                    // same individually proven metadata as its TableDef.
+                    // Do not infer native validation/attributes or unknown
+                    // source types from the physical SQLite affinity.
+                    if((!field.nativeAttributes&&!field.sourceDisplayProven)||field.sourceType<=0||field.sourceType==101)continue;
+                    if(!field.nativeAttributes&&!QSet<int>{1,2,3,4,5,6,7,8,10,11,12,15,20}.contains(field.sourceType))continue;
                     const auto key=data_->columns[i].toCaseFolded();
                     data_->fieldOrigins[i]={physicalMetadataSource,field.name};
                     data_->daoTypes.insert(key,field.sourceType);
@@ -1176,7 +1182,7 @@ public:
                     if(const auto expression=nativeFieldDefaultExpression(field))data_->defaultExpressions.insert(key,*expression);
                     if(field.required)data_->requiredFields.insert(key,*field.required);
                     if(field.allowZeroLength)data_->allowZeroLengthFields.insert(key,*field.allowZeroLength);
-                    data_->validationRules.insert(key,field.validationRule);data_->validationTexts.insert(key,field.validationText);
+                    if(field.nativeAttributes){data_->validationRules.insert(key,field.validationRule);data_->validationTexts.insert(key,field.validationText);}
                 }
             }
         }

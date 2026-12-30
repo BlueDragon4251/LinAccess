@@ -272,16 +272,30 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
         const auto t=item.toObject();assert(!t.value("linked").toBool());++tables;const auto name=t.value("name").toString();
         auto table=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
         const auto types=sqliteColumnTypes(db,name);const auto defaults=nativeTableLiteralDefaults(db,name);
+        QStringList columns;for(const auto& fitem:t.value("fields").toArray())columns.append(fitem.toObject().value("name").toString());
+        // Capture the declared metadata independently of a current row,
+        // exactly as a physically bound, possibly empty form does.
+        auto frozen=makeDaoSnapshot(db,columns,types,{}, {},name);
+        auto clone=frozen->member("Clone",{}).object;
         for(const auto& fitem:t.value("fields").toArray()){
             const auto f=fitem.toObject();++fields;const auto fieldName=f.value("name").toString(),key=fieldName.toCaseFolded();const int type=f.value("type").toInt();
             const auto property=f.value("properties").toObject().value("DefaultValue").toObject();
             assert(property.value("status")=="read"&&property.value("value").isString());
             const auto source=property.value("value").toString();auto field=table->member("Fields",{VbaValue::string(fieldName.toStdString())}).object;
+            auto held=frozen->member("Fields",{VbaValue::string(fieldName.toStdString())}).object;
+            auto independent=clone->member("Fields",{VbaValue::string(fieldName.toStdString())}).object;
+            assert(held->member("Name",{}).asText()==fieldName.toStdString()&&held->member("SourceField",{}).asText()==fieldName.toStdString()&&held->member("SourceTable",{}).asText()==name.toStdString());
+            assert(held->member("Type",{}).asNumber()==type&&held->member("Size",{}).asNumber()==f.value("size").toInt()&&held->member("DefaultValue",{}).asText()==source.toStdString());
+            assert(independent->member("SourceField",{}).asText()==fieldName.toStdString()&&independent->member("DefaultValue",{}).asText()==source.toStdString());
+            assert(!held->member("DataUpdatable",{}).truthy());
+            int unsupported=0;try{(void)held->member("ValidationRule",{});}catch(const VbaRuntimeError& error){unsupported=error.number;}assert(unsupported==3251);
             const auto checkedBoolean=[&](const char* propertyName) {
                 const auto p=f.value("properties").toObject().value(propertyName).toObject();
                 const auto value=p.value("value");assert(p.value("status")=="read" && (value.isBool() || value=="True" || value=="False"));
                 const auto actual=field->member(propertyName,{});
                 assert(actual.kind==VbaValue::Kind::Boolean && actual.truthy()==(value.isBool()?value.toBool():value=="True"));
+                const auto snapshotProperty=held->member(propertyName,{});
+                assert(snapshotProperty.kind==VbaValue::Kind::Boolean&&snapshotProperty.truthy()==actual.truthy());
             };
             checkedBoolean("Required");++requiredCount;
             if(type==10||type==12){checkedBoolean("AllowZeroLength");++zeroCount;}
@@ -313,6 +327,7 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     assert(tables==(kassa?29:2)&&fields==(kassa?316:9)&&explicitDefaults==(kassa?81:1));
     assert(implicitBoolean==(kassa?15:0)&&unavailableEmpty==0&&empty==fields-explicitDefaults);
     std::cout<<"Original table defaults: source="<<(kassa?"Kassa":"Keks")<<"; tables="<<tables<<"; fields="<<fields<<"; explicit="<<explicitDefaults<<"; empty="<<empty<<"; empty-unavailable="<<unavailableEmpty<<"; implicit-boolean="<<implicitBoolean<<"\n";
+    std::cout<<"Original form snapshot field metadata: source="<<(kassa?"Kassa":"Keks")<<"; verified fields="<<fields<<"; unsupported validation refused\n";
     assert(requiredCount==fields&&zeroCount==(kassa?60:3));
     assert(presentationCounts.value("displaycontrol")==(kassa?189:7)&&presentationCounts.value("decimalplaces")==(kassa?161:4));
     for(const auto& key:{QString("rowsourcetype"),QString("rowsource"),QString("boundcolumn"),QString("columncount"),QString("columnheads"),QString("limittolist")})
