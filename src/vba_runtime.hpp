@@ -90,6 +90,8 @@ public:
     virtual VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay=1,int firstWeek=1);
     virtual VbaValue formatNumericValue(const VbaValue& value,bool currency,const VbaNumericFormatOptions& options);
     virtual bool isNumericText(std::string_view text);
+    // Optional locale-specific decimal-string arithmetic in native hosts.
+    virtual std::optional<double> localizedArithmeticNumber(std::string_view) { return std::nullopt; }
     virtual VbaEnumAliases projectEnumAliases() { return {}; }
     virtual void enterModule(std::string_view) {}
     virtual void leaveModule() noexcept {}

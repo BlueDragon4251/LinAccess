@@ -279,6 +279,23 @@ QString dateText(const VbaValue& value,const QString& pattern,const QLocale& loc
     return result;
 }
 }
+// Only a plain, ungrouped decimal string using the current locale's
+// separator is an additional arithmetic input. Existing invariant conversion
+// remains the first choice; grouping/currency symbols are not inferred.
+std::optional<double> accessLocalizedArithmeticNumber(std::string_view text) {
+    if(text.size()>4096) return {};
+    QLocale locale;
+    const auto separator=locale.decimalPoint();
+    if(separator.isEmpty() || separator==".") return {};
+    const auto value=QString::fromUtf8(text.data(),text.size()).trimmed();
+    if(!value.isValidUtf16() || value.contains(QChar(0))) return {};
+    const QRegularExpression plain(QStringLiteral("\\A[+-]?[0-9]+")+QRegularExpression::escape(separator)+QStringLiteral("[0-9]+\\z"));
+    if(!plain.match(value).hasMatch()) return {};
+    locale.setNumberOptions(locale.numberOptions()|QLocale::RejectGroupSeparator);
+    bool valid=false;
+    const auto number=locale.toDouble(value,&valid);
+    return valid && std::isfinite(number) ? std::optional<double>(number) : std::nullopt;
+}
 bool isAccessNumericText(std::string_view text) {if(text.size()>4096) return false;const auto string=QString::fromUtf8(text.data(),text.size());if(!string.isValidUtf16() || string.contains(QChar(0))) return false;bool valid=false;const auto number=QLocale().toDouble(string,&valid);return valid && std::isfinite(number);}
 VbaValue formatAccessNumericValue(const VbaValue& input,bool currency,const VbaNumericFormatOptions& options) {
     const auto value=scalarVbaValue(input);if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Numeric format: invalid use of Null");const QLocale locale;const auto digits=options.digits.value_or(currency ? currencyStyle(locale).digits : 2);

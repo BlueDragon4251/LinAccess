@@ -1851,6 +1851,7 @@ public:
     std::shared_ptr<linaccess::VbaObject> reportsCollection() override { return documentCollection(true); }
     std::shared_ptr<linaccess::VbaObject> formsCollection() override { return documentCollection(false); }
     bool isNumericText(std::string_view text) override {return linaccess::isAccessNumericText(text);}
+    std::optional<double> localizedArithmeticNumber(std::string_view text) override {return linaccess::accessLocalizedArithmeticNumber(text);}
     linaccess::VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return linaccess::accessCalendarName(month,number,abbreviated,firstDay);}
     linaccess::VbaValue formatNumericValue(const linaccess::VbaValue& value,bool currency,const linaccess::VbaNumericFormatOptions& options) override {return linaccess::formatAccessNumericValue(value,currency,options);}
     linaccess::VbaValue formatValue(const linaccess::VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {

@@ -58,11 +58,42 @@ int main(int argc,char** argv) {
         void setField(std::string_view,std::optional<std::string>) override {throw VbaRuntimeError(3251,"No field in formatting test");}
         void message(std::string_view) override {throw VbaRuntimeError(3251,"No dialog in formatting test");}
         void saveRecord() override {throw VbaRuntimeError(3251,"No record in formatting test");}
+        std::optional<double> localizedArithmeticNumber(std::string_view text) override {
+            return accessLocalizedArithmeticNumber(text);
+        }
         VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {
             return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);
         }
     } host;
     const auto eval=[&](std::string_view expression){return evaluateVbaExpression(expression,host,{});};
+    // Native decimal text arithmetic is locale-dependent, not a global comma
+    // replacement. Keep invariant literals and string-only operators intact.
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    assert(eval(R"(CCur("7,5"*2))").currencyUnits==150000);
+    assert(evaluateAccessExpression(R"(CCur("7,5"*2))",host).currencyUnits==150000);
+    assert(eval(R"(CCur(2*"7,5"))").currencyUnits==150000);
+    assert(eval(R"("7,5"+2)").asNumber()==9.5);
+    assert(eval(R"(10-"7,5")").asNumber()==2.5);
+    assert(eval(R"("7,5"/3)").asNumber()==2.5);
+    assert(eval(R"("-7,5"*2)").asNumber()==-15);
+    assert(eval(R"("7,5"* "2,0")").asNumber()==15);
+    assert(eval(R"("7.5"*2)").asNumber()==15);
+    assert(eval(R"("7,5"+"2,0")").asText()=="7,52,0");
+    assert(eval(R"("7,5"&2)").asText()=="7,52");
+    assert(!eval(R"("7,5"=7.5)").truthy());
+    assert(eval(R"("7,5"*Null)").kind==VbaValue::Kind::Null);
+    const auto invalidArithmetic=[&](const char* expression) {
+        int failure=0;try {(void)eval(expression);}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==13);
+    };
+    for(const auto expression:{R"("1.234,5"*2)",R"("1,2,3"*2)",R"("7,5 EUR"*2)",R"("7,5e1"*2)",R"("7,"*2)"}) invalidArithmetic(expression);
+    assert(!accessLocalizedArithmeticNumber(std::string("7,5\0",4)));
+    assert(!accessLocalizedArithmeticNumber(std::string(4097,'9')+",5"));
+    for(const auto locale:{QLocale::c(),QLocale(QLocale::English,QLocale::UnitedStates)}) {
+        QLocale::setDefault(locale);invalidArithmetic(R"("7,5"*2)");invalidArithmetic(R"("1,234"*2)");
+        assert(eval(R"("7.5"*2)").asNumber()==15);
+    }
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
+
     assert(eval(R"(Format$(FirstWeekOfYear:=vbFirstFullWeek,Expression:=#1/12/2004#,Format:="w/ww",FirstDayOfWeek:=vbMonday))").asText()=="1/2");
     assert(eval(R"(VBA.Format(#1/12/2004#,"ww",vbMonday,vbFirstFourDays))").asText()=="3");
     assert(eval(R"(Format(Expression:=CDec("9007199254740993.125")))").asText()=="9007199254740993,125");

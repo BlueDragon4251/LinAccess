@@ -10,4 +10,5 @@ VbaValue formatAccessTableNumber(const VbaValue& value,std::string_view mask,int
 VbaValue formatAccessNumericValue(const VbaValue& value,bool currency,const VbaNumericFormatOptions& options={});
 VbaValue accessCalendarName(bool month,int number,bool abbreviated,int firstDay);
 bool isAccessNumericText(std::string_view text);
+std::optional<double> accessLocalizedArithmeticNumber(std::string_view text);
 }

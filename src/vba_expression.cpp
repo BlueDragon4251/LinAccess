@@ -689,7 +689,20 @@ VbaValue binary(const std::string& op, const VbaValue& left, const VbaValue& rig
         }
         return finish(VbaValue::dateSerial(result));
     }
-    const auto a = left.asNumber(), b = right.asNumber();
+    // Retain existing arithmetic typing, including Variant comparisons,
+    // concatenation and exact Currency/Decimal paths. Only recover a plain
+    // localized decimal text when invariant numeric conversion failed.
+    const auto arithmeticNumber=[&](const VbaValue& value) {
+        try {return value.asNumber();}
+        catch(const VbaRuntimeError& failure) {
+            if(failure.number==13 && nativeNumericTypes && host && value.kind==VbaValue::Kind::Text &&
+                (op=="+" || op=="-" || op=="*" || op=="/")) {
+                if(const auto localized=host->localizedArithmeticNumber(value.text)) return *localized;
+            }
+            throw;
+        }
+    };
+    const auto a=arithmeticNumber(left), b=arithmeticNumber(right);
     double answer = 0;
     if (op == "+") answer = a + b;
     else if (op == "-") answer = a - b;

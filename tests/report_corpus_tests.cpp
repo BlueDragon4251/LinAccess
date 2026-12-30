@@ -2435,9 +2435,9 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
         const auto entered=object->item(quantityEdit?"MengeInterim":"PreisInterim");
         const auto absent=object->item(quantityEdit?"PreisInterim":"MengeInterim"),sum=object->item("SummeTmp");
         std::cerr<<"Basket edit entered kind="<<static_cast<int>(entered.kind)<<" matches="<<(entered.kind==VbaValue::Kind::Currency&&entered.currencyUnits==(quantityEdit?20000:75000))<<" other kind="<<static_cast<int>(absent.kind)<<" other error="<<absent.errorNumber<<" sum kind="<<static_cast<int>(sum.kind)<<" sum error="<<sum.errorNumber<<'\n';
-        if(quantityEdit)assert(entered.kind==VbaValue::Kind::Currency&&entered.currencyUnits==20000);
-        else {assert(object->item("ZahlTmp2").asText()=="7,5");assert(entered.kind==VbaValue::Kind::Error&&entered.errorNumber==13);}
-        assert(absent.kind==VbaValue::Kind::Error&&absent.errorNumber==94&&sum.kind==VbaValue::Kind::Error);
+        assert(entered.kind==VbaValue::Kind::Currency&&entered.currencyUnits==(quantityEdit?20000:75000));
+        if(!quantityEdit)assert(object->item("ZahlTmp2").asText()=="7,5");
+        assert(absent.kind==VbaValue::Kind::Error&&absent.errorNumber==94&&sum.kind==VbaValue::Kind::Error&&sum.errorNumber==94);
         auto* close=item->findChild<QPushButton*>("access-control-SF_frmBon_Schliessen");assert(close&&close->isVisible()&&close->isEnabled());
         int errorDialogs=0;QTimer expectError;
         QObject::connect(&expectError,&QTimer::timeout,&form,[&]{
@@ -2450,7 +2450,7 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
         std::cerr<<"Basket edit handler status="<<(result?static_cast<int>(result->status):-1)<<" error="<<(result?result->errorNumber:0)<<" expected dialog="<<errorDialogs<<" unexpected="<<unexpected<<'\n';
         assert(result&&result->status==VbaExecutionStatus::Completed&&errorDialogs==1&&!unexpected&&item&&item->isVisible());
         if(quantityEdit){assert(item->hasUnsavedChanges()&&object->item("Menge").asNumber()==2.0);}
-        else {assert(!item->hasUnsavedChanges()&&object->item("Preis").currencyUnits==price);QLocale::setDefault(previousLocale);}
+        else {assert(item->hasUnsavedChanges()&&object->item("Preis").kind==VbaValue::Kind::Currency&&object->item("Preis").currencyUnits==75000);QLocale::setDefault(previousLocale);}
         assert(q.exec("SELECT Menge,Preis,Summe FROM tblBon")&&q.next());
         assert(q.value(0).toDouble()==quantity&&q.value(1).toLongLong()==price&&q.value(2).toLongLong()==total&&!q.next());q.finish();
         // Dispose the isolated failed editor without executing additional
@@ -2459,7 +2459,7 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
     }
     assert(db.rollback()&&cashRowDigest(db)==original);
     }
-    std::cout<<"Original basket edit boundaries: quantity keypad draft verified; missing interim and Austrian decimal conversion errors prevent save; rollback verified\n";
+    std::cout<<"Original basket edit boundaries: quantity and Austrian decimal price drafts verified; missing interim prevents save; rollback verified\n";
 }
 
 // The original saved parking form is tested independently of its business

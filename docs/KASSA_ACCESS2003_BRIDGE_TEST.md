@@ -324,15 +324,23 @@ basket row exactly unchanged.
 
 The price mode uses the actual T7, TKomma and T5 key handlers; at an explicitly
 selected German/Austrian Qt locale the unbound input is exactly "7,5". Native
-PreisInterim arithmetic currently returns error 13 despite that locale,
-while the unset quantity interim has error 94. The original close handler
-shows the error dialog without saving a price. The local test safely disposes
-of each failed editor in its isolated test project, verifies unchanged
-physical basket values and rolls back. The temporary locale setting is
-restored after the decimal case. No source modification or fabricated
-successful edit is used.
+arithmetic now calculates a Currency price of 7.5000. The unset quantity interim
+still has error 94. The unchanged close handler catches the resulting SummeTmp
+Error Variant, leaving the price as a draft without saving the basket row.
+The local test safely disposes of each failed editor in its isolated test
+project, verifies unchanged physical basket values and rolls back. The temporary
+locale setting is restored after the decimal case.
 
-The decimal calculation is a remaining native locale-coercion gap; the
-separate eager IIf with Null behavior requires an Access 11 expression oracle
+The native form and standard-module hosts also accept plain, ungrouped decimal
+strings with the current locale's non-dot separator for ordinary numeric
+addition, subtraction, multiplication and division when invariant conversion
+fails. This does not change successful invariant conversions, comparisons,
+string concatenation, exact Decimal/Currency arithmetic paths, standalone type
+conversions or Jet SQL coercion. Separate native expression tests verify
+Austrian input, C/English rejection, malformed/grouped decimal strings, negative
+input and the existing invariant path. No Windows parity is claimed for the
+whole conversion matrix.
+
+The separate eager IIf with Null behavior requires an Access 11 expression oracle
 and should not be hidden with a speculative short-circuit change. This is
 not quantity/price-save parity or a positive Windows reference.

@@ -221,7 +221,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original parking form: runtime currency rebind, duplicate binding sync, isolated physical write and rollback verified':print(line)
     if line=='Original parking workflow: native barcode, park, restore, and rollback verified':print(line)
     if line=='Original open-item settlement boundary: barcode and type 4 verified, new payment posted, prior receipt lost after basket clear, old invoice still open; rollback verified':print(line)
-    if line=='Original basket edit boundaries: quantity keypad draft verified; missing interim and Austrian decimal conversion errors prevent save; rollback verified':print(line)
+    if line=='Original basket edit boundaries: quantity and Austrian decimal price drafts verified; missing interim prevents save; rollback verified':print(line)
     if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original direct DAO form parameter: [0-9]+ actual article result sets and GebOpt matched; original SQL unchanged',line):print(line)
