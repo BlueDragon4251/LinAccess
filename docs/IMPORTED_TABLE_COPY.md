@@ -46,3 +46,18 @@ remain refused. The pinned original article-number table has 1000 rows and
 is exercised with a separate DAO AddNew allocation, preserving both original
 frontiers and rolling back only the test copy. This does not claim Windows
 Access clipboard/allocator seed parity.
+
+Ordinary rename of a standalone imported table without a generated counter
+now uses the exact same DDL witness, checks before and after the native
+physical rename and preserves its field declarations, index catalogue and
+all rows without reconstructing records. The existing native rename workflow
+invalidates stale field handles. Boundaries remain for relationships, counters,
+custom triggers and unavailable or conflicting source/destination metadata.
+The navigator and direct TableDef.Name are exercised, including collision
+refusal, exact original Kassa metadata and independent copy removal.
+
+The full original project includes managed temporary query views, including
+unresolved expressions. Rename refreshes and temporarily removes only the
+tracked view catalogue inside the same schema savepoint, then reconstructs
+it from unchanged saved SQL. Main and unowned temporary views are not
+dropped; failure rolls back the view catalogue and its connection registry.

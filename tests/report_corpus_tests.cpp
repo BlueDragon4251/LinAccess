@@ -1833,6 +1833,28 @@ void verifyOriginalImportedTableCopy(QSqlDatabase db) {
     assert(frontier(counterSource,true)==sourceFrontier&&frontier(counterSource,false)==sourceLegacy);
     std::cout<<"Original Kassa imported counter copy: 1000 source rows, independent allocation, both source frontiers unchanged and rollback verified\n";
     std::cout<<"Original Kassa imported table copy: 27 fields, 7 rows, exact Currency edit, default/index metadata and source rollback verified\n";
+
+    // Normal table rename needs the existing native schema settings boundary,
+    // not an already active transaction. Work on another disposable copy and
+    // remove it afterwards; the original MDB and its project table stay intact.
+    const QString beforeName="LA imported before rename",afterName="LA imported after rename";
+    assert(copyNativeTable(db,source,beforeName)==beforeName&&totals(beforeName)==original);
+    const auto meta=[&](const QString& name){assert(q.prepare("SELECT definition FROM _la_table_schema WHERE table_name=?"));q.addBindValue(name);assert(q.exec()&&q.next());const auto value=q.value(0).toByteArray();assert(!q.next());q.finish();return value;};
+    const auto originalMeta=meta(source),beforeMeta=meta(beforeName);
+    auto renamedDb=makeDaoDatabase(db),independentDb=makeDaoDatabase(db);
+    auto renameDef=renamedDb->member("TableDefs",{VbaValue::string(beforeName.toStdString())}).object;
+    auto staleFields=renameDef->member("Fields",{}).object;
+    renameDef->assign("Name",VbaValue::string(afterName.toStdString()));
+    assert(renameDef->member("Name",{}).asText()==afterName.toStdString()&&!db.tables().contains(beforeName)&&totals(afterName)==original);
+    assert(meta(afterName)==beforeMeta&&meta(source)==originalMeta&&totals(source)==original);
+    int staleCode=0;try{(void)staleFields->member("Count",{});}catch(const VbaRuntimeError& error){staleCode=error.number;}
+    assert(staleCode==3420);
+    assert(renameDef->member("Fields",{VbaValue::string("ISTGeld")}).object->member("Type",{}).asNumber()==5);
+    assert(renameDef->member("Indexes",{}).object->member("Count",{}).asNumber()==1);
+    staleFields.reset();renameDef.reset();
+    independentDb->member("TableDefs",{}).object->member("Delete",{VbaValue::string(afterName.toStdString())});
+    assert(!db.tables().contains(afterName)&&totals(source)==original&&meta(source)==originalMeta);
+    std::cout<<"Original Kassa imported table rename: exact 27 field declarations, index, 7 rows and Currency preserved; old field handle invalidated; source unchanged\n";
 }
 
 void verifyOriginalImportedQueryCopy(QSqlDatabase db) {

@@ -5690,6 +5690,10 @@ std::pair<NativeIndexReader,NativeIndexData> renameNativeIndex(QSqlDatabase db,c
     return {std::move(reader),std::move(updated)};
 }
 
+struct ImportedPhysicalTableCopy { QString targetSql,metadata; };
+ImportedPhysicalTableCopy importedPhysicalTableCopy(QSqlDatabase db,const QString& table,const QString& destination,
+        const QVector<TableSchemaColumn>& columns,const QVector<NativeIndexData>& indexes,const QString& metadata);
+
 quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QString& renamed) {
     refuseAceSnapshotMutation(db,table);
     const auto workspace=workspaceState(db);workspace->check();
@@ -5697,11 +5701,34 @@ quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QSt
     if(renamed==table) return workspace->tableGenerations.value(table.toCaseFolded());if(renamed.compare(table,Qt::CaseInsensitive)==0) throw VbaRuntimeError(3251,"DAO: Case-only table renaming requires separate reconstruction");
     checkReservedCounterSchemaAction(db);NativeSchemaSettings settings(db);settings.begin(false);
     QSqlQuery query(db);const auto savepoint="la_table_rename_"+QUuid::createUuid().toString(QUuid::Id128);if(!query.exec("SAVEPOINT "+savepoint)) queryFailure(query);bool completed=false;
-    const auto rollback=qScopeGuard([&] {if(!completed) {query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);}});
+    QVariantMap queryRegistry;for(const auto* property:WorkspaceState::queryViewProperties)queryRegistry.insert(property,db.driver()->property(property));
+    const auto rollback=qScopeGuard([&] {if(!completed) {query.finish();query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);for(const auto* property:WorkspaceState::queryViewProperties)db.driver()->setProperty(property,queryRegistry.value(property));}});
     query.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE");query.addBindValue(renamed);if(!query.exec()) queryFailure(query);if(query.next()) throw VbaRuntimeError(3010,"DAO: Table name already exists");query.finish();
-    const auto columns=readTableSchemaColumns(db,table);QStringList names;for(const auto& column:columns) {if(!column.nativeAttributes || !column.required) throw VbaRuntimeError(3251,"DAO: Table rename requires complete native declarations");names.append(column.name);}
+    const auto columns=readTableSchemaColumns(db,table);
+    const bool native=std::all_of(columns.cbegin(),columns.cend(),[](const auto& column){return column.nativeAttributes.has_value()&&column.required.has_value();});
+    QStringList names;for(const auto& column:columns) {
+        if(!native&&column.nativeAttributes)throw VbaRuntimeError(3251,"DAO: Mixed imported and native fields cannot be renamed as a table");
+        names.append(column.name);
+    }
     const auto indexes=readNativeIndexCatalog(db,table);auto catalog=std::make_shared<NativeRelationCatalog>(db);const auto relations=catalog->read(table);
-    for(const auto& relation:relations) if((relation.parent==table || relation.child==table) && relation.source!="DAO_NATIVE") throw VbaRuntimeError(3251,"DAO: Original relationship table names remain protected");
+    for(const auto& relation:relations) if((relation.parent==table || relation.child==table) && (!native||relation.source!="DAO_NATIVE")) throw VbaRuntimeError(3251,"DAO: Relationship-bearing imported table rename is not yet supported");
+    QString importMetadata;
+    if(!native) {
+        if(!generatedAccessColumns(db,table).isEmpty()||!jetLongAccessColumns(db,table).isEmpty())throw VbaRuntimeError(3251,"DAO: Imported counter table rename requires generator rebinding");
+        verifyNativeCopyCounterTriggers(db,table,{});
+        // Reject stale destination metadata even when its physical table is
+        // absent; never inherit a prior logical table's field/index state.
+        for(const auto* storage:{"_la_table_schema","_la_access_indexes","_la_counter32_sequences","_la_counter32_steps","_la_counter_sequences","_la_table_validation"})if(db.tables().contains(storage,Qt::CaseInsensitive)) {
+            query.prepare("SELECT 1 FROM main."+quote(storage)+" WHERE table_name=? COLLATE NOCASE");query.addBindValue(renamed);
+            if(!query.exec())queryFailure(query);if(query.next())throw VbaRuntimeError(3251,"DAO: Destination has orphaned table metadata");query.finish();
+        }
+        query.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE");query.addBindValue(renamed);
+        if(!query.exec())queryFailure(query);if(query.next())throw VbaRuntimeError(3010,"DAO: Destination is shadowed");query.finish();
+        query.prepare("SELECT definition FROM main._la_table_schema WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+        if(!query.exec()||!query.next())throw VbaRuntimeError(3251,"DAO: Imported table declarations unavailable");
+        importMetadata=query.value(0).toString();if(query.next())throw VbaRuntimeError(3251,"DAO: Imported table declarations ambiguous");query.finish();
+        (void)importedPhysicalTableCopy(db,table,renamed,columns,indexes,importMetadata);
+    }
     if(!query.exec("SELECT sql FROM main.sqlite_schema WHERE type IN ('view','trigger') AND sql IS NOT NULL")) queryFailure(query);
     while(query.next()) if(nativeSchemaUsesIndexHints(query.value(0).toString())) throw VbaRuntimeError(3251,"DAO: Named-index SQL dependencies require explicit reconstruction");query.finish();
     const auto oldKey=table.toCaseFolded(),newKey=renamed.toCaseFolded();auto& oldGeneration=workspace->tableGenerations[oldKey];auto& newGeneration=workspace->tableGenerations[newKey];if(oldGeneration==std::numeric_limits<quint64>::max() || newGeneration==std::numeric_limits<quint64>::max()) throw VbaRuntimeError(6,"DAO: Table generation overflow");
@@ -5710,7 +5737,25 @@ quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QSt
     auto indexMetadata=QJsonDocument::fromJson(previousIndexes.toByteArray()).object();indexMetadata.insert("source_table",renamed);const auto nextIndexes=QJsonDocument(indexMetadata).toJson(QJsonDocument::Compact);(void)checkedAccessSourceIndexes(nextIndexes,names);
     // Explicit column copying consumes no counters; only new defaults use the
     // destination name. Metadata are rebound before any generator is exposed.
-    rebuildNativeRelationTable(db,table,relations,relations,{},{},renamed);
+    if(native)rebuildNativeRelationTable(db,table,relations,relations,{},{},renamed);
+    bool rebuildQueryViews=false;
+    if(!native&&db.driver()->property("la_query_database").toString()==db.databaseName()) {
+        // Generated Access query views are derived from saved SQL, not
+        // physical authored SQLite views. An unrelated unresolved original
+        // expression must not prevent renaming this independent table.
+        // Refresh the existing ownership registry, remove only its TEMP
+        // views inside the schema savepoint, then reconstruct them from the
+        // unchanged saved SQL. Unknown/main views remain SQLite's concern.
+        if(installAccessQueryViews(db)<0)throw VbaRuntimeError(3251,"DAO: Query views are busy");
+        const auto managed=db.driver()->property("la_query_views").toStringList()+db.driver()->property("la_query_internal_views").toStringList();
+        for(const auto& name:managed) {
+            query.prepare("SELECT type FROM temp.sqlite_schema WHERE name=?");query.addBindValue(name);
+            if(!query.exec()||!query.next()||query.value(0).toString()!="view"||query.next())throw VbaRuntimeError(3251,"DAO: Managed query view identity changed");
+            query.finish();
+            if(!query.exec("DROP VIEW temp."+quote(name)))queryFailure(query);
+        }
+        rebuildQueryViews=true;
+    }
     if(!query.exec("PRAGMA legacy_alter_table=OFF") || !query.exec("PRAGMA legacy_alter_table") || !query.next() || query.value(0).toInt()!=0) throw VbaRuntimeError(3251,"DAO: Table reference propagation unavailable");query.finish();
     if(!query.exec("ALTER TABLE main."+quote(table)+" RENAME TO "+quote(renamed))) queryFailure(query);
     for(const auto& item:indexes) if(item.source.kind!=1) {
@@ -5723,7 +5768,16 @@ quint64 renameExistingNativeTable(QSqlDatabase db,const QString& table,const QSt
     query.prepare("UPDATE main._la_access_indexes SET table_name=?,definition=? WHERE table_name=? COLLATE NOCASE AND definition=?");query.addBindValue(renamed);query.addBindValue(QString::fromUtf8(nextIndexes));query.addBindValue(table);query.addBindValue(previousIndexes);if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3251,"DAO: Index metadata changed during rename");
     if(db.tables().contains("_la_access_relations")) for(const auto& side:{QString("parent"),QString("child")}) {query.prepare("UPDATE main._la_access_relations SET "+side+"_table=? WHERE "+side+"_table=? COLLATE NOCASE");query.addBindValue(renamed);query.addBindValue(table);if(!query.exec()) queryFailure(query);}
     renameDatasheetPageCatalog(db,"table",table,renamed);
-    if(nativeTableValueDigest(db,renamed,names)!=digest) throw VbaRuntimeError(3251,"DAO: Rename changed stored values/row identities");(void)readTableSchemaColumns(db,renamed);(void)readNativeIndexCatalog(db,renamed);(void)catalog->read(renamed);checkNativeForeignKeys(db);
+    if(nativeTableValueDigest(db,renamed,names)!=digest) throw VbaRuntimeError(3251,"DAO: Rename changed stored values/row identities");
+    const auto renamedColumns=readTableSchemaColumns(db,renamed);const auto renamedIndexes=readNativeIndexCatalog(db,renamed);
+    if(!native) {
+        (void)importedPhysicalTableCopy(db,renamed,table,renamedColumns,renamedIndexes,importMetadata);
+        verifyNativeCopyCounterTriggers(db,renamed,{});
+        query.prepare("SELECT definition FROM main._la_table_schema WHERE table_name=?");query.addBindValue(renamed);
+        if(!query.exec()||!query.next()||query.value(0).toString()!=importMetadata||query.next())throw VbaRuntimeError(3251,"DAO: Rename changed imported field declarations");query.finish();
+    }
+    (void)catalog->read(renamed);checkNativeForeignKeys(db);
+    if(rebuildQueryViews&&installAccessQueryViews(db)<0)throw VbaRuntimeError(3251,"DAO: Query views could not be restored after table rename");
     if(!query.exec("RELEASE "+savepoint)) queryFailure(query);completed=true;++oldGeneration;++newGeneration;
     if(!settings.restore()) throw DaoStoredSchemaChange("DAO: Table rename stored; connection settings failed to restore, reopen the project");return newGeneration;
 }
@@ -6465,9 +6519,7 @@ private:
 };
 }
 namespace {
-struct ImportedPhysicalTableCopy {
-    QString targetSql,metadata;
-};
+
 // Reconstruct exactly the bounded MDBTools import DDL, rather than replaying
 // a free-form SQLite schema string or reclassifying imported Currency/Decimal
 // as native REAL fields. The original source catalogue stays untouched.
