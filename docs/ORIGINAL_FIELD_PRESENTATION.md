@@ -219,4 +219,18 @@ The original handoff declares four Keks Fixed/3 controls and one Kassa
 Fixed/2 control verified against the actual source. The Keks nutrient source
 is missing, so only its layout metadata, not its runtime, is verified.
 ComboBox layout precision is retained, but numeric caption formatting and
-newly generated form/report inheritance need separate verification.
+numeric caption formatting needs separate verification.
+
+Generated form and report bound fields now retain their own saved
+`field_decimal_places` values. Newly selected bound table fields and proved
+direct query projections inherit display precision and format, with explicit
+alias captions preserved. Existing fields keep their saved snapshot (or Auto
+when their older definition had no precision), even if table settings change.
+A report whose SQL is replaced re-inherits the proven new source properties.
+The Feldeigenschaften dialog can set Auto or 0–15 on numeric fields; an
+invalid field or precision refuses serialization. The generated source
+includes DecimalPlaces for individual bound controls and report group headers.
+Formatting remains presentation-only; the current ComboBox caption path is
+not a numeric TextBox formatter. Native authoring tests check persistence,
+field-property editing, original lookup configuration, and actual form/PDF
+output from a projected field without changing the physical row values.

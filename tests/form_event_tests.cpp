@@ -1,6 +1,7 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "native_stored_form.hpp"
+#include "native_stored_report.hpp"
 #include "native_schema_editor.hpp"
 #include "native_form_controls.hpp"
 #include "dao_database.hpp"
@@ -125,6 +126,36 @@ void testInheritedTableLookupControls() {
     assert(line->text()=="Beta"&&preview.hasUnsavedChanges()&&choice->member("Value",{}).asNumber()==1);
     save->click();assert(!preview.hasUnsavedChanges()&&choice->member("Value",{}).asNumber()==2);
     QSqlQuery q(db);assert(q.exec("SELECT Choice FROM LookupFormRows")&&q.next()&&q.value(0).toInt()==2);q.finish();assert(preview.close());
+}
+
+void testGeneratedDocumentPrecision() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","generated-document-precision");db.setDatabaseName(":memory:");assert(db.open());
+    const auto locale=QLocale();QLocale::setDefault(QLocale::c());
+    auto dao=makeDaoDatabase(db);const auto run=[&](const char* q){dao->member("Execute",{VbaValue::string(q)});};
+    run("CREATE TABLE PrecisionSource (ID LONG NOT NULL CONSTRAINT PrecisionID PRIMARY KEY, Amount DOUBLE, Description TEXT(20))");
+    run("INSERT INTO PrecisionSource VALUES(1,12.3456,'first')");run("INSERT INTO PrecisionSource VALUES(2,23.4567,'second')");
+    updateNativeFieldProperties(db,"PrecisionSource","Amount",{{"DecimalPlaces",VbaValue::byte(3)},{"Format",VbaValue::string("Fixed")},{"Caption",VbaValue::string("Source amount")}});
+    const auto direct=nativeDocumentInheritedDisplay(db,"PrecisionSource");assert(direct.value("amount").decimalPlaces==3&&direct.value("amount").format==QString("Fixed"));
+    const auto projected=nativeDocumentInheritedDisplay(db,"SELECT ID, Amount AS DisplayAmount FROM PrecisionSource ORDER BY ID");
+    assert(projected.value("displayamount").decimalPlaces==3&&projected.value("displayamount").format==QString("Fixed")&&!projected.value("displayamount").caption);
+    assert(!nativeDocumentInheritedDisplay(db,"SELECT Amount+1 AS Amount FROM PrecisionSource").contains("amount"));
+    const QJsonObject definition{{"table","PrecisionSource"},{"fields",QJsonArray{"Amount","Description"}},{"field_formats",QJsonObject{{"amount","Fixed"}}},{"field_decimal_places",QJsonObject{{"amount",3}}}};
+    const QJsonObject reportDefinition{{"sql","SELECT ID, Amount AS DisplayAmount FROM PrecisionSource ORDER BY ID"},{"field_formats",QJsonObject{{"displayamount","Fixed"}}},{"field_decimal_places",QJsonObject{{"displayamount",3}}}};
+    updateNativeFieldProperties(db,"PrecisionSource","Amount",{{"DecimalPlaces",VbaValue::byte(4)}});
+    assert(nativeDocumentInheritedPrecision(db,"PrecisionSource").value("amount")==4);
+    const auto refuse=[](const auto& operation,int expected){int error=0;try{operation();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+    auto invalid=definition;invalid.insert("field_decimal_places",QJsonObject{{"description",2}});refuse([&]{(void)nativeStoredForm("Invalid",invalid,db);},5);
+    invalid.insert("field_decimal_places",QJsonObject{{"amount",16}});refuse([&]{(void)nativeStoredForm("Invalid",invalid,db);},5);
+    auto missing=definition;missing.remove("field_decimal_places");const auto old=nativeStoredForm("Old",missing,db);auto oldLayout=parseAccessFormLayout(QString::fromUtf8(old.layout));bool oldSeen=false;for(const auto& item:oldLayout.controls)if(item.name=="Amount"){assert(item.decimalPlaces==255);oldSeen=true;}assert(oldSeen);
+    const auto authored=nativeStoredForm("Precision snapshot",definition,db);AccessFormPreview form("Precision snapshot",authored.layout,authored.code,db);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto* note=form.findChild<QLineEdit*>("access-control-Description");auto* amount=form.findChild<QLineEdit*>("access-control-Amount");assert(note&&amount);note->setFocus();QApplication::processEvents();
+    auto control=makePreviewFormObject(form)->objectMember("Amount",{}).object;assert(control->member("DecimalPlaces",{}).asNumber()==3&&control->scalarValue().asNumber()==12.3456&&amount->text()=="12.346");assert(form.close());
+    const auto report=nativeStoredReport("Precision report snapshot",reportDefinition,db);AccessFormPreview preview("Precision report snapshot",report.layout,report.code,db,nullptr,false,{},std::nullopt,0,-1,report.recordSource);assert(preview.hasDataSource());
+    const auto reportControl=makePreviewFormObject(preview)->objectMember("DisplayAmount",{}).object;assert(reportControl->member("DecimalPlaces",{}).asNumber()==3);
+    QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("generated-precision.pdf");assert(preview.exportReportPdf(pdf));
+    if(const auto reader=QStandardPaths::findExecutable("pdftotext");!reader.isEmpty()){QProcess process;process.start(reader,{"-layout",pdf,"-"});assert(process.waitForFinished(10000)&&process.exitCode()==0);const auto text=process.readAllStandardOutput();assert(text.contains("12.346")&&text.contains("23.457"));}
+    assert(preview.close());QLocale::setDefault(locale);
 }
 
 void testTextBoxDecimalPlaces() {
@@ -899,6 +930,7 @@ void testFormEvents() {
     testBoundComboTextDirty();
     testInheritedTableLookupControls();
     testTextBoxDecimalPlaces();
+    testGeneratedDocumentPrecision();
     testInsertionEvents();
     testChangeEvents();
     testTimerEvents();

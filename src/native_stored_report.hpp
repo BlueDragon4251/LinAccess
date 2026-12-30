@@ -1,6 +1,7 @@
 #pragma once
 #include "access_query.hpp"
 #include "native_source_view.hpp"
+#include "native_document_precision.hpp"
 #include "native_report_groups.hpp"
 #include "vba_analyzer.hpp"
 #include "vba_conditional.hpp"
@@ -55,6 +56,8 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         if (column.isEmpty() || used.contains(column.toCaseFolded())) throw VbaRuntimeError(3251,"Native report columns are empty or ambiguous");
         (void)quoted(column); used.insert(column.toCaseFolded());
     }
+    QMap<QString,QString> precisionFieldTypes;for(int i=0;i<columns.size();++i)precisionFieldTypes.insert(columns[i].toCaseFolded(),columnTypes.value(i));
+    const auto places=nativeDocumentPrecisionCatalog(definition.value("field_decimal_places"),columns,precisionFieldTypes);
     if(definition.contains("field_hide_duplicates")&&!definition.value("field_hide_duplicates").isObject())throw VbaRuntimeError(5,"Invalid native HideDuplicates catalog");const auto duplicateFields=definition.value("field_hide_duplicates").toObject();
     for(auto it=duplicateFields.begin();it!=duplicateFields.end();++it)if(!used.contains(it.key())||!it.value().isBool())throw VbaRuntimeError(5,"Invalid native HideDuplicates field");
     if(definition.contains("field_display_when")&&!definition.value("field_display_when").isObject())throw VbaRuntimeError(5,"Invalid native DisplayWhen catalog");
@@ -166,6 +169,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
             <<"Left =30"<<"Top =30"<<"Width ="+QString::number(reportWidth-60)<<"Height =300"<<"FontWeight =700";
         if(displayMode(group.field))lines<<"DisplayWhen ="+QString::number(displayMode(group.field));
         if(const auto format=formats.value(group.field.toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native report group Format");lines<<"Format ="+quoted(format.toString());}
+        if(places.contains(group.field.toCaseFolded()))lines<<"DecimalPlaces ="+QString::number(places.value(group.field.toCaseFolded()).toInt());
         lines<<"End"<<"End";
     }
     lines<<"Begin Section"<<"Height ="+QString::number(detailGeometry.height);
@@ -176,6 +180,7 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
         const bool running=!runningField.isEmpty() && columns[i].compare(runningField,Qt::CaseInsensitive)==0;
         lines<<"Begin TextBox"<<"Name ="+quoted(columns[i])<<"ControlSource ="+quoted(running && !runningSource.isEmpty()?runningSource:"["+columns[i]+"]");
         if(const auto format=formats.value(columns[i].toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native report field Format");lines<<"Format ="+quoted(format.toString());}
+        if(places.contains(columns[i].toCaseFolded()))lines<<"DecimalPlaces ="+QString::number(places.value(columns[i].toCaseFolded()).toInt());
         if(running) {lines<<"RunningSum ="+QString::number(runningMode);if(runningGrow)lines<<"CanGrow =-1";}
         else if(definition.value("can_grow").toBool()) lines<<"CanGrow =-1";
         if(!shrinkValue.isUndefined())lines<<"CanShrink ="+QString::number(shrink?-1:0);

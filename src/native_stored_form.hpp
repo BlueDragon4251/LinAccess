@@ -9,6 +9,7 @@
 #include "native_source_view.hpp"
 #include "native_form_options.hpp"
 #include "native_schema_editor.hpp"
+#include "native_document_precision.hpp"
 #include "native_table_lookup.hpp"
 #include "vba_runtime.hpp"
 #include "vba_qt_value.hpp"
@@ -81,14 +82,8 @@ inline QJsonObject nativeBoundFieldOptions(const QJsonValue& value,const QString
 }
 
 
-inline bool nativeFormLookupPhysicalSource(QSqlDatabase db,const QString& table) {
-    if(table.isEmpty()||table.startsWith("_la_",Qt::CaseInsensitive)||table.startsWith("sqlite_",Qt::CaseInsensitive))return false;
-    QSqlQuery q(db);q.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND upper(substr(sql,1,13))='CREATE TABLE ' AND name=? COLLATE NOCASE AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
-    q.addBindValue(table);q.addBindValue(table);if(!q.exec()||!q.next())return false;
-    const bool match=q.value(0).toString().compare(table,Qt::CaseInsensitive)==0&&!q.next();q.finish();if(!match)return false;
-    try{(void)accessQuerySource(db,table);return false;}catch(const VbaRuntimeError& error){if(error.number!=3265)throw;}
-    return true;
-}
+inline bool nativeFormLookupPhysicalSource(QSqlDatabase db,const QString& table) {return nativeDocumentPhysicalSource(db,table);}
+
 inline QJsonObject nativeBoundFieldLookups(const QJsonValue& value,const QStringList& fields,QSqlDatabase db,const QString& table) {
     if(value.isUndefined())return {};
     if(!value.isObject()||value.toObject().size()>255)throw VbaRuntimeError(5,"Invalid bound lookup catalog");
@@ -145,13 +140,14 @@ inline QJsonObject inheritedNativeFormLookups(QSqlDatabase db,const QString& tab
 }
 
 // Prepare real field metadata only; SELECT expressions are never evaluated here.
-inline QStringList nativeFormSourceColumns(QSqlDatabase database,const QString& source,bool* parameterized=nullptr) {
+inline QStringList nativeFormSourceColumns(QSqlDatabase database,const QString& source,bool* parameterized=nullptr,QVector<QString>* columnTypes=nullptr) {
     if(parameterized) *parameterized=false;
     if(!database.isOpen() || source.isEmpty() || source.contains(QChar::Null))
         throw VbaRuntimeError(3251,"Native form data source unavailable");
     if(database.tables(QSql::Tables).contains(source,Qt::CaseInsensitive)) {
         QStringList columns; const auto record=database.record(source);
-        for(int index=0;index<record.count();++index) columns.append(record.fieldName(index));
+        const auto types=columnTypes?sqliteColumnTypes(database,source):QMap<QString,QString>{};if(columnTypes)columnTypes->clear();
+        for(int index=0;index<record.count();++index){columns.append(record.fieldName(index));if(columnTypes)columnTypes->append(types.value(record.fieldName(index).toCaseFolded()));}
         return columns;
     }
     if(installAccessQueryViews(database)<0) throw VbaRuntimeError(3251,"Native form query views are busy");
@@ -164,7 +160,7 @@ inline QStringList nativeFormSourceColumns(QSqlDatabase database,const QString& 
     if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
         throw VbaRuntimeError(3251,"Native form requires a read-only SELECT source");
     if(parameterized) *parameterized=!plan.parameters.isEmpty();
-    return accessQueryColumns(database,plan);
+    return accessQueryColumns(database,plan,columnTypes);
 }
 
 // Physical ACE attachment snapshots are archives, not editable form sources.
@@ -391,7 +387,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto table=definition.value("table").toString();
     const auto fields=definition.value("fields").toArray();
     if(fields.size()>255) throw VbaRuntimeError(3251,"Native stored form accepts at most 255 bound fields");
-    bool parameterized=false;const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table,&parameterized);
+    bool parameterized=false;QVector<QString> precisionTypes;const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table,&parameterized,definition.contains("field_decimal_places")?&precisionTypes:nullptr);
     const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView);
     const bool writableTable=nativeFormWritableTable(database,table);
     const auto options=nativeFormOptions(definition.value("form_options"),writableTable);
@@ -466,6 +462,8 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto formats=definition.value("field_formats").toObject();
     const auto boundOptions=nativeBoundFieldOptions(definition.value("field_options"),names);
     const auto lookups=nativeBoundFieldLookups(definition.value("field_lookups"),names,database,table);
+    QMap<QString,QString> precisionFieldTypes;for(int i=0;i<schema.size()&&i<precisionTypes.size();++i)precisionFieldTypes.insert(schema[i].toCaseFolded(),precisionTypes[i]);
+    const auto places=nativeDocumentPrecisionCatalog(definition.value("field_decimal_places"),names,precisionFieldTypes);
     for(int index=0;index<names.size();++index) {
         const auto& field=names[index]; const auto eventPrefix=nativeFormEventPrefix(field);
         const auto& rectangle=geometry[index]; const int top=rectangle[1];
@@ -490,6 +488,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
                  <<"            LimitToList = "+QString::number(lookup.value("limittolist").toBool()?-1:0);
         }
         if(const auto format=formats.value(field.toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native form field Format");lines<<"            Format = "+quoted(format.toString());}
+        if(places.contains(field.toCaseFolded()))lines<<"            DecimalPlaces = "+QString::number(places.value(field.toCaseFolded()).toInt());
         const auto properties=boundOptions.value(field.toCaseFolded()).toObject();
         if(properties.contains("enabled")) lines<<"            Enabled ="+QString::number(properties.value("enabled").toBool()?-1:0);
         if(properties.contains("locked")) lines<<"            Locked ="+QString::number(properties.value("locked").toBool()?-1:0);

@@ -4568,7 +4568,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
                 auto* idMode=qobject_cast<QComboBox*>(grid->cellWidget(id,5));auto* amountMode=qobject_cast<QComboBox*>(grid->cellWidget(amount,5));assert(idMode&&amountMode);
                 idMode->setCurrentIndex(idMode->findData(2));amountMode->setCurrentIndex(amountMode->findData(1));
             }
-            grid->item(amount,3)->setText("0.00");ok->click();assert(!dialog->isVisible());
+            grid->item(amount,3)->setText("0.00");auto* decimalPlaces=qobject_cast<QComboBox*>(grid->cellWidget(amount,form?9:6));assert(decimalPlaces&&decimalPlaces->isEnabled());decimalPlaces->setCurrentIndex(decimalPlaces->findData(4));ok->click();assert(!dialog->isVisible());
         });
         designer->findChild<QPushButton*>(form?"native-form-field-properties":"native-report-field-properties")->click();
     };
@@ -4583,7 +4583,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
         open("form","Styled field form");auto styled=locate("Styled field form");auto controls=makePreviewControlsObject(*styled);
         auto formatted=controls->member("Item",{VbaValue::string("amount")}).object;
         auto privateNote=controls->member("Item",{VbaValue::string("note")}).object;
-        assert(styled->hasDataSource() && formatted->member("Format",{}).asText()=="0.00" && formatted->scalarValue().currencyUnits==4004);
+        assert(styled->hasDataSource() && formatted->member("Format",{}).asText()=="0.00" && formatted->member("DecimalPlaces",{}).asNumber()==4 && formatted->scalarValue().currencyUnits==4004);
         auto* noteLine=styled->findChild<QLineEdit*>("access-control-note");
         assert(privateNote->member("Locked",{}).truthy() && !privateNote->member("TabStop",{}).truthy() && privateNote->member("InputMask",{}).asText()=="Password");
         assert(noteLine && noteLine->isReadOnly() && noteLine->echoMode()==QLineEdit::Password && !(noteLine->focusPolicy()&Qt::TabFocus));
@@ -4604,7 +4604,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     });action(window,"+ Bericht")->trigger();
     open("report","Styled field report");auto styledReport=locate("Styled field report");assert(styledReport->hasDataSource());
     auto reportAmount=makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("amount")}).object;
-    assert(reportAmount->member("Format",{}).asText()=="0.00" && reportAmount->scalarValue().currencyUnits==4004);auto reportNote=makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("note")}).object;assert(reportNote->member("HideDuplicates",{}).truthy());const auto hidePdf=directory.filePath("styled-hidedup.pdf");assert(styledReport->exportReportPdf(hidePdf));
+    assert(reportAmount->member("Format",{}).asText()=="0.00" && reportAmount->member("DecimalPlaces",{}).asNumber()==4 && reportAmount->scalarValue().currencyUnits==4004);auto reportNote=makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("note")}).object;assert(reportNote->member("HideDuplicates",{}).truthy());const auto hidePdf=directory.filePath("styled-hidedup.pdf");assert(styledReport->exportReportPdf(hidePdf));
     assert(reportAmount->member("DisplayWhen",{}).asNumber()==1 && makePreviewControlsObject(*styledReport)->member("Item",{VbaValue::string("id")}).object->member("DisplayWhen",{}).asNumber()==2);
     const auto styledReportDefinition=QJsonDocument::fromJson(definition("report","Styled field report")).object();
     assert(styledReportDefinition.value("field_display_when").toObject().value("id").toInt()==2&&styledReportDefinition.value("field_display_when").toObject().value("amount").toInt()==1);
@@ -5717,17 +5717,18 @@ void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
     using namespace linaccess;
     auto dao=makeDaoDatabase(db);const auto run=[&](const char* q){dao->member("Execute",{VbaValue::string(q)});};
     run("CREATE TABLE WizardLookupOptions (ID LONG NOT NULL CONSTRAINT OptionPK PRIMARY KEY, Label TEXT(20))");
-    run("CREATE TABLE WizardLookupRows (ID LONG NOT NULL CONSTRAINT RowPK PRIMARY KEY, Choice LONG)");
-    run("INSERT INTO WizardLookupOptions VALUES (1,'One')");run("INSERT INTO WizardLookupRows VALUES (1,1)");
+    run("CREATE TABLE WizardLookupRows (ID LONG NOT NULL CONSTRAINT RowPK PRIMARY KEY, Choice LONG, Amount DOUBLE)");
+    run("INSERT INTO WizardLookupOptions VALUES (1,'One')");run("INSERT INTO WizardLookupRows VALUES (1,1,12.3456)");
     const QJsonObject config{{"displaycontrol",111},{"rowsourcetype","Table/Query"},{"rowsource","SELECT ID,Label FROM WizardLookupOptions"},
                              {"boundcolumn",1},{"columncount",2},{"columnheads",false},{"columnwidths","0;1440"},{"limittolist",true}};
     updateNativeFieldLookup(db,"WizardLookupRows","Choice",config);
+    updateNativeFieldProperties(db,"WizardLookupRows","Amount",{{"Format",VbaValue::string("Fixed")},{"DecimalPlaces",VbaValue::byte(3)}});
     action(window,"Aktualisieren")->trigger();
     QTimer::singleShot(0,&window,[&]{
         auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-designer");
         dialog->findChild<QLineEdit*>("native-form-name")->setText("Inherited lookup wizard");
         dialog->findChild<QComboBox*>("native-form-source")->setCurrentText("WizardLookupRows");
-        auto* fields=dialog->findChild<QListWidget*>("native-form-fields");assert(fields&&fields->count()==2);
+        auto* fields=dialog->findChild<QListWidget*>("native-form-fields");assert(fields&&fields->count()==3);
         for(int i=0;i<fields->count();++i)if(fields->item(i)->data(Qt::UserRole).toString()=="Choice")fields->item(i)->setCheckState(Qt::Checked);
         dialog->findChild<QPushButton*>("native-form-save")->click();
     });
@@ -5735,13 +5736,15 @@ void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
     QSqlQuery q(db);assert(q.exec("SELECT definition FROM _la_objects WHERE kind='form' AND name='Inherited lookup wizard'")&&q.next());
     const auto definition=QJsonDocument::fromJson(q.value(0).toByteArray()).object();q.finish();
     assert(definition.value("field_lookups").toObject().value("choice").toObject()==config);
+    assert(definition.value("field_decimal_places").toObject().value("amount")==3);
+    updateNativeFieldProperties(db,"WizardLookupRows","Amount",{{"DecimalPlaces",VbaValue::byte(4)}});
     updateNativeFieldLookup(db,"WizardLookupRows","Choice",{});
     const auto stored=nativeStoredForm("Inherited lookup wizard",definition,db);
     const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored.layout));bool found=false;
     for(const auto& item:parsed.controls)if(item.name=="Choice"){assert(item.type=="ComboBox"&&item.boundColumn==1);found=true;}assert(found);
     // Actual design context menu: replace that saved ComboBox with a
     // TextBox, then explicitly copy a changed table lookup once.
-    const auto changeMode=[&](const QString& mode) {
+    const auto changeMode=[&](const QString& mode,int requested=-1) {
         auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);
         QTreeWidgetItem* entry=nullptr;for(QTreeWidgetItemIterator it(explorer);*it;++it)if((*it)->data(0,Qt::UserRole).toString()=="form"&&(*it)->text(0)=="Inherited lookup wizard"){entry=*it;break;}
         assert(entry);explorer->setCurrentItem(entry);explorer->scrollToItem(entry);const auto position=explorer->visualItemRect(entry).center();
@@ -5754,8 +5757,10 @@ void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
                     auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-document-field-dialog");
                     auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");int row=-1;
                     for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="Choice")row=i;
-                    assert(row>=0&&grid->columnCount()==9);auto* lookup=qobject_cast<QComboBox*>(grid->cellWidget(row,8));assert(lookup&&lookup->findData(mode)>=0);
-                    lookup->setCurrentIndex(lookup->findData(mode));dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok)->click();
+                    assert(row>=0&&grid->columnCount()==10);auto* lookup=qobject_cast<QComboBox*>(grid->cellWidget(row,8));assert(lookup&&lookup->findData(mode)>=0);
+                    lookup->setCurrentIndex(lookup->findData(mode));int amountRow=-1;for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="Amount")amountRow=i;assert(amountRow>=0);
+                    auto* precision=qobject_cast<QComboBox*>(grid->cellWidget(amountRow,9));assert(precision&&precision->isEnabled()&&precision->currentData()==3);if(requested>=0)precision->setCurrentIndex(precision->findData(requested));
+                    dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok)->click();
                 });editor->findChild<QPushButton*>("native-form-field-properties")->click();
                 editor->findChild<QPushButton*>("native-form-save")->click();
             });menu->setActiveAction(design);QTest::keyClick(menu,Qt::Key_Return);
@@ -5764,10 +5769,10 @@ void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
         QSqlQuery read(db);assert(read.exec("SELECT definition FROM _la_objects WHERE kind='form' AND name='Inherited lookup wizard'")&&read.next());
         const auto result=QJsonDocument::fromJson(read.value(0).toByteArray()).object();read.finish();return result;
     };
-    const auto plain=changeMode("text");assert(!plain.contains("field_lookups"));
+    const auto plain=changeMode("text");assert(!plain.contains("field_lookups"));assert(plain.value("field_decimal_places").toObject().value("amount")==3);
     auto changed=config;changed.insert("rowsource","SELECT ID,Label FROM WizardLookupOptions ORDER BY ID DESC");
     updateNativeFieldLookup(db,"WizardLookupRows","Choice",changed);
-    const auto refreshed=changeMode("inherit");assert(refreshed.value("field_lookups").toObject().value("choice").toObject()==changed);
+    const auto refreshed=changeMode("inherit",2);assert(refreshed.value("field_lookups").toObject().value("choice").toObject()==changed&&refreshed.value("field_decimal_places").toObject().value("amount")==2);
 }
 
 int main(int argc,char** argv) {
