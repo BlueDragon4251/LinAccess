@@ -27,6 +27,7 @@ public:
     void saveRecord() override;
     void maximizeForm() override;
     int compareStrings(std::string_view,std::string_view,VbaCompareMode) override;
+    std::string mapStringCase(std::string_view,bool) override;
     bool isNumericText(std::string_view) override;
     std::optional<double> localizedArithmeticNumber(std::string_view) override;
     VbaValue calendarName(bool,int,bool,int) override;

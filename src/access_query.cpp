@@ -4540,6 +4540,16 @@ QVector<QPair<QString,QString>> savedMakeTableOrigins(QSqlDatabase db,const QVec
 // input is admitted for projects with a layered, already-installed query.
 struct SavedNumericTypes {QString name,source,sourceHash;QStringList columns;QVector<QString> types;QVector<QPair<QString,QString>> origins;};
 std::optional<SavedNumericTypes> savedNumericTypes(QSqlDatabase db,const QString& requested,bool allowLayer) {
+    // Older Bridge/import fixtures have a source-only catalog without
+    // status, format or origin hashes. The supplemental proof is optional;
+    // these schemas must keep the existing executable SELECT INTO path.
+    QSqlQuery catalog(db);
+    if(!catalog.exec("PRAGMA main.table_info('_la_access_artifacts')"))failAccessQuery(catalog);
+    QSet<QString> columns;
+    while(catalog.next())columns.insert(catalog.value(1).toString().toCaseFolded());
+    if(catalog.lastError().isValid())failAccessQuery(catalog);catalog.finish();
+    for(const auto* required:{"id","name","kind","status","format","source_sha256","source_bytes"})
+        if(!columns.contains(required))return {};
     QString canonical;bool owned=false;
     const auto source=accessQuerySource(db,requested,&canonical,&owned);
     if(owned||canonical.isEmpty()||!verifiedQueryView(db,canonical))return {};

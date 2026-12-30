@@ -2518,8 +2518,18 @@ End Function
     assert(cases->item("upper").text=="TRUE" && cases->item("lower").text=="true" && cases->item("reversed").text=="eurT");
     assert(cases->item("position").asNumber()==7 && cases->item("position").numericType==linaccess::VbaValue::NumericType::Long && cases->item("typedPosition").asNumber()==2 && cases->item("folded").asNumber()==4);
     for(const auto* name:{"noLower","noUpper","noPosition"}) assert(cases->item(name).kind==linaccess::VbaValue::Kind::Null);cases->member("Close",{});
+    const auto unicodeCases=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT UCase$('äöü éñ 😀') AS upper,LCase('ÄÖÜ ÉÑ ПРИВЕТ') AS lower,UCase('ä' & Chr(0) & 'ö') AS embedded,LCase('ß') AS unchanged,UCase(NULL) AS nullCase")}).object;
+    assert(unicodeCases->item("upper").asText()=="ÄÖÜ ÉÑ 😀"&&unicodeCases->item("lower").asText()=="äöü éñ привет"&&unicodeCases->item("embedded").asText()==std::string("Ä\0Ö",5)&&unicodeCases->item("unchanged").asText()=="ß"&&unicodeCases->item("nullCase").kind==linaccess::VbaValue::Kind::Null);unicodeCases->member("Close",{});
+    const auto foldedRow=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT id,label,LCase(UCase(label)) AS normalized FROM unicode_search WHERE UCase(label)='ÄBCÄ'")}).object;
+    assert(foldedRow->item("id").asNumber()==1&&foldedRow->item("label").asText()=="Äbcä"&&foldedRow->item("normalized").asText()=="äbcä");foldedRow->member("MoveNext",{});assert(foldedRow->member("EOF",{}).boolean);foldedRow->member("Close",{});
+    // Stored native VBA module functions use their own checked SQL host.
+    store("UnicodeCaseScope","Public Function NativeUnicodeCase(ByVal sourceText As String) As String\nNativeUnicodeCase=UCase$(sourceText) & LCase$(sourceText)\nEnd Function\n");
+    linaccess::installJetSqlFunctions(db);
+    const auto moduleCase=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT NativeUnicodeCase(label) AS changed FROM unicode_search WHERE id=1")}).object;
+    assert(moduleCase->item("changed").asText()=="ÄBCÄäbcä");moduleCase->member("Close",{});
+    assert(sql.exec("DELETE FROM main._la_access_artifacts WHERE kind='vba' AND name='UnicodeCaseScope'"));sql.finish();
     const auto exactCase=database->member("OpenRecordset",{linaccess::VbaValue::string("SELECT LCase(money) AS exact FROM string_keys WHERE id=3")}).object;assert(exactCase->item("exact").text=="549755813887.9999");exactCase->member("Close",{});
-    for(const auto& failure:std::vector<std::pair<std::string,int>>{{"SELECT StrReverse(NULL)",94},{"SELECT UCase$(NULL)",94},{"SELECT LCase$(NULL)",94},{"SELECT UCase('ä')",3251},{"SELECT InStrRev('x','x',0)",5}}) {
+    for(const auto& failure:std::vector<std::pair<std::string,int>>{{"SELECT StrReverse(NULL)",94},{"SELECT UCase$(NULL)",94},{"SELECT LCase$(NULL)",94},{"SELECT UCase('ß')",3251},{"SELECT LCase('İ')",3251},{"SELECT UCase('ς')",3251},{"SELECT InStrRev('x','x',0)",5}}) {
         int error=0;try{(void)database->member("OpenRecordset",{linaccess::VbaValue::string(failure.first)});}catch(const linaccess::VbaRuntimeError& actual){error=actual.number;}
         if(error!=failure.second) std::cerr<<"Native case/reverse adapter error: "<<failure.first<<" actual="<<error<<" expected="<<failure.second<<'\n';assert(error==failure.second);
     }
@@ -6414,6 +6424,22 @@ void testImportedComputedMakeTableTypes() {
     assert(q.exec("UPDATE _la_access_artifacts SET source_sha256='"+otherOrigin+"' WHERE name='SourceLayer'"));
     run("SELECT Price,Total INTO OtherArchiveCopy FROM FinalLayer");
     assert(types("OtherArchiveCopy").value("price")!="CURRENCY_TICKS");
+
+    // Source-only legacy catalog (same shape as the historical query
+    // corpus) must not be rejected by optional imported-metadata proof.
+    auto legacy=QSqlDatabase::addDatabase("QSQLITE","computed-legacy-make-table");legacy.setDatabaseName(":memory:");assert(legacy.open());
+    auto legacyDao=makeDaoDatabase(legacy);QSqlQuery old(legacy);
+    assert(old.exec("CREATE TABLE NumericSource (ID INTEGER4, Amount DOUBLE, Flag BOOLEAN)"));
+    assert(old.exec("INSERT INTO NumericSource VALUES(1,12.3456,0),(2,2.5,-1)"));
+    assert(old.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));
+    for(const auto& [name,source]:std::vector<std::pair<QString,QByteArray>>{{"SourceLayer",first},{"FinalLayer",second}}) {
+        assert(old.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('query',?,?)"));
+        old.addBindValue(name);old.addBindValue(source);assert(old.exec());old.finish();
+    }
+    legacyDao->member("Execute",{VbaValue::string("SELECT Price,Total INTO LegacyComputedCopy FROM FinalLayer")});
+    assert(sqliteColumnTypes(legacy,"LegacyComputedCopy").value("price")!="CURRENCY_TICKS");
+    assert(old.exec("SELECT Price,Total FROM LegacyComputedCopy ORDER BY Price DESC")&&old.next()&&old.value(0).toDouble()==12.3456&&old.value(1).toDouble()==12.3456);
+    assert(old.next()&&old.value(0).toDouble()==-2.5&&old.value(1).toDouble()==-2.5&&!old.next());old.finish();
 }
 
 void testProvenImportedQueryDefType() {

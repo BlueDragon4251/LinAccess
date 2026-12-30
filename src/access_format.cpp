@@ -296,6 +296,33 @@ std::optional<double> accessLocalizedArithmeticNumber(std::string_view text) {
     const auto number=locale.toDouble(value,&valid);
     return valid && std::isfinite(number) ? std::optional<double>(number) : std::nullopt;
 }
+// Native case mapping deliberately admits stable one-to-one reversible
+// Unicode pairs and unchanged characters. Length-changing/contextual or
+// non-reversible mappings need an actual Windows locale reference.
+std::string accessMappedCase(std::string_view text,bool upper) {
+    // Preserve the cheap, identical ASCII path for common query workloads.
+    if(std::all_of(text.begin(),text.end(),[](unsigned char value){return value<128;})) {
+        auto result=std::string(text);
+        for(auto& ch:result) {
+            if(upper&&ch>='a'&&ch<='z')ch-=('a'-'A');
+            else if(!upper&&ch>='A'&&ch<='Z')ch+=('a'-'A');
+        }
+        return result;
+    }
+    (void)vbaStringCodeUnits(text);
+    const auto input=QString::fromUtf8(text.data(),text.size());
+    const auto mapped=upper?input.toUpper():input.toLower();
+    const auto before=input.toUcs4(),after=mapped.toUcs4();
+    if(before.size()!=after.size())throw VbaRuntimeError(3251,"Expanded case mapping requires a Windows locale adapter");
+    for(qsizetype i=0;i<before.size();++i) {
+        const auto code=static_cast<char32_t>(before[i]),changed=static_cast<char32_t>(after[i]);
+        const auto simple=upper?QChar::toUpper(code):QChar::toLower(code);
+        if(changed!=simple)throw VbaRuntimeError(3251,"Contextual case mapping requires a Windows locale adapter");
+        if(changed!=code&&(upper?QChar::toLower(changed):QChar::toUpper(changed))!=code)
+            throw VbaRuntimeError(3251,"Non-reversible case mapping requires a Windows locale adapter");
+    }
+    return mapped.toUtf8().toStdString();
+}
 bool isAccessNumericText(std::string_view text) {if(text.size()>4096) return false;const auto string=QString::fromUtf8(text.data(),text.size());if(!string.isValidUtf16() || string.contains(QChar(0))) return false;bool valid=false;const auto number=QLocale().toDouble(string,&valid);return valid && std::isfinite(number);}
 VbaValue formatAccessNumericValue(const VbaValue& input,bool currency,const VbaNumericFormatOptions& options) {
     const auto value=scalarVbaValue(input);if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Numeric format: invalid use of Null");const QLocale locale;const auto digits=options.digits.value_or(currency ? currencyStyle(locale).digits : 2);

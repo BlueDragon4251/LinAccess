@@ -26,6 +26,10 @@ target is 3 January 2027, not a promise of complete compatibility by that date.
   actual user-facing GUI and output are exercised, with any remaining reference
   comparison or original-source limitations explicit.
 
+A separate [test-copy readiness note](ACCESS_2003_TEST_PREVIEW.md) keeps
+verified working paths and known original-application failure boundaries
+distinct for a later preview handoff. It is not a release authorization.
+
 ## Fixed catalogue scope and work order
 
 `FIXED_WORK_CATALOG.md` remains the immutable set of 456 requirement IDs. Its

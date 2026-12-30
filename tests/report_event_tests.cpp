@@ -63,6 +63,55 @@
 
 void testOpenReport();
 
+void testUnicodePrintCase(QSqlDatabase db) {
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE native_print_case_rows(id INTEGER PRIMARY KEY,marker TEXT,label TEXT)"));
+    assert(query.exec("INSERT INTO native_print_case_rows VALUES(1,'CASE_KEEP_FIRST','a'),(2,'CASE_SKIP_ACCENT','ä'),(3,'CASE_KEEP_LAST','ö')"));query.finish();
+    const QByteArray layout=R"REPORT(Begin Report
+RecordSource ="SELECT id,marker,label FROM native_print_case_rows ORDER BY id"
+Width =5000
+Begin Section
+Name ="SalesDetail"
+Height =900
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="Marker"
+ControlSource ="marker"
+Width =3700
+Height =300
+End
+Begin TextBox
+Name ="CaseLabel"
+ControlSource ="label"
+Left =3800
+Width =1000
+Height =300
+End
+End
+End
+)REPORT";
+    const QByteArray code=R"VBA(Option Explicit
+Private Sub SalesDetail_Print(Cancel As Integer, PrintCount As Integer)
+If UCase(Me!CaseLabel) = "Ä" Then Cancel = True
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());const auto target=output.filePath("unicode-case-print.pdf");
+    AccessFormPreview report("Unicode Print callback",layout,code,db);assert(report.hasDataSource());
+    const auto generated=report.exportReportPdf(target);
+    if(!generated)std::cerr<<"Unicode Print case error: "<<report.property("la_report_output_error").toString().toStdString()<<"\n";
+    assert(generated);
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()){
+        QProcess reader;reader.start(textTool,{"-layout",target,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+        const auto text=QString::fromUtf8(reader.readAllStandardOutput());
+        assert(text.contains("CASE_KEEP_FIRST")&&!text.contains("CASE_SKIP_ACCENT")&&text.contains("CASE_KEEP_LAST"));
+    }
+    assert(query.exec("SELECT marker,label FROM native_print_case_rows ORDER BY id")&&query.next()&&query.value(0).toString()=="CASE_KEEP_FIRST"&&query.value(1).toString()=="a");
+    assert(query.next()&&query.value(0).toString()=="CASE_SKIP_ACCENT"&&query.value(1).toString()=="ä");
+    assert(query.next()&&query.value(0).toString()=="CASE_KEEP_LAST"&&query.value(1).toString()=="ö"&&!query.next());query.finish();
+    assert(report.close());
+}
+
 void testReportEvents() {
     testOpenReport();
     auto db = QSqlDatabase::addDatabase("QSQLITE","report-event-tests");
@@ -74,6 +123,7 @@ void testReportEvents() {
     assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));
     query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('query','ranked',?)");
     query.addBindValue(QByteArray("SELECT TOP 1 id,name FROM records ORDER BY id")); assert(query.exec()); query.finish();
+    testUnicodePrintCase(db);
     {
         // Real report edge geometry: the Access line begins exactly at the
         // end of a section; the line may not acquire the 14px form hitbox.

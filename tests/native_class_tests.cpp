@@ -62,6 +62,57 @@ void exerciseNativeClasses(MainWindow& window,QSqlDatabase db) {using namespace 
     sql.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES('class','NativeDefault',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba",QString::fromStdString(nativeDefaultClassFixture)}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
     {NativeStandardModuleHost defaultHost(&window,db,[]{});const auto probe=executeVbaProcedure(nativeDefaultClassConsumer,"DefaultClassProbe",defaultHost);if(probe.status!=VbaExecutionStatus::Completed) std::cerr<<"Project default class: "<<probe.explanation<<" line "<<probe.line<<" error "<<probe.errorNumber<<"\n";assert(probe.status==VbaExecutionStatus::Completed && probe.typedReturnValue->number==1058);}
     const auto storeAutomatic=[&](const QString& kind,const QString& name,const std::string& source) {sql.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES(?,?,?)");sql.addBindValue(kind);sql.addBindValue(name);sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba",QString::fromStdString(source)}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();};
+    {
+        const auto caseClass=std::string(R"VBA(VERSION 1.0 CLASS
+Attribute VB_Name = "NativeCaseHelper"
+Option Explicit
+Public Function Upper(ByVal value As String) As String
+Upper=UCase$(value)
+End Function
+Public Function Price() As Currency
+Price=CCur("7,5"*2)
+End Function
+)VBA");
+        storeAutomatic("class","NativeCaseHelper",caseClass);
+        NativeStandardModuleHost caseHost(&window,db,[]{});
+        const QLocale previous;QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+        auto helper=evaluateVbaObjectExpression("New NativeCaseHelper",caseHost,{}).object;
+        assert(helper&&helper->member("Upper",{VbaValue::string("äöü")}).asText()=="ÄÖÜ"&&helper->member("Price",{}).currencyUnits==150000);
+        std::vector<VbaValue> caseArgs{VbaValue::string("ÄÖÜ")};
+        const auto outcome=executeVbaProcedureWithArguments("Function NativeLower(ByVal value As String) As String\nNativeLower=StrConv(value,vbLowerCase)\nEnd Function","NativeLower",caseHost,caseArgs);
+        assert(outcome.status==VbaExecutionStatus::Completed&&outcome.typedReturnValue->asText()=="äöü");
+        const QByteArray caseLayout=R"FORM(Begin Form
+Width =4000
+Begin Section
+Height =1200
+Begin TextBox
+Name ="InputValue"
+Width =1800
+Height =300
+End
+Begin TextBox
+Name ="UpperValue"
+ControlSource ="=UCase([InputValue])"
+Top =400
+Width =1800
+Height =300
+End
+Begin TextBox
+Name ="LowerValue"
+ControlSource ="=LCase([InputValue])"
+Top =800
+Width =1800
+Height =300
+End
+End
+End
+)FORM";
+        AccessFormPreview caseForm("Native Unicode case",caseLayout,{},db,&window);auto form=makePreviewFormObject(caseForm);
+        form->assignItem("InputValue",VbaValue::string("ÄbCöü😀"));
+        assert(form->item("UpperValue").asText()=="ÄBCÖÜ😀"&&form->item("LowerValue").asText()=="äbcöü😀");
+        assert(caseForm.close());helper.reset();QLocale::setDefault(previous);
+        assert(sql.exec("DELETE FROM main._la_objects WHERE kind='class' AND name='NativeCaseHelper'"));sql.finish();
+    }
     storeAutomatic("class","AutoTracked",automaticClassFixture);storeAutomatic("module","AutomaticState",automaticClassState);
     {NativeStandardModuleHost automaticHost(&window,db,[]{});const auto invoke=[&](const char* name){const auto outcome=executeVbaProcedure(automaticClassConsumer,name,automaticHost);if(outcome.status!=VbaExecutionStatus::Completed) std::cerr<<"Project automatic "<<name<<": "<<outcome.explanation<<" line "<<outcome.line<<" error "<<outcome.errorNumber<<"\n";assert(outcome.status==VbaExecutionStatus::Completed);return outcome.typedReturnValue ? *outcome.typedReturnValue : VbaValue::empty();};assert(invoke("AutoLocalProbe").text=="0:0:1:1:2:3");assert(invoke("AutoStaticProbe").number==2 && invoke("AutoStaticProbe").number==3);assert(invoke("AutoModuleProbe").number==5 && invoke("AutoModuleProbe").number==5);invoke("ResetAutomaticModule");assert(invoke("AutoModuleProbe").number==6 && invoke("AutoDefaultProbe").number==11 && invoke("AutoOwnedProbe").boolean);
         AccessFormPreview automaticForm("Automatic field",QByteArray("Begin Form\nEnd\n"),QByteArray("Public held As New AutoTracked\n"),db,&window);auto facade=makePreviewFormObject(automaticForm);const auto one=facade->member("held",{}).object;assert(one && facade->member("held",{}).object==one);facade->assignObject("held",VbaValue::reference(nullptr));const auto two=facade->member("held",{}).object;assert(two && two!=one && two->member("Serial",{}).number==one->member("Serial",{}).number+1);

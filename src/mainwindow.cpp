@@ -2971,6 +2971,7 @@ void MainWindow::showAccessArtifact(int id) {
                 void saveRecord() override {
                     throw std::runtime_error("DoCmd benötigt einen geöffneten Formularkontext");
                 }
+                std::string mapStringCase(std::string_view text,bool upper) override {return linaccess::accessMappedCase(text,upper);}
                 linaccess::VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return linaccess::accessCalendarName(month,number,abbreviated,firstDay);}
                 linaccess::VbaValue formatValue(const linaccess::VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {
                     return linaccess::formatAccessValue(value,mask,stringResult,firstDay,firstWeek);

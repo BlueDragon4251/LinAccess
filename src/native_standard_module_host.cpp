@@ -63,6 +63,7 @@ int NativeStandardModuleHost::compareStrings(std::string_view a,std::string_view
         if(mode==VbaCompareMode::Binary) return VbaHost::compareStrings(a,b,mode);
         return QString::compare(QString::fromUtf8(a.data(),a.size()),QString::fromUtf8(b.data(),b.size()),Qt::CaseInsensitive);
     }
+std::string NativeStandardModuleHost::mapStringCase(std::string_view text,bool upper){return accessMappedCase(text,upper);}
 bool NativeStandardModuleHost::isNumericText(std::string_view text){return isAccessNumericText(text);}
 std::optional<double> NativeStandardModuleHost::localizedArithmeticNumber(std::string_view text){return accessLocalizedArithmeticNumber(text);}
 VbaValue NativeStandardModuleHost::calendarName(bool month,int number,bool abbreviated,int firstDay){check();return accessCalendarName(month,number,abbreviated,firstDay);}

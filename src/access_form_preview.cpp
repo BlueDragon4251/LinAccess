@@ -1850,6 +1850,7 @@ public:
     std::shared_ptr<linaccess::VbaObject> currentForm() override { requireInstance(); return makePreviewFormObject(preview_); }
     std::shared_ptr<linaccess::VbaObject> reportsCollection() override { return documentCollection(true); }
     std::shared_ptr<linaccess::VbaObject> formsCollection() override { return documentCollection(false); }
+    std::string mapStringCase(std::string_view text,bool upper) override {return linaccess::accessMappedCase(text,upper);}
     bool isNumericText(std::string_view text) override {return linaccess::isAccessNumericText(text);}
     std::optional<double> localizedArithmeticNumber(std::string_view text) override {return linaccess::accessLocalizedArithmeticNumber(text);}
     linaccess::VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return linaccess::accessCalendarName(month,number,abbreviated,firstDay);}

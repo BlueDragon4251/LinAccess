@@ -277,6 +277,7 @@ public:
         (void)vbaStringCodeUnits(left);(void)vbaStringCodeUnits(right);
         return QString::compare(QString::fromUtf8(left.data(),left.size()),QString::fromUtf8(right.data(),right.size()),Qt::CaseInsensitive);
     }
+    std::string mapStringCase(std::string_view text,bool upper) override {return accessMappedCase(text,upper);}
     bool isNumericText(std::string_view text) override {return isAccessNumericText(text);}
     VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);}
     VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return accessCalendarName(month,number,abbreviated,firstDay);}

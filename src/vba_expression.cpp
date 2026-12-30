@@ -2614,6 +2614,11 @@ private:
                 if(conversion<1 || conversion>3) throw error("StrConv supports native upper/lower/proper case only",3251);
                 if(value.kind!=VbaValue::Kind::Text && value.kind!=VbaValue::Kind::Empty) throw error("StrConv requires a proven native text value",3251);
                 auto text=value.asText();(void)utf16String(text);
+                if(conversion==1||conversion==2) {
+                    auto mapped=host_->mapStringCase(text,conversion==1);
+                    (void)utf16String(mapped);
+                    return VbaValue::string(std::move(mapped));
+                }
                 bool initial=true;
                 for(auto& ch:text) {
                     if(static_cast<unsigned char>(ch)>127) throw error("StrConv non-ASCII conversion requires a Windows locale adapter",3251);
@@ -2634,13 +2639,9 @@ private:
                     return {};
                 }
                 auto text=value.asText(); (void)utf16String(text);
-                const bool upper=word.starts_with("ucase");
-                for(auto& ch:text) {
-                    if(static_cast<unsigned char>(ch)>127) throw error("Non-ASCII case conversion requires a Windows locale adapter",3251);
-                    if(upper && ch>='a' && ch<='z') ch-=('a'-'A');
-                    else if(!upper && ch>='A' && ch<='Z') ch+=('a'-'A');
-                }
-                return VbaValue::string(std::move(text));
+                auto mapped=host_->mapStringCase(text,word.starts_with("ucase"));
+                (void)utf16String(mapped);
+                return VbaValue::string(std::move(mapped));
             }
             if(word=="val") {
                 if(!host_) return {};
@@ -2963,6 +2964,15 @@ int VbaHost::compareStrings(std::string_view left,std::string_view right,VbaComp
     const auto nonAscii=[](std::string_view text) { return std::any_of(text.begin(),text.end(),[](unsigned char ch) { return ch>=128; }); };
     if (nonAscii(a) || nonAscii(b)) throw VbaRuntimeError(3251,"Non-ASCII text comparison requires a locale-aware host");
     return a.compare(b);
+}
+std::string VbaHost::mapStringCase(std::string_view text,bool upper) {
+    (void)utf16String(text);auto result=std::string(text);
+    for(auto& ch:result) {
+        if(static_cast<unsigned char>(ch)>127) throw error("Non-ASCII case conversion requires a Windows locale adapter",3251);
+        if(upper && ch>='a' && ch<='z') ch-=('a'-'A');
+        else if(!upper && ch>='A' && ch<='Z') ch+=('a'-'A');
+    }
+    return result;
 }
 std::size_t vbaStringCodeUnits(std::string_view text) { return utf16String(text).size(); }
 VbaValue scalarVbaValue(VbaValue value) { return scalarObjectValue(std::move(value)); }

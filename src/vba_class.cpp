@@ -101,6 +101,8 @@ public:
     bool canConstructClass(std::string_view name) override {return services_->canConstructClass(name);}
     std::shared_ptr<VbaObject> constructClass(std::string_view name) override {return services_->constructClass(name);}
     int compareStrings(std::string_view a,std::string_view b,VbaCompareMode mode) override {return services_->compareStrings(a,b,mode);}
+    std::string mapStringCase(std::string_view text,bool upper) override {return services_->mapStringCase(text,upper);}
+    std::optional<double> localizedArithmeticNumber(std::string_view text) override {return services_->localizedArithmeticNumber(text);}
     VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return services_->calendarName(month,number,abbreviated,firstDay);}
     VbaValue formatValue(const VbaValue& value,std::string_view mask,bool string,int firstDay,int firstWeek) override {return services_->formatValue(value,mask,string,firstDay,firstWeek);}
     VbaValue formatNumericValue(const VbaValue& value,bool currency,const VbaNumericFormatOptions& options) override {return services_->formatNumericValue(value,currency,options);}

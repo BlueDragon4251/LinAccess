@@ -388,7 +388,10 @@ ordinary DOUBLE, not Currency ticks, Decimal, text or an arbitrary unknown
 unit. The projected outer fields must be explicit direct fields or a sole
 wildcard. Metadata field labels and order must match the complete verified
 source output; unavailable, partial, contradictory or stale metadata does
-not supply a type. No type is based on the first observed row.
+not supply a type. A legacy source-only catalog without the later
+status, format or origin-hash columns also retains its existing executable
+path; optional type proof must never be treated as a required schema
+migration. No type is based on the first observed row.
 
 For an eligible computed field the unchanged SELECT is wrapped with the
 existing checked conversion to Currency ticks or Double. New Currency

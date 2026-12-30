@@ -8,8 +8,12 @@ NUL, TAB, LF, VT, FF, CR and ASCII space; punctuation inside a word is retained.
 Scalar native object defaults are read once. No host/symbol/result cache is added.
 
 This is an explicitly bounded native function, not complete StrConv parity.
-Non-ASCII/codepage/East-Asian conversion, explicit LCID, non-text and Null source
-contracts refuse3251 rather than claiming unobserved Windows behavior. Null
+The native Qt hosts also support bounded reversible one-to-one Unicode
+pairs for upper/lower modes, through the same provider as UCase/LCase.
+The standalone core remains ASCII-only; proper-case, contextual/expanded
+case mappings, codepage/East-Asian conversion, explicit LCID, non-text and
+Null source contracts outside that scope refuse 3251 rather than claiming
+unobserved Windows behavior. Null
 conversion/LCID uses the existing checked numeric argument coercion. Source
 business values are not substituted. All six native evaluator hosts can use the
 shared function; this does not register a separate Jet SQL builtin.

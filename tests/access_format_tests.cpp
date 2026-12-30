@@ -58,6 +58,7 @@ int main(int argc,char** argv) {
         void setField(std::string_view,std::optional<std::string>) override {throw VbaRuntimeError(3251,"No field in formatting test");}
         void message(std::string_view) override {throw VbaRuntimeError(3251,"No dialog in formatting test");}
         void saveRecord() override {throw VbaRuntimeError(3251,"No record in formatting test");}
+        std::string mapStringCase(std::string_view text,bool upper) override {return accessMappedCase(text,upper);}
         std::optional<double> localizedArithmeticNumber(std::string_view text) override {
             return accessLocalizedArithmeticNumber(text);
         }
@@ -93,6 +94,21 @@ int main(int argc,char** argv) {
         assert(eval(R"("7.5"*2)").asNumber()==15);
     }
     QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
+
+    // The native provider admits reversible one-to-one mappings, while
+    // leaving String/Null rules, proper case and explicit LCID restrictions.
+    assert(eval(R"(UCase$("äöü éñ 😀"))").asText()=="ÄÖÜ ÉÑ 😀");
+    assert(eval(R"(LCase("ÄÖÜ ÉÑ ПРИВЕТ"))").asText()=="äöü éñ привет");
+    assert(eval(R"(StrConv("äöü",vbUpperCase))").asText()=="ÄÖÜ");
+    assert(eval(R"(StrConv("ÄÖÜ",vbLowerCase))").asText()=="äöü");
+    assert(eval(R"(LCase("ß"))").asText()=="ß");
+    assert(eval(R"(UCase("ä" & Chr(0) & "ö"))").asText()==std::string("Ä\0Ö",5));
+    assert(eval("UCase(Null)").kind==VbaValue::Kind::Null);
+    for(const auto& [expression,wanted]:std::vector<std::pair<const char*,int>>{
+        {R"(UCase("ß"))",3251},{R"(LCase("İ"))",3251},{R"(UCase("ς"))",3251},
+        {R"(StrConv("ä",vbProperCase))",3251},{R"(StrConv("ä",vbUpperCase,1031))",3251},{"LCase$(Null)",94}}) {
+        int failure=0;try{(void)eval(expression);}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==wanted);
+    }
 
     assert(eval(R"(Format$(FirstWeekOfYear:=vbFirstFullWeek,Expression:=#1/12/2004#,Format:="w/ww",FirstDayOfWeek:=vbMonday))").asText()=="1/2");
     assert(eval(R"(VBA.Format(#1/12/2004#,"ww",vbMonday,vbFirstFourDays))").asText()=="3");
