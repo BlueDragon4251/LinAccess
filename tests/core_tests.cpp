@@ -630,6 +630,21 @@ End Function)VBA","TypedDefault",host,typedArg);
 ReturnedDefault=holder
 End Function)VBA","ReturnedDefault",host,typedArg);
     assert(returnedDefault.status==VbaExecutionStatus::Completed&&returnedDefault.typedReturnValue->asNumber()==42&&probe->reads==5);
+    const auto variantDefault=executeVbaProcedureWithArguments(R"VBA(Function VariantDefault(ByVal holder As Object) As Variant
+Dim stored As Variant
+stored=holder
+VariantDefault=stored
+End Function)VBA","VariantDefault",host,typedArg);
+    assert(variantDefault.status==VbaExecutionStatus::Completed&&variantDefault.typedReturnValue->kind==VbaValue::Kind::Number&&variantDefault.typedReturnValue->asNumber()==42&&probe->reads==6);
+    const auto indexedDefault=executeVbaProcedureWithArguments(R"VBA(Function IndexedDefault(ByVal holder As Object) As Long
+Dim values(0 To 1) As Variant, bytes(0 To 0) As Byte
+values(0)=holder
+Set values(1)=holder
+bytes(0)=holder
+If Not (values(1) Is holder) Then Err.Raise 5
+IndexedDefault=values(0)+bytes(0)
+End Function)VBA","IndexedDefault",host,typedArg);
+    assert(indexedDefault.status==VbaExecutionStatus::Completed&&indexedDefault.typedReturnValue->asNumber()==84&&probe->reads==8);
     const auto converted=executeVbaProcedure(R"VBA(Function ConvertWords() As String
 Dim value As String
 value="hELLO wORLD"

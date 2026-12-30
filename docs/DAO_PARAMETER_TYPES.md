@@ -70,3 +70,14 @@ result) now resolves that scalar default once before the ordinary
 checked assignment. Set, object destinations, Variant and whole-array
 assignment retain their previous paths. A separate core getter-count
 test checks both a typed local and a typed return.
+
+Ordinary Variant destinations now also capture a supported source default
+as a scalar snapshot during Let. Indexed assignments to ordinary
+Variant/typed/Byte array cells and to supported native default-member
+destinations use the same source-value rule; explicit Set remains an
+object reference assignment. An existing Variant destination or Variant
+array cell holding an object reference retains its previous separate
+path pending the destination-default semantics. Whole arrays remain
+arrays. Tests include actual saved DAO parameter Property.Value snapshots
+before changing the parameter and a separate Variant/Byte array witness
+with explicit object identity retained by Set.

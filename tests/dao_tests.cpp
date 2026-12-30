@@ -1638,6 +1638,22 @@ End Function)VBA","ViaProperties",host);
     if(vba.status!=VbaExecutionStatus::Completed)std::cerr<<"DAO property VBA error "<<vba.errorNumber<<" line "<<vba.line<<": "<<vba.explanation<<'\n';
     assert(vba.status==VbaExecutionStatus::Completed&&vba.typedReturnValue->asNumber()==1);
     assert(sql.exec("SELECT value FROM props_rows WHERE id=2")&&sql.next()&&sql.value(0).toInt()==55);sql.finish();
+    const auto captured=executeVbaProcedure(R"VBA(Function CaptureProperty() As Long
+Dim q As DAO.QueryDef
+Dim p As DAO.Parameter
+Dim old As Variant
+Dim capturedValues(0 To 0) As Variant
+Set q=CurrentDb.QueryDefs("Property action")
+Set p=q.Parameters("p")
+p.Value=55
+old=p.Properties("Value")
+capturedValues(0)=p.Properties("Value")
+p.Value=75
+q.Parameters("p")=p.Properties("Value")
+CaptureProperty=old+capturedValues(0)+p.Value
+End Function)VBA","CaptureProperty",host);
+    if(captured.status!=VbaExecutionStatus::Completed)std::cerr<<"DAO captured property error "<<captured.errorNumber<<" line "<<captured.line<<": "<<captured.explanation<<'\n';
+    assert(captured.status==VbaExecutionStatus::Completed&&captured.typedReturnValue->asNumber()==185);
     query->assignIndexedMember("Properties",{VbaValue::string("SQL")},VbaValue::string("SELECT value FROM props_rows WHERE id=2"));
     assert(queryType->scalarValue().asNumber()==0&&sqlProperty->scalarValue().asText()=="SELECT value FROM props_rows WHERE id=2");
     error([&]{pValue->scalarValue();},3420);error([&]{pName->member("Name",{});},3420);

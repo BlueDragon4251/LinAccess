@@ -3511,13 +3511,15 @@ static VbaExecutionResult executeProcedureImpl(std::string_view module,
                         indices.push_back(value);names.push_back(argument.name);
                     }
                     if(named) bindNamedPropertyIndices(*shape,indices,names,indexReferences);
-                    const auto value = reference ? *assignedObject : evaluate(instruction.expression);
+                    auto value = reference ? *assignedObject : evaluate(instruction.expression);
                     if(reference) {
                         if(value.kind!=VbaValue::Kind::Object) throw VbaRuntimeError(13,"Set requires an object reference");
                         if(instruction.argument[pos]=='!') throw VbaRuntimeError(3251,"Bang object assignment is unsupported");
                         if(indexed) object.object->assignIndexedObject(name,indices,value);else object.object->assignObject(name,value);
                         break;
                     }
+                    if(indexed&&value.kind==VbaValue::Kind::Object&&value.object&&value.object->hasScalarDefault()&&!isVbaArray(value))
+                        value=scalarVbaValue(std::move(value));
                     if(indexed && value.kind==VbaValue::Kind::Object) throw VbaRuntimeError(3251,"Indexed object property writes require supported Set syntax");
                     if(indexed) object.object->assignIndexedMember(name,indices,value);
                     else if (instruction.argument[pos] == '!') object.object->assignItem(name,value);
@@ -3672,8 +3674,12 @@ static VbaExecutionResult executeProcedureImpl(std::string_view module,
                         indices.push_back(objectTarget ? value : coerceVbaModuleValue(scalarVbaValue(value),"long"));names.push_back(argument.name);
                     }
                     if(named) bindNamedPropertyIndices(*shape,indices,names,indexReferences);
-                    const auto value=object ? *assignedObject : evaluate(instruction.expression);
+                    auto value=object ? *assignedObject : evaluate(instruction.expression);
                     if(object && value.kind!=VbaValue::Kind::Object) throw VbaRuntimeError(13,"Set requires an object reference");
+                    // Let into an indexed native object's default member
+                    // consumes a supported source default, unlike Set.
+                    if(!object&&objectTarget&&value.kind==VbaValue::Kind::Object&&value.object&&value.object->hasScalarDefault()&&!isVbaArray(value))
+                        value=scalarVbaValue(std::move(value));
                     refreshAliases();
                     if(objectTarget) {
                         if(!object && value.kind==VbaValue::Kind::Object) throw VbaRuntimeError(3251,"Object default-member writes require Set or a scalar default");
@@ -3683,6 +3689,16 @@ static VbaExecutionResult executeProcedureImpl(std::string_view module,
                     if(found==locals.end()) throw VbaRuntimeError(13,"Array variable required");
                     if(object && (!isVbaArray(found->second) || (vbaArrayType(found->second)!=8204 && vbaArrayType(found->second)!=8201))) throw VbaRuntimeError(13,"Object references require a Variant or Object array");
                     if(!object && isVbaArray(found->second) && vbaArrayType(found->second)==8201) throw VbaRuntimeError(3251,"Object array default-member assignment is not implemented");
+                    if(!object&&isVbaArray(found->second)&&value.kind==VbaValue::Kind::Object&&value.object&&value.object->hasScalarDefault()&&!isVbaArray(value)) {
+                        const auto kind=vbaArrayType(found->second);
+                        const auto old=kind==8204?vbaArrayElement(found->second,indices):VbaValue{};
+                        // Do not reinterpret a Variant cell already holding
+                        // an object; its destination default needs its own
+                        // binding semantics. Ordinary Variant/Byte/typed
+                        // scalar cells keep only the actual source value.
+                        if(kind!=8204||old.kind!=VbaValue::Kind::Object||isVbaArray(old))
+                            value=scalarVbaValue(std::move(value));
+                    }
                     assignVariable(name,withVbaArrayElement(found->second,indices,value),true);
                 }
                 break;
@@ -3724,12 +3740,15 @@ static VbaExecutionResult executeProcedureImpl(std::string_view module,
                         target->assignDefaultMember({},scalarVbaValue(evaluate(instruction.expression)));
                     } else {
                         auto value=evaluate(instruction.expression);
-                        // A typed scalar Let, including a Function result,
-                        // reads the object's supported scalar default once.
-                        // Keep Set, object targets, Variant and whole arrays on
-                        // their established separate assignment paths.
+                        // Let into a scalar or ordinary Variant stores the
+                        // supported default as a value, not an object ref.
+                        // Keep Set, object targets, whole arrays, and Variant
+                        // destinations already holding objects separate.
                         const auto destinationType=variableType(name);
-                        if(!destinationType.empty()&&destinationType!="variant"&&!destinationType.ends_with("()")&&destinationType!="paramarray"
+                        const auto destination=locals.find(name);
+                        const bool variantDestination=destinationType.empty()||destinationType=="variant";
+                        const bool existingReference=variantDestination&&destination!=locals.end()&&destination->second.kind==VbaValue::Kind::Object&&!isVbaArray(destination->second);
+                        if(!existingReference&&!destinationType.ends_with("()")&&destinationType!="paramarray"
                             &&value.kind==VbaValue::Kind::Object&&value.object&&value.object->hasScalarDefault()&&!isVbaArray(value))
                             value=scalarVbaValue(std::move(value));
                         if(!locals.contains(name) && writeProperty(instruction.argument,VbaPropertyAccess::Let,{value})) break;
