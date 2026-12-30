@@ -66,7 +66,7 @@ bool AccessTableModel::rejectEdit(int number,const QString& message) {
 }
 bool AccessTableModel::reject(int number) { return rejectEdit(number,editMessage(number)); }
 bool AccessTableModel::refreshTypes() {
-    types_.clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();formats_.clear();lookupDefinitions_.clear();lookups_.clear();unavailableLookups_.clear();
+    types_.clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();formats_.clear();decimalPlaces_.clear();lookupDefinitions_.clear();lookups_.clear();unavailableLookups_.clear();
     generated_.clear();nativeOwnedFields_.clear();attachmentCounts_.clear();metadataError_=0;snapshotReadOnly_=false;
     try {
         if(const auto archive=aceAttachmentTableArchive(database(),tableName())) {
@@ -87,6 +87,10 @@ bool AccessTableModel::refreshTypes() {
             if(it.value().description) descriptions_.insert(it.key(),*it.value().description);
             if(it.value().format) formats_.insert(it.key(),*it.value().format);
             if(it.value().nativeOwned) nativeOwnedFields_.insert(it.key());
+            if(it.value().sourcePresentation && checkedDisplay(types_.value(it.key()))) {
+                const auto places=it.value().sourcePresentation->value("decimalplaces");
+                if(places.isDouble()) decimalPlaces_.insert(it.key(),places.toInt(-1));
+            }
             if(it.value().sourcePresentation && it.value().sourcePresentation->value("displaycontrol")==111 &&
                it.value().sourcePresentation->value("limittolist").isBool()) {
                 try {
@@ -565,11 +569,14 @@ QString AccessTableModel::formattedText(const QModelIndex& index) const {
     if(!index.isValid() || index.model()!=this || index.row()<0 || index.row()>=rowCount() || index.column()<0 || index.column()>=columnCount()) throw VbaRuntimeError(5,"Formatted cell index is invalid");
     if(metadataError_) throw VbaRuntimeError(metadataError_,"Formatted column metadata is unavailable");
     if(attachmentCounts_.contains(record().fieldName(index.column()).toCaseFolded())) return data(index,Qt::DisplayRole).toString();
-    const auto mask=formats_.value(record().fieldName(index.column()).toCaseFolded());
+    const auto field=record().fieldName(index.column()).toCaseFolded();
+    const auto mask=formats_.value(field);
     const auto raw=QSqlTableModel::data(index,Qt::EditRole);
     if(mask.isEmpty() || raw.isNull() || columnType(index.column()).contains("BOOL",Qt::CaseInsensitive)) return clipboardText(index);
     if((raw.metaType().id()==QMetaType::QByteArray && columnType(index.column())!="DECIMAL_EXACT") || columnType(index.column()).contains("BLOB",Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Binary cells have no text format");
-    return QString::fromStdString(formatAccessValue(qtFieldValue(raw,columnType(index.column())),mask.toUtf8().toStdString(),true).asText());
+    const auto value=qtFieldValue(raw,columnType(index.column()));const auto pattern=mask.toUtf8().toStdString();
+    if(decimalPlaces_.contains(field)) return QString::fromStdString(formatAccessTableNumber(value,pattern,decimalPlaces_.value(field)).asText());
+    return QString::fromStdString(formatAccessValue(value,pattern,true).asText());
 }
 QString AccessTableModel::clipboardText(const QModelIndex& index) const {
     if(!index.isValid() || index.model()!=this) throw VbaRuntimeError(5,"Clipboard cell index is invalid");

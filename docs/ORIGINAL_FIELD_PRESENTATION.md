@@ -184,3 +184,15 @@ field refusal, then real bound ComboBox entry and physical save. The
 main-window GUI test edits a previously created form via its Design
 context menu, chooses an ordinary TextBox and subsequently refreshes
 the lookup from the changed table configuration.
+
+### Numeric field display precision
+
+For an imported numeric table field with proven `DecimalPlaces` metadata,
+explicit 0–15 overrides the predefined Fixed, Standard, Currency, Percent
+and Scientific display precision. Auto (255) keeps the named format default.
+Blank and General Number formats keep their existing behavior; custom masks
+keep their declared digits. This changes presentation only, not the VBA
+`Format` function, SQL values, raw editor input, clipboard, or stored precision.
+The original Kassa Fixed/0 and General Number/0 fields are exercised against
+real imported rows. No full Access 11 regional formatting parity is claimed.
+See the [Access 2003 DecimalPlaces reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195835(v=office.11)).

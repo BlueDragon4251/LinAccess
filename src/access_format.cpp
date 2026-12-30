@@ -313,6 +313,20 @@ VbaValue formatAccessValue(const VbaValue& input,std::string_view mask,bool stri
     if(const auto numeric=customNumericText(value,pattern,locale)) return VbaValue::string(numeric->toUtf8().toStdString());
     return VbaValue::string(dateText(value,pattern,locale,firstDay,firstWeek).toUtf8().toStdString());
 }
+VbaValue formatAccessTableNumber(const VbaValue& value,std::string_view mask,int decimalPlaces) {
+    if(decimalPlaces==255) return formatAccessValue(value,mask,true);
+    if(decimalPlaces<0 || decimalPlaces>15) throw VbaRuntimeError(5,"Invalid table DecimalPlaces");
+    const auto named=QString::fromUtf8(mask.data(),mask.size()).trimmed().toCaseFolded();
+    const QLocale locale;
+    if(named=="scientific") return VbaValue::string(scientificText(value,QString(decimalPlaces,'0'),'E','+',2,locale).toUtf8().toStdString());
+    if(named=="percent") return VbaValue::string(numberText(value,1,decimalPlaces,decimalPlaces,false,true,false,false,true,locale).toUtf8().toStdString());
+    if(named=="currency" || named=="standard" || named=="fixed") {
+        VbaNumericFormatOptions options;options.digits=decimalPlaces;options.group=named!="fixed";
+        return formatAccessNumericValue(value,named=="currency",options);
+    }
+    // Blank, General Number and custom masks keep their existing semantics.
+    return formatAccessValue(value,mask,true);
+}
 VbaValue accessCalendarName(bool month,int number,bool abbreviated,int firstDay) {
     if(number<1 || number>(month ? 12 : 7) || firstDay<0 || firstDay>7) throw VbaRuntimeError(5,"Invalid calendar name settings");
     const QLocale locale;const auto style=abbreviated ? QLocale::ShortFormat : QLocale::LongFormat;

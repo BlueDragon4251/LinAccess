@@ -87,6 +87,7 @@ private:
     QVector<QPersistentModelIndex> rowAnchors(const QSet<int>& rows) const;
     QSet<int> anchoredRows(const QVector<QPersistentModelIndex>& anchors) const;
     QMap<QString,QString> types_,captions_,descriptions_,formats_;
+    QMap<QString,int> decimalPlaces_;
     QMap<QString,QJsonObject> lookupDefinitions_;
     QMap<QString,NativeTableLookup> lookups_;
     QSet<QString> unavailableLookups_;

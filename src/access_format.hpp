@@ -5,6 +5,8 @@ namespace linaccess {
 // Bounded date/numeric formatting shared by SQL and Qt VBA hosts.
 // ISO date/timestamp text and numeric OLE Automation days are accepted.
 VbaValue formatAccessValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay=1,int firstWeek=1);
+// Table field DecimalPlaces is presentation-only and only overrides named numeric formats.
+VbaValue formatAccessTableNumber(const VbaValue& value,std::string_view mask,int decimalPlaces);
 VbaValue formatAccessNumericValue(const VbaValue& value,bool currency,const VbaNumericFormatOptions& options={});
 VbaValue accessCalendarName(bool month,int number,bool abbreviated,int firstDay);
 bool isAccessNumericText(std::string_view text);

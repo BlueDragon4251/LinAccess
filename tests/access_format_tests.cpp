@@ -38,6 +38,18 @@ int main(int argc,char** argv) {
     rejects(VbaValue::numeric(1),"[Red]0.00",5);
     const auto original=QLocale();
     QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
+    const auto tableNumber=[](std::string_view value,std::string_view mask,int places){return formatAccessTableNumber(decimalLiteral(std::string(value)),mask,places).asText();};
+    assert(tableNumber("12.3456","Fixed",0)=="12");
+    assert(tableNumber("12.3456","Fixed",3)=="12,346");
+    assert(tableNumber("1234.125","Standard",3)=="1.234,125");
+    assert(tableNumber("0.125","Percent",1)=="12,5%");
+    assert(tableNumber("1234.125","Scientific",3)=="1,234E+03");
+    assert(tableNumber("12.3456","General Number",0)=="12,3456");
+    assert(tableNumber("12.3456","",0)=="12,3456");
+    assert(tableNumber("12.3456","0.00",4)=="12,35");
+    assert(tableNumber("12.3456","Fixed",255)=="12,35");
+    assert(tableNumber("12.3456","Currency",3)==formatAccessNumericValue(decimalLiteral("12.3456"),true,VbaNumericFormatOptions{.digits=3}).asText());
+    bool invalidPlaces=false;try{(void)tableNumber("12","Fixed",16);}catch(const VbaRuntimeError& error){invalidPlaces=error.number==5;}assert(invalidPlaces);
     // Exercise the real expression binder against the shared native formatter,
     // independently of the SQL callback and the separate on-form test.
     class FormatHost final : public VbaHost {

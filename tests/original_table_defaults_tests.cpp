@@ -1,5 +1,7 @@
 #include "access_table_import.hpp"
 #include "access_field_presentation.hpp"
+#include "access_format.hpp"
+#include <QLocale>
 #include "access_table_delegate.hpp"
 #include <QTableView>
 #include <QTest>
@@ -220,6 +222,31 @@ void verifyOriginalOpenNumericLookup(QSqlDatabase db) {
     delete editor;std::cout<<"Original Kassa numeric lookup: 15 choices; invalid text refused; open numeric key buffered and reverted\n";
 }
 
+void verifyOriginalDecimalPlaces(QSqlDatabase db) {
+    const auto oldLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    AccessTableModel model(nullptr,db);model.setTable("tblTmpArtNrOP");assert(model.select());
+    const auto c=model.fieldIndex("ArtNrOP");assert(c>=0);while(model.canFetchMore({}))model.fetchMore({});
+    QSqlQuery q(db);assert(q.exec("SELECT count(*) FROM tblTmpArtNrOP")&&q.next());assert(model.rowCount()==q.value(0).toInt()&&model.rowCount()==1000);q.finish();
+    int checked=0;for(int row=0;row<model.rowCount();++row) {
+        const auto i=model.index(row,c);const auto raw=i.data(Qt::EditRole);if(raw.isNull())continue;
+        bool ok=false;const auto number=raw.toLongLong(&ok);assert(ok);
+        assert(i.data().toString()==QString::number(number));
+        assert(model.formattedText(i)==QString::number(number));
+        assert(model.clipboardText(i)==QString::number(number));++checked;
+    }
+    assert(checked>0);
+    // General Number with original DecimalPlaces=0 must not inherit Fixed precision.
+    AccessTableModel details(nullptr,db);details.setTable("tblRechnungenDetails");assert(details.select());
+    const auto bon=details.fieldIndex("BonID");assert(bon>=0);int general=0;
+    for(int row=0;row<details.rowCount();++row) {
+        const auto i=details.index(row,bon);const auto raw=i.data(Qt::EditRole);if(raw.isNull())continue;
+        bool ok=false;const auto value=raw.toDouble(&ok);assert(ok);
+        assert(i.data().toString()==QString::fromStdString(formatAccessValue(VbaValue::numeric(value),"General Number",true).asText()));++general;
+    }
+    assert(general>0);QLocale::setDefault(oldLocale);
+    std::cout<<"Original Kassa DecimalPlaces: Fixed verified on "<<checked<<" rows; General Number unchanged; edit/clipboard preserved\n";
+}
+
 }
 void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     const auto sha=digest(mdb);const bool kassa=sha=="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102";
@@ -316,7 +343,7 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
         std::cout<<"Original absent text constraints: two empty strings refused, Null accepted, rollback verified\n";
     }
     verifyOmittedDefault(db,kassa);
-    if(kassa){verifyOriginalArticleLookup(db);verifyOriginalSalutationList(db,root);verifyOriginalOpenNumericLookup(db);}
+    if(kassa){verifyOriginalArticleLookup(db);verifyOriginalSalutationList(db,root);verifyOriginalOpenNumericLookup(db);verifyOriginalDecimalPlaces(db);}
     assert(digest(mdb)==sha);
 }
 void testOriginalTableDefaultsOnly(const QString& mdb) {
