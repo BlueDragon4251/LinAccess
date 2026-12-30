@@ -8606,3 +8606,7 @@ feldübergreifende Vergleiche im DAO und Tabellenentwurf werden durch echte
 Tabellenbedingungen beim Speichern durchgesetzt. Das gebundene Formular
 behält bei ungültigen Werten den Entwurf und erlaubt die Korrektur vor dem
 erfolgreichen Speichern und Datensatzwechsel.
+
+Original Kassa closeout opening and unbound text query links now execute:
+[scope and actual original tests](UNBOUND_TEXT_SUBFORM_LINK.md). The full final
+posting/receipt workflow and Windows Access 11 oracle remain open.

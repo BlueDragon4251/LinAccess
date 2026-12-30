@@ -128,6 +128,67 @@ void testInheritedTableLookupControls() {
     QSqlQuery q(db);assert(q.exec("SELECT Choice FROM LookupFormRows")&&q.next()&&q.value(0).toInt()==2);q.finish();assert(preview.close());
 }
 
+void testUnboundTextLinkedQuery(){using namespace linaccess;auto db=QSqlDatabase::addDatabase("QSQLITE","unbound-text-link-synthetic");db.setDatabaseName(":memory:");assert(db.open());auto dao=makeDaoDatabase(db);const auto run=[&](const char* q){dao->member("Execute",{VbaValue::string(q)});};run("CREATE TABLE LinkMaster (ID LONG NOT NULL CONSTRAINT LinkMasterPK PRIMARY KEY)");run("CREATE TABLE LinkTotals (ID LONG NOT NULL CONSTRAINT LinkTotalsPK PRIMARY KEY, DayLabel TEXT(30), Amount CURRENCY)");run("INSERT INTO LinkTotals VALUES(1,'01.02.2003',CCur('12.3456'))");run("INSERT INTO LinkTotals VALUES(2,'02.02.2003',CCur('23.4567'))");run("INSERT INTO LinkTotals VALUES(3,'X''Y',CCur('34.5678'))");run("INSERT INTO LinkTotals VALUES(4,'x''y',CCur('45.6789'))");QSqlQuery sql(db);assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));
+const QByteArray child=R"FORM(Begin Form
+RecordSource ="SELECT [DayLabel] & '' AS DayKey, Amount FROM LinkTotals ORDER BY ID"
+Width =2500
+Begin Section
+Height =900
+Begin TextBox
+Name ="DayKey"
+ControlSource ="DayKey"
+Width =2000
+Height =250
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Top =350
+Width =2000
+Height =250
+End
+End
+End
+)FORM";
+assert(sql.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('form','Unbound day child',?)"));sql.addBindValue(child);assert(sql.exec());sql.finish();
+const QByteArray parent=R"FORM(Begin Form
+RecordSource ="LinkMaster"
+Width =5000
+Begin Section
+Height =2600
+Begin TextBox
+Name ="DayControl"
+Width =2000
+Height =300
+End
+Begin TextBox
+Name ="Note"
+Top =400
+Width =2000
+Height =300
+End
+Begin Subform
+Name ="LinkedTotals"
+SourceObject ="Form.Unbound day child"
+LinkMasterFields ="DayControl"
+LinkChildFields ="DayKey"
+Top =800
+Width =4000
+Height =1600
+End
+End
+End
+)FORM";
+AccessFormPreview form("Unbound master",parent,{},db);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();auto root=makePreviewFormObject(form);auto master=root->objectMember("DayControl",{}).object;auto linked=root->objectMember("LinkedTotals",{}).object;auto rows=linked->member("Form",{}).object;
+const auto check=[&](QString expected,qint64 units){auto recordset=rows->member("Recordset",{}).object;if(expected.isEmpty()){assert(recordset->member("EOF",{}).truthy());return;}assert(!recordset->member("EOF",{}).truthy());assert(recordset->item("DayKey").asText()==expected.toStdString());assert(recordset->item("Amount").kind==VbaValue::Kind::Currency&&recordset->item("Amount").currencyUnits==units);};
+assert(form.hasDataSource());check({},0);master->assign("Value",VbaValue::string("01.02.2003"));check("01.02.2003",123456);master->assign("Value",VbaValue::string("X'Y"));check("X'Y",345678);master->assign("Value",VbaValue::string("x'y"));check("x'y",456789);
+master->assign("Value",VbaValue{});check({},0);master->assign("Value",VbaValue::string("missing"));check({},0);
+// Actual committed user text (not each keystroke) changes the linked rowset.
+auto* input=form.findChild<QLineEdit*>("access-control-DayControl");auto* note=form.findChild<QLineEdit*>("access-control-Note");assert(input&&note);input->setFocus();input->selectAll();QTest::keyClicks(input,"02.02.2003");note->setFocus();QApplication::processEvents();check("02.02.2003",234567);
+run("UPDATE LinkTotals SET Amount=CCur('99.1234') WHERE ID=2");linked->member("Requery",{});check("02.02.2003",991234);
+int error=0;try{rows->member("Recordset",{}).object->member("Edit",{});}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251||error==3027||error==383);assert(!root->member("Dirty",{}).truthy());assert(sql.exec("SELECT count(*) FROM LinkMaster")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();assert(form.close());}
+
+
 void testGeneratedDocumentPrecision() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","generated-document-precision");db.setDatabaseName(":memory:");assert(db.open());
@@ -931,6 +992,7 @@ void testFormEvents() {
     testInheritedTableLookupControls();
     testTextBoxDecimalPlaces();
     testGeneratedDocumentPrecision();
+    testUnboundTextLinkedQuery();
     testInsertionEvents();
     testChangeEvents();
     testTimerEvents();

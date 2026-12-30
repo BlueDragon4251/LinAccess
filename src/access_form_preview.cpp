@@ -2846,11 +2846,17 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                         const auto source=linaccess::decodeVbaSource(code).toUtf8();const auto analysis=linaccess::analyzeVba(std::string_view(source.constData(),static_cast<size_t>(source.size())));
                         for(const auto& procedure:analysis.procedures){const auto name=QString::fromStdString(procedure.name).toCaseFolded();if(!name.endsWith("_afterupdate") && !name.endsWith("_beforeupdate"))throw linaccess::VbaRuntimeError(3251,"Imported linked child procedure is outside browsing scope");}
                     }
-                    link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting,control.nativeLinkedAddNew,control.nativeLinkedDeleteExisting);
+                    const auto masters=linaccess::nativeLinkedSubformFields(control.linkMasterFields);int unboundText=0,matching=0;
+                    if(masters.size()==1)for(const auto& item:layout_.controls)if(item.name.compare(masters[0],Qt::CaseInsensitive)==0){++matching;if(item.type=="TextBox"&&item.controlSource.trimmed().isEmpty())++unboundText;}
+                    const bool dynamicText=matching==1&&unboundText==1;
+                    if(dynamicText) {
+                        if(control.nativeLinkedEditExisting||control.nativeLinkedAddNew||control.nativeLinkedDeleteExisting||childActions||!childLayout.events.isEmpty())throw linaccess::VbaRuntimeError(3251,"Unbound text linked child is read-only and has no active events");
+                        link=linaccess::checkedNativeUnboundTextSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields);
+                    }else link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting,control.nativeLinkedAddNew,control.nativeLinkedDeleteExisting);
                     // Preserve the saved write-policy proof before opening
                     // a separate read-only linked snapshot when Locked.
                     // Never start an editable child and merely gray its UI.
-                    if(control.locked)
+                    if(control.locked&&!dynamicText)
                         link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields);
                     link->currentEvent=childCurrent;
                 }
@@ -3556,8 +3562,8 @@ void AccessFormPreview::loadRecords() {
                 if(linkedSubform_) {
                     const auto& link=*linkedSubform_;
                     if(source!=link.childTable || filterOn_ || orderByOn_)throw linaccess::VbaRuntimeError(3251,"Linked source or overlay changed");
-                    const auto verified=linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField);
-                    if(verified.querySource!=link.querySource || verified.pairs!=link.pairs)throw linaccess::VbaRuntimeError(3420,"Linked query definition changed; reopen the parent");
+                    const auto verified=link.unboundTextMaster?linaccess::checkedNativeUnboundTextSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField):linaccess::checkedNativeLinkedSubform(db_,link.masterTable,link.masterField,link.childTable,link.childField);
+                    if(verified.querySource!=link.querySource || verified.pairs!=link.pairs || verified.unboundTextMaster!=link.unboundTextMaster)throw linaccess::VbaRuntimeError(3420,"Linked query definition changed; reopen the parent");
                     // Mandatory predicate is not the editable Filter property.
                     // An unknown/new master may never expose unfiltered rows.
                     QString condition="False";
@@ -3565,7 +3571,7 @@ void AccessFormPreview::loadRecords() {
                         QStringList predicates;for(int i=0;i<link.pairs.size();++i) {
                             const auto& pair=link.pairs[i];auto literal=linkedValue_->at(i).toString();
                             if(pair.text) {literal.replace("'","''");literal="'"+literal+"'";}
-                            predicates.append("["+pair.child+"]="+literal);
+                            predicates.append(link.unboundTextMaster?"StrComp(["+pair.child+"],"+literal+",0)=0":"["+pair.child+"]="+literal);
                         }
                         condition=predicates.join(" AND ");
                     }
@@ -3574,6 +3580,11 @@ void AccessFormPreview::loadRecords() {
                 if (filterOn_) plan=linaccess::filterAccessQueryPlan(db_,plan,filter_);
                 if(orderByOn_) plan=linaccess::sortAccessQueryPlan(db_,plan,orderBy_);
                 auto result = linaccess::executeAccessQueryPlan(db_,plan,linaccess::bindAccessQueryParameters(plan,recordParameters_?recordParameters_->values:QMap<QString,QVariant>{}));
+                if(linkedSubform_&&linkedSubform_->unboundTextMaster) {
+                    const auto& link=*linkedSubform_;const int index=columnIndex(link.pairs[0].child,result.columns);
+                    if(index<0)throw linaccess::VbaRuntimeError(3251,"Linked text output unavailable after filtering");
+                    for(const auto& row:result.rows) {const auto value=row.value(index);if(!linkedValue_||value.isNull()||value.metaType().id()!=QMetaType::QString||value.toString()!=linkedValue_->first().toString())throw linaccess::VbaRuntimeError(3251,"Linked text output did not match the current control exactly");}
+                }
                 for(int column=0;column<result.columns.size();++column) {
                     const auto type=result.columnTypes.value(column);
                     if((type=="CURRENCY_TICKS" || type=="DECIMAL_EXACT")
@@ -4183,15 +4194,7 @@ void AccessFormPreview::loadRecord() {
     if(auto* refresh=findChild<QToolButton*>("access-refresh-records"))
         refresh->setEnabled(dataSourceAvailable_&&directTable_&&!layout_.dataEntry&&!linkedSubform_&&subforms_.isEmpty()&&!dataTruncated_&&currentRecordIndex_>0);
     for(auto child:subforms_)if(child && child->linkedSubform_) {
-        const auto& link=*child->linkedSubform_;std::optional<QList<QVariant>> master;
-        const int row=currentRecordIndex_-1;
-        if(dataSourceAvailable_ && layout_.recordSource.trimmed()==link.masterTable && row>=0 && row<recordRows_.size()) {
-            QList<QVariant> values;for(const auto& pair:link.pairs) {
-                const int field=columnIndex(pair.master,dataColumns_);if(field<0)break;
-                const auto value=linaccess::checkedLinkedMasterValue(recordRows_[row].value(field),pair.text);if(!value)break;values.append(*value);
-            }
-            if(values.size()==link.pairs.size())master=values;
-        }
+        const auto& link=*child->linkedSubform_;const auto master=linkedMasterTuple(link);
         if(child->linkedValue_!=master) {
             if(child->dirty_||child->formRecordsetEditor_) {child->status_->setText("Hauptdatensatz geändert: Entwurf erhalten; zum ursprünglichen Datensatz zurückkehren oder Änderung rückgängig machen.");continue;}
             // A different master tuple starts a different child rowset.
@@ -4212,6 +4215,37 @@ void AccessFormPreview::loadRecord() {
     refreshCalculatedControls();
     if(linkedSubform_ && linkedSubform_->deleteExisting)if(auto* remove=findChild<QPushButton*>("access-linked-delete-record"))remove->setEnabled(layout_.allowDeletions && dataSourceAvailable_ && directTable_ && currentRecordIndex_>0);
     rememberControlEdit(QApplication::focusWidget());
+}
+
+std::optional<QList<QVariant>> AccessFormPreview::linkedMasterTuple(const linaccess::NativeLinkedSubform& link) const {
+    if(layout_.recordSource.trimmed()!=link.masterTable)return {};
+    if(link.unboundTextMaster) {
+        if(link.pairs.size()!=1||link.editExisting||link.addNew||link.deleteExisting)return {};
+        const auto key=link.pairs[0].master;int matching=0;for(const auto& item:layout_.controls)if(item.name.compare(key,Qt::CaseInsensitive)==0) {
+            if(item.type!="TextBox"||!item.controlSource.trimmed().isEmpty())return {};++matching;
+        }
+        if(matching!=1||!qobject_cast<QLineEdit*>(controls_.value(key.toCaseFolded()).data()))return {};
+        try {
+            const auto value=getFieldValue(key.toStdString());if(value.kind!=linaccess::VbaValue::Kind::Text)return {};
+            const auto text=linaccess::checkedLinkedMasterValue(QVariant(QString::fromUtf8(value.text)),true);if(text)return QList<QVariant>{*text};
+        }catch(const linaccess::VbaRuntimeError&){}
+        return {};
+    }
+    const int row=currentRecordIndex_-1;
+    if(dataSourceAvailable_&&row>=0&&row<recordRows_.size()) {
+        QList<QVariant> values;for(const auto& pair:link.pairs) {
+            const int field=columnIndex(pair.master,dataColumns_);if(field<0)break;
+            const auto value=linaccess::checkedLinkedMasterValue(recordRows_[row].value(field),pair.text);if(!value)break;values.append(*value);
+        }
+        if(values.size()==link.pairs.size())return values;
+    }
+    return {};
+}
+bool AccessFormPreview::syncUnboundTextLinkedChildren(const QString& masterName) {
+    bool changed=false;for(auto child:subforms_)if(child&&child->linkedSubform_&&child->linkedSubform_->unboundTextMaster&&!child->closed_&&child->linkedSubform_->pairs.size()==1&&child->linkedSubform_->pairs[0].master.compare(masterName,Qt::CaseInsensitive)==0) {
+        const auto value=linkedMasterTuple(*child->linkedSubform_);if(value==child->linkedValue_)continue;
+        child->currentRecordIndex_=-1;child->linkedValue_=value;child->loadRecords();changed=true;
+    }return changed;
 }
 
 void AccessFormPreview::markDirty(const QString& name,bool userEdit) {
@@ -4376,7 +4410,7 @@ bool AccessFormPreview::commitControl(const QString& name) {
         }
         if (!pendingControls_.contains(name)) return true; // Control.Undo inside validation.
         pendingControls_.remove(name); bufferedTextControls_.remove(name); dirtyTextControlEpisodes_.remove(name); editOriginals_.remove(name);
-        markDirty(name); refreshCalculatedControls();
+        markDirty(name); (void)syncUnboundTextLinkedChildren(name);refreshCalculatedControls();
         rememberControlEdit(controls_.value(control.name.toCaseFolded()).data());
         if (!control.afterUpdate.trimmed().isEmpty()) {
             const auto result = runControlBinding(control.name,"AfterUpdate",control.afterUpdate);
@@ -4909,7 +4943,7 @@ void AccessFormPreview::setField(std::string_view name, std::optional<std::strin
     bufferedTextControls_.remove(assignedName); dirtyTextControlEpisodes_.remove(assignedName); pendingControls_.remove(assignedName); editOriginals_.remove(assignedName);
     rememberControlEdit(widget);
     if (wasNull != !value.has_value() || previous != (value ? QString::fromUtf8(value->data(),value->size()) : QString{})) markDirty(assignedName);
-    refreshTextAlignments();
+    if(syncUnboundTextLinkedChildren(assignedName))refreshCalculatedControls();else refreshTextAlignments();
 }
 
 linaccess::VbaValue AccessFormPreview::getFieldValue(std::string_view name) const {
@@ -5156,7 +5190,7 @@ void AccessFormPreview::setFieldValue(std::string_view name,const linaccess::Vba
         widget->setProperty("la_error_number",assigned.errorNumber);
         const auto assignedName=QString::fromUtf8(name.data(),name.size());
         bufferedTextControls_.remove(assignedName); dirtyTextControlEpisodes_.remove(assignedName); pendingControls_.remove(assignedName); editOriginals_.remove(assignedName);
-        rememberControlEdit(widget); refreshCalculatedControls(); return;
+        rememberControlEdit(widget); (void)syncUnboundTextLinkedChildren(assignedName);refreshCalculatedControls(); return;
     }
     if (qobject_cast<QGroupBox*>(widget) && assigned.kind!=linaccess::VbaValue::Kind::Null) {
         const auto number=assigned.asNumber();
@@ -5206,7 +5240,7 @@ void AccessFormPreview::setFieldValue(std::string_view name,const linaccess::Vba
     bufferedTextControls_.remove(assignedName); dirtyTextControlEpisodes_.remove(assignedName); pendingControls_.remove(assignedName); editOriginals_.remove(assignedName);
     rememberControlEdit(widget);
     if (differs || wasNull != converted.isNull()) markDirty(assignedName);
-    refreshCalculatedControls();
+    (void)syncUnboundTextLinkedChildren(assignedName);refreshCalculatedControls();
 }
 
 bool AccessFormPreview::requeryFocusedListControl() {
@@ -5240,6 +5274,9 @@ void AccessFormPreview::requeryControl(std::string_view name,std::optional<Value
     const auto target = QString::fromUtf8(name.data(),name.size());
     if (auto* child=subforms_.value(target.toCaseFolded()).data()) {
         if (child->closed_) throw linaccess::VbaRuntimeError(2455,"Subform is closed");
+        if(child->linkedSubform_&&child->linkedSubform_->unboundTextMaster) {
+            const auto value=linkedMasterTuple(*child->linkedSubform_);if(value!=child->linkedValue_){child->linkedValue_=value;child->currentRecordIndex_=-1;}
+        }
         (void)makePreviewFormObject(*child)->member("Requery",{}); return;
     }
     if (subformErrors_.contains(target.toCaseFolded()))

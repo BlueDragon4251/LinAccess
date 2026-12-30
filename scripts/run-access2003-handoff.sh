@@ -69,6 +69,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original Kassa numeric lookup: 15 choices; invalid text refused; open numeric key buffered and reverted':print(line)
     if re.fullmatch(r'Original Kassa DecimalPlaces: Fixed verified on [0-9]+ rows; General Number unchanged; edit/clipboard preserved',line):print(line)
     if re.fullmatch(r'Original textbox precision: source=(?:Kassa|Keks); explicit Fixed controls=[0-9]+',line):print(line)
+    if line=='Original Kassa closeout: opening, five date-linked sums, cleared date, original coin normalization and total verified; rollback unchanged':print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY_TABLE_DEFAULTS
@@ -167,6 +168,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original Kassa numeric lookup: 15 choices; invalid text refused; open numeric key buffered and reverted':print(line)
     if re.fullmatch(r'Original Kassa DecimalPlaces: Fixed verified on [0-9]+ rows; General Number unchanged; edit/clipboard preserved',line):print(line)
     if re.fullmatch(r'Original textbox precision: source=(?:Kassa|Keks); explicit Fixed controls=[0-9]+',line):print(line)
+    if line=='Original Kassa closeout: opening, five date-linked sums, cleared date, original coin normalization and total verified; rollback unchanged':print(line)
     if re.fullmatch(r'Original open-item DAO form parameter: [0-9]+ actual EAN result sets, projected multiplicity and original SQL matched',line):print(line)
     if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)

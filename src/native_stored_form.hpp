@@ -326,6 +326,23 @@ inline NativeLinkedSubform checkedNativeLinkedSubform(QSqlDatabase database,cons
     }
     return result;
 }
+// A separate read-only link for an explicitly unbound TextBox master.
+// A query may project formatted text without a declared SQLite output type;
+// the runtime applies binary StrComp and rechecks every returned key as a
+// QString. Never turn this dynamic control into a physical write key.
+inline NativeLinkedSubform checkedNativeUnboundTextSubform(QSqlDatabase database,const QString& master,const QString& masterField,const QString& child,const QString& childField) {
+    const auto masters=nativeLinkedSubformFields(masterField),children=nativeLinkedSubformFields(childField);
+    if(masters.size()!=1||children.size()!=1||(!master.isEmpty()&&!nativeDocumentPhysicalSource(database,master))||master.compare(child,Qt::CaseInsensitive)==0||database.tables(QSql::Tables).contains(child,Qt::CaseInsensitive))
+        throw VbaRuntimeError(3251,"Unbound text link requires one control and a read-only query child");
+    const auto source=child.startsWith("SELECT",Qt::CaseInsensitive)||child.startsWith("PARAMETERS",Qt::CaseInsensitive)?child:accessQuerySource(database,child);
+    const auto plan=compileAccessQuery(source);
+    if(!plan.parameters.isEmpty()||!plan.makeTable.isEmpty()||!plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))throw VbaRuntimeError(3251,"Unbound text link requires a parameter-free selection");
+    QVector<QString> types;const auto columns=accessQueryColumns(database,plan,&types);int column=-1;
+    for(int i=0;i<columns.size();++i)if(columns[i].compare(children[0],Qt::CaseInsensitive)==0){if(column>=0)throw VbaRuntimeError(3251,"Ambiguous linked text output");column=i;}
+    if(column<0||(!types.value(column).isEmpty()&&!nativeFindTextType(types.value(column))))throw VbaRuntimeError(3251,"Linked text output must be textual or verified at runtime");
+    NativeLinkedSubform result{master,masterField,child,childField,false,false,false,false,{},source,true};
+    result.pairs.append(NativeLinkPair{masters[0],children[0],{},true});return result;
+}
 inline std::optional<QVariant> checkedLinkedMasterValue(const QVariant& cell,bool textKey) {
     if(cell.isNull() || !cell.isValid())return {};
     if(textKey) {

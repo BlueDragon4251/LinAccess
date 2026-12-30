@@ -1600,6 +1600,44 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
 }
 
 void verifyOriginalTableDefaultInventory(QSqlDatabase,const QString&);
+// Exact original Kassa closeout opening, linked sums and coin normalization.
+// This does not execute the final posting/receipt handler.
+void verifyOriginalCoinList(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);const auto bytes=[&](const QString& kind,const QString& name){assert(q.prepare("SELECT source_bytes FROM _la_access_artifacts WHERE kind=? AND name=?"));q.addBindValue(kind);q.addBindValue(name);assert(q.exec()&&q.next());const auto source=q.value(0).toByteArray();assert(!q.next());q.finish();return source;};
+    const auto countCoins=[&]{assert(q.exec("SELECT count(*) FROM [tblMünzliste]")&&q.next());const auto rows=q.value(0).toInt();q.finish();return rows;};
+    const auto coinJournalDigest=[&]{QCryptographicHash hash(QCryptographicHash::Sha256);assert(q.exec("SELECT rowid,* FROM [tblMünzlisteJournal] ORDER BY rowid"));while(q.next()){QByteArray data;QDataStream stream(&data,QIODevice::WriteOnly);for(int i=0;i<q.record().count();++i)stream<<q.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(data);}assert(!q.lastError().isValid());q.finish();return hash.result();};
+    const auto cashBefore=cashRowDigest(db),journalBefore=coinJournalDigest();assert(countCoins()==0);assert(db.transaction());
+    {
+        QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");window.show();
+        QPointer<AccessFormPreview> parent=new AccessFormPreview("Tagesende oder Ende",bytes("form","Tagesende oder Ende"),bytes("vba","Form_Tagesende oder Ende"),db,&window);
+        parent->show();QApplication::setActiveWindow(parent);QApplication::processEvents();auto root=makePreviewFormObject(*parent);
+        // Supply synthetic session context to the original unbound preceding
+        // dialog without entering a credential or modifying original source.
+        root->assignItem("BedienerTmp",VbaValue::longInteger(1));root->assignItem("BedienerNameTmp",VbaValue::string("LA-TEST-322"));root->assignItem("AdressenNr",VbaValue::longInteger(99));root->assignItem("BuTypTmp",VbaValue::longInteger(15));root->assignItem("nextReNr",VbaValue::longInteger(900001));root->assignItem("AnmeldeIDTMP",VbaValue::longInteger(1));
+        std::vector<VbaValue> args;const auto opened=parent->executeProcedure("SF_Tagesabschluss_Münzliste_öffnen_Click",args);assert(opened.status==VbaExecutionStatus::Completed);
+        QPointer<AccessFormPreview> actual;for(auto* top:QApplication::topLevelWidgets())if(auto* f=dynamic_cast<AccessFormPreview*>(top);f&&f->documentName()=="Münzliste"){assert(!actual);actual=f;}
+        assert(actual&&actual->hasDataSource());root.reset();for(const auto* event:{"OnOpen","OnCurrent"}){const auto status=actual->eventResult(event);assert(status&&status->status==VbaExecutionStatus::Completed);}
+        const QStringList children{"ufrm_qryRechnungen_Bar","ufrm_qryRechnungen_nurGeldfluss","ufrm_qryRechnungen_U_EK","ufrm_qryRechnungen_U_oGeldfl","ufrmqryRechnungenUmsatzohneGflTAbschl"};
+        QString label;QVector<AccessQueryResult> sourceRows;
+        for(const auto& child:children) {const auto layout=parseAccessFormLayout(decodeVbaSource(bytes("form",child)));auto result=executeAccessQueryPlan(db,compileAccessQuery(layout.recordSource),{});if(label.isEmpty()){const auto index=result.columns.indexOf("Datum");assert(index>=0&&!result.rows.isEmpty());label=result.rows.first()[index].toString();}sourceRows.append(std::move(result));}
+        assert(QRegularExpression("^[0-9]{2}\\.[0-9]{2}\\.[0-9]{4}$").match(label).hasMatch());
+        auto coinRoot=makePreviewFormObject(*actual);QApplication::setActiveWindow(actual);auto* date=actual->findChild<QLineEdit*>("access-control-Tagesdatum");auto* next=actual->findChild<QLineEdit*>("access-control-1 Euro");assert(date&&next);
+        date->setFocus();date->selectAll();QTest::keyClicks(date,label);next->setFocus();QApplication::processEvents();const auto after=actual->eventResult("control:Tagesdatum:AfterUpdate");assert(after&&after->status==VbaExecutionStatus::Completed);
+        int exact=0;for(int j=0;j<children.size();++j){const auto& data=sourceRows[j];const int i=data.columns.indexOf("Datum");assert(i>=0);int match=-1;for(int n=0;n<data.rows.size();++n)if(data.rows[n][i].toString()==label){assert(match<0);match=n;}assert(match>=0);
+            auto control=coinRoot->objectMember(children[j].toStdString(),{}).object;auto childForm=control->member("Form",{}).object;auto record=childForm->member("Recordset",{}).object;
+            assert(record->item("Datum").asText()==label.toStdString());for(int c=0;c<data.columns.size();++c)if(c!=i){const auto expected=qtFieldValue(data.rows[match][c],data.columnTypes.value(c));const auto got=record->item(data.columns[c].toStdString());assert(got.kind==expected.kind&&got.kind==VbaValue::Kind::Currency&&got.currencyUnits==expected.currencyUnits);}++exact;}
+        assert(exact==5);coinRoot->assignItem("Tagesdatum",VbaValue{});for(const auto& child:children)assert(coinRoot->objectMember(child.toStdString(),{}).object->member("Form",{}).object->member("Recordset",{}).object->member("EOF",{}).truthy());
+        const QStringList coins{"1 cent","2 cent","5 cent","10 cent","20 cent","50 cent","1 Euro","2 Euro","5 Euro","10 Euro","20 Euro","50 Euro","100 Euro","200 Euro","500 Euro"};
+        for(const auto& coin:coins)coinRoot->assignItem(coin.toStdString(),VbaValue{});coinRoot->assignItem("2 Euro",VbaValue::longInteger(3));coinRoot->assignItem("50 cent",VbaValue::longInteger(2));
+        auto app=makePreviewApplicationObject(*actual);(void)app->member("Eval",{VbaValue::string("set_Stk_Münzliste_zwingend_auf_Null_wenn_leer()")});
+        for(const auto& coin:coins)assert(coinRoot->item(coin.toStdString()).asNumber()==(coin=="2 Euro"?3:coin=="50 cent"?2:0));
+        assert(coinRoot->item("ISTTmp").asNumber()==7&&countCoins()==0);coinRoot->member("Undo",{});app.reset();coinRoot.reset();assert(actual->close());if(parent)parent->close();QApplication::processEvents();
+    }
+    assert(db.rollback()&&countCoins()==0&&cashRowDigest(db)==cashBefore&&coinJournalDigest()==journalBefore);
+    std::cout<<"Original Kassa closeout: opening, five date-linked sums, cleared date, original coin normalization and total verified; rollback unchanged\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -1647,6 +1685,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     assert(db.rollback()&&cashRowDigest(db)==original);assert(db.transaction());
     verifySyntheticCashFloat(db,formName,definition,code);assert(db.rollback()&&cashRowDigest(db)==original);
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
+    verifyOriginalCoinList(db);
     testOriginalArticleMouseSearch(directory,objects,db);
 }
 

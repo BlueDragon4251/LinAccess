@@ -232,6 +232,8 @@ private:
     friend class PreviewItemsSelectedObject;
     bool requeryFocusedListControl();
     struct ValueListMutation {int index;bool adding,headingOnly;};
+    std::optional<QList<QVariant>> linkedMasterTuple(const linaccess::NativeLinkedSubform& link) const;
+    bool syncUnboundTextLinkedChildren(const QString& masterName);
     void requeryControl(std::string_view name,std::optional<ValueListMutation> mutation={});
     void endRowSourceCallback(const QString& name);
     void endRowSourceCallbacks();
