@@ -2223,6 +2223,14 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     setWindowTitle((layout_.caption.isEmpty() ? formName_ : layout_.caption) + " — LinAccess");
     setProperty("la_access_tag",layout_.tag);
     resize(950, 720);
+    // AutoResize=False uses a previously saved size. Only a complete,
+    // positive explicit SaveAsText window rectangle can supply this
+    // opening size; omitted coordinates are not treated as zero.
+    if(!embedded&&!layout_.autoResize&&layout_.windowLeft&&layout_.windowTop&&layout_.windowRight&&layout_.windowBottom) {
+        const auto w=qint64(*layout_.windowRight)-*layout_.windowLeft;
+        const auto h=qint64(*layout_.windowBottom)-*layout_.windowTop;
+        if(w>0&&h>0&&w<=32767&&h<=32767)resize(pixels(static_cast<int>(w)),pixels(static_cast<int>(h)));
+    }
     // Access 2003 AutoCenter is opening geometry, not an ongoing
     // constraint. Only a known application/project window establishes the
     // coordinate reference; embedded forms keep their parent's layout.

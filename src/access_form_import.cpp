@@ -597,6 +597,15 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "Modal") form.modal = accessBoolean(value,false);
             else if (key == "PopUp") form.popup = accessBoolean(value,false);
             else if (key == "AutoCenter") form.autoCenter = accessBoolean(value,false);
+            else if (key == "AutoResize") form.autoResize=accessBoolean(value,true);
+            else if (key=="Left"||key=="Top"||key=="Right"||key=="Bottom") {
+                bool valid=false;const auto coordinate=value.toLongLong(&valid);
+                // Preserve explicit signed window bounds; an absent or
+                // invalid coordinate cannot prove a saved rectangle.
+                auto& target=key=="Left"?form.windowLeft:key=="Top"?form.windowTop:key=="Right"?form.windowRight:form.windowBottom;
+                if(valid&&coordinate>=std::numeric_limits<int>::min()&&coordinate<=std::numeric_limits<int>::max())target=static_cast<int>(coordinate);
+                else target.reset();
+            }
             else if (key == "ControlBox") form.controlBox=accessBoolean(value,true);
             else if (key == "CloseButton") form.closeButton=accessBoolean(value,true);
             else if (key == "MinButton" || key == "MaxButton") {

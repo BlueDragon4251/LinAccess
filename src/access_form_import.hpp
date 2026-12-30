@@ -137,6 +137,8 @@ struct AccessFormLayout {
     bool modal{};
     bool popup{};
     bool autoCenter{};
+    bool autoResize{true};
+    std::optional<int> windowLeft,windowTop,windowRight,windowBottom;
     bool controlBox{true};
     bool closeButton{true};
     int minMaxButtons{3};

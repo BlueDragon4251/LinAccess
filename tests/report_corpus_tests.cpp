@@ -2591,7 +2591,7 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
 // event code, with the original physical currency fields in a disposable copy.
 void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
     using namespace linaccess;
-    int count=0,hidden=0,noSelectors=0,none=0,vertical=0,both=0,shown=0,centered=0,noBox=0,noClose=0,noMin=0,noMax=0,dialogBorder=0,thinBorder=0;
+    int count=0,hidden=0,noSelectors=0,none=0,vertical=0,both=0,shown=0,centered=0,noBox=0,noClose=0,noMin=0,noMax=0,dialogBorder=0,thinBorder=0,savedSize=0,completeSavedSize=0,positiveSavedSize=0,observedSavedSize=0;
     for(const auto& item:objects) {
         const auto artifact=item.toObject();if(artifact["kind"]!="form")continue;
         QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
@@ -2614,12 +2614,31 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
         const int border=borderMatch.hasMatch()?borderMatch.captured(1).toInt():2;
         assert(layout.controlBox==box&&layout.closeButton==close&&layout.minMaxButtons==minmax&&layout.windowBorderStyle==border);
         noBox+=!box;noClose+=!close;noMin+=!(minmax&1);noMax+=!(minmax&2);dialogBorder+=border==3;thinBorder+=border==1;
+        const bool automaticSize=!hiddenWindowProperty("AutoResize");assert(layout.autoResize==automaticSize);
+        const auto edge=[&](const QString& name)->std::optional<int>{
+            const auto match=QRegularExpression("^    "+name+R"([ \t]*=[ \t]*(-?\d+)[ \t]*\r?$)",QRegularExpression::MultilineOption).match(source);
+            return match.hasMatch()?std::optional<int>(match.captured(1).toInt()):std::nullopt;
+        };
+        const auto left=edge("Left"),top=edge("Top"),right=edge("Right"),bottom=edge("Bottom");
+        assert(layout.windowLeft==left&&layout.windowTop==top&&layout.windowRight==right&&layout.windowBottom==bottom);
+        if(!automaticSize) {
+            ++savedSize;
+            if(left&&top&&right&&bottom) {++completeSavedSize;if(*right>*left&&*bottom>*top)++positiveSavedSize;}
+        }
         assert(!navMatch.hasMatch()||navMatch.captured(1)=="NotDefault");
         assert(!selectorMatch.hasMatch()||selectorMatch.captured(1)=="NotDefault");
         const auto expectedNav=!navMatch.hasMatch(),expectedSelectors=!selectorMatch.hasMatch();const auto mode=barsMatch.hasMatch()?barsMatch.captured(1).toInt():3;
         assert(layout.navigationButtons==expectedNav&&layout.recordSelectors==expectedSelectors&&layout.scrollBars==mode);
         ++count;hidden+=!expectedNav;noSelectors+=!expectedSelectors;none+=mode==0;vertical+=mode==2;both+=mode==3;
         const auto name=artifact["name"].toString();
+        if(name=="frmArtikel") {
+            assert(!automaticSize&&left&&top&&right&&bottom);
+            QMainWindow project;project.setGeometry(120,80,1200,900);project.show();QApplication::processEvents();
+            AccessFormPreview preview(name,bytes,{},db,&project);
+            const QSize expected(qRound((*right-*left)/15.0),qRound((*bottom-*top)/15.0));
+            assert(preview.size()==expected&&!makePreviewFormObject(preview)->member("AutoResize",{}).truthy());
+            assert(preview.close());++observedSavedSize;
+        }
         if(name=="frmBonParkplatz"||name=="Münzliste") {
             // The original layouts remain unmodified. No legacy event code
             // runs during this separate appearance and property check.
@@ -2649,7 +2668,7 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
             assert(preview.close());++shown;
         }
     }
-    assert(count==47&&hidden==35&&noSelectors==30&&none==29&&vertical==7&&both==11&&shown==2&&centered==28&&noBox==24&&noClose==22&&noMin==31&&noMax==31&&dialogBorder==9&&thinBorder==3);
+    assert(count==47&&hidden==35&&noSelectors==30&&none==29&&vertical==7&&both==11&&shown==2&&centered==28&&noBox==24&&noClose==22&&noMin==31&&noMax==31&&dialogBorder==9&&thinBorder==3&&savedSize==22&&completeSavedSize==21&&positiveSavedSize==20&&observedSavedSize==1);
     std::cout<<"Original form navigation properties: 47 exact layouts, 35 hidden navigators, 30 hidden record selectors, 29 no scrollbars and 7 vertical-only; two native forms verified\n";
 }
 

@@ -551,6 +551,33 @@ void testNativeWindowChrome() {
     assert(!child.isWindow()&&makePreviewFormObject(child)->member("BorderStyle",{}).asNumber()==0&&child.close());
 }
 
+void testNativeSavedWindowSize() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-saved-window-size");db.setDatabaseName(":memory:");assert(db.open());
+    const QByteArray shape="Left =1200\nTop =-300\nRight =12000\nBottom =8700\n";
+    const auto source=[&](const QByteArray& options,const QByteArray& edges){return QByteArray("Begin Form\n")+options+edges+"Begin Section\nHeight =1500\nEnd\nEnd\n";};
+    const auto saved=source("AutoResize = NotDefault\nAutoCenter = NotDefault\n",shape);
+    const auto layout=parseAccessFormLayout(QString::fromUtf8(saved));
+    assert(!layout.autoResize&&layout.autoCenter&&layout.windowLeft==1200&&layout.windowTop==-300&&layout.windowRight==12000&&layout.windowBottom==8700);
+    QMainWindow project;project.setGeometry(120,80,1200,900);project.show();QApplication::processEvents();
+    AccessFormPreview preview("Saved native window size",saved,{},db,&project);
+    const QSize expected(720,600);assert(preview.size()==expected);
+    const auto expectedPosition=project.mapToGlobal(project.rect().center())-QPoint(expected.width()/2,expected.height()/2);
+    assert((preview.pos()-expectedPosition).manhattanLength()<=4);
+    auto root=makePreviewFormObject(preview);assert(!root->objectMember("AutoResize",{}).truthy());
+    int error=0;try{root->assign("AutoResize",VbaValue::logical(true));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    preview.show();QApplication::processEvents();assert(preview.size()==expected);
+    preview.resize(780,650);preview.hide();preview.show();QApplication::processEvents();assert(preview.size()==QSize(780,650)&&preview.close());
+    for(const auto& edges:{QByteArray("Left =1200\nRight =12000\nBottom =8700\n"),QByteArray("Left =1200\nTop =8700\nRight =12000\nBottom =8700\n"),QByteArray("Left =1200\nTop =bad\nRight =12000\nBottom =8700\n"),QByteArray("Left =-2147483648\nTop =0\nRight =2147483647\nBottom =9000\n")}) {
+        AccessFormPreview fallback("Unproven saved size",source("AutoResize = NotDefault\n",edges),{},db,&project);
+        assert(!makePreviewFormObject(fallback)->member("AutoResize",{}).truthy()&&fallback.size()==QSize(950,720)&&fallback.close());
+    }
+    AccessFormPreview automatic("Default opening size",source({},shape),{},db,&project);
+    assert(makePreviewFormObject(automatic)->member("AutoResize",{}).truthy()&&automatic.size()==QSize(950,720)&&automatic.close());
+    QWidget parent(&project);AccessFormPreview embedded("Embedded saved size",saved,{},db,&parent,true);
+    assert(!embedded.isWindow()&&embedded.size()!=expected&&embedded.close());
+}
+
 void testNativeDocumentAutoCenter() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-document-auto-center");db.setDatabaseName(":memory:");assert(db.open());
@@ -791,6 +818,7 @@ void testFormObjects() {
     testNativeControlTipAuthoring();
     testNativeControlTips();
     testNativeWindowChrome();
+    testNativeSavedWindowSize();
     testNativeDocumentAutoCenter();
     testNativeFormNavigationChrome();
     testPostCloseGlobalForms();
