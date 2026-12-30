@@ -81,3 +81,21 @@ path pending the destination-default semantics. Whole arrays remain
 arrays. Tests include actual saved DAO parameter Property.Value snapshots
 before changing the parameter and a separate Variant/Byte array witness
 with explicit object identity retained by Set.
+
+## Named QueryDef field properties
+
+`QueryDef.Fields(...).Properties("Name")`, `Type`, `Size`,
+`SourceField`, `SourceTable` and `OrdinalPosition` use the existing
+read-only Field getters, including verified original QueryDef metadata.
+A proven empty origin is preserved; an unproven origin or computed
+field type is not invented. The named Property objects expose the
+corresponding scalar value (including the usual default Value member),
+and preserve field generation and owner lifetime checks across SQL
+changes, metadata changes and Close. Unknown names, ordinals and full
+collection Count/enumeration remain unsupported (3251). Writes to known
+read-only values fail with 383. This does not broaden Index or Relation
+field collections.
+
+The original Access 11 handoff regression compares all six properties
+for 46 fields across the two original basket queries and the original
+qualified login projection, including the reported empty source origins.

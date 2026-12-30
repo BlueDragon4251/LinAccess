@@ -202,6 +202,31 @@ int main(int argc,char** argv) {
         assert(unresolved);
     }
     assert(installAccessQueryViews(db)>0);auto database=makeDaoDatabase(db);
+    // Compare named QueryDef Field properties with the actual Access 11
+    // metadata, including a qualified duplicate projection and the exact
+    // empty origins of calculated fields in both basket queries.
+    int catalogFieldCount=0;
+    for(const auto& item:metadata) {
+        const auto m=item.toObject();const auto name=m["name"].toString();
+        if(name!="qryBon"&&name!="qryBon2"&&name!="qry_tbl_dzt_angemeldet")continue;
+        auto definition=database->member("QueryDefs",{VbaValue::string(name.toStdString())}).object;
+        auto collection=definition->member("Fields",{}).object;const auto expectedFields=m["fields"].toArray();
+        assert(collection->member("Count",{}).asNumber()==expectedFields.size());
+        for(int i=0;i<expectedFields.size();++i) {
+            const auto expectedField=expectedFields[i].toObject();
+            auto field=collection->member("Item",{VbaValue::integer(i)}).object;
+            const auto value=[&](const char* property){return field->member("Properties",{VbaValue::string(property)}).object->scalarValue();};
+            assert(value("Name").asText()==expectedField["name"].toString().toStdString());
+            assert(value("Type").asNumber()==expectedField["dao_type"].toInt());
+            assert(value("Size").asNumber()==expectedField["size"].toInt());
+            assert(value("SourceTable").asText()==expectedField["source_table"].toString().toStdString());
+            assert(value("SourceField").asText()==expectedField["source_field"].toString().toStdString());
+            assert(value("OrdinalPosition").asNumber()==i);
+            ++catalogFieldCount;
+        }
+        definition->member("Close",{});
+    }
+    assert(catalogFieldCount==46);
     // Propagate known open-form prerequisites through parsed saved-query
     // dependencies, rather than counting a closed form as a valid empty result.
     QSet<QString> formRequired;QMap<QString,QStringList> dependencies;

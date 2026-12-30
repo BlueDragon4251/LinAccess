@@ -3537,16 +3537,23 @@ private:std::shared_ptr<NativeFieldPropertyState> state_;
 };
 std::shared_ptr<VbaObject> makeNativeFieldProperties(TableSchemaReader reader,QString field,NativeFieldSetter setter,std::function<VbaValue(std::string_view)> intrinsic) {auto state=std::make_shared<NativeFieldPropertyState>(NativeFieldPropertyState{std::move(reader),std::move(field),std::move(setter),std::move(intrinsic)});(void)state->column();return std::make_shared<NativeFieldProperties>(std::move(state));}
 
+VbaValue nativeQueryFieldCatalogProperties(std::shared_ptr<VbaObject> owner,std::weak_ptr<VbaObject>& cache,
+                                           const std::vector<VbaValue>& args);
 class TableSchemaField final : public VbaObject,public std::enable_shared_from_this<TableSchemaField> {
 public:
-    TableSchemaField(TableSchemaReader reader,QString name,bool defaults=true,NativeFieldSetter setter={},QString sourceTable={}) : reader_(std::move(reader)),name_(std::move(name)),defaults_(defaults),setter_(std::move(setter)),sourceTable_(std::move(sourceTable)) {}
+    TableSchemaField(TableSchemaReader reader,QString name,bool defaults=true,NativeFieldSetter setter={},QString sourceTable={},bool queryProperties=false) : reader_(std::move(reader)),name_(std::move(name)),defaults_(defaults),setter_(std::move(setter)),sourceTable_(std::move(sourceTable)),queryProperties_(queryProperties) {}
     TableSchemaReader displayPropertyReader() const {return reader_;}
     TableSchemaReader storeDisplayProperty(const QString& key,const VbaValue& value) {if(!setter_) throw VbaRuntimeError(383,"DAO: Field properties are readonly");auto next=setter_(name_,key.toStdString(),value);reader_=std::move(next);return reader_;}
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {if(lower(name)=="properties") return VbaArgumentSignature{{"Index"},0};return {};}
     std::string_view className() const override { return "Field"; }
     bool isNativeType(std::string_view type) const override { return type=="dao.field" || type=="dao.field2"; }
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
-        if(lower(name)=="properties") {if(!defaults_) throw VbaRuntimeError(3251,"DAO: Query field properties are not proven");const auto self=shared_from_this();bool native=false;for(const auto& column:reader_()) if(column.name.compare(name_,Qt::CaseInsensitive)==0) native=column.nativeAttributes.has_value();NativeFieldSetter setter;if(setter_ && native) setter=[self](const QString&,std::string_view key,const VbaValue& value) {if(key=="caption" || key=="description" || key=="format" || key=="decimalplaces") return self->storeDisplayProperty(QString::fromUtf8(key.data(),key.size()),value);self->assign(key,value);return self->displayPropertyReader();};auto properties=makeNativeFieldProperties(reader_,name_,setter,[self](std::string_view key) {return self->member(key,{});});if(args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)) return VbaValue::reference(properties);return properties->member("Item",args);}
+        if(lower(name)=="properties") {
+            if(queryProperties_) {
+                (void)member("Name",{});
+                return nativeQueryFieldCatalogProperties(shared_from_this(),properties_,args);
+            }
+            if(!defaults_) throw VbaRuntimeError(3251,"DAO: Schema field properties are not proven");const auto self=shared_from_this();bool native=false;for(const auto& column:reader_()) if(column.name.compare(name_,Qt::CaseInsensitive)==0) native=column.nativeAttributes.has_value();NativeFieldSetter setter;if(setter_ && native) setter=[self](const QString&,std::string_view key,const VbaValue& value) {if(key=="caption" || key=="description" || key=="format" || key=="decimalplaces") return self->storeDisplayProperty(QString::fromUtf8(key.data(),key.size()),value);self->assign(key,value);return self->displayPropertyReader();};auto properties=makeNativeFieldProperties(reader_,name_,setter,[self](std::string_view key) {return self->member(key,{});});if(args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)) return VbaValue::reference(properties);return properties->member("Item",args);}
         if(!args.empty()) throw VbaRuntimeError(450,"DAO schema field properties take no arguments");
         const auto columns=reader_();
         int position=-1;
@@ -3609,12 +3616,14 @@ public:
         const auto scalar=scalarVbaValue(value);(void)reader_();auto next=setter_(name_,key,scalar);reader_=std::move(next);if(key=="name") name_=text(scalar.asText());
     }
 private: TableSchemaReader reader_; QString name_; bool defaults_{};NativeFieldSetter setter_;QString sourceTable_;
+    bool queryProperties_{};std::weak_ptr<VbaObject> properties_;
 };
 std::shared_ptr<VbaObject> createExistingTableField(QSqlDatabase db,const QString& table,const std::vector<VbaValue>& args);
 void mutateExistingTableField(QSqlDatabase db,const QString& table,const VbaValue& value,bool erase);
 class TableSchemaFields final : public VbaObject {
 public:
     explicit TableSchemaFields(TableSchemaReader reader,bool defaults=true,std::function<void(const VbaValue&,bool)> mutation={},std::function<TableSchemaReader()> refresher={},NativeFieldSetter setter={},QString sourceTable={}) : reader_(std::move(reader)),defaults_(defaults),mutation_(std::move(mutation)),refresher_(std::move(refresher)),setter_(std::move(setter)),sourceTable_(std::move(sourceTable)) {}
+    TableSchemaFields(TableSchemaReader reader,bool defaults,bool queryProperties):TableSchemaFields(std::move(reader),defaults) {queryProperties_=queryProperties;}
     std::string_view className() const override { return "Fields"; }
     bool isNativeType(std::string_view type) const override { return type=="dao.fields"; }
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
@@ -3649,7 +3658,7 @@ public:
         const auto column=columns[position].name;
         auto& cached=fields_[column.toCaseFolded()]; auto field=cached.lock();
         if(!field) {const auto reader=reader_;const auto epoch=epoch_;const auto generation=*epoch;
-            field=std::make_shared<TableSchemaField>([reader,epoch,generation] {if(*epoch!=generation) throw VbaRuntimeError(3420,"DAO: Field object predates collection refresh");return reader();},column,defaults_,setter_,sourceTable_);cached=field;}
+            field=std::make_shared<TableSchemaField>([reader,epoch,generation] {if(*epoch!=generation) throw VbaRuntimeError(3420,"DAO: Field object predates collection refresh");return reader();},column,defaults_,setter_,sourceTable_,queryProperties_);cached=field;}
         return VbaValue::reference(field);
     }
     VbaValue item(std::string_view name) override { return member("Item",{VbaValue::string(std::string(name))}); }
@@ -3658,7 +3667,7 @@ public:
         for(const auto& column:columns) result.push_back(member("Item",{VbaValue::string(column.name.toStdString())}));
         return result;
     }
-private: TableSchemaReader reader_; QMap<QString,std::weak_ptr<TableSchemaField>> fields_; bool defaults_{};std::function<void(const VbaValue&,bool)> mutation_;std::function<TableSchemaReader()> refresher_;std::shared_ptr<quint64> epoch_{std::make_shared<quint64>(0)};NativeFieldSetter setter_;QString sourceTable_;
+private: TableSchemaReader reader_; QMap<QString,std::weak_ptr<TableSchemaField>> fields_; bool defaults_{};std::function<void(const VbaValue&,bool)> mutation_;std::function<TableSchemaReader()> refresher_;std::shared_ptr<quint64> epoch_{std::make_shared<quint64>(0)};NativeFieldSetter setter_;QString sourceTable_;bool queryProperties_{};
 };
 bool sameQueryFieldColumns(const QVector<TableSchemaColumn>& left,const QVector<TableSchemaColumn>& right) {
     if(left.size()!=right.size()) return false;
@@ -3679,7 +3688,7 @@ std::shared_ptr<VbaObject> QueryDefinition::fields() {
             const auto fresh=self->queryFieldColumns();
             if(!sameQueryFieldColumns(columns,fresh)) throw VbaRuntimeError(3420,"DAO: QueryDef field metadata changed");
             return fresh;
-        },false);
+        },false,true);
         fields_=collection; fieldColumns_=columns; fieldGeneration_=generation_; fieldSchema_=version; fieldRollback_=rollback;
     }
     return collection;
@@ -3961,6 +3970,16 @@ VbaValue nativeQueryCatalogProperties(std::shared_ptr<VbaObject> owner,std::weak
     const CatalogProperties::Names names=parameter
         ? CatalogProperties::Names{{"Name",10},{"Type",3},{"Value",-1}}
         : CatalogProperties::Names{{"Name",10},{"Type",3},{"SQL",-1},{"RecordsAffected",4}};
+    return CatalogProperties::get(std::move(owner),cache,names,args);
+}
+
+VbaValue nativeQueryFieldCatalogProperties(std::shared_ptr<VbaObject> owner,std::weak_ptr<VbaObject>& cache,
+                                           const std::vector<VbaValue>& args) {
+    // The existing QueryDef field getter checks the original receipt or
+    // prepared physical provenance and rejects absent metadata. Property
+    // lookup must use exactly that getter; it cannot synthesize defaults.
+    static const CatalogProperties::Names names{{"Name",10},{"Type",3},{"Size",4},
+        {"SourceField",10},{"SourceTable",10},{"OrdinalPosition",3}};
     return CatalogProperties::get(std::move(owner),cache,names,args);
 }
 

@@ -1658,7 +1658,39 @@ End Function)VBA","CaptureProperty",host);
     assert(queryType->scalarValue().asNumber()==0&&sqlProperty->scalarValue().asText()=="SELECT value FROM props_rows WHERE id=2");
     error([&]{pValue->scalarValue();},3420);error([&]{pName->member("Name",{});},3420);
     auto cursor=query->member("OpenRecordset",{}).object;assert(cursor->item("value").asNumber()==55);cursor->member("Close",{});
+    auto field=query->member("Fields",{VbaValue::string("value")}).object;
+    auto fieldProps=field->member("Properties",{}).object;
+    auto fieldName=get(field,"Name"),fieldTable=get(field,"SourceTable"),fieldSource=get(field,"SourceField");
+    auto fieldType=get(field,"Type"),fieldSize=get(field,"Size"),fieldPosition=get(field,"OrdinalPosition");
+    assert(fieldName->scalarValue().asText()=="value"&&fieldName->member("Type",{}).asNumber()==10);
+    assert(fieldTable->scalarValue().asText()=="props_rows"&&fieldSource->scalarValue().asText()=="value");
+    assert(fieldType->scalarValue().asNumber()==4&&fieldSize->scalarValue().asNumber()==4);
+    assert(fieldPosition->scalarValue().asNumber()==0&&fieldPosition->member("Type",{}).asNumber()==3);
+    assert(fieldSize->member("Type",{}).asNumber()==4&&field->member("Properties",{}).object==fieldProps);
+    error([&]{fieldSize->assign("Value",VbaValue::longInteger(8));},383);
+    error([&]{fieldProps->member("Count",{});},3251);
+    error([&]{fieldProps->member("Item",{VbaValue::integer(0)});},3251);
+    error([&]{get(field,"DefaultValue");},3251);
+    auto derived=database->member("CreateQueryDef",{VbaValue::string("Property calculated"),VbaValue::string("SELECT id,CLng(value) AS converted,StrConv('abc',1) AS text_value FROM props_rows")}).object;
+    auto converted=derived->member("Fields",{VbaValue::string("converted")}).object;
+    assert(get(converted,"Type")->scalarValue().asNumber()==4&&get(converted,"Size")->scalarValue().asNumber()==4);
+    error([&]{get(converted,"SourceField");},3251);
+    auto textField=derived->member("Fields",{VbaValue::string("text_value")}).object;
+    error([&]{get(textField,"Type");},3251);error([&]{get(textField,"Size");},3251);
+    auto convertedType=get(converted,"Type");
+    derived->assign("SQL",VbaValue::string("SELECT id FROM props_rows"));
+    error([&]{convertedType->scalarValue();},3420);
+    derived->member("Close",{});
+    const auto fieldVba=executeVbaProcedure(R"VBA(Function FieldProperty() As Long
+Dim q As DAO.QueryDef
+Dim f As DAO.Field
+Set q=CurrentDb.QueryDefs("Property action")
+Set f=q.Fields("value")
+FieldProperty=f.Properties("Size")
+End Function)VBA","FieldProperty",host);
+    assert(fieldVba.status==VbaExecutionStatus::Completed&&fieldVba.typedReturnValue->asNumber()==4);
     query->member("Close",{});error([&]{queryName->scalarValue();},3420);error([&]{queryProps->member("Refresh",{});},3420);
+    error([&]{fieldSize->scalarValue();},3420);error([&]{fieldProps->member("Refresh",{});},3420);
     assert(sql.exec("SELECT COUNT(*),SUM(value) FROM props_rows")&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toInt()==66);sql.finish();
 }
 
@@ -7025,11 +7057,22 @@ void testProvenImportedQueryDefType() {
     assert(fields->member("Count",{}).asNumber()==2);
     assert(computed->member("Type",{}).asNumber()==10&&computed->member("Size",{}).asNumber()==0);
     assert(computed->member("SourceTable",{}).asText().empty()&&computed->member("SourceField",{}).asText().empty());
+    const auto prop=[](const std::shared_ptr<VbaObject>& field,const char* name){return field->member("Properties",{VbaValue::string(name)}).object;};
+    auto originalId=fields->member("Item",{VbaValue::integer(0)}).object;
+    auto originalSize=prop(computed,"Size");
+    assert(prop(originalId,"Name")->scalarValue().asText()=="id");
+    assert(prop(originalId,"Type")->scalarValue().asNumber()==4&&prop(originalId,"Size")->scalarValue().asNumber()==4);
+    assert(prop(originalId,"SourceTable")->scalarValue().asText()=="records"&&prop(originalId,"SourceField")->scalarValue().asText()=="id");
+    assert(prop(computed,"OrdinalPosition")->scalarValue().asNumber()==1&&prop(computed,"Type")->scalarValue().asNumber()==10);
+    assert(originalSize->scalarValue().asNumber()==0&&prop(computed,"SourceTable")->scalarValue().asText().empty()&&prop(computed,"SourceField")->scalarValue().asText().empty());
+    assert(prop(unsupported->member("Fields",{VbaValue::integer(0)}).object,"SourceTable")->scalarValue().asText()=="records");
     assert(unsupported->member("Fields",{VbaValue::integer(0)}).object->member("SourceTable",{}).asText()=="records");
     auto changed=rows;auto changedRow=selectRow;auto changedField=computedField;changedField["size"]=50;
     changedRow["fields"]=QJsonArray{idField,changedField};changed[0]=changedRow;sidecar(changed);
     int stale=0;try{(void)computed->member("Size",{});}catch(const VbaRuntimeError& error){stale=error.number;}assert(stale==3420);
     assert(first->member("Fields",{VbaValue::integer(1)}).object->member("Size",{}).asNumber()==50);
+    stale=0;try{(void)originalSize->scalarValue();}catch(const VbaRuntimeError& error){stale=error.number;}assert(stale==3420);
+    assert(prop(first->member("Fields",{VbaValue::integer(1)}).object,"Size")->scalarValue().asNumber()==50);
     changedField["name"]="not_original";changedField["size"]=-1;changedRow["fields"]=QJsonArray{idField,changedField};changed[0]=changedRow;sidecar(changed);
     // Invalid metadata never displaces a working derived field definition.
     assert(first->member("Fields",{VbaValue::integer(1)}).object->member("Name",{}).asText()=="value");
