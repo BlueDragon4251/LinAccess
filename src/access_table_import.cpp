@@ -372,11 +372,11 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                 throw fail("ACE-Anhangsfeld hat unzulässige native Metadaten");
         }
     }
-    // Only the actual verified Jet4 source can prove that a field had no
-    // explicit DefaultValue. Old/synthetic schemas lack this evidence.
-    bool verifiedAbsentDefaults=false;
+    // Only the actual verified Jet4 source can prove absent properties.
+    // Older/synthetic schemas retain their unknown state.
+    bool verifiedAbsentProperties=false;
     if(!insertOnly && floatingSource==AccessFloatingSource::NativeMdbBits && sourceDisplay &&
-       std::any_of(sourceDisplay->cbegin(),sourceDisplay->cend(),[](const auto& property){return property.defaultAbsent;})) {
+       std::any_of(sourceDisplay->cbegin(),sourceDisplay->cend(),[](const auto& property){return property.defaultAbsent || property.requiredAbsent || property.allowZeroLengthAbsent;})) {
         const auto catalog=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
         const auto table=catalog.value("source_table").toString();
         const auto hash=catalog.value("source_sha256").toString().toLatin1();
@@ -388,10 +388,15 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
         if(original.value("source_format")!="JET4" || original.value("source_table").toString()!=table ||
            original.value("source_sha256").toString().toLatin1()!=hash || !freshDisplay)
             throw fail("Jet4-Standardwert-Quellnachweis widerspricht der Originaldatei");
-        for(auto property=sourceDisplay->cbegin();property!=sourceDisplay->cend();++property)
-            if(property->defaultAbsent && !freshDisplay->value(property.key()).defaultAbsent)
+        for(auto property=sourceDisplay->cbegin();property!=sourceDisplay->cend();++property) {
+            const auto actual=freshDisplay->value(property.key());
+            if(property->defaultAbsent && !actual.defaultAbsent)
                 throw fail("Jet4-Standardwert-Quellnachweis widerspricht der Originaldatei");
-        verifiedAbsentDefaults=true;
+            if((property->requiredAbsent && !actual.requiredAbsent) ||
+               (property->allowZeroLengthAbsent && !actual.allowZeroLengthAbsent))
+                throw fail("Jet4-Feldeigenschaft-Quellnachweis widerspricht der Originaldatei");
+        }
+        verifiedAbsentProperties=true;
     }
     QByteArray aceDisplayDigest;
     if(sourceDisplay && !sourceDisplay->isEmpty()) {
@@ -566,7 +571,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
         if(nativeCounter(column) && primaryDirections.value(column.name)) throw fail("Absteigender AutoNumber-Primärindex ist nicht nachgewiesen");
         seen.insert(column.name.toCaseFolded());
         const auto properties=sourceDisplay ? sourceDisplay->value(column.name.toCaseFolded()) : AccessSourceFieldDisplay{};
-        if(properties.allowZeroLength && (column.sqliteType!="TEXT" || (column.sourceType!="VARCHAR" && column.sourceType!="TEXT" && column.sourceType!="MEMO"))) throw fail("AllowZeroLength benötigt einen nachgewiesenen Text-/Memo-Quelltyp");
+        if((properties.allowZeroLength || (verifiedAbsentProperties && properties.allowZeroLengthAbsent)) && (column.sqliteType!="TEXT" || (column.sourceType!="VARCHAR" && column.sourceType!="TEXT" && column.sourceType!="MEMO"))) throw fail("AllowZeroLength benötigt einen nachgewiesenen Text-/Memo-Quelltyp");
         const bool jetManaged=sourceCounterStates.contains(column.name);
         auto storedDefault=column.sqlDefault;
         if(column.sqliteType=="DECIMAL_EXACT" && column.hasDefault && storedDefault!="NULL") {
@@ -585,7 +590,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
             + (column.sqliteType=="DECIMAL_EXACT" ? " CHECK (linaccess_jet_decimal_field_valid("+sqlQuote(column.name)+","+QString::number(column.sourcePrecision)+","+QString::number(column.sourceScale)+"))" : QString{})
             + (column.sqliteType=="CURRENCY_TICKS" ? " CHECK (typeof("+sqlQuote(column.name)+") IN ('integer','null'))" : QString{})
             + (column.required || properties.required.value_or(false) || column.primaryKeyOrder || column.autoNumber ? " NOT NULL" : "")
-            + (properties.allowZeroLength && !*properties.allowZeroLength ? " CHECK (linaccess_jet_nonempty_text("+sqlQuote(column.name)+"))" : QString{})
+            + ((properties.allowZeroLength && !*properties.allowZeroLength) || (verifiedAbsentProperties && properties.allowZeroLengthAbsent) ? " CHECK (linaccess_jet_nonempty_text("+sqlQuote(column.name)+"))" : QString{})
             + (column.sourceSize>0 ? " CHECK (linaccess_jet_text_capacity("+sqlQuote(column.name)+","+QString::number(column.sourceSize)+"))" : QString{});
     }
 
@@ -725,10 +730,10 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                 {"has_default", col.hasDefault}, {"source_default", col.sourceDefault}, {"default_sql", col.sqlDefault},
                 {"default_native", col.hasDefault && !col.autoNumber}};
                 if(verifiedAttachments && sourceCounterStates.contains(col.name)) entry.insert("source_counter_last_value",sourceCounterStates.value(col.name));
-                if(sourceDisplay && sourceDisplay->contains(col.name.toCaseFolded())) {entry.insert("source_display_properties_proven",true);const auto properties=sourceDisplay->value(col.name.toCaseFolded());if(properties.formatProven) entry.insert("source_format_properties_proven",true);if(properties.format) {entry.insert("source_format",*properties.format);entry.insert("source_format_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(verifiedAbsentDefaults && properties.defaultAbsent &&
+                if(sourceDisplay && sourceDisplay->contains(col.name.toCaseFolded())) {entry.insert("source_display_properties_proven",true);const auto properties=sourceDisplay->value(col.name.toCaseFolded());if(properties.formatProven) entry.insert("source_format_properties_proven",true);if(properties.format) {entry.insert("source_format",*properties.format);entry.insert("source_format_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(verifiedAbsentProperties && properties.defaultAbsent &&
                     (!col.hasDefault || ((col.sourceType=="BOOLEAN" || col.sourceType=="BIT") && col.sqlDefault=="0")))
                     entry.insert("source_default_absent",true);
-                if(properties.required) entry.insert("source_required",*properties.required);if(properties.allowZeroLength) entry.insert("source_allow_zero_length",*properties.allowZeroLength);if(properties.caption) {entry.insert("source_caption",*properties.caption);entry.insert("source_caption_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(properties.description) {entry.insert("source_description",*properties.description);entry.insert("source_description_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}}metadata.append(entry);}
+                if(properties.required) entry.insert("source_required",*properties.required);else if(verifiedAbsentProperties && properties.requiredAbsent) entry.insert("source_required",false);if(properties.allowZeroLength) entry.insert("source_allow_zero_length",*properties.allowZeroLength);else if(verifiedAbsentProperties && properties.allowZeroLengthAbsent) entry.insert("source_allow_zero_length",false);if(properties.caption) {entry.insert("source_caption",*properties.caption);entry.insert("source_caption_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(properties.description) {entry.insert("source_description",*properties.description);entry.insert("source_description_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}}metadata.append(entry);}
 
             query.prepare("INSERT INTO _la_table_schema VALUES (?,?)");
             query.addBindValue(tableName);

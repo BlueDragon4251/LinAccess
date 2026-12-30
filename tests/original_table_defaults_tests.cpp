@@ -73,7 +73,7 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     QFile inventory(QFileInfo(mdb).dir().filePath("access11-inventory.json"));assert(inventory.open(QIODevice::ReadOnly));
     const auto root=QJsonDocument::fromJson(inventory.readAll()).object();
     assert(root.value("access_version").toString().startsWith("11")&&root.value("format")=="linaccess-access11-inventory-v1"&&root.value("source_sha256").toString().toLatin1()==sha);
-    auto dao=makeDaoDatabase(db);int tables=0,fields=0,explicitDefaults=0,empty=0,unavailableEmpty=0,implicitBoolean=0;
+    auto dao=makeDaoDatabase(db);int tables=0,fields=0,explicitDefaults=0,empty=0,unavailableEmpty=0,implicitBoolean=0,requiredCount=0,zeroCount=0;
     for(const auto& item:root.value("tables").toArray()){
         const auto t=item.toObject();assert(!t.value("linked").toBool());++tables;const auto name=t.value("name").toString();
         auto table=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
@@ -83,6 +83,14 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
             const auto property=f.value("properties").toObject().value("DefaultValue").toObject();
             assert(property.value("status")=="read"&&property.value("value").isString());
             const auto source=property.value("value").toString();auto field=table->member("Fields",{VbaValue::string(fieldName.toStdString())}).object;
+            const auto checkedBoolean=[&](const char* propertyName) {
+                const auto p=f.value("properties").toObject().value(propertyName).toObject();
+                const auto value=p.value("value");assert(p.value("status")=="read" && (value.isBool() || value=="True" || value=="False"));
+                const auto actual=field->member(propertyName,{});
+                assert(actual.kind==VbaValue::Kind::Boolean && actual.truthy()==(value.isBool()?value.toBool():value=="True"));
+            };
+            checkedBoolean("Required");++requiredCount;
+            if(type==10||type==12){checkedBoolean("AllowZeroLength");++zeroCount;}
             if(source.isEmpty()) {
                 try{assert(field->member("DefaultValue",{}).asText().empty());++empty;}
                 catch(const VbaRuntimeError& error){assert(error.number==3251);++unavailableEmpty;}
@@ -98,6 +106,21 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     assert(tables==(kassa?29:2)&&fields==(kassa?316:9)&&explicitDefaults==(kassa?81:1));
     assert(implicitBoolean==(kassa?15:0)&&unavailableEmpty==0&&empty==fields-explicitDefaults);
     std::cout<<"Original table defaults: source="<<(kassa?"Kassa":"Keks")<<"; tables="<<tables<<"; fields="<<fields<<"; explicit="<<explicitDefaults<<"; empty="<<empty<<"; empty-unavailable="<<unavailableEmpty<<"; implicit-boolean="<<implicitBoolean<<"\n";
+    assert(requiredCount==fields&&zeroCount==(kassa?60:3));
+    std::cout<<"Original field constraints: source="<<(kassa?"Kassa":"Keks")<<"; required="<<requiredCount<<"; allow-zero-length="<<zeroCount<<"\n";
+    if(kassa) {
+        QSqlQuery q(db);assert(q.exec("SELECT count(*) FROM Konvertierungsfehler")&&q.next());const auto before=q.value(0).toInt();q.finish();
+        assert(db.transaction());
+        const auto execute=[&](const char* statement,int want) {
+            int error=0;try{dao->member("Execute",{VbaValue::string(statement)});}catch(const VbaRuntimeError& e){error=e.number;}assert(error==want);
+        };
+        execute("INSERT INTO Konvertierungsfehler (Objektname) VALUES ('')",3315);
+        execute("INSERT INTO Konvertierungsfehler (Fehlerbeschreibung) VALUES ('')",3315);
+        execute("INSERT INTO Konvertierungsfehler (Objektname,Fehlerbeschreibung) VALUES (NULL,'LA-TEST-309')",0);
+        assert(q.exec("SELECT count(*) FROM Konvertierungsfehler")&&q.next()&&q.value(0).toInt()==before+1);q.finish();assert(db.rollback());
+        assert(q.exec("SELECT count(*) FROM Konvertierungsfehler")&&q.next()&&q.value(0).toInt()==before);q.finish();
+        std::cout<<"Original absent text constraints: two empty strings refused, Null accepted, rollback verified\n";
+    }
     verifyOmittedDefault(db,kassa);assert(digest(mdb)==sha);
 }
 void testOriginalTableDefaultsOnly(const QString& mdb) {
@@ -124,5 +147,24 @@ void testOriginalTableDefaultsOnly(const QString& mdb) {
         bool refused=false;try{importAccessTable(db,mdb,"TamperedDefault",schema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);}
         catch(const std::exception& error){refused=QString::fromUtf8(error.what()).contains("Jet4-Standardwert-Quellnachweis widerspricht");}
         assert(refused&&!db.tables().contains("TamperedDefault"));
+        // Removing the actual explicit Required or AllowZeroLength flag
+        // does not turn it into a verified absent source property.
+        for(const auto& lane:{QString("required"),QString("allow_zero_length")}) {
+            auto guardSchema=parseMdbSchema(AccessCatalog(mdb).tableSchema(sourceTable));
+            auto guardRoot=QJsonDocument::fromJson(guardSchema.sourceIndexMetadata).object();
+            auto guardFields=guardRoot.value("field_properties").toArray();bool changed=false;
+            const auto absent=lane+"_absent";
+            for(int i=0;i<guardFields.size();++i) {
+                auto entry=guardFields[i].toObject();
+                if(entry.value("name")=="Einheit") {
+                    assert(entry.value(lane).isBool()&&!entry.contains(absent));
+                    entry.remove(lane);entry.insert(absent,true);guardFields[i]=entry;changed=true;
+                }
+            }
+            assert(changed);guardRoot.insert("field_properties",guardFields);guardSchema.sourceIndexMetadata=QJsonDocument(guardRoot).toJson(QJsonDocument::Compact);
+            bool rejected=false;try{importAccessTable(db,mdb,"TamperedConstraint",guardSchema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);}
+            catch(const std::exception& error){rejected=QString::fromUtf8(error.what()).contains("Jet4-Feldeigenschaft-Quellnachweis widerspricht");}
+            assert(rejected&&!db.tables().contains("TamperedConstraint"));
+        }
     }
 }

@@ -107,6 +107,13 @@ std::optional<QMap<QString,AccessSourceFieldDisplay>> checkedAccessSourceFieldDi
             if(aceNumeric || !object.value("default_absent").isBool() || !object.value("default_absent").toBool())fail();
             properties.defaultAbsent=true;
         }
+        const auto absence=[&](const char* key,const std::optional<bool>& explicitValue) {
+            if(!object.contains(key)) return false;
+            if(aceNumeric || explicitValue.has_value() || !object.value(key).isBool() || !object.value(key).toBool())fail();
+            return true;
+        };
+        properties.requiredAbsent=absence("required_absent",properties.required);
+        properties.allowZeroLengthAbsent=absence("allow_zero_length_absent",properties.allowZeroLength);
         result.insert(name,properties);
     }
     return result;

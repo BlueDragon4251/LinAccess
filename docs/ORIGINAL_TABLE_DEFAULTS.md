@@ -39,3 +39,30 @@ are checked in the physical copy and the test insert is rolled back.
 A deliberately false metadata claim on a real literal source field must
 be rejected before creating a table. Only safe aggregate counts appear
 in the CI log; the uploaded originals are not altered or re-published.
+
+## Required and AllowZeroLength
+
+The exact Access 11 inventories also document all 325 Field.Required values
+and 63 Text/Memo Field.AllowZeroLength values. The native MDB metadata read
+found 76 absent Required properties and six absent AllowZeroLength
+properties whose actual Access 11 values are all False. The other
+249 Required and 57 AllowZeroLength properties were explicitly recorded.
+Access 2003 documents Required=False as the default and
+AllowZeroLength=False for programmatically created fields:
+[Required](https://learn.microsoft.com/en-us/previous-versions/office/aa196551(v=office.11)),
+[AllowZeroLength](https://learn.microsoft.com/en-us/previous-versions/office/aa223323(v=office.11)).
+
+A missing Jet 4 property is now represented with a separate absence claim,
+not an invented explicit property or a change to an older metadata snapshot.
+The actual source must affirm that claim before use, and it cannot coexist
+with an explicit Boolean. Required=False does not remove physical
+NOT NULL, primary-key or AutoNumber constraints. For proven absent
+AllowZeroLength on Text/Memo, imports enforce the same native nonempty
+constraint already used for explicit False. Null remains distinct from an
+empty string. The six affected original source fields contained no non-null
+empty values in an independent pre-change native audit. The complete original
+Kassa and Keks import checks assert all 388 applicable Boolean property
+values, and actual DAO inserts into a disposable Kassa copy refuse two
+empty strings, accept Null with nonempty Memo content, and roll back.
+Tampered absence claims for explicit source properties are refused.
+This is Jet 4 scope only; it is not a general Windows runtime equivalence claim.

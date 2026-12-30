@@ -106,6 +106,8 @@ int main(int argc, char** argv) {
             }
             QStringList originalColumns; for(const auto& column:schema.columns) originalColumns.append(column.name);
             const auto originalIndexes=linaccess::checkedAccessSourceIndexes(schema.sourceIndexMetadata,originalColumns);
+            const auto originalFieldProperties=linaccess::checkedAccessSourceFieldDisplayProperties(schema.sourceIndexMetadata,originalColumns);
+            assert(originalFieldProperties && originalFieldProperties->size()==originalColumns.size());
             for(const auto& index:originalIndexes) { if(index.kind==1) ++originalPrimaryNames; else if(index.kind==0) ++originalOtherNames; }
 
             for (const auto& column : schema.columns)
@@ -171,7 +173,14 @@ int main(int argc, char** argv) {
                             : linaccess::qtFieldValue(value.value(0),type);
                         const auto field=records->member("Fields",{linaccess::VbaValue::string(column.name.toStdString())}).object;
                         const auto expression=field->member("DefaultValue",{});
-                        assert(expression.kind==linaccess::VbaValue::Kind::Text && !expression.text.empty());
+                        // MDBTools can synthesize physical Boolean DEFAULT 0
+                        // although Jet's own source DefaultValue is absent.
+                        const bool absent=originalFieldProperties->value(column.name.toCaseFolded()).defaultAbsent;
+                        assert(expression.kind==linaccess::VbaValue::Kind::Text);
+                        if(absent) {
+                            assert((column.sourceType=="BOOLEAN" || column.sourceType=="BIT") && column.sqlDefault=="0");
+                            assert(expression.text.empty());
+                        } else assert(!expression.text.empty());
                         const auto actual=field->member("Value",{});
                         assert(actual.kind==expected.kind && actual.asText()==expected.asText()); ++pendingDefaults;
                     }
