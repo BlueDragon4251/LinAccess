@@ -83,7 +83,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original Kassa imported field rename: one changed field name, 27 declarations, seven rows and exact Currency preserved; source unchanged':print(line)
     if line=='Original Kassa imported counter copy: 1000 source rows, independent allocation, both source frontiers unchanged and rollback verified':print(line)
     if line=='Original Kassa imported counter rename: 1000 rows and both frontiers preserved; new allocation and old identity removal verified':print(line)
-    if line=='Original Kassa counter table field rename: ordinary Long field renamed; generated field refused; 1000 original rows and independent next ID verified':print(line)
+    if line=='Original Kassa counter table field rename: ordinary Long field and generated ID renamed; 1000 original rows, both frontiers and independent next ID verified':print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY_TABLE_DEFAULTS
@@ -196,7 +196,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original Kassa imported field rename: one changed field name, 27 declarations, seven rows and exact Currency preserved; source unchanged':print(line)
     if line=='Original Kassa imported counter copy: 1000 source rows, independent allocation, both source frontiers unchanged and rollback verified':print(line)
     if line=='Original Kassa imported counter rename: 1000 rows and both frontiers preserved; new allocation and old identity removal verified':print(line)
-    if line=='Original Kassa counter table field rename: ordinary Long field renamed; generated field refused; 1000 original rows and independent next ID verified':print(line)
+    if line=='Original Kassa counter table field rename: ordinary Long field and generated ID renamed; 1000 original rows, both frontiers and independent next ID verified':print(line)
     if re.fullmatch(r'Original open-item DAO form parameter: [0-9]+ actual EAN result sets, projected multiplicity and original SQL matched',line):print(line)
     if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)

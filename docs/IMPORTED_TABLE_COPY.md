@@ -68,7 +68,7 @@ editor. Exact before/after DDL, the full typed values, original declaration
 properties and updated verified index column names are checked. The same
 managed-query-view reconstruction protects unrelated unresolved Access views.
 Other imported field property changes remain outside this bounded operation;
-relations, unproven fields and custom triggers are refused. Generated field names still require allocator rebinding.
+relations, unproven fields and custom triggers are refused. Generated field names require exact allocator rebinding.
 
 Ordinary rename of proven standalone imported managed Long counter tables
 now rebinds the generator and exact managed/legacy observer identities to
@@ -82,5 +82,8 @@ renamed, a custom trigger refusal is exercised, and the next generated ID
 is verified against the unchanged source frontier. Ordinary non-generated fields on counter-bearing imported tables can now be
 renamed with the same exact DDL checks and additional unchanged frontier,
 trigger and increment proof. The actual copied article-number table's Long
-field is renamed; the generated ID field itself remains refused. The renamed
-copy still allocates its next ID independently.
+field and the generated ID are renamed. For a generated field, the exact
+destination DDL is reconstructed after SQLite propagates field identifiers;
+its bound default and observer identities are recreated with the new field
+name and unchanged frontier/increment metadata. The renamed copy still
+allocates its next ID independently. Duplicate names remain refused.
