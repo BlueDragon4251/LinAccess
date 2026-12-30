@@ -9,6 +9,7 @@
 #include <QString>
 #include <QStringList>
 #include <cmath>
+#include <optional>
 namespace linaccess {
 // Parse the small field-expression grammar without treating SQL or VBA
 // as an executable input language. Preserve the existing generated shape
@@ -72,11 +73,17 @@ inline QString nativeScalarValidationPredicate(const QString& rule,const QString
     });
     return "("+parts.join(' ')+")";
 }
-inline QString nativeNumericValidationPredicate(QString rule,const QString& column,bool currency=false) {
+inline std::optional<QString> nativeBooleanValidationLiteral(const QString& token) {
+    if(token.compare("True",Qt::CaseInsensitive)==0)return QString("-1");
+    if(token.compare("False",Qt::CaseInsensitive)==0)return QString("0");
+    return {};
+}
+inline QString nativeNumericValidationPredicate(QString rule,const QString& column,bool currency=false,bool boolean=false) {
     if(rule.isEmpty())return {};
     if(rule.size()>2048||rule.contains(QChar(0)))throw VbaRuntimeError(3251,"Native numeric ValidationRule exceeds the supported shape");
     const QString number=QStringLiteral(R"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)");
-    const auto literal=[currency](const QString& token) {
+    const auto literal=[currency,boolean](const QString& token) {
+        if(boolean)if(const auto logical=nativeBooleanValidationLiteral(token))return *logical;
         if(currency) {
             static const QRegularExpression decimal(R"(^[+-]?(?:[0-9]+(?:\.[0-9]{0,4})?|\.[0-9]{1,4})$)");
             if(!decimal.match(token).hasMatch())throw VbaRuntimeError(3251,"Currency ValidationRule requires decimal bounds with at most four places");
@@ -84,7 +91,10 @@ inline QString nativeNumericValidationPredicate(QString rule,const QString& colu
         }
         bool valid=false;const auto value=token.toDouble(&valid);if(!valid||!std::isfinite(value))throw VbaRuntimeError(3251,"ValidationRule numeric literal is not representable");return QString::number(value,'g',17);
     };
-    return nativeScalarValidationPredicate(rule,column,number,literal);
+    // Owned native Boolean fields already enforce the canonical integer
+    // storage -1/0. Keep old numeric rules' exact generated CHECK shape,
+    // and add only the two actual VBA Boolean literals to this type.
+    return nativeScalarValidationPredicate(rule,column,boolean?"(?:"+number+"|True|False)":number,literal);
 }
 inline QString nativeDateValidationPredicate(QString rule,const QString& column) {
     if(rule.isEmpty())return {};
@@ -164,7 +174,7 @@ inline bool nativeFieldValidationAllowed(int type,bool canonicalDate) {
 }
 inline QString nativeFieldValidationPredicate(int type,const QString& rule,const QString& column,bool strictNull=false) {
     if(type==10 || type==12)return nativeTextValidationPredicate(rule,column);
-    const auto predicate=type==20 ? nativeDecimalValidationPredicate(rule,column) : type==8 ? nativeDateValidationPredicate(rule,column) : nativeNumericValidationPredicate(rule,column,type==5);
+    const auto predicate=type==20 ? nativeDecimalValidationPredicate(rule,column) : type==8 ? nativeDateValidationPredicate(rule,column) : nativeNumericValidationPredicate(rule,column,type==5,type==1);
     // Previous native projects explicitly retain their historical CHECK
     // shape. Newly authored numeric/date rules follow Access 2003: UNKNOWN
     // is not a successful field validation unless the rule accepts Null.

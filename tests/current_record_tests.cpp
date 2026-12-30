@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QTemporaryDir>
 #include <QTableView>
 #include <QMessageBox>
@@ -1663,6 +1664,87 @@ End Sub
     assert(sql.exec("SELECT count(*) FROM validation_audit WHERE event='current' AND id=2")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();assert(form.close());
 }
 
+static void testWholeRecordBooleanValidation() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-boolean-form-validation");db.setDatabaseName(":memory:");assert(db.open());
+    auto database=makeDaoDatabase(db),table=database->member("CreateTableDef",{VbaValue::string("bool_form_rows")}).object;
+    for(const char* name:{"id","eligible","confirmed","waiver"}) {
+        const auto type=QString(name)=="id"?4:1;auto value=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type)}).object;
+        if(QString(name)=="eligible"){value->assign("ValidationRule",VbaValue::string("=True"));value->assign("ValidationText",VbaValue::string("Eligibility required"));}
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(value)});
+    }
+    auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));
+    index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+    table->assign("ValidationText",VbaValue::string("Confirmation or waiver required"));
+    table->assign("ValidationRule",VbaValue::string("confirmed=True Or waiver=True"));
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE bool_form_audit(event TEXT,id INT)"));
+    assert(sql.exec("INSERT INTO bool_form_rows VALUES(1,-1,-1,0),(2,-1,-1,0)"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="bool_form_rows"
+OrderBy ="id ASC"
+OrderByOn =-1
+AllowAdditions =0
+AfterUpdate ="[Event Procedure]"
+OnCurrent ="[Event Procedure]"
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin CheckBox
+Name ="eligible"
+ControlSource ="eligible"
+Caption ="Eligible"
+Top =400
+Width =1600
+Height =300
+End
+Begin CheckBox
+Name ="confirmed"
+ControlSource ="confirmed"
+Caption ="Confirmed"
+Top =800
+Width =1600
+Height =300
+End
+Begin CheckBox
+Name ="waiver"
+ControlSource ="waiver"
+Caption ="Waiver"
+Top =1200
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Form_AfterUpdate()
+CurrentDb.Execute "INSERT INTO bool_form_audit VALUES('saved'," & CLng(Me.id) & ")"
+End Sub
+Sub Form_Current()
+CurrentDb.Execute "INSERT INTO bool_form_audit VALUES('current'," & CLng(Me.id) & ")"
+End Sub
+)VBA";
+    AccessFormPreview form("Boolean validation",source,code,db);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto root=makePreviewFormObject(form);auto* eligible=form.findChild<QCheckBox*>("access-control-eligible");auto* confirmed=form.findChild<QCheckBox*>("access-control-confirmed");auto* waiver=form.findChild<QCheckBox*>("access-control-waiver");auto* save=form.findChild<QPushButton*>("access-save-record");auto* selector=form.findChild<QComboBox*>("access-record-selector");auto* status=form.findChild<QLabel*>("access-record-status");
+    assert(form.hasDataSource()&&eligible&&confirmed&&waiver&&save&&selector&&status&&eligible->isChecked()&&confirmed->isChecked()&&!waiver->isChecked());
+    assert(sql.exec("DELETE FROM bool_form_audit"));sql.finish();
+    const auto physical=[&](int yes,int confirm,int waived){assert(sql.exec("SELECT eligible,confirmed,waiver FROM bool_form_rows WHERE id=1")&&sql.next()&&sql.value(0).toInt()==yes&&sql.value(1).toInt()==confirm&&sql.value(2).toInt()==waived);sql.finish();};
+    const auto events=[&](int saved,int current){assert(sql.exec("SELECT sum(event='saved'),sum(event='current') FROM bool_form_audit")&&sql.next()&&sql.value(0).toInt()==saved&&sql.value(1).toInt()==current);sql.finish();};
+    const auto press=[&](QCheckBox* box){box->setFocus();QTest::keyClick(box,Qt::Key_Space);QApplication::processEvents();};
+    press(eligible);assert(!eligible->isChecked()&&form.hasUnsavedChanges());QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(form.hasUnsavedChanges()&&!eligible->isChecked()&&status->text().contains("Eligibility required"));physical(-1,-1,0);events(0,0);
+    press(eligible);press(confirmed);assert(eligible->isChecked()&&!confirmed->isChecked()&&!waiver->isChecked()&&form.hasUnsavedChanges());
+    QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(form.hasUnsavedChanges()&&status->text().contains("Confirmation or waiver required"));physical(-1,-1,0);events(0,0);
+    const int first=selector->currentIndex();selector->setCurrentIndex(first+1);assert(selector->currentIndex()==first&&root->item("id").asNumber()==1);physical(-1,-1,0);events(0,0);
+    press(waiver);assert(waiver->isChecked());QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(!form.hasUnsavedChanges());physical(-1,0,-1);events(1,0);
+    selector->setCurrentIndex(first+1);assert(root->item("id").asNumber()==2);events(1,1);assert(form.close());
+}
+
 static void testWholeRecordCalendarValidation(QSqlDatabase db) {
     using namespace linaccess;
     auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("validated_deliveries")}).object;
@@ -2061,6 +2143,7 @@ int main(int argc,char** argv) {
     testNativeLinkedMasterCascadeDelete();
     testNativeLinkedDaoFirstMaster();
     testWholeRecordValidation(db);
+    testWholeRecordBooleanValidation();
     testWholeRecordCalendarValidation(db);
     testGoToRecordBoundaries(db);
     {

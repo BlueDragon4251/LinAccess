@@ -142,3 +142,7 @@ The old rule and its independent copy retain their original rows; an
 explicit upgrade fails atomically on existing invalid data, then succeeds
 after the offending row is removed. No general Jet locale or complete
 Access 2003 parity is claimed.
+
+## Version-three Boolean literals
+
+See [native Boolean validation](NATIVE_BOOLEAN_VALIDATION.md). New declarations use version three to distinguish right-hand bare Boolean constants from bracketed True/False field identifiers. Version-one and version-two record checks remain reconstructible without implicit migration.

@@ -5495,7 +5495,7 @@ void testNativeRecordListsAndUnknown() {
     const auto rewritten=table->member("ValidationRule",{}).asText();
     assert(rewritten.find("[State] In")!=std::string::npos&&rewritten.find("Status approved")!=std::string::npos);
     assert(sql.exec("SELECT Amount FROM TypedRecordRules WHERE [State]='CLOSED'")&&sql.next()&&qtFieldValue(sql.value(0),"CURRENCY_REAL").currencyUnits==5497558138879999LL);sql.finish();
-    // Fresh version-two record comparisons preserve unknown under NOT.
+    // Fresh record comparisons (v2 and later) preserve unknown under NOT.
     auto fresh=dao->member("CreateTableDef",{VbaValue::string("FreshUnknown")}).object;
     fresh->member("Fields",{}).object->member("Append",{fresh->member("CreateField",{VbaValue::string("Status"),VbaValue::integer(10),VbaValue::longInteger(20)})});
     const std::string negation="Not(Status=\"blocked\")";
@@ -5663,6 +5663,96 @@ void testNativeFieldOrder() {
     const auto error=[](const std::function<void()>& operation,int expected) {int number=0;try {operation();}catch(const linaccess::VbaRuntimeError& failure) {number=failure.number;}assert(number==expected);};auto payload=table->member("Fields",{VbaValue::string("Payload")}).object;payload->assign("OrdinalPosition",VbaValue::integer(3));error([&] {payload->assign("OrdinalPosition",VbaValue::longInteger(-1));},3251);error([&] {payload->assign("OrdinalPosition",VbaValue::longInteger(5));},3251);
     auto rows=database->member("OpenRecordset",{VbaValue::string("OrderRows")}).object;auto clone=rows->member("Clone",{}).object;rows->member("Edit",{});rows->assign("Value",VbaValue::single(0.25f));payload->assign("OrdinalPosition",VbaValue::integer(0));assert(payload->member("OrdinalPosition",{}).asNumber()==0);error([&] {(void)rows->item("Value");},3420);error([&] {(void)clone->member("Fields",{VbaValue::string("Payload")});},3420);rows->member("Requery",{});assert(rows->member("Fields",{VbaValue::integer(0)}).object->member("Name",{}).asText()=="Payload" && rows->item("Value").asNumber()==static_cast<double>(0.1f));rows->member("Close",{});clone->member("Close",{});
     auto counter=table->member("Fields",{VbaValue::string("ID")}).object;counter->assign("OrdinalPosition",VbaValue::integer(4));assert(counter->member("OrdinalPosition",{}).asNumber()==4);assert(sql.exec("SELECT * FROM OrderView WHERE ID=1") && sql.record().fieldName(0)=="Payload" && sql.record().fieldName(4)=="ID" && sql.next() && sql.value(0).toByteArray()==QByteArray::fromHex("0001ff"));sql.finish();assert(sql.exec("SELECT value FROM _la_counter32_sequences WHERE table_name='OrderRows'") && sql.next() && sql.value(0).toInt()==2);sql.finish();database->member("Execute",{VbaValue::string("INSERT INTO OrderRows DEFAULT VALUES")});database->member("Execute",{VbaValue::string("UPDATE OrderRows SET Value=0.3 WHERE ID=3")});assert(sql.exec("SELECT COUNT(*) FROM AuditOrder") && sql.next() && sql.value(0).toInt()==1);sql.finish();assert(sql.exec("SELECT Value,Stamp FROM OrderRows WHERE ID=3") && sql.next() && sql.value(0).toDouble()==static_cast<double>(0.3f) && QDateTime::fromString(sql.value(1).toString(),"yyyy-MM-dd HH:mm:ss").isValid());sql.finish();
+}
+
+void testNativeBooleanValidation() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-boolean-validation");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);auto dao=makeDaoDatabase(db);
+    const auto run=[&](const std::string& statement){dao->member("Execute",{VbaValue::string(statement)});};
+    const auto error=[&](auto action,int expected,const std::string& message={}){int number=0;std::string description;try{action();}catch(const VbaRuntimeError& e){number=e.number;description=e.what();}assert(number==expected&&(message.empty()||description==message));};
+    const auto field=[&](auto table,const char* name,int type){auto value=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type)}).object;table->member("Fields",{}).object->member("Append",{VbaValue::reference(value)});return value;};
+    const auto append=[&](auto table){dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});};
+    const auto physical=[&](int id,int value){sql.prepare("SELECT Enabled FROM BooleanFields WHERE ID=?");sql.addBindValue(id);assert(sql.exec()&&sql.next()&&!sql.value(0).isNull()&&sql.value(0).toInt()==value);sql.finish();};
+    auto fields=dao->member("CreateTableDef",{VbaValue::string("BooleanFields")}).object;
+    field(fields,"ID",4);auto flag=field(fields,"Enabled",1);
+    flag->assign("DefaultValue",VbaValue::string("True"));
+    flag->assign("ValidationRule",VbaValue::string("=True Or Is Null"));flag->assign("ValidationText",VbaValue::string("Confirmation required"));
+    append(fields);
+    run("INSERT INTO BooleanFields(ID) VALUES(1)");physical(1,-1);
+    run("INSERT INTO BooleanFields VALUES(2,Null)");
+    error([&]{run("INSERT INTO BooleanFields VALUES(3,False)");},3317,"Confirmation required");
+    error([&]{flag->assign("ValidationRule",VbaValue::string("=True"));},3317);
+    assert(flag->member("ValidationRule",{}).asText()=="=True Or Is Null");
+    run("DELETE FROM BooleanFields WHERE ID=2");flag->assign("ValidationRule",VbaValue::string("Not In(False)"));
+    error([&]{run("INSERT INTO BooleanFields VALUES(2,Null)");},3317,"Confirmation required");
+    // Actual typed datasheet append: invalid drafts remain unstaged;
+    // a valid Boolean uses canonical -1 storage and the same constraint.
+    AccessTableModel model(nullptr,db);model.setTable("BooleanFields");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());
+    assert(!model.setTypedRecordBlock(model.rowCount(),{"ID","Enabled"},{{3,0}}));
+    assert(model.lastError().nativeErrorCode()=="3317"&&!model.isDirty()&&model.rowCount()==1);
+    assert(!model.setTypedRecordBlock(model.rowCount(),{"ID","Enabled"},{{3,QVariant{}}}));
+    assert(model.lastError().nativeErrorCode()=="3317"&&!model.isDirty());
+    assert(model.setTypedRecordBlock(model.rowCount(),{"ID","Enabled"},{{3,-1}}));
+    assert(model.submitAll());model.clear();physical(3,-1);
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("BooleanFields")}).object;
+    rows->member("MoveFirst",{});rows->member("Edit",{});rows->assignItem("Enabled",VbaValue::logical(false));
+    error([&]{rows->member("Update",{});},3317,"Confirmation required");
+    assert(!rows->item("Enabled").truthy()&&rows->member("EditMode",{}).asNumber()==1);physical(1,-1);
+    rows->member("CancelUpdate",{});rows->member("Close",{});
+    for(const auto* invalid:{"=Yes","=TrueX","=True;DELETE FROM BooleanFields","In(True,'False')","=Now()"})
+        error([&]{flag->assign("ValidationRule",VbaValue::string(invalid));},3251);
+    assert(flag->member("ValidationRule",{}).asText()=="Not In(False)");
+    flag->assign("Name",VbaValue::string("Confirmed"));
+    run("INSERT INTO BooleanFields(ID,Confirmed) VALUES(4,True)");
+    assert(sql.exec("SELECT Confirmed FROM BooleanFields WHERE ID=4")&&sql.next()&&sql.value(0).toInt()==-1);sql.finish();
+    assert(fields->member("Fields",{VbaValue::string("Confirmed")}).object->member("ValidationRule",{}).asText()=="Not In(False)");
+
+    // Boolean record literals and lists preserve UNKNOWN until the final
+    // rule decision, rather than allowing a negation of Null to succeed.
+    auto record=dao->member("CreateTableDef",{VbaValue::string("BooleanRecords")}).object;
+    field(record,"Flag",1);field(record,"Waiver",1);field(record,"Units",4);
+    const std::string rule="(Flag In(True) And (Waiver Not In(True) Or Waiver Is Null)) Or (Flag Is Null And Waiver=True)";
+    record->assign("ValidationRule",VbaValue::string(rule));record->assign("ValidationText",VbaValue::string("Invalid approval"));append(record);
+    for(const auto* value:{"(True,False,1)","(True,Null,2)","(Null,True,3)"})run(std::string("INSERT INTO BooleanRecords VALUES")+value);
+    for(const auto* value:{"(False,False,4)","(True,True,4)","(Null,Null,4)","(Null,False,4)"})
+        error([&]{run(std::string("INSERT INTO BooleanRecords VALUES")+value);},3317,"Invalid approval");
+    for(const auto* invalid:{"Units=True","Units In(False)","Flag=Yes","Flag Like True","Flag=True;DELETE FROM BooleanRecords"})
+        error([&]{record->assign("ValidationRule",VbaValue::string(invalid));},QString(invalid)=="Flag=Yes"?3265:3251);
+    assert(record->member("ValidationRule",{}).asText()==rule);
+    assert(sql.exec("SELECT count(*) FROM BooleanRecords")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+    record->assign("ValidationRule",VbaValue::string("Flag Between True And True Or Flag Is Null"));
+    run("INSERT INTO BooleanRecords VALUES(True,True,4)");
+    error([&]{run("INSERT INTO BooleanRecords VALUES(False,False,5)");},3317,"Invalid approval");
+
+    // A v2 record rule was allowed to resolve a bare True as a real
+    // field name. Reconstruct that historical rule's exact physical CHECK;
+    // do not reinterpret a saved rule while copying/renaming the table.
+    auto legacy=dao->member("CreateTableDef",{VbaValue::string("LegacyBoolean")}).object;
+    field(legacy,"Flag",1);field(legacy,"True",1);
+    legacy->assign("ValidationRule",VbaValue::string("Flag=[True]"));append(legacy);
+    run("INSERT INTO LegacyBoolean VALUES(False,False)");run("INSERT INTO LegacyBoolean VALUES(True,True)");
+    assert(sql.exec("UPDATE main._la_table_validation SET definition=json_set(definition,'$.version',2,'$.rule','Flag=True') WHERE table_name='LegacyBoolean'"));sql.finish();
+    // The designer submits both values. Editing the message without
+    // changing the rule must not reinterpret a legacy field reference.
+    updateNativeTableValidation(db,"LegacyBoolean","Flag=True","Legacy field comparison");
+    assert(sql.exec("SELECT json_extract(definition,'$.version') FROM main._la_table_validation WHERE table_name='LegacyBoolean'")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+    auto legacyMessage=dao->member("TableDefs",{VbaValue::string("LegacyBoolean")}).object;
+    assert(legacyMessage->member("ValidationText",{}).asText()=="Legacy field comparison");
+    assert(copyNativeTable(db,"LegacyBoolean","LegacyBooleanCopy")=="LegacyBooleanCopy");
+    auto old=dao->member("TableDefs",{VbaValue::string("LegacyBoolean")}).object;
+    assert(old->member("ValidationRule",{}).asText()=="Flag=True");
+    error([&]{old->assign("ValidationRule",VbaValue::string("Flag=True"));},3317);
+    assert(sql.exec("SELECT json_extract(definition,'$.version') FROM main._la_table_validation WHERE table_name='LegacyBoolean'")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+    run("DELETE FROM LegacyBoolean WHERE Flag=False");old->assign("ValidationRule",VbaValue::string("Flag=True"));
+    assert(sql.exec("SELECT json_extract(definition,'$.version') FROM main._la_table_validation WHERE table_name='LegacyBoolean'")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+    run("INSERT INTO LegacyBoolean VALUES(True,False)");
+    error([&]{run("INSERT INTO LegacyBooleanCopy VALUES(True,False)");},3317);
+    old->assign("ValidationRule",VbaValue::string("Flag=True Or Flag=[True]"));
+    old->member("Fields",{VbaValue::string("True")}).object->assign("Name",VbaValue::string("Alternate"));
+    const auto rewritten=old->member("ValidationRule",{}).asText();
+    assert(rewritten.find("True")!=std::string::npos&&rewritten.find("[Alternate]")!=std::string::npos);
+    run("INSERT INTO LegacyBoolean VALUES(False,False)");
+    error([&]{run("INSERT INTO LegacyBoolean VALUES(False,True)");},3317);
 }
 
 void testNativeNumericValidation() {
@@ -6286,6 +6376,7 @@ int main(int argc, char** argv) {
     testGroupedNativeRecordValidation();
     testNativeTextValidation();
     testNativeFieldOrder();
+    testNativeBooleanValidation();
     testNativeNumericValidation();
     testNativeNullValidation();
     testGroupedNativeFieldValidation();
