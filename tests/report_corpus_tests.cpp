@@ -44,6 +44,7 @@
 #include <QComboBox>
 #include <QAbstractItemView>
 #include <QScrollArea>
+#include <QToolButton>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QMouseEvent>
@@ -2546,7 +2547,7 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
 // event code, with the original physical currency fields in a disposable copy.
 void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
     using namespace linaccess;
-    int count=0,hidden=0,none=0,vertical=0,both=0,shown=0;
+    int count=0,hidden=0,noSelectors=0,none=0,vertical=0,both=0,shown=0;
     for(const auto& item:objects) {
         const auto artifact=item.toObject();if(artifact["kind"]!="form")continue;
         QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
@@ -2554,11 +2555,13 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
         const auto source=decodeVbaSource(bytes);const auto layout=parseAccessFormLayout(source);
         const QRegularExpression nav(R"(^    NavigationButtons[ \t]*=[ \t]*(\w+)[ \t]*\r?$)",QRegularExpression::MultilineOption);
         const QRegularExpression bars(R"(^    ScrollBars[ \t]*=[ \t]*(\d+)[ \t]*\r?$)",QRegularExpression::MultilineOption);
-        const auto navMatch=nav.match(source),barsMatch=bars.match(source);
+        const QRegularExpression selectors(R"(^    RecordSelectors[ \t]*=[ \t]*(\w+)[ \t]*\r?$)",QRegularExpression::MultilineOption);
+        const auto navMatch=nav.match(source),barsMatch=bars.match(source),selectorMatch=selectors.match(source);
         assert(!navMatch.hasMatch()||navMatch.captured(1)=="NotDefault");
-        const auto expectedNav=!navMatch.hasMatch();const auto mode=barsMatch.hasMatch()?barsMatch.captured(1).toInt():3;
-        assert(layout.navigationButtons==expectedNav&&layout.scrollBars==mode);
-        ++count;hidden+=!expectedNav;none+=mode==0;vertical+=mode==2;both+=mode==3;
+        assert(!selectorMatch.hasMatch()||selectorMatch.captured(1)=="NotDefault");
+        const auto expectedNav=!navMatch.hasMatch(),expectedSelectors=!selectorMatch.hasMatch();const auto mode=barsMatch.hasMatch()?barsMatch.captured(1).toInt():3;
+        assert(layout.navigationButtons==expectedNav&&layout.recordSelectors==expectedSelectors&&layout.scrollBars==mode);
+        ++count;hidden+=!expectedNav;noSelectors+=!expectedSelectors;none+=mode==0;vertical+=mode==2;both+=mode==3;
         const auto name=artifact["name"].toString();
         if(name=="frmBonParkplatz"||name=="Münzliste") {
             // The original layouts remain unmodified. No legacy event code
@@ -2567,15 +2570,16 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
             auto root=makePreviewFormObject(preview);
             auto* selector=preview.findChild<QComboBox*>("access-record-selector",Qt::FindDirectChildrenOnly);
             auto* scroll=preview.findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
-            assert(selector&&scroll&&selector->isHidden()==!expectedNav);
-            assert(root->objectMember("NavigationButtons",{}).truthy()==expectedNav&&root->member("ScrollBars",{}).asNumber()==mode);
+            auto* marker=preview.findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
+            assert(selector&&scroll&&marker&&selector->isHidden()==!expectedNav&&marker->isHidden()==!expectedSelectors);
+            assert(root->objectMember("NavigationButtons",{}).truthy()==expectedNav&&root->member("RecordSelectors",{}).truthy()==expectedSelectors&&root->member("ScrollBars",{}).asNumber()==mode);
             assert(scroll->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff);
             assert(scroll->verticalScrollBarPolicy()==(mode==2?Qt::ScrollBarAsNeeded:Qt::ScrollBarAlwaysOff));
             assert(preview.close());++shown;
         }
     }
-    assert(count==47&&hidden==35&&none==29&&vertical==7&&both==11&&shown==2);
-    std::cout<<"Original form navigation properties: 47 exact layouts, 35 hidden navigators, 29 no scrollbars and 7 vertical-only; two native forms verified\n";
+    assert(count==47&&hidden==35&&noSelectors==30&&none==29&&vertical==7&&both==11&&shown==2);
+    std::cout<<"Original form navigation properties: 47 exact layouts, 35 hidden navigators, 30 hidden record selectors, 29 no scrollbars and 7 vertical-only; two native forms verified\n";
 }
 
 void verifyOriginalControlTips(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {

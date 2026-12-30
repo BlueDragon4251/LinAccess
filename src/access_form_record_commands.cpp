@@ -5,6 +5,7 @@
 #include "native_access_warnings.hpp"
 #include "sqlite_execution.hpp"
 #include <QComboBox>
+#include <QToolButton>
 #include <QMessageBox>
 #include <QScopedValueRollback>
 #include <QScopeGuard>
@@ -85,15 +86,23 @@ void AccessFormPreview::navigateFormRecord(int action,int offset) {
 
 void AccessFormPreview::clearRecordSelection() {
     if (!recordSelected_) return;
-    recordSelected_=false; recordSelector_->setStyleSheet({});
+    recordSelected_=false; recordSelector_->setStyleSheet({});updateRecordMarker();
 }
 void AccessFormPreview::selectCurrentRecordForCommand() {
     using linaccess::VbaRuntimeError;
     if (recordCommandRunning_ || layout_.kind!=linaccess::AccessDocumentKind::Form || !dataSourceAvailable_ || currentRecordIndex_<1)
         throw VbaRuntimeError(2046,"Record selection unavailable");
     if (!saveRecord()) throw VbaRuntimeError(2501,"Record selection save cancelled");
-    recordSelector_->setFocus(); recordSelected_=true;
+    // Record selection is separate from the record-number navigator. Preserve
+    // the existing keyboard path when it is visible; otherwise give focus
+    // to the current-record selector or the form itself, not a hidden widget.
+    auto* marker=findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
+    if(marker&&marker->isVisible()&&(marker->hasFocus()||recordSelector_->isHidden()))marker->setFocus(Qt::OtherFocusReason);
+    else if(recordSelector_->isVisible())recordSelector_->setFocus(Qt::OtherFocusReason);
+    else setFocus(Qt::OtherFocusReason);
+    recordSelected_=true;
     recordSelector_->setStyleSheet("QComboBox { background-color: palette(highlight); color: palette(highlighted-text); }");
+    updateRecordMarker();
 }
 void AccessFormPreview::deleteCurrentRecord() {
     using linaccess::VbaRuntimeError; using linaccess::VbaValue;

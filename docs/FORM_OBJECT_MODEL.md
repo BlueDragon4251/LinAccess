@@ -195,10 +195,31 @@ programmatic navigation. ScrollBars controls which axes permit visible
 scrollbars as needed; neither means neither axis displays a scrollbar.
 Runtime setters update the live form chrome, not the stored source
 definition or rows. Reports, text-box ScrollBars, datasheet presentation,
-RecordSelectors, and full native Access chrome equivalence remain outside
-this scope. Existing separate editing commands are unchanged.
+and full native Access chrome equivalence remain outside this scope. Existing separate editing commands are unchanged.
 
 The exact handoff check independently verifies all 47 original form
 definitions and the native chrome on five actual layouts without running
 their business events. A separate bound synthetic form checks runtime
 toggles, direct Recordset navigation while hidden, errors and unchanged rows.
+
+
+## Current-record selector independent of navigation
+
+Access 2003 [RecordSelectors](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173228(v=office.11))
+is a form-view read/write Boolean, default True, separate from
+NavigationButtons. Thirty original Kassa forms explicitly turn it off.
+
+For the existing single-current-record native form preview, the small
+current-record marker is visible only for a bound form with RecordSelectors
+enabled. It marks the current record using the existing record-selection
+command, and shows its unsaved/new-record state. Programmatic record
+selection and keyboard copying continue working when the navigator or both
+visual selectors are hidden; the focus target must not be a hidden control.
+Existing record write and validation boundaries are unchanged.
+
+The actual form test exercises marker click, unsaved/undo indicator,
+runtime visibility, both-hidden keyboard copy, and unchanged source rows.
+The existing exact Kassa appearance check now also verifies RecordSelectors
+for all 47 layouts, with live marker visibility on two of those forms.
+Continuous multi-record selectors, datasheet presentation, and pessimistic
+record-lock indicators are not claimed.

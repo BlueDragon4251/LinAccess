@@ -2276,7 +2276,17 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                          qBound(250, pixels(layout_.height) + 90, 3500));
     buildControls(canvas);
     scroll->setWidget(canvas);
-    outer->addWidget(scroll, 1);
+    if(layout_.kind==linaccess::AccessDocumentKind::Form) {
+        auto* body=new QHBoxLayout;body->setSpacing(2);
+        auto* marker=new QToolButton(this);marker->setObjectName("access-current-record-marker");
+        marker->setAccessibleName("Aktuellen Datensatz markieren");marker->setFixedWidth(24);
+        marker->setFocusPolicy(Qt::ClickFocus);marker->installEventFilter(this);
+        body->addWidget(marker,0,Qt::AlignTop);body->addWidget(scroll,1);outer->addLayout(body,1);
+        connect(marker,&QToolButton::clicked,this,[this] {
+            ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+            try{selectCurrentRecordForCommand();}catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText(QString("Datensatz nicht markiert (%1).").arg(error.number));}
+        });
+    }else outer->addWidget(scroll, 1);
     applyFormNavigationChrome();
 
     status_ = new QLabel(this);
@@ -3493,6 +3503,7 @@ void AccessFormPreview::applyControlStates() {
     });
     for (int index=1;index<tabOrder.size();++index)
         QWidget::setTabOrder(controls_.value(layout_.controls[tabOrder[index-1]].name.toCaseFolded()).data(),controls_.value(layout_.controls[tabOrder[index]].name.toCaseFolded()).data());
+    updateRecordMarker();
 }
 
 void AccessFormPreview::applyFormNavigationChrome() {
@@ -3505,6 +3516,22 @@ void AccessFormPreview::applyFormNavigationChrome() {
     if(auto* area=findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly)) {
         area->setHorizontalScrollBarPolicy(layout_.scrollBars&1 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
         area->setVerticalScrollBarPolicy(layout_.scrollBars&2 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    }
+    updateRecordMarker();
+}
+
+void AccessFormPreview::updateRecordMarker() {
+    auto* marker=findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
+    if(!marker)return;
+    const bool present=layout_.recordSelectors&&!layout_.recordSource.trimmed().isEmpty();
+    const bool selectable=dataSourceAvailable_&&currentRecordIndex_>0&&!closed_&&!openCancelled_;
+    const bool fresh=dataSourceAvailable_&&currentRecordIndex_==0&&directTable_&&layout_.allowAdditions;
+    marker->setVisible(present);marker->setEnabled(selectable);
+    marker->setText(dirty_?QStringLiteral("✎"):fresh?QStringLiteral("*"):selectable?QStringLiteral("▶"):QStringLiteral(" "));
+    marker->setToolTip(dirty_?QStringLiteral("Datensatz enthält ungespeicherte Änderungen"):fresh?QStringLiteral("Neuer Datensatz"):QStringLiteral("Aktuellen Datensatz markieren"));
+    if(marker->property("la_record_selected").toBool()!=recordSelected_) {
+        marker->setProperty("la_record_selected",recordSelected_);
+        marker->setStyleSheet(recordSelected_?QStringLiteral("QToolButton { background-color: palette(highlight); color: palette(highlighted-text); }"):QString{});
     }
 }
 
@@ -6598,7 +6625,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
         if(auto* line=qobject_cast<QLineEdit*>(watched);line && !line->isReadOnly() && !line->property("la_default_error").toInt()) for(const auto& control:layout_.controls) if(controls_.value(control.name.toCaseFolded()).data()==line && formattedControlValues_.contains(control.name.toCaseFolded())) {
             const QSignalBlocker blocked(line);line->setText(line->property("la_format_raw_text").toString());break;
         }
-        if (watched!=recordSelector_) clearRecordSelection();
+        if (watched!=recordSelector_&&watched->objectName()!="access-current-record-marker") clearRecordSelection();
         rememberControlEdit(watched);
     }
     if ((event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease)

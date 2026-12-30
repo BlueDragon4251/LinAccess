@@ -587,6 +587,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 form.timerInterval=static_cast<int>(interval);
             }
             else if (key == "NavigationButtons" && current.type=="Form") form.navigationButtons=accessBoolean(value,true);
+            else if (key == "RecordSelectors" && current.type=="Form") form.recordSelectors=accessBoolean(value,true);
             else if (key == "ScrollBars" && current.type=="Form") {
                 bool valid=false;const auto mode=value.toInt(&valid);
                 if(!valid || mode<0 || mode>3)throw std::runtime_error("Invalid imported form ScrollBars");

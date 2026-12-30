@@ -9,9 +9,12 @@
 #include "access_query.hpp"
 #include <QLineEdit>
 #include <QScrollArea>
+#include <QClipboard>
+#include <QTest>
 #include <QLabel>
 #include <QComboBox>
 #include <QToolBar>
+#include <QToolButton>
 #include <QAction>
 #include <QMainWindow>
 #include <QStatusBar>
@@ -534,6 +537,23 @@ End
     assertMode(0);
     auto records=root->member("Recordset",{}).object;assert(records&&root->item("Label").asText()=="first");
     records->member("MoveNext",{});assert(root->item("Label").asText()=="second"&&selector->isHidden()&&selector->currentIndex()==2);
+    auto* marker=preview.findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
+    auto* editor=preview.findChild<QLineEdit*>("access-control-Label");
+    assert(marker&&marker->isVisible()&&marker->isEnabled()&&editor&&root->objectMember("RecordSelectors",{}).truthy());
+    QApplication::setActiveWindow(&preview);editor->setFocus();QApplication::processEvents();editor->selectAll();QTest::keyClicks(editor,"draft");
+    assert(preview.hasUnsavedChanges()&&marker->text()==QStringLiteral("✎"));
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&editor->text()=="second"&&marker->text()==QStringLiteral("▶"));
+    QTest::mouseClick(marker,Qt::LeftButton);
+    assert(root->member("SelHeight",{}).asNumber()==1&&marker->hasFocus()&&marker->property("la_record_selected").toBool());
+    QApplication::clipboard()->clear();QTest::keyClick(marker,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text().contains("second"));
+    root->assign("RecordSelectors",VbaValue::logical(false));assert(marker->isHidden()&&selector->isHidden()&&!root->member("RecordSelectors",{}).truthy());
+    auto commands=makePreviewApplicationObject(preview)->member("DoCmd",{}).object;
+    commands->member("RunCommand",{VbaValue::integer(50)});
+    assert(root->member("SelHeight",{}).asNumber()==1&&QApplication::focusWidget()==&preview);
+    QApplication::clipboard()->clear();QTest::keyClick(&preview,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text().contains("second"));
+    root->assign("RecordSelectors",VbaValue::logical(true));assert(marker->isVisible());
     root->assign("NavigationButtons",VbaValue::logical(true));QApplication::processEvents();
     assert(root->objectMember("NavigationButtons",{}).truthy()&&selector->isVisible()&&label->isVisible()&&selector->currentIndex()==2);
     for(const int mode:{1,2,3,0}) {root->assign("ScrollBars",VbaValue::integer(mode));assertMode(mode);}
@@ -546,7 +566,7 @@ End
     AccessFormPreview reopened("Native navigation reopened",layout,{},db);
     auto reopenedRoot=makePreviewFormObject(reopened);assert(!reopenedRoot->member("NavigationButtons",{}).truthy()&&reopenedRoot->member("ScrollBars",{}).asNumber()==0);assert(reopened.close());
     const QByteArray defaults="Begin Form\nBegin Section\nHeight =1000\nEnd\nEnd\n";
-    const auto parsed=parseAccessFormLayout(QString::fromUtf8(defaults));assert(parsed.navigationButtons&&parsed.scrollBars==3);
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(defaults));assert(parsed.navigationButtons&&parsed.recordSelectors&&parsed.scrollBars==3);
     const auto older=QJsonObject{{"version",1},{"allow_edits",true},{"allow_additions",false},{"allow_deletions",false},{"data_entry",false}};
     const auto fromV1=nativeFormOptions(older,true);
     assert(fromV1.navigationButtons&&fromV1.scrollBars==3&&fromV1.definition().value("version")==2);
