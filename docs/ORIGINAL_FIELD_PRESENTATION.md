@@ -142,3 +142,26 @@ The actual native source/key editor and Value List have tests with
 physical saved values, bad configurations/missing sources refused,
 clearing/recreation, and a real table field designer save followed by
 closing/reopening the project and observing the bound caption.
+
+## Copying table lookups into newly generated form controls
+
+When a native form designer generates a newly selected bound field from a
+physical table, supported lookup metadata is copied as a separate saved
+field_lookups snapshot. A generated ComboBox has the copied source,
+column count/widths, bound column and LimitToList. An already saved
+generated field retains its previous snapshot or ordinary TextBox.
+Changing/clearing table lookup properties later therefore does not
+silently change existing forms. Explicit imported form controls are
+unchanged. Unknown/missing/unsupported sources are not fabricated; an
+unsupported new inheritance remains a TextBox. Password-masked fields
+do not inherit a lookup, and a conflicting saved combo/password mask
+is refused. Only a physical, non-shadowed source table and the bounded
+validated lookup forms above are covered.
+
+The native form test creates a genuine owned table lookup, checks both
+new and preexisting generated fields, clears the table configuration
+while retaining the saved form snapshot, opens the generated native
+ComboBox, types a displayed caption and saves the real bound numeric key.
+A separate main-window designer test verifies the persisted snapshot from
+the actual + Formular save path. These tests are in addition to the
+datasheet and native field designer coverage.

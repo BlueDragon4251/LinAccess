@@ -1,6 +1,7 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "native_stored_form.hpp"
+#include "native_schema_editor.hpp"
 #include "native_form_controls.hpp"
 #include "dao_database.hpp"
 #include <QApplication>
@@ -68,6 +69,46 @@ void testControlDefaultInheritance();
 void testTextAlignment();
 void testForeColor();
 void testControlBackgrounds();
+
+void testInheritedTableLookupControls() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","inherited-table-lookup-form");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);const auto run=[&](const char* statement){dao->member("Execute",{VbaValue::string(statement)});};
+    run("CREATE TABLE LookupFormOptions (ID LONG NOT NULL CONSTRAINT OptionPK PRIMARY KEY, Label TEXT(20))");
+    run("CREATE TABLE LookupFormRows (ID LONG NOT NULL CONSTRAINT RowPK PRIMARY KEY, Choice LONG)");
+    run("INSERT INTO LookupFormOptions VALUES (1,'Alpha')");run("INSERT INTO LookupFormOptions VALUES (2,'Beta')");
+    run("INSERT INTO LookupFormRows VALUES (1,1)");
+    const QJsonObject lookup{{"displaycontrol",111},{"rowsourcetype","Table/Query"},{"rowsource","SELECT ID,Label FROM LookupFormOptions ORDER BY ID"},
+                             {"boundcolumn",1},{"columncount",2},{"columnheads",false},{"columnwidths","0;1440"},{"limittolist",true}};
+    updateNativeFieldLookup(db,"LookupFormRows","Choice",lookup);
+    const QJsonArray fields{"ID","Choice"};
+    const QJsonObject old{{"table","LookupFormRows"},{"fields",fields}};
+    // Editing an existing form cannot silently replace its TextBox.
+    assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,old).isEmpty());
+    const auto fresh=inheritedNativeFormLookups(db,"LookupFormRows",fields,{});
+    assert(fresh.size()==1&&fresh.value("choice").toObject()==lookup);
+    assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,{{"table","LookupFormRows"},{"fields",QJsonArray{"ID"}}})==fresh);
+    assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,{},{{"choice",QJsonObject{{"input_mask","Password"}}}}).isEmpty());
+    auto definition=old;definition.insert("field_lookups",fresh);
+    auto stored=nativeStoredForm("LookupFormNative",definition,db);
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored.layout));bool found=false;
+    for(const auto& item:parsed.controls)if(item.name=="Choice"){
+        assert(item.type=="ComboBox"&&item.boundColumn==1&&item.columnCount==2&&item.rowSource==lookup.value("rowsource").toString()&&item.limitToList);found=true;
+    }assert(found);
+    updateNativeFieldLookup(db,"LookupFormRows","Choice",{});
+    assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,definition)==fresh);
+    assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,{}).isEmpty());
+    stored=nativeStoredForm("LookupFormNative",definition,db);
+    AccessFormPreview preview("LookupFormNative",stored.layout,stored.code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto* combo=preview.findChild<QComboBox*>("access-control-Choice");auto* save=preview.findChild<QPushButton*>("access-save-record");
+    assert(combo&&combo->lineEdit()&&save);
+    auto root=makePreviewFormObject(preview);auto choice=root->objectMember("Choice",{}).object;
+    assert(choice->member("Value",{}).asNumber()==1&&choice->member("RowSource",{}).asText()==lookup.value("rowsource").toString().toStdString());
+    auto* line=combo->lineEdit();line->setFocus();line->selectAll();QTest::keyClicks(line,"B");
+    assert(line->text()=="Beta"&&preview.hasUnsavedChanges()&&choice->member("Value",{}).asNumber()==1);
+    save->click();assert(!preview.hasUnsavedChanges()&&choice->member("Value",{}).asNumber()==2);
+    QSqlQuery q(db);assert(q.exec("SELECT Choice FROM LookupFormRows")&&q.next()&&q.value(0).toInt()==2);q.finish();assert(preview.close());
+}
 
 void testBoundTextDirty() {
     using namespace linaccess;
@@ -751,6 +792,7 @@ void testFormEvents() {
     testImplicitFormUndo();
     testBoundTextDirty();
     testBoundComboTextDirty();
+    testInheritedTableLookupControls();
     testInsertionEvents();
     testChangeEvents();
     testTimerEvents();

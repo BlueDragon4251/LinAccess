@@ -5705,6 +5705,34 @@ void testNativeLookupDesigner() {
     QSqlDatabase::removeDatabase("native-lookup-designer-reopen");
 }
 
+void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    auto dao=makeDaoDatabase(db);const auto run=[&](const char* q){dao->member("Execute",{VbaValue::string(q)});};
+    run("CREATE TABLE WizardLookupOptions (ID LONG NOT NULL CONSTRAINT OptionPK PRIMARY KEY, Label TEXT(20))");
+    run("CREATE TABLE WizardLookupRows (ID LONG NOT NULL CONSTRAINT RowPK PRIMARY KEY, Choice LONG)");
+    run("INSERT INTO WizardLookupOptions VALUES (1,'One')");run("INSERT INTO WizardLookupRows VALUES (1,1)");
+    const QJsonObject config{{"displaycontrol",111},{"rowsourcetype","Table/Query"},{"rowsource","SELECT ID,Label FROM WizardLookupOptions"},
+                             {"boundcolumn",1},{"columncount",2},{"columnheads",false},{"columnwidths","0;1440"},{"limittolist",true}};
+    updateNativeFieldLookup(db,"WizardLookupRows","Choice",config);
+    action(window,"Aktualisieren")->trigger();
+    QTimer::singleShot(0,&window,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-designer");
+        dialog->findChild<QLineEdit*>("native-form-name")->setText("Inherited lookup wizard");
+        dialog->findChild<QComboBox*>("native-form-source")->setCurrentText("WizardLookupRows");
+        auto* fields=dialog->findChild<QListWidget*>("native-form-fields");assert(fields&&fields->count()==2);
+        for(int i=0;i<fields->count();++i)if(fields->item(i)->data(Qt::UserRole).toString()=="Choice")fields->item(i)->setCheckState(Qt::Checked);
+        dialog->findChild<QPushButton*>("native-form-save")->click();
+    });
+    action(window,"+ Formular")->trigger();
+    QSqlQuery q(db);assert(q.exec("SELECT definition FROM _la_objects WHERE kind='form' AND name='Inherited lookup wizard'")&&q.next());
+    const auto definition=QJsonDocument::fromJson(q.value(0).toByteArray()).object();q.finish();
+    assert(definition.value("field_lookups").toObject().value("choice").toObject()==config);
+    updateNativeFieldLookup(db,"WizardLookupRows","Choice",{});
+    const auto stored=nativeStoredForm("Inherited lookup wizard",definition,db);
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored.layout));bool found=false;
+    for(const auto& item:parsed.controls)if(item.name=="Choice"){assert(item.type=="ComboBox"&&item.boundColumn==1);found=true;}assert(found);
+}
+
 int main(int argc,char** argv) {
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false); app.setApplicationName("LinAccessSyntheticGuiTest"); app.setOrganizationName("LinAccessSyntheticTests");
@@ -6763,6 +6791,7 @@ End Sub
     }
 
     testNativeLookupDesigner();phase("native lookup designer roundtrip");
+    testInheritedLookupWizard(window,db);phase("native lookup form wizard snapshot");
     exerciseAuthoredApplication(window,db);phase("integrated authored application");
     assert(window.close()); dispose();phase("finished"); watchdog.stop();
     std::cout<<"Main window: native project/explorer opening, independent nonmodal form/report lifetime, deduplication, modal metadata, cancellation, SQL save and retained close/MsgBox passed\n";

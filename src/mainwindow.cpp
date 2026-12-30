@@ -3822,6 +3822,10 @@ void MainWindow::editForm(const QString& existingName) {
         try {if(!source->currentText().isEmpty()) inherited=linaccess::nativeTableFieldDisplayProperties(db_,source->currentText());}catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));return;}
         for(const auto& value:chosen) {const auto key=value.toString().toCaseFolded();if(editedFormats.contains(key)) formats.insert(key,editedFormats.value(key));else if(previousFormats.contains(key)) formats.insert(key,previousFormats.value(key));else if(inherited.value(key).format) formats.insert(key,*inherited.value(key).format);}
         content.insert("field_formats",formats);if(fieldOptions.isEmpty()) content.remove("field_options");else content.insert("field_options",fieldOptions);
+        try {
+            const auto lookups=linaccess::inheritedNativeFormLookups(db_,source->currentText(),chosen,content,fieldOptions);
+            if(lookups.isEmpty())content.remove("field_lookups");else content.insert("field_lookups",lookups);
+        }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));return;}
         content.insert("table",source->currentText()); content.insert("fields",chosen);
         if(formOptions->isEmpty()) content.remove("form_options");else content.insert("form_options",*formOptions);
         if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);

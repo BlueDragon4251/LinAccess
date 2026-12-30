@@ -8,6 +8,8 @@
 #include "access_table_import.hpp"
 #include "native_source_view.hpp"
 #include "native_form_options.hpp"
+#include "native_schema_editor.hpp"
+#include "native_table_lookup.hpp"
 #include "vba_runtime.hpp"
 #include "vba_qt_value.hpp"
 #include <QByteArray>
@@ -78,6 +80,59 @@ inline QJsonObject nativeBoundFieldOptions(const QJsonValue& value,const QString
     return result;
 }
 
+
+inline bool nativeFormLookupPhysicalSource(QSqlDatabase db,const QString& table) {
+    if(table.isEmpty()||table.startsWith("_la_",Qt::CaseInsensitive)||table.startsWith("sqlite_",Qt::CaseInsensitive))return false;
+    QSqlQuery q(db);q.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND upper(substr(sql,1,13))='CREATE TABLE ' AND name=? COLLATE NOCASE AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+    q.addBindValue(table);q.addBindValue(table);if(!q.exec()||!q.next())return false;
+    const bool match=q.value(0).toString().compare(table,Qt::CaseInsensitive)==0&&!q.next();q.finish();if(!match)return false;
+    try{(void)accessQuerySource(db,table);return false;}catch(const VbaRuntimeError& error){if(error.number!=3265)throw;}
+    return true;
+}
+inline QJsonObject nativeBoundFieldLookups(const QJsonValue& value,const QStringList& fields,QSqlDatabase db,const QString& table) {
+    if(value.isUndefined())return {};
+    if(!value.isObject()||value.toObject().size()>255)throw VbaRuntimeError(5,"Invalid bound lookup catalog");
+    if(value.toObject().isEmpty())return {};
+    if(!nativeFormLookupPhysicalSource(db,table))throw VbaRuntimeError(3251,"Bound lookup requires a physical form table");
+    QSet<QString> known;for(const auto& field:fields)known.insert(field.toCaseFolded());
+    const auto types=sqliteColumnTypes(db,table);const auto body=value.toObject();QJsonObject result;
+    for(auto it=body.constBegin();it!=body.constEnd();++it) {
+        const auto key=it.key().toCaseFolded();
+        if(!known.contains(key)||result.contains(key))throw VbaRuntimeError(5,"Unknown or repeated bound lookup field");
+        QJsonObject configuration;try{configuration=checkedNativeLookupPresentation(it.value());}
+        catch(const std::exception&){throw VbaRuntimeError(3251,"Invalid bound lookup definition");}
+        if(!nativeTableLookup(db,configuration,types.value(key)))throw VbaRuntimeError(3251,"Bound lookup source is unsupported");
+        result.insert(key,configuration);
+    }
+    return result;
+}
+// Access table Lookup properties are copied when a new bound control is
+// generated. Previously authored controls retain their original snapshot
+// (or their original TextBox) even when the table's design changes.
+inline QJsonObject inheritedNativeFormLookups(QSqlDatabase db,const QString& table,const QJsonArray& selected,const QJsonObject& previous,const QJsonObject& options={}) {
+    QJsonObject result;const bool same=previous.value("table").toString().compare(table,Qt::CaseInsensitive)==0;
+    QSet<QString> priorFields; if(same)for(const auto& item:previous.value("fields").toArray())priorFields.insert(item.toString().toCaseFolded());
+    const auto prior= same?previous.value("field_lookups").toObject():QJsonObject{};
+    const bool physical=nativeFormLookupPhysicalSource(db,table);
+    const auto display=physical?nativeTableFieldDisplayProperties(db,table):QMap<QString,NativeFieldDisplayProperties>{};
+    const auto types=physical?sqliteColumnTypes(db,table):QMap<QString,QString>{};
+    for(const auto& item:selected) {
+        const auto key=item.toString().toCaseFolded();
+        if(priorFields.contains(key)) {if(prior.contains(key))result.insert(key,prior.value(key));continue;}
+        if(!physical||!options.value(key).toObject().value("input_mask").toString().isEmpty())continue;
+        const auto observed=display.value(key).sourcePresentation;if(!observed||observed->value("displaycontrol")!=111)continue;
+        QJsonObject configuration;
+        for(const auto& property:{"displaycontrol","rowsourcetype","rowsource","boundcolumn","columncount","columnheads","columnwidths","limittolist"})
+            if(observed->contains(property))configuration.insert(property,observed->value(property));
+        try{
+            (void)checkedNativeLookupPresentation(configuration);
+            const auto source=configuration.value("rowsource").toString();
+            if(source.contains(QChar(10))||source.contains(QChar(13)))continue;
+            if(nativeTableLookup(db,configuration,types.value(key)))result.insert(key,configuration);
+        }catch(const std::exception&){/* Unsupported or missing original lookup remains a TextBox. */}
+    }
+    return result;
+}
 
 // Prepare real field metadata only; SELECT expressions are never evaluated here.
 inline QStringList nativeFormSourceColumns(QSqlDatabase database,const QString& source,bool* parameterized=nullptr) {
@@ -400,6 +455,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     if(definition.contains("field_formats") && !definition.value("field_formats").isObject()) throw VbaRuntimeError(5,"Invalid native field Format catalog");
     const auto formats=definition.value("field_formats").toObject();
     const auto boundOptions=nativeBoundFieldOptions(definition.value("field_options"),names);
+    const auto lookups=nativeBoundFieldLookups(definition.value("field_lookups"),names,database,table);
     for(int index=0;index<names.size();++index) {
         const auto& field=names[index]; const auto eventPrefix=nativeFormEventPrefix(field);
         const auto& rectangle=geometry[index]; const int top=rectangle[1];
@@ -410,15 +466,26 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         if(binding.startsWith('=') || (binding.startsWith('[') && binding.endsWith(']')) || binding.trimmed()!=binding) {
             binding.replace(']',"]]");binding='['+binding+']';
         }
-        lines<<"        Begin TextBox"<<"            Name = "+quoted(field)<<"            ControlSource = "+quoted(binding)
+        const auto lookup=lookups.value(field.toCaseFolded()).toObject();
+        lines<<(lookup.isEmpty()?QString("        Begin TextBox"):QString("        Begin ComboBox"))<<"            Name = "+quoted(field)<<"            ControlSource = "+quoted(binding)
              <<"            EventProcPrefix = "+quoted(eventPrefix)<<"            Left = "+QString::number(rectangle[0])<<"            Top = "+QString::number(top)
              <<"            Width = "+QString::number(rectangle[2])<<"            Height = "+QString::number(rectangle[3])<<"            TabIndex = "+QString::number(index);
+        if(!lookup.isEmpty()) {
+            lines<<"            RowSourceType = "+quoted(lookup.value("rowsourcetype").toString())
+                 <<"            RowSource = "+quoted(lookup.value("rowsource").toString())
+                 <<"            BoundColumn = "+QString::number(lookup.value("boundcolumn").toInt())
+                 <<"            ColumnCount = "+QString::number(lookup.value("columncount").toInt())
+                 <<"            ColumnHeads = 0"
+                 <<"            ColumnWidths = "+quoted(lookup.value("columnwidths").toString())
+                 <<"            LimitToList = "+QString::number(lookup.value("limittolist").toBool()?-1:0);
+        }
         if(const auto format=formats.value(field.toCaseFolded());!format.isUndefined()) {if(!format.isString()) throw VbaRuntimeError(5,"Invalid native form field Format");lines<<"            Format = "+quoted(format.toString());}
         const auto properties=boundOptions.value(field.toCaseFolded()).toObject();
         if(properties.contains("enabled")) lines<<"            Enabled ="+QString::number(properties.value("enabled").toBool()?-1:0);
         if(properties.contains("locked")) lines<<"            Locked ="+QString::number(properties.value("locked").toBool()?-1:0);
         if(properties.contains("tab_stop")) lines<<"            TabStop ="+QString::number(properties.value("tab_stop").toBool()?-1:0);
         if(properties.contains("input_mask")) {
+            if(!lookup.isEmpty()&&!properties.value("input_mask").toString().isEmpty())throw VbaRuntimeError(3251,"Password mask is not supported on an inherited ComboBox");
             if(!properties.value("input_mask").toString().isEmpty() && !formats.value(field.toCaseFolded()).toString().isEmpty())
                 throw VbaRuntimeError(3251,"Password mask and a Format are not supported together");
             lines<<"            InputMask = "+quoted(properties.value("input_mask").toString());
