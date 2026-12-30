@@ -12,7 +12,70 @@
 #endif
 #include <cassert>
 
+void testAllowFiltersPolicy() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-allow-filters");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE policy_rows(id INTEGER PRIMARY KEY, label TEXT)"));
+    assert(query.exec("INSERT INTO policy_rows VALUES(1,'first'),(2,'second'),(3,'third')"));
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="policy_rows"
+Filter ="id=2"
+FilterOnLoad =-1
+AllowFilters =0
+Begin Section
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub CodeFilter()
+If Me.AllowFilters Then Err.Raise 5
+DoCmd.ApplyFilter WhereCondition:="id=1"
+If Not Me.FilterOn Then Err.Raise 5
+End Sub
+Sub EnableUserFilter()
+Me.AllowFilters=True
+End Sub
+Sub DisableAndClear()
+Me.AllowFilters=False
+DoCmd.ShowAllRecords
+End Sub
+)VBA";
+    AccessFormPreview form("Filter policy",source,code,db);
+    auto object=makePreviewFormObject(form);
+    auto* editor=form.findChild<QLineEdit*>("access-filter");
+    auto* toggle=form.findChild<QCheckBox*>("access-filter-on");
+    auto* rows=form.findChild<QComboBox*>("access-record-selector");
+    assert(editor&&toggle&&rows&&rows->count()==2);
+    assert(!object->member("AllowFilters",{}).truthy()&&!editor->isEnabled()&&!toggle->isEnabled());
+    assert(object->member("FilterOn",{}).truthy()&&editor->text()=="id=2"&&object->item("label").asText()=="second");
+    // Disabled UI cannot remove or change the current programmatic filter.
+    toggle->click();editor->setText("id=3");assert(QMetaObject::invokeMethod(editor,"editingFinished",Qt::DirectConnection));
+    assert(editor->text()=="id=2"&&toggle->isChecked()&&object->item("label").asText()=="second");
+    std::vector<VbaValue> none;
+    form.show();QApplication::processEvents();QApplication::setActiveWindow(&form);
+    const auto codeFilter=form.executeProcedure("CodeFilter",none);
+    if(codeFilter.status!=VbaExecutionStatus::Completed)qWarning("AllowFilters code filter error %d, line %d: %s",codeFilter.errorNumber,codeFilter.line,codeFilter.explanation.c_str());
+    assert(codeFilter.status==VbaExecutionStatus::Completed);
+    assert(editor->text()=="id=1"&&toggle->isChecked()&&!editor->isEnabled()&&object->item("label").asText()=="first");
+    assert(form.executeProcedure("EnableUserFilter",none).status==VbaExecutionStatus::Completed);
+    assert(object->member("AllowFilters",{}).truthy()&&editor->isEnabled()&&toggle->isEnabled());
+    editor->setText("id=3");assert(QMetaObject::invokeMethod(editor,"editingFinished",Qt::DirectConnection));
+    assert(object->item("label").asText()=="third");
+    editor->setText("id=2");object->assign("AllowFilters",VbaValue::logical(false));
+    assert(editor->text()=="id=3"&&!editor->isEnabled()&&object->item("label").asText()=="third");
+    assert(form.executeProcedure("DisableAndClear",none).status==VbaExecutionStatus::Completed);
+    assert(!object->member("FilterOn",{}).truthy()&&!toggle->isChecked()&&!toggle->isEnabled()&&rows->count()==4);
+    int error=0;try{object->assign("AllowFilters",VbaValue{});}catch(const VbaRuntimeError& result){error=result.number;}
+    assert(error==94&&!object->member("AllowFilters",{}).truthy());
+    assert(query.exec("SELECT COUNT(*) FROM policy_rows")&&query.next()&&query.value(0).toInt()==3);query.finish();
+    assert(form.close());
+}
+
 void testFilters() {
+    testAllowFiltersPolicy();
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-filter-tests"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db);
     assert(query.exec("CREATE TABLE items(id INTEGER PRIMARY KEY,amount REAL,label TEXT,stamp TEXT)"));
@@ -60,6 +123,7 @@ End Sub
     auto* editor=form.findChild<QLineEdit*>("access-filter");
     auto* toggle=form.findChild<QCheckBox*>("access-filter-on");
     assert(selector && editor && toggle && selector->count()==4);
+    assert(object->member("AllowFilters",{}).truthy()&&editor->isEnabled()&&toggle->isEnabled());
     std::vector<linaccess::VbaValue> args{linaccess::VbaValue::string("[amount]>2")};
     assert(form.executeProcedure("Apply",args).status==linaccess::VbaExecutionStatus::Completed);
     assert(selector->count()==2 && object->member("FilterOn",{}).truthy());

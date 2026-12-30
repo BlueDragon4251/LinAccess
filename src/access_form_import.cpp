@@ -556,6 +556,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             if (key == "DataEntry") form.dataEntry=accessBoolean(value,false);
             if (key == "AllowAdditions") form.allowAdditions = accessBoolean(value,true);
             if (key == "AllowEdits") form.allowEdits = accessBoolean(value,true);
+            if (key == "AllowFilters" && current.type=="Form") form.allowFilters = accessBoolean(value,true);
             if (key == "AllowDeletions") form.allowDeletions = accessBoolean(value,true);
             if (key == "Caption") form.caption = value;
             else if (key == "Tag") form.tag = value;

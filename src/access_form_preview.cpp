@@ -1563,7 +1563,7 @@ public:
         if(key=="onundo")return makePreviewFormObject(preview_)->member("OnUndo",{});
         if(key=="ondblclick")return makePreviewFormObject(preview_)->member("OnDblClick",{});
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") return makePreviewFormObject(preview_)->member("DateGrouping",{});
-        if (key=="recordsettype" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="orderby" || key=="orderbyon" || key=="currentrecord" || key=="visible" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") return makePreviewFormObject(preview_)->member(key.toStdString(),{});
+        if (key=="recordsettype" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="orderby" || key=="orderbyon" || key=="currentrecord" || key=="visible" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || key=="selheight" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") return makePreviewFormObject(preview_)->member(key.toStdString(),{});
         if (key == "recordsource") return linaccess::VbaValue::string(preview_.layout_.recordSource.toUtf8().toStdString());
         if (key == "dirty") return linaccess::VbaValue::logical(preview_.dirty_);
         if (key == "newrecord") return makePreviewFormObject(preview_)->member("NewRecord",{});
@@ -1588,7 +1588,7 @@ public:
         if(key=="onundo"){makePreviewFormObject(preview_)->assign("OnUndo",value);return;}
         if(key=="onerror"){makePreviewFormObject(preview_)->assign("OnError",value);return;}
         if(key=="ondblclick"){makePreviewFormObject(preview_)->assign("OnDblClick",value);return;}
-        if (key == "recordsettype" || key == "dataentry" || key == "modal" || key == "popup" || key == "orderby" || key == "orderbyon" || key == "visible" || key == "caption" || key=="tag" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") { makePreviewFormObject(preview_)->assign(key.toUtf8().toStdString(),value); return; }
+        if (key == "recordsettype" || key == "dataentry" || key == "modal" || key == "popup" || key == "orderby" || key == "orderbyon" || key == "visible" || key == "caption" || key=="tag" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") { makePreviewFormObject(preview_)->assign(key.toUtf8().toStdString(),value); return; }
         if (key == "selheight" || key == "name" || key == "recordsource" || key == "newrecord" || key == "currentrecord" || key=="openargs")
             throw linaccess::VbaRuntimeError(438,"Form property is read-only");
         if (key == "dirty") { setField(name,value.asField()); return; }
@@ -2261,7 +2261,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     filters->addWidget(filterEditor_,1);
     filterToggle_=new QCheckBox("Filter aktiv",this); filterToggle_->setObjectName("access-filter-on"); filterToggle_->setChecked(filterOn_);
     filters->addWidget(filterToggle_);
-    if(linkedSubform_) {filterEditor_->setEnabled(false);filterToggle_->setEnabled(false);filterEditor_->setToolTip("Verknüpftes Unterformular: Hauptdatensatz bestimmt die Auswahl.");}
+    applyUserFilterPolicy();
     auto* save = new QPushButton("Datensatz speichern", this);
     save->setObjectName("access-save-record");
     controls->addWidget(save);
@@ -2331,6 +2331,10 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     status_ = new QLabel(this);
     status_->setObjectName("access-record-status");status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);
     const auto applyFilter=[this] {
+        if(linkedSubform_ || (layout_.kind==linaccess::AccessDocumentKind::Form && !layout_.allowFilters)) {
+            const QSignalBlocker textBlocked(filterEditor_),toggleBlocked(filterToggle_);
+            filterEditor_->setText(filter_);filterToggle_->setChecked(filterOn_);return;
+        }
         try { setFilterState(filterEditor_->text(),filterToggle_->isChecked()); }
         catch(const linaccess::VbaRuntimeError& error) {
             const QSignalBlocker blocked(filterToggle_); filterToggle_->setChecked(filterOn_);
@@ -4238,6 +4242,17 @@ void AccessFormPreview::verifyPendingNamedFilter() const {
     } catch(const linaccess::VbaRuntimeError&) {
         throw linaccess::VbaRuntimeError(3420,"Named document filter query could not be reconfirmed");
     }
+}
+
+void AccessFormPreview::applyUserFilterPolicy() {
+    if(!filterEditor_||!filterToggle_)return;
+    const bool disabled=linkedSubform_ || (layout_.kind==linaccess::AccessDocumentKind::Form && !layout_.allowFilters);
+    // Disabling a focused editor must not commit an unapplied user predicate.
+    const QSignalBlocker textBlocked(filterEditor_),toggleBlocked(filterToggle_);
+    if(disabled) {filterEditor_->setText(filter_);filterToggle_->setChecked(filterOn_);}
+    filterEditor_->setEnabled(!disabled);filterToggle_->setEnabled(!disabled);
+    filterEditor_->setToolTip(linkedSubform_ ? "Verknüpftes Unterformular: Hauptdatensatz bestimmt die Auswahl." :
+        disabled ? "Filtern ist für dieses Formular deaktiviert." : QString{});
 }
 
 void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof) {

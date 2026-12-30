@@ -163,3 +163,16 @@ named criteria with hidden rows, a changed named query during
 BeforeUpdate, approved physical edit, stale original saved query,
 caller OpenForm and Form_Open source change, and live query DataEntry
 AddNew/rollback. This does not claim complete Access 11 parity.
+
+## Form AllowFilters
+
+The Access 2003 form property defaults to True and is read/write at runtime.
+An imported False disables both native user filter controls and prevents delayed
+editor signals from applying an uncommitted predicate. Changing the policy does
+not remove an existing filter or modify records. VBA Filter/FilterOn,
+ApplyFilter, ShowAllRecords and saved opening filters continue to work under the
+existing source and linked-form restrictions. This is the documented Access 2003
+distinction; it is not an access-control permission.
+Reference: https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223293(v=office.11).
+The native editor and actual applied rowset are checked together; full Access
+filter-menu, filter events, and native design authoring remain separate.

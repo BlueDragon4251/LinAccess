@@ -119,6 +119,7 @@ private:
     void loadRecords();
     void refreshExistingRecords(bool currentOnly=false);
     void setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof={});
+    void applyUserFilterPolicy();
     void setDataEntryState(bool enabled);
     void setRecordsetTypeState(int mode);
     void setAdditionPolicy(bool enabled);

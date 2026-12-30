@@ -152,6 +152,7 @@ struct AccessFormLayout {
     int recordsetType{};
     bool nativeQueryUpdateOnly{},nativeQueryFullWrites{};
     bool allowEdits{true};
+    bool allowFilters{true};
     bool allowDeletions{true};
     bool dataEntry{};
     bool allowAdditions{true};
