@@ -108,8 +108,7 @@ color is black, except filled rectangles must name a color. For example:
 The compiler uses the proven default twip origin, solid one-pixel drawing
 style and transparent fill style; the latter default is documented in
 [Access 2003 FillStyle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195882(v=office.11)).
-The native printable rectangle is the bound; no guessed clipping, diagonal
-drawing, arbitrary expressions, variables, relative Step syntax, unsupported
+The native printable rectangle is the bound; no guessed relative positioning, arbitrary expressions, variables, relative Step syntax, unsupported
 graphics properties or other code is silently accepted. The initial border
 still uses the identical edge-strip recording path, and the actual PDF
 test exercises red inset frame, numeric green and blue lines, explicit
@@ -141,3 +140,22 @@ displays the independently verified total 3. Missing total field, invalid
 Mod, unsupported source references, malformed blocks and selected invalid
 drawing preserve prior output. This does not claim general VBA branching,
 nested conditions, manual page-number changes, or Access 11 visual parity.
+
+### Absolute diagonal Line, PSet and complete Circle
+
+The bounded Page graphics compiler now accepts complete absolute diagonal lines,
+PSet of one point, and Circle with a positive literal twip radius and optional
+RGB color. Default solid width and transparent interior are maintained. The
+renderer records filled vector shapes rather than a cosmetic pen: diagonal
+strokes are clipped at the validated printable bounds, a point is a one-unit
+rectangle, and a complete circle is a transparent one-unit outline. Relative
+Step, partial arcs, aspect, variable expressions, custom drawing state,
+zero-radius and circles crossing the page remain unsupported. The previous
+horizontal/vertical lines and filled rectangles retain their rendering.
+
+The PDF raster regression checks actual diagonal samples, the point, circle
+edge and transparent interior on the blank final source page, and rejects
+outside/relative or partial graphics without replacing an earlier PDF. This
+is a native output proof, not a Windows Access 2003 pixel comparison.
+
+Access 2003 reference: [Line](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221362(v=office.11)), [PSet](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221546(v=office.11)), and [Circle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221156(v=office.11)).

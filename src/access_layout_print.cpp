@@ -19,6 +19,8 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPolygonF>
 #include <QPrintDialog>
 #include "native_report_page_setup.hpp"
 #include "native_report_page_store.hpp"
@@ -214,9 +216,9 @@ std::optional<PageCondition> parsePageCondition(const QString& source) {
     return result;
 }
 struct PageDrawing {
-    enum class Kind {Line,Border,Filled};
+    enum class Kind {Line,Border,Filled,Point,Circle};
     PageCoordinate x1,y1,x2,y2;QColor color{Qt::black};Kind kind{Kind::Line};
-    std::optional<PageCondition> condition;bool whenTrue{true};
+    std::optional<PageCondition> condition;bool whenTrue{true};int radiusTwips{};
 };
 struct PageProgram {QString sectionModule;QVector<PageDrawing> drawings;bool usesPages{};};
 std::optional<PageDrawing> parsePageDrawing(const QString& line) {
@@ -229,12 +231,19 @@ std::optional<PageDrawing> parsePageDrawing(const QString& line) {
     static const QRegularExpression statement(QString(R"(^Me\.Line\s*\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+
         R"()\s*\)\s*-\s*\(\s*(?<x2>)"+x+R"()\s*,\s*(?<y2>)"+y+
         R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"()?\s*(?:,\s*(?<style>BF|B))?)?\s*$)",flags);
-    const auto match=statement.match(line);if(!match.hasMatch())return {};
+    static const QRegularExpression point(QString(R"(^Me\.PSet\s*\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
+    static const QRegularExpression circle(QString(R"(^Me\.Circle\s*\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*,\s*(?<radius>[0-9]{1,6})\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
+    auto match=statement.match(line);auto kind=PageDrawing::Kind::Line;
+    if(!match.hasMatch()){match=point.match(line);kind=PageDrawing::Kind::Point;}
+    if(!match.hasMatch()){match=circle.match(line);kind=PageDrawing::Kind::Circle;}
+    if(!match.hasMatch())return {};
     const auto coordinate=[](QString source)->PageCoordinate{
         source=source.trimmed();if(!source.startsWith("Me.",Qt::CaseInsensitive))return {source.toInt(),false};
         const auto minus=source.indexOf('-');return {minus<0?0:source.mid(minus+1).trimmed().toInt(),true};
     };
-    PageDrawing command{coordinate(match.captured("x1")),coordinate(match.captured("y1")),coordinate(match.captured("x2")),coordinate(match.captured("y2"))};
+    const auto x1=coordinate(match.captured("x1")),y1=coordinate(match.captured("y1"));
+    PageDrawing command{x1,y1,kind==PageDrawing::Kind::Line?coordinate(match.captured("x2")):x1,kind==PageDrawing::Kind::Line?coordinate(match.captured("y2")):y1};
+    command.kind=kind;if(kind==PageDrawing::Kind::Circle){command.radiusTwips=match.captured("radius").toInt();if(command.radiusTwips<=15)return {};}
     const auto literal=match.captured("color").trimmed();
     if(!literal.isEmpty()){
         if(literal.startsWith("RGB",Qt::CaseInsensitive)){
@@ -247,7 +256,7 @@ std::optional<PageDrawing> parsePageDrawing(const QString& line) {
             command.color=QColor(value&255,(value>>8)&255,(value>>16)&255);
         }
     }
-    const auto style=match.captured("style").toUpper();
+    const auto style=kind==PageDrawing::Kind::Line?match.captured("style").toUpper():QString{};
     if(style=="B")command.kind=PageDrawing::Kind::Border;
     else if(style=="BF"){if(literal.isEmpty())return {};command.kind=PageDrawing::Kind::Filled;}
     return command;
@@ -299,18 +308,36 @@ std::optional<PageProgram> closedPageGraphicsModule(const QString& module) {
 bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,qreal width,qreal height,int sourcePage,int pages){
     if(sourcePage<1||sourcePage>pages||pages>32767)return false;
     if(!std::isfinite(width)||!std::isfinite(height)||width<=2||height<=2||width>10000||height>10000)return false;
-    struct Paint {QRectF rectangle;QColor color;};
+    struct Paint {QRectF rectangle;QColor color;QPainterPath path;};
     QVector<Paint> paints;
     for(const auto& command:drawings){
         if(command.condition&&command.condition->matches(sourcePage,pages)!=command.whenTrue)continue;
         const qreal x1=command.x1.value(width),x2=command.x2.value(width),y1=command.y1.value(height),y2=command.y2.value(height);
         if(qMin(x1,x2)<0||qMin(y1,y2)<0||qMax(x1,x2)>width||qMax(y1,y2)>height)return false;
         const qreal left=qMin(x1,x2),right=qMax(x1,x2),top=qMin(y1,y2),bottom=qMax(y1,y2);
-        const auto add=[&](QRectF rectangle){paints.append({rectangle,command.color});};
-        if(command.kind==PageDrawing::Kind::Line){
+        const auto add=[&](QRectF rectangle){paints.append({rectangle,command.color,{}});};
+        const auto addPath=[&](QPainterPath path){paints.append({{},command.color,std::move(path)});};
+        if(command.kind==PageDrawing::Kind::Point){
+            add(QRectF(qBound(0.0,x1-0.5,width-1),qBound(0.0,y1-0.5,height-1),1,1));
+        }else if(command.kind==PageDrawing::Kind::Circle){
+            const qreal radius=command.radiusTwips/15.0;
+            if(radius<=1||x1-radius-0.5<0||y1-radius-0.5<0||x1+radius+0.5>width||y1+radius+0.5>height)return false;
+            QPainterPath ring;ring.setFillRule(Qt::OddEvenFill);
+            ring.addEllipse(QPointF(x1,y1),radius+0.5,radius+0.5);
+            ring.addEllipse(QPointF(x1,y1),radius-0.5,radius-0.5);
+            addPath(std::move(ring));
+        }else if(command.kind==PageDrawing::Kind::Line){
             if(left==right&&bottom>top)add(QRectF(qBound(0.0,left-0.5,width-1),top,1,bottom-top));
             else if(top==bottom&&right>left)add(QRectF(left,qBound(0.0,top-0.5,height-1),right-left,1));
-            else return false; // diagonal and degenerate lines are not yet proven.
+            else if(left<right&&top<bottom){
+                const auto dx=x2-x1,dy=y2-y1,length=std::hypot(dx,dy);
+                if(!std::isfinite(length)||length<=0)return false;
+                const QPointF offset(-dy/(2*length),dx/(2*length)),start(x1,y1),end(x2,y2);
+                QPainterPath stroke;stroke.addPolygon(QPolygonF{start+offset,end+offset,end-offset,start-offset});stroke.closeSubpath();
+                QPainterPath printable;printable.addRect(QRectF(0,0,width,height));
+                auto clipped=stroke.intersected(printable);if(clipped.isEmpty())return false;
+                addPath(std::move(clipped));
+            }else return false; // Degenerate Line is not inferred as PSet.
         }else{
             if(right-left<=2||bottom-top<=2)return false;
             if(command.kind==PageDrawing::Kind::Filled)add(QRectF(left,top,right-left,bottom-top));
@@ -323,7 +350,7 @@ bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,q
     if(paints.isEmpty())return true;
     // Filled edge strips avoid cosmetic-pen state on a blank first PDF page.
     QPainter overlay(&picture);if(!overlay.isActive())return false;
-    for(const auto& paint:paints)overlay.fillRect(paint.rectangle,paint.color);
+    for(const auto& paint:paints)if(paint.path.isEmpty())overlay.fillRect(paint.rectangle,paint.color);else overlay.fillPath(paint.path,paint.color);
     return overlay.end();
 }
 bool closedPageOnlyRemainder(const QString& module) {
@@ -769,7 +796,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     const bool pageBorder=!layout_.reportPageBinding.trimmed().isEmpty();
     QString sectionModule=vba_;QVector<PageDrawing> pageDrawings;bool pageUsesTotal=false;
     if(pageBorder){
-        const auto pageFailure=[&]{setProperty("la_report_output_error","Bericht-Page-Ereignis: Nur begrenzte absolute Linien und Rechtecke mit Standardkoordinaten werden unterstützt.");return false;};
+        const auto pageFailure=[&]{setProperty("la_report_output_error","Bericht-Page-Ereignis: Nur begrenzte absolute Linien, Rechtecke, Punkte und Kreise mit Standardkoordinaten werden unterstützt.");return false;};
         if(layout_.reportPageGraphicsCustomized||layout_.reportPageBinding.trimmed().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)return pageFailure();
         const auto section=closedPageGraphicsModule(vba_);
         if(!section)return pageFailure();
