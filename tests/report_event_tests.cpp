@@ -1,3 +1,4 @@
+#include <QLocale>
 #include "access_form_preview.hpp"
 #include "native_stored_report.hpp"
 #include "native_standard_module_host.hpp"
@@ -112,6 +113,73 @@ End Sub
     assert(report.close());
 }
 
+void testLocalizedExplicitPrintCasts(QSqlDatabase db) {
+    const QLocale previous;
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE native_print_locale_rows(id INTEGER PRIMARY KEY,marker TEXT,smallText TEXT,preciseText TEXT)"));
+    assert(query.exec("INSERT INTO native_print_locale_rows VALUES(1,'LOCALE_KEEP_FIRST','7,49','9007199254740993,0000'),(2,'LOCALE_SKIP_CURRENCY','7,5','9007199254740993,0000'),(3,'LOCALE_SKIP_DECIMAL','7,49','9007199254740993,0001'),(4,'LOCALE_KEEP_LAST','-1,5','9007199254740993,0002')"));query.finish();
+    const QByteArray layout=R"REPORT(Begin Report
+RecordSource ="SELECT id,marker,smallText,preciseText FROM native_print_locale_rows ORDER BY id"
+Width =7000
+Begin Section
+Name ="SalesDetail"
+Height =900
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="Marker"
+ControlSource ="marker"
+Width =4800
+Height =300
+End
+Begin TextBox
+Name ="SmallValue"
+ControlSource ="smallText"
+Left =4900
+Width =1000
+Height =300
+End
+Begin TextBox
+Name ="PreciseValue"
+ControlSource ="preciseText"
+Top =400
+Width =3600
+Height =300
+End
+End
+End
+)REPORT";
+    const QByteArray code=R"VBA(Option Explicit
+Private Sub SalesDetail_Print(Cancel As Integer, PrintCount As Integer)
+If CCur(Me!SmallValue) >= CCur("7,5") Then Cancel = True
+If CDec(Me!PreciseValue) = CDec("9007199254740993,0001") Then Cancel = True
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());const auto target=output.filePath("locale-print.pdf");
+    AccessFormPreview report("Localized explicit Print casts",layout,code,db);assert(report.hasDataSource());
+    const auto generated=report.exportReportPdf(target);
+    if(!generated)std::cerr<<"Localized Print cast error: "<<report.property("la_report_output_error").toString().toStdString()<<"\n";
+    assert(generated);
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()){
+        QProcess reader;reader.start(textTool,{"-layout",target,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+        const auto text=QString::fromUtf8(reader.readAllStandardOutput());
+        assert(text.contains("LOCALE_KEEP_FIRST")&&!text.contains("LOCALE_SKIP_CURRENCY")&&!text.contains("LOCALE_SKIP_DECIMAL")&&text.contains("LOCALE_KEEP_LAST"));
+    }
+    assert(query.exec("SELECT marker,smallText,preciseText FROM native_print_locale_rows ORDER BY id"));
+    const QVector<QStringList> expected{{"LOCALE_KEEP_FIRST","7,49","9007199254740993,0000"},{"LOCALE_SKIP_CURRENCY","7,5","9007199254740993,0000"},{"LOCALE_SKIP_DECIMAL","7,49","9007199254740993,0001"},{"LOCALE_KEEP_LAST","-1,5","9007199254740993,0002"}};
+    for(const auto& row:expected){assert(query.next());for(int i=0;i<3;++i)assert(query.value(i).toString()==row[i]);}
+    assert(!query.next());query.finish();
+    assert(report.close());
+    QFile saved(target);assert(saved.open(QIODevice::ReadOnly));const auto before=saved.readAll();saved.close();assert(!before.isEmpty());
+    QLocale::setDefault(QLocale::c());
+    AccessFormPreview rejected("Nonlocalized explicit Print casts",layout,code,db);
+    assert(rejected.hasDataSource()&&!rejected.exportReportPdf(target));
+    assert(saved.open(QIODevice::ReadOnly)&&saved.readAll()==before);saved.close();
+    assert(rejected.close());
+    QLocale::setDefault(previous);
+}
+
 void testReportEvents() {
     testOpenReport();
     auto db = QSqlDatabase::addDatabase("QSQLITE","report-event-tests");
@@ -124,6 +192,7 @@ void testReportEvents() {
     query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('query','ranked',?)");
     query.addBindValue(QByteArray("SELECT TOP 1 id,name FROM records ORDER BY id")); assert(query.exec()); query.finish();
     testUnicodePrintCase(db);
+    testLocalizedExplicitPrintCasts(db);
     {
         // Real report edge geometry: the Access line begins exactly at the
         // end of a section; the line may not acquire the 14px form hitbox.

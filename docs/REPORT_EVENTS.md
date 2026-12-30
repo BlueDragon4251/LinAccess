@@ -224,3 +224,19 @@ arguments, and nonuniform character-mode circle remain refused before
 output. Actual PDF raster tests verify a quarter arc, both radii, opposite
 quadrants and transparent inside, plus prior-output preservation for invalid
 arguments. Source: [Access 2003 Circle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221156(v=office.11)).
+
+### Plain local decimal casts in read-only print callbacks
+
+The existing closed read-only report event host now exposes the same bounded
+locale retry for already permitted explicit CCur/CDec/CInt/CLng casts.
+It does not add functions to the closed expression allowlist, expand writable
+properties, or grant database/UI access. The existing native exact Currency
+and Decimal conversions retain the full digit string, and invalid casts
+remain errors. Locale-dependent implicit coercion, arbitrary currency formats
+and complete Access 2003 event semantics remain unverified.
+
+An actual rendered four-row PDF verifies the independent Currency threshold
+and exact Decimal equality above binary Double precision: two selected rows
+are omitted, the two nonselected rows are printed, and all source field values
+remain unchanged. The same localized print event under the invariant C locale
+rejects output and preserves the earlier verified PDF byte for byte.

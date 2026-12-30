@@ -144,6 +144,7 @@ public:
         return QString::compare(QString::fromUtf8(left.data(),left.size()),QString::fromUtf8(right.data(),right.size()),Qt::CaseInsensitive);
     }
     std::string mapStringCase(std::string_view text,bool upper) override {return linaccess::accessMappedCase(text,upper);}
+    std::optional<std::string> localizedExplicitNumber(std::string_view text) override {return linaccess::accessLocalizedExplicitNumber(text);}
     bool hasInstanceIdentifier(std::string_view name) override{return values_.contains(key(name));}
     std::shared_ptr<linaccess::VbaObject> currentForm() override{return row_;}
     std::optional<linaccess::VbaValue> resolveIdentifier(std::string_view name,bool) override {
