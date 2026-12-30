@@ -8,6 +8,8 @@
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
 #include <QLineEdit>
+#include <QScrollArea>
+#include <QLabel>
 #include <QComboBox>
 #include <QToolBar>
 #include <QAction>
@@ -497,6 +499,56 @@ void testNativeControlTipAuthoring() {
     assert(tips.value("HintButton")=="Weiter mit \"Änderung\""&&tips.value("HintInput").isEmpty()&&tips.value("HintLabel")=="Beschreibung öffnen");
 }
 
+void testNativeFormNavigationChrome() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-form-navigation-chrome");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE NavRows(ID INTEGER4 PRIMARY KEY, Label TEXT)"));
+    assert(query.exec("INSERT INTO NavRows VALUES(1,'first'),(2,'second')"));query.finish();
+    const QByteArray layout=R"FORM(Begin Form
+RecordSource ="NavRows"
+NavigationButtons = NotDefault
+ScrollBars = 0
+Width =25500
+Begin Section
+Height =18500
+Begin TextBox
+Name ="Label"
+ControlSource ="Label"
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    assert(!parseAccessFormLayout(QString::fromUtf8(layout)).navigationButtons);
+    assert(parseAccessFormLayout(QString::fromUtf8(layout)).scrollBars==0);
+    AccessFormPreview preview("Native navigation chrome",layout,{},db);
+    preview.resize(560,360);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector",Qt::FindDirectChildrenOnly);
+    auto* label=preview.findChild<QLabel*>("access-record-selector-label",Qt::FindDirectChildrenOnly);
+    auto* scroll=preview.findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
+    assert(selector&&label&&scroll&&selector->isHidden()&&label->isHidden());
+    assert(!root->objectMember("NavigationButtons",{}).truthy()&&root->member("ScrollBars",{}).numericType==VbaValue::NumericType::Byte);
+    const auto assertMode=[&](int mode){assert(root->member("ScrollBars",{}).asNumber()==mode);assert(scroll->horizontalScrollBarPolicy()==(mode&1?Qt::ScrollBarAsNeeded:Qt::ScrollBarAlwaysOff));assert(scroll->verticalScrollBarPolicy()==(mode&2?Qt::ScrollBarAsNeeded:Qt::ScrollBarAlwaysOff));};
+    assertMode(0);
+    auto records=root->member("Recordset",{}).object;assert(records&&root->item("Label").asText()=="first");
+    records->member("MoveNext",{});assert(root->item("Label").asText()=="second"&&selector->isHidden()&&selector->currentIndex()==2);
+    root->assign("NavigationButtons",VbaValue::logical(true));QApplication::processEvents();
+    assert(root->objectMember("NavigationButtons",{}).truthy()&&selector->isVisible()&&label->isVisible()&&selector->currentIndex()==2);
+    for(const int mode:{1,2,3,0}) {root->assign("ScrollBars",VbaValue::integer(mode));assertMode(mode);}
+    for(const auto& [value,expected]:std::vector<std::pair<VbaValue,int>>{{VbaValue{},94},{VbaValue::integer(4),5},{VbaValue::integer(-1),5}}) {
+        int failure=0;try{root->assign("ScrollBars",value);}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==expected);assertMode(0);
+    }
+    int failure=0;try{root->assign("NavigationButtons",VbaValue{});}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==94&&selector->isVisible());
+    assert(!preview.hasUnsavedChanges()&&query.exec("SELECT COUNT(*),SUM(ID) FROM NavRows")&&query.next()&&query.value(0).toInt()==2&&query.value(1).toInt()==3);query.finish();
+    assert(preview.close());
+    AccessFormPreview reopened("Native navigation reopened",layout,{},db);
+    auto reopenedRoot=makePreviewFormObject(reopened);assert(!reopenedRoot->member("NavigationButtons",{}).truthy()&&reopenedRoot->member("ScrollBars",{}).asNumber()==0);assert(reopened.close());
+    const QByteArray defaults="Begin Form\nBegin Section\nHeight =1000\nEnd\nEnd\n";
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(defaults));assert(parsed.navigationButtons&&parsed.scrollBars==3);
+}
+
 void testNativeControlTips() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-control-tips");db.setDatabaseName(":memory:");assert(db.open());
@@ -568,6 +620,7 @@ void testFormObjects() {
     testNativeBoundControlTips();
     testNativeControlTipAuthoring();
     testNativeControlTips();
+    testNativeFormNavigationChrome();
     testPostCloseGlobalForms();
     testRuntimeTextControlSource();
     testNativeTableDefaults();

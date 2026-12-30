@@ -2207,7 +2207,8 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     auto* outer = new QVBoxLayout(this);
     if (layout_.kind==linaccess::AccessDocumentKind::Report) buildPrintToolbar(outer);
     auto* controls = new QHBoxLayout();
-    controls->addWidget(new QLabel("Datensatz", this));
+    auto* recordLabel=new QLabel("Datensatz",this);
+    recordLabel->setObjectName("access-record-selector-label");controls->addWidget(recordLabel);
     recordSelector_ = new QComboBox(this);
     recordSelector_->setObjectName("access-record-selector");
     recordSelector_->installEventFilter(this);
@@ -2252,6 +2253,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     outer->addLayout(filters);
 
     auto* scroll = new QScrollArea(this);
+    scroll->setObjectName("access-form-scroll-area");
     scroll->setWidgetResizable(false);
     QVector<QPair<QRect,QColor>> sectionBackgrounds;
     for (auto it=layout_.sectionBackColors.cbegin();it!=layout_.sectionBackColors.cend();++it) {
@@ -2275,6 +2277,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     buildControls(canvas);
     scroll->setWidget(canvas);
     outer->addWidget(scroll, 1);
+    applyFormNavigationChrome();
 
     status_ = new QLabel(this);
     status_->setObjectName("access-record-status");status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);
@@ -3490,6 +3493,19 @@ void AccessFormPreview::applyControlStates() {
     });
     for (int index=1;index<tabOrder.size();++index)
         QWidget::setTabOrder(controls_.value(layout_.controls[tabOrder[index-1]].name.toCaseFolded()).data(),controls_.value(layout_.controls[tabOrder[index]].name.toCaseFolded()).data());
+}
+
+void AccessFormPreview::applyFormNavigationChrome() {
+    // These are form-view appearance properties. The bound record model,
+    // keyboard/programmatic navigation, and separate editing commands remain.
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form)return;
+    if(recordSelector_)recordSelector_->setVisible(layout_.navigationButtons);
+    if(auto* label=findChild<QLabel*>("access-record-selector-label",Qt::FindDirectChildrenOnly))
+        label->setVisible(layout_.navigationButtons);
+    if(auto* area=findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly)) {
+        area->setHorizontalScrollBarPolicy(layout_.scrollBars&1 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+        area->setVerticalScrollBarPolicy(layout_.scrollBars&2 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    }
 }
 
 bool AccessFormPreview::flatTabScope() const {

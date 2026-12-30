@@ -179,3 +179,26 @@ frmKalender and VorfuehrFormular, without executing the original business
 events. The native Form object tests also exercise a live runtime change,
 empty value, 255-character bound and unchanged reopened source, including
 an actual existing input-mask diagnostic which keeps its precedence.
+
+## Form NavigationButtons and ScrollBars
+
+Access 2003 defines form NavigationButtons as a read/write Boolean,
+default True, and form ScrollBars as a read/write Byte (0 neither,
+1 horizontal, 2 vertical, 3 both, default 3). The original Kassa
+SaveAsText layouts contain both nondefault settings extensively.
+See [NavigationButtons](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa172940(v=office.11))
+and [ScrollBars](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223312(v=office.11)).
+
+The native Form view hides its record selector and label when
+NavigationButtons is False, retaining the actual bound record model and
+programmatic navigation. ScrollBars controls which axes permit visible
+scrollbars as needed; neither means neither axis displays a scrollbar.
+Runtime setters update the live form chrome, not the stored source
+definition or rows. Reports, text-box ScrollBars, datasheet presentation,
+RecordSelectors, and full native Access chrome equivalence remain outside
+this scope. Existing separate editing commands are unchanged.
+
+The exact handoff check independently verifies all 47 original form
+definitions and the native chrome on five actual layouts without running
+their business events. A separate bound synthetic form checks runtime
+toggles, direct Recordset navigation while hidden, errors and unchanged rows.

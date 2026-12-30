@@ -2544,6 +2544,40 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
 
 // The original saved parking form is tested independently of its business
 // event code, with the original physical currency fields in a disposable copy.
+void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
+    using namespace linaccess;
+    int count=0,hidden=0,none=0,vertical=0,both=0,shown=0;
+    for(const auto& item:objects) {
+        const auto artifact=item.toObject();if(artifact["kind"]!="form")continue;
+        QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
+        assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1());
+        const auto source=decodeVbaSource(bytes);const auto layout=parseAccessFormLayout(source);
+        const QRegularExpression nav(R"(^    NavigationButtons[ \t]*=[ \t]*(\w+)[ \t]*\r?$)",QRegularExpression::MultilineOption);
+        const QRegularExpression bars(R"(^    ScrollBars[ \t]*=[ \t]*(\d+)[ \t]*\r?$)",QRegularExpression::MultilineOption);
+        const auto navMatch=nav.match(source),barsMatch=bars.match(source);
+        assert(!navMatch.hasMatch()||navMatch.captured(1)=="NotDefault");
+        const auto expectedNav=!navMatch.hasMatch();const auto mode=barsMatch.hasMatch()?barsMatch.captured(1).toInt():3;
+        assert(layout.navigationButtons==expectedNav&&layout.scrollBars==mode);
+        ++count;hidden+=!expectedNav;none+=mode==0;vertical+=mode==2;both+=mode==3;
+        const auto name=artifact["name"].toString();
+        if(name=="frmBonParkplatz"||name=="Münzliste") {
+            // The original layouts remain unmodified. No legacy event code
+            // runs during this separate appearance and property check.
+            AccessFormPreview preview(name,bytes,{},db);
+            auto root=makePreviewFormObject(preview);
+            auto* selector=preview.findChild<QComboBox*>("access-record-selector",Qt::FindDirectChildrenOnly);
+            auto* scroll=preview.findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
+            assert(selector&&scroll&&selector->isHidden()==!expectedNav);
+            assert(root->objectMember("NavigationButtons",{}).truthy()==expectedNav&&root->member("ScrollBars",{}).asNumber()==mode);
+            assert(scroll->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff);
+            assert(scroll->verticalScrollBarPolicy()==(mode==2?Qt::ScrollBarAsNeeded:Qt::ScrollBarAlwaysOff));
+            assert(preview.close());++shown;
+        }
+    }
+    assert(count==47&&hidden==35&&none==29&&vertical==7&&both==11&&shown==2);
+    std::cout<<"Original form navigation properties: 47 exact layouts, 35 hidden navigators, 29 no scrollbars and 7 vertical-only; two native forms verified\n";
+}
+
 void verifyOriginalControlTips(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
     using namespace linaccess;
     struct Expected {QString form;QByteArray hash;QMap<QString,QString> tips;};
@@ -2577,6 +2611,10 @@ void verifyOriginalControlTips(QSqlDatabase db,const QDir& directory,const QJson
         if(item.form=="frmArtikel"||item.form=="frmKalender"||item.form=="VorfuehrFormular") {
             AccessFormPreview preview(item.form,bytes,{},db);
             auto root=makePreviewFormObject(preview);
+            auto* selector=preview.findChild<QComboBox*>("access-record-selector",Qt::FindDirectChildrenOnly);
+            auto* scroll=preview.findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
+            assert(selector&&selector->isHidden()&&scroll&&scroll->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff&&scroll->verticalScrollBarPolicy()==Qt::ScrollBarAlwaysOff);
+            assert(!root->member("NavigationButtons",{}).truthy()&&root->member("ScrollBars",{}).asNumber()==0);
             for(auto at=item.tips.cbegin();at!=item.tips.cend();++at) {
                 auto control=root->objectMember(at.key().toStdString(),{}).object;
                 auto* widget=preview.findChild<QWidget*>("access-control-"+at.key());
@@ -2688,6 +2726,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
     verifyOriginalBarcodeSales(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalControlTips(db,directory,objects);assert(cashRowDigest(db)==original);
+    verifyOriginalFormNavigation(db,directory,objects);assert(cashRowDigest(db)==original);
     verifyOriginalParkingRebind(db,directory,objects);assert(cashRowDigest(db)==original);
     verifyOriginalParkingWorkflow(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalOpenItemSettlement(db,formName,definition,code);assert(cashRowDigest(db)==original);

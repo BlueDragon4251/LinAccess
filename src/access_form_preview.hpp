@@ -138,6 +138,7 @@ private:
     QString physicalFormField(const QString& visible) const;
     QVariant boundFieldSqlValue(const linaccess::VbaValue& value,const QString& field,const QString& type) const;
     void setTimerInterval(int interval);
+    void applyFormNavigationChrome();
     void navigateFormRecord(int action,int offset);
     void selectCurrentRecordForCommand();
     void deleteCurrentRecord();
