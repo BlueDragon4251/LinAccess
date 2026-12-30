@@ -62,6 +62,9 @@ int main(int argc,char** argv) {
         std::optional<double> localizedArithmeticNumber(std::string_view text) override {
             return accessLocalizedArithmeticNumber(text);
         }
+        std::optional<std::string> localizedExplicitNumber(std::string_view text) override {
+            return accessLocalizedExplicitNumber(text);
+        }
         VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {
             return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);
         }
@@ -89,8 +92,39 @@ int main(int argc,char** argv) {
     for(const auto expression:{R"("1.234,5"*2)",R"("1,2,3"*2)",R"("7,5 EUR"*2)",R"("7,5e1"*2)",R"("7,"*2)"}) invalidArithmetic(expression);
     assert(!accessLocalizedArithmeticNumber(std::string("7,5\0",4)));
     assert(!accessLocalizedArithmeticNumber(std::string(4097,'9')+",5"));
+    // Explicit native casts retain every digit until the target conversion.
+    assert(eval(R"(CCur("922337203685477,5807"))").currencyUnits==std::numeric_limits<std::int64_t>::max());
+    assert(eval(R"(CCur("-922337203685477,5808"))").currencyUnits==std::numeric_limits<std::int64_t>::min());
+    assert(eval(R"(CCur("1,23445"))").currencyUnits==12344);
+    assert(eval(R"(CCur("1,23455"))").currencyUnits==12346);
+    const auto exactDecimal=eval(R"(CDec("9007199254740993,0001"))");
+    assert(exactDecimal.kind==VbaValue::Kind::Decimal&&exactDecimal.text=="9007199254740993.0001");
+    assert(eval(R"(CDbl("  -7,5 "))").asNumber()==-7.5);
+    assert(eval(R"(CSng("7,5"))").numericType==VbaValue::NumericType::Single);
+    assert(eval(R"(CInt("2,5"))").asNumber()==2&&eval(R"(CInt("3,5"))").asNumber()==4);
+    assert(eval(R"(CLng("-3,5"))").asNumber()==-4);
+    assert(eval(R"(CByte("254,5"))").asNumber()==254);
+    assert(!eval(R"(CBool("0,0"))").truthy()&&eval(R"(CBool("-0,1"))").truthy());
+    assert(eval(R"(Val("7,5"))").asNumber()==7);
+    assert(eval(R"(CCur("7.5"))").currencyUnits==75000);
+    assert(evaluateAccessExpression(R"(CCur("7,5"))",host).currencyUnits==75000);
+    const auto invalidCast=[&](const char* expression,int expected) {
+        int failure=0;try {(void)eval(expression);}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==expected);
+    };
+    invalidCast(R"(CCur("922337203685477,5808"))",6);
+    invalidCast(R"(CByte("255,5"))",6);
+    invalidCast("CCur(Null)",94);
+    invalidCast(R"(CDbl("1.234,5"))",13);
+    invalidCast(R"(CDec("1,2,3"))",13);
+    invalidCast(R"(CCur("7,5 EUR"))",13);
+    invalidCast(R"(CCur("7,5e1"))",13);
+    assert(!accessLocalizedExplicitNumber(std::string("7,5\0",4)));
+    assert(!accessLocalizedExplicitNumber(std::string(4097,'9')+",5"));
+
     for(const auto locale:{QLocale::c(),QLocale(QLocale::English,QLocale::UnitedStates)}) {
         QLocale::setDefault(locale);invalidArithmetic(R"("7,5"*2)");invalidArithmetic(R"("1,234"*2)");
+        invalidCast(R"(CCur("7,5"))",13);invalidCast(R"(CDec("7,5"))",13);invalidCast(R"(CDbl("7,5"))",13);
+        assert(eval(R"(Val("7,5"))").asNumber()==7);
         assert(eval(R"("7.5"*2)").asNumber()==15);
     }
     QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));

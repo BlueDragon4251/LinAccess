@@ -38,7 +38,8 @@ wird nicht bearbeitet.
   Zahlungsbeleg und leert den Warenkorb, lässt aber die alte Rechnung
   offen. Das ist keine erfolgreich abgeschlossene Zahlung.
 - **Artikelschnelltasten:** Der Gesamtbetrag kann korrekt aussehen, obwohl
-  der physische Einzelpreis noch null ist. Der ursprüngliche Schließhandler
+  der physische Einzelpreis 0,00 statt des Artikelpreises beträgt (nicht NULL).
+  Der ursprüngliche Schließhandler
   endet im nativen Test vor der Preiszuweisung. Nicht als abgeschlossenen
   Verkauf buchen.
 - **Tagesabschluss, ursprüngliche Beleg-/A4-Druckausgabe und Anmeldung:**

@@ -1853,6 +1853,7 @@ public:
     std::string mapStringCase(std::string_view text,bool upper) override {return linaccess::accessMappedCase(text,upper);}
     bool isNumericText(std::string_view text) override {return linaccess::isAccessNumericText(text);}
     std::optional<double> localizedArithmeticNumber(std::string_view text) override {return linaccess::accessLocalizedArithmeticNumber(text);}
+    std::optional<std::string> localizedExplicitNumber(std::string_view text) override {return linaccess::accessLocalizedExplicitNumber(text);}
     linaccess::VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return linaccess::accessCalendarName(month,number,abbreviated,firstDay);}
     linaccess::VbaValue formatNumericValue(const linaccess::VbaValue& value,bool currency,const linaccess::VbaNumericFormatOptions& options) override {return linaccess::formatAccessNumericValue(value,currency,options);}
     linaccess::VbaValue formatValue(const linaccess::VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {

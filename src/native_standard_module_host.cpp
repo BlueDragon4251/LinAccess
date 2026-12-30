@@ -66,6 +66,7 @@ int NativeStandardModuleHost::compareStrings(std::string_view a,std::string_view
 std::string NativeStandardModuleHost::mapStringCase(std::string_view text,bool upper){return accessMappedCase(text,upper);}
 bool NativeStandardModuleHost::isNumericText(std::string_view text){return isAccessNumericText(text);}
 std::optional<double> NativeStandardModuleHost::localizedArithmeticNumber(std::string_view text){return accessLocalizedArithmeticNumber(text);}
+std::optional<std::string> NativeStandardModuleHost::localizedExplicitNumber(std::string_view text){return accessLocalizedExplicitNumber(text);}
 VbaValue NativeStandardModuleHost::calendarName(bool month,int number,bool abbreviated,int firstDay){check();return accessCalendarName(month,number,abbreviated,firstDay);}
 VbaValue NativeStandardModuleHost::formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek){return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);}
 VbaValue NativeStandardModuleHost::formatNumericValue(const VbaValue& value,bool currency,const VbaNumericFormatOptions& options){return formatAccessNumericValue(value,currency,options);}

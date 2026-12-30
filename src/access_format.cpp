@@ -296,6 +296,20 @@ std::optional<double> accessLocalizedArithmeticNumber(std::string_view text) {
     const auto number=locale.toDouble(value,&valid);
     return valid && std::isfinite(number) ? std::optional<double>(number) : std::nullopt;
 }
+// A locale-dependent explicit cast can retry a plain non-dot decimal
+// string without any binary floating-point conversion. Grouping, currency
+// symbols, exponent syntax and non-ASCII digits remain outside this subset.
+std::optional<std::string> accessLocalizedExplicitNumber(std::string_view text) {
+    if(text.size()>4096)return {};
+    const auto separator=QLocale().decimalPoint();
+    if(separator.isEmpty()||separator==".")return {};
+    const auto input=QString::fromUtf8(text.data(),text.size()).trimmed();
+    if(!input.isValidUtf16()||input.contains(QChar(0)))return {};
+    const QRegularExpression plain(QStringLiteral("\\A[+-]?[0-9]+")+QRegularExpression::escape(separator)+QStringLiteral("[0-9]+\\z"));
+    if(!plain.match(input).hasMatch())return {};
+    auto canonical=input;canonical.replace(separator,".");
+    return canonical.toStdString();
+}
 // Native case mapping deliberately admits stable one-to-one reversible
 // Unicode pairs and unchanged characters. Length-changing/contextual or
 // non-reversible mappings need an actual Windows locale reference.

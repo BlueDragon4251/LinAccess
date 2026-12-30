@@ -1983,20 +1983,33 @@ private:
                 const auto unit=static_cast<char16_t>(code<0 ? code+65536 : code);
                 return VbaValue::string(utf8String(std::u16string(1,unit)));
             }
+            // Only explicit casts retry a host-witnessed locale decimal
+            // string after the existing invariant conversion reports a type
+            // mismatch. Do not retry Null, declared overflow or implicit
+            // coercions; Val and the underlying numeric parsers stay fixed.
+            const auto explicitCast=[&](const VbaValue& value,const auto& convert) {
+                try {return convert(value);}
+                catch(const VbaRuntimeError& error) {
+                    if(error.number==13&&value.kind==VbaValue::Kind::Text&&host_)
+                        if(const auto canonical=host_->localizedExplicitNumber(value.text))
+                            return convert(VbaValue::string(*canonical));
+                    throw;
+                }
+            };
             if (word=="cbyte" || word=="cint" || word=="clng" || word=="csng" || word=="cdbl" || word=="cbool") {
                 if (!host_) return {};
                 if (args.size()!=1) throw error("Conversion requires one argument",450);
                 const auto type=word=="cbyte" ? "byte" : word=="cint" ? "integer" : word=="clng" ? "long" : word=="csng" ? "single" : word=="cdbl" ? "double" : "boolean";
-                auto converted=coerceVbaModuleValue(scalarObjectValue(args.front()),type);
+                auto converted=explicitCast(scalarObjectValue(args.front()),[&](const VbaValue& value){return coerceVbaModuleValue(value,type);});
                 return jetEval_ ? converted : bindArithmeticValue(std::move(converted),VbaValue::ArithmeticBinding::Static);
             }
             if (word=="ccur" || word=="cdec" || word=="vartype" || word=="typename") {
                 if (!host_) return {};
                 if (args.size()!=1) throw error("Conversion/type function requires one argument",450);
                 const auto value=word=="vartype" ? typeInspectionValue(args.front()) : args.front();
-                if (word=="ccur") return bindArithmeticValue(convertCurrency(value),jetEval_ ? VbaValue::ArithmeticBinding::Unbound : VbaValue::ArithmeticBinding::Static);
+                if (word=="ccur") return bindArithmeticValue(explicitCast(value,convertCurrency),jetEval_ ? VbaValue::ArithmeticBinding::Unbound : VbaValue::ArithmeticBinding::Static);
                 if(word=="cdec" && jetEval_) throw error("CDec is unavailable in the observed Access Eval context",2439);
-                if (word=="cdec") return convertDecimal(value);
+                if (word=="cdec") return explicitCast(value,convertDecimal);
                 const int type=value.kind==VbaValue::Kind::Empty ? 0 : value.kind==VbaValue::Kind::Null ? 1
                     : value.kind==VbaValue::Kind::Number ? (value.numericType==VbaValue::NumericType::Byte ? 17 : value.numericType==VbaValue::NumericType::Integer ? 2 : value.numericType==VbaValue::NumericType::Long ? 3 : value.numericType==VbaValue::NumericType::Single ? 4 : 5) : value.kind==VbaValue::Kind::Currency ? 6
                     : value.kind==VbaValue::Kind::Decimal ? 14 : value.kind==VbaValue::Kind::Date ? 7 : value.kind==VbaValue::Kind::Text ? 8 : value.kind==VbaValue::Kind::Object ? 9

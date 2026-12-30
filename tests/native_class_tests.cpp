@@ -1,3 +1,4 @@
+#include <limits>
 #include "access_format.hpp"
 #include "vba_set_timing_fixture.hpp"
 #include "vba_named_setter_fixture.hpp"
@@ -160,6 +161,50 @@ End Function)VBA";
         QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
         auto outcome=executeVbaProcedure(source,"LocalizedPrice",localeHost);
         assert(outcome.status==VbaExecutionStatus::Completed&&outcome.typedReturnValue&&outcome.typedReturnValue->kind==VbaValue::Kind::Currency&&outcome.typedReturnValue->currencyUnits==150000);
+        const std::string explicitSource=R"VBA(Function LocalizedExact() As Currency
+LocalizedExact=CCur("922337203685477,5807")
+End Function
+)VBA";
+        auto exact=executeVbaProcedure(explicitSource,"LocalizedExact",localeHost);
+        assert(exact.status==VbaExecutionStatus::Completed&&exact.typedReturnValue->currencyUnits==std::numeric_limits<std::int64_t>::max());
+        const std::string classSource=R"VBA(VERSION 1.0 CLASS
+Attribute VB_Name = "LocaleCastHelper"
+Option Explicit
+Public Function Exact(ByVal value As String) As Currency
+Exact=CCur(value)
+End Function
+)VBA";
+        storeAutomatic("class","LocaleCastHelper",classSource);
+        auto helper=evaluateVbaObjectExpression("New LocaleCastHelper",localeHost,{}).object;
+        assert(helper&&helper->member("Exact",{VbaValue::string("922337203685477,5807")}).currencyUnits==std::numeric_limits<std::int64_t>::max());
+        const QByteArray layout=R"FORM(Begin Form
+Width =4000
+Begin Section
+Height =1000
+Begin TextBox
+Name ="InputValue"
+Width =1800
+Height =300
+End
+Begin TextBox
+Name ="PriceValue"
+ControlSource ="=CCur([InputValue])"
+Top =400
+Width =1800
+Height =300
+End
+End
+End
+)FORM";
+        AccessFormPreview preview("Native explicit locality",layout,{},db,&window);
+        auto form=makePreviewFormObject(preview);
+        form->assignItem("InputValue",VbaValue::string("7,5"));
+        assert(form->item("PriceValue").kind==VbaValue::Kind::Currency&&form->item("PriceValue").currencyUnits==75000);
+        assert(preview.close());helper.reset();
+        storeAutomatic("module","LocaleCastSql","Public Function NativeLocalizedDouble(ByVal value As String) As Double\nNativeLocalizedDouble=CDbl(value)\nEnd Function\n");
+        installJetSqlFunctions(db);
+        assert(sql.exec("SELECT NativeLocalizedDouble('7,5')")&&sql.next()&&sql.value(0).toDouble()==7.5);sql.finish();
+        assert(sql.exec("DELETE FROM main._la_objects WHERE name IN ('LocaleCastSql','LocaleCastHelper')"));sql.finish();
         QLocale::setDefault(QLocale::c());
         outcome=executeVbaProcedure(source,"LocalizedPrice",localeHost);
         assert(outcome.status==VbaExecutionStatus::Error&&outcome.errorNumber==13);

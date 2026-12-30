@@ -93,6 +93,9 @@ public:
     virtual bool isNumericText(std::string_view text);
     // Optional locale-specific decimal-string arithmetic in native hosts.
     virtual std::optional<double> localizedArithmeticNumber(std::string_view) { return std::nullopt; }
+    // Optional locale-specific plain decimal text for explicit type casts.
+    // Preserve digits for exact Currency and Decimal conversions.
+    virtual std::optional<std::string> localizedExplicitNumber(std::string_view) { return std::nullopt; }
     virtual VbaEnumAliases projectEnumAliases() { return {}; }
     virtual void enterModule(std::string_view) {}
     virtual void leaveModule() noexcept {}

@@ -30,6 +30,7 @@ public:
     std::string mapStringCase(std::string_view,bool) override;
     bool isNumericText(std::string_view) override;
     std::optional<double> localizedArithmeticNumber(std::string_view) override;
+    std::optional<std::string> localizedExplicitNumber(std::string_view) override;
     VbaValue calendarName(bool,int,bool,int) override;
     VbaValue formatValue(const VbaValue&,std::string_view,bool,int,int) override;
     VbaValue formatNumericValue(const VbaValue&,bool,const VbaNumericFormatOptions&) override;

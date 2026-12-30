@@ -12,4 +12,5 @@ VbaValue accessCalendarName(bool month,int number,bool abbreviated,int firstDay)
 std::string accessMappedCase(std::string_view text,bool upper);
 bool isAccessNumericText(std::string_view text);
 std::optional<double> accessLocalizedArithmeticNumber(std::string_view text);
+std::optional<std::string> accessLocalizedExplicitNumber(std::string_view text);
 }

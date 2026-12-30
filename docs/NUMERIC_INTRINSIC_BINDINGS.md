@@ -42,3 +42,34 @@ named precision, reordered named arguments, Currency and Decimal results,
 name and argument-count errors, scalar default access and procedure shadowing.
 Verification covers the native runtime. Windows Access behavior and the broader
 F040/F043/F118 requirements remain open.
+
+## Bounded locale-dependent explicit conversions
+
+Native desktop form/module execution and project VBA functions called from
+queries can retry an explicit `CCur`, `CDec`, `CDbl`, `CSng`, `CInt`,
+`CLng`, `CByte` or `CBool` cast of a plain localized decimal string.
+The previous invariant conversion runs first. Only a text type mismatch
+allows the native locale host to recognize one non-dot decimal separator
+between ASCII digits, with optional sign and outer whitespace. The retry
+uses the same existing target conversion, replacing only the separator.
+Currency/Decimal use the exact digit string, never a binary Double as an
+intermediate. Existing type declaration, rounding, overflow and Null paths
+are not replaced.
+
+`Val` continues to use its invariant interpretation; implicit casts,
+comparison, grouped numbers, currency symbols, exponent text and non-ASCII
+localized digits are not added by this adapter. Invariant decimal strings
+retain their previous meaning. The direct Jet SQL numeric cast callbacks,
+report-only host, and full Access 11 locale/Eval reference compatibility
+remain separate; the observed CDec Access Eval restriction is unchanged.
+See Microsoft's [VBA conversion functions](https://learn.microsoft.com/office/vba/language/concepts/getting-started/type-conversion-functions)
+and [Val](https://learn.microsoft.com/en-us/office/vba/Language/Reference/user-interface-help/val-function).
+
+Native format regression cases cover both extreme signed Currency endpoints,
+round-to-even ticks, an exact Decimal beyond Double integer precision,
+integral/floating/Boolean results, invariant Val and error paths in Austrian,
+C and US locale settings. The desktop regression runs an actual module,
+project class, calculated form field and stored VBA query function. The
+original Kassa basket edit and OP tests retain their separate, documented
+business-workflow failure boundaries; locale support alone is not a successful
+settlement or price-change submission.
