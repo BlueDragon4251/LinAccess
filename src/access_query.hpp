@@ -131,6 +131,9 @@ QString checkedAccessNamedFilter(QSqlDatabase db,const QString& source,const QSt
 // Bounded scalar domain expression; no clauses, aggregates or unregistered calls.
 QString accessScalarDomainExpression(const QString& expression,bool deterministicOnly=false);
 AccessQueryPlan compileAccessQuery(const QString& source);
+// Bounded direct, token-matched Forms reference to an explicit Text bind.
+// The caller must separately prove the original DAO parameter identity.
+std::optional<AccessQueryPlan> compileDirectFormParameter(const QString& source,const QString& parameterName);
 // Bind an already-known native recordset schema; no result-value type inference.
 AccessQueryPlan compileAccessFindCriteria(const QString& criteria,const QMap<QString,QString>& fieldTypes);
 // Resolves compiled action metadata against the live writable destination.

@@ -847,3 +847,8 @@ Preserved original ordered parameter names/types with explicit metadata-only
 Value refusal unless compiler binding is reconciled; original source hashes
 and runtime conversion guards retained. F068/F121 remain broader open,
 456/386/70 unchanged.
+
+Explicit direct original QueryDef form parameters (2026-12-30): DAO_QUERYDEF_TYPE.md.
+Verified direct single Text reference with actual explicit bind, native form
+resolver preserved when unassigned, independent Recordset behavior and exact
+article-query comparison. F068/F121 remain broader open, 456/386/70 unchanged.

@@ -2601,6 +2601,7 @@ struct QueryParameterInfo {
     int type{-1};
     bool bindable{};
     bool original{};
+    bool formOverride{};
     bool operator==(const QueryParameterInfo&) const=default;
 };
 int compiledParameterType(const QString& type) {
@@ -2694,12 +2695,25 @@ public:
             const int mode=nativeRecordsetMode(args,0);const bool readOnly=nativeRecordsetReadOnly(args,1,mode);
             require(plan_.sql.trimmed().startsWith("SELECT ",Qt::CaseInsensitive),"DAO: SELECT QueryDef required");
             if(mode==1) throw VbaRuntimeError(3251,"DAO: QueryDef cannot open a table-type Recordset");
-            auto cursor=std::make_shared<Recordset>(db_,plan_.sql,mode==4,bindAccessQueryParameters(plan_,values_),plan_,mode,readOnly);
+            auto executionPlan=plan_;auto executionValues=values_;
+            if(!formOverrideValues_.isEmpty()) {
+                const auto infos=parameterInfo();
+                if(infos.size()!=1||!infos.front().formOverride||formOverrideValues_.size()!=1||
+                   !formOverrideValues_.contains(infos.front().name.toCaseFolded()))
+                    throw VbaRuntimeError(3251,"DAO: Explicit original form parameter evidence changed");
+                const auto overridePlan=compileDirectFormParameter(source_,infos.front().name);
+                if(!overridePlan)throw VbaRuntimeError(3251,"DAO: Direct original form parameter binding unavailable");
+                executionPlan=*overridePlan;
+                executionValues.clear();
+                executionValues.insert(executionPlan.parameters.front().name.toCaseFolded(),formOverrideValues_.value(infos.front().name.toCaseFolded()));
+            }
+            auto cursor=std::make_shared<Recordset>(db_,executionPlan.sql,mode==4,bindAccessQueryParameters(executionPlan,executionValues),executionPlan,mode,readOnly);
             cursor->retainQueryDefinition(source_);
             cursor->retainOpeningName(name_.isEmpty() ? source_.left(256) : name_);
             return cursor->registerNativeCursor();
         }
         if (key == "execute") {
+            if(!formOverrideValues_.isEmpty())throw VbaRuntimeError(3251,"DAO: Explicit form parameter supports SELECT recordsets only");
             if(plan_.sql.isEmpty()) throw VbaRuntimeError(3251,"DAO: QueryDef SQL is not set");
             if(owned_ && installAccessQueryViews(db_)<0) throw VbaRuntimeError(3251,"DAO: Query views are busy");
             require(args.empty() || (args.size() == 1 && args[0].asNumber() == 128),"DAO: Execute options unsupported");
@@ -2831,7 +2845,7 @@ private:
     }
     std::shared_ptr<VbaObject> parameters();
     void installSource(const QString& source,const AccessQueryPlan& plan) {
-        source_=source; plan_=plan;planFailure_={}; values_.clear(); parameterObjects_.clear(); ++generation_;
+        source_=source; plan_=plan;planFailure_={}; values_.clear(); formOverrideValues_.clear(); parameterObjects_.clear(); ++generation_;
     }
     void alive() const {
         workspace_->check(); if(closed_) throw VbaRuntimeError(3420,"DAO: QueryDef is closed");
@@ -2857,7 +2871,17 @@ private:
         for(const auto& parameter:plan_.parameters)compiled.append({parameter.name,compiledParameterType(parameter.type),true,false});
         if(importedIdentity_) {
             if(auto original=provenImportedQueryParameters(db_,name_,source_,*importedIdentity_)) {
-                if(compiled.isEmpty())return *original; // Metadata alone never creates a bindable parameter.
+                if(compiled.isEmpty()) {
+                    // Only a proven, directly present, single original Text
+                    // form reference can be explicitly overridden. Inherited,
+                    // missing-field, failed-plan and mixed bindings stay unbound.
+                    if(!planFailure_&&plan_.daoQueryType==0&&original->size()==1&&original->front().type==10&&
+                       compileDirectFormParameter(source_,original->front().name)) {
+                        original->front().bindable=true;
+                        original->front().formOverride=true;
+                    }
+                    return *original;
+                }
                 bool reconciled=true;
                 for(const auto& binding:plan_.parameters) {
                     const auto match=std::find_if(original->begin(),original->end(),[&](const auto& candidate) {
@@ -2902,7 +2926,7 @@ private:
     AccessQueryPlan plan_;
     std::optional<ImportedQueryIdentity> importedIdentity_;
     std::exception_ptr planFailure_;
-    QMap<QString,QVariant> values_;
+    QMap<QString,QVariant> values_,formOverrideValues_;
     std::weak_ptr<VbaObject> parameters_;
     std::weak_ptr<VbaObject> fields_;
     QVector<TableSchemaColumn> fieldColumns_;
@@ -2992,6 +3016,7 @@ VbaValue QueryParameter::member(std::string_view name, const std::vector<VbaValu
     const auto key=lower(name);
     if(key=="value") {
         if(!info_.bindable)throw VbaRuntimeError(3251,"DAO: Original parameter has no proven native binding");
+        if(info_.formOverride)return fromSql(query_->formOverrideValues_.value(info_.name.toCaseFolded()));
         return query_->parameter(info_.name);
     }
     if(key=="name")return VbaValue::string(info_.name.toUtf8().toStdString());
@@ -3007,6 +3032,10 @@ void QueryParameter::assign(std::string_view name, const VbaValue& value) {
     require(lower(name) == "value","DAO: Parameter property is not writable");
     if(!info_.bindable)throw VbaRuntimeError(3251,"DAO: Original parameter has no proven native binding");
     const auto scalar=scalarVbaValue(value);query_->checkParameterInfo(info_,generation_);
+    if(info_.formOverride) {
+        query_->formOverrideValues_.insert(info_.name.toCaseFolded(),toSql(scalar));
+        return;
+    }
     query_->setParameter(info_.name,scalar);
 }
 QStringList nativeTableNames(QSqlDatabase db) {

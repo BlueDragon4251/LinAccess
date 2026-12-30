@@ -1421,23 +1421,25 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
                 assert(parameter->member("Name",{}).asText()==expected["name"].toString().toStdString());
                 assert(parameter->member("Type",{}).asNumber()==expected["dao_type"].toInt(-1));
                 assert(parameters->item(expected["name"].toString().toStdString()).object==parameter);
-                // Only the original explicit VALUE declaration reconciles
-                // with a native generic scalar binding; the other inferred
-                // form/field references remain unbound metadata.
-                if(expected["name"].toString()=="__AnmeldeID") {
-                    parameter->assign("Value",VbaValue::string("synthetic-value"));
+                // Probe assignment/read without executing the original query.
+                // Direct verified form references and the explicit VALUE
+                // declaration may now bind; inherited/unsupported references
+                // are still refused.
+                bool assigned=false;
+                try{parameter->assign("Value",VbaValue::string("synthetic-value"));assigned=true;}
+                catch(const VbaRuntimeError& error){assert(error.number==3251);}
+                if(assigned) {
                     assert(parameter->member("Value",{}).asText()=="synthetic-value");
                     ++boundParameters;
-                } else {
-                    int refused=0;try{(void)parameter->member("Value",{});}catch(const VbaRuntimeError& error){refused=error.number;}
-                    assert(refused==3251);
                 }
+                if(name=="qry tblArtikel fuer Kassa"||expected["name"].toString()=="__AnmeldeID")assert(assigned);
+                if(name.startsWith("~sq_")&&expected["name"].toString()!="__AnmeldeID")assert(!assigned);
                 ++parameterCount;
             }
         }
         def->member("Close",{});
     }
-    assert(parameterCount==(kassa?12:0)&&parameterQueries==(kassa?11:0)&&boundParameters==(kassa?1:0));
+    assert(parameterCount==(kassa?12:0)&&parameterQueries==(kassa?11:0)&&boundParameters==(kassa?6:0));
     std::cout<<"Exact original QueryDef.Parameters: source="<<(kassa?"Kassa":"Keks")<<", queries="<<parameterQueries<<", parameters="<<parameterCount<<", bound="<<boundParameters<<"; names and types verified, unbound values refused\n";
     assert(selects==(kassa?96:19)&&updates==(kassa?2:0));
     assert(fieldCount==(kassa?553:4)&&fieldQueries==(kassa?63:1));
@@ -1447,6 +1449,45 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
     assert(db.tables(QSql::Tables)==QStringList{"_la_access_artifacts"});
     std::cout<<"Exact original QueryDef.Type: source="<<(kassa?"Kassa":"Keks")<<", queries="<<expectedCount<<", select="<<selects<<", update="<<updates<<"; matching SQL provenance, no query executed\n";
     db.close();
+}
+
+void verifyOriginalDirectFormParameter(QSqlDatabase db) {
+    using namespace linaccess;
+    // QueryDef uses the exact original SQL and exported parameter identity;
+    // independently compare its result against the physical original rows.
+    const auto articleDigest=[&] {
+        QCryptographicHash hash(QCryptographicHash::Sha256);QSqlQuery check(db);
+        assert(check.exec("SELECT rowid,* FROM tblArtikel ORDER BY rowid"));
+        while(check.next()) {QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<qint32(check.record().count());for(int i=0;i<check.record().count();++i)stream<<check.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(bytes);}
+        assert(!check.lastError().isValid());return hash.result();
+    };
+    const auto before=articleDigest();
+    auto database=makeDaoDatabase(db);
+    auto def=database->member("QueryDefs",{VbaValue::string("qry tblArtikel fuer Kassa")}).object;
+    const auto originalSql=def->member("SQL",{}).asText();
+    auto parameter=def->member("Parameters",{VbaValue::string("[formulare]![frmRegistrierkasse]![Andere]")}).object;
+    assert(parameter->member("Type",{}).asNumber()==10);
+    QSqlQuery q(db);QStringList values;
+    for(const auto& column:QStringList{"EAN","GebEAN"}) {
+        assert(q.exec("SELECT ["+column+"] FROM tblArtikel WHERE ["+column+"] IS NOT NULL AND ["+column+"]<>'' ORDER BY ArtikelNr LIMIT 1")&&q.next());
+        values.append(q.value(0).toString());q.finish();
+    }
+    int tested=0;
+    for(const auto& value:values) {
+        QMap<qlonglong,int> expected,actual;
+        assert(q.prepare("SELECT ArtikelNr,CASE WHEN :v=EAN THEN 0 WHEN :v=GebEAN THEN -1 ELSE 0 END FROM tblArtikel WHERE EAN=:v OR GebEAN=:v OR OPEAN=:v"));
+        q.bindValue(":v",value);assert(q.exec());while(q.next())expected.insert(q.value(0).toLongLong(),q.value(1).toInt());q.finish();
+        assert(!expected.isEmpty());
+        parameter->assign("Value",VbaValue::string(value.toStdString()));
+        auto rs=def->member("OpenRecordset",{VbaValue::integer(4)}).object;
+        while(!rs->member("EOF",{}).truthy()) {
+            actual.insert(static_cast<qlonglong>(rs->item("ArtikelNr").asNumber()),static_cast<int>(rs->item("GebOpt").asNumber()));
+            rs->member("MoveNext",{});
+        }
+        rs->member("Close",{});assert(actual==expected);++tested;
+    }
+    assert(def->member("SQL",{}).asText()==originalSql&&articleDigest()==before);def->member("Close",{});
+    std::cout<<"Original direct DAO form parameter: "<<tested<<" actual article result sets and GebOpt matched; original SQL unchanged\n";
 }
 
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
@@ -1466,7 +1507,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();
     }
     assert(!definition.isEmpty()&&!code.isEmpty()&&linaccess::installAccessQueryViews(db)>0);
-    const auto original=cashRowDigest(db);assert(db.transaction());
+    const auto original=cashRowDigest(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
     {
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();

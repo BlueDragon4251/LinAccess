@@ -6099,7 +6099,9 @@ void testProvenImportedQueryDefType() {
         q.addBindValue(name);q.addBindValue(source);q.addBindValue(origin);assert(q.exec());q.finish();
     };
     const QByteArray declared="PARAMETERS p Text; SELECT p AS actual;";
-    put("OriginalSelect",select);put("OriginalUpdate",update);put("OriginalCrosstab",cross);put("OriginalDeclared",declared);
+    const QByteArray direct="SELECT id,value,IIf([Forms]![Example]![Find]='9',1,0) AS matched FROM records WHERE value=[Forms]![Example]![Find];";
+    const QByteArray quoted="SELECT '[Forms]![Example]![Find]' AS literal FROM records;";
+    put("OriginalSelect",select);put("OriginalUpdate",update);put("OriginalCrosstab",cross);put("OriginalDeclared",declared);put("OriginalDirect",direct);put("OriginalQuoted",quoted);
     const auto row=[&](const QString& name,const QByteArray& source,int type,const QString& status="metadata_only"){
         return QJsonObject{{"name",name},{"query_type",type},{"status",status},{"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex())}};
     };
@@ -6112,7 +6114,9 @@ void testProvenImportedQueryDefType() {
     auto declaredRow=row("OriginalDeclared",declared,0);
     crossRow["parameters"]=QJsonArray{implicitParameter};
     declaredRow["parameters"]=QJsonArray{implicitParameter,declaredParameter};
-    const QJsonArray rows{selectRow,row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),crossRow,declaredRow};
+    auto directRow=row("OriginalDirect",direct,0),quotedRow=row("OriginalQuoted",quoted,0);
+    directRow["parameters"]=QJsonArray{implicitParameter};quotedRow["parameters"]=QJsonArray{implicitParameter};
+    const QJsonArray rows{selectRow,row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),crossRow,declaredRow,directRow,quotedRow};
     const auto sidecar=[&](const QJsonArray& entries,const QString& hash=QString(64,'a'),bool executed=false,bool duplicate=false){
         if(!duplicate)assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='query_metadata'"));
         const auto bytes=QJsonDocument(QJsonObject{{"format","linaccess-access-query-fields-v1"},{"records_executed",executed},{"queries",entries}}).toJson(QJsonDocument::Compact);
@@ -6152,6 +6156,29 @@ void testProvenImportedQueryDefType() {
     badDeclared["parameters"]=QJsonArray{declaredParameter,declaredParameter};badParams[3]=badDeclared;sidecar(badParams);
     assert(declaredParams->member("Count",{}).asNumber()==1);
     sidecar(rows);
+    // Real SELECT with a direct proven form-reference override. No override
+    // must continue to resolve the existing live form context.
+    int formCalls=0;
+    setJetSqlObjectResolver(db,[&](auto,auto,auto){++formCalls;return VbaValue::string("9");});
+    auto directDef=get("OriginalDirect"),directParam=directDef->member("Parameters",{VbaValue::integer(0)}).object;
+    auto contextual=directDef->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(contextual->item("id").asNumber()==1&&formCalls>0);contextual->member("Close",{});
+    const int priorCalls=formCalls;
+    directParam->assign("Value",VbaValue::string("9"));
+    auto overridden=directDef->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(overridden->item("id").asNumber()==1&&overridden->item("matched").asNumber()==1&&formCalls==priorCalls);
+    assert(directDef->member("SQL",{}).asText()==direct.toStdString());
+    directParam->assign("Value",VbaValue::string("not a match"));
+    auto noMatch=directDef->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(noMatch->member("EOF",{}).truthy()&&formCalls==priorCalls);noMatch->member("Close",{});
+    overridden->member("Requery",{});assert(overridden->item("id").asNumber()==1&&formCalls==priorCalls);
+    overridden->member("Close",{});
+    auto quotedDef=get("OriginalQuoted");auto quotedParam=quotedDef->member("Parameters",{VbaValue::integer(0)}).object;
+    int quotedRefused=0;try{quotedParam->assign("Value",VbaValue::string("9"));}catch(const VbaRuntimeError& error){quotedRefused=error.number;}assert(quotedRefused==3251);
+    auto staleRows=rows;auto staleDirect=directRow;staleDirect["parameters"]=QJsonArray{};staleRows[4]=staleDirect;sidecar(staleRows);
+    int overrideRefused=0;try{(void)directDef->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError& error){overrideRefused=error.number;}assert(overrideRefused==3251);
+    sidecar(rows);
+    setJetSqlObjectResolver(db,{});
     auto fields=first->member("Fields",{}).object, computed=fields->member("Item",{VbaValue::integer(1)}).object;
     assert(fields->member("Count",{}).asNumber()==2);
     assert(computed->member("Type",{}).asNumber()==10&&computed->member("Size",{}).asNumber()==0);

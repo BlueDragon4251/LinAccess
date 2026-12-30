@@ -2238,6 +2238,60 @@ static bool rewriteQualifiedDistinctRowJoin(QVector<Token>& tokens,qsizetype sta
 
 static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions={},bool strictActionDates=false,const QVector<Token>* boundSource=nullptr,QSqlDatabase distinctRowDatabase={});
 AccessQueryPlan compileAccessQuery(const QString& source) { return compileCurrencyQuery(source,{}); }
+std::optional<AccessQueryPlan> compileDirectFormParameter(const QString& source,const QString& parameterName) {
+    // Only an exact direct Forms!form!control value token sequence may be
+    // replaced. No text scanning, interpolation, indirect query dependency,
+    // nested SELECT, property reference, action or parameter declaration.
+    const QString bindName="__la_form_override_0";
+    try {
+        auto tokens=tokenize(source);const auto reference=tokenize(parameterName);
+        const auto name=[](const Token& token){return token.kind==Token::Word||token.kind==Token::Identifier;};
+        const auto word=[](const Token& token,const QString& expected){return token.kind==Token::Word&&token.value.compare(expected,Qt::CaseInsensitive)==0;};
+        if(reference.size()!=5||!name(reference[0])||!name(reference[2])||!name(reference[4])||
+           !symbol(reference[1],"!")||!symbol(reference[3],"!")||
+           !QSet<QString>{"forms","formulare"}.contains(reference[0].value.toCaseFolded())||
+           tokens.isEmpty()||!word(tokens[0],"select"))return {};
+        for(qsizetype i=0;i<tokens.size();++i) {
+            if(tokens[i].dateLiteral||(i&&word(tokens[i],"select"))||word(tokens[i],"into")||word(tokens[i],"union")||
+               (name(tokens[i])&&tokens[i].value.compare(bindName,Qt::CaseInsensitive)==0))return {};
+        }
+        int replaced=0;
+        for(qsizetype i=1;i+4<tokens.size();++i) {
+            if(!name(tokens[i])||!name(tokens[i+2])||!name(tokens[i+4])||!symbol(tokens[i+1],"!")||!symbol(tokens[i+3],"!"))continue;
+            if(tokens[i].value.compare(reference[0].value,Qt::CaseInsensitive)!=0||
+               tokens[i+2].value.compare(reference[2].value,Qt::CaseInsensitive)!=0||
+               tokens[i+4].value.compare(reference[4].value,Qt::CaseInsensitive)!=0)continue;
+            if(symbol(tokens[i-1],".")||symbol(tokens[i-1],"!")||
+               (i+5<tokens.size()&&(symbol(tokens[i+5],".")||symbol(tokens[i+5],"!")||symbol(tokens[i+5],"("))))return {};
+            // A replacement in an unnamed projection could change its
+            // Access field label. Require an explicit alias for such use.
+            int depth=0;qsizetype first=1;bool inProjection=true;
+            for(qsizetype j=1;j<i;++j) {
+                if(symbol(tokens[j],"("))++depth;
+                else if(symbol(tokens[j],")"))--depth;
+                else if(!depth&&word(tokens[j],"from")){inProjection=false;break;}
+                else if(!depth&&symbol(tokens[j],","))first=j+1;
+            }
+            if(inProjection) {
+                depth=0;bool alias=false;
+                for(qsizetype j=first;j<tokens.size();++j) {
+                    if(symbol(tokens[j],"("))++depth;
+                    else if(symbol(tokens[j],")"))--depth;
+                    else if(!depth&&(symbol(tokens[j],",")||word(tokens[j],"from")))break;
+                    else if(!depth&&word(tokens[j],"as")&&j+1<tokens.size()&&name(tokens[j+1]))alias=true;
+                }
+                if(!alias)return {};
+            }
+            replaceTokens(tokens,i,i+5,{{Token::Identifier,bindName}});++replaced;
+        }
+        if(!replaced)return {};
+        auto plan=compileAccessQuery("PARAMETERS ["+bindName+"] Text; "+renderJetTokens(tokens));
+        if(plan.daoQueryType!=0||!plan.makeTable.isEmpty()||plan.parameters.size()!=1||
+           plan.parameters.front().name!=bindName||(!plan.parameters.front().direct&&!plan.parameters.front().likePattern))return {};
+        return plan;
+    } catch(const std::exception&) {return {};}
+}
+
 static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions,bool strictActionDates,const QVector<Token>* boundSource,QSqlDatabase distinctRowDatabase) {
     auto tokens = boundSource ? *boundSource : tokenize(source);
     require(!tokens.empty(), "Jet SQL: empty query");

@@ -119,3 +119,32 @@ VALUE parameter permits a synthetic assignment/read without executing its
 original query.
 The absence of a parameter snapshot is not evidence that a query has no
 parameters. Full implicit binding and original SQL execution remain separate.
+
+## Explicit direct original form-reference parameters
+
+An imported SELECT with a single provenance-verified Text parameter and a
+literal direct `Forms!form!control` (or `Formulare!…`) value reference can now
+accept an explicit Parameter.Value for DAO OpenRecordset. The original SQL
+and bridge artifacts are preserved. The compiler constructs an internal
+parameterized SELECT from token-matched occurrences only, including repeated
+explicitly named projections. It refuses property/nested references, SQL
+literals masquerading as references, nested SELECT, date literals, action or
+mixed declarations, generated-binding collisions and unnamed projections.
+The ordinary unassigned query retains its existing live form resolver;
+assigned values use a real Text binding, not SQL interpolation or resolver
+mutation. Reopening with another value is independent of an earlier cursor;
+recordset requery retains its own executed bound plan. Loss of provenance
+refuses further execution with the stored override. Inherited query-chain
+references and unresolved field parameters remain unbound.
+
+The synthetic test exercises actual rows, resolver use before the assignment,
+resolver isolation afterward, repeated use in an aliased projection, a second
+nonmatching value, retained cursor requery, literal-only refusal and lost
+metadata refusal. The exact Kassa diagnostic compares the original article
+query with explicit EAN/GebEAN search values against independently bound
+physical-row SQL, including GebOpt, without modifying original SQL or rows.
+The exact handoff metadata now verifies six bindable parameters (five direct
+form references and the previously proven explicit VALUE parameter) and six
+still unbound. Actual EAN and GebEAN result sets, GebOpt and the article-row
+digest passed the independent native comparison. Full implicit parameter
+resolution and unsupported query chains remain open.
