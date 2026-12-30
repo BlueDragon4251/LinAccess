@@ -38,6 +38,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QLocale>
 #include <QLabel>
 #include <QKeyEvent>
 #include <QComboBox>
@@ -2375,6 +2376,92 @@ void verifyOriginalOpenItemSettlement(QSqlDatabase db,const QString& formName,co
     std::cout<<"Original open-item settlement boundary: barcode and type 4 verified, new payment posted, prior receipt lost after basket clear, old invoice still open; rollback verified\n";
 }
 
+void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
+    using namespace linaccess;
+    const auto original=cashRowDigest(db);
+    for(const bool quantityEdit:{true,false}) {
+    assert(db.transaction());
+    {
+        QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
+        AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+        const auto opened=form.eventResult("OnOpen"),loaded=form.eventResult("OnLoad");assert(opened&&opened->status==VbaExecutionStatus::Completed&&loaded&&loaded->status==VbaExecutionStatus::Completed);
+        auto root=makePreviewFormObject(form);QSqlQuery q(db);
+        assert(q.exec("SELECT COUNT(*) FROM tblBon")&&q.next()&&q.value(0).toInt()==0);q.finish();
+        assert(q.exec("SELECT PersonalNr FROM tblAnmeldeJournal WHERE Status='angemeldet' ORDER BY Zeitpunkt DESC LIMIT 1")&&q.next());const auto expectedOperator=q.value(0).toLongLong();q.finish();
+        const auto observedOperator=root->item("BedienerTmp");assert(observedOperator.kind!=VbaValue::Kind::Null&&observedOperator.kind!=VbaValue::Kind::Error&&observedOperator.asNumber()==expectedOperator);
+        auto address=root->member("Controls",{VbaValue::string("cmboAdressen")}).object;
+        auto addressValue=address->member("Value",{});if(addressValue.kind==VbaValue::Kind::Null||addressValue.kind==VbaValue::Kind::Empty) {
+            assert(q.exec("SELECT AdressenID_P FROM tblAdressen ORDER BY AdressenID_P LIMIT 1")&&q.next());const auto key=q.value(0).toLongLong();q.finish();address->assign("Value",VbaValue::longInteger(key));addressValue=address->member("Value",{});
+        }
+        assert(addressValue.kind!=VbaValue::Kind::Null&&addressValue.kind!=VbaValue::Kind::Error);const auto expectedAddress=addressValue.asNumber();
+        assert(q.exec("SELECT BuTyp_ID FROM tblBuchungstyp WHERE Art='Barverkauf' AND Geldfluss=-1 AND Warenfluss=-1 AND EK=0 AND NegativBuchung=0 AND offen=0")&&q.next());const auto cashType=q.value(0).toLongLong();assert(!q.next());q.finish();
+        root->assignItem("cmboBuTyp",VbaValue::longInteger(cashType));
+        const bool package=false;const auto barcodeColumn=QString("a.EAN");
+        const auto candidate="SELECT a.ArtikelNr,"+barcodeColumn+",a.VKP,a.EinhVKGeb FROM tblArtikel a WHERE "+barcodeColumn+" IS NOT NULL AND "+barcodeColumn+"<>'' AND "+barcodeColumn+" NOT GLOB '*[^0-9]*' AND length("+barcodeColumn+")<32 AND a.VKP>0 AND a.NegBuch=0 AND coalesce(a.ReNrOP,0)=0 AND a.Adressen_ID IS NULL AND (SELECT count(*) FROM tblArtikel x WHERE x.EAN="+barcodeColumn+" OR x.GebEAN="+barcodeColumn+" OR x.OPEAN="+barcodeColumn+")=1"+(package?" AND a.EinhVKGeb>1 AND a.EinhVKGeb=CAST(a.EinhVKGeb AS INTEGER) AND a.EAN<>a.GebEAN":"")+" ORDER BY a.ArtikelNr";
+        assert(q.exec(candidate));qint64 article=0,price=0,quantity=0;QString barcode;
+        while(q.next()){const double sourcePrice=q.value(2).toDouble();const auto cents=std::llround(sourcePrice*100);const auto units=package?q.value(3).toLongLong():1;if(cents>0&&cents<100000000&&std::abs(sourcePrice*100-cents)<1e-7&&units>0&&units<=1000){article=q.value(0).toLongLong();price=cents*100;quantity=units;barcode=q.value(1).toString();break;}}
+        q.finish();assert(!barcode.isEmpty()&&price>0&&quantity>0);const auto total=price*quantity;
+        auto* editor=form.findChild<QLineEdit*>("access-control-Andere");assert(editor&&editor->isVisible()&&editor->isEnabled());QApplication::setActiveWindow(&form);editor->setFocus();QApplication::processEvents();assert(editor->hasFocus());editor->selectAll();
+        int unexpected=0,printerDialogs=0;bool expectPrinter=false;QTimer dismiss;
+        QObject::connect(&dismiss,&QTimer::timeout,&form,[&]{
+            if(auto* printer=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());printer&&expectPrinter){++printerDialogs;printer->reject();}
+            else if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());dialog&&dialog!=&form){++unexpected;dialog->reject();}
+        });dismiss.start(1);
+        QTest::keyClicks(editor,barcode);assert(editor->text()==barcode);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();drainNativeKeys();dismiss.stop();
+        const auto event=form.eventResult("control:Andere:AfterUpdate");if(!event||event->status!=VbaExecutionStatus::Completed||unexpected)std::cerr<<"Original barcode event status="<<(event?static_cast<int>(event->status):-1)<<" error="<<(event?event->errorNumber:0)<<" line="<<(event?event->line:0)<<" dialogs="<<unexpected<<'\n';
+        assert(event&&event->status==VbaExecutionStatus::Completed&&!unexpected);
+        assert(q.exec("SELECT ArtikelNr,PersonalNr,Adressen_ID,Menge,Preis,Summe FROM tblBon ORDER BY BonID")&&q.next());
+        assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==expectedOperator&&q.value(2).toDouble()==expectedAddress&&q.value(3).toDouble()==quantity&&q.value(4).userType()==QMetaType::LongLong&&q.value(4).toLongLong()==price&&q.value(5).userType()==QMetaType::LongLong&&q.value(5).toLongLong()==total&&!q.next());q.finish();
+
+
+
+        auto* opener=form.findChild<QPushButton*>(QString::fromUtf8(quantityEdit?"access-control-Mengenänderung":"access-control-VKPÄnderung"));assert(opener&&opener->isVisible()&&opener->isEnabled());
+        opener->click();QApplication::processEvents();
+        const auto openedEdit=form.eventResult(QString::fromUtf8(quantityEdit?"control:Mengenänderung:Click":"control:VKPÄnderung:Click"));
+        assert(openedEdit&&openedEdit->status==VbaExecutionStatus::Completed);
+        QPointer<AccessFormPreview> item;
+        for(auto* widget:QApplication::topLevelWidgets())if(auto* candidate=dynamic_cast<AccessFormPreview*>(widget);candidate&&candidate!=&form&&candidate->isVisible()&&makePreviewFormObject(*candidate)->member("Name",{}).asText()=="frmBon"){assert(!item);item=candidate;}
+        assert(item);auto object=makePreviewFormObject(*item);
+        assert(object->item("Opt Menge o Preis").asText()==(quantityEdit?"M":"V"));
+        // The original keypad sends a literal comma. Test that path with
+        // an explicitly selected German/Austrian locale, then restore it.
+        const QLocale previousLocale;
+        if(!quantityEdit)QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+        const QStringList keys=quantityEdit?QStringList{"T2"}:QStringList{"T7","TKomma","T5"};
+        for(const auto& key:keys){
+            auto* button=item->findChild<QPushButton*>("access-control-"+key);assert(button&&button->isVisible()&&button->isEnabled());button->click();
+            auto result=item->eventResult("control:"+key+":Click");assert(result&&result->status==VbaExecutionStatus::Completed);
+        }
+        const auto entered=object->item(quantityEdit?"MengeInterim":"PreisInterim");
+        const auto absent=object->item(quantityEdit?"PreisInterim":"MengeInterim"),sum=object->item("SummeTmp");
+        std::cerr<<"Basket edit entered kind="<<static_cast<int>(entered.kind)<<" matches="<<(entered.kind==VbaValue::Kind::Currency&&entered.currencyUnits==(quantityEdit?20000:75000))<<" other kind="<<static_cast<int>(absent.kind)<<" other error="<<absent.errorNumber<<" sum kind="<<static_cast<int>(sum.kind)<<" sum error="<<sum.errorNumber<<'\n';
+        if(quantityEdit)assert(entered.kind==VbaValue::Kind::Currency&&entered.currencyUnits==20000);
+        else {assert(object->item("ZahlTmp2").asText()=="7,5");assert(entered.kind==VbaValue::Kind::Error&&entered.errorNumber==13);}
+        assert(absent.kind==VbaValue::Kind::Error&&absent.errorNumber==94&&sum.kind==VbaValue::Kind::Error);
+        auto* close=item->findChild<QPushButton*>("access-control-SF_frmBon_Schliessen");assert(close&&close->isVisible()&&close->isEnabled());
+        int errorDialogs=0;QTimer expectError;
+        QObject::connect(&expectError,&QTimer::timeout,&form,[&]{
+            if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                if(box->text()=="Error Variant cannot be stored in a bound field")++errorDialogs;else ++unexpected;
+                box->done(QMessageBox::Ok);
+            }else if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());dialog&&dialog!=&form){++unexpected;dialog->reject();}
+        });
+        expectError.start(1);close->click();expectError.stop();auto result=item ? item->eventResult("control:SF_frmBon_Schliessen:Click") : std::nullopt;
+        std::cerr<<"Basket edit handler status="<<(result?static_cast<int>(result->status):-1)<<" error="<<(result?result->errorNumber:0)<<" expected dialog="<<errorDialogs<<" unexpected="<<unexpected<<'\n';
+        assert(result&&result->status==VbaExecutionStatus::Completed&&errorDialogs==1&&!unexpected&&item&&item->isVisible());
+        if(quantityEdit){assert(item->hasUnsavedChanges()&&object->item("Menge").asNumber()==2.0);}
+        else {assert(!item->hasUnsavedChanges()&&object->item("Preis").currencyUnits==price);QLocale::setDefault(previousLocale);}
+        assert(q.exec("SELECT Menge,Preis,Summe FROM tblBon")&&q.next());
+        assert(q.value(0).toDouble()==quantity&&q.value(1).toLongLong()==price&&q.value(2).toLongLong()==total&&!q.next());q.finish();
+        // Dispose the isolated failed editor without executing additional
+        // business handlers and roll back all changes in the copied database.
+        delete item.data();
+    }
+    assert(db.rollback()&&cashRowDigest(db)==original);
+    }
+    std::cout<<"Original basket edit boundaries: quantity keypad draft verified; missing interim and Austrian decimal conversion errors prevent save; rollback verified\n";
+}
+
 // The original saved parking form is tested independently of its business
 // event code, with the original physical currency fields in a disposable copy.
 void verifyOriginalParkingRebind(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
@@ -2478,6 +2565,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     verifyOriginalParkingRebind(db,directory,objects);assert(cashRowDigest(db)==original);
     verifyOriginalParkingWorkflow(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalOpenItemSettlement(db,formName,definition,code);assert(cashRowDigest(db)==original);
+    verifyOriginalBasketEditBoundary(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalCoinList(db);
     verifyOriginalCoinReport(db);
     verifyOriginalImportedTableCopy(db);

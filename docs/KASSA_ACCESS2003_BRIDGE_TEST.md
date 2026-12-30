@@ -308,3 +308,31 @@ reproduces the actual source order on the supplied data; it is not an
 Access 11 oracle for empty-form control behavior. Do not silently cache a
 lost receipt identifier or add automatic recovery that was not in the
 original application. Full OP settlement remains unresolved.
+
+
+## Original keypad edit boundaries
+
+Independent copies of a genuine original barcode basket exercise the actual
+Mengenänderung and VKPÄnderung buttons and the original frmBon keypad and close
+button. The quantity-only mode accepts the digit 2 and calculates a genuine
+Currency quantity of 2.0000. Its absent price input yields error 94 via the
+eager IIf/CCur(Null) expression, and SummeTmp consequently has an Error Variant.
+The unchanged original close handler catches the attempted bound Error Variant
+assignment and shows its error dialog. Acknowledging the dialog resumes the
+handler; the quantity is a draft in the still-open editor, with the physical
+basket row exactly unchanged.
+
+The price mode uses the actual T7, TKomma and T5 key handlers; at an explicitly
+selected German/Austrian Qt locale the unbound input is exactly "7,5". Native
+PreisInterim arithmetic currently returns error 13 despite that locale,
+while the unset quantity interim has error 94. The original close handler
+shows the error dialog without saving a price. The local test safely disposes
+of each failed editor in its isolated test project, verifies unchanged
+physical basket values and rolls back. The temporary locale setting is
+restored after the decimal case. No source modification or fabricated
+successful edit is used.
+
+The decimal calculation is a remaining native locale-coercion gap; the
+separate eager IIf with Null behavior requires an Access 11 expression oracle
+and should not be hidden with a speculative short-circuit change. This is
+not quantity/price-save parity or a positive Windows reference.
