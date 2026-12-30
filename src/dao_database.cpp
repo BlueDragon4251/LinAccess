@@ -5874,9 +5874,25 @@ TableSchemaReader renameNativeField(QSqlDatabase db,const QString& table,const T
         if(!native&&(relation.parent==table||relation.child==table))throw VbaRuntimeError(3251,"DAO: Relationship-bearing imported field rename is not yet supported");
         for(const auto& pair:relation.columns)if(((relation.parent==table&&pair.first==column.name)||(relation.child==table&&pair.second==column.name))&&relation.source!="DAO_NATIVE")throw VbaRuntimeError(3251,"DAO: Original relation field names remain protected");
     }
+    QStringList importedCounters;QMap<QString,qlonglong> counterFrontiers,legacyFrontiers;QMap<QString,qint32> counterSteps;
     if(!native) {
-        if(!column.sourceDisplayProven||!generatedAccessColumns(db,table).isEmpty()||!jetLongAccessColumns(db,table).isEmpty())throw VbaRuntimeError(3251,"DAO: Imported field rename requires proven standalone non-counter fields");
-        verifyNativeCopyCounterTriggers(db,table,{});
+        if(!column.sourceDisplayProven||column.generatorAttributes==17)throw VbaRuntimeError(3251,"DAO: Imported generated field name requires allocator rebinding");
+        QSet<QString> declared;for(const auto& item:columns)if(item.generatorAttributes==17){importedCounters.append(item.name);declared.insert(item.name.toCaseFolded());}
+        if(generatedAccessColumns(db,table)!=declared||jetLongAccessColumns(db,table)!=declared)throw VbaRuntimeError(3251,"DAO: Imported field rename requires proven Long generators");
+        verifyNativeCopyCounterTriggers(db,table,importedCounters);
+        for(const auto& name:importedCounters)counterFrontiers.insert(name,currentAccessCounterReservation(db,{table,name,0,false,true}).value);
+        for(const auto& storage:QList<QPair<QString,QString>>{{"_la_counter_sequences","value"},{"_la_counter32_steps","increment"}})if(db.tables().contains(storage.first)) {
+            query.prepare("SELECT column_name,"+storage.second+",typeof("+storage.second+") FROM main."+quote(storage.first)+" WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+            if(!query.exec())queryFailure(query);
+            QSet<QString> seen;
+            while(query.next()) {
+                const auto name=query.value(0).toString();const auto value=query.value(1).toLongLong();
+                const bool legacy=storage.second=="value";
+                if(!importedCounters.contains(name)||seen.contains(name)||query.value(2).toString()!="integer"||value<(legacy?0:1)||(!legacy&&value>std::numeric_limits<qint32>::max()))throw VbaRuntimeError(3251,"DAO: Imported counter witness invalid");
+                seen.insert(name);if(legacy)legacyFrontiers.insert(name,value);else counterSteps.insert(name,static_cast<qint32>(value));
+            }
+            if(query.lastError().isValid())queryFailure(query);query.finish();
+        }
     }
     QStringList previousNames,nextNames;for(const auto& item:columns) {previousNames.append(item.name);nextNames.append(item.name==column.name ? renamed : item.name);}
     const auto digest=nativeTableValueDigest(db,table,previousNames);
@@ -5908,7 +5924,15 @@ TableSchemaReader renameNativeField(QSqlDatabase db,const QString& table,const T
     const auto newColumns=readTableSchemaColumns(db,table);const auto newIndexes=readNativeIndexCatalog(db,table);
     if(!native) {
         for(const auto& item:metadata)if(item.table=="_la_table_schema")(void)importedPhysicalTableCopy(db,table,table,newColumns,newIndexes,QString::fromUtf8(item.replacement));
-        verifyNativeCopyCounterTriggers(db,table,{});
+        verifyNativeCopyCounterTriggers(db,table,importedCounters);
+        for(auto it=counterFrontiers.cbegin();it!=counterFrontiers.cend();++it)if(currentAccessCounterReservation(db,{table,it.key(),0,false,true}).value!=it.value())throw VbaRuntimeError(3251,"DAO: Imported field rename changed counter frontier");
+        for(auto it=legacyFrontiers.cbegin();it!=legacyFrontiers.cend();++it)if(currentAccessCounterReservation(db,{table,it.key(),0,false,false}).value!=it.value())throw VbaRuntimeError(3251,"DAO: Imported field rename changed legacy frontier");
+        QMap<QString,qint32> afterSteps;
+        if(db.tables().contains("_la_counter32_steps")) {
+            query.prepare("SELECT column_name,increment FROM main._la_counter32_steps WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+            if(!query.exec())queryFailure(query);while(query.next())afterSteps.insert(query.value(0).toString(),query.value(1).toInt());if(query.lastError().isValid())queryFailure(query);query.finish();
+        }
+        if(afterSteps!=counterSteps)throw VbaRuntimeError(3251,"DAO: Imported field rename changed counter increments");
     }
     (void)catalog->read(table);checkNativeForeignKeys(db);
     if(rebuildQueryViews&&installAccessQueryViews(db)<0)throw VbaRuntimeError(3251,"DAO: Query views could not be restored after field rename");

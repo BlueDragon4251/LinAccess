@@ -1888,9 +1888,17 @@ void verifyOriginalImportedTableCopy(QSqlDatabase db) {
     for(const auto* storage:{"_la_counter32_sequences","_la_counter_sequences"}) {
         assert(q.prepare("SELECT COUNT(*) FROM "+QString(storage)+" WHERE table_name=?"));q.addBindValue(counterBefore);assert(q.exec()&&q.next()&&q.value(0).toInt()==0);q.finish();
     }
+    auto nonCounterField=counterRenameDef->member("Fields",{VbaValue::string("ArtNrOP")}).object;
+    auto generatedField=counterRenameDef->member("Fields",{VbaValue::string("ID")}).object;
+    int generatedRefused=0;try{generatedField->assign("Name",VbaValue::string("NewID"));}catch(const VbaRuntimeError& error){generatedRefused=error.number;}assert(generatedRefused==3251);
+    nonCounterField->assign("Name",VbaValue::string("ArtNrOP Kopie"));
+    assert(nonCounterField->member("Name",{}).asText()=="ArtNrOP Kopie"&&nonCounterField->member("Type",{}).asNumber()==4);
+    assert(frontier(counterAfter,true)==sourceFrontier&&frontier(counterAfter,false)==sourceLegacy);
+    assert(q.exec("SELECT COUNT(*) FROM (SELECT ID,ArtNrOP,vergeben FROM [tblTmpArtNrOP] EXCEPT SELECT ID,[ArtNrOP Kopie],vergeben FROM [LA imported counter after rename])")&&q.next()&&q.value(0).toInt()==0);q.finish();
+    nonCounterField.reset();generatedField.reset();
     auto renamedCounterRows=counterRenameDb->member("OpenRecordset",{VbaValue::string(counterAfter.toStdString()),VbaValue::integer(2)}).object;
     renamedCounterRows->member("AddNew",{});assert(renamedCounterRows->item("ID").asNumber()==sourceFrontier+1);
-    renamedCounterRows->assignItem("ArtNrOP",VbaValue{});renamedCounterRows->assignItem("vergeben",VbaValue::longInteger(0));renamedCounterRows->member("Update",{});
+    renamedCounterRows->assignItem("ArtNrOP Kopie",VbaValue{});renamedCounterRows->assignItem("vergeben",VbaValue::longInteger(0));renamedCounterRows->member("Update",{});
     renamedCounterRows->member("Close",{});renamedCounterRows.reset();counterRenameDef.reset();
     assert(frontier(counterAfter,true)==sourceFrontier+1&&frontier(counterSource,true)==sourceFrontier&&frontier(counterSource,false)==sourceLegacy);
     assert(q.exec("SELECT COUNT(*) FROM [LA imported counter after rename]")&&q.next()&&q.value(0).toInt()==1001);q.finish();
@@ -1898,6 +1906,7 @@ void verifyOriginalImportedTableCopy(QSqlDatabase db) {
     counterRenameDb->member("TableDefs",{}).object->member("Delete",{VbaValue::string(counterAfter.toStdString())});
     assert(!db.tables().contains(counterAfter)&&frontier(counterSource,true)==sourceFrontier&&frontier(counterSource,false)==sourceLegacy);
     std::cout<<"Original Kassa imported counter rename: 1000 rows and both frontiers preserved; new allocation and old identity removal verified\n";
+    std::cout<<"Original Kassa counter table field rename: ordinary Long field renamed; generated field refused; 1000 original rows and independent next ID verified\n";
 }
 
 void verifyOriginalImportedQueryCopy(QSqlDatabase db) {
