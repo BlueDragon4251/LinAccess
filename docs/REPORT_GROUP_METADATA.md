@@ -77,6 +77,26 @@ pairs are skipped and counted. This does not resolve absent or contradictory
 GroupLevel properties at runtime. The existing GUI import test exercises
 rollback, origin and type mismatch, ambiguity and repeat import.
 
+A new export first uses the existing PowerShell group accessor; on failure
+it retries the same indexed COM property and its seven scalar attributes via
+read-only reflection. Both failure stages/HRESULTs are recorded, and a
+successful slot identifies its accessor. No error is treated as an absent
+group, and no default is invented. The PowerShell test uses an actual CLR
+indexed property, forced adapted-access failure, and unavailable/null cases;
+it is not an Access 11 COM oracle.
+
+For report supplements, a previously nonempty but incomplete metadata receipt
+may now be replaced only by a new receipt carrying the identical database and
+report-source fingerprints, every already-read slot with exactly matching
+properties, and at least one newly read nonempty group. A lost or contradictory
+read aborts the transaction. Changes restricted to diagnostics are a no-op.
+No mixture of old and new observations is synthesized; the complete new receipt
+is stored atomically, while the original report text and catalog identity stay
+unchanged. The existing original archive remains unchanged too. Native GUI
+regression covers an all-unavailable receipt, exact recovery, repeat import,
+conflicting evidence and rollback. It does not establish that the retry works
+on any particular original Access 2003 report until that COM result is returned.
+
 ## Report_Open group configuration
 
 The existing GroupLevel object now accepts `ControlSource`, `SortOrder`,

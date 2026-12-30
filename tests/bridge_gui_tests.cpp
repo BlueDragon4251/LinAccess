@@ -216,6 +216,50 @@ void testReportSupplement(const QString& directory) {
     assert(query.exec("SELECT COUNT(*) FROM _la_access_artifacts WHERE kind='report_metadata' AND status='metadata_only'"));assert(query.next() && query.value(0).toInt()==2);query.finish();
     insert("report","A","source_only","access-saveastext",text,QString(64,'c'));
     assert(run({report("A"),a},origin)==QDialog::Rejected);assert(count(db)==5);
+
+    // Real Access can return a metadata-only receipt containing ten failed
+    // GroupLevel reads. A later exact-source successful receipt must be able
+    // to repair that slot without changing the saved report or its origin.
+    const auto successfulLevels=levels;
+    for(int i=0;i<10;++i) levels[i]=QJsonObject{{"index",i},{"status","unavailable"},{"hresult",-2147024809}};
+    (void)packet("D",reportHash,origin);
+    QFile oldReceipt(QDir(directory).filePath("D.json"));assert(oldReceipt.open(QIODevice::ReadOnly));
+    const auto priorBytes=oldReceipt.readAll();oldReceipt.close();
+    insert("report","D","source_only","access-saveastext",text,origin);
+    insert("report_metadata","D","metadata_only","access-report-design-metadata",priorBytes,origin);
+    assert(count(db)==7);
+    auto checkD=[&](const QByteArray& expected) {
+        assert(query.exec("SELECT source_bytes FROM _la_access_artifacts WHERE name='D' AND kind='report_metadata'"));
+        assert(query.next() && query.value(0).toByteArray()==expected && !query.next());query.finish();
+        assert(query.exec("SELECT source_bytes FROM _la_access_artifacts WHERE name='D' AND kind='report'"));
+        assert(query.next() && query.value(0).toByteArray()==text && !query.next());query.finish();
+    };
+    checkD(priorBytes);
+    auto unresolved=linaccess::parseAccessFormLayout(QString::fromUtf8(text));
+    assert(!linaccess::recoverReportGroupMetadata(unresolved,db,"D",text));
+    levels=successfulLevels;
+    auto retry=packet("D",reportHash,origin);
+    QFile newReceipt(QDir(directory).filePath("D.json"));assert(newReceipt.open(QIODevice::ReadOnly));
+    const auto nextBytes=newReceipt.readAll();newReceipt.close();
+    assert(query.exec("CREATE TRIGGER reject_refined_group BEFORE UPDATE ON _la_access_artifacts WHEN NEW.name='D' BEGIN SELECT RAISE(ABORT,'test refinement rollback'); END"));
+    assert(run({report("D"),retry},origin)==QDialog::Rejected);checkD(priorBytes);
+    assert(query.exec("DROP TRIGGER reject_refined_group"));
+    // Any other conflicting report in the same packet aborts the upgrade.
+    changed.insert("sort_order",true);levels[0]=changed;
+    const auto conflictB=packet("B",reportHash,origin);levels=successfulLevels;
+    assert(run({report("D"),retry,report("B"),conflictB},origin)==QDialog::Rejected);checkD(priorBytes);
+    assert(run({report("D"),retry},origin)==QDialog::Accepted);checkD(nextBytes);assert(count(db)==7);
+    auto repaired=linaccess::parseAccessFormLayout(QString::fromUtf8(text));
+    assert(linaccess::recoverReportGroupMetadata(repaired,db,"D",text) && repaired.reportGroups[0].groupOn==0);
+    assert(run({report("D"),retry},origin)==QDialog::Accepted);checkD(nextBytes);
+    // Diagnostics are not new evidence. A previously read slot cannot be
+    // lost or contradicted, even when another previously failed slot reads.
+    auto diagnostic=levels[0].toObject();diagnostic.insert("accessor","reflection");levels[0]=diagnostic;
+    assert(run({report("D"),packet("D",reportHash,origin)},origin)==QDialog::Accepted);checkD(nextBytes);
+    auto newLevel=levels[0].toObject();newLevel.insert("index",1);newLevel.insert("control_source","other");
+    levels[1]=newLevel;levels[0]=QJsonObject{{"index",0},{"status","unavailable"}};
+    assert(run({report("D"),packet("D",reportHash,origin)},origin)==QDialog::Rejected);checkD(nextBytes);
+    levels=successfulLevels;
     db.close();
 }
 

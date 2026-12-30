@@ -125,8 +125,10 @@ bytes. Import the whole export into a fresh native project. Alternatively, for a
 existing project, use `-ReportMetadataOnly` instead: report text is included
 only as matching evidence, not reimported. LinAccess checks every successful
 pair against the existing original bytes and database fingerprint, refuses
-conflicts and ambiguous sources, and updates only empty failed metadata slots
-or adds previously absent metadata. Reimport of identical evidence is a no-op;
+conflicts and ambiguous sources. A retry can add previously absent metadata,
+fill an empty failed slot or extend a valid receipt by obtaining previously
+unavailable active groups while preserving every previous successful read.
+Identical evidence and diagnostic-only changes are no-ops;
 failed pairs are reported and skipped. A changed SaveAsText export is not a
 match, even if it is from the same MDB. LinAccess can
 recover missing properties on matching existing BreakLevel records at runtime.
@@ -134,6 +136,31 @@ It rejects contradictory, missing, ambiguous or mismatched evidence without
 changing the preserved original source. Existing section-link, type, grouping
 and pagination bounds still apply; successful recovery alone does not establish
 Access output equivalence.
+
+### Targeted retry of wholly unavailable report groups
+
+Keep `Export-LinAccessReportRetry.ps1` and the matching
+`Export-LinAccessBridge.ps1` in the same folder. Run in 32-bit Windows
+PowerShell on the Access 2003 machine with the existing reviewed test handoff
+ZIP and its verified SHA-256. No new full database export is needed:
+
+```powershell
+& "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File .\Export-LinAccessReportRetry.ps1 `
+    -HandoffZip "C:\Test\LinAccess-Handoff.zip" -ExpectedArchiveHash "<verified SHA256>"
+```
+
+The default database directory is `database-002` (override with
+`-DatabaseDirectory`). It verifies the whole ZIP and the selected MDB,
+selects only original report metadata receipts with no successfully read level,
+uses the original Access 11.0 read-only design inspection, and produces a
+report-only local ZIP on the Desktop. Matching report source bytes are included
+as evidence, and mismatches are diagnostic failures, not replacement content.
+No database files or unrelated objects are included; no credentials are
+explicitly collected and no Git upload is performed. Review the report sources
+before sharing; actual Access 11.0
+COM success is still required. A failed retry remains a useful diagnosis and is
+not evidence of an absent group.
+
 
 ## Unified Access 2003 test handoff
 

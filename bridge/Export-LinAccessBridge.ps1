@@ -21,7 +21,8 @@ param(
     [switch]$MacrosOnly,
     [switch]$IncludeQueryMetadata,
     [switch]$IncludeReportMetadata,
-    [switch]$ReportMetadataOnly
+    [switch]$ReportMetadataOnly,
+    [string[]]$ReportNames
 )
 
 Set-StrictMode -Version Latest
@@ -29,6 +30,14 @@ $ErrorActionPreference = 'Stop'
 if ($MacrosOnly -and ($IncludeReportMetadata -or $ReportMetadataOnly)) { throw 'Report metadata requires the corresponding report source export.' }
 if ($ReportMetadataOnly -and $IncludeQueryMetadata) { throw 'Report-only metadata cannot include query metadata.' }
 if ($ReportMetadataOnly) { $IncludeReportMetadata = $true }
+if ($PSBoundParameters.ContainsKey('ReportNames')) {
+    if (!$ReportMetadataOnly -or !$ReportNames) { throw 'ReportNames requires a nonempty report-only selection.' }
+    $selectedNames = @{}
+    foreach ($name in $ReportNames) {
+        if ([string]::IsNullOrWhiteSpace($name) -or $selectedNames.ContainsKey($name)) { throw 'Empty or duplicate report selection.' }
+        $selectedNames[$name] = $true
+    }
+}
 $access = $null
 $accessVersion = ''
 $database = $null
@@ -100,6 +109,66 @@ function Export-SaveAsText([string]$kind, [int]$accessType, [string]$name) {
     }
 }
 
+# GroupLevel is an indexed COM property. Some Access versions/objects reject
+# the PowerShell adapted call; retry only the same read via IDispatch property
+# access. Capture which operation failed without interpreting an error as an
+# absent level or substituting a default. No setters or VBA Eval are used.
+function Read-ReportGroupSlot($Report, [int]$Index) {
+    $directFailure = $null
+    foreach ($accessor in @('direct', 'reflection')) {
+        $level = $null
+        $stage = 'GroupLevel'
+        try {
+            if ($accessor -eq 'direct') {
+                $level = $Report.GroupLevel($Index)
+            } else {
+                $level = $Report.GetType().InvokeMember('GroupLevel', [Reflection.BindingFlags]::GetProperty,
+                    $null, $Report, [object[]]@($Index))
+            }
+            if ($null -eq $level) { throw 'GroupLevel returned Null.' }
+            $values = @{}
+            foreach ($stage in @('ControlSource','SortOrder','GroupHeader','GroupFooter','GroupOn','GroupInterval','KeepTogether')) {
+                if ($accessor -eq 'direct') { $value = $level.$stage }
+                else {
+                    $value = $level.GetType().InvokeMember($stage, [Reflection.BindingFlags]::GetProperty,
+                        $null, $level, [object[]]@())
+                }
+                if ($null -eq $value -or $value -is [DBNull]) { throw 'A required GroupLevel property returned Null.' }
+                $values[$stage] = $value
+            }
+            $stage = 'conversion'
+            return [pscustomobject]@{
+                index = $Index
+                status = 'read'
+                control_source = [string]$values.ControlSource
+                sort_order = [bool]$values.SortOrder
+                group_header = [bool]$values.GroupHeader
+                group_footer = [bool]$values.GroupFooter
+                group_on = [int]$values.GroupOn
+                group_interval = [int]$values.GroupInterval
+                keep_together = [int]$values.KeepTogether
+                accessor = $accessor
+            }
+        } catch {
+            $exception = $_.Exception
+            while ($null -ne $exception.InnerException) { $exception = $exception.InnerException }
+            if ($accessor -eq 'direct') {
+                $directFailure = @{ stage = $stage; hresult = [int]$exception.HResult }
+            } else {
+                return [pscustomobject]@{
+                    index = $Index; status = 'unavailable'; hresult = [int]$exception.HResult
+                    stage = $stage; accessor = $accessor
+                    direct_stage = $directFailure.stage; direct_hresult = $directFailure.hresult
+                }
+            }
+        } finally {
+            if ($null -ne $level -and [Runtime.InteropServices.Marshal]::IsComObject($level)) {
+                [void][Runtime.InteropServices.Marshal]::ReleaseComObject($level)
+            }
+        }
+    }
+}
+
 # Opt-in only: inspect a report in hidden Design view, never preview, print,
 # execute its RecordSource, change properties or save the temporary design.
 function Export-ReportMetadata([string]$name, [string]$reportHash) {
@@ -116,37 +185,7 @@ function Export-ReportMetadata([string]$name, [string]$reportHash) {
         $opened = $true
         $report = $script:access.Reports.Item($name)
         for ($index = 0; $index -lt 10; $index++) {
-            $level = $null
-            try {
-                $level = $report.GroupLevel($index)
-                $sourceValue = $level.ControlSource
-                $sortValue = $level.SortOrder
-                $headerValue = $level.GroupHeader
-                $footerValue = $level.GroupFooter
-                $onValue = $level.GroupOn
-                $intervalValue = $level.GroupInterval
-                $keepValue = $level.KeepTogether
-                if ($null -eq $sourceValue -or $null -eq $sortValue -or $null -eq $headerValue -or
-                    $null -eq $footerValue -or $null -eq $onValue -or $null -eq $intervalValue -or $null -eq $keepValue) {
-                    throw 'A required GroupLevel property returned Null.'
-                }
-                $levels.Add([pscustomobject]@{
-                    index = $index
-                    status = 'read'
-                    control_source = [string]$sourceValue
-                    sort_order = [bool]$sortValue
-                    group_header = [bool]$headerValue
-                    group_footer = [bool]$footerValue
-                    group_on = [int]$onValue
-                    group_interval = [int]$intervalValue
-                    keep_together = [int]$keepValue
-                })
-            } catch {
-                # A failed slot is not evidence that the slot is unused.
-                $levels.Add([pscustomobject]@{ index = $index; status = 'unavailable'; hresult = [int]$_.Exception.HResult })
-            } finally {
-                if ($null -ne $level) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($level) }
-            }
+            $levels.Add((Read-ReportGroupSlot $report $index))
         }
     } catch {
         Add-Entry 'report_metadata' $name 'failed' 'access-report-design-metadata' '' ('HRESULT ' + [string]$_.Exception.HResult)
@@ -313,8 +352,14 @@ try {
             Export-SaveAsText 'form' 2 ([string]$form.Name)
         }
     }
-    $reportNames = @(foreach ($report in $access.CurrentProject.AllReports) { [string]$report.Name })
-    foreach ($reportName in $reportNames) {
+    $availableReports = @(foreach ($report in $access.CurrentProject.AllReports) { [string]$report.Name })
+    if ($PSBoundParameters.ContainsKey('ReportNames')) {
+        foreach ($requested in $ReportNames) {
+            if (@($availableReports | Where-Object { $_ -ceq $requested }).Count -ne 1) { throw 'Selected report name is missing or ambiguous.' }
+        }
+        $availableReports = @($ReportNames)
+    }
+    foreach ($reportName in $availableReports) {
         Export-SaveAsText 'report' 3 $reportName
         if ($IncludeReportMetadata) {
             $reportSource = $script:entries[$script:entries.Count - 1]

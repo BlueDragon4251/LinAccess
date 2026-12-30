@@ -38,6 +38,7 @@ struct Record {
     std::optional<qint64> placeholder;
     bool unchanged = false;
     bool skipped = false;
+    std::optional<QByteArray> previousReportMetadata;
 };
 
 void requireSql(bool success, const QSqlQuery& query) {
@@ -103,6 +104,48 @@ void checkMacroSupplement(QSqlDatabase project, const QString& sourceHash, std::
     requireSql(!catalog.lastError().isValid(), catalog);
 }
 
+// Both receipts must identify the exact same original report. Only known
+// successful properties are evidence; diagnostic fields are not evidence.
+QJsonArray checkedReportLevels(const QByteArray& bytes,const QString& name,const QString& reportHash,const QString& sourceHash) {
+    QJsonParseError error;const auto json=QJsonDocument::fromJson(bytes,&error);const auto payload=json.object();
+    if(bytes.size()>65536 || error.error!=QJsonParseError::NoError || !json.isObject() || payload.value("format").toString()!="linaccess-access-report-groups-v1" ||
+       payload.value("report_name").toString()!=name || payload.value("report_sha256").toString()!=reportHash ||
+       payload.value("source_sha256").toString()!=sourceHash.toLower() || payload.value("view").toString()!="design" ||
+       !payload.value("levels").isArray() || payload.value("levels").toArray().size()!=10)
+        throw std::runtime_error("Berichtsmetadaten haben keinen passenden Herkunftsnachweis.");
+    const auto levels=payload.value("levels").toArray();
+    for(int i=0;i<levels.size();++i) {
+        const auto level=levels[i].toObject();const auto mode=level.value("status").toString();
+        if(!levels[i].isObject() || !level.value("index").isDouble() || level.value("index").toDouble()!=i || (mode!="read" && mode!="unavailable"))
+            throw std::runtime_error("Ungültige Gruppenstufe im Berichtsmetadatenpaket.");
+        if(mode=="read") {
+            auto integer=[&](const QString& prop,int low,int high) {const auto v=level.value(prop);const auto n=v.toInt(low);return v.isDouble() && v.toDouble()==n && n>=low && n<=high;};
+            if(!level.value("control_source").isString() || !level.value("sort_order").isBool() || !level.value("group_header").isBool() || !level.value("group_footer").isBool() ||
+               !integer("group_on",0,9) || !integer("group_interval",1,2147483647) || !integer("keep_together",0,2))
+                throw std::runtime_error("Ungültige Gruppenmerkmale im Berichtsmetadatenpaket.");
+        }
+    }
+    return levels;
+}
+
+// A retry may add previously unavailable active levels, never remove or
+// reinterpret an already read slot. Keep the newly read complete receipt,
+// rather than synthesizing a mixture of two independent COM observations.
+bool extendsReportEvidence(const QJsonArray& previous,const QJsonArray& incoming) {
+    bool added=false;
+    for(int i=0;i<previous.size();++i) {
+        const auto old=previous[i].toObject(),next=incoming[i].toObject();
+        const bool oldRead=old.value("status").toString()=="read",newRead=next.value("status").toString()=="read";
+        if(oldRead) {
+            if(!newRead) throw std::runtime_error("Bereits gelesene Gruppenstufe fehlt im neuen Nachweis.");
+            for(const auto* field:{"control_source","sort_order","group_header","group_footer","group_on","group_interval","keep_together"})
+                if(old.value(QLatin1String(field))!=next.value(QLatin1String(field)))
+                    throw std::runtime_error("Bereits gelesene Gruppenstufe widerspricht dem neuen Nachweis.");
+        } else if(newRead && !next.value("control_source").toString().trimmed().isEmpty()) added=true;
+    }
+    return added;
+}
+
 // A report-only packet is a supplement: its original text is evidence, not
 // replacement content. Validate the entire packet inside the write transaction.
 void checkReportSupplement(QSqlDatabase project, const QString& sourceHash, std::vector<Record>& records) {
@@ -129,26 +172,12 @@ void checkReportSupplement(QSqlDatabase project, const QString& sourceHash, std:
             throw std::runtime_error("Unvollständige Berichtsmetadaten.");
         if(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(report.bytes)).kind!=linaccess::AccessDocumentKind::Report)
             throw std::runtime_error("Berichtsquelle hat einen falschen Dokumenttyp.");
-        QJsonParseError error;const auto json=QJsonDocument::fromJson(receipt->bytes,&error);const auto payload=json.object();
         const auto reportHash=QString::fromLatin1(QCryptographicHash::hash(report.bytes,QCryptographicHash::Sha256).toHex());
-        if(error.error!=QJsonParseError::NoError || !json.isObject() || payload.value("format").toString()!="linaccess-access-report-groups-v1" ||
-           payload.value("report_name").toString()!=report.name || payload.value("report_sha256").toString()!=reportHash ||
-           payload.value("source_sha256").toString()!=sourceHash.toLower() || payload.value("view").toString()!="design" ||
-           !payload.value("levels").isArray() || payload.value("levels").toArray().size()!=10)
-            throw std::runtime_error("Berichtsmetadaten haben keinen passenden Herkunftsnachweis.");
-        const auto levels=payload.value("levels").toArray();
+        const auto levels=checkedReportLevels(receipt->bytes,report.name,reportHash,sourceHash);
         bool anyRead=false;
-        for(int i=0;i<levels.size();++i) {
-            const auto level=levels[i].toObject();const auto mode=level.value("status").toString();
-            if(!levels[i].isObject() || !level.value("index").isDouble() || level.value("index").toDouble()!=i || (mode!="read" && mode!="unavailable"))
-                throw std::runtime_error("Ungültige Gruppenstufe im Berichtsmetadatenpaket.");
-            if(mode=="read") {
-                auto integer=[&](const QString& prop,int low,int high) {const auto v=level.value(prop);const auto n=v.toInt(low);return v.isDouble() && v.toDouble()==n && n>=low && n<=high;};
-                if(!level.value("control_source").isString() || !level.value("sort_order").isBool() || !level.value("group_header").isBool() || !level.value("group_footer").isBool() ||
-                   !integer("group_on",0,9) || !integer("group_interval",1,2147483647) || !integer("keep_together",0,2))
-                    throw std::runtime_error("Ungültige Gruppenmerkmale im Berichtsmetadatenpaket.");
-                anyRead |= !level.value("control_source").toString().trimmed().isEmpty();
-            }
+        for(const auto& item:levels) {
+            const auto level=item.toObject();
+            anyRead |= level.value("status").toString()=="read" && !level.value("control_source").toString().trimmed().isEmpty();
         }
         // A report with no successfully inspected active group has nothing
         // to supplement. Do not create an immutable empty metadata slot.
@@ -170,7 +199,13 @@ void checkReportSupplement(QSqlDatabase project, const QString& sourceHash, std:
             if(query.next() || format!=receipt->format) throw std::runtime_error("Mehrdeutige vorhandene Berichtsmetadaten.");
             if(status==receipt->status && bytes==receipt->bytes) receipt->unchanged=true;
             else if(status=="failed" && bytes.isEmpty()) receipt->placeholder=id;
-            else throw std::runtime_error("Vorhandene Berichtsmetadaten werden nicht überschrieben.");
+            else if(status=="metadata_only" && receipt->status==status && !bytes.isEmpty()) {
+                const auto previous=checkedReportLevels(bytes,report.name,reportHash,sourceHash);
+                if(extendsReportEvidence(previous,levels)) {
+                    receipt->placeholder=id;
+                    receipt->previousReportMetadata=bytes;
+                } else receipt->unchanged=true;
+            } else throw std::runtime_error("Vorhandene Berichtsmetadaten werden nicht überschrieben.");
         }
         requireSql(!query.lastError().isValid(),query);query.finish();++valid;
     }
@@ -435,7 +470,7 @@ void BridgeImporter::importAll() {
     try {
         if (macroSupplement) checkMacroSupplement(project_, sourceHash, ready);
         if (reportSupplement) checkReportSupplement(project_, sourceHash, ready);
-        QSqlQuery insert(project_), upgrade(project_);
+        QSqlQuery insert(project_), upgrade(project_), refineReport(project_);
         requireSql(insert.prepare(
             "INSERT INTO main._la_access_artifacts "
             "(source_sha256, source_filename, kind, name, status, format, detail, source_bytes) "
@@ -444,6 +479,9 @@ void BridgeImporter::importAll() {
             "UPDATE main._la_access_artifacts SET source_sha256=?,source_filename=?,kind=?,name=?,"
             "status=?,format=?,detail=?,source_bytes=? WHERE id=? AND kind IN ('macro','query_metadata','report_metadata') "
             "AND coalesce(length(source_bytes),0)=0"), upgrade);
+        if(reportSupplement) requireSql(refineReport.prepare(
+            "UPDATE main._la_access_artifacts SET detail=?,source_bytes=? WHERE id=? AND kind='report_metadata' "
+            "AND status='metadata_only' AND source_bytes=?"),refineReport);
         for (const auto& record : ready) {
             if (record.skipped) {
                 ++skipped;
@@ -451,6 +489,15 @@ void BridgeImporter::importAll() {
             }
             if (record.unchanged) {
                 ++unchanged;
+                continue;
+            }
+            if(record.previousReportMetadata) {
+                refineReport.bindValue(0,record.detail);
+                refineReport.bindValue(1,record.bytes);
+                refineReport.bindValue(2,*record.placeholder);
+                refineReport.bindValue(3,*record.previousReportMetadata);
+                requireSql(refineReport.exec(),refineReport);
+                if(refineReport.numRowsAffected()!=1) throw std::runtime_error("Importkatalog wurde zwischenzeitlich geändert.");
                 continue;
             }
             auto& query = record.placeholder ? upgrade : insert;
