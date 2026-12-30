@@ -59,9 +59,10 @@ are not replaced.
 `Val` continues to use its invariant interpretation; implicit casts,
 comparison, grouped numbers, currency symbols, exponent text and non-ASCII
 localized digits are not added by this adapter. Invariant decimal strings
-retain their previous meaning. The direct Jet SQL numeric cast callbacks,
-report-only host, and full Access 11 locale/Eval reference compatibility
-remain separate; the observed CDec Access Eval restriction is unchanged.
+retain their previous meaning. Direct Jet SQL numeric cast callbacks now use the same limited retry (see
+[SQL_NUMERIC_CONVERSIONS.md](SQL_NUMERIC_CONVERSIONS.md)); report-only host and
+full Access 11 locale/Eval reference compatibility remain separate. The
+observed CDec Access Eval restriction is unchanged.
 See Microsoft's [VBA conversion functions](https://learn.microsoft.com/office/vba/language/concepts/getting-started/type-conversion-functions)
 and [Val](https://learn.microsoft.com/en-us/office/vba/Language/Reference/user-interface-help/val-function).
 

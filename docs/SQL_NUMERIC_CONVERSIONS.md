@@ -75,3 +75,24 @@ Der standardmäßige Double-Serienwert wird durch den vorhandenen geprüften
 Currency-Konverter geführt. Positive und negative exakte Bruchteile werden
 nativ und über die tatsächliche SQL-Date-Bindung geprüft. Andere fehlende
 Coercion-/Locale-/Variant-Grenzen werden dadurch nicht geschlossen.
+
+## Plain local decimal text in explicit SQL casts
+
+The registered scalar functions for CBool/CByte/CInt/CLng/CSng/CDbl/CDec
+and typed CCur use the same bounded locale retry as native VBA. The raw
+explicit CCur callbacks also accept that exact normalized decimal string.
+The retry is only for text conversion error 13, with one non-dot decimal
+separator according to the active locale, ASCII digits and optional sign;
+grouping, currency symbols and localized exponent syntax are not supported.
+Val and implicit storage conversion (including the separate Currency
+storage validation callback) stay invariant.
+
+The checked DAO tests exercise actual stored text, typed parameter inputs,
+all result subtypes, Decimal comparison above Double integer precision,
+and both actual REAL and exact-tick Currency target updates. In an exact
+Currency arithmetic expression the localized maximum retains every signed
+tick; overflow rolls back and the original row stays unchanged. Standalone
+CCur still uses the established bounded REAL transport and refuses an
+unrepresentable extreme. Invalid text, NULL, rounding, out-of-range values
+and locale changes are covered. This is native verification, not full
+Access 11 regional coercion or all reference-expression parity.

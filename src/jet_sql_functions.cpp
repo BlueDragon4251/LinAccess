@@ -278,6 +278,7 @@ public:
         return QString::compare(QString::fromUtf8(left.data(),left.size()),QString::fromUtf8(right.data(),right.size()),Qt::CaseInsensitive);
     }
     std::string mapStringCase(std::string_view text,bool upper) override {return accessMappedCase(text,upper);}
+    std::optional<std::string> localizedExplicitNumber(std::string_view text) override {return accessLocalizedExplicitNumber(text);}
     bool isNumericText(std::string_view text) override {return isAccessNumericText(text);}
     VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);}
     VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return accessCalendarName(month,number,abbreviated,firstDay);}
@@ -727,7 +728,7 @@ void monthName(sqlite3_context* c,int n,sqlite3_value** a) noexcept {scalarBuilt
 void weekdayName(sqlite3_context* c,int n,sqlite3_value** a) noexcept {scalarBuiltinFunction(c,n,a,"WeekdayName",1,3);}
 void calendarWeekday(sqlite3_context* c,int n,sqlite3_value** a) noexcept { calendarFunction(c,n,a,"weekday"); }
 
-void currencyNumberImpl(sqlite3_context* context,int count,sqlite3_value** args,bool exactTicks) noexcept {
+void currencyNumberImpl(sqlite3_context* context,int count,sqlite3_value** args,bool exactTicks,bool explicitConversion) noexcept {
     auto& native=api();
     try {
         if(count!=1) throw VbaRuntimeError(450,"CCur requires one argument");
@@ -744,17 +745,26 @@ void currencyNumberImpl(sqlite3_context* context,int count,sqlite3_value** args,
             if(!bytes) throw VbaRuntimeError(7,"SQL Currency string unavailable");
             value=VbaValue::string(std::string(reinterpret_cast<const char*>(bytes),native.bytes(args[0])));
         } else if(type!=5) throw VbaRuntimeError(13,"CCur requires a scalar argument");
-        if(exactTicks)native.integerResult(context,convertCurrency(value).currencyUnits);
-        else native.numberResult(context,currencyToRealStorage(value));
+        VbaValue converted;
+        try {converted=convertCurrency(value);}
+        catch(const VbaRuntimeError& error) {
+            if(error.number!=13||!explicitConversion||value.kind!=VbaValue::Kind::Text)throw;
+            const auto canonical=accessLocalizedExplicitNumber(value.text);
+            if(!canonical)throw;
+            converted=convertCurrency(VbaValue::string(*canonical));
+        }
+        if(exactTicks)native.integerResult(context,converted.currencyUnits);
+        else native.numberResult(context,currencyToRealStorage(converted));
     } catch(const VbaRuntimeError& failure) { functionError(context,failure); }
       catch(...) { native.error(context,"SQL currency conversion failed",-1); }
 }
-void currencyNumber(sqlite3_context* context,int count,sqlite3_value** args) noexcept {currencyNumberImpl(context,count,args,false);}
-void currencyNumberExact(sqlite3_context* context,int count,sqlite3_value** args) noexcept {currencyNumberImpl(context,count,args,true);}
+void currencyNumber(sqlite3_context* context,int count,sqlite3_value** args) noexcept {currencyNumberImpl(context,count,args,false,true);}
+void currencyNumberExact(sqlite3_context* context,int count,sqlite3_value** args) noexcept {currencyNumberImpl(context,count,args,true,true);}
 
 void currencyStore(sqlite3_context* context,int count,sqlite3_value** args) noexcept {
     if(count==1 && api().type(args[0])==SQLITE_NULL) { api().nullResult(context); return; }
-    currencyNumber(context,count,args);
+    // Storage validation is implicit and stays locale-invariant.
+    currencyNumberImpl(context,count,args,false,false);
 }
 
 void fieldStore(sqlite3_context* context,int count,sqlite3_value** args) noexcept {

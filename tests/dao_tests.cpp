@@ -6420,6 +6420,67 @@ void testImportedQueryOverlay() {
     assert(importedQuerySourceRevision(db,"OriginalQuery")==baseline);
     assert(q.exec("SELECT COUNT(*),SUM(value) FROM records")&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==17);q.finish();
 }
+void testLocalizedExplicitSqlCasts() {
+    using namespace linaccess;
+    const QLocale previous;
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","localized-explicit-sql-casts");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);QSqlQuery q(db);
+    const auto run=[&](const QString& sql){dao->member("Execute",{VbaValue::string(sql.toStdString()),VbaValue::integer(128)});};
+    const auto rows=[&](const QString& sql){return dao->member("OpenRecordset",{VbaValue::string(sql.toStdString())}).object;};
+    const auto error=[&](const QString& statement,int expected,bool action=false){int code=0;try{if(action)run(statement);else rows(statement);}catch(const VbaRuntimeError& failure){code=failure.number;}assert(code==expected);};
+    assert(q.exec("CREATE TABLE LocalizedSqlInput(ID INTEGER4, ValueText TEXT)"));
+    assert(q.exec("INSERT INTO LocalizedSqlInput VALUES(1,'7,5'),(2,'2,5'),(3,'9007199254740993,0001')"));q.finish();
+    auto converted=rows("SELECT CCur(ValueText) AS money,CDbl(ValueText) AS wide,CSng(ValueText) AS singlevalue,CInt(ValueText) AS rounded,CLng(ValueText) AS whole,CByte(ValueText) AS bytevalue,CBool(ValueText) AS flag,Val(ValueText) AS invariant FROM LocalizedSqlInput WHERE ID=1");
+    assert(converted->item("money").kind==VbaValue::Kind::Currency&&converted->item("money").currencyUnits==75000);
+    assert(converted->item("wide").numericType==VbaValue::NumericType::Double&&converted->item("wide").number==7.5);
+    assert(converted->item("singlevalue").numericType==VbaValue::NumericType::Single&&converted->item("singlevalue").number==7.5);
+    assert(converted->item("rounded").numericType==VbaValue::NumericType::Integer&&converted->item("rounded").number==8);
+    assert(converted->item("whole").numericType==VbaValue::NumericType::Long&&converted->item("whole").number==8);
+    assert(converted->item("bytevalue").numericType==VbaValue::NumericType::Byte&&converted->item("bytevalue").number==8);
+    assert(converted->item("flag").kind==VbaValue::Kind::Boolean&&converted->item("flag").truthy()&&converted->item("invariant").number==7);
+    converted->member("Close",{});
+    auto exact=rows("SELECT CDec(ValueText) AS DecValue FROM LocalizedSqlInput WHERE CDec(ValueText)>CDec('9007199254740993,0000')");
+    assert(exact->item("DecValue").kind==VbaValue::Kind::Decimal&&exact->item("DecValue").text=="9007199254740993.0001");
+    exact->member("MoveNext",{});assert(exact->member("EOF",{}).truthy());exact->member("Close",{});
+    auto qdef=dao->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS p TEXT(20); SELECT CInt(p) AS rounded,CCur(p) AS money")}).object;
+    qdef->member("Parameters",{VbaValue::string("p")}).object->assign("Value",VbaValue::string("2,5"));
+    auto bound=qdef->member("OpenRecordset",{}).object;assert(bound->item("rounded").asNumber()==2&&bound->item("money").currencyUnits==25000);bound->member("Close",{});
+    auto scalar=rows("SELECT CCur('1,23455') AS money,CDec('0,0000000000000000000000000001') AS exactValue,CBool('0,0') AS flag");
+    assert(scalar->item("money").currencyUnits==12346&&scalar->item("exactValue").text=="0.0000000000000000000000000001"&&!scalar->item("flag").truthy());scalar->member("Close",{});
+    // Only explicit conversion obtains the locale adapter. The ordinary
+    // storage callback and implicit assignment remain invariant.
+    assert(q.exec("CREATE TABLE LocaleCurrencyTarget(ID INTEGER4, Amount CURRENCY_TICKS)"));
+    assert(q.exec("INSERT INTO LocaleCurrencyTarget VALUES(1,0)"));q.finish();
+    run("UPDATE LocaleCurrencyTarget SET Amount=CCur('7,5') WHERE ID=1");
+    assert(q.exec("SELECT Amount FROM LocaleCurrencyTarget WHERE ID=1")&&q.next()&&q.value(0).toLongLong()==75000);q.finish();
+    // A standalone CCur still uses the established bounded REAL channel.
+    // The existing exact Currency arithmetic route must retain every tick.
+    error("UPDATE LocaleCurrencyTarget SET Amount=CCur('922337203685477,5807') WHERE ID=1",3251,true);
+    run("UPDATE LocaleCurrencyTarget SET Amount=CCur('0,0') WHERE ID=1");
+    auto money=rows("SELECT Amount+CCur('922337203685477,5807') AS ExactMoney FROM LocaleCurrencyTarget");
+    assert(money->item("ExactMoney").kind==VbaValue::Kind::Currency&&money->item("ExactMoney").currencyUnits==std::numeric_limits<std::int64_t>::max());money->member("Close",{});
+    run("UPDATE LocaleCurrencyTarget SET Amount=Amount+CCur('922337203685477,5807') WHERE ID=1");
+    assert(q.exec("SELECT Amount FROM LocaleCurrencyTarget WHERE ID=1")&&q.next()&&q.value(0).toLongLong()==std::numeric_limits<qlonglong>::max());q.finish();
+    error("UPDATE LocaleCurrencyTarget SET Amount=Amount+CCur('0,0001') WHERE ID=1",6,true);
+    error("UPDATE LocaleCurrencyTarget SET Amount=Amount+CCur('922337203685477,5808') WHERE ID=1",6,true);
+    assert(q.exec("SELECT Amount FROM LocaleCurrencyTarget WHERE ID=1")&&q.next()&&q.value(0).toLongLong()==std::numeric_limits<qlonglong>::max());q.finish();
+    assert(!q.exec("SELECT linaccess_jet_currency_store('7,5')"));q.finish();
+    assert(q.exec("SELECT linaccess_jet_currency_store('7.5')")&&q.next()&&q.value(0).toDouble()==7.5);q.finish();
+    assert(q.exec("CREATE TABLE LocaleRealTarget(ID INTEGER4, Amount CURRENCY_REAL)"));
+    assert(q.exec("INSERT INTO LocaleRealTarget VALUES(1,0)"));q.finish();
+    run("UPDATE LocaleRealTarget SET Amount=CCur('7,5') WHERE ID=1");
+    int implicit=0;try{run("UPDATE LocaleRealTarget SET Amount='12,5' WHERE ID=1");}catch(const VbaRuntimeError& failure){implicit=failure.number;}assert(implicit);
+    assert(q.exec("SELECT Amount FROM LocaleRealTarget")&&q.next()&&q.value(0).toDouble()==7.5);q.finish();
+    error("SELECT CCur(Null)",94);error("SELECT CDec('7,5,2')",13);
+    error("SELECT CByte('255,5')",6);error("SELECT CDbl('1.234,5')",13);
+    QLocale::setDefault(QLocale::c());
+    for(const auto* function:{"CCur","CDec","CDbl","CInt","CBool"})error(QString("SELECT ")+function+"('7,5')",13);
+    auto invariant=rows("SELECT CCur('7.5') AS money,Val('7,5') AS v");assert(invariant->item("money").currencyUnits==75000&&invariant->item("v").number==7);invariant->member("Close",{});
+    QLocale::setDefault(previous);
+    assert(q.exec("SELECT count(*) FROM LocalizedSqlInput")&&q.next()&&q.value(0).toInt()==3);q.finish();
+}
+
 void testImportedGroupedMakeTableOrigins() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","grouped-make-table-origins");db.setDatabaseName(":memory:");assert(db.open());
@@ -6887,6 +6948,7 @@ int main(int argc, char** argv) {
     testImportedComputedMakeTableTypes();
     testImportedComputedScalarMakeTableTypes();
     testImportedGroupedMakeTableOrigins();
+    testLocalizedExplicitSqlCasts();
     testImportedQueryOverlay();
     testProjectErrorContexts();
     testNativeDaoArrays();
