@@ -2027,6 +2027,18 @@ void verifyOriginalImportedQueryCopy(QSqlDatabase db) {
 void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
     using namespace linaccess;
     const auto original=cashRowDigest(db);
+    const auto tableDigest=[&](const QString& name) {
+        QCryptographicHash hash(QCryptographicHash::Sha256);QSqlQuery q(db);
+        assert(q.exec("SELECT sql FROM sqlite_schema WHERE name='"+name+"' COLLATE NOCASE AND type='table'")&&q.next());hash.addData(q.value(0).toByteArray());q.finish();
+        assert(q.exec("SELECT rowid,* FROM ["+name+"] ORDER BY rowid"));
+        while(q.next()){QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<qint32(q.record().count());for(int i=0;i<q.record().count();++i)stream<<q.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(bytes);}q.finish();return hash.result();
+    };
+    const auto extraDigest=[&] {
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        for(const auto* name:{"tblArtikel","tblOP","tblTmpArtNrOP","tblLtztRe"})hash.addData(tableDigest(name));
+        return hash.result();
+    };
+    const auto beforeExtra=extraDigest();
     for(const int scenario:{0,1,2}) {
     const bool package=scenario==1,invoice=scenario==2;
     assert(db.transaction());
@@ -2069,6 +2081,10 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
         assert(q.exec("SELECT (SELECT count(*) FROM tblJournal),(SELECT count(*) FROM tblRechnungenDetails),(SELECT count(*) FROM tblRechnungskopf),(SELECT max(ReNr) FROM tblRechnungskopf)")&&q.next());
         const auto journal=q.value(0).toLongLong(),details=q.value(1).toLongLong(),headers=q.value(2).toLongLong(),number=q.value(3).toLongLong()+1;q.finish();
         assert(root->item("nextReNr").asNumber()==number);const qint64 tender=total+10000,change=total-tender;
+        const auto counts=[&] {QVariantList result;assert(q.exec("SELECT (SELECT count(*) FROM tblJournal),(SELECT count(*) FROM tblRechnungenDetails),(SELECT count(*) FROM tblRechnungskopf),(SELECT count(*) FROM tblBon),(SELECT count(*) FROM tblOP),(SELECT count(*) FROM tblArtikel),(SELECT count(*) FROM tblLtztRe)")&&q.next());for(int i=0;i<q.record().count();++i)result.append(q.value(i));q.finish();return result;};
+        const auto before=counts();
+        const auto firstOpenKey=invoice ? root->item("ArtNrOPTmp").asNumber() : 0.0;
+
         if(invoice) {
             // Exact source has the original report grouping sidecar, so its
             // normal print path reaches a dialog. Cancel before any printing;
@@ -2099,6 +2115,44 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
             const auto source=accessQuerySource(db,"qryltzteRe");const auto direct=executeAccessQueryPlan(db,compileAccessQuery(source),{}),saved=executeAccessQueryPlan(db,compileAccessQuery("SELECT * FROM [qryltzteRe]"),{});
             assert(saved.rows.size()==1&&saved.rows==direct.rows);const auto column=saved.columns.indexOf("ArtSumme");
             assert(column>=0&&saved.columnTypes.value(column)=="CURRENCY_TICKS"&&saved.rows[0][column].toLongLong()==total);
+            const auto first=counts();
+            assert(first[4].toLongLong()==before[4].toLongLong()+1&&first[5].toLongLong()==before[5].toLongLong()+1);
+            // Inspect the exact first open item and its generated article.
+            assert(q.exec("SELECT OPgenEAN,Adressen_ID,PersonalNr,BuTyp,Summe FROM tblOP WHERE ReNr="+QString::number(number))&&q.next());
+            const auto openBarcode=q.value(0).toString();assert(!openBarcode.isEmpty()&&q.value(1).toDouble()==expectedAddress&&q.value(2).toDouble()==expectedOperator&&q.value(3).toDouble()==saleType&&q.value(4).toLongLong()==total&&!q.next());q.finish();
+            assert(q.exec("SELECT ArtikelNr,Adressen_ID,OPEAN,EAN,ReNrOP,VKP FROM tblArtikel WHERE ReNrOP="+QString::number(number)+" AND OPEAN IS NOT NULL")&&q.next());
+            const auto openArticle=q.value(0).toLongLong();
+            assert(q.value(0).toDouble()==firstOpenKey&&q.value(1).toDouble()==expectedAddress&&q.value(2).toString()==openBarcode&&q.value(3).toString()==openBarcode&&q.value(4).toLongLong()==number&&std::abs(q.value(5).toDouble()-total/10000.0)<1e-10&&!q.next());q.finish();
+            const auto stableHeader=tableDigest("tblRechnungskopf"),stableArticle=tableDigest("tblArtikel"),stableBasket=tableDigest("tblBon"),stableLastReceipt=tableDigest("tblLtztRe"),stablePool=tableDigest("tblTmpArtNrOP");
+            const auto tailRows=[&](const QString& table,const QString& columns,int rows) {
+                QVector<QVariantList> result;
+                assert(q.exec("SELECT "+columns+" FROM ["+table+"] ORDER BY rowid DESC LIMIT "+QString::number(rows)));
+                while(q.next()){QVariantList row;for(int i=0;i<q.record().count();++i)row.append(q.value(i));result.append(row);}
+                assert(result.size()==rows);q.finish();return result;
+            };
+            const QString journalColumns="Adressen_ID,BonID,PersonalNr,ReNr,ArtikelNr,Preis,Bezeichnung,Menge,Summe,BuTyp,offen,bez_am";
+            const QString detailColumns="BonID,ReNr,ArtikelNr,Bezeichnung,Preis,Menge,Summe,Adressen_ID";
+            const auto firstJournal=tailRows("tblJournal",journalColumns,6),firstDetail=tailRows("tblRechnungenDetails",detailColumns,1);
+            auto* retry=form.findChild<QPushButton*>("access-control-TB");
+            std::cerr<<"Retry UI visible="<<retry->isVisible()<<" enabled="<<retry->isEnabled()<<" next receipt matches first="<<(root->item("nextReNr").asNumber()==number)<<"\n";
+            assert(retry&&retry->isVisible()&&retry->isEnabled());
+            expectPrinter=true;dismiss.start(1);retry->click();dismiss.stop();expectPrinter=false;
+            const auto secondOutcome=form.eventResult("control:TB:Click");const auto second=counts();
+            std::cerr<<"Retry status="<<(secondOutcome?static_cast<int>(secondOutcome->status):-1)<<" error="<<(secondOutcome?secondOutcome->errorNumber:0)<<" line="<<(secondOutcome?secondOutcome->line:0)<<" printer dialogs="<<printerDialogs<<" other dialogs="<<unexpected<<" deltas:";
+            for(int i=0;i<second.size();++i)std::cerr<<" "<<second[i].toLongLong()-first[i].toLongLong();
+            std::cerr<<"\n";
+            assert(secondOutcome&&secondOutcome->status==VbaExecutionStatus::Error&&secondOutcome->errorNumber==3022&&secondOutcome->line==2094&&printerDialogs==1&&!unexpected);
+            const QVariantList expectedDeltas{6,1,0,0,1,0,0};for(int i=0;i<second.size();++i)assert(second[i].toLongLong()-first[i].toLongLong()==expectedDeltas[i].toLongLong());
+            assert(tableDigest("tblRechnungskopf")==stableHeader&&tableDigest("tblArtikel")==stableArticle&&tableDigest("tblBon")==stableBasket&&tableDigest("tblLtztRe")==stableLastReceipt);
+            assert(tailRows("tblJournal",journalColumns,6)==firstJournal&&tailRows("tblRechnungenDetails",detailColumns,1)==firstDetail);
+            assert(q.exec("SELECT OPgenEAN,Adressen_ID,PersonalNr,BuTyp,ReNr,Summe FROM tblOP ORDER BY rowid DESC LIMIT 1")&&q.next());
+            const auto secondBarcode=q.value(0).toString();assert(!secondBarcode.isEmpty()&&q.value(1).toDouble()==expectedAddress&&q.value(2).toDouble()==expectedOperator&&q.value(3).toDouble()==saleType&&q.value(4).toLongLong()==number&&q.value(5).toLongLong()==total);q.finish();
+            assert(q.prepare("SELECT count(*) FROM tblArtikel WHERE OPEAN=?"));q.addBindValue(secondBarcode);assert(q.exec()&&q.next());const auto matches=q.value(0).toInt();q.finish();
+            assert(secondBarcode==openBarcode&&matches==1&&tableDigest("tblTmpArtNrOP")==stablePool);
+            assert(q.exec("SELECT count(*),count(DISTINCT OP_ID) FROM tblOP WHERE ReNr="+QString::number(number))&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==2);q.finish();
+            assert(q.exec("SELECT count(*) FROM tblRechnungskopf WHERE ReNr="+QString::number(number))&&q.next()&&q.value(0).toInt()==1);q.finish();
+            assert(q.exec("SELECT count(*) FROM tblArtikel WHERE ArtikelNr="+QString::number(openArticle))&&q.next()&&q.value(0).toInt()==1);q.finish();
+
         } else {
             assert(q.exec("SELECT Preis,Summe,ReNr FROM (SELECT rowid,Preis,Summe,ReNr FROM tblJournal ORDER BY rowid DESC LIMIT 6) ORDER BY rowid"));
             for(const auto amount:{total,total,tender,change}){assert(q.next()&&q.value(2).toLongLong()==number);ticks(1,amount);}
@@ -2106,11 +2160,15 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
         }
         assert(form.close());
     }
-    assert(db.rollback()&&cashRowDigest(db)==original);
-    if(invoice)std::cout<<"Original exact barcode invoice: posting verified, one printer dialog cancelled, basket retained and rollback verified\n";
+    assert(db.rollback()&&cashRowDigest(db)==original&&extraDigest()==beforeExtra);
+    if(invoice) {
+        std::cout<<"Original exact barcode invoice: posting verified, one printer dialog cancelled, basket retained and rollback verified\n";
+        std::cout<<"Original invoice retry after printer cancellation: duplicate six journal rows, one detail and one open item; header rejected, one generated article retained; rollback verified\n";
+    }
     else std::cout<<"Original exact barcode cash sale: "<<(package?"package":"unit")<<" EAN, independent price/quantity, six journal rows, invoice and empty basket verified; rollback verified\n";
     }
 }
+
 
 void verifyOriginalParkingWorkflow(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
     using namespace linaccess;

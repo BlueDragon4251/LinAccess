@@ -241,3 +241,35 @@ write in the remaining form, exclusion of a same-named unrelated project
 and closed wrapper error 2450. The exact original park/restore click
 sequence and whole-row rollback passed locally. This is not Access/Windows
 output parity or true credential validation.
+
+
+## Exact original invoice cancellation/retry boundary
+
+The unchanged original TB handler posts the invoice, journal and open item
+*before* its first printer dialog. The matched native test cancels printing
+and now independently verifies the newly generated open-item article and
+its matching OP record, customer, operator, amount, receipt number and
+barcode. The original handler has not cleared the basket or requeried its
+next-receipt calculation at this point. No credential authentication or
+printed output is claimed.
+
+A second real TB click, on the same disposable project state without
+resetting the original controls, is a negative reference witness. It
+observes the same cached receipt number, adds six duplicate journal rows,
+one duplicate detail and one additional open item with the same receipt
+number and barcode, then returns DAO duplicate-key error 3022 at the
+original header Update (line 2094). No second printer dialog opens. The
+first header, generated article, last-receipt table, allocation pool and
+basket remain unchanged; the generated barcode still resolves to exactly
+one article while two open-item IDs now exist for that receipt. The
+regression checks each affected row type and verifies complete physical
+rollback of cash tables, original article/open-item rows, temporary table
+schema/data and allocation-pool rows on the disposable test copy.
+
+This is an observed native execution of the **original application code**,
+not a new Access 2003 reference result and not a safe completed invoice
+workflow. Do not retry the same un-cleared invoice in a production copy.
+No original VBA, added transaction or automatic idempotency guard is used
+to mask the source's write-before-print ordering. Correct output, original
+Access 11 comparison and a separately agreed application-level recovery
+strategy remain open.
