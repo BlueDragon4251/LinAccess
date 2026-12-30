@@ -474,6 +474,11 @@ Me.Line(600,600)-(1200,1200), RGB(16,32,64), BF
 Me.Line(2250,600)-(3300,1650), RGB(128,0,128)
 Me.PSet(3600,900), RGB(255,128,0)
 Me.Circle(4350,1200), 450, RGB(0,128,128)
+Me.PSet(4800,1800), RGB(255,0,255)
+Me.Line -Step(600,0), RGB(0,128,255)
+Me.Line Step(0,150)-Step(-300,450), RGB(0,128,255)
+Me.PSet Step(300,0), RGB(128,0,255)
+Me.Circle Step(600,300), 300, RGB(64,128,0)
 End Sub
 )VBA");
         auto graphicsLayout=pageLayout;graphicsLayout.replace("ScaleMode =1","ScaleMode =1\nDrawWidth =1\nDrawStyle =0\nFillStyle =1\nForeColor =0");
@@ -501,6 +506,10 @@ End Sub
             assert(closeColor(QPoint(240,60),QColor(255,128,0)));
             assert(closeColor(QPoint(320,80),QColor(0,128,128))&&closeColor(QPoint(290,50),QColor(0,128,128)));
             assert(closeColor(QPoint(290,80),Qt::white)&&closeColor(QPoint(185,85),Qt::white)&&closeColor(QPoint(245,60),Qt::white));
+            assert(closeColor(QPoint(340,120),QColor(0,128,255))&&closeColor(QPoint(350,145),QColor(0,128,255)));
+            assert(closeColor(QPoint(360,160),QColor(128,0,255)));
+            assert(closeColor(QPoint(420,180),QColor(64,128,0))&&closeColor(QPoint(400,160),QColor(64,128,0)));
+            assert(closeColor(QPoint(400,180),Qt::white)&&closeColor(QPoint(350,135),Qt::white));
             // Every source page gets the same static drawing, not only page 3.
             for(const auto& rendered:graphicsPages)assert(rendered.pixelColor(origin+QPoint(50,50))==image.pixelColor(origin+QPoint(50,50)));
         }
@@ -509,7 +518,10 @@ End Sub
         auto outsidePoint=graphicsCode;outsidePoint.replace("3600,900","999999,900");refusedPage(graphicsLayout,outsidePoint);
         auto outsideCircle=graphicsCode;outsideCircle.replace("4350,1200","15,15");refusedPage(graphicsLayout,outsideCircle);
         auto zeroRadius=graphicsCode;zeroRadius.replace("), 450, RGB", "), 0, RGB");refusedPage(graphicsLayout,zeroRadius);
-        auto relativePoint=graphicsCode;relativePoint.replace("Me.PSet(", "Me.PSet Step(");refusedPage(graphicsLayout,relativePoint);
+        auto relativeFirst=graphicsCode;relativeFirst.replace("Me.Line(150,150)","Me.Line Step(150,150)");refusedPage(graphicsLayout,relativeFirst);
+        auto omittedFirst=graphicsCode;omittedFirst.replace("Me.Line(150,150)","Me.Line ");refusedPage(graphicsLayout,omittedFirst);
+        auto relativeOutside=graphicsCode;relativeOutside.replace("Step(300,0)","Step(-999999,0)");refusedPage(graphicsLayout,relativeOutside);
+        auto relativeEdge=graphicsCode;relativeEdge.replace("Step(300,0)","Step(Me.ScaleWidth,0)");refusedPage(graphicsLayout,relativeEdge);
         auto partialCircle=graphicsCode;partialCircle.replace("450, RGB(0,128,128)","450, RGB(0,128,128), 0, 1");refusedPage(graphicsLayout,partialCircle);
         auto invalidRgb=graphicsCode;invalidRgb.replace("RGB(255,0,0)","RGB(256,0,0)");refusedPage(graphicsLayout,invalidRgb);
         auto invalidOle=graphicsCode;invalidOle.replace("16711680","16777216");refusedPage(graphicsLayout,invalidOle);

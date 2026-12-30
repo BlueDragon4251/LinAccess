@@ -108,7 +108,7 @@ color is black, except filled rectangles must name a color. For example:
 The compiler uses the proven default twip origin, solid one-pixel drawing
 style and transparent fill style; the latter default is documented in
 [Access 2003 FillStyle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195882(v=office.11)).
-The native printable rectangle is the bound; no guessed relative positioning, arbitrary expressions, variables, relative Step syntax, unsupported
+The native printable rectangle is the bound; no guessed initial graphics position, arbitrary expressions, variables, relative Step syntax, unsupported
 graphics properties or other code is silently accepted. The initial border
 still uses the identical edge-strip recording path, and the actual PDF
 test exercises red inset frame, numeric green and blue lines, explicit
@@ -148,14 +148,34 @@ PSet of one point, and Circle with a positive literal twip radius and optional
 RGB color. Default solid width and transparent interior are maintained. The
 renderer records filled vector shapes rather than a cosmetic pen: diagonal
 strokes are clipped at the validated printable bounds, a point is a one-unit
-rectangle, and a complete circle is a transparent one-unit outline. Relative
-Step, partial arcs, aspect, variable expressions, custom drawing state,
+rectangle, and a complete circle is a transparent one-unit outline. Partial arcs, aspect, variable expressions, custom drawing state,
 zero-radius and circles crossing the page remain unsupported. The previous
 horizontal/vertical lines and filled rectangles retain their rendering.
 
 The PDF raster regression checks actual diagonal samples, the point, circle
 edge and transparent interior on the blank final source page, and rejects
-outside/relative or partial graphics without replacing an earlier PDF. This
+outside, unproven-relative or partial graphics without replacing an earlier PDF. This
 is a native output proof, not a Windows Access 2003 pixel comparison.
 
 Access 2003 reference: [Line](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221362(v=office.11)), [PSet](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221546(v=office.11)), and [Circle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221156(v=office.11)).
+
+### Relative page drawing after a known cursor
+
+The bounded Page program now follows explicitly established graphics positions.
+A complete absolute drawing establishes the cursor on that source page. After
+that, Line may omit its start, use Step at the start relative to the cursor,
+or use Step at the endpoint relative to the resolved line start. PSet and
+Circle accept Step with signed literal twip offsets relative to the current
+point. Line advances the cursor to its endpoint; PSet sets the point; Circle
+sets its center. Only an executed conditional drawing changes the cursor.
+The initial incoming Page position is not assumed, so an initial Step or
+omitted Line start is refused instead of inventing section state. Edge
+expressions as offsets, out-of-bounds geometry, arbitrary variables and
+custom scale remain refused.
+
+The genuine PDF raster test checks chained omitted-start and relative lines,
+positive and negative offsets, a relative point and a relative circle
+against independently calculated absolute locations. A relative-first,
+omitted-first and out-of-bounds offset preserve the prior output. These
+are bounded native cursor semantics, not an unrestricted VBA drawing engine.
+See Access 2003 [Line](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221362(v=office.11)), [CurrentX](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224170(v=office.11)), [PSet](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221546(v=office.11)), and [Circle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221156(v=office.11)).

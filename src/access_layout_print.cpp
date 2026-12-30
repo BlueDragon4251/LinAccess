@@ -219,20 +219,21 @@ struct PageDrawing {
     enum class Kind {Line,Border,Filled,Point,Circle};
     PageCoordinate x1,y1,x2,y2;QColor color{Qt::black};Kind kind{Kind::Line};
     std::optional<PageCondition> condition;bool whenTrue{true};int radiusTwips{};
+    bool relativeStart{},relativeEnd{},omittedStart{};
 };
 struct PageProgram {QString sectionModule;QVector<PageDrawing> drawings;bool usesPages{};};
 std::optional<PageDrawing> parsePageDrawing(const QString& line) {
     const auto flags=QRegularExpression::CaseInsensitiveOption;
     // Keep literal and edge-relative coordinates separate, and permit only
     // an explicit RGB triple or an ordinary 24-bit Access color Long.
-    static const auto x=QString(R"((?:[0-9]{1,6}|Me\.ScaleWidth(?:\s*-\s*[0-9]{1,6})?))");
-    static const auto y=QString(R"((?:[0-9]{1,6}|Me\.ScaleHeight(?:\s*-\s*[0-9]{1,6})?))");
+    static const auto x=QString(R"((?:[+-]?[0-9]{1,6}|Me\.ScaleWidth(?:\s*-\s*[0-9]{1,6})?))");
+    static const auto y=QString(R"((?:[+-]?[0-9]{1,6}|Me\.ScaleHeight(?:\s*-\s*[0-9]{1,6})?))");
     static const QString color=R"((?:[0-9]{1,8}|RGB\s*\(\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*\)))";
-    static const QRegularExpression statement(QString(R"(^Me\.Line\s*\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+
-        R"()\s*\)\s*-\s*\(\s*(?<x2>)"+x+R"()\s*,\s*(?<y2>)"+y+
+    static const QRegularExpression statement(QString(R"(^Me\.Line\s*(?:(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+
+        R"()\s*\)\s*)?-\s*(?:(?<endStep>Step)\s*)?\(\s*(?<x2>)"+x+R"()\s*,\s*(?<y2>)"+y+
         R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"()?\s*(?:,\s*(?<style>BF|B))?)?\s*$)",flags);
-    static const QRegularExpression point(QString(R"(^Me\.PSet\s*\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
-    static const QRegularExpression circle(QString(R"(^Me\.Circle\s*\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*,\s*(?<radius>[0-9]{1,6})\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
+    static const QRegularExpression point(QString(R"(^Me\.PSet\s*(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
+    static const QRegularExpression circle(QString(R"(^Me\.Circle\s*(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*,\s*(?<radius>[0-9]{1,6})\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
     auto match=statement.match(line);auto kind=PageDrawing::Kind::Line;
     if(!match.hasMatch()){match=point.match(line);kind=PageDrawing::Kind::Point;}
     if(!match.hasMatch()){match=circle.match(line);kind=PageDrawing::Kind::Circle;}
@@ -244,6 +245,10 @@ std::optional<PageDrawing> parsePageDrawing(const QString& line) {
     const auto x1=coordinate(match.captured("x1")),y1=coordinate(match.captured("y1"));
     PageDrawing command{x1,y1,kind==PageDrawing::Kind::Line?coordinate(match.captured("x2")):x1,kind==PageDrawing::Kind::Line?coordinate(match.captured("y2")):y1};
     command.kind=kind;if(kind==PageDrawing::Kind::Circle){command.radiusTwips=match.captured("radius").toInt();if(command.radiusTwips<=15)return {};}
+    command.relativeStart=!match.captured("startStep").isEmpty();
+    command.relativeEnd=kind==PageDrawing::Kind::Line&&!match.captured("endStep").isEmpty();
+    command.omittedStart=kind==PageDrawing::Kind::Line&&match.captured("x1").isEmpty();
+    if((command.relativeStart&&(command.x1.fromEdge||command.y1.fromEdge))||(command.relativeEnd&&(command.x2.fromEdge||command.y2.fromEdge)))return {};
     const auto literal=match.captured("color").trimmed();
     if(!literal.isEmpty()){
         if(literal.startsWith("RGB",Qt::CaseInsensitive)){
@@ -310,10 +315,24 @@ bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,q
     if(!std::isfinite(width)||!std::isfinite(height)||width<=2||height<=2||width>10000||height>10000)return false;
     struct Paint {QRectF rectangle;QColor color;QPainterPath path;};
     QVector<Paint> paints;
+    // Do not guess the incoming CurrentX/Y from section events. Once this
+    // selected Page program has drawn an absolute point, its cursor is
+    // known. Access 2003 defines the Line ending point relative to the
+    // resolved start, and PSet/Circle Step relative to the current point.
+    std::optional<QPointF> current;
     for(const auto& command:drawings){
         if(command.condition&&command.condition->matches(sourcePage,pages)!=command.whenTrue)continue;
-        const qreal x1=command.x1.value(width),x2=command.x2.value(width),y1=command.y1.value(height),y2=command.y2.value(height);
+        qreal x1=command.x1.value(width),y1=command.y1.value(height);
+        if(command.relativeStart||command.omittedStart){
+            if(!current)return false;
+            if(command.omittedStart){x1=current->x();y1=current->y();}
+            else{x1+=current->x();y1+=current->y();}
+        }
+        const bool line=command.kind==PageDrawing::Kind::Line||command.kind==PageDrawing::Kind::Border||command.kind==PageDrawing::Kind::Filled;
+        qreal x2=line?command.x2.value(width):x1,y2=line?command.y2.value(height):y1;
+        if(command.relativeEnd){x2+=x1;y2+=y1;}
         if(qMin(x1,x2)<0||qMin(y1,y2)<0||qMax(x1,x2)>width||qMax(y1,y2)>height)return false;
+        current=QPointF(x2,y2);
         const qreal left=qMin(x1,x2),right=qMax(x1,x2),top=qMin(y1,y2),bottom=qMax(y1,y2);
         const auto add=[&](QRectF rectangle){paints.append({rectangle,command.color,{}});};
         const auto addPath=[&](QPainterPath path){paints.append({{},command.color,std::move(path)});};
@@ -796,7 +815,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     const bool pageBorder=!layout_.reportPageBinding.trimmed().isEmpty();
     QString sectionModule=vba_;QVector<PageDrawing> pageDrawings;bool pageUsesTotal=false;
     if(pageBorder){
-        const auto pageFailure=[&]{setProperty("la_report_output_error","Bericht-Page-Ereignis: Nur begrenzte absolute Linien, Rechtecke, Punkte und Kreise mit Standardkoordinaten werden unterstützt.");return false;};
+        const auto pageFailure=[&]{setProperty("la_report_output_error","Bericht-Page-Ereignis: Nur begrenzte Linien, Rechtecke, Punkte und Kreise mit belegten Standardkoordinaten werden unterstützt.");return false;};
         if(layout_.reportPageGraphicsCustomized||layout_.reportPageBinding.trimmed().compare("[Event Procedure]",Qt::CaseInsensitive)!=0)return pageFailure();
         const auto section=closedPageGraphicsModule(vba_);
         if(!section)return pageFailure();
