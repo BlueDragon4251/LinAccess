@@ -1,4 +1,5 @@
 #include "access_index_metadata.hpp"
+#include "access_field_presentation.hpp"
 #include "access_floating_metadata.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -114,6 +115,10 @@ std::optional<QMap<QString,AccessSourceFieldDisplay>> checkedAccessSourceFieldDi
         };
         properties.requiredAbsent=absence("required_absent",properties.required);
         properties.allowZeroLengthAbsent=absence("allow_zero_length_absent",properties.allowZeroLength);
+        if(object.contains("presentation")) {
+            if(aceNumeric)fail();
+            properties.presentation=checkedAccessFieldPresentation(object.value("presentation"));
+        }
         result.insert(name,properties);
     }
     return result;

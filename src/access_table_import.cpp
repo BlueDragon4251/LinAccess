@@ -320,7 +320,8 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                        const QString& tableName, const AccessTableSchema& schema,
                        const std::vector<std::vector<CsvField>>& rows, ImportPhase phase,
                        AccessBinaryEncoding binaryEncoding=AccessBinaryEncoding::Unsupported,
-                       AccessFloatingSource floatingSource=AccessFloatingSource::Csv,const QString& sourceReadPath={},const AccessAttachmentCatalog* verifiedAttachments=nullptr) {
+                       AccessFloatingSource floatingSource=AccessFloatingSource::Csv,const QString& sourceReadPath={},const AccessAttachmentCatalog* verifiedAttachments=nullptr,
+                       const QByteArray& internalSnapshotDigest={}) {
     auto columns = schema.columns;
     const bool insertOnly=phase==ImportPhase::InsertRows;
     if (!db.isOpen() || columns.isEmpty() || rows.empty())
@@ -375,26 +376,42 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
     // Only the actual verified Jet4 source can prove absent properties.
     // Older/synthetic schemas retain their unknown state.
     bool verifiedAbsentProperties=false;
+    QByteArray directPropertyDigest;
     if(!insertOnly && floatingSource==AccessFloatingSource::NativeMdbBits && sourceDisplay &&
-       std::any_of(sourceDisplay->cbegin(),sourceDisplay->cend(),[](const auto& property){return property.defaultAbsent || property.requiredAbsent || property.allowZeroLengthAbsent;})) {
+       std::any_of(sourceDisplay->cbegin(),sourceDisplay->cend(),[](const auto& property){return property.defaultAbsent || property.requiredAbsent || property.allowZeroLengthAbsent || property.presentation.has_value();})) {
         const auto catalog=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
         const auto table=catalog.value("source_table").toString();
         const auto hash=catalog.value("source_sha256").toString().toLatin1();
-        if(catalog.value("source_format").toString()!="JET4" || table.isEmpty() || hash.size()!=64 ||
-           accessSourceDigest(floatingReadPath)!=hash) throw fail("Jet4-Standardwert-Quellnachweis fehlt");
-        const auto fresh=AccessCatalog::tool("linaccess-mdb-metadata",{floatingReadPath,table});
-        const auto original=QJsonDocument::fromJson(fresh).object();
-        const auto freshDisplay=checkedAccessSourceFieldDisplayProperties(fresh,actualNames);
-        if(original.value("source_format")!="JET4" || original.value("source_table").toString()!=table ||
-           original.value("source_sha256").toString().toLatin1()!=hash || !freshDisplay)
-            throw fail("Jet4-Standardwert-Quellnachweis widerspricht der Originaldatei");
-        for(auto property=sourceDisplay->cbegin();property!=sourceDisplay->cend();++property) {
-            const auto actual=freshDisplay->value(property.key());
-            if(property->defaultAbsent && !actual.defaultAbsent)
+        if(catalog.value("source_format").toString()!="JET4" || table.isEmpty() || hash.size()!=64)
+            throw fail("Jet4-Standardwert-Quellnachweis fehlt");
+        if(!internalSnapshotDigest.isEmpty()) {
+            // Only importAccessDatabase's private snapshot lane may use
+            // this proof. It just obtained the schema from the native
+            // catalog of that snapshot; the helper hashes before/after
+            // each source read, so repeating it would prove the same read.
+            // The complete snapshot is checked again before commit.
+            if(phase!=ImportPhase::CreateSchema || sourceReadPath.isEmpty() ||
+               table!=tableName || hash!=internalSnapshotDigest)
+                throw fail("Jet4-Standardwert-Snapshotnachweis widerspricht der Originaldatei");
+        } else {
+            if(accessSourceDigest(floatingReadPath)!=hash)throw fail("Jet4-Standardwert-Quellnachweis fehlt");
+            const auto fresh=AccessCatalog::tool("linaccess-mdb-metadata",{floatingReadPath,table});
+            const auto original=QJsonDocument::fromJson(fresh).object();
+            const auto freshDisplay=checkedAccessSourceFieldDisplayProperties(fresh,actualNames);
+            if(original.value("source_format")!="JET4" || original.value("source_table").toString()!=table ||
+               original.value("source_sha256").toString().toLatin1()!=hash || !freshDisplay)
                 throw fail("Jet4-Standardwert-Quellnachweis widerspricht der Originaldatei");
-            if((property->requiredAbsent && !actual.requiredAbsent) ||
-               (property->allowZeroLengthAbsent && !actual.allowZeroLengthAbsent))
-                throw fail("Jet4-Feldeigenschaft-Quellnachweis widerspricht der Originaldatei");
+            for(auto property=sourceDisplay->cbegin();property!=sourceDisplay->cend();++property) {
+                const auto actual=freshDisplay->value(property.key());
+                if(property->defaultAbsent && !actual.defaultAbsent)
+                    throw fail("Jet4-Standardwert-Quellnachweis widerspricht der Originaldatei");
+                if((property->requiredAbsent && !actual.requiredAbsent) ||
+                   (property->allowZeroLengthAbsent && !actual.allowZeroLengthAbsent))
+                    throw fail("Jet4-Feldeigenschaft-Quellnachweis widerspricht der Originaldatei");
+                if(property->presentation && property->presentation!=actual.presentation)
+                    throw fail("Jet4-Feldanzeige-Quellnachweis widerspricht der Originaldatei");
+            }
+            directPropertyDigest=hash;
         }
         verifiedAbsentProperties=true;
     }
@@ -733,6 +750,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                 if(sourceDisplay && sourceDisplay->contains(col.name.toCaseFolded())) {entry.insert("source_display_properties_proven",true);const auto properties=sourceDisplay->value(col.name.toCaseFolded());if(properties.formatProven) entry.insert("source_format_properties_proven",true);if(properties.format) {entry.insert("source_format",*properties.format);entry.insert("source_format_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(verifiedAbsentProperties && properties.defaultAbsent &&
                     (!col.hasDefault || ((col.sourceType=="BOOLEAN" || col.sourceType=="BIT") && col.sqlDefault=="0")))
                     entry.insert("source_default_absent",true);
+                if(verifiedAbsentProperties && properties.presentation) entry.insert("source_presentation",*properties.presentation);
                 if(properties.required) entry.insert("source_required",*properties.required);else if(verifiedAbsentProperties && properties.requiredAbsent) entry.insert("source_required",false);if(properties.allowZeroLength) entry.insert("source_allow_zero_length",*properties.allowZeroLength);else if(verifiedAbsentProperties && properties.allowZeroLengthAbsent) entry.insert("source_allow_zero_length",false);if(properties.caption) {entry.insert("source_caption",*properties.caption);entry.insert("source_caption_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(properties.description) {entry.insert("source_description",*properties.description);entry.insert("source_description_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}}metadata.append(entry);}
 
             query.prepare("INSERT INTO _la_table_schema VALUES (?,?)");
@@ -757,6 +775,8 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                              "PK, exported indices, literal defaults and proven text capacities retained; explicit hex preserves raw binary bytes; FK retained by full-database import only; OLE rendering and general Access semantics NOT retained");
             if (!log.exec()) throw fail(log.lastError().text());
         }
+        if(!directPropertyDigest.isEmpty() && accessSourceDigest(floatingReadPath)!=directPropertyDigest)
+            throw fail("Jet4-Feldeigenschaft-Quelle wurde während des Imports verändert");
         if(verifiedAttachments && accessSourceDigest(floatingReadPath)!=verifiedAttachments->sourceSha256.toLatin1()) throw fail("ACE-Quelle wurde während des Imports verändert");
         if(!counterDigest.isEmpty() && accessSourceDigest(floatingReadPath)!=counterDigest) throw fail("AutoWert-Quelle wurde während des Imports verändert");
         if(exactSingles && accessSourceDigest(floatingReadPath)!=exactSingles->sourceDigest) throw fail("Single-Quelle wurde während des Imports verändert");
@@ -1076,13 +1096,14 @@ int importAccessDatabase(QSqlDatabase db, const QString& sourceFile) {
         for (auto it = schemas.cbegin(); it != schemas.cend(); ++it) {
             std::vector<CsvField> header;
             for (const auto& col : it.value().columns) header.push_back({col.name.toUtf8().toStdString(), true});
-            importAccessTablePhase(db, sourceFile, it.key(), it.value(), {header},ImportPhase::CreateSchema,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits,readPath);
+            importAccessTablePhase(db, sourceFile, it.key(), it.value(), {header},ImportPhase::CreateSchema,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits,readPath,nullptr,before.toHex());
         }
         for (auto it = schemas.cbegin(); it != schemas.cend(); ++it) {
             const auto csv = AccessCatalog::exportTable(readPath,it.key(),true);
             importAccessTablePhase(db, sourceFile, it.key(), it.value(),
                 parseCsvDetailed(std::string_view(csv.constData(), csv.size())), ImportPhase::InsertRows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits,readPath);
         }
+        if(accessSourceDigest(readPath)!=before.toHex())throw fail("MDB-Snapshot wurde während des Imports verändert");
         if (!db.commit()) throw fail(db.lastError().text());
     } catch (...) { db.rollback(); throw; }
     return schemas.size();

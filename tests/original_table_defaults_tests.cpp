@@ -1,4 +1,5 @@
 #include "access_table_import.hpp"
+#include "access_field_presentation.hpp"
 #include "access_floating_metadata.hpp"
 #include "dao_database.hpp"
 #include "vba_qt_value.hpp"
@@ -73,7 +74,7 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     QFile inventory(QFileInfo(mdb).dir().filePath("access11-inventory.json"));assert(inventory.open(QIODevice::ReadOnly));
     const auto root=QJsonDocument::fromJson(inventory.readAll()).object();
     assert(root.value("access_version").toString().startsWith("11")&&root.value("format")=="linaccess-access11-inventory-v1"&&root.value("source_sha256").toString().toLatin1()==sha);
-    auto dao=makeDaoDatabase(db);int tables=0,fields=0,explicitDefaults=0,empty=0,unavailableEmpty=0,implicitBoolean=0,requiredCount=0,zeroCount=0;
+    auto dao=makeDaoDatabase(db);int tables=0,fields=0,explicitDefaults=0,empty=0,unavailableEmpty=0,implicitBoolean=0,requiredCount=0,zeroCount=0;QMap<QString,int> presentationCounts;
     for(const auto& item:root.value("tables").toArray()){
         const auto t=item.toObject();assert(!t.value("linked").toBool());++tables;const auto name=t.value("name").toString();
         auto table=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
@@ -91,6 +92,19 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
             };
             checkedBoolean("Required");++requiredCount;
             if(type==10||type==12){checkedBoolean("AllowZeroLength");++zeroCount;}
+            const auto inventoryFields=f.value("properties").toObject();
+            for(auto it=accessFieldPresentationNames().cbegin();it!=accessFieldPresentationNames().cend();++it) {
+                const auto p=inventoryFields.value(it.value()).toObject();
+                if(p.value("status")!="read")continue;
+                auto property=field->member("Properties",{VbaValue::string(it.value().toStdString())}).object;
+                assert(property->member("Name",{}).asText()==it.value().toStdString());
+                const auto value=property->member("Value",{});
+                const auto expected=p.value("value");
+                if(accessFieldPresentationText(it.key()))assert(value.kind==VbaValue::Kind::Text&&value.asText()==expected.toString().toStdString());
+                else if(accessFieldPresentationBoolean(it.key()))assert(value.kind==VbaValue::Kind::Boolean&&value.truthy()==(expected.isBool()?expected.toBool():expected=="True"));
+                else {bool ok=false;const auto n=expected.toVariant().toString().toInt(&ok);assert(ok&&value.kind==VbaValue::Kind::Number&&value.asNumber()==n);}
+                ++presentationCounts[it.key()];
+            }
             if(source.isEmpty()) {
                 try{assert(field->member("DefaultValue",{}).asText().empty());++empty;}
                 catch(const VbaRuntimeError& error){assert(error.number==3251);++unavailableEmpty;}
@@ -107,6 +121,33 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     assert(implicitBoolean==(kassa?15:0)&&unavailableEmpty==0&&empty==fields-explicitDefaults);
     std::cout<<"Original table defaults: source="<<(kassa?"Kassa":"Keks")<<"; tables="<<tables<<"; fields="<<fields<<"; explicit="<<explicitDefaults<<"; empty="<<empty<<"; empty-unavailable="<<unavailableEmpty<<"; implicit-boolean="<<implicitBoolean<<"\n";
     assert(requiredCount==fields&&zeroCount==(kassa?60:3));
+    assert(presentationCounts.value("displaycontrol")==(kassa?189:7)&&presentationCounts.value("decimalplaces")==(kassa?161:4));
+    for(const auto& key:{QString("rowsourcetype"),QString("rowsource"),QString("boundcolumn"),QString("columncount"),QString("columnheads"),QString("limittolist")})
+        assert(presentationCounts.value(key)==(kassa?14:2));
+    assert(presentationCounts.value("columnwidths")==(kassa?13:2));
+    int presentationTotal=0;for(auto n:presentationCounts)presentationTotal+=n;
+    std::cout<<"Original field presentation: source="<<(kassa?"Kassa":"Keks")<<"; properties="<<presentationTotal<<"; lookup-fields="<<presentationCounts.value("rowsource")<<"\n";
+    if(!kassa) {
+        auto table=dao->member("TableDefs",{VbaValue::string("33_tbl_ZutatenRezept")}).object;
+        auto fields=table->member("Fields",{}).object;
+        auto missingField=table->member("Fields",{VbaValue::string("Menge (g)")}).object;
+        const auto refuse=[](const auto& operation,int expected){int error=0;try{operation();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+        refuse([&]{missingField->member("Properties",{VbaValue::string("RowSource")});},3270);
+        // Both actual Keks lookup fields expose their original values, also
+        // via a direct Recordset field, without interpreting the SQL.
+        auto records=dao->member("OpenRecordset",{VbaValue::string("33_tbl_ZutatenRezept")}).object;
+        auto field=fields->member("Item",{VbaValue::string("Rezept")}).object;
+        auto property=field->member("Properties",{VbaValue::string("RowSource")}).object;
+        auto rf=records->member("Fields",{VbaValue::string("Rezept")}).object;
+        auto rp=rf->member("Properties",{VbaValue::string("RowSource")}).object;
+        assert(rp->scalarValue().asText()==property->scalarValue().asText());
+        refuse([&]{property->assign("Value",VbaValue::string("SELECT 1"));},383);
+        refuse([&]{field->member("Properties",{}).object->member("Delete",{VbaValue::string("RowSource")});},383);
+        refuse([&]{property->member("Type",{});},3251);
+        records->member("Close",{});
+        refuse([&]{rp->scalarValue();},3420);
+    }
+
     std::cout<<"Original field constraints: source="<<(kassa?"Kassa":"Keks")<<"; required="<<requiredCount<<"; allow-zero-length="<<zeroCount<<"\n";
     if(kassa) {
         QSqlQuery q(db);assert(q.exec("SELECT count(*) FROM Konvertierungsfehler")&&q.next());const auto before=q.value(0).toInt();q.finish();
@@ -166,5 +207,20 @@ void testOriginalTableDefaultsOnly(const QString& mdb) {
             catch(const std::exception& error){rejected=QString::fromUtf8(error.what()).contains("Jet4-Feldeigenschaft-Quellnachweis widerspricht");}
             assert(rejected&&!db.tables().contains("TamperedConstraint"));
         }
+        auto lookupSchema=parseMdbSchema(AccessCatalog(mdb).tableSchema(sourceTable));
+        auto lookupRoot=QJsonDocument::fromJson(lookupSchema.sourceIndexMetadata).object();
+        auto lookupFields=lookupRoot.value("field_properties").toArray();bool lookupChanged=false;
+        for(int i=0;i<lookupFields.size();++i) {
+            auto entry=lookupFields[i].toObject();
+            if(entry.value("name")=="Rezept") {
+                auto p=entry.value("presentation").toObject();assert(p.value("rowsource").isString());
+                p.insert("rowsource","SELECT 1");entry.insert("presentation",p);lookupFields[i]=entry;lookupChanged=true;
+            }
+        }
+        assert(lookupChanged);lookupRoot.insert("field_properties",lookupFields);lookupSchema.sourceIndexMetadata=QJsonDocument(lookupRoot).toJson(QJsonDocument::Compact);
+        bool rejected=false;try{importAccessTable(db,mdb,"TamperedLookup",lookupSchema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);}
+        catch(const std::exception& error){rejected=QString::fromUtf8(error.what()).contains("Jet4-Feldanzeige-Quellnachweis widerspricht");}
+        assert(rejected&&!db.tables().contains("TamperedLookup"));
+
     }
 }

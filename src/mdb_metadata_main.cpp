@@ -12,6 +12,7 @@
 #include <cstring>
 #include <mdbtools.h>
 #include "mdb_attachment_reader.hpp"
+#include "access_field_presentation.hpp"
 
 namespace {
 QString checkedName(const char* name,std::size_t bound) {
@@ -65,6 +66,29 @@ QJsonObject displayProperties(MdbColumn* column,const QString& name,bool jet4,bo
     addBoolean("Required","required","required_absent");
     if(column->col_type==MDB_TEXT || column->col_type==MDB_MEMO)
         addBoolean("AllowZeroLength","allow_zero_length","allow_zero_length_absent");
+    QJsonObject presentation;
+    for(auto it=linaccess::accessFieldPresentationNames().cbegin();it!=linaccess::accessFieldPresentationNames().cend();++it) {
+        const auto canonical=it.value().toLatin1();
+        const auto* raw=mdb_col_get_prop(column,canonical.constData());
+        if(!raw)continue;
+        const auto size=strnlen(raw,65537);
+        if(size>65536)throw 1;
+        const QByteArray bytes(raw,static_cast<qsizetype>(size));
+        const auto key=it.key();
+        if(linaccess::accessFieldPresentationText(key)) {
+            const auto text=QString::fromUtf8(bytes);
+            if(text.toUtf8()!=bytes)throw 1;
+            presentation.insert(key,text);
+        } else if(linaccess::accessFieldPresentationBoolean(key)) {
+            if(bytes!="yes" && bytes!="no")throw 1;
+            presentation.insert(key,bytes=="yes");
+        } else {
+            bool ok=false;const auto n=bytes.toInt(&ok);
+            if(!ok || QByteArray::number(n)!=bytes)throw 1;
+            presentation.insert(key,n);
+        }
+    }
+    properties.insert("presentation",linaccess::checkedAccessFieldPresentation(presentation));
     return properties;
 }
 }

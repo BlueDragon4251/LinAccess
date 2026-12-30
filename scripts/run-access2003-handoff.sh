@@ -61,6 +61,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if re.fullmatch(r'Original omitted-field insert: source=(?:Kassa|Keks); verified defaults=[0-9]+; rollback verified',line):print(line)
     if re.fullmatch(r'Original field constraints: source=(?:Kassa|Keks); required=[0-9]+; allow-zero-length=[0-9]+',line):print(line)
     if line=='Original absent text constraints: two empty strings refused, Null accepted, rollback verified':print(line)
+    if re.fullmatch(r'Original field presentation: source=(?:Kassa|Keks); properties=[0-9]+; lookup-fields=[0-9]+',line):print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY_TABLE_DEFAULTS
@@ -151,6 +152,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if re.fullmatch(r'Original omitted-field insert: source=(?:Kassa|Keks); verified defaults=[0-9]+; rollback verified',line):print(line)
     if re.fullmatch(r'Original field constraints: source=(?:Kassa|Keks); required=[0-9]+; allow-zero-length=[0-9]+',line):print(line)
     if line=='Original absent text constraints: two empty strings refused, Null accepted, rollback verified':print(line)
+    if re.fullmatch(r'Original field presentation: source=(?:Kassa|Keks); properties=[0-9]+; lookup-fields=[0-9]+',line):print(line)
     if re.fullmatch(r'Original open-item DAO form parameter: [0-9]+ actual EAN result sets, projected multiplicity and original SQL matched',line):print(line)
     if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)

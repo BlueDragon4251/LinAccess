@@ -13,6 +13,7 @@
 #include "vba_array.hpp"
 #include "access_autonumber.hpp"
 #include "access_index_metadata.hpp"
+#include "access_field_presentation.hpp"
 #include "access_table_import.hpp"
 #include "vba_qt_value.hpp"
 #include "access_query.hpp"
@@ -574,7 +575,7 @@ QString closedNativeTableDefault(const QString& source,int fieldType) {
     if(stored.metaType().id()==QMetaType::Double||stored.metaType().id()==QMetaType::Float)return QString::number(stored.toDouble(),'g',17);
     return QString::number(stored.toLongLong());
 }
-struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{},sourceDefaultAbsent{},sourceDefaultAbsentCounter{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType;std::optional<int> provenQuerySize;bool provenQueryOrigin{}; };
+struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{},sourceDefaultAbsent{},sourceDefaultAbsentCounter{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType;std::optional<int> provenQuerySize;bool provenQueryOrigin{};std::optional<QJsonObject> sourcePresentation; };
 using TableSchemaReader=std::function<QVector<TableSchemaColumn>()>;
 using NativeFieldSetter=std::function<TableSchemaReader(const QString&,std::string_view,const VbaValue&)>;
 std::shared_ptr<VbaObject> makeNativeFieldProperties(TableSchemaReader reader,QString field,NativeFieldSetter setter={},std::function<VbaValue(std::string_view)> intrinsic={});
@@ -723,6 +724,12 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
                     if(column.sourceDisplayProven) {
                         if(object.contains("source_required")) {const auto value=object.value("source_required");if(!value.isBool() || (value.toBool() && !notNull.value(name))) throw VbaRuntimeError(3251,"DAO: Source Required definition is not enforced");column.required=value.toBool();}
                         if(object.contains("source_allow_zero_length")) {const auto value=object.value("source_allow_zero_length");if(!value.isBool() || (code!=10 && code!=12) || column.type!="TEXT") throw VbaRuntimeError(3251,"DAO: Source AllowZeroLength definition invalid");column.allowZeroLength=value.toBool();}
+                    }
+                    if(object.contains("source_presentation")) {
+                        if(!column.sourceDisplayProven || (origin!="MDBTOOLS_MYSQL" && origin!="MDBTOOLS_ACCESS"))
+                            throw VbaRuntimeError(3251,"DAO: Source presentation property provenance invalid");
+                        try {column.sourcePresentation=checkedAccessFieldPresentation(object.value("source_presentation"));}
+                        catch(const std::exception&) {throw VbaRuntimeError(3251,"DAO: Source presentation property definition invalid");}
                     }
                     if(object.contains("source_default_absent")) {
                         const auto value=object.value("source_default_absent");
@@ -3236,6 +3243,38 @@ public:
     void assign(std::string_view name,const VbaValue& value) override {if(attached_) {attached_->assign(name,value);return;}if(lower(name)!="value") throw VbaRuntimeError(383,"DAO: Property metadata is readonly");value_=nativeTextPropertyValue(key_,value);}
     QString key_,value_;std::shared_ptr<VbaObject> attached_;
 };
+class OriginalPresentationProperty final : public VbaObject {
+public:
+    OriginalPresentationProperty(std::shared_ptr<NativeFieldPropertyState> state,QString key,QJsonValue observed):
+        state_(std::move(state)),key_(std::move(key)),observed_(std::move(observed)) {}
+    std::string_view className() const override {return "Property";}
+    bool isNativeType(std::string_view type) const override {return type=="dao.property";}
+    bool hasScalarDefault() const override {return true;}
+    VbaValue scalarValue() override {return member("Value",{});}
+    VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
+        if(!args.empty())throw VbaRuntimeError(450,"DAO: Property takes no arguments");
+        const auto field=state_->column();
+        if(!field.sourcePresentation || field.sourcePresentation->value(key_)!=observed_)
+            throw VbaRuntimeError(3420,"DAO: Source presentation property no longer matches");
+        const auto key=lower(name);
+        if(key=="name")return VbaValue::string(accessFieldPresentationNames().value(key_).toStdString());
+        if(key=="value") {
+            if(observed_.isString())return VbaValue::string(observed_.toString().toStdString());
+            if(observed_.isBool())return VbaValue::logical(observed_.toBool());
+            return VbaValue::integer(static_cast<std::int16_t>(observed_.toInt()));
+        }
+        // MDBTools supplies values, not the original DAO Property.Type or
+        // Inherited flag. Neither is inferred from the scalar shape.
+        throw VbaRuntimeError(3251,"DAO: Original presentation property metadata not proven");
+    }
+    void assign(std::string_view,const VbaValue&) override {throw VbaRuntimeError(383,"DAO: Original presentation property is readonly");}
+    void assignDefaultMember(const std::vector<VbaValue>& args,const VbaValue&) override {
+        if(!args.empty())throw VbaRuntimeError(450,"DAO: Scalar property takes no indices");
+        throw VbaRuntimeError(383,"DAO: Original presentation property is readonly");
+    }
+private:
+    std::shared_ptr<NativeFieldPropertyState> state_;QString key_;QJsonValue observed_;
+};
 class NativeFieldProperties final : public VbaObject {
 public:
     explicit NativeFieldProperties(std::shared_ptr<NativeFieldPropertyState> state):state_(std::move(state)) {}
@@ -3243,7 +3282,13 @@ public:
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {const auto key=lower(name);if(key=="item") return VbaArgumentSignature{{"Index"},1};if(key=="append") return VbaArgumentSignature{{"Object"},1};if(key=="delete") return VbaArgumentSignature{{"Name"},1};return {};}
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         (void)state_->column();const auto key=lower(name);if(key=="refresh" && args.empty()) return {};if(key=="count") throw VbaRuntimeError(3251,"DAO: Complete Field.Properties catalog is not implemented");
-        if(key=="item" || key=="delete") {if(args.size()!=1) throw VbaRuntimeError(450,"DAO: Properties lookup/delete takes one name");const auto scalar=scalarVbaValue(args[0]);if(scalar.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null property name");if(scalar.kind!=VbaValue::Kind::Text) throw VbaRuntimeError(3251,"DAO: Property ordinal catalog is not implemented");const auto requested=QString::fromStdString(scalar.text).toCaseFolded();if(nativeIntrinsicFieldProperties().contains(requested)) {if(!state_->intrinsic) throw VbaRuntimeError(3251,"DAO: Intrinsic field property context unavailable");(void)state_->intrinsic(requested.toStdString());if(key=="delete") throw VbaRuntimeError(383,"DAO: Built-in field properties cannot be deleted");return VbaValue::reference(std::make_shared<NativeIntrinsicFieldProperty>(state_,requested));}const auto property=nativeTextPropertyKey(requested);if(!state_->value(property)) throw VbaRuntimeError(3270,"DAO: Property not found");if(key=="delete") {state_->store(property,VbaValue{});return {};}auto value=std::make_shared<NativeFieldProperty>(state_,property);value->bindIdentity();return VbaValue::reference(value);}
+        if(key=="item" || key=="delete") {if(args.size()!=1) throw VbaRuntimeError(450,"DAO: Properties lookup/delete takes one name");const auto scalar=scalarVbaValue(args[0]);if(scalar.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null property name");if(scalar.kind!=VbaValue::Kind::Text) throw VbaRuntimeError(3251,"DAO: Property ordinal catalog is not implemented");const auto requested=QString::fromStdString(scalar.text).toCaseFolded();if(accessFieldPresentationNames().contains(requested)) {
+            const auto field=state_->column();
+            if(!field.sourcePresentation)throw VbaRuntimeError(3251,"DAO: Original presentation property not proven");
+            if(!field.sourcePresentation->contains(requested))throw VbaRuntimeError(3270,"DAO: Property not found");
+            if(key=="delete")throw VbaRuntimeError(383,"DAO: Original presentation property is readonly");
+            return VbaValue::reference(std::make_shared<OriginalPresentationProperty>(state_,requested,field.sourcePresentation->value(requested)));
+        }if(nativeIntrinsicFieldProperties().contains(requested)) {if(!state_->intrinsic) throw VbaRuntimeError(3251,"DAO: Intrinsic field property context unavailable");(void)state_->intrinsic(requested.toStdString());if(key=="delete") throw VbaRuntimeError(383,"DAO: Built-in field properties cannot be deleted");return VbaValue::reference(std::make_shared<NativeIntrinsicFieldProperty>(state_,requested));}const auto property=nativeTextPropertyKey(requested);if(!state_->value(property)) throw VbaRuntimeError(3270,"DAO: Property not found");if(key=="delete") {state_->store(property,VbaValue{});return {};}auto value=std::make_shared<NativeFieldProperty>(state_,property);value->bindIdentity();return VbaValue::reference(value);}
         if(key=="append") {if(args.size()!=1 || args[0].kind!=VbaValue::Kind::Object) throw VbaRuntimeError(450,"DAO: Properties.Append requires a created Property");const auto property=std::dynamic_pointer_cast<DetachedTextProperty>(args[0].object);if(!property || property->attached_) throw VbaRuntimeError(3219,"DAO: Created unattached text Property required");if(state_->value(property->key_)) throw VbaRuntimeError(3367,"DAO: Property already exists");auto attached=std::make_shared<NativeFieldProperty>(state_,property->key_);state_->store(property->key_,VbaValue::string(property->value_.toStdString()));property->attached_=attached;try {attached->bindIdentity();}catch(...) {throw DaoStoredSchemaChange("DAO: Property stored; metadata reload failed, reopen the project");}return {};}
         throw VbaRuntimeError(3251,"DAO: Field.Properties operation is not implemented");
     }
