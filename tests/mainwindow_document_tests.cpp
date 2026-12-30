@@ -3551,7 +3551,8 @@ End Sub
     // Import-format SQL source stays immutable while an explicitly independent
     // copy is edited in the real designer and executed from the saved catalog.
     const QString importedName="Archived SQL original",copiedName="Archived SQL editable",runtimeName="Archived SQL runtime";
-    const QByteArray originalSql("SELECT id FROM author_detail ORDER BY id");
+    const QByteArray originalSql("SELECT id FROM author_detail\r\nORDER BY id;");
+    const QString renderedOriginalSql=QString::fromUtf8(originalSql).replace("\r\n","\n");
     const auto importedId=artifact(db,"query",importedName,originalSql);
     assert(check.prepare("UPDATE main._la_access_artifacts SET format='access-query-sql' WHERE id=?"));
     check.addBindValue(importedId);assert(check.exec());check.finish();
@@ -3586,7 +3587,7 @@ End Sub
     QTimer::singleShot(0,&window,[&] {
         auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-query-designer");
         auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");
-        assert(source && source->toPlainText()==QString::fromUtf8(originalSql));
+        assert(source && source->toPlainText()==renderedOriginalSql);
         source->setPlainText(updatedSql);editor->findChild<QPushButton*>("native-query-save")->click();
     });copiedEdit->trigger();
     copiedDefinition=QJsonDocument::fromJson(definition("query",copiedName)).object();
@@ -3600,6 +3601,64 @@ End Sub
         assert(rows->member("RecordCount",{}).asNumber()==(name==copiedName?0:4));rows->member("Close",{});
     }
     assert(window.deleteDatabaseObject(1,copiedName).value("error").toInt()==0 && window.deleteDatabaseObject(1,runtimeName).value("error").toInt()==0);
+    assert(linaccess::findImportedQueryCopy(db,importedName)==importedRevision);
+    // The logical name can also be explicitly edited as a reversible SELECT
+    // overlay; the archived row is still inspectable and unchanged.
+    action(window,"Alle schließen")->trigger();dispose();assert(tabs->count()==0);
+    auto allQueries=host.applicationObject()->member("CurrentData",{}).object->member("AllQueries",{}).object;
+    const auto originalQueryCount=allQueries->member("Count",{}).asNumber();
+    archivedQuery=nullptr;for(QTreeWidgetItemIterator it(explorer);*it;++it)if((*it)->data(0,Qt::UserRole).toString()=="access_artifact"
+        &&(*it)->data(0,Qt::UserRole+1).toInt()==importedId){archivedQuery=*it;break;}
+    assert(archivedQuery);explorer->setCurrentItem(archivedQuery);
+    auto* overlayAction=window.findChild<QAction*>("native-query-edit");
+    auto* restoreAction=window.findChild<QAction*>("native-query-overlay-restore");
+    assert(overlayAction&&restoreAction&&QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection)&&overlayAction->isEnabled());
+    {
+        AccessFormPreview hidden("Overlay guard form",QByteArray("Begin Form\nEnd\n"),{},db,&window);
+        hidden.show();QApplication::processEvents();hidden.hide();
+        assert(AccessFormPreview::projectObjectLoaded(db,linaccess::AccessDocumentKind::Form,"Overlay guard form"));
+        assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection)&&!overlayAction->isEnabled());
+        assert(hidden.close());
+    }
+    assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection)&&overlayAction->isEnabled());
+    // Import and native queries use the same SQL designer. Untouched close
+    // and unchanged save (including CRLF normalized by Qt) keep only the
+    // original archive definition and don't establish a logical override.
+    const auto editorState=[&] {
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        auto* name=editor->findChild<QLineEdit*>("native-query-name");auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");
+        assert(name&&name->isReadOnly()&&name->text()==importedName&&source&&source->toPlainText()==renderedOriginalSql);
+        return editor;
+    };
+    QTimer::singleShot(0,&window,[&]{editorState()->reject();});overlayAction->trigger();
+    assert(definition("query",importedName).isEmpty()&&linaccess::findImportedQueryCopy(db,importedName)==importedRevision);
+    QTimer::singleShot(0,&window,[&]{editorState()->findChild<QPushButton*>("native-query-save")->click();});overlayAction->trigger();
+    assert(definition("query",importedName).isEmpty()&&linaccess::accessQuerySource(db,importedName)==QString::fromUtf8(originalSql));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=editorState();auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");
+        auto* save=editor->findChild<QPushButton*>("native-query-save");
+        source->setPlainText("SELECT id FROM author_detail WHERE id=1");
+        editor->setProperty("la_editor_keep_open",true);save->click();assert(editor->isVisible());
+        assert(linaccess::accessQuerySource(db,importedName)=="SELECT id FROM author_detail WHERE id=1");
+        source->setPlainText(updatedSql);editor->setProperty("la_editor_keep_open",false);save->click();
+    });overlayAction->trigger();
+    const auto activeOverlay=definition("query",importedName);assert(!activeOverlay.isEmpty()&&allQueries->member("Count",{}).asNumber()==originalQueryCount);
+    assert(linaccess::importedQuerySourceRevision(db,importedName)==importedRevision);
+    bool activeOwned=false;assert(linaccess::accessQuerySource(db,importedName,nullptr,&activeOwned)==updatedSql&&activeOwned);
+    auto overlayDef=importedDatabase->member("QueryDefs",{VbaValue::string(importedName.toStdString())}).object;
+    auto overlayRows=overlayDef->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(overlayRows->member("EOF",{}).truthy());overlayRows->member("Close",{});
+    invokeCopy(VbaValue::missing(),"Overlay SQL copy",1,importedName);
+    assert(!QJsonDocument::fromJson(definition("query","Overlay SQL copy")).object().contains("imported_query_overlay"));
+    assert(window.deleteDatabaseObject(1,"Overlay SQL copy").value("error").toInt()==0);
+    find("query",importedName);assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection)&&restoreAction->isEnabled());
+    QTimer::singleShot(0,&window,[&] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box&&box->objectName()=="native-query-overlay-restore-confirm");box->button(QMessageBox::No)->click();});
+    restoreAction->trigger();assert(definition("query",importedName)==activeOverlay);
+    QTimer::singleShot(0,&window,[&] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box&&box->objectName()=="native-query-overlay-restore-confirm");box->button(QMessageBox::Yes)->click();});
+    restoreAction->trigger();
+    assert(definition("query",importedName).isEmpty()&&allQueries->member("Count",{}).asNumber()==originalQueryCount);
+    assert(linaccess::accessQuerySource(db,importedName,nullptr,&activeOwned)==QString::fromUtf8(originalSql)&&!activeOwned);
+    overlayDef.reset();overlayRows.reset();
     assert(linaccess::findImportedQueryCopy(db,importedName)==importedRevision);
     check.prepare("DELETE FROM main._la_access_artifacts WHERE id=?");check.addBindValue(importedId);assert(check.exec());check.finish();
     action(window,"Aktualisieren")->trigger();

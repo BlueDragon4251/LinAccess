@@ -74,6 +74,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original Kassa coin journal report: 7 source rows, 7 PDF pages, 6 date strings and 51 detail/group amount occurrences verified; source unchanged':print(line)
     if line=='Original Kassa saved query copy: exact SQL source, independent native edit, physical result and unchanged archive verified':print(line)
     if line=='Original Kassa copied QueryDef metadata: type, field declarations and implicit parameter verified; edited metadata invalidated':print(line)
+    if line=='Original Kassa logical query overlay: edited aggregate and restored source results verified; archive unchanged':print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY_TABLE_DEFAULTS
@@ -177,6 +178,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original Kassa coin journal report: 7 source rows, 7 PDF pages, 6 date strings and 51 detail/group amount occurrences verified; source unchanged':print(line)
     if line=='Original Kassa saved query copy: exact SQL source, independent native edit, physical result and unchanged archive verified':print(line)
     if line=='Original Kassa copied QueryDef metadata: type, field declarations and implicit parameter verified; edited metadata invalidated':print(line)
+    if line=='Original Kassa logical query overlay: edited aggregate and restored source results verified; archive unchanged':print(line)
     if re.fullmatch(r'Original open-item DAO form parameter: [0-9]+ actual EAN result sets, projected multiplicity and original SQL matched',line):print(line)
     if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)

@@ -6,6 +6,7 @@
 #include <QVariant>
 #include <QVector>
 #include <functional>
+#include <optional>
 
 namespace linaccess {
 // SQLite-backed subset of DAO. Unsupported members throw; original MDBs are
@@ -17,6 +18,13 @@ QString copyNativeTable(QSqlDatabase database,const QString& source,const QStrin
 // Bounded Access 2003 delimited text transfer, shared by VBA/macro/GUI.
 qlonglong nativeTransferText(QSqlDatabase database,const std::vector<VbaValue>& arguments);
 qlonglong nativeTransferDatabase(QSqlDatabase database,const std::vector<VbaValue>& arguments);
+struct ImportedQuerySourceRevision;
+// Explicit, archive-preserving logical-name SELECT overlay. The caller must
+// supply the source captured before editing and the exact prior owned JSON,
+// or no prior JSON when activating for the first time.
+QString storeImportedQueryOverlay(QSqlDatabase database,const ImportedQuerySourceRevision& expected,
+    const QString& sql,const std::optional<QString>& previous={});
+void restoreImportedQueryOverlay(QSqlDatabase database,const QString& name,const QString& expectedDefinition);
 std::shared_ptr<VbaObject> makeDaoDatabase(QSqlDatabase database);
 std::shared_ptr<VbaObject> makeDaoEngine(QSqlDatabase database);
 // Isolated physical one-row DAO edit for a clean direct-table form. It

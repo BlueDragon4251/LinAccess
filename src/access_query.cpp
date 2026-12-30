@@ -3651,6 +3651,46 @@ static QMap<QString,QString> installedViewTypes(QSqlDatabase db,const QString& n
     return types;
 }
 
+std::optional<ImportedQuerySourceRevision> importedQuerySourceRevision(QSqlDatabase db,const QString& name) {
+    QSqlQuery query(db);
+    if(!query.exec("SELECT id,name,status,format,source_sha256,source_bytes FROM main._la_access_artifacts WHERE kind='query'"))
+        throw VbaRuntimeError(3146,"Imported query catalog unavailable");
+    std::optional<ImportedQuerySourceRevision> result;int rows=0;
+    while(query.next()) {
+        if(++rows>1000000) throw VbaRuntimeError(3251,"Imported query catalog limit exceeded");
+        const auto actual=query.value(1).toString();
+        if(actual.compare(name,Qt::CaseInsensitive)!=0)continue;
+        if(result)throw VbaRuntimeError(5,"Imported query name is ambiguous");
+        const auto hash=query.value(4).toString().toLower();
+        const auto bytes=query.value(5).toByteArray();
+        const auto decoded=QString::fromUtf8(bytes);
+        if(query.value(2).toString()!="source_only"||query.value(3).toString()!="access-query-sql"
+                || !QRegularExpression("^[0-9a-f]{64}$").match(hash).hasMatch()
+                || bytes.size()>16*1024*1024||decoded.trimmed().isEmpty()||decoded.contains(QChar::Null)
+                || decoded.toUtf8()!=bytes||decodeVbaSource(bytes)!=decoded)
+            throw VbaRuntimeError(3251,"Imported query has no proven UTF-8 SQL source");
+        result=ImportedQuerySourceRevision{query.value(0).toLongLong(),actual,hash,decoded,
+            QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()};
+    }
+    if(query.lastError().isValid())throw VbaRuntimeError(3146,"Imported query catalog read failed");
+    return result;
+}
+bool matchesImportedQueryOverlay(QSqlDatabase db,const QString& name,const QJsonObject& definition) {
+    const auto marker=definition.value("imported_query_overlay"),sql=definition.value("sql");
+    if(!marker.isObject()||!sql.isString()||sql.toString().trimmed().isEmpty()||sql.toString().contains(QChar::Null))return false;
+    const auto witness=marker.toObject();
+    try {
+        const auto plan=compileAccessQuery(sql.toString());
+        if(plan.daoQueryType!=0||!plan.makeTable.isEmpty()||!plan.parameters.isEmpty()||!plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))return false;
+        const auto original=importedQuerySourceRevision(db,name);
+        return original&&original->name==name&&witness.value("name").toString()==name
+            && witness.value("source_sha256").toString()==original->sourceSha
+            && witness.value("sql_sha256").toString().toLatin1()==original->bytesHash;
+    } catch(const VbaRuntimeError& error) {
+        if(error.number==3146)throw;
+        return false;
+    }
+}
 int installAccessQueryViews(QSqlDatabase db, bool freshConnection) {
     auto* driver = db.driver();
     if(driver->property("la_query_installing_types").isValid())
@@ -3683,10 +3723,17 @@ int installAccessQueryViews(QSqlDatabase db, bool freshConnection) {
             const auto bytes=query.value(1).toByteArray(),encodedName=name.toUtf8();
             revision.addData("owned:"+QByteArray::number(encodedName.size())+':'+encodedName);
             revision.addData(QByteArray::number(bytes.size())+':'+bytes);
-            if(definitions.contains(folded) || ownedNames.contains(folded)) conflicts.insert(folded);
-            ownedNames.insert(folded);
             const auto definition=QJsonDocument::fromJson(bytes);
-            definitions.insert(folded,{name,definition.object().value("sql").toString()});
+            const auto object=definition.object();
+            // The archive remains in the catalogue. Only an explicit native
+            // overlay with a current exact source witness can replace its
+            // logical executable view. A stale marker is not a native query.
+            const bool marked=object.contains("imported_query_overlay");
+            const bool overlay=marked&&matchesImportedQueryOverlay(db,name,object);
+            if(marked)revision.addData(overlay ? "overlay:valid" : "overlay:invalid");
+            if(ownedNames.contains(folded)||(definitions.contains(folded)&&!overlay)||(marked&&!overlay)) conflicts.insert(folded);
+            ownedNames.insert(folded);
+            definitions.insert(folded,{name,object.value("sql").toString()});
         }
         if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Owned query view catalog read failed");
     }
@@ -3869,7 +3916,7 @@ int installAccessQueryViews(QSqlDatabase db, bool freshConnection) {
     return owned.size();
 }
 QString accessQuerySource(QSqlDatabase db, const QString& name,QString* canonical,bool* isOwned,bool allowEmpty) {
-    QSqlQuery query(db); QString imported,owned,importedName,ownedName; bool hasImported=false,hasOwned=false;
+    QSqlQuery query(db); QString imported,owned,importedName,ownedName; QJsonObject ownedDefinition; bool hasImported=false,hasOwned=false;
     query.prepare("SELECT name,source_bytes FROM main._la_access_artifacts WHERE kind='query' AND name=? COLLATE NOCASE ORDER BY id DESC LIMIT 1");
     query.addBindValue(name);
     if(query.exec() && query.next()) { importedName=query.value(0).toString(); imported=decodeVbaSource(query.value(1).toByteArray()); hasImported=true; }
@@ -3886,11 +3933,14 @@ QString accessQuerySource(QSqlDatabase db, const QString& name,QString* canonica
             if(error.error!=QJsonParseError::NoError || !definition.isObject() || !definition.object().value("sql").isString()
                 || (!allowEmpty && definition.object().value("sql").toString().trimmed().isEmpty()))
                 throw VbaRuntimeError(3251,"Owned query definition invalid");
-            owned=definition.object().value("sql").toString(); ownedName=query.value(0).toString(); hasOwned=true;
+            ownedDefinition=definition.object();owned=ownedDefinition.value("sql").toString(); ownedName=query.value(0).toString(); hasOwned=true;
         }
         if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Owned query catalog read failed");
     }
-    if(hasOwned && hasImported) throw VbaRuntimeError(5,"Owned/imported query name conflict");
+    const bool marked=hasOwned&&ownedDefinition.contains("imported_query_overlay");
+    if(marked&&!matchesImportedQueryOverlay(db,ownedName,ownedDefinition))
+        throw VbaRuntimeError(3420,"Imported query overlay source is stale or unproven");
+    if(hasOwned&&hasImported&&!marked)throw VbaRuntimeError(5,"Owned/imported query name conflict");
     if(hasOwned) { if(canonical) *canonical=ownedName; if(isOwned) *isOwned=true; return owned; }
     if(hasImported) { if(canonical) *canonical=importedName; if(isOwned) *isOwned=false; return imported; }
     throw VbaRuntimeError(3265,"DAO: QueryDef not found");

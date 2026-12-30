@@ -17,7 +17,7 @@ struct NativeDependencyView {QVector<NativeDependencyRow> rows;int unexamined{};
 inline NativeDependencyView nativeObjectDependencies(QSqlDatabase db,const QString& selectedKind,const QString& selectedName) {
     if(!db.isOpen() || !QSet<QString>{"table","query","form","report"}.contains(selectedKind)) throw VbaRuntimeError(3251,"Objektabhängigkeiten nicht verfügbar.");
     struct Design {QString kind,name;std::optional<QStringList> sources;};
-    QVector<Design> designs;QMap<QString,QVector<NativeDependencyObject>> names;QSqlQuery query(db);
+    QVector<Design> designs;QMap<QString,QVector<NativeDependencyObject>> names;QSet<QString> activeOverlays;QSqlQuery query(db);
     int count=0;
     const auto addName=[&](const QString& kind,const QString& name) {
         auto& candidates=names[name.toCaseFolded()];for(const auto& item:candidates) if(item.kind==kind && item.name==name) return;
@@ -35,7 +35,12 @@ inline NativeDependencyView nativeObjectDependencies(QSqlDatabase db,const QStri
         const auto kind=query.value(0).toString(),name=query.value(1).toString();if(kind=="query") addName(kind,name);
         const auto document=QJsonDocument::fromJson(query.value(2).toByteArray());std::optional<QStringList> sources;
         if(document.isObject()) {
-            const auto body=document.object();const auto value=body.value(kind=="form" ? "table" : "sql");
+            const auto body=document.object();
+            if(kind=="query"&&body.contains("imported_query_overlay")) {
+                if(!matchesImportedQueryOverlay(db,name,body))throw VbaRuntimeError(3420,"Originalabfrage der Änderungsebene ist nicht mehr nachgewiesen.");
+                activeOverlays.insert(name.toCaseFolded());
+            }
+            const auto value=body.value(kind=="form" ? "table" : "sql");
             if(value.isString()) {
                 const auto source=value.toString();
                 if(kind=="form" && source.trimmed().isEmpty()) sources=QStringList{};
@@ -48,7 +53,7 @@ inline NativeDependencyView nativeObjectDependencies(QSqlDatabase db,const QStri
     }
     if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Entwurfskatalog unvollständig.");query.finish();
     if(!query.exec("SELECT DISTINCT name FROM main._la_access_artifacts WHERE kind='query' ORDER BY name")) throw VbaRuntimeError(3146,"Importkatalog nicht lesbar.");
-    while(query.next()) {if(++count>100000) throw VbaRuntimeError(3035,"Objektkatalog zu groß.");addName("access_query",query.value(0).toString());}
+    while(query.next()) {if(++count>100000) throw VbaRuntimeError(3035,"Objektkatalog zu groß.");const auto name=query.value(0).toString();if(!activeOverlays.contains(name.toCaseFolded()))addName("access_query",name);}
     if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Importkatalog unvollständig.");query.finish();
     NativeDependencyView result;
     const auto append=[&](NativeDependencyRow row) {

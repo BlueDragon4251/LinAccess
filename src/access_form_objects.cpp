@@ -3148,7 +3148,17 @@ public:
             if(query.lastError().isValid()) throw linaccess::VbaRuntimeError(3146,"Project catalog fetch failed");
         }
         for(auto entry=imported.cbegin();entry!=imported.cend();++entry) {
-            if(names.contains(entry.key())) throw linaccess::VbaRuntimeError(5,"Ambiguous native/imported project catalog name");
+            if(names.contains(entry.key())) {
+                if(kind=="query") {
+                    QSqlQuery checkOverlay(database_);checkOverlay.prepare("SELECT definition FROM main._la_objects WHERE kind='query' AND name=?");
+                    checkOverlay.addBindValue(names.value(entry.key()));
+                    if(checkOverlay.exec()&&checkOverlay.next()) {
+                        const auto definition=QJsonDocument::fromJson(checkOverlay.value(0).toByteArray()).object();checkOverlay.finish();
+                        if(linaccess::matchesImportedQueryOverlay(database_,names.value(entry.key()),definition))continue;
+                    }
+                }
+                throw linaccess::VbaRuntimeError(5,"Ambiguous native/imported project catalog name");
+            }
             names.insert(entry.key(),entry.value());
         }
         return names.values();

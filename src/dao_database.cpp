@@ -2622,7 +2622,9 @@ std::optional<OriginalQueryMetadataWitness> copiedQueryMetadataWitness(QSqlDatab
     const auto originalName=provenance.value("name").toString();
     const auto sourceHash=provenance.value("source_sha256").toString();
     const auto sqlHash=provenance.value("sql_sha256").toString().toLatin1();
-    if(originalName.isEmpty()||originalName.compare(name,Qt::CaseInsensitive)==0||
+    const bool overlay=definition.contains("imported_query_overlay");
+    if(originalName.isEmpty()||(!overlay&&originalName.compare(name,Qt::CaseInsensitive)==0)||
+        (overlay&&(originalName!=name||!matchesImportedQueryOverlay(db,name,definition)))||
         !QRegularExpression("^[0-9a-f]{64}$").match(sourceHash).hasMatch()||
         sqlHash!=QCryptographicHash::hash(source.toUtf8(),QCryptographicHash::Sha256).toHex())return {};
     // SQLite NOCASE is narrower than the navigator's Unicode comparison.
@@ -2638,7 +2640,7 @@ std::optional<OriginalQueryMetadataWitness> copiedQueryMetadataWitness(QSqlDatab
     query.finish();
     const auto actual=importedQueryIdentity(db,originalName,source);
     if(!actual||actual->sourceHash!=sourceHash||actual->sqlHash!=sqlHash)return {};
-    try {
+    if(!overlay)try {
         QString canonicalSource;bool ownedSource=false;
         if(accessQuerySource(db,originalName,&canonicalSource,&ownedSource)!=source || ownedSource || canonicalSource!=originalName)return {};
     } catch(const std::exception&) {return {};}
@@ -2783,8 +2785,8 @@ public:
     }
     QueryDefinition(QSqlDatabase db, QString source,QString name={},bool owned=false)
         : db_(std::move(db)), source_(std::move(source)),name_(std::move(name)),owned_(owned),workspace_(workspaceState(db_)) {
-        if(owned_) namedGeneration_=workspace_->queryGenerations.value(name_.toCaseFolded());
-        else if(!name_.isEmpty()) importedIdentity_=importedQueryIdentity(db_,name_,source_);
+        if(!name_.isEmpty()) namedGeneration_=workspace_->queryGenerations.value(name_.toCaseFolded());
+        if(!owned_&&!name_.isEmpty()) importedIdentity_=importedQueryIdentity(db_,name_,source_);
         try {plan_=source_.trimmed().isEmpty()?AccessQueryPlan{}:compileAccessQuery(source_);}
         catch(const std::exception&) {
             // Metadata inspection of a proven original query does not
@@ -2876,7 +2878,14 @@ public:
             const auto previous=query.value(0); const auto document=QJsonDocument::fromJson(previous.toByteArray());
             if(!document.isObject() || document.object().value("sql").toString()!=source_)
                 throw VbaRuntimeError(3197,"DAO: Owned query changed concurrently");
-            auto definition=document.object(); definition.insert("sql",source); query.finish();
+            auto definition=document.object();query.finish();
+            if(definition.contains("imported_query_overlay")) {
+                const auto original=importedQuerySourceRevision(db_,name_);
+                if(!original)throw VbaRuntimeError(3420,"Imported query overlay source is missing");
+                (void)storeImportedQueryOverlay(db_,*original,source,previous.toString());
+                installSource(source,compiled);return;
+            }
+            definition.insert("sql",source);
             query.prepare("UPDATE main._la_objects SET definition=? WHERE kind='query' AND name=? AND definition=?");
             query.addBindValue(QString::fromUtf8(QJsonDocument(definition).toJson(QJsonDocument::Compact)));
             query.addBindValue(name_); query.addBindValue(previous);
@@ -2907,6 +2916,7 @@ public:
         query.prepare("SELECT definition FROM main._la_objects WHERE kind='query' AND name=?");query.addBindValue(name_);
         if(!query.exec()) queryFailure(query);if(!query.next()) throw VbaRuntimeError(3420,"DAO: Owned query was removed");const auto previous=query.value(0);const auto document=QJsonDocument::fromJson(previous.toByteArray());
         if(!document.isObject() || document.object().value("sql").toString()!=source_) throw VbaRuntimeError(3197,"DAO: Owned query changed concurrently");query.finish();
+        if(document.object().contains("imported_query_overlay"))throw VbaRuntimeError(3251,"DAO: Restore an imported query overlay before renaming");
         query.prepare("UPDATE main._la_objects SET name=? WHERE kind='query' AND name=? AND definition=?");query.addBindValue(next);query.addBindValue(name_);query.addBindValue(previous);
         if(!query.exec()) queryFailure(query);if(query.numRowsAffected()!=1) throw VbaRuntimeError(3197,"DAO: Owned query changed concurrently");query.finish();
         renameDatasheetPageCatalog(db_,"query",name_,next);
@@ -2974,7 +2984,7 @@ private:
     }
     void alive() const {
         workspace_->check(); if(closed_) throw VbaRuntimeError(3420,"DAO: QueryDef is closed");
-        if(owned_ && namedGeneration_!=workspace_->queryGenerations.value(name_.toCaseFolded()))
+        if(!name_.isEmpty()&&namedGeneration_!=workspace_->queryGenerations.value(name_.toCaseFolded()))
             throw VbaRuntimeError(3420,"DAO: QueryDef namespace was replaced");
     }
     QString ownedSource() const {
@@ -3241,6 +3251,10 @@ public:
             const auto rollback=qScopeGuard([&] { if(!completed) { query.exec("ROLLBACK TO "+savepoint); query.exec("RELEASE "+savepoint);for(auto it=registry.cbegin();it!=registry.cend();++it) db_.driver()->setProperty(it.key().toUtf8().constData(),it.value()); } });
             QString canonical; bool owned=false; (void)accessQuerySource(db_,text(value.asText()),&canonical,&owned,true);
             if(!owned) throw VbaRuntimeError(3251,"DAO: Imported query deletion requires an archive-preserving overlay");
+            query.prepare("SELECT definition FROM main._la_objects WHERE kind='query' AND name=?");query.addBindValue(canonical);
+            if(!query.exec()||!query.next())throw VbaRuntimeError(3420,"DAO: Owned query disappeared");
+            const auto body=QJsonDocument::fromJson(query.value(0).toByteArray()).object();query.finish();
+            if(body.contains("imported_query_overlay"))throw VbaRuntimeError(3251,"DAO: Use explicit restore of the original query instead of deletion");
             auto& generation=workspace_->queryGenerations[canonical.toCaseFolded()];
             query.prepare("DELETE FROM main._la_objects WHERE kind='query' AND name=?"); query.addBindValue(canonical);
             if(!query.exec()) queryFailure(query);
@@ -3263,8 +3277,8 @@ public:
         } else requested=text(value.asText());
         QString canonical; bool owned=false; const auto source=accessQuerySource(db_,requested,&canonical,&owned,true);
         auto& weak=objects_[canonical.toCaseFolded()]; auto object=weak.lock();
-        if(!object) for(const auto& candidate:objects_) if(auto held=candidate.lock();held && !held->closed_ && held->name_==canonical && held->owned_==owned && (!owned || held->namedGeneration_==workspace_->queryGenerations.value(canonical.toCaseFolded()))) {object=held;weak=held;break;}
-        if(!object || object->name_!=canonical || object->closed_ || (object->owned_ && object->namedGeneration_!=workspace_->queryGenerations.value(canonical.toCaseFolded()))) { object=std::make_shared<QueryDefinition>(db_,source,canonical,owned); weak=object; }
+        if(!object) for(const auto& candidate:objects_) if(auto held=candidate.lock();held && !held->closed_ && held->name_==canonical && held->owned_==owned && held->namedGeneration_==workspace_->queryGenerations.value(canonical.toCaseFolded())) {object=held;weak=held;break;}
+        if(!object||object->name_!=canonical||object->closed_||object->owned_!=owned||object->namedGeneration_!=workspace_->queryGenerations.value(canonical.toCaseFolded())) { object=std::make_shared<QueryDefinition>(db_,source,canonical,owned); weak=object; }
         return VbaValue::reference(object);
     }
     VbaValue item(std::string_view name) override { return member("Item",{VbaValue::string(std::string(name))}); }
@@ -3279,13 +3293,16 @@ private:
         if(query.exec("SELECT name FROM main._la_access_artifacts WHERE kind='query' ORDER BY id"))
             while(query.next()) { const auto name=query.value(0).toString(); entries.insert(name.toCaseFolded(),name); }
         query.finish();
-        if(query.exec("SELECT name FROM main._la_objects WHERE kind='query'")) {
-            int rows=0;
+        if(query.exec("SELECT name,definition FROM main._la_objects WHERE kind='query'")) {
+            int rows=0;QSet<QString> ownedNames;
             while(query.next()) {
                 if(++rows>1000000) throw VbaRuntimeError(3251,"DAO: QueryDefs catalog limit exceeded");
                 const auto name=query.value(0).toString(),folded=name.toCaseFolded();
-                if(entries.contains(folded)) throw VbaRuntimeError(5,"DAO: QueryDef name ambiguous");
-                entries.insert(folded,name);
+                const auto definition=QJsonDocument::fromJson(query.value(1).toByteArray()).object();
+                const bool marked=definition.contains("imported_query_overlay");
+                if(marked&&!matchesImportedQueryOverlay(db_,name,definition))throw VbaRuntimeError(3420,"DAO: Imported query overlay source is stale");
+                if(ownedNames.contains(folded)||(entries.contains(folded)&&!marked))throw VbaRuntimeError(5,"DAO: QueryDef name ambiguous");
+                ownedNames.insert(folded);entries.insert(folded,name);
             }
             if(query.lastError().isValid()) throw VbaRuntimeError(3146,"DAO: QueryDefs catalog read failed");
         }
@@ -7253,6 +7270,101 @@ qlonglong nativeImportXml(QSqlDatabase db,const std::vector<VbaValue>& arguments
         {SqliteExecutionBudget budget(db);for(const auto& row:rows){for(int i=0;i<row.size();++i)insert.bindValue(i,row[i]);if(!insert.exec())queryFailure(insert);insert.finish();}}
         if(!control.exec("RELEASE "+savepoint))queryFailure(control);active=false;counters.complete(true);return rows.size();
     }catch(...){if(active){const bool reverted=control.exec("ROLLBACK TO "+savepoint),released=control.exec("RELEASE "+savepoint);active=false;if(!reverted||!released)throw VbaRuntimeError(3146,"ImportXML rollback failed; reopen project");counters.complete(false);}throw;}
+}
+namespace {
+// The explicit edit/restore path owns a savepoint and the query-view registry
+// together. It never writes the archived QueryDef.
+std::optional<QPair<QString,QString>> ownedOverlayCatalogRow(QSqlDatabase db,const QString& name) {
+    QSqlQuery query(db);if(!query.exec("SELECT name,definition FROM main._la_objects WHERE kind='query'"))queryFailure(query);
+    std::optional<QPair<QString,QString>> result;int rows=0;
+    while(query.next()) {
+        if(++rows>1000000)throw VbaRuntimeError(3251,"DAO: Query catalog limit exceeded");
+        if(query.value(0).toString().compare(name,Qt::CaseInsensitive)!=0)continue;
+        if(result)throw VbaRuntimeError(5,"DAO: Owned query name ambiguous");
+        result=qMakePair(query.value(0).toString(),query.value(1).toString());
+    }
+    if(query.lastError().isValid())queryFailure(query);
+    return result;
+}
+QVariantMap overlayViewRegistry(QSqlDatabase db) {
+    QVariantMap registry;for(const auto* key:WorkspaceState::queryViewProperties)registry.insert(key,db.driver()->property(key));return registry;
+}
+void rollbackOverlayMutation(QSqlDatabase db,QSqlQuery& query,const QString& savepoint,const QVariantMap& registry) {
+    query.finish();query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);
+    for(auto it=registry.cbegin();it!=registry.cend();++it)db.driver()->setProperty(it.key().toUtf8().constData(),it.value());
+}
+}
+QString storeImportedQueryOverlay(QSqlDatabase db,const ImportedQuerySourceRevision& expected,
+                                  const QString& sql,const std::optional<QString>& previous) {
+    const auto plan=compileAccessQuery(sql);
+    if(sql.trimmed().isEmpty()||sql.size()>16*1024*1024||sql.contains(QChar::Null)||plan.daoQueryType!=0||
+       !plan.parameters.isEmpty()||!plan.makeTable.isEmpty()||!plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive))
+        throw VbaRuntimeError(3251,"DAO: Imported query overlay requires supported nonparameterized SELECT SQL");
+    auto workspace=workspaceState(db);workspace->check();
+    if(!connectionUpdatable(db))throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
+    if(!sqlite3_get_autocommit(workspace->connection))throw VbaRuntimeError(3251,"DAO: Complete the current transaction before editing an original query");
+    const auto savepoint="la_query_overlay_"+QUuid::createUuid().toString(QUuid::Id128);
+    const auto registry=overlayViewRegistry(db);QSqlQuery query(db);
+    if(!query.exec("SAVEPOINT "+savepoint))queryFailure(query);
+    bool complete=false;const auto rollback=qScopeGuard([&]{if(!complete)rollbackOverlayMutation(db,query,savepoint,registry);});
+    const auto current=importedQuerySourceRevision(db,expected.name);
+    if(!current||*current!=expected)throw VbaRuntimeError(3420,"DAO: Original query changed before overlay save");
+    if(!query.exec("CREATE TABLE IF NOT EXISTS main._la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"))queryFailure(query);
+    const auto owned=ownedOverlayCatalogRow(db,expected.name);
+    QJsonObject definition;
+    if(previous) {
+        if(!owned||owned->first!=expected.name||owned->second!=*previous)
+            throw VbaRuntimeError(3420,"DAO: Query overlay changed before save");
+        definition=QJsonDocument::fromJson(owned->second.toUtf8()).object();
+        if(!matchesImportedQueryOverlay(db,expected.name,definition))throw VbaRuntimeError(3420,"DAO: Query overlay provenance is stale");
+    }else if(owned)throw VbaRuntimeError(3012,"DAO: Logical query already has an owned definition");
+    else {
+        QString canonical;bool activeOwned=false;
+        if(accessQuerySource(db,expected.name,&canonical,&activeOwned)!=expected.sql||activeOwned||canonical!=expected.name)
+            throw VbaRuntimeError(3420,"DAO: Original query identity is not current");
+    }
+    const QJsonObject provenance{{"name",expected.name},{"source_sha256",expected.sourceSha},{"sql_sha256",QString::fromLatin1(expected.bytesHash)}};
+    if(definition.value("sql").toString()!=sql)definition.remove("visual_query");
+    definition.insert("sql",sql);definition.insert("imported_query_origin",provenance);definition.insert("imported_query_overlay",provenance);
+    const auto encoded=QString::fromUtf8(QJsonDocument(definition).toJson(QJsonDocument::Compact));
+    if(previous) {
+        query.prepare("UPDATE main._la_objects SET definition=? WHERE kind='query' AND name=? AND CAST(definition AS TEXT)=?");
+        query.addBindValue(encoded);query.addBindValue(expected.name);query.addBindValue(*previous);
+    }else {
+        query.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES('query',?,?)");
+        query.addBindValue(expected.name);query.addBindValue(encoded);
+    }
+    if(!query.exec())queryFailure(query);if(query.numRowsAffected()!=1)throw VbaRuntimeError(3420,"DAO: Query overlay save conflict");
+    query.finish();
+    if(installAccessQueryViews(db)<0||!db.driver()->property("la_query_views").toStringList().contains(expected.name))
+        throw VbaRuntimeError(3251,"DAO: Query overlay has no independently installed view");
+    // Schema-only read: reject a cyclic, missing or shadowed replacement
+    // without fetching or evaluating data from the edited query.
+    if(!query.exec("SELECT * FROM temp."+quote(expected.name)+" LIMIT 0")||query.record().count()==0)
+        throw VbaRuntimeError(3251,"DAO: Query overlay view schema unavailable");
+    query.finish();if(!query.exec("RELEASE "+savepoint))queryFailure(query);
+    if(!previous)++workspace->queryGenerations[expected.name.toCaseFolded()];
+    complete=true;return encoded;
+}
+void restoreImportedQueryOverlay(QSqlDatabase db,const QString& name,const QString& expectedDefinition) {
+    auto workspace=workspaceState(db);workspace->check();
+    if(!connectionUpdatable(db))throw VbaRuntimeError(3027,"DAO: Database or object is read-only");
+    if(!sqlite3_get_autocommit(workspace->connection))throw VbaRuntimeError(3251,"DAO: Complete the current transaction before restoring a query");
+    const auto savepoint="la_query_restore_"+QUuid::createUuid().toString(QUuid::Id128);
+    const QVariantMap registry=overlayViewRegistry(db);QSqlQuery query(db);
+    if(!query.exec("SAVEPOINT "+savepoint))queryFailure(query);
+    bool complete=false;const auto rollback=qScopeGuard([&]{if(!complete)rollbackOverlayMutation(db,query,savepoint,registry);});
+    const auto owned=ownedOverlayCatalogRow(db,name);
+    if(!owned||owned->first!=name||owned->second!=expectedDefinition)
+        throw VbaRuntimeError(3420,"DAO: Query overlay changed before restore");
+    if(!matchesImportedQueryOverlay(db,name,QJsonDocument::fromJson(owned->second.toUtf8()).object()))
+        throw VbaRuntimeError(3420,"DAO: Original query cannot be proven for restore");
+    query.prepare("DELETE FROM main._la_objects WHERE kind='query' AND name=? AND CAST(definition AS TEXT)=?");
+    query.addBindValue(name);query.addBindValue(expectedDefinition);
+    if(!query.exec())queryFailure(query);if(query.numRowsAffected()!=1)throw VbaRuntimeError(3420,"DAO: Query overlay restore conflict");
+    query.finish();if(installAccessQueryViews(db)<0)throw VbaRuntimeError(3251,"DAO: Original query views are busy");
+    if(!query.exec("RELEASE "+savepoint))queryFailure(query);
+    ++workspace->queryGenerations[name.toCaseFolded()];complete=true;
 }
 std::shared_ptr<VbaObject> makeDaoDatabase(QSqlDatabase database) {
     return std::make_shared<Database>(std::move(database));

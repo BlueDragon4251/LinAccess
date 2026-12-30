@@ -7,6 +7,7 @@
 #include <QVariant>
 #include <QVector>
 #include <QPair>
+#include <QJsonObject>
 #include <optional>
 
 namespace linaccess {
@@ -159,6 +160,15 @@ QString accessOrderByClause(const QString& orderBy,const QStringList& columns,co
 // same output names may qualify an outer OrderBy field.
 QString accessDirectOrderQualifier(QSqlDatabase db,const QString& source,const QStringList& columns);
 AccessQueryPlan sortAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& source,const QString& orderBy,const QString& directSource={});
+// Exact archive identity, read independently of the active query catalog.
+struct ImportedQuerySourceRevision {
+    qint64 id=0;
+    QString name,sourceSha,sql;
+    QByteArray bytesHash;
+    bool operator==(const ImportedQuerySourceRevision&) const=default;
+};
+std::optional<ImportedQuerySourceRevision> importedQuerySourceRevision(QSqlDatabase db,const QString& name);
+bool matchesImportedQueryOverlay(QSqlDatabase db,const QString& name,const QJsonObject& definition);
 int installAccessQueryViews(QSqlDatabase db, bool freshConnection = false);
 QString accessQuerySource(QSqlDatabase db, const QString& name,QString* canonical=nullptr,bool* owned=nullptr,bool allowEmpty=false);
 // Editable keyed single-table sources. Explicit field projections require an output mapping.

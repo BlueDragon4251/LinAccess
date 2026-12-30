@@ -137,6 +137,14 @@
 #include <stdexcept>
 
 namespace {
+// Include a hidden or subform instance, not only visible top-level windows.
+// The shared query source cannot change while any project document is loaded.
+bool hasLoadedOverlayDocument(const QSqlDatabase& db) {
+    for(auto* widget:QApplication::allWidgets())
+        if(auto* preview=dynamic_cast<AccessFormPreview*>(widget);preview&&
+           AccessFormPreview::projectObjectLoaded(db,preview->documentKind(),preview->documentName()))return true;
+    return false;
+}
 void tagProjectObject(QWidget* widget,QObject* owner,const QSqlDatabase& database,const QString& kind,const QString& name) {
     if(name.isEmpty()) return;
     widget->setProperty("la_project_object_kind",kind);
@@ -590,12 +598,25 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     });
     auto* openQueryDefault=viewMenu->addAction("Abfrage öffnen");openQueryDefault->setObjectName("native-query-open-default");
     auto* editQueryDesign=viewMenu->addAction("Abfrageentwurf bearbeiten...");editQueryDesign->setObjectName("native-query-edit");
-    const auto updateQueryActions=[canOpenQueryResult,openQueryDefault,editQueryDesign] {
-        openQueryDefault->setEnabled(canOpenQueryResult());editQueryDesign->setEnabled(canOpenQueryResult());
+    const auto canEditImportedQuery=[this] {
+        const auto* item=explorer_->currentItem();
+        if(!db_.isOpen()||!item||QApplication::activeModalWidget()||queryExecutionDepth_>0
+                ||property("la_module_project_closing").toBool()||tabs_->count()||hasLoadedOverlayDocument(db_)
+                ||item->data(0,Qt::UserRole).toString()!="access_artifact"||item->data(0,Qt::UserRole+2).toString()!="query")return false;
+        try {
+            const auto original=linaccess::findImportedQueryCopy(db_,item->data(0,Qt::UserRole+3).toString());
+            return original&&original->id==item->data(0,Qt::UserRole+1).toLongLong();
+        }catch(const std::exception&){return false;}
+    };
+    const auto updateQueryActions=[canOpenQueryResult,canEditImportedQuery,openQueryDefault,editQueryDesign] {
+        openQueryDefault->setEnabled(canOpenQueryResult());editQueryDesign->setEnabled(canOpenQueryResult()||canEditImportedQuery());
     };
     updateQueryActions();connect(explorer_,&QTreeWidget::currentItemChanged,this,updateQueryActions);connect(viewMenu,&QMenu::aboutToShow,this,updateQueryActions);
     connect(openQueryDefault,&QAction::triggered,this,[this,canOpenQueryResult] {if(canOpenQueryResult()) openNavigatorQuery(explorer_->currentItem()->text(0));});
-    connect(editQueryDesign,&QAction::triggered,this,[this,canOpenQueryResult] {if(canOpenQueryResult()) editQuery(explorer_->currentItem()->text(0));});
+    connect(editQueryDesign,&QAction::triggered,this,[this,canOpenQueryResult,canEditImportedQuery] {
+        if(canOpenQueryResult())editQuery(explorer_->currentItem()->text(0));
+        else if(canEditImportedQuery())editQuery(explorer_->currentItem()->data(0,Qt::UserRole+3).toString());
+    });
     auto* renameQuery=viewMenu->addAction("Abfrage umbenennen...");renameQuery->setObjectName("native-query-rename");
     connect(renameQuery,&QAction::triggered,this,[this] {
         const auto* item=explorer_->currentItem();if(!item || item->data(0,Qt::UserRole).toString()!="query" || QApplication::activeModalWidget() || !db_.isOpen()) return;const auto oldName=item->text(0);
@@ -703,6 +724,41 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             statusBar()->showMessage(remove ? "Objekt gelöscht: "+name : copy ? "Objekt kopiert: "+target : "Objekt umbenannt: "+target);
         }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
     };
+    // Explicit, reversible edit of the logical imported SELECT. For safety,
+    // close existing data documents before changing a shared query source.
+    const auto overlayReady=[this]{
+        return db_.isOpen()&&!QApplication::activeModalWidget()&&!queryExecutionDepth_
+            && tabs_->count()==0&&!hasLoadedOverlayDocument(db_);
+    };
+    const auto selectedOverlay=[this,overlayReady]()->std::optional<linaccess::NativeDocumentRevision>{
+        const auto* item=explorer_->currentItem();if(!overlayReady()||!item||item->data(0,Qt::UserRole).toString()!="query")return {};
+        try {
+            const auto revision=linaccess::findNativeDocument(db_,"query",item->text(0));
+            if(revision&&linaccess::matchesImportedQueryOverlay(db_,revision->name,QJsonDocument::fromJson(revision->definition.toUtf8()).object()))return revision;
+        }catch(const std::exception&){}
+        return {};
+    };
+    auto* restoreOriginal=viewMenu->addAction("Originalabfrage wiederherstellen...");
+    restoreOriginal->setObjectName("native-query-overlay-restore");
+    const auto updateOverlays=[selectedOverlay,restoreOriginal]{restoreOriginal->setEnabled(selectedOverlay().has_value());};
+    updateOverlays();connect(explorer_,&QTreeWidget::currentItemChanged,this,updateOverlays);connect(viewMenu,&QMenu::aboutToShow,this,updateOverlays);
+    connect(restoreOriginal,&QAction::triggered,this,[this,selectedOverlay,overlayReady] {
+        const auto revision=selectedOverlay();if(!revision)return;
+        const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
+        QMessageBox confirm(QMessageBox::Question,"Originalabfrage wiederherstellen",
+            "Bearbeitete SQL-Änderungsebene für „"+revision->name+"“ verwerfen? Das unveränderte archivierte Original wird wieder aktiv.",QMessageBox::Yes|QMessageBox::No,this);
+        confirm.setObjectName("native-query-overlay-restore-confirm");confirm.setDefaultButton(QMessageBox::No);
+        if(confirm.exec()!=QMessageBox::Yes)return;
+        try {
+            if(!overlayReady()||db_.databaseName()!=identity||property("la_project_generation")!=generation)
+                throw linaccess::VbaRuntimeError(3420,"Projekt oder geöffnete Dokumente haben sich geändert.");
+            linaccess::restoreImportedQueryOverlay(db_,revision->name,revision->definition);
+            refreshExplorer();
+            for(QTreeWidgetItemIterator it(explorer_);*it;++it)if((*it)->data(0,Qt::UserRole).toString()=="access_artifact"
+                &&(*it)->data(0,Qt::UserRole+2).toString()=="query"&&(*it)->data(0,Qt::UserRole+3).toString()==revision->name){explorer_->setCurrentItem(*it);break;}
+            statusBar()->showMessage("Originalabfrage wieder aktiv: "+revision->name);
+        }catch(const std::exception& error){messageError(this,QString::fromUtf8(error.what()));}
+    });
     auto* copyDocument=viewMenu->addAction("Tabelle/Abfrage/Formular/Bericht/Makro kopieren...");copyDocument->setObjectName("native-document-copy");
     auto* renameDocument=viewMenu->addAction("Formular/Bericht/Makro umbenennen...");renameDocument->setObjectName("native-document-rename");
     auto* deleteDocument=viewMenu->addAction("Formular/Bericht löschen...");deleteDocument->setObjectName("native-document-delete");
@@ -2530,7 +2586,7 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
     QMenu menu(this);menu.setObjectName("native-explorer-context");
     auto* open=menu.addAction(kind=="access_artifact" ? "Quellobjekt untersuchen" : "Öffnen");open->setObjectName("navigator-open");
     QAction* design=nullptr;QAction* readOnly=nullptr;
-    if(kind=="query" || kind=="form" || kind=="report") {
+    if(kind=="query" || kind=="form" || kind=="report" || importedQuery) {
         design=menu.addAction("Entwurfsansicht");design->setObjectName("navigator-design");
     }
     if(kind=="query" || importedQuery) {
@@ -2547,6 +2603,7 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
     if(kind=="table" || kind=="query") append("Als HTML, RTF oder XML exportieren...","native-formatted-export");
     if(kind=="macro") append("Makro ausführen","native-macro-run");
     if(importedQuery) append("Bearbeitbare SQL-Kopie erstellen...","native-document-copy");
+    if(kind=="query") append("Originalabfrage wiederherstellen...","native-query-overlay-restore");
     if(kind=="table" || kind=="query" || kind=="form" || kind=="report" || kind=="macro") {
         menu.addSeparator();append("Kopieren...","native-document-copy");
         append("Umbenennen...",kind=="table" ? "native-table-rename" : kind=="query" ? "native-query-rename" : "native-document-rename");
@@ -2560,7 +2617,7 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
     if(!current) return;
     explorer_->setCurrentItem(current);
     if(chosen==open) openExplorerItem(current,0);
-    else if(chosen==design) triggerExplorerAction(kind=="query" ? "native-query-edit" : kind=="form" ? "native-form-edit" : "native-report-edit");
+    else if(chosen==design) triggerExplorerAction((kind=="query"||importedQuery) ? "native-query-edit" : kind=="form" ? "native-form-edit" : "native-report-edit");
     else if(chosen==readOnly) {
         if(!importedQuery) triggerExplorerAction("native-query-open-readonly");
         else try {
@@ -3462,9 +3519,19 @@ void MainWindow::editQuery(const QString& existingName) {
     const QPointer<MainWindow> owner=this;const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
     const auto checkProject=[owner,identity,generation]{if(!owner || !owner->db_.isOpen() || owner->db_.databaseName()!=identity || owner->property("la_project_generation")!=generation)throw linaccess::VbaRuntimeError(3420,"Die Abfrage gehört nicht mehr zum aktuellen Projekt.");};
     QString storedName;QJsonObject old;auto expectedSql=std::make_shared<std::optional<QString>>();
+    auto pendingOriginal=std::make_shared<std::optional<linaccess::ImportedQuerySourceRevision>>();
     if(!existingName.isEmpty()) try {
-        bool owned=false;(void)linaccess::accessQuerySource(db_,existingName,&storedName,&owned,true);
-        if(!owned) throw linaccess::VbaRuntimeError(3251,"Importierte Abfragen bleiben unverändert. Erstelle zuerst über „Objekt kopieren“ eine bearbeitbare SQL-Kopie.");
+        bool owned=false;const auto source=linaccess::accessQuerySource(db_,existingName,&storedName,&owned,true);
+        if(!owned) {
+            const auto* item=explorer_->currentItem();
+            if(!item||item->data(0,Qt::UserRole).toString()!="access_artifact"||item->data(0,Qt::UserRole+2).toString()!="query"
+                    ||item->data(0,Qt::UserRole+3).toString()!=storedName||tabs_->count()||hasLoadedOverlayDocument(db_))
+                throw linaccess::VbaRuntimeError(3251,"Vor der Bearbeitung einer Originalabfrage alle Datenblätter, Formulare und Berichte schließen und die Originalabfrage auswählen.");
+            *pendingOriginal=linaccess::findImportedQueryCopy(db_,storedName);
+            if(!*pendingOriginal||(**pendingOriginal).id!=item->data(0,Qt::UserRole+1).toLongLong()||(**pendingOriginal).sql!=source)
+                throw linaccess::VbaRuntimeError(3420,"Die gewählte Originalabfrage hat sich geändert.");
+            *expectedSql=source;
+        }else {
         if(findOpenQuery(storedName)) {
             const auto closed=closeQueryDocument(1,storedName,0);
             if(const int error=closed.value("error").toInt()) {
@@ -3476,6 +3543,7 @@ void MainWindow::editQuery(const QString& existingName) {
         old=QJsonDocument::fromJson(revision->definition.toUtf8()).object();
         if(!old.value("sql").isString()) throw linaccess::VbaRuntimeError(3251,"Gespeicherte Abfrage ist ungültig.");
         *expectedSql=old.value("sql").toString();
+        }
     }catch(const std::exception& error) {if(owner) messageError(this,QString::fromUtf8(error.what()));return;}
     auto visual=std::make_shared<QJsonObject>(old.value("visual_query").toObject());
     NativeDesignerDialog dialog(this); dialog.setObjectName("native-query-designer");
@@ -3492,6 +3560,7 @@ void MainWindow::editQuery(const QString& existingName) {
     sql->setAccessibleName(sql->placeholderText());
     sql->setMaximumHeight(190);
     if(expectedSql->has_value()) sql->setPlainText(**expectedSql);
+    const auto initialRenderedSql=sql->toPlainText();
     outer->addWidget(sql);
     auto* buttons = new QHBoxLayout();
     auto* design=addButton(buttons,"Entwurf…");design->setObjectName("native-query-design");
@@ -3541,12 +3610,26 @@ void MainWindow::editQuery(const QString& existingName) {
             }
         } catch(const std::exception& error) { feedback->clear(); messageError(&dialog,QString::fromUtf8(error.what())); }
     });
-    connect(save, &QPushButton::clicked, &dialog, [this, name, sql, visual, checkProject, hash, &dialog,old,storedName,expectedSql] {
+    connect(save, &QPushButton::clicked, &dialog, [this, name, sql, visual, checkProject, hash, &dialog,old,storedName,expectedSql,pendingOriginal,initialRenderedSql] {
         try {
-            checkProject();const auto statement=sql->toPlainText();(void)linaccess::compileAccessQuery(statement);
+            checkProject();const auto statement=sql->toPlainText();
             const auto candidate=name->text().trimmed();
             if(candidate.isEmpty() || candidate.size()>64 || !candidate.isValidUtf16() || candidate.contains(QChar::Null) || candidate.contains(QChar(10)) || candidate.contains(QChar(13)))
                 throw linaccess::VbaRuntimeError(5,"Ungültiger Abfragename.");
+            if(*pendingOriginal) {
+                if(candidate!=storedName||tabs_->count()||hasLoadedOverlayDocument(db_))
+                    throw linaccess::VbaRuntimeError(3251,"Vor der Änderung einer Originalabfrage alle anderen Datenblätter, Formulare und Berichte schließen.");
+                const auto current=linaccess::findImportedQueryCopy(db_,storedName);
+                if(!current||*current!=**pendingOriginal)throw linaccess::VbaRuntimeError(3420,"Originalabfrage wurde zwischenzeitlich geändert. Bitte neu öffnen.");
+                // Qt's text editor normalizes CRLF. An unchanged save needs
+                // no native definition and must not replace the exact bytes.
+                if(statement==initialRenderedSql) {completeDesignerSave(dialog,candidate);return;}
+                (void)linaccess::storeImportedQueryOverlay(db_,**pendingOriginal,statement);
+                pendingOriginal->reset();*expectedSql=statement;name->setReadOnly(true);refreshExplorer();
+                for(auto* item:explorer_->findItems(candidate,Qt::MatchExactly|Qt::MatchRecursive,0))if(item->data(0,Qt::UserRole).toString()=="query"){explorer_->setCurrentItem(item);break;}
+                tagProjectObject(&dialog,this,db_,"query",candidate);completeDesignerSave(dialog,candidate);return;
+            }
+            (void)linaccess::compileAccessQuery(statement);
             auto savedName=dialog.property("la_editor_saved_name").toString();if(savedName.isEmpty()) savedName=storedName;
             QJsonObject content=old;const auto revision=linaccess::findNativeDocument(db_,"query",candidate);
             if(expectedSql->has_value()) {
@@ -3557,6 +3640,15 @@ void MainWindow::editQuery(const QString& existingName) {
                 if(revision) throw linaccess::VbaRuntimeError(3012,"Der Abfragename existiert bereits.");
                 for(const auto& table:tableNames()) if(table.compare(candidate,Qt::CaseInsensitive)==0)
                     throw linaccess::VbaRuntimeError(3010,"Der Name gehört bereits zu einer Tabelle.");
+            }
+            if(revision&&content.contains("imported_query_overlay")) {
+                if(tabs_->count()||hasLoadedOverlayDocument(db_))
+                    throw linaccess::VbaRuntimeError(3251,"Vor der Änderung einer Originalabfrage alle Datenblätter, Formulare und Berichte schließen.");
+                const auto original=linaccess::importedQuerySourceRevision(db_,candidate);
+                if(!original)throw linaccess::VbaRuntimeError(3420,"Originalabfrage fehlt.");
+                (void)linaccess::storeImportedQueryOverlay(db_,*original,statement,revision->definition);
+                *expectedSql=statement;name->setText(candidate);name->setReadOnly(true);refreshExplorer();
+                tagProjectObject(&dialog,this,db_,"query",candidate);completeDesignerSave(dialog,candidate);return;
             }
             content.insert("sql",statement);
             if(visual->value("sql_sha256").toString()==hash(statement))content.insert("visual_query",*visual);else content.remove("visual_query");

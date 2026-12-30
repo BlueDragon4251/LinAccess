@@ -23,6 +23,7 @@
 #include <QCoreApplication>
 #include <QSqlQuery>
 #include <QSqlRecord>
+#include <QSqlDriver>
 #include <QSqlError>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -6265,6 +6266,76 @@ End Function
 )VBA";
     for(const auto& probe:std::vector<std::pair<const char*,int>>{{"NativeDaoArrayProbe",60},{"ClosedDaoArrayProbe",3420}}) {const auto result=linaccess::executeVbaProcedure(source,probe.first,host);if(result.status!=linaccess::VbaExecutionStatus::Completed) std::cerr<<"DAO array "<<probe.first<<": "<<result.explanation<<" line "<<result.line<<" error "<<result.errorNumber<<"\n";assert(result.status==linaccess::VbaExecutionStatus::Completed && result.typedReturnValue->number==probe.second);}
 }
+void testImportedQueryOverlay() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());
+    const auto path=directory.filePath("query-overlay.linaccess");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","query-overlay");db.setDatabaseName(path);assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,value INTEGER)"));
+    assert(q.exec("INSERT INTO records VALUES (1,9),(2,8)"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB,source_sha256 TEXT)"));
+    const QString origin(64,'a');const QByteArray source("SELECT id,value FROM records ORDER BY id"),dependent("SELECT id,value FROM OriginalQuery ORDER BY id");
+    for(const auto& entry:QVector<QPair<QString,QByteArray>>{{"OriginalQuery",source},{"DependentQuery",dependent}}) {
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query',?,'source_only','access-query-sql',?,?)"));
+        q.addBindValue(entry.first);q.addBindValue(entry.second);q.addBindValue(origin);assert(q.exec());q.finish();
+    }
+    assert(installAccessQueryViews(db)==2);
+    const auto baseline=importedQuerySourceRevision(db,"OriginalQuery");assert(baseline);
+    auto database=makeDaoDatabase(db),catalog=database->member("QueryDefs",{}).object;
+    const auto get=[&](const char* name){return catalog->item(name).object;};
+    const auto checkRows=[&](const std::shared_ptr<VbaObject>& def,int count,int first) {
+        auto rs=def->member("OpenRecordset",{VbaValue::integer(4)}).object;
+        assert(!rs->member("EOF",{}).truthy()&&rs->item("id").asNumber()==first);
+        rs->member("MoveLast",{});assert(rs->member("RecordCount",{}).asNumber()==count);rs->member("Close",{});
+    };
+    const auto getDefinition=[&] {
+        QSqlQuery read(db);assert(read.exec("SELECT definition FROM main._la_objects WHERE kind='query' AND name='OriginalQuery'"));
+        assert(read.next());return read.value(0).toString();
+    };
+    const auto old=get("OriginalQuery"),dependentHandle=get("DependentQuery");
+    assert(catalog->member("Count",{}).asNumber()==2);checkRows(old,2,1);checkRows(dependentHandle,2,1);
+    const auto reject=[&](const auto& operation,int expected){int error=0;try{operation();}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==expected);};
+    reject([&]{(void)storeImportedQueryOverlay(db,*baseline,"DELETE FROM records");},3251);
+    reject([&]{(void)storeImportedQueryOverlay(db,*baseline,"SELECT * FROM missing_table");},3251);
+    bool activeOwned=false;assert(accessQuerySource(db,"OriginalQuery",nullptr,&activeOwned)==baseline->sql&&!activeOwned);
+    assert(catalog->member("Count",{}).asNumber()==2);checkRows(dependentHandle,2,1);
+    const auto setSourceHash=[&](const QString& hash){
+        assert(q.prepare("UPDATE main._la_access_artifacts SET source_sha256=? WHERE kind='query' AND name='OriginalQuery'"));
+        q.addBindValue(hash);assert(q.exec()&&q.numRowsAffected()==1);q.finish();
+    };
+    setSourceHash(QString(64,'b'));reject([&]{(void)storeImportedQueryOverlay(db,*baseline,"SELECT id,value FROM records WHERE id=2");},3420);setSourceHash(origin);
+    auto encoded=storeImportedQueryOverlay(db,*baseline,"SELECT id,value FROM records WHERE id=2");
+    assert(encoded==getDefinition()&&importedQuerySourceRevision(db,"OriginalQuery")==baseline);
+    assert(catalog->member("Count",{}).asNumber()==2);
+    reject([&]{(void)old->member("SQL",{});},3420);
+    const auto active=get("OriginalQuery");assert(active!=old&&active->member("SQL",{}).asText()=="SELECT id,value FROM records WHERE id=2");
+    checkRows(active,1,2);checkRows(dependentHandle,1,2);
+    // Persisted logical view resolves through a fresh independent project connection.
+    auto reopened=QSqlDatabase::addDatabase("QSQLITE","query-overlay-reopen");reopened.setDatabaseName(path);assert(reopened.open());
+    assert(installAccessQueryViews(reopened,true)==2);
+    auto other=makeDaoDatabase(reopened);checkRows(other->member("QueryDefs",{VbaValue::string("DependentQuery")}).object,1,2);
+    other.reset();reopened.close();
+    reject([&]{active->assign("Name",VbaValue::string("RenamedQuery"));},3251);
+    reject([&]{catalog->member("Delete",{VbaValue::string("OriginalQuery")});},3251);
+    reject([&]{restoreImportedQueryOverlay(db,"OriginalQuery","{}");},3420);
+    reject([&]{active->assign("SQL",VbaValue::string("SELECT * FROM missing_table"));},3251);
+    assert(getDefinition()==encoded);checkRows(dependentHandle,1,2);
+    active->assign("SQL",VbaValue::string("SELECT id,value FROM records WHERE id=1"));
+    const auto edited=getDefinition();assert(edited!=encoded);checkRows(active,1,1);checkRows(dependentHandle,1,1);
+    reject([&]{restoreImportedQueryOverlay(db,"OriginalQuery",encoded);},3420);
+    // An externally changed archive invalidates the logical overlay and its
+    // owned temp view; restoring the verified archive restores its identity.
+    setSourceHash(QString(64,'c'));reject([&]{(void)accessQuerySource(db,"OriginalQuery");},3420);
+    assert(installAccessQueryViews(db)>=0&&!db.driver()->property("la_query_views").toStringList().contains("OriginalQuery"));
+    assert(!q.exec("SELECT * FROM temp.OriginalQuery"));q.finish();setSourceHash(origin);
+    assert(installAccessQueryViews(db)==2);checkRows(dependentHandle,1,1);
+    restoreImportedQueryOverlay(db,"OriginalQuery",edited);
+    reject([&]{(void)active->member("SQL",{});},3420);
+    assert(catalog->member("Count",{}).asNumber()==2);const auto restored=get("OriginalQuery");assert(restored!=active&&restored!=old);
+    checkRows(restored,2,1);checkRows(dependentHandle,2,1);
+    assert(importedQuerySourceRevision(db,"OriginalQuery")==baseline);
+    assert(q.exec("SELECT COUNT(*),SUM(value) FROM records")&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==17);q.finish();
+}
 void testProvenImportedQueryDefType() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","proven-imported-querytype");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
@@ -6491,6 +6562,7 @@ void testProvenImportedQueryDefType() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     testProvenImportedQueryDefType();
+    testImportedQueryOverlay();
     testProjectErrorContexts();
     testNativeDaoArrays();
     testNativeIntrinsicFieldProperties();

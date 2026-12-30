@@ -33,10 +33,17 @@ inline std::optional<NativeDocumentRevision> findNativeDocument(QSqlDatabase db,
     if(!query.exec()) throw VbaRuntimeError(3146,"Archive catalog could not be read");
     while(query.next()) {
         if(++rows>1000000) throw VbaRuntimeError(3251,"Native document catalog limit exceeded");
-        if(query.value(0).toString().compare(name,Qt::CaseInsensitive)==0)
+        if(query.value(0).toString().compare(name,Qt::CaseInsensitive)==0) {
+            if(kind=="query"&&found&&matchesImportedQueryOverlay(db,found->name,QJsonDocument::fromJson(found->definition.toUtf8()).object()))continue;
             throw VbaRuntimeError(3251,"Imported documents cannot be replaced or edited by this native command");
+        }
     }
     if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Archive catalog could not be read completely");
+    if(kind=="query"&&found) {
+        const auto definition=QJsonDocument::fromJson(found->definition.toUtf8()).object();
+        if(definition.contains("imported_query_overlay")&&!matchesImportedQueryOverlay(db,found->name,definition))
+            throw VbaRuntimeError(3420,"Imported query overlay source is stale or unproven");
+    }
     return found;
 }
 
@@ -83,38 +90,14 @@ inline NativeDocumentRevision storeNativeDesign(QSqlDatabase db,const QString& k
 // Access 11 exports preserve QueryDef.SQL as UTF-8 bytes.  A copy becomes
 // an independent native SQL draft, not a replacement for the archived
 // object or a claim that every original QueryDef property is implemented.
-struct ImportedQueryCopyRevision {
-    qint64 id=0;
-    QString name,sourceSha,sql;
-    QByteArray bytesHash;
-    bool operator==(const ImportedQueryCopyRevision&) const = default;
-};
+using ImportedQueryCopyRevision=ImportedQuerySourceRevision;
 inline std::optional<ImportedQueryCopyRevision> findImportedQueryCopy(QSqlDatabase db,const QString& name) {
-    QSqlQuery query(db);
-    if(!query.exec("SELECT id,name,status,format,source_sha256,source_bytes FROM main._la_access_artifacts WHERE kind='query'"))
-        throw VbaRuntimeError(3146,"Imported query catalog unavailable");
-    std::optional<ImportedQueryCopyRevision> result;int rows=0;
-    while(query.next()) {
-        if(++rows>1000000) throw VbaRuntimeError(3251,"Imported query catalog limit exceeded");
-        const auto actual=query.value(1).toString();
-        if(actual.compare(name,Qt::CaseInsensitive)!=0) continue;
-        if(result) throw VbaRuntimeError(5,"Imported query name is ambiguous");
-        const auto hash=query.value(4).toString().toLower();
-        const auto bytes=query.value(5).toByteArray();
-        const auto decoded=QString::fromUtf8(bytes);
-        if(query.value(2).toString()!="source_only" || query.value(3).toString()!="access-query-sql"
-                || !QRegularExpression("^[0-9a-f]{64}$").match(hash).hasMatch()
-                || bytes.size()>16*1024*1024 || decoded.trimmed().isEmpty() || decoded.contains(QChar::Null)
-                || decoded.toUtf8()!=bytes || decodeVbaSource(bytes)!=decoded)
-            throw VbaRuntimeError(3251,"Imported query has no proven UTF-8 SQL source");
-        result=ImportedQueryCopyRevision{query.value(0).toLongLong(),actual,hash,decoded,
-            QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()};
-    }
-    if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Imported query catalog read failed");
-    query.finish();
+    const auto result=importedQuerySourceRevision(db,name);
     if(result) {
         QString canonical;bool owned=false;
-        if(accessQuerySource(db,result->name,&canonical,&owned)!=result->sql || owned || canonical!=result->name)
+        const auto source=accessQuerySource(db,result->name,&canonical,&owned);
+        if(owned&&canonical==result->name)return {}; // Active logical overlay is a native document, not a raw-source copy.
+        if(source!=result->sql||canonical!=result->name)
             throw VbaRuntimeError(3251,"Imported query SQL identity could not be established");
     }
     return result;
@@ -191,7 +174,12 @@ inline QString changeNativeDocument(QSqlDatabase db,const NativeDocumentRevision
         (startup=readNativeStartupForm(db)).form.compare(expected.name,Qt::CaseInsensitive)==0;
     if(copy) {
         query.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES(?,?,?)");
-        query.addBindValue(expected.kind);query.addBindValue(destination);query.addBindValue(expected.definition);
+        query.addBindValue(expected.kind);query.addBindValue(destination);
+        auto copied=definition.object();
+        if(expected.kind=="query"&&copied.contains("imported_query_overlay")) {
+            copied.remove("imported_query_overlay");
+            query.addBindValue(QString::fromUtf8(QJsonDocument(copied).toJson(QJsonDocument::Compact)));
+        }else query.addBindValue(expected.definition);
     } else {
         if(remove) query.prepare("DELETE FROM main._la_objects WHERE kind=? AND name=? AND CAST(definition AS TEXT)=?");
         else {query.prepare("UPDATE main._la_objects SET name=? WHERE kind=? AND name=? AND CAST(definition AS TEXT)=?");query.addBindValue(destination);}

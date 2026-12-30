@@ -1766,6 +1766,18 @@ void verifyOriginalImportedQueryCopy(QSqlDatabase db) {
     std::cout<<"Original Kassa copied QueryDef metadata: type, field declarations and implicit parameter verified; edited metadata invalidated\n";
     assert(findImportedQueryCopy(db,name)==revision && execute(name).rows==original.rows);
     std::cout<<"Original Kassa saved query copy: exact SQL source, independent native edit, physical result and unchanged archive verified\n";
+    // A logical-name override is a separate explicit operation on this disposable
+    // copy. No missing table is synthesized; verify the original query returns
+    // the same real aggregate again after restoring the archived SQL.
+    const auto logical=importedQuerySourceRevision(db,name);assert(logical&&*logical==*revision);
+    const auto edited=storeImportedQueryOverlay(db,*logical,"SELECT Count(*) AS MaxvonReNr FROM tblRechnungskopf");
+    bool currentOwned=false;assert(accessQuerySource(db,name,nullptr,&currentOwned)=="SELECT Count(*) AS MaxvonReNr FROM tblRechnungskopf"&&currentOwned);
+    const auto overlayResult=execute(name);assert(overlayResult.rows.size()==1&&overlayResult.rows[0][0].toLongLong()==count);
+    assert(importedQuerySourceRevision(db,name)==logical);
+    restoreImportedQueryOverlay(db,name,edited);
+    assert(accessQuerySource(db,name,nullptr,&currentOwned)==logical->sql&&!currentOwned&&execute(name).rows==original.rows);
+    assert(importedQuerySourceRevision(db,name)==logical);
+    std::cout<<"Original Kassa logical query overlay: edited aggregate and restored source results verified; archive unchanged\n";
 }
 
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
