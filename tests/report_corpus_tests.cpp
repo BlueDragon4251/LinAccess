@@ -1701,6 +1701,59 @@ void verifyOriginalCoinReport(QSqlDatabase db) {
         assert(actual>=it.value());occurrences+=it.value();
     }
     assert(amountTextCount.size()==44&&occurrences==51);
+    // The global token check alone would miss misplaced or repeated sums.
+    // The exact BreakLevel metadata sorts both physical fields descending;
+    // each inner group is a single row, the page break is on the outer footer.
+    // Independently calculate both group levels in physical SQLite ticks
+    // and match each summary band on its expected PDF page.
+    QMap<qlonglong,QVariantList> outerTotals;
+    QMap<QPair<qlonglong,QString>,QVariantList> innerTotals;
+    assert(q.exec("SELECT [MüLiID],SUM(ISTGeld),SUM(SOLLGeld),SUM(KassaDifferenz) FROM [tblMünzlisteJournal] GROUP BY [MüLiID]"));
+    while(q.next())outerTotals.insert(q.value(0).toLongLong(),{q.value(1),q.value(2),q.value(3)});
+    assert(!q.lastError().isValid());q.finish();
+    assert(q.exec("SELECT [MüLiID],Tagesdatum,SUM(ISTGeld),SUM(SOLLGeld),SUM(KassaDifferenz) FROM [tblMünzlisteJournal] GROUP BY [MüLiID],Tagesdatum"));
+    while(q.next())innerTotals.insert({q.value(0).toLongLong(),q.value(1).toString()},{q.value(2),q.value(3),q.value(4)});
+    assert(!q.lastError().isValid());q.finish();
+    struct JournalPage {qlonglong id;QString date;QVariantList amounts;};
+    QVector<JournalPage> journal;
+    assert(q.exec("SELECT [MüLiID],Tagesdatum,ISTGeld,SOLLGeld,KassaDifferenz FROM [tblMünzlisteJournal] ORDER BY [MüLiID] DESC,Tagesdatum DESC"));
+    while(q.next())journal.append({q.value(0).toLongLong(),q.value(1).toString(),{q.value(2),q.value(3),q.value(4)}});
+    assert(!q.lastError().isValid());q.finish();
+    QStringList pageText;for(const auto& page:text.split(QChar(12)))if(!page.trimmed().isEmpty())pageText.append(page);
+    assert(journal.size()==7&&innerTotals.size()==7&&outerTotals.size()==5&&pageText.size()==journal.size());
+    const auto formattedSum=[&](const QVariant& value){return QString::fromStdString(formatAccessValue(qtFieldValue(value,"CURRENCY_TICKS"),sumFormat.toStdString(),true).asText()).normalized(QString::NormalizationForm_KC).simplified();};
+    int innerBands=0,outerBands=0,bandAmounts=0,detailAmounts=0;
+    for(int i=0;i<journal.size();++i) {
+        const auto row=journal[i];const auto page=pageText[i];const auto lines=page.split(QChar(10));
+        const bool closesOuter=i+1==journal.size()||journal[i+1].id!=row.id;
+        QVector<int> anchors;for(int j=0;j<lines.size();++j)if(lines[j].contains("Zusammenfassung für"))anchors.append(j);
+        assert(anchors.size()==(closesOuter?2:1));
+        assert(lines[anchors[0]].simplified().contains("'Tagesdatum' = "+row.date+" ("));
+        if(closesOuter)assert(lines[anchors[1]].simplified().contains("'MüLiID' = "+QString::number(row.id)+" ("));
+        const auto verifyBand=[&](int anchor,int stop,const QVariantList& values) {
+            assert(values.size()==3);QString sumLine;int sumLines=0;QMap<QString,int> wanted;int amountCount=0;
+            for(const auto& value:values)if(!value.isNull()){++wanted[formattedSum(value)];++amountCount;}
+            for(int j=anchor+1;j<stop;++j)if(lines[j].simplified().startsWith("Summe")){sumLine=lines[j].simplified();++sumLines;}
+            assert(sumLines==1&&sumLine.count(QChar(0x20ac))==amountCount);
+            for(auto it=wanted.cbegin();it!=wanted.cend();++it) {
+                const QRegularExpression token("(?<![0-9.,+-])"+QRegularExpression::escape(it.key())+"(?![0-9.,])");
+                auto matches=token.globalMatch(sumLine);int seen=0;while(matches.hasNext()){matches.next();++seen;}assert(seen==it.value());
+            }
+            bandAmounts+=amountCount;
+        };
+        verifyBand(anchors[0],closesOuter?anchors[1]:lines.size(),innerTotals.value({row.id,row.date}));++innerBands;
+        if(closesOuter){verifyBand(anchors[1],lines.size(),outerTotals.value(row.id));++outerBands;}
+        const auto details=lines.mid(0,anchors[0]).join(QChar(10));
+        assert(details.contains(row.date));
+        QMap<QString,int> detailExpected;
+        for(const auto& value:row.amounts)if(!value.isNull())++detailExpected[qtFieldText(value,"CURRENCY_TICKS")];
+        for(auto it=detailExpected.cbegin();it!=detailExpected.cend();++it) {
+            const QRegularExpression token("(?<![0-9.,+-])"+QRegularExpression::escape(it.key())+"(?![0-9.,])");
+            auto matches=token.globalMatch(details);int seen=0;while(matches.hasNext()){matches.next();++seen;}assert(seen>=it.value());detailAmounts+=it.value();
+        }
+    }
+    assert(innerBands==7&&outerBands==5&&detailAmounts==19&&bandAmounts==32);
+    std::cout<<"Original Kassa coin journal report: 12 exact footer bands and 32 group amounts on their expected pages; 19 detail amount occurrences verified\n";
     assert(report.close());assert(q.exec("SELECT [MüLiID],Tagesdatum,ISTGeld,SOLLGeld,KassaDifferenz FROM [tblMünzlisteJournal]"));QMap<QByteArray,int> after;while(q.next()){QVariantList row;for(int i=0;i<5;++i)row.append(q.value(i));++after[witness(row)];}assert(!q.lastError().isValid()&&before==after);q.finish();assert(tableDigest()==fullBefore);
     std::cout<<"Original Kassa coin journal report: 7 source rows, 7 PDF pages, 6 date strings and 51 detail/group amount occurrences verified; source unchanged\n";
 }

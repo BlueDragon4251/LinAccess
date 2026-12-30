@@ -133,3 +133,20 @@ proof, not a Windows Access 2003 pixel comparison. Three other original
 daily reports have unavailable group metadata and continue to refuse
 output; BON/A4 still have the separate missing lookup source. The fixed
 catalogue and existing test count are unchanged.
+
+The original coin-journal regression additionally splits the seven-page
+native PDF by page. Independently query the physical rows in the original
+ID/date descending order, and SQL SUM of the exact Currency ticks for
+both original group levels. Each page must contain its own date and
+expected inner summary anchor; only the last page of each outer ID may
+contain the corresponding outer summary. Match the exact currency-token
+multiplicities and currency-symbol count on the appropriate summary's
+Summe line, separately for all seven inner and five outer bands. The
+19 detail amount occurrences must appear before the first summary on
+that page. This preserves the global 51-occurrence check, but no longer
+allows moving a group's amount to another page or counting an unrelated
+detail value as the footer sum. Exact-source handoff verification passes
+for all twelve bands and 32 footer amounts; the source remains unchanged.
+This is a native text/band result, not a Windows printer-coordinate
+comparison or proof that the three unavailable day-report group metadata
+receipts are known.
