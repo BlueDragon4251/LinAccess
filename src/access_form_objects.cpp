@@ -1602,6 +1602,29 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
         if(preview.currentRecordIndex_<1) throw linaccess::VbaRuntimeError(3021,"Form recordset has no current stored record");
         snapshot->assign("Bookmark",linaccess::daoBookmarkAt(snapshot,preview.currentRecordIndex_-1));
     }
+    class LiveMetadata final : public linaccess::VbaObject,private PreviewObjectBase {
+        std::shared_ptr<linaccess::VbaObject> snapshot_,metadata_;
+    public:
+        LiveMetadata(AccessFormPreview& preview,std::shared_ptr<linaccess::VbaObject> snapshot,std::shared_ptr<linaccess::VbaObject> metadata)
+            :PreviewObjectBase(preview),snapshot_(std::move(snapshot)),metadata_(std::move(metadata)) {}
+        std::string_view className() const override{return metadata_->className();}
+        bool isNativeType(std::string_view type) const override{return metadata_->isNativeType(type);}
+        bool hasScalarDefault() const override{return metadata_->hasScalarDefault();}
+        std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view name) const override{return metadata_->argumentSignature(name);}
+        linaccess::VbaValue scalarValue() override {requireSnapshot(checked(),snapshot_);auto value=metadata_->scalarValue();requireSnapshot(checked(),snapshot_);return value;}
+        linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
+            requireSnapshot(checked(),snapshot_);const auto key=text(name).toCaseFolded();
+            if(key=="append"||key=="delete")throw linaccess::VbaRuntimeError(383,"Form field properties are read-only");
+            auto value=metadata_->member(name,args);requireSnapshot(checked(),snapshot_);
+            if(value.kind==linaccess::VbaValue::Kind::Object&&value.object)return linaccess::VbaValue::reference(std::make_shared<LiveMetadata>(checked(),snapshot_,value.object));
+            return value;
+        }
+        linaccess::VbaValue item(std::string_view name) override{return member("Item",{linaccess::VbaValue::string(std::string(name))});}
+        void assign(std::string_view,const linaccess::VbaValue&) override{requireSnapshot(checked(),snapshot_);throw linaccess::VbaRuntimeError(383,"Form field properties are read-only");}
+        void assignDefaultMember(const std::vector<linaccess::VbaValue>&,const linaccess::VbaValue& value) override{assign("Value",value);}
+        void assignIndexedMember(std::string_view,const std::vector<linaccess::VbaValue>&,const linaccess::VbaValue& value) override{assign("Value",value);}
+        std::vector<linaccess::VbaValue> enumerate() override{requireSnapshot(checked(),snapshot_);throw linaccess::VbaRuntimeError(3251,"Complete Field.Properties enumeration is not implemented");}
+    };
     class LiveField final : public linaccess::VbaObject,private PreviewObjectBase {
         std::shared_ptr<linaccess::VbaObject> snapshot_,field_;
     public:
@@ -1618,6 +1641,12 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
             auto& preview=checked();requireSnapshot(preview,snapshot_);
             const auto key=text(name).toCaseFolded();
             auto scalars=arguments;
+            if(key=="properties") {
+                const auto properties=field_->member(name,arguments);
+                requireSnapshot(checked(),snapshot_);
+                if(properties.kind!=linaccess::VbaValue::Kind::Object||!properties.object)throw linaccess::VbaRuntimeError(3251,"Field properties unavailable");
+                return linaccess::VbaValue::reference(std::make_shared<LiveMetadata>(checked(),snapshot_,properties.object));
+            }
             if(key=="appendchunk") {
                 if(scalars.size()!=1)throw linaccess::VbaRuntimeError(450,"AppendChunk requires Val");
                 if(!preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(3251,"Form Recordset.Edit or AddNew required before AppendChunk");

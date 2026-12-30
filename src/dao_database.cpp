@@ -1049,6 +1049,7 @@ struct RecordsetData {
     quint64 rollbackRevision{},fieldRevision{};
     QStringList columns;
     QVector<QPair<QString,QString>> fieldOrigins;
+    QVector<TableSchemaColumn> frozenPropertyColumns;
     QString rowIdentity{"rowid"};
     std::optional<NativeRecordsetIndex> selectedIndex;
     QMap<QString,QString> types;
@@ -1176,6 +1177,8 @@ public:
                     if(!field.nativeAttributes&&!QSet<int>{1,2,3,4,5,6,7,8,10,11,12,15,20}.contains(field.sourceType))continue;
                     const auto key=data_->columns[i].toCaseFolded();
                     data_->fieldOrigins[i]={physicalMetadataSource,field.name};
+                    auto properties=field;properties.name=data_->columns[i];properties.fieldOrigin=data_->fieldOrigins[i];
+                    data_->frozenPropertyColumns.append(std::move(properties));
                     data_->daoTypes.insert(key,field.sourceType);
                     const auto size=field.sourceType==20?-1:field.sourceType==10?(field.sourceSize>0?field.sourceSize:-1):static_cast<int>(fixedDaoFieldSize(field.sourceType).number);
                     data_->definitionSizes.insert(key,size);
@@ -1812,7 +1815,14 @@ public:
         (void)fieldType(name);const auto& properties=allowZeroLength ? data_->allowZeroLengthFields : data_->requiredFields;const auto key=name.toCaseFolded();
         if(!properties.contains(key)) throw VbaRuntimeError(3251,"DAO: Recordset field property has no proven native declaration");return VbaValue::logical(properties.value(key));
     }
-    QVector<TableSchemaColumn> propertySchema() const {checkTransaction();if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");if(!table_) throw VbaRuntimeError(3251,"DAO: Query field properties are not proven");auto schema=readTableSchemaColumns(db_,source_);if(!queryBased_) return schema;QVector<TableSchemaColumn> selected;
+    bool frozenProperties() const {return frozen_;}
+    QVector<TableSchemaColumn> propertySchema() const {checkTransaction();if(closed_) throw VbaRuntimeError(3420,"DAO: Recordset is closed");
+        if(frozen_) {
+            if(data_->frozenPropertyColumns.isEmpty())throw VbaRuntimeError(3251,"DAO: Form snapshot field properties are not proven");
+            for(const auto& field:data_->frozenPropertyColumns)if(data_->types.value(field.name.toCaseFolded())!=field.type)throw VbaRuntimeError(3420,"DAO: Form snapshot field type changed");
+            return data_->frozenPropertyColumns;
+        }
+        if(!table_) throw VbaRuntimeError(3251,"DAO: Query field properties are not proven");auto schema=readTableSchemaColumns(db_,source_);if(!queryBased_) return schema;QVector<TableSchemaColumn> selected;
         for(int i=0;i<queryProjection_.size();++i) for(auto field:schema) if(field.name.compare(queryProjection_[i],Qt::CaseInsensitive)==0) {field.fieldOrigin={source_,field.name};field.name=queryOutputNames_[i];selected.append(std::move(field));break;}return selected;}
     VbaValue schemaFieldValidation(const QString& name,bool message) const {
         (void)fieldType(name);const auto& properties=message ? data_->validationTexts : data_->validationRules;const auto key=name.toCaseFolded();if(!properties.contains(key)) throw VbaRuntimeError(3251,"DAO: Recordset validation metadata has no proven native declaration");return VbaValue::string(properties.value(key).toStdString());
@@ -2472,7 +2482,11 @@ VbaValue fieldCollection(std::shared_ptr<Recordset> owner) {
 }
 
 VbaValue Field::member(std::string_view name, const std::vector<VbaValue>& args) {
-    if(lower(name)=="properties") {const auto field=std::make_shared<Field>(owner_,name_);auto properties=makeNativeFieldProperties([owner=owner_] {return owner->propertySchema();},name_,{},[field](std::string_view key) {return field->member(key,{});});if(args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)) return VbaValue::reference(properties);return properties->member("Item",args);}
+    if(lower(name)=="properties") {const auto field=std::make_shared<Field>(owner_,name_);auto properties=makeNativeFieldProperties([owner=owner_] {return owner->propertySchema();},name_,{},[field,owner=owner_](std::string_view key) {
+        // The snapshot may also back a live editable form facade. It
+        // does not describe the current transient editor's writable state.
+        if(owner->frozenProperties()&&lower(key)=="dataupdatable")throw VbaRuntimeError(3251,"DAO: Live editor state is not captured field metadata");
+        return field->member(key,{});});if(args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)) return VbaValue::reference(properties);return properties->member("Item",args);}
     if(lower(name)=="appendchunk") {
         if(args.size()!=1) throw VbaRuntimeError(450,"Field.AppendChunk requires Val");
         owner_->appendBinaryChunk(name_,args[0]); return {};

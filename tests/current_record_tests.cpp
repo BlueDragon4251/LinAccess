@@ -1001,6 +1001,9 @@ End Sub
     fullClone->member("Close",{});clone->member("Close",{});assert(form.close());
     // The projected Text alias qty deliberately shadows a different
     // hidden physical numeric field used by the typed query parameter.
+    auto storedLabel=table->member("Fields",{VbaValue::string("label")}).object;
+    auto caption=dao->member("CreateProperty",{VbaValue::string("Caption"),VbaValue::integer(10),VbaValue::string("Original label caption")}).object;
+    storedLabel->member("Properties",{}).object->member("Append",{VbaValue::reference(caption)});
     const QString aliasSql="PARAMETERS minimum Long; SELECT label AS [qty],id AS [Key] FROM query_full_rows WHERE qty>=minimum ORDER BY query_full_rows.qty DESC";
     const auto aliasPacket=nativeStoredForm("Native alias metadata",QJsonObject{{"table",aliasSql},{"fields",QJsonArray{"qty","Key"}},{"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);
     const auto aliasPlan=compileAccessQuery(aliasSql);NativeDocumentParameters params{aliasPlan.source,{{"minimum",2}}};
@@ -1012,6 +1015,7 @@ If f.Name<>"qty" Or f.SourceField<>"label" Then Err.Raise 5
 If f.SourceTable<>"query_full_rows" Or f.Type<>dbText Or f.Size<>20 Then Err.Raise 5
 If Not f.Required Or f.AllowZeroLength Then Err.Raise 5
 If f.ValidationRule<>"Like ""*""" Or f.ValidationText<>"Label rule" Then Err.Raise 5
+If f.Properties("Caption").Value<>"Original label caption" Then Err.Raise 5
 End Sub
 )VBA";
     AccessFormPreview alias(aliasPacket.name,aliasPacket.layout,aliasCode,db,nullptr,false,{}, {},0,-1,{},params);alias.show();QApplication::processEvents();
@@ -1026,11 +1030,20 @@ End Sub
     }
     const auto metadataResult=alias.executeProcedure("ReadAliasMetadata",none);assert(metadataResult.status==VbaExecutionStatus::Completed);
     auto previousField=aliasLive->member("Fields",{VbaValue::string("qty")}).object;
+    auto previousProperties=previousField->member("Properties",{}).object;
+    auto previousCaption=previousProperties->member("Item",{VbaValue::string("Caption")}).object;
+    auto clonedCaption=aliasClone->member("Fields",{VbaValue::string("qty")}).object->member("Properties",{VbaValue::string("Caption")}).object;
+    assert(previousCaption->scalarValue().asText()=="Original label caption"&&clonedCaption->scalarValue().asText()=="Original label caption");
+    error(383,[&]{previousCaption->assign("Value",VbaValue::string("not stored"));});error(3251,[&]{previousProperties->member("Count",{});});
     table->member("Fields",{VbaValue::string("label")}).object->assign("ValidationText",VbaValue::string("New label rule"));
+    table->member("Fields",{VbaValue::string("label")}).object->member("Properties",{VbaValue::string("Caption")}).object->assign("Value",VbaValue::string("New label caption"));
     aliasRoot->member("Requery",{});error(3420,[&]{previousField->member("ValidationText",{});});
+    error(3420,[&]{previousCaption->scalarValue();});error(3420,[&]{previousProperties->member("Item",{VbaValue::string("Caption")});});
+    auto newCaption=aliasLive->member("Fields",{VbaValue::string("qty")}).object->member("Properties",{VbaValue::string("Caption")}).object;
+    assert(newCaption->scalarValue().asText()=="New label caption"&&clonedCaption->scalarValue().asText()=="Original label caption");
     assert(aliasLive->member("Fields",{VbaValue::string("qty")}).object->member("ValidationText",{}).asText()=="New label rule");
     assert(aliasClone->member("Fields",{VbaValue::string("qty")}).object->member("ValidationText",{}).asText()=="Label rule");
-    aliasClone->member("Close",{});assert(alias.close());peer.close();db.close();
+    aliasClone->member("Close",{});error(3420,[&]{clonedCaption->scalarValue();});assert(alias.close());error(2450,[&]{newCaption->scalarValue();});peer.close();db.close();
 }
 
 static void testNativeLinkedDaoRecordsetEdit() {

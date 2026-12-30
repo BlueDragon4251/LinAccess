@@ -107,3 +107,29 @@ normalization and transaction rollback still pass. The local desktop,
 DAO, core, format and table-import tests pass (5/5, 72.41 seconds).
 The fixed catalogue remains unchanged; no new CTest or full Access
 2003 parity claim.
+
+## Named read-only snapshot Field.Properties
+
+For a proven mapped physical field, named display and presentation properties
+are captured with the same snapshot as the field declarations. The field
+does not acquire a mutable TableDef; the original/native captured property
+identity and supported metadata remain read-only. Complete enumeration and
+Count are still explicitly unsupported, as is inferring transient live
+editor DataUpdatable through the captured collection (use the actual Field
+member for that state). Generic snapshots without declaration proof refuse
+Properties; unknown metadata and unproven original inheritance/Type flags
+are not synthesized. A changed visible type invalidates captured properties.
+
+A live form's Properties collection and returned Property objects also
+check the owning form and snapshot on every operation. Requery invalidates
+held live objects (3420); a separate clone retains its captured caption and
+old snapshot independently and rejects access after its own Close. Closing
+the form invalidates the live property (2450). A real parameterized native
+alias regression executes VBA Properties("Caption").Value, preserving the
+physical field caption rather than the similarly named hidden field, with
+actual table caption changes, read-only refusal and old/new snapshot tests.
+Both pinned original source inventories independently verify all 472 known
+presentation properties through frozen and clone Fields, with actual
+original values and rejected writes. Local exact-source tests, focused
+native query lifecycle test and five existing local regressions pass
+(79.22 seconds for the latter). No new catalog or CTest count.

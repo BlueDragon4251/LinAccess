@@ -306,6 +306,11 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
                 auto property=field->member("Properties",{VbaValue::string(it.value().toStdString())}).object;
                 assert(property->member("Name",{}).asText()==it.value().toStdString());
                 const auto value=property->member("Value",{});
+                auto captured=held->member("Properties",{VbaValue::string(it.value().toStdString())}).object;
+                auto cloned=independent->member("Properties",{VbaValue::string(it.value().toStdString())}).object;
+                assert(captured->member("Name",{}).asText()==it.value().toStdString());
+                assert(equalDefault(captured->scalarValue(),value)&&equalDefault(cloned->scalarValue(),value));
+                int readonly=0;try{captured->assign("Value",value);}catch(const VbaRuntimeError& error){readonly=error.number;}assert(readonly==383);
                 const auto expected=p.value("value");
                 if(accessFieldPresentationText(it.key()))assert(value.kind==VbaValue::Kind::Text&&value.asText()==expected.toString().toStdString());
                 else if(accessFieldPresentationBoolean(it.key()))assert(value.kind==VbaValue::Kind::Boolean&&value.truthy()==(expected.isBool()?expected.toBool():expected=="True"));
