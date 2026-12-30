@@ -219,3 +219,10 @@ retains its underlying empty/Null representation. Formatted table
 display and print-value retrieval can read the descriptive literal.
 No unsupported format is substituted and no database field is altered
 merely because a format label is displayed.
+
+Native report PDF and table datasheet PDF rendering now have an actual
+output regression for an explicit numeric Null literal and text Null
+literal. The test exports both documents from two real native rows and
+checks the extracted PDF text using pdftotext when available: both labels
+belong to the Null row, not the populated row. The original values,
+VBA Null identity and unformatted clipboard value remain unchanged.

@@ -30,6 +30,8 @@
 #include "vba_source_codec.hpp"
 #include "access_query.hpp"
 #include "dao_database.hpp"
+#include "native_datasheet_print.hpp"
+#include "native_schema_editor.hpp"
 #include <QSqlRecord>
 #include <QMainWindow>
 #include <QMenuBar>
@@ -180,6 +182,76 @@ End Sub
     QLocale::setDefault(previous);
 }
 
+void testNullLiteralPrint() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-null-format-print");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);
+    const auto run=[&](const char* statement){dao->member("Execute",{VbaValue::string(statement)});};
+    run("CREATE TABLE NullPrintRows(ID LONG CONSTRAINT NullPrintPK PRIMARY KEY, Marker TEXT(20), Amount CURRENCY, Note TEXT(30))");
+    run("INSERT INTO NullPrintRows VALUES(1,'NULL_ROW',Null,Null)");
+    run("INSERT INTO NullPrintRows VALUES(2,'VALUE_ROW',2,'present')");
+    updateNativeFieldProperties(db,"NullPrintRows","Amount",{{"Format",VbaValue::string(R"MASK(0.00;(0.00);"zero";"NULL_AMOUNT")MASK")}});
+    updateNativeFieldProperties(db,"NullPrintRows","Note",{{"Format",VbaValue::string(R"MASK(@;"NULL_NOTE")MASK")}});
+    const QByteArray reportSource=R"REPORT(Begin Report
+RecordSource ="SELECT ID,Marker,Amount,Note FROM NullPrintRows ORDER BY ID"
+Width =6500
+Begin Section
+Name ="Detail"
+Height =600
+Begin TextBox
+Name ="Marker"
+ControlSource ="Marker"
+Width =1800
+Height =300
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Format ="0.00;(0.00);""zero"";""NULL_AMOUNT"""
+Left =1900
+Width =2300
+Height =300
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Format ="@;""NULL_NOTE"""
+Left =4300
+Width =2000
+Height =300
+End
+End
+End
+)REPORT";
+    QTemporaryDir output;assert(output.isValid());const auto reportPath=output.filePath("null-format-report.pdf"),sheetPath=output.filePath("null-format-datasheet.pdf");
+    AccessFormPreview report("Native Null format report",reportSource,{},db);
+    assert(report.hasDataSource());auto root=makePreviewFormObject(report);
+    assert(root->item("Amount").kind==VbaValue::Kind::Null&&root->item("Note").kind==VbaValue::Kind::Null);
+    const bool generated=report.exportReportPdf(reportPath);
+    if(!generated)std::cerr<<"Null format report failure: "<<report.property("la_report_output_error").toString().toStdString()<<'\n';
+    assert(generated&&QFileInfo(reportPath).size()>0);
+    assert(root->item("Amount").kind==VbaValue::Kind::Null&&root->item("Note").kind==VbaValue::Kind::Null&&report.close());
+    AccessTableModel model(nullptr,db);model.setTable("NullPrintRows");model.setSort(model.fieldIndex("ID"),Qt::AscendingOrder);assert(model.select());
+    QTableView view;view.setModel(&model);const auto snapshot=nativeDatasheetSnapshot(view,"Native Null format datasheet");
+    assert(snapshot.rows.size()==2);
+    assert(snapshot.rows[0].contains("NULL_ROW")&&snapshot.rows[0].contains("NULL_AMOUNT")&&snapshot.rows[0].contains("NULL_NOTE"));
+    assert(snapshot.rows[1].contains("VALUE_ROW")&&snapshot.rows[1].contains("present")&&!snapshot.rows[1].contains("NULL_AMOUNT"));
+    exportNativeDatasheetPdf(snapshot,sheetPath);assert(QFileInfo(sheetPath).size()>0);
+    if(const auto reader=QStandardPaths::findExecutable("pdftotext");!reader.isEmpty())for(const auto& path:{reportPath,sheetPath}) {
+        QProcess process;process.start(reader,{"-layout",path,"-"});assert(process.waitForFinished(10000)&&process.exitCode()==0);
+        const auto text=QString::fromUtf8(process.readAllStandardOutput());
+        assert(text.count("NULL_AMOUNT")==1&&text.count("NULL_NOTE")==1&&text.contains("NULL_ROW")&&text.contains("VALUE_ROW")&&text.contains("present"));
+        bool nullRow=false,valueRow=false;
+        for(const auto& line:text.split('\n')) {
+            if(line.contains("NULL_ROW")){assert(line.contains("NULL_AMOUNT")&&line.contains("NULL_NOTE"));nullRow=true;}
+            if(line.contains("VALUE_ROW")){assert(line.contains("present")&&!line.contains("NULL_AMOUNT")&&!line.contains("NULL_NOTE"));valueRow=true;}
+        }
+        assert(nullRow&&valueRow);
+    }
+    QSqlQuery check(db);assert(check.exec("SELECT Amount IS NULL,Note IS NULL FROM NullPrintRows WHERE ID=1")&&check.next()&&check.value(0).toBool()&&check.value(1).toBool());check.finish();
+    assert(!model.isDirty()&&model.clipboardText(model.index(0,model.fieldIndex("Amount"))).isEmpty());
+}
+
 void testReportEvents() {
     testOpenReport();
     auto db = QSqlDatabase::addDatabase("QSQLITE","report-event-tests");
@@ -193,6 +265,7 @@ void testReportEvents() {
     query.addBindValue(QByteArray("SELECT TOP 1 id,name FROM records ORDER BY id")); assert(query.exec()); query.finish();
     testUnicodePrintCase(db);
     testLocalizedExplicitPrintCasts(db);
+    testNullLiteralPrint();
     {
         // Real report edge geometry: the Access line begins exactly at the
         // end of a section; the line may not acquire the 14px form hitbox.
