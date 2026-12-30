@@ -4732,7 +4732,39 @@ bool AccessFormPreview::saveOwnRecord() {
     else if (columns.empty()) query.prepare("INSERT INTO main."+sqlIdentifier(table)+" DEFAULT VALUES RETURNING "+sqlIdentifier(recordIdentity_));
     else query.prepare("INSERT INTO main." + sqlIdentifier(table) + " (" + columns.join(',') + ") VALUES (" + placeholders.join(',') + ") RETURNING "+sqlIdentifier(recordIdentity_));
     for (const auto& value : values) query.addBindValue(value);
-    if (!query.exec()) { status_->setText("SQL: " + query.lastError().text()); return false; }
+    if (!query.exec()) {
+        const auto failure=query.lastError();query.finish();
+        const auto message=failure.databaseText();bool numeric=false;const auto code=failure.nativeErrorCode().toInt(&numeric);
+        // Access 11 Form_Error receives proven Jet data errors, not
+        // arbitrary VBA exceptions or failed navigation. Restrict this
+        // first adapter to actual direct-table SaveRecord constraints.
+        int dataErr=0;
+        if(numeric&&(code&255)==19) {
+            if(message.startsWith("UNIQUE constraint failed:",Qt::CaseInsensitive)||message.startsWith("PRIMARY KEY constraint failed:",Qt::CaseInsensitive))dataErr=3022;
+            else if(message.startsWith("NOT NULL constraint failed:",Qt::CaseInsensitive))dataErr=3314;
+        }
+        const auto binding=layout_.events.value("onerror");
+        if(dataErr&&!closing_&&opened_&&!isHidden()&&activeDocument()==this&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&subforms_.isEmpty()&&eventProcedure(binding)) {
+            QPointer<AccessFormPreview> alive(this);
+            // The SQL statement failed. Handler diagnostics must not turn
+            // it into a successful write or reenter the pending draft.
+            QScopedValueRollback<bool> eventGuard(recordCommandRunning_,true);
+            std::vector<linaccess::VbaValue> args{linaccess::VbaValue::integer(static_cast<std::int16_t>(dataErr)),linaccess::VbaValue::integer(1)};
+            auto event=executeProcedure("Form_Error",args);if(!alive)return false;
+            const auto response=args[1];
+            if(event.status==linaccess::VbaExecutionStatus::Completed) {
+                if(response.kind!=linaccess::VbaValue::Kind::Number||(response.asNumber()!=0&&response.asNumber()!=1)) {
+                    event.status=linaccess::VbaExecutionStatus::Error;event.errorNumber=5;event.explanation="Form_Error Response requires acDataErrContinue or acDataErrDisplay";
+                }
+            }
+            eventResults_.insert("onerror",event);
+            if(failed(event))status_->setText("Form_Error fehlgeschlagen ("+QString::number(event.errorNumber)+"). Datensatz wurde nicht gespeichert.");
+            else if(event.status==linaccess::VbaExecutionStatus::Completed&&response.asNumber()==0)status_->setText("Datensatz wurde nicht gespeichert."); // Suppress default SQL detail, not the failed write.
+            else status_->setText("SQL: "+failure.text());
+            return false;
+        }
+        status_->setText("SQL: " + failure.text()); return false;
+    }
     if(!query.next()) {
         status_->setText(updating && !query.lastError().isValid()
             ? "Datensatz wurde inzwischen geändert oder gelöscht. Entwurf bleibt ungespeichert. Änderungen verwerfen und Datensätze neu abfragen."

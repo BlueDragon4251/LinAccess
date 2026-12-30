@@ -15,6 +15,7 @@
 #include <QTimer>
 #include <QMessageBox>
 #include <QGroupBox>
+#include <QLabel>
 #include <QButtonGroup>
 #include <QPushButton>
 #ifdef NDEBUG
@@ -186,6 +187,31 @@ End Sub
             AccessFormPreview draft("RequiredDraft",requiredLayout,{},db);auto root=newDraft(draft);root->assignItem("label",VbaValue::string("completed"));
             assert(owner.executeProcedure("CloseForm",requiredName).status==VbaExecutionStatus::Completed);count(2);
             assert(query.exec("SELECT label,qty FROM required_close_rows WHERE id=2")&&query.next()&&query.value(0).toString()=="completed"&&query.value(1).toInt()==9);query.finish();
+        }
+        {
+            auto errorLayout=requiredLayout;errorLayout.replace("Begin Form\n","Begin Form\nOnError =\"[Event Procedure]\"\n");
+            const QByteArray errorCode=R"VBA(Sub Form_Error(DataErr As Integer, Response As Integer)
+Me.Tag=CStr(DataErr)
+If DataErr=3022 Then Response=acDataErrContinue
+End Sub
+Sub BadVba()
+Err.Raise 5
+End Sub
+)VBA";
+            AccessFormPreview draft("ErrorDraft",errorLayout,errorCode,db);auto root=newDraft(draft);
+            auto* save=draft.findChild<QPushButton*>("access-save-record");auto* status=draft.findChild<QLabel*>("access-record-status");assert(save&&status);
+            root->assignItem("label",VbaValue::string("duplicate"));
+            save->click();auto event=draft.eventResult("OnError");assert(event&&event->status==VbaExecutionStatus::Completed&&root->member("Tag",{}).asText()=="3022");
+            assert(root->member("Dirty",{}).truthy()&&!status->text().startsWith("SQL:"));count(2);root->member("Undo",{});
+            root=newDraft(draft);root->assignItem("id",VbaValue::longInteger(3));save->click();event=draft.eventResult("OnError");assert(event&&event->status==VbaExecutionStatus::Completed&&root->member("Tag",{}).asText()=="3314");
+            assert(root->member("Dirty",{}).truthy()&&status->text().startsWith("SQL:"));count(2);
+            const auto bad=draft.executeProcedure("BadVba",none);assert(bad.errorNumber==5&&root->member("Tag",{}).asText()=="3314");
+            root->member("Undo",{});assert(draft.close());
+            AccessFormPreview invalid("ErrorDraftBad",errorLayout,"Sub Form_Error(DataErr As Integer, Response As Integer)\nResponse=2\nEnd Sub\n",db);
+            auto invalidRoot=newDraft(invalid);invalidRoot->assignItem("label",VbaValue::string("duplicate"));
+            auto* invalidSave=invalid.findChild<QPushButton*>("access-save-record");assert(invalidSave);invalidSave->click();
+            const auto invalidEvent=invalid.eventResult("OnError");assert(invalidEvent&&invalidEvent->status==VbaExecutionStatus::Error&&invalidEvent->errorNumber==5&&invalidRoot->member("Dirty",{}).truthy());count(2);
+            invalidRoot->member("Undo",{});assert(invalid.close());
         }
     }
     assert(owner.close());
