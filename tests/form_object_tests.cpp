@@ -25,6 +25,49 @@
 #include <cassert>
 
 namespace {
+void testPostCloseGlobalForms() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","post-close-forms");
+    db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE records(id INTEGER PRIMARY KEY, label TEXT)"));
+    assert(query.exec("INSERT INTO records VALUES(1,'before')"));
+    auto otherDb=QSqlDatabase::addDatabase("QSQLITE","post-close-other-project");
+    otherDb.setDatabaseName(":memory:");assert(otherDb.open());
+    QSqlQuery otherQuery(otherDb);assert(otherQuery.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(otherQuery.exec("INSERT INTO records VALUES(1,'other project')"));
+    const QByteArray form=R"FORM(Begin Form
+RecordSource ="records"
+Begin Section
+Height =1000
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(
+Sub CloseAndContinue()
+DoCmd.Close acForm, "closing"
+If Forms.Count <> 1 Then Err.Raise 5
+If Forms(0).Name <> "survivor" Then Err.Raise 5
+Forms!survivor!label = "after close"
+Forms!survivor.Dirty = False
+End Sub
+)VBA";
+    QMainWindow owner,otherOwner;
+    AccessFormPreview survivor("survivor",form,{},db,&owner);
+    AccessFormPreview closing("closing",form,code,db,&owner);
+    AccessFormPreview unrelated("survivor",form,{},otherDb,&otherOwner);
+    survivor.show();closing.show();unrelated.show();QApplication::processEvents();
+    auto stale=makePreviewFormObject(closing);
+    std::vector<VbaValue> none;const auto result=closing.executeProcedure("CloseAndContinue",none);
+    assert(result.status==VbaExecutionStatus::Completed&&!closing.isVisible()&&survivor.isVisible());
+    assert(query.exec("SELECT label FROM records WHERE id=1")&&query.next()&&query.value(0).toString()=="after close");query.finish();
+    assert(otherQuery.exec("SELECT label FROM records WHERE id=1")&&otherQuery.next()&&otherQuery.value(0).toString()=="other project");otherQuery.finish();
+    int error=0;try{(void)stale->member("Name",{});}catch(const VbaRuntimeError& e){error=e.number;}assert(error==2450);
+    assert(survivor.close()&&unrelated.close());
+}
 void testRuntimeTextControlSource() {
     auto db=QSqlDatabase::addDatabase("QSQLITE","runtime-text-controlsource");
     db.setDatabaseName(":memory:");assert(db.open());
@@ -354,6 +397,7 @@ End Sub
 }
 
 void testFormObjects() {
+    testPostCloseGlobalForms();
     testRuntimeTextControlSource();
     testNativeTableDefaults();
     testNativeStatusMeter();

@@ -1380,7 +1380,11 @@ public:
     std::shared_ptr<linaccess::VbaObject> errorObject() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA document environment is closed");return linaccess::projectVbaErrorObject(preview_.db_);}
     std::shared_ptr<linaccess::VbaRandomState> randomState() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA document environment is closed");return linaccess::projectVbaRandomState(preview_.db_);}
     static void openProjectDocument(QSqlDatabase,QWidget*,linaccess::AccessDocumentKind,const QString&,const QString&,std::optional<QString>,int,int,QPointer<AccessFormPreview> caller={},bool printReport=false,const QString& namedDocumentFilter={});
-    explicit PreviewVbaHost(AccessFormPreview& preview) : preview_(preview),observationDatabase_(preview.db_.databaseName()) {}
+    explicit PreviewVbaHost(AccessFormPreview& preview) : preview_(preview),observationDatabase_(preview.db_.databaseName()),
+        observationConnection_(preview.db_.connectionName()),beganLive_(!preview.closed_&&!preview.openCancelled_) {
+        for(auto* ancestor=preview.parentWidget();ancestor;ancestor=ancestor->parentWidget())
+            if(auto* owner=qobject_cast<QMainWindow*>(ancestor)) {projectOwner_=owner;hadProjectOwner_=true;projectGeneration_=owner->property("la_project_generation").toULongLong();break;}
+    }
     linaccess::VbaEnumAliases projectEnumAliases() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA type environment is closed");return linaccess::projectVbaEnumAliases(preview_.db_);}
     std::string projectClassName(std::string_view name) override {requireInstance();return linaccess::nativeProjectClassName(preview_.db_,name);}
     bool knowsClassType(std::string_view name) override {requireInstance();return linaccess::nativeProjectClassTypeKnown(preview_.db_,name);}
@@ -1844,8 +1848,8 @@ public:
     }
     std::shared_ptr<linaccess::VbaObject> applicationObject() override { return makePreviewApplicationObject(preview_); }
     std::shared_ptr<linaccess::VbaObject> currentForm() override { requireInstance(); return makePreviewFormObject(preview_); }
-    std::shared_ptr<linaccess::VbaObject> reportsCollection() override { return makePreviewReportsObject(preview_); }
-    std::shared_ptr<linaccess::VbaObject> formsCollection() override { return makePreviewFormsObject(preview_); }
+    std::shared_ptr<linaccess::VbaObject> reportsCollection() override { return documentCollection(true); }
+    std::shared_ptr<linaccess::VbaObject> formsCollection() override { return documentCollection(false); }
     bool isNumericText(std::string_view text) override {return linaccess::isAccessNumericText(text);}
     linaccess::VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return linaccess::accessCalendarName(month,number,abbreviated,firstDay);}
     linaccess::VbaValue formatNumericValue(const linaccess::VbaValue& value,bool currency,const linaccess::VbaNumericFormatOptions& options) override {return linaccess::formatAccessNumericValue(value,currency,options);}
@@ -1960,6 +1964,21 @@ private:
         if(usesActiveTableContext() && preview_.isHidden()) throw linaccess::VbaRuntimeError(2046,"Record command requires an active native document");
         return preview_;
     }
+    std::shared_ptr<linaccess::VbaObject> documentCollection(bool reports) {
+        // Access's global Forms/Reports collection is project-scoped. A
+        // live procedure may close its own form and continue to address a
+        // different open document. Keep Me and individually retained
+        // closed-document wrappers invalid; do not make a new invocation
+        // on an already closed host a usable project context.
+        if(beganLive_ && preview_.closed_ && !preview_.openCancelled_ && !moduleScopes_.empty()) {
+            if(!preview_.db_.isOpen() || preview_.db_.databaseName()!=observationDatabase_
+                || preview_.db_.connectionName()!=observationConnection_
+                || (hadProjectOwner_ && (!projectOwner_ || projectOwner_->property("la_project_generation").toULongLong()!=projectGeneration_)))
+                throw linaccess::VbaRuntimeError(3420,"VBA project closed during document procedure");
+            return nativeProjectDocuments(preview_.db_,hadProjectOwner_ ? static_cast<QObject*>(projectOwner_.data()) : &preview_,reports);
+        }
+        return reports ? makePreviewReportsObject(preview_) : makePreviewFormsObject(preview_);
+    }
     std::vector<bool> moduleScopes_;
     static bool recordProperty(std::string_view name) {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
@@ -1968,7 +1987,10 @@ private:
     bool instanceScope() const { return moduleScopes_.empty() || moduleScopes_.back(); }
     void requireInstance() const { if (!instanceScope()) throw linaccess::VbaRuntimeError(438,"Me is unavailable in a standard module"); }
     AccessFormPreview& preview_;
-    QString observationDatabase_;
+    QString observationDatabase_,observationConnection_;
+    bool beganLive_{},hadProjectOwner_{};
+    QPointer<QMainWindow> projectOwner_;
+    qulonglong projectGeneration_{};
     std::optional<int> aggregateRow_;
 };
 

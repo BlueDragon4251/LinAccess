@@ -207,3 +207,37 @@ is still populated at that boundary, as observed in the native execution;
 the test rolls everything back. No PDF or printer output, complete Windows
 Access 2003 result parity or actual user authentication is claimed. Missing
 lookup and other original-report sources remain explicit independent blockers.
+
+
+## Original park and retrieve workflow
+
+The exact matching Access 11 handoff has an existing parked sale and an
+existing temporary tblBonParken table. The focused native test scans a real
+unique normal barcode through the original keyboard event, verifies the
+actual operator from the archived journal (not authentication), clicks the
+original BelParken button, verifies the new group and exact physical parked
+row and empty basket, and clicks the original GepBelhol button. It selects
+the physical parked group and deliberately invokes the unchanged
+ZahlTmp_Click selection procedure because the original layout hides that
+key control. The real visible restore button then executes the unchanged
+übernehmen_Click event: existing temporary table drop, original saved
+qryBonParken SELECT INTO statement, exact typed Currency fields and DAO
+copy, deletion of just the selected group, self-close and remaining UI
+updates. It verifies all copied row values, the current receipt number,
+unchanged older parked row and no additional journal/invoice records;
+rollback restores the old temporary schema and rows, all other compared
+physical records and the basket. The separate exact SQL focus also verified
+the original adjacent bracket/WHERE syntax and DAO Currency field types.
+
+Previously the original restore handler returned error 2450 at line 67,
+after closing its own form on line 65. The still-running handler now resolves
+fresh global Forms/Reports collection references through the original
+project guard instead of the just-closed form. The old Me/form wrapper stays
+invalid; new invocations on closed forms, retained collection lifetime,
+and full Application/Access event parity remain open. This follows the
+[Access 2003 Forms collection reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa210667(v=office.11)).
+The synthetic native GUI regression checks post-close Count/index, actual
+write in the remaining form, exclusion of a same-named unrelated project
+and closed wrapper error 2450. The exact original park/restore click
+sequence and whole-row rollback passed locally. This is not Access/Windows
+output parity or true credential validation.

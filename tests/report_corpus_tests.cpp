@@ -2112,6 +2112,116 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
     }
 }
 
+void verifyOriginalParkingWorkflow(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
+    using namespace linaccess;
+    const auto original=cashRowDigest(db);
+    const auto tableDigest=[&](const QString& name) {
+        QCryptographicHash hash(QCryptographicHash::Sha256);QSqlQuery q(db);
+        assert(q.exec("SELECT sql FROM sqlite_schema WHERE name='"+name+"' AND type='table'")&&q.next());hash.addData(q.value(0).toByteArray());q.finish();
+        assert(q.exec("SELECT rowid,* FROM ["+name+"] ORDER BY rowid"));
+        while(q.next()){QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<qint32(q.record().count());for(int i=0;i<q.record().count();++i)stream<<q.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(bytes);}q.finish();return hash.result();
+    };
+    const auto parkingBefore=tableDigest("tblBonParkplatz"),tempBefore=tableDigest("tblBonParken");
+    const auto journalBefore=tableDigest("tblJournal"),detailsBefore=tableDigest("tblRechnungenDetails"),headersBefore=tableDigest("tblRechnungskopf");
+    assert(db.transaction());
+    {
+        QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
+        AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+        const auto opened=form.eventResult("OnOpen"),loaded=form.eventResult("OnLoad");assert(opened&&opened->status==VbaExecutionStatus::Completed&&loaded&&loaded->status==VbaExecutionStatus::Completed);
+        auto root=makePreviewFormObject(form);QSqlQuery q(db);
+        assert(q.exec("SELECT COUNT(*) FROM tblBon")&&q.next()&&q.value(0).toInt()==0);q.finish();
+        assert(q.exec("SELECT PersonalNr FROM tblAnmeldeJournal WHERE Status='angemeldet' ORDER BY Zeitpunkt DESC LIMIT 1")&&q.next());const auto expectedOperator=q.value(0).toLongLong();q.finish();
+        const auto observedOperator=root->item("BedienerTmp");assert(observedOperator.kind!=VbaValue::Kind::Null&&observedOperator.kind!=VbaValue::Kind::Error&&observedOperator.asNumber()==expectedOperator);
+        auto address=root->member("Controls",{VbaValue::string("cmboAdressen")}).object;
+        auto addressValue=address->member("Value",{});if(addressValue.kind==VbaValue::Kind::Null||addressValue.kind==VbaValue::Kind::Empty) {
+            assert(q.exec("SELECT AdressenID_P FROM tblAdressen ORDER BY AdressenID_P LIMIT 1")&&q.next());const auto key=q.value(0).toLongLong();q.finish();address->assign("Value",VbaValue::longInteger(key));addressValue=address->member("Value",{});
+        }
+        assert(addressValue.kind!=VbaValue::Kind::Null&&addressValue.kind!=VbaValue::Kind::Error);const auto expectedAddress=addressValue.asNumber();
+        assert(q.exec("SELECT BuTyp_ID FROM tblBuchungstyp WHERE Art='Barverkauf' AND Geldfluss=-1 AND Warenfluss=-1 AND EK=0 AND NegativBuchung=0 AND offen=0")&&q.next());const auto cashType=q.value(0).toLongLong();assert(!q.next());q.finish();
+        root->assignItem("cmboBuTyp",VbaValue::longInteger(cashType));
+        const bool package=false;const auto barcodeColumn=QString("a.EAN");
+        const auto candidate="SELECT a.ArtikelNr,"+barcodeColumn+",a.VKP,a.EinhVKGeb FROM tblArtikel a WHERE "+barcodeColumn+" IS NOT NULL AND "+barcodeColumn+"<>'' AND "+barcodeColumn+" NOT GLOB '*[^0-9]*' AND length("+barcodeColumn+")<32 AND a.VKP>0 AND a.NegBuch=0 AND coalesce(a.ReNrOP,0)=0 AND a.Adressen_ID IS NULL AND (SELECT count(*) FROM tblArtikel x WHERE x.EAN="+barcodeColumn+" OR x.GebEAN="+barcodeColumn+" OR x.OPEAN="+barcodeColumn+")=1"+(package?" AND a.EinhVKGeb>1 AND a.EinhVKGeb=CAST(a.EinhVKGeb AS INTEGER) AND a.EAN<>a.GebEAN":"")+" ORDER BY a.ArtikelNr";
+        assert(q.exec(candidate));qint64 article=0,price=0,quantity=0;QString barcode;
+        while(q.next()){const double sourcePrice=q.value(2).toDouble();const auto cents=std::llround(sourcePrice*100);const auto units=package?q.value(3).toLongLong():1;if(cents>0&&cents<100000000&&std::abs(sourcePrice*100-cents)<1e-7&&units>0&&units<=1000){article=q.value(0).toLongLong();price=cents*100;quantity=units;barcode=q.value(1).toString();break;}}
+        q.finish();assert(!barcode.isEmpty()&&price>0&&quantity>0);const auto total=price*quantity;
+        auto* editor=form.findChild<QLineEdit*>("access-control-Andere");assert(editor&&editor->isVisible()&&editor->isEnabled());QApplication::setActiveWindow(&form);editor->setFocus();QApplication::processEvents();assert(editor->hasFocus());editor->selectAll();
+        int unexpected=0,printerDialogs=0;bool expectPrinter=false;QTimer dismiss;
+        QObject::connect(&dismiss,&QTimer::timeout,&form,[&]{
+            if(auto* printer=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());printer&&expectPrinter){++printerDialogs;printer->reject();}
+            else if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());dialog&&dialog!=&form){++unexpected;dialog->reject();}
+        });dismiss.start(1);
+        QTest::keyClicks(editor,barcode);assert(editor->text()==barcode);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();drainNativeKeys();dismiss.stop();
+        const auto event=form.eventResult("control:Andere:AfterUpdate");if(!event||event->status!=VbaExecutionStatus::Completed||unexpected)std::cerr<<"Original barcode event status="<<(event?static_cast<int>(event->status):-1)<<" error="<<(event?event->errorNumber:0)<<" line="<<(event?event->line:0)<<" dialogs="<<unexpected<<'\n';
+        assert(event&&event->status==VbaExecutionStatus::Completed&&!unexpected);
+        assert(q.exec("SELECT ArtikelNr,PersonalNr,Adressen_ID,Menge,Preis,Summe FROM tblBon ORDER BY BonID")&&q.next());
+        assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==expectedOperator&&q.value(2).toDouble()==expectedAddress&&q.value(3).toDouble()==quantity&&q.value(4).userType()==QMetaType::LongLong&&q.value(4).toLongLong()==price&&q.value(5).userType()==QMetaType::LongLong&&q.value(5).toLongLong()==total&&!q.next());q.finish();
+
+        auto* park=form.findChild<QPushButton*>("access-control-BelParken");
+        auto* retrieve=form.findChild<QPushButton*>("access-control-GepBelhol");assert(park&&retrieve);
+        const auto initialGroup=root->item("ZahlTmpWeiter").asNumber();const auto group=static_cast<qint64>(initialGroup-1);
+        assert(initialGroup==-1);
+        assert(q.exec("SELECT count(*) FROM tblBonParkplatz WHERE ZahlTmp="+QString::number(group))&&q.next()&&q.value(0).toInt()==0);q.finish();
+        const auto columns=QString("ArtikelNr,PersonalNr,Adressen_ID,Menge,Preis,Summe,BuTyp,NegBuch,EKOpt,EKP,offen");
+        const auto rowValues=[&](const QString& table,const QString& where) {
+            assert(q.exec("SELECT "+columns+" FROM ["+table+"] "+where)&&q.next());QVariantList values;for(int i=0;i<q.record().count();++i)values.append(q.value(i));assert(!q.next());q.finish();return values;
+        };
+        const auto expectedRow=rowValues("tblBon","");
+        const auto checkedSourceRow=[&](const QString& table,const QString& where) {
+            assert(q.exec("SELECT ArtikelNr,PersonalNr,Adressen_ID,Menge,Preis,Summe FROM ["+table+"] "+where)&&q.next());
+            assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==expectedOperator&&q.value(2).toDouble()==expectedAddress&&q.value(3).toDouble()==quantity);
+            assert(q.value(4).toLongLong()==price&&q.value(5).toLongLong()==total&&q.value(4).userType()==QMetaType::LongLong&&q.value(5).userType()==QMetaType::LongLong);
+            assert(!q.next());q.finish();assert(rowValues(table,where)==expectedRow);
+        };
+        // Parking uses the unchanged original button handler and actual DAO
+        // AddNew/Update, followed by its original basket-deletion handler.
+        std::cerr<<"Parking start visible="<<park->isVisible()<<" enabled="<<park->isEnabled()<<"\n";
+        assert(park->isVisible()&&park->isEnabled());
+        dismiss.start(1);park->click();dismiss.stop();
+        auto parked=form.eventResult("control:BelParken:Click");
+        std::cerr<<"Parking result status="<<(parked?static_cast<int>(parked->status):-1)<<" error="<<(parked?parked->errorNumber:0)<<" line="<<(parked?parked->line:0)<<" dialogs="<<unexpected<<'\n';
+        assert(parked&&parked->status==VbaExecutionStatus::Completed&&!unexpected);
+        assert(root->item("ZahlTmpWeiter").asNumber()==group);
+        assert(cashRowDigest(db)==original);
+        checkedSourceRow("tblBonParkplatz","WHERE ZahlTmp="+QString::number(group));
+        assert(q.exec("SELECT count(*) FROM tblBonParkplatz")&&q.next()&&q.value(0).toInt()==2);q.finish();
+        // Open the actual parking document via the existing form's button.
+        assert(retrieve->isVisible()&&retrieve->isEnabled());
+        // This is a legitimate modeless document, not an unexpected modal.
+        retrieve->click();QApplication::processEvents();
+        auto openedParking=form.eventResult("control:GepBelhol:Click");
+        std::cerr<<"Parking open status="<<(openedParking?static_cast<int>(openedParking->status):-1)<<" error="<<(openedParking?openedParking->errorNumber:0)<<" line="<<(openedParking?openedParking->line:0)<<'\n';
+        assert(openedParking&&openedParking->status==VbaExecutionStatus::Completed);
+        QPointer<AccessFormPreview> parking;
+        for(auto* widget:QApplication::topLevelWidgets())if(auto* candidate=dynamic_cast<AccessFormPreview*>(widget);candidate&&candidate!=&form&&candidate->isVisible()) {
+            if(makePreviewFormObject(*candidate)->member("Name",{}).asText()=="frmBonParkplatz"){assert(!parking);parking=candidate;}
+        }
+        assert(parking);auto parkingRoot=makePreviewFormObject(*parking);
+        auto* selector=parking->findChild<QComboBox*>("access-record-selector");assert(selector);
+        bool found=false;for(int i=1;i<selector->count();++i){selector->setCurrentIndex(i);const auto value=parkingRoot->item("ZahlTmp");if(value.kind!=VbaValue::Kind::Null&&value.kind!=VbaValue::Kind::Error&&value.asNumber()==group){found=true;break;}}
+        assert(found);
+        // Original saved layout hides the group-key control. Exercise its
+        // unchanged selection procedure explicitly, then the actual restore button.
+        std::vector<VbaValue> none;const auto selection=parking->executeProcedure("ZahlTmp_Click",none);assert(selection.status==VbaExecutionStatus::Completed&&parkingRoot->item("Auswahl").asNumber()==group);
+        const auto number=root->item("nextReNr").asNumber();assert(parkingRoot->item("nextReNr").asNumber()==number);
+        auto* restore=parking->findChild<QPushButton*>(QString::fromUtf8("access-control-übernehmen"));assert(restore&&restore->isVisible()&&restore->isEnabled());
+        // Click the actual visible button. Native execution keeps the
+        // closed document alive until the handler has finished.
+        dismiss.start(1);restore->click();dismiss.stop();
+        const auto restored=parking ? parking->eventResult(QString::fromUtf8("control:übernehmen:Click")) : std::nullopt;
+        std::cerr<<"Parking restore status="<<(restored?static_cast<int>(restored->status):-1)<<" error="<<(restored?restored->errorNumber:0)<<" line="<<(restored?restored->line:0)<<'\n';
+        assert(restored&&restored->status==VbaExecutionStatus::Completed&&!unexpected);
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);assert(!parking || !parking->isVisible());
+        checkedSourceRow("tblBonParken","WHERE ZahlTmp="+QString::number(group));
+        checkedSourceRow("tblBon","");
+        assert(q.exec("SELECT ReNr FROM tblBon")&&q.next()&&q.value(0).toDouble()==number&&!q.next());q.finish();
+        assert(tableDigest("tblBonParkplatz")==parkingBefore);
+        assert(tableDigest("tblJournal")==journalBefore&&tableDigest("tblRechnungenDetails")==detailsBefore&&tableDigest("tblRechnungskopf")==headersBefore);
+        assert(form.close());
+    }
+    assert(db.rollback()&&cashRowDigest(db)==original&&tableDigest("tblBonParkplatz")==parkingBefore&&tableDigest("tblBonParken")==tempBefore);
+    std::cout<<"Original parking workflow: native barcode, park, restore, and rollback verified\n";
+}
+
 // The original saved parking form is tested independently of its business
 // event code, with the original physical currency fields in a disposable copy.
 void verifyOriginalParkingRebind(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
@@ -2213,6 +2323,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
     verifyOriginalBarcodeSales(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalParkingRebind(db,directory,objects);assert(cashRowDigest(db)==original);
+    verifyOriginalParkingWorkflow(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalCoinList(db);
     verifyOriginalCoinReport(db);
     verifyOriginalImportedTableCopy(db);

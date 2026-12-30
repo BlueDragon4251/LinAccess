@@ -218,6 +218,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if re.fullmatch(r'Original exact barcode cash sale: (?:unit|package) EAN, independent price/quantity, six journal rows, invoice and empty basket verified; rollback verified',line):print(line)
     if line=='Original exact barcode invoice: posting verified, one printer dialog cancelled, basket retained and rollback verified':print(line)
     if line=='Original parking form: runtime currency rebind, duplicate binding sync, isolated physical write and rollback verified':print(line)
+    if line=='Original parking workflow: native barcode, park, restore, and rollback verified':print(line)
     if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original direct DAO form parameter: [0-9]+ actual article result sets and GebOpt matched; original SQL unchanged',line):print(line)
