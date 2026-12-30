@@ -344,6 +344,7 @@ private:
     bool initialCurrentDispatched_{};
     bool closed_{};
     bool closing_{};
+    bool vbaCloseMayAbortBlankDraft_{};
     bool dirty_{};
     quint64 recordWriteSequence_{};
     bool insertionStarted_{};

@@ -9,6 +9,7 @@
 #include "native_project_documents.hpp"
 #include "native_document_open.hpp"
 #include "native_macro_set_value.hpp"
+#include "native_macro_runner.hpp"
 #include "native_public_procedure_run.hpp"
 #include "native_macro_function.hpp"
 #include "native_field_defaults.hpp"
@@ -4552,6 +4553,55 @@ bool AccessFormPreview::saveOwnRecord() {
     if (currentRecordIndex_==0 && !layout_.allowAdditions) return !dirty_;
     if (!commitControls()) return false;
     if (!dirty_) return true;
+    // Access 11 DoCmd.Close aborts an incomplete new record when a
+    // bound Required field is left Null, unlike the UI or macro action.
+    // Scope this to a flat direct physical form with individually proven
+    // Required metadata and no record/close lifecycle handlers whose
+    // execution order has not yet been established by a Windows oracle.
+    if(closing_&&vbaCloseMayAbortBlankDraft_&&!closed_&&!openCancelled_&&currentRecordIndex_==0&&
+       directTable_&&dataSourceAvailable_&&!dataTruncated_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&subforms_.isEmpty()&&subformErrors_.isEmpty()) {
+        bool eventFree=true;
+        for(const auto* event:{"beforeupdate","afterupdate","onundo","onerror","onunload","onclose","ondeactivate"})
+            if(!layout_.events.value(event).trimmed().isEmpty())eventFree=false;
+        if(eventFree)try {
+            checkPhysicalRecordSource();
+            QSqlQuery generation(db_);
+            if(!generation.exec("PRAGMA main.schema_version")||!generation.next()||generation.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)
+                throw linaccess::VbaRuntimeError(3420,"Form schema changed; blank draft cannot be safely classified");
+            generation.finish();
+            const auto schema=db_.record(physicalFormTable_);QStringList fieldsInSource;
+            for(int i=0;i<schema.count();++i)fieldsInSource.append(schema.fieldName(i));
+            if(fieldsInSource!=dataColumns_||linaccess::sqliteColumnTypes(db_,physicalFormTable_)!=dataTypes_)
+                throw linaccess::VbaRuntimeError(3420,"Form field declarations changed; blank draft cannot be safely classified");
+            const auto generated=protectedFormFields();
+            auto database=linaccess::makeDaoDatabase(db_);
+            auto fields=database->member("TableDefs",{linaccess::VbaValue::string(physicalFormTable_.toStdString())}).object->member("Fields",{}).object;
+            for(const auto& control:layout_.controls) {
+                if(control.type!="TextBox"||!control.defaultValue.trimmed().isEmpty())continue;
+                const auto index=columnIndex(control.controlSource,dataColumns_);if(index<0)continue;
+                const auto field=dataColumns_[index],key=field.toCaseFolded();
+                if(generated.contains(key)||!tableLiteralDefaults_.value(key).isNull())continue;
+                const auto* widget=controls_.value(control.name.toCaseFolded()).data();
+                if(!widget||widget->property("la_default_error").toInt()||getFieldValue(control.name.toStdString()).kind!=linaccess::VbaValue::Kind::Null)continue;
+                const auto declaration=fields->member("Item",{linaccess::VbaValue::string(field.toStdString())}).object;
+                const auto required=declaration->member("Required",{});
+                if(required.kind!=linaccess::VbaValue::Kind::Boolean||!required.truthy())continue;
+                const auto sourceDefault=declaration->member("DefaultValue",{});
+                if(sourceDefault.kind!=linaccess::VbaValue::Kind::Text||!sourceDefault.asText().empty())continue;
+                // This was an unsaved new row. Do not retry an INSERT, touch
+                // persisted rows or discard a conflicting existing-record
+                // draft. The target has no close/undo handlers to observe
+                // the discarded control state.
+                dirty_=false;insertionStarted_=false;
+                pendingControls_.clear();bufferedTextControls_.clear();dirtyTextControlEpisodes_.clear();editOriginals_.clear();recordFieldEdits_.clear();
+                if(status_)status_->setText("Unvollständiger neuer Datensatz durch DoCmd.Close verworfen.");
+                return true;
+            }
+        } catch(const std::exception&) {
+            // An unproven field/source must take the ordinary protected
+            // validation path; do not infer a Required failure.
+        }
+    }
     if(layout_.dataEntry && layout_.allowAdditions && currentRecordIndex_==0 && dataEntryRows_.size()>=10000) {
         status_->setText("Die native Eingabesitzung ist auf 10000 Datensätze begrenzt."); return false;
     }
@@ -5657,7 +5707,11 @@ void AccessFormPreview::closeOtherDocument(int type,const std::optional<QString>
     if (!target) throw linaccess::VbaRuntimeError(type==3 ? 2451 : 2450,"Close target is unavailable");
     // The native preview has no pending design-edit session. Save options apply
     // to object design, not record changes; normal record validation still runs.
-    if (target->closing_ || !target->close()) throw linaccess::VbaRuntimeError(2501,"Close action cancelled");
+    if(target->closing_)throw linaccess::VbaRuntimeError(2501,"Close action cancelled");
+    const QPointer<AccessFormPreview> guarded(target);const bool previous=target->vbaCloseMayAbortBlankDraft_;
+    target->vbaCloseMayAbortBlankDraft_=!linaccess::nativeProjectMacrosActive(db_);
+    const auto restore=qScopeGuard([&]{if(guarded)guarded->vbaCloseMayAbortBlankDraft_=previous;});
+    if(!target->close())throw linaccess::VbaRuntimeError(2501,"Close action cancelled");
 }
 
 void AccessFormPreview::openOtherForm(const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,const QString& namedDocumentFilter) {

@@ -58,3 +58,37 @@ are not established by these local checks.
 The native mouse/Alt+Down popup now performs the same initial source load without
 requiring an earlier VBA call (DYNAMIC_COMBO_RUNTIME.md). Draft text and recovery
 from a failed source are covered separately from complete Access combo events.
+
+## Programmatic Close of an incomplete new record
+
+The archived [Access 2003 Close method contract](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa212263(v=office.11))
+distinguishes a VBA Close of a form with an unfilled bound Required field
+from an ordinary UI or macro Close. The former may abandon the incomplete
+record rather than showing the missing-value error. An explicit SaveRecord
+command remains a validation operation.
+
+The native adapter implements this narrowly for a dirty, unsaved new row
+of a flat direct physical form: the bound TextBox must still be Null,
+with individually proven DAO Required=True, no stored/default value or
+default error, not a generated field, and the same loaded physical schema
+version, field order and types. There must be no pending DAO editor,
+linked/nested form or relevant BeforeUpdate/AfterUpdate, Error, Undo or
+close/deactivate handler whose event sequence is unverified. Only a
+programmatic DoCmd.Close outside the macro dispatcher enables this
+exception. It discards the unpersisted buffer without a physical INSERT;
+a complete record follows ordinary save validation, irrespective of the
+design-save option. UI close, macro Close, explicit SaveRecord, changed
+schemas, unknown fields, existing-row update failures and observed
+concurrent/deleted-row conflicts use the existing protected path. This
+does not infer the original self-deletion conflict's Access behavior.
+
+The actual Close command regression tests native Required fields and an
+inserted existing row, a new bound draft, real VBA Close versus UI Close,
+RunCommand acCmdSaveRecord and a real native macro Close, cancellation
+and changed schema refusal, and persistence of a complete new record.
+The unchanged original Kassa posting probe still reports error 2501 after
+its own deletion of a saved dirty row; 19 earlier insertions are observed
+only in a disposable transaction that is rolled back. No silent loss
+of that conflicting draft has been introduced. The focused real close
+regression and five existing local CTests pass (85.20 seconds for the
+latter). No live Access 11 event oracle or full Close parity is claimed.

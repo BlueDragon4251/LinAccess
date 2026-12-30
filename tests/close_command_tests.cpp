@@ -101,6 +101,93 @@ End Sub
     active.show(); active.activateWindow(); QApplication::processEvents();
     assert(owner.executeProcedure("CloseActive",none).status==linaccess::VbaExecutionStatus::Completed);
     assert(makePreviewFormsObject(owner)->member("Count",{}).asNumber()==1);
+    {
+        using namespace linaccess;
+        auto dao=makeDaoDatabase(db),table=dao->member("CreateTableDef",{VbaValue::string("required_close_rows")}).object;
+        for(const auto& [name,type]:{std::pair{"id",4},std::pair{"label",10},std::pair{"qty",4}}) {
+            auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::longInteger(type==10?20:0)}).object;
+            if(std::string_view(name)=="id"||std::string_view(name)=="label")field->assign("Required",VbaValue::logical(true));
+            table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+        }
+        auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+        dao->member("Execute",{VbaValue::string("INSERT INTO required_close_rows(id,label,qty) VALUES(1,'existing',5)")});
+        assert(query.exec("CREATE TABLE IF NOT EXISTS _la_objects(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,definition TEXT)"));query.finish();
+        const QJsonObject closeAction{{"action","Close"},{"arguments",QJsonArray{2,"RequiredDraft",2}}};
+        storeNativeMacro(db,"CloseRequiredDraftMacro",QJsonObject{{"version",1},{"actions",QJsonArray{closeAction}}});
+        const QByteArray requiredLayout=R"FORM(Begin Form
+RecordSource ="required_close_rows"
+Begin Section
+Height =1200
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="label"
+ControlSource ="label"
+Top =400
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =800
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+        const QByteArray saveCode=R"VBA(Sub SaveDraft()
+DoCmd.RunCommand acCmdSaveRecord
+End Sub
+)VBA";
+        std::vector<VbaValue> requiredName{VbaValue::string("RequiredDraft")};
+        const auto count=[&](int n){assert(query.exec("SELECT count(*) FROM required_close_rows")&&query.next()&&query.value(0).toInt()==n);query.finish();};
+        const auto newDraft=[&](AccessFormPreview& draft) {
+            draft.show();draft.activateWindow();QApplication::setActiveWindow(&draft);QApplication::processEvents();
+            auto* selector=draft.findChild<QComboBox*>("access-record-selector");assert(selector&&selector->count()>1);selector->setCurrentIndex(0);
+            auto root=makePreviewFormObject(draft);root->assignItem("id",VbaValue::longInteger(2));root->assignItem("qty",VbaValue::longInteger(9));
+            assert(root->item("label").kind==VbaValue::Kind::Null&&root->member("Dirty",{}).truthy());return root;
+        };
+        {
+            AccessFormPreview draft("RequiredDraft",requiredLayout,saveCode,db);auto root=newDraft(draft);
+            const auto save=draft.executeProcedure("SaveDraft",none);assert(save.status==VbaExecutionStatus::Error&&root->member("Dirty",{}).truthy());
+            assert(!draft.close()&&root->member("Dirty",{}).truthy());count(1);
+            int macroError=0;try{commands->member("RunMacro",{VbaValue::string("CloseRequiredDraftMacro")});}catch(const VbaRuntimeError& error){macroError=error.number;}
+            assert(macroError==2501&&root->member("Dirty",{}).truthy());count(1);
+            const auto closed=owner.executeProcedure("CloseForm",requiredName);assert(closed.status==VbaExecutionStatus::Completed);
+            int unavailable=0;try{root->member("Name",{});}catch(const VbaRuntimeError& error){unavailable=error.number;}assert(unavailable==2450);count(1);
+        }
+        {
+            // Existing-row conflict/constraint failures never discard edits.
+            AccessFormPreview draft("RequiredDraft",requiredLayout,{},db);draft.show();QApplication::processEvents();auto root=makePreviewFormObject(draft);root->assignItem("label",VbaValue{});
+            assert(root->member("Dirty",{}).truthy());assert(owner.executeProcedure("CloseForm",requiredName).errorNumber==2501&&root->member("Dirty",{}).truthy());
+            assert(query.exec("SELECT label FROM required_close_rows WHERE id=1")&&query.next()&&query.value(0).toString()=="existing");query.finish();root->member("Undo",{});assert(draft.close());
+        }
+        {
+            // Unproven event semantics: an explicit cancellation remains.
+            auto eventLayout=requiredLayout;eventLayout.replace("Begin Form\n","Begin Form\nBeforeUpdate =\"[Event Procedure]\"\n");
+            AccessFormPreview draft("RequiredDraft",eventLayout,"Sub Form_BeforeUpdate(Cancel As Integer)\nCancel=True\nEnd Sub\n",db);auto root=newDraft(draft);
+            assert(owner.executeProcedure("CloseForm",requiredName).errorNumber==2501&&root->member("Dirty",{}).truthy());root->member("Undo",{});assert(draft.close());count(1);
+        }
+        {
+            // A changed schema cannot authorize discarding the old draft.
+            AccessFormPreview draft("RequiredDraft",requiredLayout,{},db);auto root=newDraft(draft);
+            assert(query.exec("CREATE TABLE unrelated_required_close_schema(n INTEGER)"));query.finish();
+            assert(owner.executeProcedure("CloseForm",requiredName).errorNumber==2501&&root->member("Dirty",{}).truthy());count(1);
+            root->member("Undo",{});assert(draft.close());
+        }
+        {
+            // A complete new record is still saved through ordinary Close.
+            AccessFormPreview draft("RequiredDraft",requiredLayout,{},db);auto root=newDraft(draft);root->assignItem("label",VbaValue::string("completed"));
+            assert(owner.executeProcedure("CloseForm",requiredName).status==VbaExecutionStatus::Completed);count(2);
+            assert(query.exec("SELECT label,qty FROM required_close_rows WHERE id=2")&&query.next()&&query.value(0).toString()=="completed"&&query.value(1).toInt()==9);query.finish();
+        }
+    }
     assert(owner.close());
 }
 
