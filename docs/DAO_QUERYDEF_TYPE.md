@@ -91,3 +91,31 @@ and four fields from one Keks query. The remaining empty snapshots are not
 claimed as complete or substituted for the existing query inference. General
 Parameter metadata, property collections, updateability, and complete SQL
 execution remain separate requirements.
+
+## Proven original QueryDef.Parameters
+
+A complete nonempty original DAO parameter snapshot uses the same source
+database and SQL hash checks. It exposes the original parameter names, order,
+and read-only Integer Type even when the original SQL is not executable or
+contains implicit form/control or unresolved external-field references.
+Original metadata does not create an execution binding. A parameter's Value
+can be used only when a compiled binding already exists with the same name
+and DAO type (or the explicit existing generic Jet VALUE binding, whose
+conversion is unchanged). Every compiled binding must be reconciled before the original
+list takes precedence; missing or conflicting evidence retains the existing
+compiled list and conversion behavior. Unbound Value reads and writes fail
+explicitly with error 3251. Metadata changes invalidate incompatible held
+Parameter objects; native SQL generation and closed-object checks remain.
+
+The synthetic regression checks metadata-only inspection of unsupported SQL,
+named/indexed enumeration, unbound Value refusal, an actual declared and
+reconciled Text parameter executing a SELECT, a type mismatch retaining the
+compiled binding and its value, duplicate metadata rejection, and stale
+Parameter handles. The pinned original Access 11 handoff has 12 recorded
+parameters from 11 Kassa query definitions, all Text, and no recorded Keks
+parameters. The metadata-only test compares original ordered names/types and
+checks that 11 actual implicit parameters remain unbound and the one explicit
+VALUE parameter permits a synthetic assignment/read without executing its
+original query.
+The absence of a parameter snapshot is not evidence that a query has no
+parameters. Full implicit binding and original SQL execution remain separate.

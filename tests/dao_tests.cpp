@@ -6098,7 +6098,8 @@ void testProvenImportedQueryDefType() {
         assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query',?,'source_only','access-query-sql',?,?)"));
         q.addBindValue(name);q.addBindValue(source);q.addBindValue(origin);assert(q.exec());q.finish();
     };
-    put("OriginalSelect",select);put("OriginalUpdate",update);put("OriginalCrosstab",cross);
+    const QByteArray declared="PARAMETERS p Text; SELECT p AS actual;";
+    put("OriginalSelect",select);put("OriginalUpdate",update);put("OriginalCrosstab",cross);put("OriginalDeclared",declared);
     const auto row=[&](const QString& name,const QByteArray& source,int type,const QString& status="metadata_only"){
         return QJsonObject{{"name",name},{"query_type",type},{"status",status},{"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex())}};
     };
@@ -6106,7 +6107,12 @@ void testProvenImportedQueryDefType() {
     const QJsonObject computedField{{"name","value"},{"dao_type",10},{"size",0},{"source_table",""},{"source_field",""}};
     auto selectRow=row("OriginalSelect",select,0),crossRow=row("OriginalCrosstab",cross,16);
     selectRow["fields"]=QJsonArray{idField,computedField};crossRow["fields"]=QJsonArray{idField};
-    const QJsonArray rows{selectRow,row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),crossRow};
+    const QJsonObject implicitParameter{{"name","[Forms]![Example]![Find]"},{"dao_type",10}};
+    const QJsonObject declaredParameter{{"name","p"},{"dao_type",10}};
+    auto declaredRow=row("OriginalDeclared",declared,0);
+    crossRow["parameters"]=QJsonArray{implicitParameter};
+    declaredRow["parameters"]=QJsonArray{implicitParameter,declaredParameter};
+    const QJsonArray rows{selectRow,row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),crossRow,declaredRow};
     const auto sidecar=[&](const QJsonArray& entries,const QString& hash=QString(64,'a'),bool executed=false,bool duplicate=false){
         if(!duplicate)assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='query_metadata'"));
         const auto bytes=QJsonDocument(QJsonObject{{"format","linaccess-access-query-fields-v1"},{"records_executed",executed},{"queries",entries}}).toJson(QJsonDocument::Compact);
@@ -6120,6 +6126,32 @@ void testProvenImportedQueryDefType() {
     assert(first->member("Type",{}).asNumber()==0&&first->member("Type",{}).numericType==VbaValue::NumericType::Integer);
     assert(action->member("Type",{}).asNumber()==48&&unsupported->member("Type",{}).asNumber()==16);
     assert(unsupported->member("SQL",{}).asText()==cross.toStdString());
+    auto originalParameters=unsupported->member("Parameters",{}).object;
+    assert(originalParameters->member("Count",{}).asNumber()==1&&originalParameters->enumerate().size()==1);
+    auto implicit=originalParameters->member("Item",{VbaValue::integer(0)}).object;
+    assert(implicit->member("Name",{}).asText()=="[Forms]![Example]![Find]"&&implicit->member("Type",{}).asNumber()==10);
+    assert(originalParameters->item("[forms]![example]![find]").object==implicit);
+    int unboundRead=0,unboundWrite=0;
+    try{(void)implicit->member("Value",{});}catch(const VbaRuntimeError& error){unboundRead=error.number;}
+    try{implicit->assign("Value",VbaValue::string("sample"));}catch(const VbaRuntimeError& error){unboundWrite=error.number;}
+    assert(unboundRead==3251&&unboundWrite==3251);
+    auto declaredDef=get("OriginalDeclared"),declaredParams=declaredDef->member("Parameters",{}).object;
+    assert(declaredParams->member("Count",{}).asNumber()==2);
+    auto bound=declaredParams->member("Item",{VbaValue::integer(1)}).object;
+    assert(bound->member("Name",{}).asText()=="p"&&bound->member("Type",{}).asNumber()==10);
+    bound->assign("Value",VbaValue::string("sample"));
+    auto boundRs=declaredDef->member("OpenRecordset",{}).object;
+    assert(boundRs->item("actual").asText()=="sample");boundRs->member("Close",{});
+    auto badParams=rows;auto badDeclared=declaredRow;auto wrongType=declaredParameter;wrongType["dao_type"]=4;
+    badDeclared["parameters"]=QJsonArray{implicitParameter,wrongType};badParams[3]=badDeclared;sidecar(badParams);
+    // Mismatching metadata cannot alter a real compiler binding or its type.
+    assert(declaredParams->member("Count",{}).asNumber()==1);
+    int invalidated=0;try{(void)bound->member("Type",{});}catch(const VbaRuntimeError& error){invalidated=error.number;}assert(invalidated==3420);
+    assert(declaredParams->member("Item",{VbaValue::integer(0)}).object->member("Type",{}).asNumber()==10);
+    assert(declaredParams->item("p").object->member("Value",{}).asText()=="sample");
+    badDeclared["parameters"]=QJsonArray{declaredParameter,declaredParameter};badParams[3]=badDeclared;sidecar(badParams);
+    assert(declaredParams->member("Count",{}).asNumber()==1);
+    sidecar(rows);
     auto fields=first->member("Fields",{}).object, computed=fields->member("Item",{VbaValue::integer(1)}).object;
     assert(fields->member("Count",{}).asNumber()==2);
     assert(computed->member("Type",{}).asNumber()==10&&computed->member("Size",{}).asNumber()==0);

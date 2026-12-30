@@ -841,3 +841,9 @@ Proven original QueryDef.Fields (2026-12-30): DAO_QUERYDEF_TYPE.md.
 Exact preserved field order, name, DAO type, size and source origins including
 explicit empty/zero metadata, with independent safe original-source checks.
 F068/F121 remain broader open, 456/386/70 unchanged.
+
+Proven original QueryDef.Parameters (2026-12-30): DAO_QUERYDEF_TYPE.md.
+Preserved original ordered parameter names/types with explicit metadata-only
+Value refusal unless compiler binding is reconciled; original source hashes
+and runtime conversion guards retained. F068/F121 remain broader open,
+456/386/70 unchanged.

@@ -1386,7 +1386,7 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
         q.addBindValue(kind);q.addBindValue(name);q.addBindValue(artifact["status"].toString());q.addBindValue(artifact["format"].toString());q.addBindValue(bytes);q.addBindValue(QString::fromLatin1(expected));assert(q.exec());q.finish();
     }
     const int expectedCount=kassa?98:19;assert(sqlHashes.size()==expectedCount&&metadata.size()==expectedCount);
-    auto database=makeDaoDatabase(db);int selects=0,updates=0,fieldCount=0,fieldQueries=0;QSet<QString> seen;
+    auto database=makeDaoDatabase(db);int selects=0,updates=0,fieldCount=0,fieldQueries=0,parameterCount=0,parameterQueries=0,boundParameters=0;QSet<QString> seen;
     for(const auto& item:metadata) {
         const auto entry=item.toObject();const auto name=entry["name"].toString();assert(sqlHashes.contains(name)&&!seen.contains(name));
         seen.insert(name);assert(sqlHashes.value(name)==entry["sql_sha256"].toString().toLatin1().toLower());
@@ -1410,8 +1410,35 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
                 ++fieldCount;
             }
         }
+        const auto expectedParameters=entry["parameters"].toArray();
+        if(!expectedParameters.isEmpty()) {
+            ++parameterQueries;
+            const auto parameters=def->member("Parameters",{}).object;
+            assert(parameters->member("Count",{}).asNumber()==expectedParameters.size());
+            for(int i=0;i<expectedParameters.size();++i) {
+                const auto expected=expectedParameters[i].toObject();
+                auto parameter=parameters->member("Item",{VbaValue::integer(i)}).object;
+                assert(parameter->member("Name",{}).asText()==expected["name"].toString().toStdString());
+                assert(parameter->member("Type",{}).asNumber()==expected["dao_type"].toInt(-1));
+                assert(parameters->item(expected["name"].toString().toStdString()).object==parameter);
+                // Only the original explicit VALUE declaration reconciles
+                // with a native generic scalar binding; the other inferred
+                // form/field references remain unbound metadata.
+                if(expected["name"].toString()=="__AnmeldeID") {
+                    parameter->assign("Value",VbaValue::string("synthetic-value"));
+                    assert(parameter->member("Value",{}).asText()=="synthetic-value");
+                    ++boundParameters;
+                } else {
+                    int refused=0;try{(void)parameter->member("Value",{});}catch(const VbaRuntimeError& error){refused=error.number;}
+                    assert(refused==3251);
+                }
+                ++parameterCount;
+            }
+        }
         def->member("Close",{});
     }
+    assert(parameterCount==(kassa?12:0)&&parameterQueries==(kassa?11:0)&&boundParameters==(kassa?1:0));
+    std::cout<<"Exact original QueryDef.Parameters: source="<<(kassa?"Kassa":"Keks")<<", queries="<<parameterQueries<<", parameters="<<parameterCount<<", bound="<<boundParameters<<"; names and types verified, unbound values refused\n";
     assert(selects==(kassa?96:19)&&updates==(kassa?2:0));
     assert(fieldCount==(kassa?553:4)&&fieldQueries==(kassa?63:1));
     std::cout<<"Exact original QueryDef.Fields: source="<<(kassa?"Kassa":"Keks")<<", queries="<<fieldQueries<<", fields="<<fieldCount<<"; names, types, sizes and origins verified\n";

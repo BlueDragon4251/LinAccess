@@ -2596,12 +2596,46 @@ std::optional<QVector<TableSchemaColumn>> provenImportedQueryFields(QSqlDatabase
     return columns;
 }
 
+struct QueryParameterInfo {
+    QString name;
+    int type{-1};
+    bool bindable{};
+    bool original{};
+    bool operator==(const QueryParameterInfo&) const=default;
+};
+int compiledParameterType(const QString& type) {
+    static const QMap<QString,int> types{{"boolean",1},{"yesno",1},{"byte",2},
+        {"short",3},{"integer",4},{"long",4},{"currency",5},{"single",6},{"double",7},
+        {"date",8},{"datetime",8},{"text",10},{"varchar",10},{"char",10}};
+    return types.value(type,-1);
+}
+std::optional<QVector<QueryParameterInfo>> provenImportedQueryParameters(QSqlDatabase db,const QString& name,const QString& source,const ImportedQueryIdentity& expected) {
+    const auto metadata=provenImportedQueryMetadata(db,name,source,expected);
+    if(!metadata||metadata->value("status").toString()!="metadata_only")return {};
+    const int queryType=metadata->value("query_type").toInt(-1);
+    if(queryType!=0&&queryType!=16&&queryType!=128)return {};
+    const auto parameters=metadata->value("parameters");
+    if(!parameters.isArray()||parameters.toArray().isEmpty()||parameters.toArray().size()>32767)return {};
+    QVector<QueryParameterInfo> result;QSet<QString> seen;
+    static const QSet<int> daoTypes{1,2,3,4,5,6,7,8,9,10,11,12,15,16,17,18,19,20,21,22,23};
+    for(const auto& item:parameters.toArray()) {
+        if(!item.isObject())return {};
+        const auto row=item.toObject();const auto name=row.value("name"),type=row.value("dao_type");
+        const auto label=name.toString();const int code=type.toInt(-1);
+        if(!name.isString()||label.isEmpty()||label.contains(QChar(0))||seen.contains(label.toCaseFolded())||
+            !type.isDouble()||type.toDouble()!=code||!daoTypes.contains(code))return {};
+        seen.insert(label.toCaseFolded());result.append({label,code,false,true});
+    }
+    return result;
+}
+
 class QueryDefinition;
 class QueryParameter final : public VbaObject {
 public:
     std::string_view className() const override { return "Parameter"; }
     bool isNativeType(std::string_view type) const override { return type.starts_with("dao.") && type.substr(4)==lower(className()); }
-    QueryParameter(std::shared_ptr<QueryDefinition> query, QString name,quint64 generation) : query_(std::move(query)), name_(std::move(name)),generation_(generation) {}
+    QueryParameter(std::shared_ptr<QueryDefinition> query, QueryParameterInfo info,quint64 generation) : query_(std::move(query)), info_(std::move(info)),generation_(generation) {}
+    bool matches(const QueryParameterInfo& info) const {return info_==info;}
     bool hasScalarDefault() const override { return true; }
     VbaValue scalarValue() override { return member("Value",{}); }
     void assignDefaultMember(const std::vector<VbaValue>& args,const VbaValue& value) override {
@@ -2612,7 +2646,7 @@ public:
     void assign(std::string_view name, const VbaValue& value) override;
 private:
     std::shared_ptr<QueryDefinition> query_;
-    QString name_;
+    QueryParameterInfo info_;
     quint64 generation_{};
 };
 class QueryParameters;
@@ -2643,7 +2677,7 @@ public:
     VbaValue member(std::string_view name, const std::vector<VbaValue>& args) override {
         refresh();
         const auto key = lower(name);
-        if(planFailure_&&key!="type"&&key!="name"&&key!="sql"&&key!="close"&&key!="fields")std::rethrow_exception(planFailure_);
+        if(planFailure_&&key!="type"&&key!="name"&&key!="sql"&&key!="close"&&key!="fields"&&key!="parameters")std::rethrow_exception(planFailure_);
         if(key=="fields") {
             auto collection=fields();
             return args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)
@@ -2818,6 +2852,38 @@ private:
         alive();
         if(owned_) { const auto source=ownedSource(); if(source!=source_) { const auto plan=source.trimmed().isEmpty() ? AccessQueryPlan{} : compileAccessQuery(source); installSource(source,plan); } }
     }
+    QVector<QueryParameterInfo> parameterInfo() const {
+        QVector<QueryParameterInfo> compiled;
+        for(const auto& parameter:plan_.parameters)compiled.append({parameter.name,compiledParameterType(parameter.type),true,false});
+        if(importedIdentity_) {
+            if(auto original=provenImportedQueryParameters(db_,name_,source_,*importedIdentity_)) {
+                if(compiled.isEmpty())return *original; // Metadata alone never creates a bindable parameter.
+                bool reconciled=true;
+                for(const auto& binding:plan_.parameters) {
+                    const auto match=std::find_if(original->begin(),original->end(),[&](const auto& candidate) {
+                        // Explicit Jet VALUE has a generic existing scalar
+                        // binding, not a proven DAO Type. The exact original
+                        // snapshot supplies Type without changing conversion.
+                        return candidate.name.compare(binding.name,Qt::CaseInsensitive)==0&&
+                            (candidate.type==compiledParameterType(binding.type)||binding.type=="value");
+                    });
+                    if(match==original->end()||match->bindable){reconciled=false;break;}
+                    match->bindable=true;
+                }
+                if(reconciled)return *original;
+                // Unsupported/mismatching evidence must not displace a usable
+                // compiler binding or change its conversion contract.
+            }
+        }
+        if(planFailure_)std::rethrow_exception(planFailure_);
+        return compiled;
+    }
+    void checkParameterInfo(const QueryParameterInfo& expected,quint64 generation) const {
+        parameterGeneration(generation);
+        const auto fresh=parameterInfo();
+        if(std::find(fresh.cbegin(),fresh.cend(),expected)==fresh.cend())
+            throw VbaRuntimeError(3420,"DAO: Parameter metadata changed");
+    }
     void parameterGeneration(quint64 generation) const {
         alive();
         if(owned_ && ownedSource()!=source_) throw VbaRuntimeError(3420,"DAO: Parameter source changed");
@@ -2842,7 +2908,7 @@ private:
     QVector<TableSchemaColumn> fieldColumns_;
     quint64 fieldGeneration_{},fieldSchema_{},fieldRollback_{};
 
-    QMap<QString,std::weak_ptr<VbaObject>> parameterObjects_;
+    QMap<QString,std::weak_ptr<QueryParameter>> parameterObjects_;
     quint64 generation_{};
     qlonglong affected_{};
     bool closed_{};
@@ -2864,9 +2930,10 @@ public:
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         query_->refresh();
         const auto key=lower(name);
+        const auto infos=query_->parameterInfo();
         if (key=="count") {
             if (!args.empty()) throw VbaRuntimeError(450,"DAO: Count takes no arguments");
-            return integerCount(query_->plan_.parameters.size());
+            return integerCount(infos.size());
         }
         if(key=="refresh") {
             if(!args.empty()) throw VbaRuntimeError(450,"DAO: Refresh takes no arguments");
@@ -2876,20 +2943,19 @@ public:
         if (args.size()!=1) throw VbaRuntimeError(450,"DAO: Parameter name/index required");
         const auto& value=args.front();
         if (value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Invalid Null Parameter index");
-        QString target;
+        int position=-1;
         if (value.kind==VbaValue::Kind::Number || value.kind==VbaValue::Kind::Currency || value.kind==VbaValue::Kind::Boolean || value.kind==VbaValue::Kind::Empty) {
             const auto index=sqlFieldValue(value,"INTEGER").toLongLong();
-            if (index<0 || index>=query_->plan_.parameters.size()) throw VbaRuntimeError(3265,"DAO: Parameter index not found");
-            target=query_->plan_.parameters[index].name;
+            if (index<0 || index>=infos.size()) throw VbaRuntimeError(3265,"DAO: Parameter index not found");
+            position=static_cast<int>(index);
         } else {
             const auto requested=text(value.asText());
-            for (const auto& parameter : query_->plan_.parameters)
-                if (parameter.name.compare(requested,Qt::CaseInsensitive)==0) { target=parameter.name; break; }
-            if (target.isEmpty()) throw VbaRuntimeError(3265,"DAO: Parameter not found");
+            for(int i=0;i<infos.size();++i) if(infos[i].name.compare(requested,Qt::CaseInsensitive)==0){position=i;break;}
+            if(position<0) throw VbaRuntimeError(3265,"DAO: Parameter not found");
         }
-        auto& cached=query_->parameterObjects_[target.toCaseFolded()];
+        const auto info=infos[position];auto& cached=query_->parameterObjects_[info.name.toCaseFolded()];
         auto parameter=cached.lock();
-        if (!parameter) { parameter=std::make_shared<QueryParameter>(query_,target,query_->generation_); cached=parameter; }
+        if (!parameter||!parameter->matches(info)) { parameter=std::make_shared<QueryParameter>(query_,info,query_->generation_); cached=parameter; }
         return VbaValue::reference(parameter);
     }
     VbaValue item(std::string_view name) override { return member("Item",{VbaValue::string(std::string(name))}); }
@@ -2906,42 +2972,42 @@ public:
     }
     std::vector<VbaValue> enumerate() override {
         query_->refresh();
+        const auto infos=query_->parameterInfo();
         std::vector<VbaValue> result;
-        for (int i=0;i<query_->plan_.parameters.size();++i) result.push_back(member("Item",{VbaValue::numeric(i)}));
+        for (int i=0;i<infos.size();++i) result.push_back(member("Item",{VbaValue::numeric(i)}));
         return result;
     }
 private:
     std::shared_ptr<QueryDefinition> query_;
 };
 std::shared_ptr<VbaObject> QueryDefinition::parameters() {
+    (void)parameterInfo();
     auto collection=parameters_.lock();
     if (!collection) { collection=std::make_shared<QueryParameters>(shared_from_this()); parameters_=collection; }
     return collection;
 }
 VbaValue QueryParameter::member(std::string_view name, const std::vector<VbaValue>& args) {
-    query_->parameterGeneration(generation_);
+    query_->checkParameterInfo(info_,generation_);
     if (!args.empty()) throw VbaRuntimeError(450,"DAO: Unexpected Parameter arguments");
-    if (lower(name) == "value") return query_->parameter(name_);
-    if (lower(name) == "name") return VbaValue::string(name_.toUtf8().toStdString());
-    if (lower(name)=="type") {
-        static const QMap<QString,int> types{{"boolean",1},{"yesno",1},{"byte",2},
-            {"short",3},{"integer",4},{"long",4},{"currency",5},{"single",6},{"double",7},
-            {"date",8},{"datetime",8},{"text",10},{"varchar",10},{"char",10}};
-        for (const auto& parameter:query_->plan_.parameters) if (parameter.name.compare(name_,Qt::CaseInsensitive)==0) {
-            const auto type=types.constFind(parameter.type);
-            if (type==types.cend()) throw VbaRuntimeError(3251,"DAO: inferred parameter type is not validated");
-            return VbaValue::integer(static_cast<std::int16_t>(type.value()));
-        }
-        throw VbaRuntimeError(3265,"DAO: Parameter not found");
+    const auto key=lower(name);
+    if(key=="value") {
+        if(!info_.bindable)throw VbaRuntimeError(3251,"DAO: Original parameter has no proven native binding");
+        return query_->parameter(info_.name);
+    }
+    if(key=="name")return VbaValue::string(info_.name.toUtf8().toStdString());
+    if(key=="type") {
+        if(info_.type<0)throw VbaRuntimeError(3251,"DAO: inferred parameter type is not validated");
+        return VbaValue::integer(static_cast<std::int16_t>(info_.type));
     }
     throw VbaRuntimeError(438,"DAO: Parameter member unsupported");
 }
 void QueryParameter::assign(std::string_view name, const VbaValue& value) {
-    query_->parameterGeneration(generation_);
+    query_->checkParameterInfo(info_,generation_);
     if (lower(name)=="type") throw VbaRuntimeError(383,"DAO: Parameter Type is read-only in an Access workspace");
     require(lower(name) == "value","DAO: Parameter property is not writable");
-    const auto scalar=scalarVbaValue(value);query_->parameterGeneration(generation_);
-    query_->setParameter(name_,scalar);
+    if(!info_.bindable)throw VbaRuntimeError(3251,"DAO: Original parameter has no proven native binding");
+    const auto scalar=scalarVbaValue(value);query_->checkParameterInfo(info_,generation_);
+    query_->setParameter(info_.name,scalar);
 }
 QStringList nativeTableNames(QSqlDatabase db) {
     if (!db.isOpen()) throw VbaRuntimeError(3420,"DAO: Database is closed");
