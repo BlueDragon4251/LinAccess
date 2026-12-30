@@ -217,29 +217,38 @@ An unavailable reference remains explicitly unavailable; it is not a pass.
 
 ### Access 2003: dirty saved row deleted before closing a form
 
-`Test-LinAccessCloseReference.ps1` is a targeted reference probe for the
-original Kassa closeout sequence, not a new export. It accepts only the pinned
-reviewed test handoff from 2026-12-29 and verifies both archive and matching
-MDB SHA-256. Close all Access windows first. The script starts its own Access
-11.0 automation instance with automation macros disabled, checks its current
-database path and refuses linked tables. It uses two independent temporary
-copies, never the original database. It does not invoke the original
-closeout button, shutdown, print or other business procedures.
+**Do not rerun version 1 (commit 58361b4).** The real Access 11 machine
+executed the original form's Open event despite the automation security
+property; it displayed error 2450 because the calling form was absent.
+The recorded positive control failed at OpenForm (HRESULT 0x800A09C5),
+so no dirty/delete/close result exists from that version.
+
+Version 2 of `Test-LinAccessCloseReference.ps1` enters **two entirely new
+empty Jet 4 databases**, not a copy of the original application. The only
+handoff member extracted is the SHA-256-pinned eventless one-textbox design
+from the actual Access 11 export. The archive and exact design are checked,
+including absence of executable event definitions. A new synthetic local
+table supplies its original source name. After LoadFromText (no
+CreateControl), the imported design is checked for a module or macros and
+rebuilt against the synthetic table. No original MDB, VBA, macros, original
+data, startup form, closeout button, print or shutdown action is opened
+or executed. Close existing Access windows first.
 
 ```powershell
 & "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File .\Test-LinAccessCloseReference.ps1 -HandoffZip "C:\Test\LinAccess-Handoff.zip"
 ```
 
-The positive control seeds a single previously persisted coin record, changes
-its bound control and verifies the unsaved value remains buffered. It must
-close successfully and persist the synthetic value before the second scenario
-runs. The second repeats this state, deletes exactly that record through DAO
-and calls Close with the default object-save argument. The returned JSON
-distinguishes a returned Close from an HRESULT, form-loaded/dirty state and
-physical row existence. A failed operation is unavailable evidence, not a
-successful Access reference measurement. Original event behavior is not
-measured here; macro execution is disabled. If Access presents a dialog or
-fails to finish, stop and report that fact; do not lower security settings.
-No automatic upload or database content is returned. `-ValidateOnly` checks
-the pinned archive and MDB locally without starting Access, including on
-Linux. The actual Access 11 COM result remains unverified until run on Windows.
+The positive control seeds a single previously persisted synthetic coin
+record, changes its bound control and verifies the unsaved value remains
+buffered. It must close successfully and persist the synthetic value before
+the second scenario runs. The second repeats this state, deletes exactly that
+record through DAO and calls Close with the default object-save argument.
+JSON distinguishes a returned Close from an HRESULT, form-loaded/dirty
+state and physical row existence. A failed operation is unavailable
+evidence, not a successful Access reference measurement. Original event
+behavior and full closeout are not measured here. If Access presents a
+dialog or fails to finish, stop and report that fact; do not lower security
+settings. No automatic upload or database content is returned.
+`-ValidateOnly` checks the pinned archive and eventless form design without
+starting Access, including on Linux. Actual Access 11 COM execution of
+version 2 remains unverified until run on Windows.

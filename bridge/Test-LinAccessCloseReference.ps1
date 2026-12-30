@@ -1,9 +1,10 @@
 #Requires -Version 5.1
 <#
 Access 11 reference for closing a bound, dirty, previously persisted row
-after DAO deletes that row. Uses two independent copies of the exact reviewed
-Kassa test MDB. No original application code, printing or shutdown action is
-requested. Only synthetic counts, booleans and HRESULTs are emitted.
+after DAO deletes that row. Uses two newly created empty Jet 4 databases.
+Only an exact module-free single-textbox form design is extracted from the
+reviewed handoff. No original MDB or VBA is opened, imported or executed.
+Only synthetic counts, booleans and HRESULTs are emitted.
 #>
 [CmdletBinding()]
 param(
@@ -13,11 +14,12 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $archiveHash = '99391a8e43df3016982f714e56345a9e736fb7bde41a5709df3181a4abbec7ac'
-$sourceHash = 'd9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102'
-$sourceEntry = 'database-002/Kassa_CSE_V2.0.mdb'
-$formName = 'M'+[char]0x00fc+'nzliste'
-$tableName = 'tbl'+$formName
-$keyName = 'M'+[char]0x00fc+'LiID'
+$templateHash = '0cb3a5de38c0ec3ca8ced9846b87fa841ec45bf82f54243900604dc0506c9812'
+$templateEntry = 'database-002/bridge/objects/000001_form.txt'
+$formName = 'CloseProbe'
+$tableName = 'qryt'+'blM'+[char]0x00fc+'nzliste'
+$keyName = 'ID'
+$controlName = 'KaEB'
 if (!$ValidateOnly -and ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or [IntPtr]::Size -ne 4)) {
     throw 'Use 32-bit Windows PowerShell with Access 2003.'
 }
@@ -30,7 +32,7 @@ function Get-ExactEntry($Archive,[string]$Name) {
     return $entries[0]
 }
 function Get-PhysicalRow($Db,[long]$Id) {
-    $rs = $Db.OpenRecordset(('SELECT [1 Cent] FROM ['+$tableName+'] WHERE ['+$keyName+']='+$Id),4)
+    $rs = $Db.OpenRecordset(('SELECT ['+$controlName+'] FROM ['+$tableName+'] WHERE ['+$keyName+']='+$Id),4)
     try {
         if ($rs.EOF) { return [ordered]@{count=0; coin=$null} }
         $value = $rs.Fields.Item(0).Value
@@ -44,8 +46,8 @@ function Read-HResult($ErrorRecord) {
     while ($null -ne $errorObject.InnerException) {$errorObject=$errorObject.InnerException}
     return ('0x{0:X8}' -f $errorObject.HResult)
 }
-function Run-Scenario([string]$Path,[bool]$DeleteRow) {
-    if ((HashFile $Path) -ne $sourceHash) {throw 'Scenario copy mismatch.'}
+function Run-Scenario([string]$Path,[string]$TemplatePath,[bool]$DeleteRow) {
+    if ([IO.File]::Exists($Path) -or (HashFile $TemplatePath) -ne $templateHash) {throw 'Unsafe scenario input.'}
     if (@(Get-Process -Name MSACCESS -ErrorAction SilentlyContinue).Count -ne 0) {
         throw 'Close your existing Access windows first. No other Access process will be touched.'
     }
@@ -59,35 +61,46 @@ function Run-Scenario([string]$Path,[bool]$DeleteRow) {
         $stage='macro_security'
         $app.AutomationSecurity=3
         if ([int]$app.AutomationSecurity -ne 3) {throw 'Could not disable automation macros.'}
-        $stage='open_copy'
-        $app.OpenCurrentDatabase($Path,$false)
+        $stage='new_database'
+        # Access 2002-2003 format (Jet 4). This creates an empty new MDB.
+        $app.NewCurrentDatabase($Path,10)
         $opened=$true
         $db=$app.CurrentDb()
-        if ([IO.Path]::GetFullPath([string]$db.Name) -ine [IO.Path]::GetFullPath($Path)) {throw 'Unexpected active database.'}
-        foreach ($t in $db.TableDefs) {
-            if (([long]$t.Attributes -band 1610612736) -ne 0) {throw 'Linked tables are not permitted in this probe.'}
-        }
+        if ([IO.Path]::GetFullPath([string]$db.Name) -ine [IO.Path]::GetFullPath($Path) -or [string]$db.Version -notmatch '^4([.,]|$)') {throw 'Unexpected active database or Jet version.'}
+        if ([int]$app.CurrentProject.AllMacros.Count -ne 0 -or [int]$app.CurrentProject.AllModules.Count -ne 0 -or [int]$app.CurrentProject.AllForms.Count -ne 0) {throw 'Fresh empty database required.'}
+        $db.Execute(('CREATE TABLE ['+$tableName+'] (['+$keyName+'] COUNTER CONSTRAINT [ProbePK] PRIMARY KEY, ['+$controlName+'] DOUBLE)'),128)
         $stage='seed'
-        $row=$db.OpenRecordset(('SELECT ['+$keyName+'],[1 Cent] FROM ['+$tableName+']'),2)
+        $row=$db.OpenRecordset(('SELECT ['+$keyName+'],['+$controlName+'] FROM ['+$tableName+']'),2)
         try {
-            if (!$row.EOF) {throw 'Expected empty original coin table.'}
+            if (!$row.EOF) {throw 'Expected empty synthetic coin table.'}
             $row.AddNew()
-            $row.Fields.Item('1 Cent').Value=2.0
+            $row.Fields.Item($controlName).Value=2.0
             $row.Update()
             $row.Bookmark=$row.LastModified
             $id=[long]$row.Fields.Item($keyName).Value
         } finally {$row.Close();$row=$null}
         $before=Get-PhysicalRow $db $id
         if ($before.count -ne 1 -or $before.coin -ne 2) {throw 'Persisted baseline failed.'}
-        $stage='open_form'
+        $stage='load_eventless_design'
+        # This exact SaveAsText form contains only one bound TextBox and its
+        # label. Its original source name corresponds to our synthetic table.
+        # Avoid CreateControl, which failed on this Access 11 installation.
+        $app.LoadFromText(2,$formName,$TemplatePath)
         $cmd=$app.DoCmd
-        # The real saved form is opened in Normal view with automation macros
-        # disabled. No original handler is invoked by this script.
+        $cmd.OpenForm($formName,1)
+        $form=$app.Forms.Item($formName)
+        if ([bool]$form.HasModule -or [int]$app.CurrentProject.AllMacros.Count -ne 0 -or [int]$app.CurrentProject.AllModules.Count -ne 0) {throw 'Unexpected executable code in probe design.'}
+        $form.RecordSource=$tableName
+        $control=$form.Controls.Item($controlName)
+        if ([string]$control.ControlSource -ne $controlName) {throw 'Unexpected bound control design.'}
+        $cmd.Close(2,$formName,1)
+        $control=$form=$null
+        $stage='open_form'
         $cmd.OpenForm($formName,0)
         $form=$app.Forms.Item($formName)
         if ([string]$form.RecordSource -ine $tableName -or [long]$form.Recordset.Fields.Item($keyName).Value -ne $id) {throw 'Unexpected bound record.'}
-        $control=$form.Controls.Item('1 Cent')
-        if ([string]$control.ControlSource -ne '1 Cent' -or [double]$control.Value -ne 2 -or [bool]$form.Dirty) {throw 'Baseline control mismatch.'}
+        $control=$form.Controls.Item($controlName)
+        if ([string]$control.ControlSource -ne $controlName -or [double]$control.Value -ne 2 -or [bool]$form.Dirty) {throw 'Baseline control mismatch.'}
         $stage='dirty'
         $control.Value=7.0
         if (![bool]$form.Dirty -or [double]$control.Value -ne 7) {throw 'The persisted row did not become dirty.'}
@@ -102,8 +115,8 @@ function Run-Scenario([string]$Path,[bool]$DeleteRow) {
         $stage='close'
         $closeStatus='returned'
         $closeHresult=$null
-        # Specify the same object explicitly; the original handler uses Close
-        # on its active form, with the default object-save argument.
+        # Match the original operation's default object-save argument, but
+        # in a purely synthetic form with no original business handlers.
         try {$cmd.Close(2,$formName)} catch {$closeStatus='error';$closeHresult=Read-HResult $_}
         $stage='observe'
         $loaded=[bool]$app.CurrentProject.AllForms.Item($formName).IsLoaded
@@ -133,8 +146,8 @@ function Run-Scenario([string]$Path,[bool]$DeleteRow) {
                         if ($remaining.Dirty) {$remaining.Undo()}
                         $app.DoCmd.Close(2,$formName,2)
                     }
-                } catch {Write-Warning 'Probe cleanup could not close the copied form.'}
-                try {$app.CloseCurrentDatabase()} catch {Write-Warning 'Probe cleanup could not close the copied database.'}
+                } catch {Write-Warning 'Probe cleanup could not close the synthetic form.'}
+                try {$app.CloseCurrentDatabase()} catch {Write-Warning 'Probe cleanup could not close the synthetic database.'}
             }
             try {$app.Quit(2)} catch {Write-Warning 'Probe cleanup could not quit its Access instance.'}
         }
@@ -146,42 +159,42 @@ $archivePath=(Resolve-Path -LiteralPath $HandoffZip).ProviderPath
 if ((HashFile $archivePath) -ne $archiveHash) {throw 'Exact known test-handoff ZIP required.'}
 $work=Join-Path ([IO.Path]::GetTempPath()) ('linaccess-close-reference-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $work
-$source=Join-Path $work 'source.mdb'
+$template=Join-Path $work 'probe-form.txt'
 try {
     $zip=[IO.Compression.ZipFile]::OpenRead($archivePath)
     try {
-        $entry=Get-ExactEntry $zip $sourceEntry
-        if ($entry.Length -ne 31227904) {throw 'Unexpected MDB size.'}
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$source,$false)
+        $entry=Get-ExactEntry $zip $templateEntry
+        if ($entry.Length -ne 5287) {throw 'Unexpected form design size.'}
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$template,$false)
     } finally {$zip.Dispose()}
-    if ((HashFile $source) -ne $sourceHash) {throw 'Original MDB fingerprint mismatch.'}
+    if ((HashFile $template) -ne $templateHash) {throw 'Form design fingerprint mismatch.'}
+    $designText=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($template))
+    if ($designText -match '(?im)^\s*(?:(?:On[A-Za-z]+|Before[A-Za-z]+|After[A-Za-z]+|HasModule)\s*=|CodeBehindForm\b|CodeBehindReport\b|Begin\s+EmbeddedMacro\b)' -or $designText -match '(?i)\[Event Procedure\]') {throw 'Template has executable definitions.'}
     if ($ValidateOnly) {
-        [ordered]@{status='verified_inputs_only';handoff_sha256=$archiveHash;source_sha256=$sourceHash} | ConvertTo-Json
+        [ordered]@{status='verified_inputs_only';handoff_sha256=$archiveHash;template_sha256=$templateHash} | ConvertTo-Json
         return
     }
     $positive=Join-Path $work 'positive.mdb'
     $deleted=Join-Path $work 'deleted.mdb'
-    Copy-Item -LiteralPath $source -Destination $positive
-    Copy-Item -LiteralPath $source -Destination $deleted
-    $baseline=Run-Scenario $positive $false
+    $baseline=Run-Scenario $positive $template $false
     $experiment=$null
     if ($baseline.status -eq 'observed' -and $baseline.close_status -eq 'returned' -and !$baseline.form_loaded_after -and $baseline.row_count_after -eq 1 -and $baseline.synthetic_coin_after -eq 7) {
         # Allow Jet/COM to release the first isolated instance naturally.
         for ($i=0; $i -lt 20 -and @(Get-Process -Name MSACCESS -ErrorAction SilentlyContinue).Count -gt 0; $i++) { Start-Sleep -Milliseconds 250 }
-        $experiment=Run-Scenario $deleted $true
+        $experiment=Run-Scenario $deleted $template $true
     }
-    if ((HashFile $source) -ne $sourceHash -or (HashFile $archivePath) -ne $archiveHash) {throw 'Original input changed.'}
+    if ((HashFile $template) -ne $templateHash -or (HashFile $archivePath) -ne $archiveHash) {throw 'Original input changed.'}
     [ordered]@{
-        format='linaccess-access11-dirty-close-reference-v1'
-        handoff_sha256=$archiveHash;source_sha256=$sourceHash
+        format='linaccess-access11-dirty-close-reference-v2'
+        handoff_sha256=$archiveHash;template_sha256=$templateHash
         process_bits=[IntPtr]::Size*8
         baseline=$baseline; deleted=$experiment
     } | ConvertTo-Json -Depth 6
 } finally {
     # Never recursively remove arbitrary directories or the input archive.
-    foreach($name in @('source.mdb','positive.mdb','deleted.mdb','positive.ldb','deleted.ldb')) {
+    foreach($name in @('probe-form.txt','positive.mdb','deleted.mdb','positive.ldb','deleted.ldb')) {
         $file=Join-Path $work $name
-        if ([IO.File]::Exists($file)) {try {[IO.File]::Delete($file)} catch {Write-Warning 'Probe copy is still locked.'}}
+        if ([IO.File]::Exists($file)) {try {[IO.File]::Delete($file)} catch {Write-Warning 'Probe file is still locked.'}}
     }
     try {[IO.Directory]::Delete($work,$false)} catch {Write-Warning 'Probe temporary directory could not be removed.'}
 }
