@@ -2358,27 +2358,35 @@ void verifyOriginalOpenItemSettlement(QSqlDatabase db,const QString& formName,co
         assert(oldRows("tblJournal","WHERE ReNr="+QString::number(oldReceipt))==oldJournal);
         assert(tableDigest("tblArtikel")==beforeArticle&&tableDigest("tblTmpArtNrOP")==beforePool&&tableDigest("tblOP")==beforeOP);
         const auto verifyTemporary=[&](const QString& name,bool closedLine) {
-            QSqlQuery declaration(db);assert(declaration.prepare("SELECT name,type FROM pragma_table_info(?) WHERE name IN ('Preis','Summe','Adressen_ID') ORDER BY name"));declaration.addBindValue(name);assert(declaration.exec());
-            QMap<QString,QString> types;while(declaration.next())types.insert(declaration.value(0).toString(),declaration.value(1).toString().toUpper());declaration.finish();assert(types.size()==3);
+            QSqlQuery declaration(db);assert(declaration.prepare("SELECT name,type FROM pragma_table_info(?) WHERE name IN ('Preis','Summe','Adressen_ID','Bezeichnung','ArtikelNr','Menge') ORDER BY name"));declaration.addBindValue(name);assert(declaration.exec());
+            QMap<QString,QString> types;while(declaration.next())types.insert(declaration.value(0).toString(),declaration.value(1).toString().toUpper());declaration.finish();assert(types.size()==6);
             assert(q.exec("SELECT ArtikelNr,Adressen_ID,Preis,Summe"+QString(closedLine?",offen":"")+" FROM ["+name+"]")&&q.next());
             assert(types["Preis"]=="CURRENCY_TICKS"&&types["Summe"]=="DOUBLE");
             assert(types["Adressen_ID"]=="INTEGER4");
+            assert(types["Bezeichnung"]=="VARCHAR(255)"&&types["ArtikelNr"]=="INTEGER4"&&types["Menge"]=="DOUBLE");
             assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==address&&q.value(2).userType()==QMetaType::LongLong&&q.value(2).toLongLong()==amount&&q.value(3).userType()==QMetaType::Double&&std::abs(q.value(3).toDouble()-amount/10000.0)<1e-10);
             if(closedLine)assert(!q.value(4).isNull()&&q.value(4).toLongLong()==0);assert(!q.next());q.finish();
             auto dao=makeDaoDatabase(db);auto table=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
             assert(table->member("Fields",{VbaValue::string("Preis")}).object->member("Type",{}).asNumber()==5&&table->member("Fields",{VbaValue::string("Summe")}).object->member("Type",{}).asNumber()==7);
             const auto customerField=table->member("Fields",{VbaValue::string("Adressen_ID")}).object;
             assert(customerField->member("Type",{}).asNumber()==4&&customerField->member("Size",{}).asNumber()==4);
+            const auto labelField=table->member("Fields",{VbaValue::string("Bezeichnung")}).object;
+            assert(labelField->member("Type",{}).asNumber()==10&&labelField->member("Size",{}).asNumber()==255);
+            assert(table->member("Fields",{VbaValue::string("ArtikelNr")}).object->member("Type",{}).asNumber()==4&&table->member("Fields",{VbaValue::string("Menge")}).object->member("Type",{}).asNumber()==7);
+            QSqlQuery originalLabel(db);assert(originalLabel.prepare("SELECT Bezeichnung FROM tblArtikel WHERE ArtikelNr=?"));originalLabel.addBindValue(article);assert(originalLabel.exec()&&originalLabel.next());const auto expectedLabel=originalLabel.value(0).toString();assert(!originalLabel.next());originalLabel.finish();
+
             auto rows=dao->member("OpenRecordset",{VbaValue::string(name.toStdString())}).object;
             const auto money=rows->item("Preis"),total=rows->item("Summe");
             const auto customer=rows->item("Adressen_ID");
             assert(customer.kind==VbaValue::Kind::Number&&customer.numericType==VbaValue::NumericType::Long&&customer.asNumber()==address);
+            assert(QString::fromStdString(rows->item("Bezeichnung").asText())==expectedLabel&&rows->item("ArtikelNr").numericType==VbaValue::NumericType::Long&&rows->item("ArtikelNr").asNumber()==article&&rows->item("Menge").numericType==VbaValue::NumericType::Double);
+
             assert(money.kind==VbaValue::Kind::Currency&&money.currencyUnits==amount&&total.kind==VbaValue::Kind::Number&&total.numericType==VbaValue::NumericType::Double&&std::abs(total.asNumber()-amount/10000.0)<1e-10);
             rows->member("Close",{});
 
         };
         verifyTemporary("tblBonOP",false);verifyTemporary("tblLtztRe",true);
-        std::cout<<"Original make-table stored Currency, Double and Long customer values verified\n";
+        std::cout<<"Original make-table stored Currency, Double, Long and exact Text field size verified\n";
         assert(form.close());
     }
     assert(db.rollback()&&cashRowDigest(db)==original&&tableDigest("tblArtikel")==beforeArticle&&tableDigest("tblOP")==beforeOP&&tableDigest("tblTmpArtNrOP")==beforePool&&tableDigest("tblLtztRe")==beforeLast&&tableDigest("tblBonOP")==beforeBonOP);

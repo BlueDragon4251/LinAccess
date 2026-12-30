@@ -4619,7 +4619,8 @@ std::optional<SavedNumericTypes> savedNumericTypes(QSqlDatabase db,const QString
     return result;
 }
 std::optional<AccessSavedNumericProjection> savedNumericMakeProjection(QSqlDatabase db,const QVector<Token>& outer,
-        qsizetype body,qsizetype from,const QString& relation,const QString& qualifier,const QStringList& output) {
+        qsizetype body,qsizetype from,const QString& relation,const QString& qualifier,const QStringList& output,
+        const QVector<QPair<QString,QString>>& outerOrigins) {
     try {
         const auto source=savedNumericTypes(db,relation,true);
         if(!source)return {};
@@ -4628,6 +4629,12 @@ std::optional<AccessSavedNumericProjection> savedNumericMakeProjection(QSqlDatab
         if((wildcard&&source->columns.size()!=output.size())||
            (!wildcard&&(fields.size()!=output.size()||fields.contains("*")||fields.contains(QString{}))))return {};
         AccessSavedNumericProjection result{source->name,source->source,source->columns};
+        // A grouped saved query can still project a physical field value
+        // without changing its type/capacity. Require both the captured live
+        // view's recursive lexical lineage and SQLite main origin on both
+        // the inner and outer prepared SELECT. No row identity is inferred.
+        const auto viewOrigins=columnOrigins(db,source->name);
+        const bool originShape=viewOrigins.size()==source->columns.size()&&outerOrigins.size()==output.size();
         bool found=false;
         for(qsizetype i=0;i<output.size();++i){
             const auto field=wildcard?source->columns[i]:fields[i];
@@ -4642,6 +4649,13 @@ std::optional<AccessSavedNumericProjection> savedNumericMakeProjection(QSqlDatab
             auto type=source->origins[column].first.isEmpty()&&supported.contains(source->types[column])?source->types[column]:QString{};
             if(type=="BOOL")type="BOOLEAN";
             result.storageTypes.append(type);found|=!type.isEmpty();
+            QPair<QString,QString> physical;
+            if(originShape) {
+                const auto& view=viewOrigins[column];const QPair<QString,QString> candidate{view.table,view.column};
+                if(view.physicalProven&&!candidate.first.isEmpty()&&!candidate.second.isEmpty()&&view.label==source->columns[column]&&
+                   candidate==source->origins[column]&&candidate==outerOrigins[i])physical=candidate;
+            }
+            result.physicalOrigins.append(physical);found|=!physical.first.isEmpty();
         }
         if(found)return result;
     } catch(const VbaRuntimeError& error) {if(error.number==3146||error.number==3035)throw;}
@@ -4779,9 +4793,11 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
             if(std::any_of(result.directOrigins.cbegin(),result.directOrigins.cend(),[](const auto& origin){return !origin.first.isEmpty();}))
                 result.sql=storage.sql; // Execute the same prepared source whose origins were witnessed.
         }
-        if(!compound && !select.hiddenRank && !select.topLimit && select.daoQueryType==0 && select.rightJoinSql.isEmpty() &&
+        const bool allDirect=result.directOrigins.size()==result.columns.size()&&
+            std::all_of(result.directOrigins.cbegin(),result.directOrigins.cend(),[](const auto& origin){return !origin.first.isEmpty()&&!origin.second.isEmpty();});
+        if(!allDirect && !compound && !select.hiddenRank && !select.topLimit && select.daoQueryType==0 && select.rightJoinSql.isEmpty() &&
            isBoundary(next) && !makeTableWord(tokens,next,"GROUP") && !makeTableWord(tokens,next,"HAVING") && !decimalOutput) {
-            result.savedNumeric=savedNumericMakeProjection(db,tokens,body,into,relation,qualifier,result.columns);
+            result.savedNumeric=savedNumericMakeProjection(db,tokens,body,into,relation,qualifier,result.columns,origins);
             if(result.savedNumeric)result.sql=storage.sql;
         }
         if(decimalOutput) {

@@ -21,7 +21,8 @@ wird nicht bearbeitet.
   oder Mengenänderung ist noch nicht bestätigt.
 - Zwischentabellen aus der Originalabfrage: Preis als Currency
   (vier Nachkommastellen), Summe als Double und berechnete Kunden-ID als
-  Long. Das bestätigt nicht den gesamten Zahlungsvorgang.
+  Long sowie ursprüngliche Artikelbezeichnung mit 255 Zeichen Kapazität.
+  Das bestätigt nicht den gesamten Zahlungsvorgang.
 
 ## Noch nicht zuverlässig – nicht für Buchungen verwenden
 

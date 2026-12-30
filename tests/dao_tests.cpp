@@ -6360,6 +6360,80 @@ void testImportedQueryOverlay() {
     assert(importedQuerySourceRevision(db,"OriginalQuery")==baseline);
     assert(q.exec("SELECT COUNT(*),SUM(value) FROM records")&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==17);q.finish();
 }
+void testImportedGroupedMakeTableOrigins() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","grouped-make-table-origins");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);QSqlQuery q(db);
+    const auto run=[&](const QString& sql){dao->member("Execute",{VbaValue::string(sql.toStdString())});};
+    auto left=dao->member("CreateTableDef",{VbaValue::string("GroupLeft")}).object;
+    for(const auto& [name,type,size]:std::vector<std::tuple<const char*,int,int>>{{"ID",4,4},{"Label",10,7},{"Amount",7,8},{"Flag",1,1}}) {
+        auto field=left->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::integer(size)});
+        left->member("Fields",{}).object->member("Append",{field});
+    }
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(left)});
+    run("CREATE TABLE GroupRight (ID LONG, Note TEXT(12))");
+    assert(q.exec("INSERT INTO GroupLeft VALUES(1,'first',1.25,0),(2,'second',2.5,-1)"));q.finish();
+    assert(q.exec("INSERT INTO GroupRight VALUES(1,'first note'),(2,'second note')"));q.finish();
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB,source_sha256 TEXT)"));
+    const QString origin(64,'c');
+    const QByteArray first="SELECT L.Label AS GroupLabel,R.Note AS GroupNote,L.Amount AS GroupAmount,L.Flag AS GroupFlag FROM GroupLeft L INNER JOIN GroupRight R ON L.ID=R.ID GROUP BY L.Label,R.Note,L.Amount,L.Flag;";
+    const QByteArray second="SELECT B.GroupLabel AS CopyLabel,B.GroupNote AS CopyNote,B.GroupAmount AS CopyAmount,B.GroupFlag AS CopyFlag FROM GroupBase B;";
+    const auto put=[&](const QString& name,const QByteArray& source) {
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query',?,'source_only','access-query-sql',?,?)"));
+        q.addBindValue(name);q.addBindValue(source);q.addBindValue(origin);assert(q.exec());q.finish();
+    };
+    put("GroupBase",first);put("GroupFinal",second);
+    const auto field=[](QString name,int type,int size,QString table={},QString source={}){return QJsonObject{{"name",name},{"dao_type",type},{"size",size},{"source_table",table},{"source_field",source}};};
+    const auto receipt=[&](QString name,QByteArray source,QJsonArray fields){
+        return QJsonObject{{"name",name},{"status","metadata_only"},{"query_type",0},{"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex())},{"fields",fields},{"parameters",QJsonArray{}}};
+    };
+    const QJsonArray baseFields{field("GroupLabel",10,7,"GroupLeft","Label"),field("GroupNote",10,12,"GroupRight","Note"),
+        field("GroupAmount",7,8,"GroupLeft","Amount"),field("GroupFlag",1,1,"GroupLeft","Flag")};
+    const QJsonArray fields{field("CopyLabel",10,7,"GroupLeft","Label"),field("CopyNote",10,12,"GroupRight","Note"),
+        field("CopyAmount",7,8,"GroupLeft","Amount"),field("CopyFlag",1,1,"GroupLeft","Flag")};
+    const auto base=receipt("GroupBase",first,baseFields),final=receipt("GroupFinal",second,fields);
+    const auto sidecar=[&](QJsonObject finalRow){
+        assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='query_metadata'"));
+        const auto bytes=QJsonDocument(QJsonObject{{"format","linaccess-access-query-fields-v1"},{"records_executed",false},{"queries",QJsonArray{base,finalRow}}}).toJson(QJsonDocument::Compact);
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query_metadata','(DAO query fields)','metadata_only','access-dao-field-metadata',?,?)"));
+        q.addBindValue(bytes);q.addBindValue(origin);assert(q.exec());q.finish();
+    };
+    sidecar(final);assert(installAccessQueryViews(db)>0);
+    const auto proof=accessMakeTableSource(db,compileAccessQuery("SELECT Q.* INTO GroupCopy FROM GroupFinal Q"));
+    assert(proof.savedNumeric&&proof.savedNumeric->physicalOrigins.size()==4);
+    run("SELECT Q.* INTO GroupCopy FROM GroupFinal Q");
+    assert(dao->member("RecordsAffected",{}).asNumber()==2);
+    const auto checkTypes=[&](const QString& name){
+        const auto types=sqliteColumnTypes(db,name);
+        assert(types.value("copylabel")=="VARCHAR(7)"&&types.value("copynote")=="VARCHAR(12)");
+        assert(types.value("copyamount")=="DOUBLE"&&types.value("copyflag")=="BOOLEAN");
+        const auto def=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
+        auto fields=def->member("Fields",{}).object;
+        assert(fields->item("CopyLabel").object->member("Size",{}).asNumber()==7);
+        assert(fields->item("CopyNote").object->member("Size",{}).asNumber()==12);
+    };
+    checkTypes("GroupCopy");
+    assert(q.exec("SELECT CopyLabel,CopyNote,CopyAmount,CopyFlag FROM GroupCopy ORDER BY CopyLabel")&&q.next());
+    assert(q.value(0).toString()=="first"&&q.value(1).toString()=="first note"&&q.value(2).toDouble()==1.25&&q.value(3).toInt()==0);
+    assert(q.next()&&q.value(0).toString()=="second"&&q.value(1).toString()=="second note"&&q.value(2).toDouble()==2.5&&q.value(3).toInt()==-1&&!q.next());q.finish();
+    assert(!q.exec("UPDATE GroupCopy SET CopyLabel='too long'"));q.finish();
+    run("SELECT Q.* INTO EmptyGroupCopy FROM GroupFinal Q WHERE Q.CopyAmount=99");
+    assert(dao->member("RecordsAffected",{}).asNumber()==0);checkTypes("EmptyGroupCopy");
+    auto mismatch=final;auto modified=fields;modified[0]=field("CopyLabel",10,8,"GroupLeft","Label");mismatch["fields"]=modified;sidecar(mismatch);
+    run("SELECT Q.* INTO WrongGroupCopy FROM GroupFinal Q");
+    assert(sqliteColumnTypes(db,"WrongGroupCopy").value("copylabel")!="VARCHAR(7)");
+    modified=fields;modified[1]=field("CopyNote",10,12,"GroupLeft","Label");mismatch["fields"]=modified;sidecar(mismatch);
+    run("SELECT Q.* INTO WrongGroupOrigin FROM GroupFinal Q");
+    assert(sqliteColumnTypes(db,"WrongGroupOrigin").value("copynote")!="VARCHAR(12)");
+    auto def=dao->member("TableDefs",{VbaValue::string("GroupCopy")}).object;
+    auto label=def->member("Fields",{VbaValue::string("CopyLabel")}).object;
+    label->assign("Size",VbaValue::integer(8));
+    assert(label->member("Size",{}).asNumber()==8);
+    run("UPDATE GroupCopy SET CopyLabel='eight888' WHERE CopyLabel='first'");
+    assert(dao->member("RecordsAffected",{}).asNumber()==1);
+    assert(q.exec("SELECT Label FROM GroupLeft ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.next()&&q.value(0).toString()=="second"&&!q.next());q.finish();
+}
+
 void testImportedComputedScalarMakeTableTypes() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","computed-scalar-make-table");db.setDatabaseName(":memory:");assert(db.open());
@@ -6752,6 +6826,7 @@ int main(int argc, char** argv) {
     testProvenImportedQueryDefType();
     testImportedComputedMakeTableTypes();
     testImportedComputedScalarMakeTableTypes();
+    testImportedGroupedMakeTableOrigins();
     testImportedQueryOverlay();
     testProjectErrorContexts();
     testNativeDaoArrays();

@@ -214,7 +214,7 @@ MakeTableFieldStorage intrinsicMakeTableField(int code,int size,const QString& n
     if(code==7)return {"DOUBLE","DOUBLE",column+" IS NULL OR (typeof("+column+") IN ('integer','real') AND abs("+column+")<=1.7976931348623157e308)"};
     return {};
 }
-QVector<MakeTableFieldStorage> applyImportedMakeTableNumericTypes(QSqlDatabase db,AccessMakeTableSource& select,bool& applied);
+QVector<MakeTableFieldStorage> applyImportedMakeTableOutputTypes(QSqlDatabase db,AccessMakeTableSource& select,bool& applied);
 QVector<MakeTableFieldStorage> makeTableDirectStorage(QSqlDatabase db,const AccessMakeTableSource& select);
 void verifyMakeTableFieldStorage(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& fields);
 void verifyMadeNativeOwnership(QSqlDatabase db,const QString& table,const QJsonArray& metadata);
@@ -372,7 +372,7 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
             if(makeTable) {
                 auto select=accessMakeTableSource(db,plan);
                 bool savedNumeric=false;
-                const auto computedFields=applyImportedMakeTableNumericTypes(db,select,savedNumeric);
+                const auto computedFields=applyImportedMakeTableOutputTypes(db,select,savedNumeric);
                 auto storageFields=makeTableDirectStorage(db,select);
                 for(qsizetype i=0;i<computedFields.size();++i)if(!computedFields[i].declaration.isEmpty()) {
                     if(!storageFields[i].declaration.isEmpty())throw VbaRuntimeError(3251,"Make-table computed and physical proofs overlap");
@@ -2723,29 +2723,48 @@ std::optional<QVector<TableSchemaColumn>> provenImportedQueryFields(QSqlDatabase
 // native ordinary numeric types. Matching integral/floating/Boolean outputs
 // receive the same checked new field storage as other witnessed make-tables;
 // a proven ordinary DOUBLE may additionally be converted to Currency ticks.
-QVector<MakeTableFieldStorage> applyImportedMakeTableNumericTypes(QSqlDatabase db,AccessMakeTableSource& select,bool& applied) {
+QVector<MakeTableFieldStorage> applyImportedMakeTableOutputTypes(QSqlDatabase db,AccessMakeTableSource& select,bool& applied) {
     applied=false;
     if(!select.savedNumeric)return {};
     const auto& witness=*select.savedNumeric;
     const auto identity=importedQueryIdentity(db,witness.name,witness.sql);
     if(!identity)return {};
     const auto fields=provenImportedQueryFields(db,witness.name,witness.sql,*identity);
-    if(!fields||fields->size()!=witness.sourceColumns.size()||witness.fields.size()!=select.columns.size()||witness.storageTypes.size()!=select.columns.size())return {};
+    if(!fields||fields->size()!=witness.sourceColumns.size()||witness.fields.size()!=select.columns.size()||
+       witness.storageTypes.size()!=select.columns.size()||witness.physicalOrigins.size()!=select.columns.size())return {};
     for(qsizetype i=0;i<fields->size();++i)if(fields->at(i).name!=witness.sourceColumns[i])return {};
     const QMap<QString,QPair<int,int>> expected{{"BOOLEAN",{1,1}},{"INTEGER1",{2,1}},{"INTEGER2",{3,2}},
         {"INTEGER4",{4,4}},{"SINGLE_REAL",{6,4}},{"DOUBLE",{7,8}}};
-    QStringList values;QSet<QString> labels;bool foundAny=false;
+    QStringList values;QSet<QString> labels;bool foundAny=false,addedOrigin=false;
     auto types=select.types;
+    auto origins=select.directOrigins;if(origins.isEmpty())origins.resize(select.columns.size());
+    if(origins.size()!=select.columns.size())return {};
+    QMap<QString,QVector<TableSchemaColumn>> schemas;
+    const QMap<int,int> fixedSizes{{1,1},{2,1},{3,2},{4,4},{6,4},{7,8}};
     QVector<MakeTableFieldStorage> storage(select.columns.size());
     for(qsizetype i=0;i<select.columns.size();++i) {
         const auto name=select.columns[i],key=name.toCaseFolded();
         if(name.isEmpty()||labels.contains(key))return {};
         labels.insert(key);
         auto expression=quote(name);
+        const auto found=std::find_if(fields->cbegin(),fields->cend(),[&](const auto& field){return field.name==witness.fields[i];});
+        const auto origin=witness.physicalOrigins[i];
+        // Complete Access 11 receipt must identify the same underlying
+        // field, type and size. The normal direct storage builder will
+        // separately check physical backing and never inherit a Counter.
+        if(found!=fields->cend()&&!origin.first.isEmpty()&&origins[i].first.isEmpty()&&found->fieldOrigin==origin&&
+           (found->sourceType==10||fixedSizes.contains(found->sourceType))&&
+           !origin.first.startsWith("_la_",Qt::CaseInsensitive)&&!origin.first.startsWith("sqlite_",Qt::CaseInsensitive)) {
+            if(!schemas.contains(origin.first))try {schemas.insert(origin.first,readTableSchemaColumns(db,origin.first));}
+                catch(const VbaRuntimeError& error) {if(error.number==3146||error.number==3035)throw;schemas.insert(origin.first,{});}
+            for(const auto& column:schemas.value(origin.first))if(column.name==origin.second&&column.sourceType==found->sourceType&&column.generatorAttributes<0) {
+                const auto size=column.sourceType==10?column.sourceSize:fixedSizes.value(column.sourceType,-1);
+                if(size>0&&found->provenQuerySize==size){origins[i]=origin;addedOrigin=true;}
+            }
+        }
         const auto input=witness.storageTypes[i];
         const auto outerType=types.value(i)=="BOOL"?QString("BOOLEAN"):types.value(i);
         if(expected.contains(input)&&(outerType.isEmpty()||outerType==input)) {
-            const auto found=std::find_if(fields->cbegin(),fields->cend(),[&](const auto& field){return field.name==witness.fields[i];});
             if(found!=fields->cend()&&found->fieldOrigin.first.isEmpty()&&found->fieldOrigin.second.isEmpty()) {
                 const auto matching=expected.value(input);
                 if(input=="DOUBLE"&&found->sourceType==5&&found->provenQuerySize==8) {
@@ -2761,6 +2780,7 @@ QVector<MakeTableFieldStorage> applyImportedMakeTableNumericTypes(QSqlDatabase d
         }
         values.append(expression+" AS "+quote(name));
     }
+    if(addedOrigin)select.directOrigins=std::move(origins);
     if(!foundAny)return {};
     auto sql=select.sql.trimmed();if(sql.endsWith(';'))sql.chop(1);
     select.sql="SELECT "+values.join(',')+" FROM ("+sql+") AS "+quote("__la_made_numeric");

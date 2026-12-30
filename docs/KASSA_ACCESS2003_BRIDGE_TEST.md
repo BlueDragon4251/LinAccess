@@ -302,7 +302,10 @@ Preis, Double (7) for Summe and Long (4) for the computed Adressen_ID.
 The original, unchanged make-table statements now store these fields as
 signed Currency ticks, Double and checked Long, respectively. Both physical
 storage and DAO Field.Type/Recordset subtypes are independently checked
-for both temporary tables. The exact
+for both temporary tables. The grouped original saved-query lineage also
+retains Bezeichnung Text(255), ArtikelNr Long and Menge Double, with matching
+Access 11 field receipts, live physical origin and backing schema. The original
+article label is independently compared with both resulting recordsets. The exact
 original settlement failure remains at the same line; correct storage
 does not make the entire workflow successful.
 

@@ -147,6 +147,7 @@ struct AccessSavedNumericProjection {
     QString name,sql;
     QStringList sourceColumns;
     QVector<QString> fields,storageTypes; // Direct outer projection; proven ordinary numeric input units.
+    QVector<QPair<QString,QString>> physicalOrigins; // Lexical and prepared main storage agreement (requires receipt validation).
 };
 struct AccessMakeTableSource {
     QString sql;
