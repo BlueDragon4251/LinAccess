@@ -3315,10 +3315,26 @@ Dim database As DAO.Database
 Dim table As DAO.TableDef
 Dim field As DAO.Field
 Dim index As DAO.Index
-Dim prop As DAO.Property, indexProp As DAO.Property
+Dim prop As DAO.Property, indexProp As DAO.Property, tableName As DAO.Property
+Dim tableProps As DAO.Properties
 Dim heldError As Long
 Set database=CurrentDb
-Set table=database.CreateTableDef("OwnTable")
+Set table=database.CreateTableDef("DraftTable")
+Set tableProps=table.Properties
+Set tableName=table.Properties(Index:="Name")
+If CStr(tableName)<>"DraftTable" Or tableName.Type<>dbText Then Err.Raise 5
+tableName.Value="OwnTable"
+If CStr(tableProps.Item("Name"))<>"OwnTable" Then Err.Raise 5
+table.Properties("Attributes")=0
+If CLng(table.Properties("Attributes").Value)<>0 Then Err.Raise 5
+table.Properties("Connect")=""
+table.Properties("SourceTableName")=""
+On Error Resume Next
+heldError=table.Properties("RecordCount").Value
+heldError=Err.Number
+Err.Clear
+On Error GoTo 0
+If heldError<>3251 Then Err.Raise 5
 Set field=table.CreateField("ID",dbLong)
 field.Attributes=dbAutoIncrField
 table.Fields.Append field
@@ -3344,6 +3360,10 @@ If CStr(field.Properties("Name"))<>"Label" Then Err.Raise 5
 index.Fields.Append field
 table.Indexes.Append index
 database.TableDefs.Append table
+If Not (tableProps Is table.Properties) Then Err.Raise 5
+If Not (tableName Is table.Properties("Name")) Then Err.Raise 5
+If CStr(tableName)<>"OwnTable" Or tableProps.Item("RecordCount").Value<>0 Then Err.Raise 5
+If Not table.Properties("Updatable").Value Then Err.Raise 5
 If Not indexProp.Value Or CLng(prop)<>dbDescending Then Err.Raise 5
 On Error Resume Next
 prop.Value=0
@@ -3353,6 +3373,7 @@ On Error GoTo 0
 If heldError<>383 Then Err.Raise 5
 If CLng(prop)<>dbDescending Then Err.Raise 5
 database.Execute "INSERT INTO OwnTable (Enabled) VALUES (True)"
+If tableProps.Item("RecordCount").Value<>1 Then Err.Raise 5
 End Sub)VBA","BuildSchema",host);
     if(result.status!=linaccess::VbaExecutionStatus::Completed) std::cerr<<"Schema builder error="<<result.errorNumber<<", line="<<result.line<<", reason="<<result.explanation<<"\n";
     assert(result.status==linaccess::VbaExecutionStatus::Completed);
@@ -5708,16 +5729,29 @@ void testNativeRecordValidation() {
     const auto add=[&](const char* name,int type) {auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type)}).object;table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});};
     add("StartDate",8);add("EndDate",8);add("MinValue",4);add("Max Value",4);
     const auto rule="EndDate > StartDate And [Max Value]>=MinValue";
-    table->assign("ValidationText",VbaValue::string("Zeitraum oder Bereich ungueltig"));
-    table->assign("ValidationRule",VbaValue::string(rule));assert(table->member("ValidationRule",{}).asText()==rule);
+    auto properties=table->member("Properties",{}).object;
+    auto ruleProperty=properties->member("Item",{VbaValue::string("ValidationRule")}).object;
+    auto nameProperty=table->member("Properties",{VbaValue::string("Name")}).object;
+    auto textProperty=table->member("Properties",{VbaValue::string("ValidationText")}).object;
+    textProperty->assign("Value",VbaValue::string("Zeitraum oder Bereich ungueltig"));
+    ruleProperty->assign("Value",VbaValue::string(rule));assert(table->member("ValidationRule",{}).asText()==rule);
+    assert(ruleProperty->member("Type",{}).asNumber()==10&&textProperty->scalarValue().asText()=="Zeitraum oder Bereich ungueltig");
     database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
     auto execute=[&](const char* action){database->member("Execute",{VbaValue::string(action)});};
     auto error=[](const std::function<void()>& operation,int expected,const std::string& message={}) {int n=0;std::string actual;try{operation();}catch(const VbaRuntimeError& e){n=e.number;actual=e.what();}assert(n==expected);if(!message.empty())assert(actual==message);};
+    assert(properties==table->member("Properties",{}).object&&ruleProperty==table->member("Properties",{VbaValue::string("ValidationRule")}).object);
+    assert(ruleProperty->scalarValue().asText()==rule&&nameProperty->scalarValue().asText()=="Bookings");
+    auto countProperty=properties->member("Item",{VbaValue::string("RecordCount")}).object;
+    assert(countProperty->scalarValue().asNumber()==0);
     execute("INSERT INTO Bookings VALUES(#2025-01-01#,#2025-01-02#,1,2)");
+    assert(countProperty->scalarValue().asNumber()==1);
+    error([&]{countProperty->assign("Value",VbaValue::longInteger(10));},383);
+
     error([&]{execute("INSERT INTO Bookings VALUES(#2025-01-02#,#2025-01-01#,1,2)");},3317,"Zeitraum oder Bereich ungueltig");
     error([&]{execute("INSERT INTO Bookings VALUES(#2025-01-01#,#2025-01-02#,3,2)");},3317);
     error([&]{execute("INSERT INTO Bookings VALUES(#2025-01-01#,NULL,1,2)");},3317);
-    error([&]{table->assign("ValidationRule",VbaValue::string("MinValue>[Max Value]"));},3317);
+    error([&]{ruleProperty->assign("Value",VbaValue::string("MinValue>[Max Value]"));},3317);
+    assert(ruleProperty->scalarValue().asText()==rule);
     assert(table->member("ValidationRule",{}).asText()==rule);
     error([&]{table->assign("ValidationRule",VbaValue::string("StartDate>=MinValue"));},3251);
     error([&]{table->assign("ValidationRule",VbaValue::string("MissingField>MinValue"));},3265);
@@ -5732,7 +5766,8 @@ void testNativeRecordValidation() {
     assert(table->member("ValidationRule",{}).asText().find("[UpperLimit]")!=std::string::npos);
     table->assign("ValidationText",VbaValue::string("Bereich pruefen"));
     error([&]{execute("UPDATE Bookings SET UpperLimit=0 WHERE EndDate Is Not Null");},3317,"Bereich pruefen");
-    table->assign("Name",VbaValue::string("RenamedBookings"));
+    nameProperty->assign("Value",VbaValue::string("RenamedBookings"));
+    assert(nameProperty->scalarValue().asText()=="RenamedBookings"&&countProperty->scalarValue().asNumber()==2);
     assert(table->member("ValidationText",{}).asText()=="Bereich pruefen");
     error([&]{execute("UPDATE RenamedBookings SET UpperLimit=0 WHERE EndDate Is Not Null");},3317);
     assert(copyNativeTable(db,"RenamedBookings","BookingsCopy")=="BookingsCopy");
@@ -5756,6 +5791,10 @@ End Sub
 )VBA","RecordValidation",host);assert(actual.status==VbaExecutionStatus::Completed);
     database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("BookingsCopy")});
     database->member("TableDefs",{}).object->member("Delete",{VbaValue::string("RenamedBookings")});
+    error([&]{properties->member("Refresh",{});},3420);
+    error([&]{nameProperty->scalarValue();},3420);
+    error([&]{ruleProperty->member("Type",{});},3420);
+    error([&]{table->member("Properties",{});},3420);
     assert(sql.exec("SELECT COUNT(*) FROM _la_table_validation")&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
 }
 void testNativeScopedFormProofPhases() {

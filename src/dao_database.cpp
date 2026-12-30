@@ -4724,14 +4724,22 @@ public:
     std::vector<VbaValue> enumerate() override {owner_->workspace->check();if(owner_->attached) return owner_->attached->member("Indexes",{}).object->enumerate();std::vector<VbaValue> result;for(const auto& index:indexes_) result.push_back(VbaValue::reference(index));return result;}
     std::shared_ptr<DetachedTableState> owner_;QVector<std::shared_ptr<DetachedIndex>> indexes_;
 };
-class DetachedTableDefinition final : public VbaObject {
+class DetachedTableDefinition final : public VbaObject,public std::enable_shared_from_this<DetachedTableDefinition> {
 public:
     DetachedTableDefinition(QSqlDatabase db,QString name):state_(std::make_shared<DetachedTableState>()) {state_->db=db;state_->workspace=workspaceState(db);state_->name=std::move(name);fields_=std::make_shared<DetachedFields>(state_);indexes_=std::make_shared<DetachedIndexes>(state_);}
     std::string_view className() const override {return "TableDef";}
     bool isNativeType(std::string_view type) const override {return type=="dao.tabledef";}
-    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {const auto key=lower(name);if(key=="createfield") return VbaArgumentSignature{{"Name","Type","Size"},0};if(key=="createindex") return VbaArgumentSignature{{"Name"},0};if(key=="fields" || key=="indexes") return VbaArgumentSignature{{"Index"},0};return {};}
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {const auto key=lower(name);if(key=="createfield") return VbaArgumentSignature{{"Name","Type","Size"},0};if(key=="createindex") return VbaArgumentSignature{{"Name"},0};if(key=="fields" || key=="indexes" || key=="properties") return VbaArgumentSignature{{"Index"},0};return {};}
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         state_->workspace->check();const auto key=lower(name);
+        if(key=="properties") {
+            if(state_->attached && !state_->attached->valid())throw VbaRuntimeError(3420,"DAO: TableDef is unavailable");
+            // Keep the same named Property handles across TableDefs.Append.
+            // Attached-only properties still use the owner getter, never a
+            // fabricated detached RecordCount or Updatable value.
+            static const CatalogProperties::Names names{{"Name",10},{"Attributes",4},{"Connect",10},{"SourceTableName",10},{"Updatable",1},{"RecordCount",4},{"ValidationRule",10},{"ValidationText",10}};
+            return CatalogProperties::get(shared_from_this(),properties_,names,args);
+        }
         if(state_->attached) return state_->attached->member(name,args);
         if(args.empty() && (key=="attributes" || key=="connect" || key=="sourcetablename")) return key=="attributes" ? VbaValue::longInteger(0) : VbaValue::string("");
         if(key=="name" && args.empty()) return VbaValue::string(state_->name.toStdString());
@@ -4752,6 +4760,10 @@ public:
             return VbaValue::reference(std::make_shared<DetachedField>(state_,fieldName,type,size));
         }
         throw VbaRuntimeError(3251,"DAO: Detached TableDef member unsupported");
+    }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="properties"||args.size()!=1)throw VbaRuntimeError(438,"DAO: Unsupported indexed TableDef property");
+        member("Properties",args).object->assign("Value",value);
     }
     void assign(std::string_view name,const VbaValue& raw) override {
         state_->workspace->check();if(state_->attached) {state_->attached->assign(name,raw);return;}const auto key=lower(name);if(key!="name" && key!="attributes" && key!="connect" && key!="sourcetablename" && key!="validationrule" && key!="validationtext") throw VbaRuntimeError(383,"DAO: TableDef property is read-only");
@@ -4844,7 +4856,7 @@ public:
         for(int i=0;i<fields_->fields_.size();++i) fields_->fields_[i]->attachedField_=fieldBindings[i];
         for(int i=0;i<indexes.size();++i) {indexes_->indexes_[i]->state_->data=indexes[i];indexes_->indexes_[i]->state_->attachedIndex=indexBindings[i];}
     }
-private:std::shared_ptr<DetachedTableState> state_;std::shared_ptr<DetachedFields> fields_;std::shared_ptr<DetachedIndexes> indexes_;
+private:std::shared_ptr<DetachedTableState> state_;std::shared_ptr<DetachedFields> fields_;std::shared_ptr<DetachedIndexes> indexes_;std::weak_ptr<VbaObject> properties_;
 };
 std::shared_ptr<VbaObject> createExistingTableField(QSqlDatabase db,const QString& table,const std::vector<VbaValue>& args) {
     if(args.size()>3) throw VbaRuntimeError(450,"DAO: CreateField accepts Name, Type and Size");
