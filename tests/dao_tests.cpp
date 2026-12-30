@@ -1592,6 +1592,60 @@ void testAccessEvalNumericOracle() {
     int checkedErrors=0;for(const auto& entry:root.value("errors").toArray()) {const auto row=entry.toObject();int error=0;try {(void)host.eval(row.value("expression").toString().toStdString());}catch(const VbaRuntimeError& failure) {error=failure.number;}if(error!=row.value("error_number").toInt()) std::cerr<<"Access Eval error oracle "<<row.value("case").toString().toStdString()<<": "<<error<<" expected "<<row.value("error_number").toInt()<<"\n";assert(error==row.value("error_number").toInt());++checkedErrors;}assert(checkedErrors==8);
 }
 
+void testNativeQueryCatalogProperties() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-query-catalog-properties");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE props_rows(id INTEGER4 PRIMARY KEY,value INTEGER4)"));assert(sql.exec("INSERT INTO props_rows VALUES(1,11),(2,22)"));sql.finish();
+    Host host(db);auto database=host.currentDatabase();
+    const QString statement="PARAMETERS p LONG; UPDATE props_rows SET value=p WHERE id=2";
+    auto query=database->member("CreateQueryDef",{VbaValue::string("Property action"),VbaValue::string(statement.toStdString())}).object;
+    const auto get=[](const std::shared_ptr<VbaObject>& object,const char* name){return object->member("Properties",{VbaValue::string(name)}).object;};
+    const auto error=[](const auto& operation,int expected){int code=0;try{operation();}catch(const VbaRuntimeError& failure){code=failure.number;}assert(code==expected);};
+    auto queryProps=query->member("Properties",{}).object;
+    assert(queryProps&&query->member("Properties",{}).object==queryProps);
+    auto queryName=get(query,"nAmE"),queryType=get(query,"Type"),sqlProperty=get(query,"SQL"),affected=get(query,"RecordsAffected");
+    assert(queryName->scalarValue().asText()=="Property action"&&queryName->member("Type",{}).asNumber()==10);
+    assert(queryType->scalarValue().asNumber()==48&&queryType->member("Type",{}).asNumber()==3);
+    assert(sqlProperty->scalarValue().asText()==statement.toStdString()&&affected->scalarValue().asNumber()==0&&affected->member("Type",{}).asNumber()==4);
+    error([&]{sqlProperty->member("Type",{});},3251);
+    error([&]{queryType->assign("Value",VbaValue::integer(0));},383);
+    error([&]{affected->assign("Value",VbaValue::longInteger(9));},383);
+    error([&]{queryProps->member("Count",{});},3251);
+    error([&]{queryProps->member("Item",{VbaValue::integer(0)});},3251);
+    auto parameter=query->member("Parameters",{VbaValue::string("p")}).object;
+    auto parameterProps=parameter->member("Properties",{}).object;
+    assert(parameterProps&&parameter->member("Properties",{}).object==parameterProps);
+    auto pName=get(parameter,"Name"),pType=get(parameter,"Type"),pValue=get(parameter,"Value");
+    assert(pName->scalarValue().asText()=="p"&&pName->member("Type",{}).asNumber()==10);
+    assert(pType->scalarValue().asNumber()==4&&pType->member("Type",{}).asNumber()==3);
+    assert(pValue->scalarValue().kind==VbaValue::Kind::Null);
+    error([&]{pValue->member("Type",{});},3251);
+    error([&]{pName->assign("Value",VbaValue::string("other"));},383);
+    error([&]{pType->assign("Value",VbaValue::integer(3));},383);
+    pValue->assign("Value",VbaValue::longInteger(33));assert(parameter->member("Value",{}).asNumber()==33);
+    parameter->assignIndexedMember("Properties",{VbaValue::string("Value")},VbaValue::longInteger(44));
+    query->member("Execute",{});assert(affected->scalarValue().asNumber()==1);
+    assert(sql.exec("SELECT value FROM props_rows WHERE id=2")&&sql.next()&&sql.value(0).toInt()==44);sql.finish();
+    const auto vba=executeVbaProcedure(R"VBA(Function ViaProperties() As Long
+Dim q As DAO.QueryDef
+Dim p As DAO.Parameter
+Set q=CurrentDb.QueryDefs("Property action")
+Set p=q.Parameters("p")
+p.Properties("Value")=55
+q.Execute
+ViaProperties=q.Properties("RecordsAffected")
+End Function)VBA","ViaProperties",host);
+    if(vba.status!=VbaExecutionStatus::Completed)std::cerr<<"DAO property VBA error "<<vba.errorNumber<<" line "<<vba.line<<": "<<vba.explanation<<'\n';
+    assert(vba.status==VbaExecutionStatus::Completed&&vba.typedReturnValue->asNumber()==1);
+    assert(sql.exec("SELECT value FROM props_rows WHERE id=2")&&sql.next()&&sql.value(0).toInt()==55);sql.finish();
+    query->assignIndexedMember("Properties",{VbaValue::string("SQL")},VbaValue::string("SELECT value FROM props_rows WHERE id=2"));
+    assert(queryType->scalarValue().asNumber()==0&&sqlProperty->scalarValue().asText()=="SELECT value FROM props_rows WHERE id=2");
+    error([&]{pValue->scalarValue();},3420);error([&]{pName->member("Name",{});},3420);
+    auto cursor=query->member("OpenRecordset",{}).object;assert(cursor->item("value").asNumber()==55);cursor->member("Close",{});
+    query->member("Close",{});error([&]{queryName->scalarValue();},3420);error([&]{queryProps->member("Refresh",{});},3420);
+    assert(sql.exec("SELECT COUNT(*),SUM(value) FROM props_rows")&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toInt()==66);sql.finish();
+}
+
 void testOwnedQueryRename() {
     using namespace linaccess;auto db=QSqlDatabase::addDatabase("QSQLITE","owned-query-rename");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("CREATE TABLE values_table(value INTEGER)"));assert(sql.exec("INSERT INTO values_table VALUES(7),(9)"));
     auto database=makeDaoDatabase(db);auto query=database->member("CreateQueryDef",{VbaValue::string("Original Name"),VbaValue::string("PARAMETERS p LONG; SELECT value FROM values_table WHERE value>=p")}).object;
@@ -6881,10 +6935,15 @@ void testProvenImportedQueryDefType() {
     assert(first->member("Type",{}).asNumber()==0&&first->member("Type",{}).numericType==VbaValue::NumericType::Integer);
     assert(action->member("Type",{}).asNumber()==48&&unsupported->member("Type",{}).asNumber()==16);
     assert(unsupported->member("SQL",{}).asText()==cross.toStdString());
+    auto originalType=unsupported->member("Properties",{VbaValue::string("Type")}).object;
+    auto originalSql=unsupported->member("Properties",{VbaValue::string("SQL")}).object;
+    assert(originalType->scalarValue().asNumber()==16&&originalSql->scalarValue().asText()==cross.toStdString());
     auto originalParameters=unsupported->member("Parameters",{}).object;
     assert(originalParameters->member("Count",{}).asNumber()==1&&originalParameters->enumerate().size()==1);
     auto implicit=originalParameters->member("Item",{VbaValue::integer(0)}).object;
     assert(implicit->member("Name",{}).asText()=="[Forms]![Example]![Find]"&&implicit->member("Type",{}).asNumber()==10);
+    assert(implicit->member("Properties",{VbaValue::string("Name")}).object->scalarValue().asText()=="[Forms]![Example]![Find]");
+    assert(implicit->member("Properties",{VbaValue::string("Type")}).object->scalarValue().asNumber()==10);
     assert(originalParameters->item("[forms]![example]![find]").object==implicit);
     int unboundRead=0,unboundWrite=0;
     try{(void)implicit->member("Value",{});}catch(const VbaRuntimeError& error){unboundRead=error.number;}
@@ -7053,6 +7112,7 @@ void testProvenImportedQueryDefType() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     testProvenImportedQueryDefType();
+    testNativeQueryCatalogProperties();
     testImportedComputedMakeTableTypes();
     testImportedComputedScalarMakeTableTypes();
     testImportedGroupedMakeTableOrigins();

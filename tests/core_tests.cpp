@@ -618,6 +618,18 @@ void testCharacterFunctions() {
     assert(evaluateVbaExpression("Asc(probe)",host,{{"probe",VbaValue::reference(probe)}}).number==65 && probe->reads==1);
     probe->value=VbaValue::numeric(937); assert(evaluateVbaExpression("ChrW(probe)",host,{{"probe",VbaValue::reference(probe)}}).asText()=="Ω" && probe->reads==2);
     probe->value=VbaValue::string("aBc");assert(evaluateVbaExpression("StrConv(probe,vbLowerCase)",host,{{"probe",VbaValue::reference(probe)}}).asText()=="abc" && probe->reads==3);
+    probe->value=VbaValue::longInteger(42);
+    std::vector<VbaValue> typedArg{VbaValue::reference(probe)};
+    const auto typedDefault=executeVbaProcedureWithArguments(R"VBA(Function TypedDefault(ByVal holder As Object) As Long
+Dim localValue As Long
+localValue=holder
+TypedDefault=localValue
+End Function)VBA","TypedDefault",host,typedArg);
+    assert(typedDefault.status==VbaExecutionStatus::Completed&&typedDefault.typedReturnValue->asNumber()==42&&probe->reads==4);
+    const auto returnedDefault=executeVbaProcedureWithArguments(R"VBA(Function ReturnedDefault(ByVal holder As Object) As Long
+ReturnedDefault=holder
+End Function)VBA","ReturnedDefault",host,typedArg);
+    assert(returnedDefault.status==VbaExecutionStatus::Completed&&returnedDefault.typedReturnValue->asNumber()==42&&probe->reads==5);
     const auto converted=executeVbaProcedure(R"VBA(Function ConvertWords() As String
 Dim value As String
 value="hELLO wORLD"

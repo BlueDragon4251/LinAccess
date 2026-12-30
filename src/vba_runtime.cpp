@@ -3723,7 +3723,15 @@ static VbaExecutionResult executeProcedureImpl(std::string_view module,
                         if(!target->hasScalarDefault()) throw VbaRuntimeError(3251,"Object scalar default assignment is not implemented for this class");
                         target->assignDefaultMember({},scalarVbaValue(evaluate(instruction.expression)));
                     } else {
-                        const auto value=evaluate(instruction.expression);
+                        auto value=evaluate(instruction.expression);
+                        // A typed scalar Let, including a Function result,
+                        // reads the object's supported scalar default once.
+                        // Keep Set, object targets, Variant and whole arrays on
+                        // their established separate assignment paths.
+                        const auto destinationType=variableType(name);
+                        if(!destinationType.empty()&&destinationType!="variant"&&!destinationType.ends_with("()")&&destinationType!="paramarray"
+                            &&value.kind==VbaValue::Kind::Object&&value.object&&value.object->hasScalarDefault()&&!isVbaArray(value))
+                            value=scalarVbaValue(std::move(value));
                         if(!locals.contains(name) && writeProperty(instruction.argument,VbaPropertyAccess::Let,{value})) break;
                         if(!locals.contains(name) && stateOwners.front()->procedures.contains(name) && nativeVbaPropertySignature(module,instruction.argument,VbaPropertyAccess::Get,false,&enumAliases)) throw VbaRuntimeError(383,"Property is read-only");
                         if (locals.contains(name) || !host.assignIdentifier(instruction.argument,value)) assignVariable(name,value);

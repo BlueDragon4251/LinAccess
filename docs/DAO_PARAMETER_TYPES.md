@@ -36,3 +36,37 @@ References:
 - https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/equivalent-ansi-sql-data-types
 - https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/parameter-type-property-dao
 - https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/datatypeenum-enumeration-dao
+
+## Named QueryDef and Parameter properties
+
+The native DAO QueryDef and Parameter facades now share the existing
+generation-checked named Properties adapter. QueryDef exposes proven
+Name, SQL, Type and RecordsAffected values; Parameter exposes Name,
+Type and Value. Direct named lookup, Property.Value and its scalar
+default, and indexed assignment use the same underlying object's
+existing SQL/parameter lifetime, provenance and write rules. Parameter
+Name and Type and QueryDef Type and RecordsAffected remain read-only.
+An original unsupported query can expose proven source Name, SQL and
+Type through the collection without enabling its execution.
+
+The properties' own type is exposed only for Name (Text), Type (Integer)
+and RecordsAffected (Long). The exact DAO Property.Type for a QueryDef
+SQL string or Parameter Value Variant is not claimed without a reference
+receipt. Ordinal lookup, Count/enumeration, unverified built-ins and
+user-defined properties remain unsupported. Existing catalog checks
+continue to reject stale handles, metadata writes and deleting built-ins.
+
+The verification uses actual action and selection QueryDefs, parameter
+assignment through Property.Value and real VBA default assignment,
+physical row updates, read-only and stale handle failures, and the
+existing imported QueryDef/implicit parameter evidence fixture.
+Microsoft DAO reference: [Parameter members](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/parameter-members-dao)
+and [Properties collection](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/properties-collection-dao).
+
+The actual VBA test also exposed an existing typed Let failure for a
+supported scalar-default Property object returned on the right-hand side.
+A declared non-object, non-Variant scalar target (including a Function
+result) now resolves that scalar default once before the ordinary
+checked assignment. Set, object destinations, Variant and whole-array
+assignment retain their previous paths. A separate core getter-count
+test checks both a typed local and a typed return.

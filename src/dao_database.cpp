@@ -2829,7 +2829,9 @@ struct OriginalFormBindingPlan {
 };
 
 class QueryDefinition;
-class QueryParameter final : public VbaObject {
+VbaValue nativeQueryCatalogProperties(std::shared_ptr<VbaObject> owner,std::weak_ptr<VbaObject>& cache,
+                                      bool parameter,const std::vector<VbaValue>& args);
+class QueryParameter final : public VbaObject,public std::enable_shared_from_this<QueryParameter> {
 public:
     std::string_view className() const override { return "Parameter"; }
     bool isNativeType(std::string_view type) const override { return type.starts_with("dao.") && type.substr(4)==lower(className()); }
@@ -2841,9 +2843,19 @@ public:
         if(!args.empty()) throw VbaRuntimeError(450,"DAO scalar default assignment takes no indices");
         assign("Value",value);
     }
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        if(lower(name)=="properties")return VbaArgumentSignature{{"Index"},0};
+        return {};
+    }
     VbaValue member(std::string_view name, const std::vector<VbaValue>& args) override;
     void assign(std::string_view name, const VbaValue& value) override;
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="properties")throw VbaRuntimeError(438,"DAO: Indexed Parameter assignment unsupported");
+        if(args.size()!=1||args[0].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"DAO: Parameter property assignment requires one name");
+        member("Properties",args).object->assign("Value",value);
+    }
 private:
+    std::weak_ptr<VbaObject> properties_;
     std::shared_ptr<QueryDefinition> query_;
     QueryParameterInfo info_;
     quint64 generation_{};
@@ -2855,7 +2867,7 @@ public:
     bool isNativeType(std::string_view type) const override { return type.starts_with("dao.") && type.substr(4)==lower(className()); }
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
         const auto key=lower(name);
-        if (key=="fields" || key=="parameters") return VbaArgumentSignature{{"Index"},0};
+        if (key=="fields" || key=="parameters" || key=="properties") return VbaArgumentSignature{{"Index"},0};
         if (key=="openrecordset") return VbaArgumentSignature{{"Type","Options","LockEdit"},0};
         if (key=="execute") return VbaArgumentSignature{{"Options"},0};
         return {};
@@ -2877,7 +2889,8 @@ public:
     VbaValue member(std::string_view name, const std::vector<VbaValue>& args) override {
         refresh();
         const auto key = lower(name);
-        if(planFailure_&&key!="type"&&key!="name"&&key!="sql"&&key!="close"&&key!="fields"&&key!="parameters")std::rethrow_exception(planFailure_);
+        if(planFailure_&&key!="type"&&key!="name"&&key!="sql"&&key!="close"&&key!="fields"&&key!="parameters"&&key!="properties")std::rethrow_exception(planFailure_);
+        if(key=="properties")return nativeQueryCatalogProperties(shared_from_this(),properties_,false,args);
         if(key=="fields") {
             auto collection=fields();
             return args.empty() || (args.size()==1 && args[0].kind==VbaValue::Kind::Missing)
@@ -2936,6 +2949,10 @@ public:
         throw VbaRuntimeError(438,"DAO: QueryDef member unsupported");
     }
     void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)=="properties") {
+            if(args.size()!=1||args[0].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"DAO: Property assignment requires one name");
+            member("Properties",args).object->assign("Value",value);return;
+        }
         if(lower(name)!="parameters")throw VbaRuntimeError(438,"DAO: Indexed QueryDef assignment unsupported");
         if(args.size()!=1||args[0].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"DAO: Parameter assignment requires one index");
         member("Parameters",args).object->assign("Value",value);
@@ -2943,7 +2960,7 @@ public:
     void assign(std::string_view name, const VbaValue& value) override {
         refresh();
         if(lower(name)=="name") {renameOwned(value);return;}
-        if(lower(name)=="type") throw VbaRuntimeError(383,"DAO: QueryDef.Type is read-only");
+        if(lower(name)=="type"||lower(name)=="recordsaffected") throw VbaRuntimeError(383,"DAO: QueryDef metadata is read-only");
         require(lower(name) == "sql","DAO: QueryDef property is not writable");
         const auto scalar=scalarVbaValue(value);
         if(scalar.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Invalid Null SQL");
@@ -3183,6 +3200,7 @@ private:
     QString formOverrideIdentity_;
     std::weak_ptr<VbaObject> parameters_;
     std::weak_ptr<VbaObject> fields_;
+    std::weak_ptr<VbaObject> properties_;
     QVector<TableSchemaColumn> fieldColumns_;
     quint64 fieldGeneration_{},fieldSchema_{},fieldRollback_{};
 
@@ -3266,8 +3284,9 @@ std::shared_ptr<VbaObject> QueryDefinition::parameters() {
 }
 VbaValue QueryParameter::member(std::string_view name, const std::vector<VbaValue>& args) {
     query_->checkParameterInfo(info_,generation_);
-    if (!args.empty()) throw VbaRuntimeError(450,"DAO: Unexpected Parameter arguments");
     const auto key=lower(name);
+    if(key=="properties")return nativeQueryCatalogProperties(shared_from_this(),properties_,true,args);
+    if (!args.empty()) throw VbaRuntimeError(450,"DAO: Unexpected Parameter arguments");
     if(key=="value") {
         if(!info_.bindable)throw VbaRuntimeError(3251,"DAO: Original parameter has no proven native binding");
         if(info_.formOverride)return fromSql(query_->formOverrideValues_.value(info_.name.toCaseFolded()));
@@ -3282,7 +3301,7 @@ VbaValue QueryParameter::member(std::string_view name, const std::vector<VbaValu
 }
 void QueryParameter::assign(std::string_view name, const VbaValue& value) {
     query_->checkParameterInfo(info_,generation_);
-    if (lower(name)=="type") throw VbaRuntimeError(383,"DAO: Parameter Type is read-only in an Access workspace");
+    if (lower(name)=="type"||lower(name)=="name") throw VbaRuntimeError(383,"DAO: Parameter metadata is read-only in an Access workspace");
     require(lower(name) == "value","DAO: Parameter property is not writable");
     if(!info_.bindable)throw VbaRuntimeError(3251,"DAO: Original parameter has no proven native binding");
     const auto scalar=scalarVbaValue(value);query_->checkParameterInfo(info_,generation_);
@@ -3853,7 +3872,10 @@ class CatalogProperties final : public VbaObject,public std::enable_shared_from_
             if(key=="value") return scalarValue();
             (void)parent_->owner_->member("Name",{});
             if(key=="name") return VbaValue::string(name_);
-            if(key=="type") return integerCount(type_);
+            if(key=="type") {
+                if(type_<=0)throw VbaRuntimeError(3251,"DAO: Catalog Property.Type is not proven");
+                return integerCount(type_);
+            }
             throw VbaRuntimeError(3251,"DAO: Catalog property metadata unavailable");
         }
         void assign(std::string_view name,const VbaValue& value) override {
@@ -3931,6 +3953,16 @@ private:
     Names names_;
     QMap<QString,std::weak_ptr<VbaObject>> items_;
 };
+
+VbaValue nativeQueryCatalogProperties(std::shared_ptr<VbaObject> owner,std::weak_ptr<VbaObject>& cache,
+                                      bool parameter,const std::vector<VbaValue>& args) {
+    // Named built-ins only. A Parameter.Value Variant and QueryDef.SQL string
+    // have no separately proven DAO Property.Type in the current receipt.
+    const CatalogProperties::Names names=parameter
+        ? CatalogProperties::Names{{"Name",10},{"Type",3},{"Value",-1}}
+        : CatalogProperties::Names{{"Name",10},{"Type",3},{"SQL",-1},{"RecordsAffected",4}};
+    return CatalogProperties::get(std::move(owner),cache,names,args);
+}
 
 class NativeIndex final : public VbaObject,public std::enable_shared_from_this<NativeIndex> {
 public:
