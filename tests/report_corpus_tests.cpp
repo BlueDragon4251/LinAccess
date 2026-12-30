@@ -1455,7 +1455,7 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
     db.close();
 }
 
-void verifyOriginalDirectFormParameter(QSqlDatabase db) {
+void verifyOriginalDirectFormParameter(QSqlDatabase db,AccessFormPreview* liveForm=nullptr) {
     using namespace linaccess;
     // QueryDef uses the exact original SQL and exported parameter identity;
     // independently compare its result against the physical original rows.
@@ -1466,6 +1466,21 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
         assert(!check.lastError().isValid());return hash.result();
     };
     const auto before=articleDigest();
+    // In addition to explicit DAO parameter overrides, bind the exact live
+    // original unbound controls and let saved QueryDefs resolve Forms! values.
+    std::shared_ptr<VbaObject> controls;
+    QMap<QString,std::pair<std::shared_ptr<VbaObject>,VbaValue>> previous;
+    if(liveForm)controls=makePreviewFormObject(*liveForm)->member("Controls",{}).object;
+    const auto supply=[&](const std::shared_ptr<VbaObject>& parameter,const QString& controlName,const QString& value) {
+        if(!liveForm){parameter->assign("Value",VbaValue::string(value.toStdString()));return;}
+        auto control=controls->member("Item",{VbaValue::string(controlName.toStdString())}).object;
+        assert(control->member("ControlSource",{}).asText().empty());
+        if(!previous.contains(controlName))previous.insert(controlName,{control,control->member("Value",{})});
+        // Use the ordinary live form Value assignment, never an explicit
+        // DAO value override or the SQL text of a replacement query.
+        control->assign("Value",VbaValue::string(value.toStdString()));
+        assert(control->member("Value",{}).asText()==value.toStdString());
+    };
     auto database=makeDaoDatabase(db);
     auto def=database->member("QueryDefs",{VbaValue::string("qry tblArtikel fuer Kassa")}).object;
     const auto originalSql=def->member("SQL",{}).asText();
@@ -1487,7 +1502,7 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
         assert(q.prepare("SELECT ArtikelNr,CASE WHEN :v=EAN THEN 0 WHEN :v=GebEAN THEN -1 ELSE 0 END FROM tblArtikel WHERE EAN=:v OR GebEAN=:v OR OPEAN=:v"));
         q.bindValue(":v",value);assert(q.exec());while(q.next())expected.insert(q.value(0).toLongLong(),q.value(1).toInt());q.finish();
         assert(!expected.isEmpty());
-        parameter->assign("Value",VbaValue::string(value.toStdString()));
+        supply(parameter,"Andere",value);
         auto rs=def->member("OpenRecordset",{VbaValue::integer(4)}).object;
         while(!rs->member("EOF",{}).truthy()) {
             const auto key=static_cast<qlonglong>(rs->item("ArtikelNr").asNumber());
@@ -1497,7 +1512,7 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
             rs->member("MoveNext",{});
         }
         rs->member("Close",{});assert(actual==expected);
-        inheritedParameter->assign("Value",VbaValue::string(value.toStdString()));
+        supply(inheritedParameter,"Andere",value);
         auto projectedRs=inherited->member("OpenRecordset",{VbaValue::integer(4)}).object;
         auto fields=projectedRs->member("Fields",{}).object;
         assert(fields->member("Count",{}).asNumber()==projected.size());
@@ -1510,8 +1525,8 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
         projectedRs->member("Close",{});assert(inheritedRows==directRows);++tested;
     }
     assert(def->member("SQL",{}).asText()==originalSql&&inherited->member("SQL",{}).asText()==inheritedSql&&articleDigest()==before);def->member("Close",{});inherited->member("Close",{});
-    std::cout<<"Original direct DAO form parameter: "<<tested<<" actual article result sets and GebOpt matched; original SQL unchanged\n";
-    std::cout<<"Original inherited DAO form parameter: "<<tested<<" actual projected article result sets, four typed fields and original SQL matched\n";
+    if(!liveForm)std::cout<<"Original direct DAO form parameter: "<<tested<<" actual article result sets and GebOpt matched; original SQL unchanged\n";
+    if(!liveForm)std::cout<<"Original inherited DAO form parameter: "<<tested<<" actual projected article result sets, four typed fields and original SQL matched\n";
 
     // Original grouped cash-flow button query and grouped saved projection.
     // Compare both to physical join/group output, without inventing button
@@ -1540,7 +1555,7 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
         }
         q.finish();assert(!physical.isEmpty());
         for(const auto& pair:std::array<std::pair<std::shared_ptr<VbaObject>,std::shared_ptr<VbaObject>>,2>{{{button,buttonParam},{buttonChild,buttonChildParam}}}) {
-            pair.second->assign("Value",VbaValue::string(value.toStdString()));
+            supply(pair.second,"SFGF",value);
             auto rs=pair.first->member("OpenRecordset",{VbaValue::integer(4)}).object;
             auto fields=rs->member("Fields",{}).object;assert(fields->member("Count",{}).asNumber()==buttonFields.size());
             for(int i=0;i<buttonFields.size();++i)assert(fields->member("Item",{VbaValue::integer(i)}).object->member("Name",{}).asText()==buttonFields[i].toStdString());
@@ -1559,7 +1574,7 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
     }
     assert(button->member("SQL",{}).asText()==buttonSql&&buttonChild->member("SQL",{}).asText()==buttonChildSql&&articleDigest()==before);
     button->member("Close",{});buttonChild->member("Close",{});
-    std::cout<<"Original grouped DAO form parameter: "<<groupedSets<<" actual button group result sets, five fields and original SQL matched\n";
+    if(!liveForm)std::cout<<"Original grouped DAO form parameter: "<<groupedSets<<" actual button group result sets, five fields and original SQL matched\n";
 
     // Original open-item/EAN lookup. An independent physical join proves
     // the set of invoice identifiers; retain multiplicity when comparing the
@@ -1580,7 +1595,7 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
         while(q.next())physical.insert({q.value(0).toString(),q.value(1).toString()});q.finish();assert(!physical.isEmpty());
         QMap<QStringList,int> parentRows,childRows;
         for(const auto& pair:std::array<std::pair<std::shared_ptr<VbaObject>,std::shared_ptr<VbaObject>>,2>{{{op,opParam},{opChild,opChildParam}}}) {
-            pair.second->assign("Value",VbaValue::string(value.toStdString()));
+            supply(pair.second,"OPEANTmp",value);
             auto rs=pair.first->member("OpenRecordset",{VbaValue::integer(4)}).object;
             auto& destination=pair.first==op?parentRows:childRows;
             if(pair.first==opChild) {
@@ -1598,7 +1613,14 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
     }
     assert(op->member("SQL",{}).asText()==opSql&&opChild->member("SQL",{}).asText()==opChildSql&&articleDigest()==before);
     op->member("Close",{});opChild->member("Close",{});
-    std::cout<<"Original open-item DAO form parameter: "<<opSets<<" actual EAN result sets, projected multiplicity and original SQL matched\n";
+    if(!liveForm)std::cout<<"Original open-item DAO form parameter: "<<opSets<<" actual EAN result sets, projected multiplicity and original SQL matched\n";
+    if(liveForm) {
+        assert(previous.size()==3);
+        for(auto it=previous.cbegin();it!=previous.cend();++it)it.value().first->assign("Value",it.value().second);
+        assert(articleDigest()==before);
+        std::cout<<"Original live Kassa form inputs: article="<<tested<<", button="<<groupedSets<<", open-item="<<opSets<<" actual parent/child witness sets; six saved queries and original SQL verified\n";
+    }
+
 }
 
 void verifyOriginalTableDefaultInventory(QSqlDatabase,const QString&);
@@ -2022,6 +2044,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
         const auto opened=form.eventResult("OnOpen"),loaded=form.eventResult("OnLoad");assert(opened&&opened->status==linaccess::VbaExecutionStatus::Completed&&loaded&&loaded->status==linaccess::VbaExecutionStatus::Completed);
+        const auto liveQueryRows=cashRowDigest(db);verifyOriginalDirectFormParameter(db,&form);assert(cashRowDigest(db)==liveQueryRows);
         verifyOriginalCashFloatCancel(db,form,code);
         const auto originalFocusRows=cashRowDigest(db);
         auto model=makePreviewFormObject(form),given=model->objectMember("Gegeben",{}).object;

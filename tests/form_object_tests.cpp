@@ -319,6 +319,8 @@ End If
 If Not (Me.Controls("Name.Field") Is frm.Controls("Name.Field")) Then
 Err.Raise 5
 End If
+If Me.Controls("Name.Field").ControlSource <> "name" Then Err.Raise 5
+If Me.Controls("Summary").ControlSource <> "" Then Err.Raise 5
 For Each ctl In Me.Controls
 If ctl.ControlType = acTextBox Then
 count = count + 1
@@ -352,6 +354,11 @@ End Sub
     assert(controls->member("Count",{}).asNumber()==4);
     auto control = controls->member("Item",{linaccess::VbaValue::string("Name.Field")}).object;
     assert(control->member("ControlType",{}).asNumber()==109);
+    assert(control->member("ControlSource",{}).asText()=="name");
+    const auto ctlCollection=makePreviewFormObject(first)->member("Controls",{}).object;
+    assert(ctlCollection->member("Item",{linaccess::VbaValue::string("Summary")}).object->member("ControlSource",{}).asText().empty());
+    int controlSourceError=0;try{(void)ctlCollection->member("Item",{linaccess::VbaValue::string("Scan")}).object->member("ControlSource",{});}catch(const linaccess::VbaRuntimeError& error){controlSourceError=error.number;}assert(controlSourceError==438);
+    controlSourceError=0;try{control->assign("ControlSource",linaccess::VbaValue::string("id"));}catch(const linaccess::VbaRuntimeError& error){controlSourceError=error.number;}assert(controlSourceError==438&&control->member("ControlSource",{}).asText()=="name");
     control->assign("Visible",linaccess::VbaValue::logical(false));
     assert(!control->member("Visible",{}).boolean);
     control->assign("Visible",linaccess::VbaValue::logical(true));

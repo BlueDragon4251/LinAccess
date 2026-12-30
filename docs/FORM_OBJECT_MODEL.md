@@ -119,3 +119,18 @@ SQL/validation regressions and the remaining focus/input/reentrancy limits.
 Bound OldValue, native text/combo Undo and BeforeUpdate self-change guards are
 documented in TEXT_VALUE_RUNTIME.md. Original record values persist through the
 form AfterUpdate callback; supported field conversion limits are inherited.
+
+## Form control ControlSource readback
+
+The supported native TextBox, ComboBox, ListBox, OptionGroup and standalone
+CheckBox, OptionButton and ToggleButton now expose their actual saved
+`ControlSource` as a VBA String. An unbound control returns the empty string;
+no field is guessed from the control name. Group member buttons and other
+unsupported controls remain outside the scope. Property writes still require
+native rebinding and are not implemented. Reading does not evaluate expressions,
+change a record or change the form binding. Report group levels retain their
+separate adapter. The existing native form-object test exercises VBA member
+lookup, bound and unbound values, unsupported controls and unchanged binding
+on a rejected setter.
+
+Access 2003 reference: [ControlSource Property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224120(v=office.11)).

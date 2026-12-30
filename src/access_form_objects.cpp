@@ -198,6 +198,19 @@ public:
         auto& preview = checked();
         auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="controlsource") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"ControlSource takes no arguments");
+            // Return the actual current form binding, including empty and
+            // calculated sources; do not infer a column from a control name.
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"Form control source required");
+            static const QStringList supported{"TextBox","ComboBox","ListBox","OptionGroup","CheckBox","OptionButton","ToggleButton"};
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
+                if(!supported.contains(definition.type)||definition.optionGroupIndex>=0)
+                    throw linaccess::VbaRuntimeError(438,"ControlSource is unavailable for this control");
+                return linaccess::VbaValue::string(bytes(definition.controlSource));
+            }
+            throw linaccess::VbaRuntimeError(2465,"Control unavailable");
+        }
         if(key=="autoexpand") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"AutoExpand takes no arguments");
             (void)listCombo();

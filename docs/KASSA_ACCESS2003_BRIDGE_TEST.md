@@ -155,3 +155,21 @@ invoice update is independently confirmed to have 40 date groups with multiple
 source receipt numbers, matching 76 candidate detail rows. Its ambiguous
 assignment remains unresolved pending original Access behavior; no arbitrary
 receipt number is chosen or successful action claimed.
+
+## Original live register form parameter binding
+
+The matching original `frmRegistrierkasse` is opened with its unchanged
+original VBA and successful Open/Load events. The unbound native controls
+`Andere`, `SFGF` and `OPEANTmp` receive actually present original article,
+button-group and open-item/EAN input witnesses through normal control Value
+assignments. Each of the three original parent/child saved-query pairs is
+executed for two witness cases through the live Forms resolver, without
+an explicit QueryDef parameter override. Existing independent physical-table
+joins, group results, selected typed values, GebOpt and projected multiplicity
+are checked just as in the earlier explicit-parameter test. The original form
+values are restored; original SQL and article and cash/invoice/basket row
+digests remain unchanged. The ordinary original cash-float cancellation/focus
+checks still follow this verification. This covers six real dependent saved
+queries in live original form context in addition to the prior eight-way
+inventory; it does not claim an authenticated full sale or Windows result
+oracle. The original receipt-search tests remain separate.

@@ -449,7 +449,7 @@ keine Tests oder Teilpunkte allein zur Erhöhung einer Fortschrittszahl anlegen.
 ### Fenster, Menüs und Access-2003-Darstellung
 
 - [x] **F033** — Native late-bound DoCmd.Close for active/named forms and reports, validated record saving, Unload cancellation and recursion protection; original Kassa Close button executes unchanged. See CLOSE_COMMAND_RUNTIME.md.
-- [ ] **F050** — Complete Forms/Reports object model, properties, lifetime and subform semantics.
+- [ ] **F050** — Complete Forms/Reports object model, properties, lifetime and subform semantics. Bounded native form ControlSource readback: [scope](FORM_OBJECT_MODEL.md).
 - [ ] **F057** — Open/Load/Current/Dirty/BeforeUpdate/AfterUpdate/Close/Unload ordering and Cancel.
 - [ ] **F059** — Native DoCmd/macro warnings state and record confirmation: [scope](NATIVE_SETWARNINGS.md). Access SetWarnings/dialog semantics without additional per-SQL consent prompts.
 - [ ] **F081** — Fonts/colors/geometry/default control properties and Access 2003 layout parity.
