@@ -402,6 +402,35 @@ End Sub
 }
 }
 
+void testNativeBoundControlTips() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-bound-control-tips");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));
+    assert(query.exec("CREATE TABLE BoundTips(ID INTEGER4 PRIMARY KEY, NameText TEXT, Amount DOUBLE)"));
+    assert(query.exec("INSERT INTO BoundTips VALUES(1,'original',7.5)"));query.finish();
+    const QJsonObject options{{"nametext",QJsonObject{{"control_tip_text","Text \"eingeben\""},{"locked",true}}},{"amount",QJsonObject{{"control_tip_text",QString(255,'x')}}}};
+    QJsonObject definition{{"table","BoundTips"},{"fields",QJsonArray{"NameText","Amount"}},{"field_options",options},{"vba",""}};
+    const auto stored=nativeStoredForm("Bound tips",definition,db);
+    const auto revision=storeNativeDesign(db,"form","Bound tips",definition,std::nullopt);
+    const auto opened=loadNativeStoredForm(db,"Bound tips");assert(opened&&opened->layout==stored.layout);
+    AccessFormPreview preview(opened->name,opened->layout,opened->code,db);
+    auto root=makePreviewFormObject(preview);
+    const auto name=root->objectMember("NameText",{}).object,amount=root->objectMember("Amount",{}).object;
+    assert(name&&amount&&name->member("ControlTipText",{}).asText()=="Text \"eingeben\""&&name->member("Locked",{}).truthy());
+    assert(amount->member("ControlTipText",{}).asText().size()==255);
+    assert(preview.findChild<QWidget*>("access-control-NameText")->toolTip()=="Text \"eingeben\"");
+    assert(preview.findChild<QWidget*>("access-control-Amount")->toolTip()==QString(255,'x'));
+    assert(preview.close());
+    for(const auto& [bad,number]:std::vector<std::pair<QJsonValue,int>>{{QString(256,'x'),5},{QString("a\nb"),5},{QJsonValue(1),13}}) {
+        auto changed=definition;auto fields=options,field=fields["nametext"].toObject();field.insert("control_tip_text",bad);fields["nametext"]=field;changed["field_options"]=fields;
+        int failure=0;try{(void)nativeStoredForm("Bound tips",changed,db);}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==number);
+        assert(findNativeDocument(db,"form","Bound tips")->definition==revision.definition);
+    }
+    assert(query.exec("SELECT NameText,Amount FROM BoundTips")&&query.next()&&query.value(0).toString()=="original"&&query.value(1).toDouble()==7.5&&!query.next());query.finish();
+}
+
 void testNativeControlTipAuthoring() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());
@@ -536,6 +565,7 @@ End
 }
 
 void testFormObjects() {
+    testNativeBoundControlTips();
     testNativeControlTipAuthoring();
     testNativeControlTips();
     testPostCloseGlobalForms();

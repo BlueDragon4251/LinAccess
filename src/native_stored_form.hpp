@@ -73,6 +73,11 @@ inline QJsonObject nativeBoundFieldOptions(const QJsonValue& value,const QString
             } else if(property.key()=="input_mask") {
                 if(!property.value().isString() || (!property.value().toString().isEmpty() && property.value().toString()!="Password"))
                     throw VbaRuntimeError(3251,"Only native Password input masks are implemented");
+            } else if(property.key()=="control_tip_text") {
+                if(!property.value().isString())throw VbaRuntimeError(13,"Bound field ControlTipText requires text");
+                const auto tip=property.value().toString();
+                if(tip.size()>255||!tip.isValidUtf16()||tip.contains(QChar::Null)||tip.contains('\n')||tip.contains('\r'))
+                    throw VbaRuntimeError(5,"Invalid bound field ControlTipText");
             } else throw VbaRuntimeError(5,"Unknown bound field property");
             normalized.insert(property.key(),property.value());
         }
@@ -510,6 +515,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         if(properties.contains("enabled")) lines<<"            Enabled ="+QString::number(properties.value("enabled").toBool()?-1:0);
         if(properties.contains("locked")) lines<<"            Locked ="+QString::number(properties.value("locked").toBool()?-1:0);
         if(properties.contains("tab_stop")) lines<<"            TabStop ="+QString::number(properties.value("tab_stop").toBool()?-1:0);
+        if(!properties.value("control_tip_text").toString().isEmpty())lines<<"            ControlTipText = "+quoted(properties.value("control_tip_text").toString());
         if(properties.contains("input_mask")) {
             if(!lookup.isEmpty()&&!properties.value("input_mask").toString().isEmpty())throw VbaRuntimeError(3251,"Password mask is not supported on an inherited ComboBox");
             if(!properties.value("input_mask").toString().isEmpty() && !formats.value(field.toCaseFolded()).toString().isEmpty())

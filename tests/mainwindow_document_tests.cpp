@@ -4679,7 +4679,12 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,4))->setChecked(true);
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,6))->setChecked(false);
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,7))->setChecked(true);
+                assert(grid->columnCount()==11);
+                auto* amountTip=qobject_cast<QLineEdit*>(grid->cellWidget(amount,10));auto* noteTip=qobject_cast<QLineEdit*>(grid->cellWidget(noteRow,10));
+                assert(amountTip&&noteTip&&amountTip->maxLength()==255&&noteTip->maxLength()==255);
+                amountTip->setText("Betrag inkl. \"Steuer\"");noteTip->setText("Vertraulicher Hinweis");
             }else {
+                assert(grid->columnCount()==7);
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,4))->setChecked(true);
                 const int id=rowOf("id");assert(id>=0);grid->item(id,2)->setText("HIDDEN_ID_HEADER");
                 auto* idMode=qobject_cast<QComboBox*>(grid->cellWidget(id,5));auto* amountMode=qobject_cast<QComboBox*>(grid->cellWidget(amount,5));assert(idMode&&amountMode);
@@ -4707,11 +4712,15 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
         styled->findChild<QComboBox*>("access-record-selector")->setFocus();QApplication::processEvents();
         auto* amountLine=styled->findChild<QLineEdit*>("access-control-amount");
         assert(amountLine->text()==QString::fromStdString(linaccess::formatAccessValue(VbaValue::currency(4004),"0.00",true).asText()));
+        assert(formatted->member("ControlTipText",{}).asText()=="Betrag inkl. \"Steuer\""&&amountLine->toolTip()=="Betrag inkl. \"Steuer\"");
+        assert(privateNote->member("ControlTipText",{}).asText()=="Vertraulicher Hinweis"&&noteLine->toolTip()=="Vertraulicher Hinweis");
         bool captionSeen=false;for(auto* label:styled->findChildren<QLabel*>())captionSeen|=label->text()=="Visible amount";assert(captionSeen);
         assert(styled->close());dispose();
     }
     const auto styledDefinition=QJsonDocument::fromJson(definition("form","Styled field form")).object();
     assert(styledDefinition.value("field_formats").toObject().value("amount").toString()=="0.00" && styledDefinition.value("field_options").toObject().value("note").toObject().value("locked").toBool());
+    assert(styledDefinition.value("field_options").toObject().value("amount").toObject().value("control_tip_text")=="Betrag inkl. \"Steuer\"");
+    assert(styledDefinition.value("field_options").toObject().value("note").toObject().value("control_tip_text")=="Vertraulicher Hinweis");
     assert(window.deleteDatabaseObject(2,"Styled field form").value("error").toInt()==0);
     QTimer::singleShot(0,&window,[&] {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-report-designer");
@@ -5946,7 +5955,7 @@ void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
                     auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-document-field-dialog");
                     auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");int row=-1;
                     for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="Choice")row=i;
-                    assert(row>=0&&grid->columnCount()==10);auto* lookup=qobject_cast<QComboBox*>(grid->cellWidget(row,8));assert(lookup&&lookup->findData(mode)>=0);
+                    assert(row>=0&&grid->columnCount()==11);auto* fieldTip=qobject_cast<QLineEdit*>(grid->cellWidget(row,10));assert(fieldTip);if(mode=="text")fieldTip->setText("Auswahlhilfe");else assert(fieldTip->text()=="Auswahlhilfe");auto* lookup=qobject_cast<QComboBox*>(grid->cellWidget(row,8));assert(lookup&&lookup->findData(mode)>=0);
                     lookup->setCurrentIndex(lookup->findData(mode));int amountRow=-1;for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="Amount")amountRow=i;assert(amountRow>=0);
                     auto* precision=qobject_cast<QComboBox*>(grid->cellWidget(amountRow,9));assert(precision&&precision->isEnabled()&&precision->currentData()==3);if(requested>=0)precision->setCurrentIndex(precision->findData(requested));
                     dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok)->click();
@@ -5959,9 +5968,16 @@ void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
         const auto result=QJsonDocument::fromJson(read.value(0).toByteArray()).object();read.finish();return result;
     };
     const auto plain=changeMode("text");assert(!plain.contains("field_lookups"));assert(plain.value("field_decimal_places").toObject().value("amount")==3);
+    assert(plain.value("field_options").toObject().value("choice").toObject().value("control_tip_text")=="Auswahlhilfe");
     auto changed=config;changed.insert("rowsource","SELECT ID,Label FROM WizardLookupOptions ORDER BY ID DESC");
     updateNativeFieldLookup(db,"WizardLookupRows","Choice",changed);
     const auto refreshed=changeMode("inherit",2);assert(refreshed.value("field_lookups").toObject().value("choice").toObject()==changed&&refreshed.value("field_decimal_places").toObject().value("amount")==2);
+    assert(refreshed.value("field_options").toObject().value("choice").toObject().value("control_tip_text")=="Auswahlhilfe");
+    const auto withTip=nativeStoredForm("Inherited lookup wizard",refreshed,db);const auto tipLayout=parseAccessFormLayout(QString::fromUtf8(withTip.layout));bool foundTip=false;for(const auto& item:tipLayout.controls)if(item.name=="Choice"){assert(item.type=="ComboBox"&&item.controlTipText=="Auswahlhilfe");foundTip=true;}assert(foundTip);
+    AccessFormPreview tipPreview("Inherited lookup tip preview",withTip.layout,{},db);
+    auto tipRoot=makePreviewFormObject(tipPreview);auto* tipCombo=tipPreview.findChild<QComboBox*>("access-control-Choice");
+    assert(tipCombo&&tipCombo->toolTip()=="Auswahlhilfe"&&tipRoot->objectMember("Choice",{}).object->member("ControlTipText",{}).asText()=="Auswahlhilfe");
+    assert(tipPreview.close());
 }
 
 int main(int argc,char** argv) {

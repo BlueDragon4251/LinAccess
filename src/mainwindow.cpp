@@ -357,8 +357,8 @@ std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const Q
         "Beschriftung und Format ändern nur die Darstellung. Sperren und Tabstopp steuern die Bedienung; Passwortmaske verdeckt Zeichen, verschlüsselt aber keine Daten. Nachschlagen: bestehendes Feld beibehalten, Textfeld wählen oder erneut aus der Tabelle übernehmen. Dezimalstellen wirken bei numerischen Textfeldern mit vordefiniertem Format.":
         "Beschriftung und Format gelten für den Bericht, nicht für die Quelldaten. Gleiche aufeinanderfolgende Werte können ausgeblendet werden. Dezimalstellen wirken bei vordefinierten numerischen Formaten.",&dialog);
     help->setWordWrap(true);layout->addWidget(help);
-    auto* grid=new QTableWidget(initial.size(),form?10:7,&dialog);grid->setObjectName("native-document-fields-grid");
-    QStringList headers{"Feld","Typ","Beschriftung","Format"};if(form) headers<< "Gesperrt"<<"Aktiviert"<<"Tabstopp"<<"Passwortmaske"<<"Nachschlagen";else headers<<"Wiederholungen ausblenden"<<"Drucksichtbarkeit";headers<<"Dezimalstellen";grid->setHorizontalHeaderLabels(headers);
+    auto* grid=new QTableWidget(initial.size(),form?11:7,&dialog);grid->setObjectName("native-document-fields-grid");
+    QStringList headers{"Feld","Typ","Beschriftung","Format"};if(form) headers<< "Gesperrt"<<"Aktiviert"<<"Tabstopp"<<"Passwortmaske"<<"Nachschlagen";else headers<<"Wiederholungen ausblenden"<<"Drucksichtbarkeit";headers<<"Dezimalstellen";if(form)headers<<"Hinweistext (ControlTipText)";grid->setHorizontalHeaderLabels(headers);
     grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);grid->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);grid->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);
     for(int row=0;row<initial.size();++row) {
         const auto item=initial[row];for(int c=0;c<4;++c) {
@@ -373,6 +373,8 @@ std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const Q
             lookup->addItem("Textfeld",QString("text"));
             lookup->addItem("Nachschlagefeld neu übernehmen",QString("inherit"));
             lookup->setCurrentIndex(qMax(0,lookup->findData(item.lookupMode)));grid->setCellWidget(row,8,lookup);
+            auto* controlTip=new QLineEdit(grid);controlTip->setObjectName("native-bound-control-tip-text");controlTip->setAccessibleName(headers[10]);
+            controlTip->setMaxLength(255);controlTip->setText(item.options.value("control_tip_text").toString());grid->setCellWidget(row,10,controlTip);
 
         }else{
             auto* box=new QCheckBox(grid);box->setAccessibleName(headers[4]);box->setChecked(item.options.value("hide_duplicates").toBool());grid->setCellWidget(row,4,box);
@@ -402,6 +404,10 @@ std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const Q
                 QJsonObject options;const auto checked=[&](int c){return qobject_cast<QCheckBox*>(grid->cellWidget(row,c))->isChecked();};
                 if(checked(4))options.insert("locked",true);if(!checked(5))options.insert("enabled",false);if(!checked(6))options.insert("tab_stop",false);
                 if(checked(7)) {if(!format.isEmpty()) throw linaccess::VbaRuntimeError(3251,"Passwortmaske und Format können nicht kombiniert werden.");options.insert("input_mask","Password");}
+                const auto tip=qobject_cast<QLineEdit*>(grid->cellWidget(row,10))->text();
+                if(tip.size()>255||!tip.isValidUtf16()||tip.contains(QChar::Null)||tip.contains('\n')||tip.contains('\r'))
+                    throw linaccess::VbaRuntimeError(5,"Ungültiger Hinweistext.");
+                if(!tip.isEmpty())options.insert("control_tip_text",tip);
                 field.options=options;
                 field.lookupMode=qobject_cast<QComboBox*>(grid->cellWidget(row,8))->currentData().toString();
                 if(checked(7)&&field.lookupMode=="inherit")throw linaccess::VbaRuntimeError(3251,"Passwortmaske und Nachschlagefeld können nicht kombiniert werden.");

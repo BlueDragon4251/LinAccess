@@ -265,6 +265,16 @@ authorization. The form designer records these changes in its undo/redo history.
 Imported layouts remain unchanged. Other Access input masks, complete formatting
 locale behavior and full report formatting/authoring parity remain open.
 
+The form-only field-properties grid also offers the single-line ControlTipText
+hint, with the Access 2003 255-character bound. It is an optional per-field
+design property, unrelated to the table Description and independent of the
+field Format, lookup and lock settings. Generated bound TextBoxes and
+inherited ComboBoxes both emit the native ControlTipText property. Clearing
+the hint removes the document option; existing report field grid columns and
+imported designs remain untouched. Reopening the native form restores its
+saved tip as a real widget tooltip and native control String property.
+
+
 Parameterized native report designs can now be previewed and exported to PDF
 before saving. The same deferred typed manual prompt is used as for navigator
 opening; cancelling it opens no report and creates no output file. The report
