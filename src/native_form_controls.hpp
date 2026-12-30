@@ -3,6 +3,7 @@
 #include <QJsonValue>
 #include <QStringList>
 #include <QSet>
+#include <QSqlDatabase>
 class QWidget;
 namespace linaccess {
 struct NativeFormControls {QStringList lines,names;int width{},bottom{};};
@@ -11,6 +12,6 @@ QString nativeSubformName(QString source);
 struct NativeLinkPair {QString master,child,parameter;bool text{};bool operator==(const NativeLinkPair&) const = default;};
 struct NativeLinkedSubform {QString masterTable,masterField,childTable,childField;bool editExisting{},addNew{},deleteExisting{},currentEvent{};QList<NativeLinkPair> pairs;QString querySource;};
 QStringList nativeLinkedSubformFields(const QString& fields);
-NativeFormControls nativeFormControls(const QJsonValue& definition,const QStringList& fields,const QStringList& schema,const QSet<QString>& procedures,const QString& formName={});
-bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringList& fields,const QStringList& schema,const QString& formName={});
+NativeFormControls nativeFormControls(const QJsonValue& definition,const QStringList& fields,const QStringList& schema,const QSet<QString>& procedures,const QString& formName={},QSqlDatabase database={});
+bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringList& fields,const QStringList& schema,const QString& formName={},QSqlDatabase database={});
 }

@@ -3688,7 +3688,7 @@ void MainWindow::editForm(const QString& existingName) {
         try {QStringList selected;for(int row=0;row<fields->count();++row) if(fields->item(row)->checkState()==Qt::Checked) selected.append(fields->item(row)->data(Qt::UserRole).toString());
             const auto schema=source->currentText().isEmpty() ? QStringList{} : linaccess::nativeFormSourceColumns(db_,source->currentText());
             const auto before=extraControls;
-            if(linaccess::editNativeFormControls(&dialog,extraControls,selected,schema,name->text().trimmed()) && extraControls!=before) {dialog.setWindowModified(true);if(history) history->record();}
+            if(linaccess::editNativeFormControls(&dialog,extraControls,selected,schema,name->text().trimmed(),db_) && extraControls!=before) {dialog.setWindowModified(true);if(history) history->record();}
         }catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     auto* visualLayout=new QPushButton("Visueller Entwurf…",&dialog);visualLayout->setObjectName("native-form-visual-layout");propertyButtons->addWidget(visualLayout);
@@ -3701,7 +3701,7 @@ void MainWindow::editForm(const QString& existingName) {
                 elements.append({key,field->text(),"TextBox",{},rectangle(field->data(Qt::UserRole+1).toJsonObject(),QRect(2160,240+ordinal*420,3300,300)),QSize(1,1),row,-1});
             }
             const auto schema=source->currentText().isEmpty()?QStringList{}:linaccess::nativeFormSourceColumns(db_,source->currentText());
-            (void)linaccess::nativeFormControls(extraControls,selected,schema,{},name->text().trimmed());
+            (void)linaccess::nativeFormControls(extraControls,selected,schema,{},name->text().trimmed(),db_);
             for(int row=0;row<extraControls.size();++row) {
                 const auto item=extraControls[row].toObject();const auto type=item.value("type").toString();QSize minimum(1,1);
                 if(type=="Subform")minimum=QSize(900,900);if(type=="OptionGroup")minimum=QSize(600,240+360*static_cast<int>(item.value("options").toArray().size()));
@@ -3711,7 +3711,7 @@ void MainWindow::editForm(const QString& existingName) {
             const auto original=elements;
             const auto geometryObject=[](QJsonObject object,const QRect& rect){object.insert("left",rect.x());object.insert("top",rect.y());object.insert("width",rect.width());object.insert("height",rect.height());return object;};
             const auto candidateControls=[&](const QList<linaccess::NativeLayoutElement>& draft){auto candidate=extraControls;for(int i=0;i<draft.size();++i){const auto& item=draft[i];if(item.controlRow>=0 && item.rect!=original[i].rect)candidate[item.controlRow]=geometryObject(candidate[item.controlRow].toObject(),item.rect);}return candidate;};
-            if(!linaccess::editNativeFormLayout(&dialog,elements,[&](const auto& draft){(void)linaccess::nativeFormControls(candidateControls(draft),selected,schema,{},name->text().trimmed());}))return;
+            if(!linaccess::editNativeFormLayout(&dialog,elements,[&](const auto& draft){(void)linaccess::nativeFormControls(candidateControls(draft),selected,schema,{},name->text().trimmed(),db_);}))return;
             checkProject();bool changed=false;
             {const QSignalBlocker fieldSignals(fields),modelSignals(fields->model());for(int i=0;i<elements.size();++i)if(elements[i].fieldRow>=0 && elements[i].rect!=original[i].rect){auto* field=fields->item(elements[i].fieldRow);field->setData(Qt::UserRole+1,geometryObject(field->data(Qt::UserRole+1).toJsonObject(),elements[i].rect));changed=true;}}
             const auto next=candidateControls(elements);if(next!=extraControls){extraControls=next;changed=true;}if(changed){updateGeometry();dialog.setWindowModified(true);if(history)history->record();}

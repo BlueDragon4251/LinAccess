@@ -4,6 +4,10 @@
 #include "native_column_widths.hpp"
 #include "native_row_source_callback.hpp"
 #include "native_control_default.hpp"
+#include "access_form_import.hpp"
+#include "vba_source_codec.hpp"
+#include <QSqlQuery>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QRect>
 #include <QRegularExpression>
@@ -15,6 +19,53 @@ namespace {
 QString quoted(const QString& value) {
     if(value.size()>65536 || !value.isValidUtf16() || value.contains(QChar(0)) || value.contains('\r') || value.contains('\n')) throw VbaRuntimeError(5,"Invalid native control property text");
     auto text=value;text.replace('"',"\"\"");return '"'+text+'"';
+}
+}
+namespace {
+// Authoring checks only saved control identity and shape. Never instantiate
+// another form, recursively resolve its defaults or evaluate its VBA.
+bool savedExternalDefaultControl(QSqlDatabase db,const QString& form,const QString& control) {
+    if(!db.isOpen()||form.isEmpty()||control.isEmpty())return false;
+    const auto exists=[&](const QString& table){
+        QSqlQuery q(db);q.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");
+        q.addBindValue(table);return q.exec()&&q.next();
+    };
+    QByteArray native,imported;bool hasNative=false,hasImported=false;
+    if(exists("_la_objects")) {
+        QSqlQuery q(db);q.prepare("SELECT name,definition FROM main._la_objects WHERE kind='form' AND name=? COLLATE NOCASE LIMIT 2");q.addBindValue(form);
+        if(!q.exec())return false;
+        if(q.next()){hasNative=true;native=q.value(1).toByteArray();if(q.value(0).toString().compare(form,Qt::CaseInsensitive)!=0||q.next())return false;}
+    }
+    if(exists("_la_access_artifacts")) {
+        QSqlQuery q(db);q.prepare("SELECT name,source_bytes FROM main._la_access_artifacts WHERE kind='form' AND name=? COLLATE NOCASE LIMIT 2");q.addBindValue(form);
+        if(!q.exec())return false;
+        if(q.next()){hasImported=true;imported=q.value(1).toByteArray();if(q.value(0).toString().compare(form,Qt::CaseInsensitive)!=0||q.next())return false;}
+    }
+    if(hasNative==hasImported)return false; // absent or ambiguous
+    int matches=0;bool valid=false;
+    if(hasNative) {
+        if(native.isEmpty()||native.size()>4*1024*1024)return false;
+        QJsonParseError error;const auto json=QJsonDocument::fromJson(native,&error);
+        if(error.error!=QJsonParseError::NoError||!json.isObject())return false;
+        const auto definition=json.object();
+        for(const auto& field:definition.value("fields").toArray())if(field.isString()&&field.toString().compare(control,Qt::CaseInsensitive)==0){++matches;valid=true;}
+        for(const auto& entry:definition.value("controls").toArray()) {
+            const auto candidate=entry.toObject();
+            if(candidate.value("name").toString().compare(control,Qt::CaseInsensitive)!=0)continue;
+            ++matches;valid=nativeScalarDefaultReferenceControl(candidate.value("type").toString())&&
+                candidate.value("container").toString().trimmed().isEmpty()&&
+                !candidate.value("control_source").toString().startsWith('=');
+        }
+    } else {
+        if(imported.isEmpty()||imported.size()>4*1024*1024)return false;
+        const auto layout=parseAccessFormLayout(decodeVbaSource(imported));
+        if(layout.kind!=AccessDocumentKind::Form)return false;
+        for(const auto& candidate:layout.controls)if(candidate.name.compare(control,Qt::CaseInsensitive)==0){
+            ++matches;valid=nativeScalarDefaultReferenceControl(candidate.type)&&candidate.tabPageIndex<0&&
+                candidate.optionGroupIndex<0&&!candidate.controlSource.startsWith('=');
+        }
+    }
+    return matches==1&&valid;
 }
 }
 QString nativeFormEventPrefix(QString name) {
@@ -34,7 +85,7 @@ QString nativeSubformName(QString source) {
     if(source.isEmpty() || source.size()>255 || !source.isValidUtf16() || source.contains(QChar::Null) || source.contains('\n') || source.contains('\r'))throw VbaRuntimeError(5,"Invalid native subform source");
     return source;
 }
-NativeFormControls nativeFormControls(const QJsonValue& definition,const QStringList& fields,const QStringList& schema,const QSet<QString>& procedures,const QString& formName) {
+NativeFormControls nativeFormControls(const QJsonValue& definition,const QStringList& fields,const QStringList& schema,const QSet<QString>& procedures,const QString& formName,QSqlDatabase database) {
     NativeFormControls result;
     if(fields.size()>255) throw VbaRuntimeError(5,"Native form accepts at most 255 bound fields");
     QSet<QString> used,prefixes;
@@ -138,7 +189,11 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
                 hasDefaultReference=true;
                 return VbaValue{};
             };
-            validatedDefault=nativeControlDefaultLiteral(defaultValue,resolve,formName);
+            const auto external=[&](const QString& form,const QString& reference)->std::optional<VbaValue>{
+                if(!nativeScalarDefaultReferenceControl(type)||!container.isEmpty()||!savedExternalDefaultControl(database,form,reference))return {};
+                hasDefaultReference=true;return VbaValue{};
+            };
+            validatedDefault=nativeControlDefaultLiteral(defaultValue,resolve,formName,external);
         }
         if(tabIndex>32767 || ((type=="Label" || page) && (tabStop || tabIndex!=0))) throw VbaRuntimeError(5,"Invalid native tab configuration");
         if(locked && type!="TextBox" && type!="ListBox" && type!="ComboBox") throw VbaRuntimeError(3251,"Locked authoring requires a text or list control");

@@ -356,7 +356,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     auto code=definition.value("vba").toString(); QSet<QString> procedures;
     const auto utf8=code.toUtf8(); const auto analysis=analyzeVba(preprocessVbaConditional(std::string_view(utf8.constData(),static_cast<std::size_t>(utf8.size()))));
     for(const auto& procedure:analysis.procedures) procedures.insert(QString::fromStdString(procedure.name).toCaseFolded());
-    const auto extra=nativeFormControls(definition.value("controls"),names,schema,procedures,name);
+    const auto extra=nativeFormControls(definition.value("controls"),names,schema,procedures,name,database);
     validateNativeSubformGraph(database,name,definition);
     for(const auto& name:extra.names) used.insert(name.toCaseFolded());
     const auto positions=definition.value("field_layout").toObject();

@@ -277,3 +277,29 @@ The focused `run-access2003-handoff.sh <build> --defaults-only` path verifies
 all archive hashes and uses the existing real form default diagnostic; the
 regular handoff workflow executes it separately from the query, report and
 cash tests without skipping any of them.
+
+## Qualified earlier open-form references
+
+An explicit `Forms!FormName!ControlName` or localized `Formulare` reference
+can now read the accepted typed scalar Value of a uniquely identified already
+open, visible, non-modal Form in the same project connection. Bracketed root,
+form and control names are supported. The referenced TextBox, CheckBox,
+ComboBox or OptionGroup must be top-level and not calculated; a loading,
+closing, unavailable, duplicate-name or other-project form is refused. The
+current-form reference retains the earlier-control and same-boundness rules.
+Only the isolated scalar evaluation receives the returned typed value; no
+source focus, save, query, default evaluation, VBA or general object host is
+invoked. An accepted unsaved source Value may supply the next target record,
+without committing the source or modifying existing target rows.
+
+Native authoring and the visual controls/layout editor validate qualified
+references against unique saved native or imported form metadata within the
+project. The named source control must be supported by that saved layout;
+wrong or missing forms/controls and ambiguous saved definitions are refused.
+The designer never instantiates the other form or evaluates its code. Runtime
+still requires the actual open source; a saved definition is not a value.
+Tests exercise actual native source/target forms, existing and new rows,
+source Value changes without an implicit save, missing and cross-project
+references, metadata-backed imported control lookup and ambiguous open-form
+names. General subform/hidden/modal/cross-project references, arbitrary object
+expressions and Windows Access 11.0 reference parity remain open.

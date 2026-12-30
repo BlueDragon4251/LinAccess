@@ -867,3 +867,8 @@ Typed scalar-control default references (2026-12-30): CONTROL_DEFAULT_RUNTIME.md
 Earlier CheckBox, ComboBox and OptionGroup typed values participate in
 isolated defaults with native designer/reopen, real bound buffers and checked
 invalid option selection. F081/F115 remain broader open, 456/386/70 unchanged.
+
+Qualified cross-form scalar default references (2026-12-30): CONTROL_DEFAULT_RUNTIME.md.
+Native authoring resolves saved source metadata; actual unique open same-project
+form Value feeds a new target record without changing or saving the source.
+F081/F115 remain broader open, 456/386/70 unchanged.

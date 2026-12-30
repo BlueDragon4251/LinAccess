@@ -42,8 +42,8 @@ public:
     }
 };
 }
-bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringList& fields,const QStringList& schema,const QString& formName) {
-    (void)nativeFormControls(controls,fields,schema,{},formName);
+bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringList& fields,const QStringList& schema,const QString& formName,QSqlDatabase database) {
+    (void)nativeFormControls(controls,fields,schema,{},formName,database);
     QDialog dialog(parent);dialog.setObjectName("native-form-controls-editor");dialog.setWindowTitle("Steuerelemente");dialog.resize(1080,620);
     auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Eigene Steuerelemente anlegen. Position und Größe in Twips. Beschriftungen für Label, Schaltfläche und Checkbox; andere Eingabefelder erhalten bei Bedarf ein separates Label. Spaltenbreiten: Twips oder cm/mm/in/pt, mit Semikolon getrennt; 0 blendet eine Spalte aus. Gebundene Spalte: 1-basiert, 0 für Zeilennummer. Standardwerte: Zahlen, Wahrheitswerte, Null, Text in doppelten Anführungszeichen, Date(), Now(), Time() sowie DateSerial/TimeSerial mit drei ganzen Zahlen und reine Ausdrücke wie =1+1 oder =[VorherigesFeld] (früherer Tabindex im selben Formular). Eingabemaske: leer oder Password. Registerkarten: Tab anlegen, Page mit Tab-Namen im Container, weitere Felder mit Page-Namen. Seiten und Felder müssen geometrisch im Container liegen. Tab-Stil: 0 Registerkarten, 1 Schaltflächen, 2 ohne Registerleiste. Leeres Klickereignis verwendet eine vorhandene VBA-Prozedur automatisch.",&dialog);help->setWordWrap(true);layout->addWidget(help);
     QObject stateConnections; // Disconnect before stack callbacks and child widgets are destroyed.
@@ -192,7 +192,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
                 for(auto it=style.begin();it!=style.end();++it) if(type=="TextBox" || type=="Label" || (it.key()!="back_color" && it.key()!="back_style" && it.key()!="text_align")) object.insert(it.key(),it.value());
                 next.append(object);
             }
-            (void)nativeFormControls(next,fields,schema,{},formName);controls=next;dialog.accept();
+            (void)nativeFormControls(next,fields,schema,{},formName,database);controls=next;dialog.accept();
         } catch(const VbaRuntimeError& error) {status->setText("Nicht übernommen ("+QString::number(error.number)+"): "+QString::fromUtf8(error.what()));}
     });
     return dialog.exec()==QDialog::Accepted;

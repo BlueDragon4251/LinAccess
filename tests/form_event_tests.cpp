@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QJsonDocument>
 #include <QFile>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -3086,6 +3087,80 @@ End
     assert(badGroup.close()&&sql.exec("SELECT COUNT(*) FROM scalar_defaults")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
     auto forward=controls;auto forwardGroup=forward[1].toObject();forwardGroup["default_value"]="=[MirrorValue]";forward[1]=forwardGroup;
     int rejected=0;try{(void)make(forward,"forward scalar group default");}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+
+    // Saved source form identity, actual open same-project scalar values,
+    // no cross-document commit or arbitrary form/object traversal.
+    assert(sql.exec("CREATE TABLE source_defaults(id INTEGER PRIMARY KEY,seed TEXT,flag BOOLEAN)"));
+    assert(sql.exec("INSERT INTO source_defaults VALUES(1,'alpha',-1)"));
+    assert(sql.exec("CREATE TABLE target_defaults(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT,choice INTEGER,marker TEXT)"));
+    assert(sql.exec("INSERT INTO target_defaults(label,choice,marker) VALUES('existing',1,'old')"));
+    assert(sql.exec("CREATE TABLE _la_objects(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,definition TEXT)"));
+    const QJsonObject sourceDefinition{{"table","source_defaults"},{"fields",QJsonArray{"id","seed"}},
+        {"controls",QJsonArray{QJsonObject{{"type","CheckBox"},{"name","SourceFlag"},{"control_source","flag"}}}}};
+    const auto sourceStored=linaccess::nativeStoredForm("Source settings",sourceDefinition,db);
+    assert(sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('form',?,?)"));
+    sql.addBindValue(sourceStored.name);sql.addBindValue(QString::fromUtf8(QJsonDocument(sourceDefinition).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    const QJsonArray crossControls{
+        QJsonObject{{"type","TextBox"},{"name","LabelInput"},{"control_source","label"},{"default_value","=[Forms]![Source settings]![seed] & \"!\""},{"tab_index",1}},
+        QJsonObject{{"type","OptionGroup"},{"name","DefaultChoice"},{"control_source","choice"},{"default_value","=Abs(Formulare![Source settings]!SourceFlag)+1"},{"tab_index",2},{"width",2200},{"height",1200},{"options",options}},
+        QJsonObject{{"type","TextBox"},{"name","MarkerInput"},{"control_source","marker"},{"tab_index",3}}
+    };
+    const auto target=[&](const QJsonArray& definition,const QString& name){
+        return linaccess::nativeStoredForm(name,{{"table","target_defaults"},{"fields",QJsonArray{"id"}},{"controls",definition}},db);
+    };
+    const auto targetStored=target(crossControls,"Target settings");
+    auto unknown=crossControls;auto wrong=unknown[0].toObject();wrong["default_value"]="=Forms![Not a saved form]![seed]";unknown[0]=wrong;
+    rejected=0;try{(void)target(unknown,"unknown target");}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+    wrong["default_value"]="=Forms![Source settings]![Not a control]";unknown[0]=wrong;
+    rejected=0;try{(void)target(unknown,"unknown control target");}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+    AccessFormPreview sourceForm(sourceStored.name,sourceStored.layout,sourceStored.code,db);sourceForm.show();QApplication::processEvents();
+    auto sourceRoot=makePreviewFormObject(sourceForm);
+    assert(sourceRoot->item("seed").asText()=="alpha"&&sourceRoot->item("SourceFlag").truthy());
+    AccessFormPreview targetForm(targetStored.name,targetStored.layout,targetStored.code,db);
+    auto targetRoot=makePreviewFormObject(targetForm);auto* targetSelector=targetForm.findChild<QComboBox*>("access-record-selector");assert(targetSelector);
+    assert(targetRoot->item("LabelInput").asText()=="existing");
+    targetSelector->setCurrentIndex(0);
+    assert(targetRoot->item("LabelInput").asText()=="alpha!"&&targetRoot->item("DefaultChoice").asNumber()==2&&!targetForm.hasUnsavedChanges());
+    targetRoot->objectMember("MarkerInput",{}).object->assign("Value",VbaValue::string("first"));targetRoot->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT label,choice FROM target_defaults WHERE marker='first'")&&sql.next()&&sql.value(0).toString()=="alpha!"&&sql.value(1).toInt()==2);sql.finish();
+    sourceRoot->objectMember("seed",{}).object->assign("Value",VbaValue::string("beta"));assert(sourceForm.hasUnsavedChanges());
+    targetSelector->setCurrentIndex(0);
+    assert(targetRoot->item("LabelInput").asText()=="beta!"&&!targetForm.hasUnsavedChanges()&&sourceForm.hasUnsavedChanges());
+    assert(sql.exec("SELECT seed FROM source_defaults WHERE id=1")&&sql.next()&&sql.value(0).toString()=="alpha");sql.finish();
+    assert(targetForm.close());
+    sourceRoot->assign("Dirty",VbaValue::logical(false));assert(sourceForm.close());
+    // A same-named form in another project cannot supply the closed source.
+    auto otherDb=QSqlDatabase::addDatabase("QSQLITE","external-default-other-project");otherDb.setDatabaseName(":memory:");assert(otherDb.open());
+    QSqlQuery otherSql(otherDb);assert(otherSql.exec("CREATE TABLE source_defaults(id INTEGER PRIMARY KEY,seed TEXT,flag BOOLEAN)"));
+    assert(otherSql.exec("INSERT INTO source_defaults VALUES(1,'wrong project',0)"));otherSql.finish();
+    AccessFormPreview otherForm(sourceStored.name,sourceStored.layout,sourceStored.code,otherDb);otherForm.show();QApplication::processEvents();
+    AccessFormPreview closedTarget(targetStored.name,targetStored.layout,targetStored.code,db);
+    auto closedRoot=makePreviewFormObject(closedTarget);auto* closedSelector=closedTarget.findChild<QComboBox*>("access-record-selector");assert(closedSelector);closedSelector->setCurrentIndex(0);
+    int missing=0;try{(void)closedRoot->item("LabelInput");}catch(const VbaRuntimeError& error){missing=error.number;}assert(missing==3251&&!closedTarget.hasUnsavedChanges());
+    assert(closedTarget.close()&&otherForm.close());
+    // Saved imported layout identity is also usable by native authoring,
+    // without executing its original event code or evaluating its defaults.
+    assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,status TEXT,format TEXT,source_sha256 TEXT)"));
+    assert(sql.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format) VALUES('form','Imported source',?,'source_only','access-saveastext')"));
+    sql.addBindValue(sourceStored.layout);assert(sql.exec());sql.finish();
+    auto importedControls=crossControls;auto importedLabel=importedControls[0].toObject(),importedChoice=importedControls[1].toObject();
+    importedLabel["default_value"]="=Forms![Imported source]!seed & \"!\"";
+    importedChoice["default_value"]="=Abs(Forms![Imported source]!SourceFlag)+1";
+    importedControls[0]=importedLabel;importedControls[1]=importedChoice;
+    const auto importedTarget=target(importedControls,"Imported reference target");
+    AccessFormPreview importedForm("Imported source",sourceStored.layout,{},db);importedForm.show();QApplication::processEvents();
+    AccessFormPreview importedConsumer(importedTarget.name,importedTarget.layout,importedTarget.code,db);
+    auto importedRoot=makePreviewFormObject(importedConsumer);auto* importedSelector=importedConsumer.findChild<QComboBox*>("access-record-selector");assert(importedSelector);importedSelector->setCurrentIndex(0);
+    assert(importedRoot->item("LabelInput").asText()=="beta!"&&importedRoot->item("DefaultChoice").asNumber()==2);
+    assert(importedConsumer.close()&&importedForm.close());
+    AccessFormPreview duplicateOne(sourceStored.name,sourceStored.layout,sourceStored.code,db);
+    AccessFormPreview duplicateTwo(sourceStored.name,sourceStored.layout,sourceStored.code,db);
+    duplicateOne.show();duplicateTwo.show();QApplication::processEvents();
+    AccessFormPreview ambiguousTarget(targetStored.name,targetStored.layout,targetStored.code,db);
+    auto ambiguousRoot=makePreviewFormObject(ambiguousTarget);auto* ambiguousSelector=ambiguousTarget.findChild<QComboBox*>("access-record-selector");assert(ambiguousSelector);ambiguousSelector->setCurrentIndex(0);
+    missing=0;try{(void)ambiguousRoot->item("LabelInput");}catch(const VbaRuntimeError& error){missing=error.number;}assert(missing==3251);
+    assert(ambiguousTarget.close()&&duplicateOne.close()&&duplicateTwo.close());
+    assert(sql.exec("SELECT COUNT(*) FROM target_defaults")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
 }
 
 void testControlDefaultInheritance() {

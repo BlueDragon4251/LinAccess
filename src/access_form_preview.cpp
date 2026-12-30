@@ -3310,7 +3310,27 @@ void AccessFormPreview::initializeControlDefaults(bool unbound) {
                 referencedDefault=true;
                 return getFieldValue(ref->name.toUtf8().toStdString());
             };
-            const auto value=linaccess::nativeControlDefaultLiteral(control.defaultValue,resolve,formName_);
+            const auto external=[&](const QString& form,const QString& name)->std::optional<linaccess::VbaValue> {
+                if(!linaccess::nativeScalarDefaultReferenceControl(control.type)||control.tabPageIndex>=0||control.optionGroupIndex>=0)return {};
+                QPointer<AccessFormPreview> document;
+                for(const auto& candidate:projectDocuments(db_)) {
+                    if(!candidate||candidate.data()==this||candidate->layout_.kind!=linaccess::AccessDocumentKind::Form||
+                        candidate->formName_.compare(form,Qt::CaseInsensitive)!=0)continue;
+                    if(document)return {};document=candidate;
+                }
+                if(!document||document->loading_||document->changingRecordSource_||document->changingDataEntry_||!document->initialized_)return {};
+                const linaccess::AccessVisualControl* ref=nullptr;
+                for(const auto& candidate:document->layout_.controls)
+                    if(candidate.name.compare(name,Qt::CaseInsensitive)==0){if(ref)return {};ref=&candidate;}
+                if(!ref||!linaccess::nativeScalarDefaultReferenceControl(ref->type)||ref->tabPageIndex>=0||
+                   ref->optionGroupIndex>=0||ref->controlSource.startsWith('='))return {};
+                const auto widget=document->controls_.value(ref->name.toCaseFolded());
+                if(!widget||widget->property("la_default_error").toInt()!=0)return {};
+                const auto value=document->getFieldValue(ref->name.toUtf8().toStdString());
+                if(!document||document->closed_||document->closing_||!projectDocuments(db_).contains(document))return {};
+                referencedDefault=true;return value;
+            };
+            const auto value=linaccess::nativeControlDefaultLiteral(control.defaultValue,resolve,formName_,external);
             if(referencedDefault&&control.type=="OptionGroup"&&value.kind!=linaccess::VbaValue::Kind::Null) {
                 if(value.kind!=linaccess::VbaValue::Kind::Number||!std::isfinite(value.number)||std::floor(value.number)!=value.number||
                    value.number<std::numeric_limits<qint32>::min()||value.number>std::numeric_limits<qint32>::max())

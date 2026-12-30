@@ -9,13 +9,14 @@
 #include <optional>
 namespace linaccess {
 using NativeDefaultReferenceResolver=std::function<std::optional<VbaValue>(const QString&)>;
+using NativeExternalDefaultReferenceResolver=std::function<std::optional<VbaValue>(const QString&,const QString&)>;
 // These controls expose a single typed Value without evaluating arbitrary
 // expressions or depending on multiple selection/child option state.
 inline bool nativeScalarDefaultReferenceControl(const QString& type) {
     return type=="TextBox"||type=="CheckBox"||type=="ComboBox"||type=="OptionGroup";
 }
 
-inline VbaValue nativeControlDefaultLiteral(QString expression,const NativeDefaultReferenceResolver& resolve={},const QString& currentForm={}) {
+inline VbaValue nativeControlDefaultLiteral(QString expression,const NativeDefaultReferenceResolver& resolve={},const QString& currentForm={},const NativeExternalDefaultReferenceResolver& external={}) {
     expression=expression.trimmed(); if(expression.startsWith('=')) expression=expression.mid(1).trimmed();
     if(expression.size()>255)throw VbaRuntimeError(5,"Default expression exceeds 255 characters");
     // Only explicit bracketed control names are substituted, never their
@@ -42,14 +43,14 @@ inline VbaValue nativeControlDefaultLiteral(QString expression,const NativeDefau
                 throw VbaRuntimeError(3251,"Invalid default control reference");
             return name;
         };
-        const auto bind=[&](const QString& name){
-            if(!resolve||values.size()>=64||expression.contains("__la_default_ref_",Qt::CaseInsensitive))
+        const auto bindValue=[&](const std::optional<VbaValue>& value){
+            if(values.size()>=64||expression.contains("__la_default_ref_",Qt::CaseInsensitive))
                 throw VbaRuntimeError(3251,"Unsupported default control reference");
-            const auto value=resolve(name);
-            if(!value)throw VbaRuntimeError(3251,"Default reference must name an earlier supported control");
+            if(!value)throw VbaRuntimeError(3251,"Default reference control unavailable");
             const auto key="__la_default_ref_"+QString::number(int(values.size()));
             values.emplace(key.toStdString(),*value);translated+=key;
         };
+        const auto bind=[&](const QString& name){bindValue(resolve?resolve(name):std::optional<VbaValue>{});};
         for(int i=0;i<expression.size();) {
             const auto ch=expression.at(i);
             if(ch=='"'||(ch=='#'&&(i==0||(!word(expression.at(i-1)))))) {
@@ -62,17 +63,29 @@ inline VbaValue nativeControlDefaultLiteral(QString expression,const NativeDefau
                 }
                 continue;
             }
-            // Access 2003 documents Forms!frmInvoice!txtShipTo. Only the
-            // actual current form is eligible: a qualifier must never turn
-            // this isolated scalar evaluator into general Forms lookup.
-            if((i==0||!word(expression.at(i-1)))&&expression.mid(i,5).compare("Forms",Qt::CaseInsensitive)==0){
-                int at=i+5;whitespace(at);
-                if(at<expression.size()&&expression.at(at)=='!'){
-                    ++at;const auto form=readName(at);whitespace(at);
-                    if(currentForm.isEmpty()||form.compare(currentForm,Qt::CaseInsensitive)!=0||
-                       at>=expression.size()||expression.at(at)!='!')
-                        throw VbaRuntimeError(3251,"Default reference requires the actual current form name");
-                    ++at;bind(readName(at));i=at;continue;
+            // Qualified Forms/Formulare references may use an explicitly
+            // supplied external resolver. Substitution remains isolated:
+            // no arbitrary object traversal, evaluation or live VBA host.
+            if(i==0||!word(expression.at(i-1))) {
+                int at=i;QString root;
+                if(ch=='[') {
+                    const int end=expression.indexOf(']',i+1);
+                    if(end>=0){root=expression.mid(i+1,end-i-1);at=end+1;}
+                } else if(ch.isLetter()||ch=='_') {
+                    while(at<expression.size()&&word(expression.at(at)))++at;
+                    root=expression.mid(i,at-i);
+                }
+                if(root.compare("Forms",Qt::CaseInsensitive)==0||root.compare("Formulare",Qt::CaseInsensitive)==0) {
+                    whitespace(at);
+                    if(at<expression.size()&&expression.at(at)=='!') {
+                        ++at;const auto form=readName(at);whitespace(at);
+                        if(currentForm.isEmpty()||at>=expression.size()||expression.at(at)!='!')
+                            throw VbaRuntimeError(3251,"Default reference requires a form and control name");
+                        ++at;const auto control=readName(at);
+                        if(form.compare(currentForm,Qt::CaseInsensitive)==0)bind(control);
+                        else bindValue(external?external(form,control):std::optional<VbaValue>{});
+                        i=at;continue;
+                    }
                 }
             }
             if(ch=='['){bind(readName(i));continue;}
