@@ -214,3 +214,32 @@ manifest objects to a fresh output folder, recalculates missing linked
 sources and retains the original interrupted export unchanged. The optional
 `-SkipReference` also allows a fresh export without the reference process.
 An unavailable reference remains explicitly unavailable; it is not a pass.
+
+### Access 2003: dirty saved row deleted before closing a form
+
+`Test-LinAccessCloseReference.ps1` is a targeted reference probe for the
+original Kassa closeout sequence, not a new export. It accepts only the pinned
+reviewed test handoff from 2026-12-29 and verifies both archive and matching
+MDB SHA-256. Close all Access windows first. The script starts its own Access
+11.0 automation instance with automation macros disabled, checks its current
+database path and refuses linked tables. It uses two independent temporary
+copies, never the original database. It does not invoke the original
+closeout button, shutdown, print or other business procedures.
+
+```powershell
+& "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File .\Test-LinAccessCloseReference.ps1 -HandoffZip "C:\Test\LinAccess-Handoff.zip"
+```
+
+The positive control seeds a single previously persisted coin record, changes
+its bound control and verifies the unsaved value remains buffered. It must
+close successfully and persist the synthetic value before the second scenario
+runs. The second repeats this state, deletes exactly that record through DAO
+and calls Close with the default object-save argument. The returned JSON
+distinguishes a returned Close from an HRESULT, form-loaded/dirty state and
+physical row existence. A failed operation is unavailable evidence, not a
+successful Access reference measurement. Original event behavior is not
+measured here; macro execution is disabled. If Access presents a dialog or
+fails to finish, stop and report that fact; do not lower security settings.
+No automatic upload or database content is returned. `-ValidateOnly` checks
+the pinned archive and MDB locally without starting Access, including on
+Linux. The actual Access 11 COM result remains unverified until run on Windows.
