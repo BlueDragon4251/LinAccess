@@ -2280,6 +2280,101 @@ void verifyOriginalParkingWorkflow(QSqlDatabase db,const QString& formName,const
     std::cout<<"Original parking workflow: native barcode, park, restore, and rollback verified\n";
 }
 
+void verifyOriginalOpenItemSettlement(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
+    using namespace linaccess;
+    const auto original=cashRowDigest(db);
+    const auto tableDigest=[&](const QString& name){
+        QCryptographicHash hash(QCryptographicHash::Sha256);QSqlQuery q(db);
+        assert(q.exec("SELECT sql FROM sqlite_schema WHERE name='"+name+"' COLLATE NOCASE AND type='table'")&&q.next());hash.addData(q.value(0).toByteArray());q.finish();
+        assert(q.exec("SELECT rowid,* FROM ["+name+"] ORDER BY rowid"));
+        while(q.next()){QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<qint32(q.record().count());for(int i=0;i<q.record().count();++i)stream<<q.value(i);assert(stream.status()==QDataStream::Ok);hash.addData(bytes);}q.finish();return hash.result();
+    };
+    const auto beforeArticle=tableDigest("tblArtikel"),beforeOP=tableDigest("tblOP"),beforePool=tableDigest("tblTmpArtNrOP"),beforeLast=tableDigest("tblLtztRe"),beforeBonOP=tableDigest("tblBonOP");
+    assert(db.transaction());
+    {
+        QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
+        AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+        const auto opened=form.eventResult("OnOpen"),loaded=form.eventResult("OnLoad");assert(opened&&opened->status==VbaExecutionStatus::Completed&&loaded&&loaded->status==VbaExecutionStatus::Completed);
+        auto root=makePreviewFormObject(form);QSqlQuery q(db);
+        assert(q.exec("SELECT count(*) FROM tblBon")&&q.next()&&q.value(0).toInt()==0);q.finish();
+        assert(q.exec("SELECT PersonalNr FROM tblAnmeldeJournal WHERE Status='angemeldet' ORDER BY Zeitpunkt DESC LIMIT 1")&&q.next());const auto expectedOperator=q.value(0).toLongLong();q.finish();
+        assert(root->item("BedienerTmp").asNumber()==expectedOperator);
+        // Existing original open invoice and generated article, linked by
+        // actual physical identifiers and matching exact amounts. Do not
+        // create a fabricated open item or copy a credential.
+        assert(q.exec("SELECT a.ArtikelNr,a.OPEAN,a.VKP,a.Adressen_ID,a.ReNrOP,h.Summe,p.vergeben FROM tblArtikel a JOIN tblRechnungskopf h ON h.ReNr=a.ReNrOP JOIN tblOP o ON o.ReNr=h.ReNr JOIN tblTmpArtNrOP p ON p.ArtNrOP=a.ArtikelNr WHERE a.ReNrOP>0 AND h.offen<>0 AND a.OPEAN IS NOT NULL AND a.OPEAN<>'' AND a.OPEAN NOT GLOB '*[^0-9]*' AND a.EAN=a.OPEAN AND length(a.OPEAN)<32 AND a.VKP>0 AND a.Adressen_ID=h.Adressen_ID AND o.Adressen_ID=h.Adressen_ID AND o.Summe=h.Summe AND abs(a.VKP*10000-h.Summe)<0.001 AND (SELECT count(*) FROM tblArtikel x WHERE x.EAN=a.OPEAN OR x.GebEAN=a.OPEAN OR x.OPEAN=a.OPEAN)=1 AND (SELECT count(*) FROM tblOP x WHERE x.ReNr=h.ReNr)=1 AND a.NegBuch=0 AND a.Menge=1 AND a.EinhVKGeb=1 AND EXISTS(SELECT 1 FROM tblAdressen d WHERE d.AdressenID_P=a.Adressen_ID) AND EXISTS(SELECT 1 FROM tblJournal j WHERE j.ReNr=h.ReNr AND j.bez_am IS NULL) ORDER BY a.ArtikelNr"));
+        qint64 article=0,oldReceipt=0,amount=0,address=0;QString barcode;bool poolAlreadyZero=false;
+        while(q.next()){const auto cents=std::llround(q.value(2).toDouble()*100);if(cents>0&&cents<100000000&&std::abs(q.value(2).toDouble()*100-cents)<1e-7&&q.value(5).toLongLong()==cents*100) {
+            article=q.value(0).toLongLong();barcode=q.value(1).toString();address=q.value(3).toLongLong();oldReceipt=q.value(4).toLongLong();amount=q.value(5).toLongLong();poolAlreadyZero=q.value(6).toInt()==0;break;}}
+        q.finish();assert(!barcode.isEmpty()&&amount>0);
+        const auto oldRows=[&](const QString& table,const QString& where) {
+            QVector<QVariantList> result;
+            assert(q.exec("SELECT rowid,* FROM ["+table+"] "+where+" ORDER BY rowid"));
+            while(q.next()){QVariantList row;for(int i=0;i<q.record().count();++i)row.append(q.value(i));result.append(row);}
+            q.finish();return result;
+        };
+        const auto oldHeader=oldRows("tblRechnungskopf","WHERE ReNr="+QString::number(oldReceipt)),oldJournal=oldRows("tblJournal","WHERE ReNr="+QString::number(oldReceipt));
+        assert(oldHeader.size()==1&&!oldJournal.isEmpty());
+        assert(q.exec("SELECT (SELECT count(*) FROM tblJournal),(SELECT count(*) FROM tblRechnungenDetails),(SELECT count(*) FROM tblRechnungskopf),(SELECT count(*) FROM tblArtikel),(SELECT max(ReNr) FROM tblRechnungskopf)")&&q.next());
+        const auto journalCount=q.value(0).toLongLong(),detailCount=q.value(1).toLongLong(),headerCount=q.value(2).toLongLong(),articleCount=q.value(3).toLongLong(),number=q.value(4).toLongLong()+1;q.finish();
+        assert(q.exec("SELECT BuTyp_ID FROM tblBuchungstyp WHERE BuTyp_ID=4 AND Geldfluss=-1")&&q.next()&&!q.next());q.finish();
+        // Begin with the original invoice's real customer already selected;
+        // the unchanged barcode handler still chooses the OP payment type.
+        root->assignItem("cmboAdressen",VbaValue::longInteger(address));
+        auto* editor=form.findChild<QLineEdit*>("access-control-Andere");assert(editor&&editor->isVisible()&&editor->isEnabled());QApplication::setActiveWindow(&form);editor->setFocus();QApplication::processEvents();assert(editor->hasFocus());editor->selectAll();
+        int unexpected=0;QTimer dismiss;QObject::connect(&dismiss,&QTimer::timeout,&form,[&] {if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());dialog&&dialog!=&form){++unexpected;dialog->reject();}});
+        dismiss.start(1);QTest::keyClicks(editor,barcode);assert(editor->text()==barcode);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();drainNativeKeys();dismiss.stop();
+        auto event=form.eventResult("control:Andere:AfterUpdate");
+        std::cerr<<"Open-item barcode status="<<(event?static_cast<int>(event->status):-1)<<" error="<<(event?event->errorNumber:0)<<" line="<<(event?event->line:0)<<" dialogs="<<unexpected<<'\n';
+        assert(event&&event->status==VbaExecutionStatus::Completed&&!unexpected);
+        assert(root->item("cmboBuTyp").asNumber()==4&&root->item("cmboAdressen").asNumber()==address&&root->item("ReNrOP").asNumber()==oldReceipt);
+        assert(q.exec("SELECT ArtikelNr,Adressen_ID,PersonalNr,Menge,Preis,Summe FROM tblBon")&&q.next());
+        assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==address&&q.value(2).toLongLong()==expectedOperator&&q.value(3).toDouble()==1&&q.value(4).toLongLong()==amount&&q.value(5).toLongLong()==amount&&!q.next());q.finish();
+        assert(root->item("nextReNr").asNumber()==number);
+        const auto tender=amount+10000;root->assignItem("gegeben",VbaValue::currency(tender));
+        const auto change=root->item("Rueckgeld");assert(change.kind==VbaValue::Kind::Currency&&change.currencyUnits==amount-tender);
+        auto* bar=form.findChild<QPushButton*>("access-control-BAR");assert(bar&&bar->isVisible()&&bar->isEnabled());
+        dismiss.start(1);bar->click();dismiss.stop();event=form.eventResult("control:BAR:Click");
+        std::cerr<<"Open-item payment status="<<(event?static_cast<int>(event->status):-1)<<" error="<<(event?event->errorNumber:0)<<" line="<<(event?event->line:0)<<" dialogs="<<unexpected<<'\n';
+        // The source deletes/requeries the basket before building the
+        // earlier-receipt UPDATE from a control calculated from that basket.
+        // Observe the missing value, not a synthetic cached replacement.
+        assert(event&&event->status==VbaExecutionStatus::Error&&event->errorNumber==3075&&event->line==507&&!unexpected);
+        const auto missingOldReceipt=root->item("ReNrOP");
+        std::cerr<<"Open-item prior receipt kind="<<static_cast<int>(missingOldReceipt.kind)<<'\n';
+        assert(missingOldReceipt.kind==VbaValue::Kind::Null);
+        assert(q.exec("SELECT (SELECT count(*) FROM tblJournal),(SELECT count(*) FROM tblRechnungenDetails),(SELECT count(*) FROM tblRechnungskopf),(SELECT count(*) FROM tblArtikel),(SELECT count(*) FROM tblBon)")&&q.next());
+        assert(q.value(0).toLongLong()==journalCount+6&&q.value(1).toLongLong()==detailCount+1&&q.value(2).toLongLong()==headerCount+1&&q.value(3).toLongLong()==articleCount&&q.value(4).toInt()==0);q.finish();
+        assert(q.exec("SELECT Summe,gegeben,[zurück],Adressen_ID,PersonalNr,BuTyp FROM tblRechnungskopf WHERE ReNr="+QString::number(number))&&q.next());
+        assert(q.value(0).userType()==QMetaType::LongLong&&q.value(0).toLongLong()==amount&&std::abs(q.value(1).toDouble()-tender/10000.0)<1e-12&&std::abs(q.value(2).toDouble()-(amount-tender)/10000.0)<1e-12&&q.value(3).toLongLong()==address&&q.value(4).toLongLong()==expectedOperator&&q.value(5).toLongLong()==4&&!q.next());q.finish();
+        assert(q.exec("SELECT ArtikelNr,Adressen_ID,Preis,Summe,Menge FROM tblRechnungenDetails WHERE ReNr="+QString::number(number))&&q.next());
+        assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==address&&q.value(2).toLongLong()==amount&&q.value(3).toLongLong()==amount&&q.value(4).toLongLong()==1&&!q.next());q.finish();
+        // A new payment receipt has already been written, but the prior
+        // open invoice, old journal, generated article and allocator are
+        // untouched. The failure is an original-source boundary, not a
+        // successful settlement.
+        assert(oldRows("tblRechnungskopf","WHERE ReNr="+QString::number(oldReceipt))==oldHeader);
+        assert(oldRows("tblJournal","WHERE ReNr="+QString::number(oldReceipt))==oldJournal);
+        assert(tableDigest("tblArtikel")==beforeArticle&&tableDigest("tblTmpArtNrOP")==beforePool&&tableDigest("tblOP")==beforeOP);
+        const auto verifyTemporary=[&](const QString& name,bool closedLine) {
+            QSqlQuery declaration(db);assert(declaration.prepare("SELECT name,type FROM pragma_table_info(?) WHERE name IN ('Preis','Summe') ORDER BY name"));declaration.addBindValue(name);assert(declaration.exec());
+            QMap<QString,QString> types;while(declaration.next())types.insert(declaration.value(0).toString(),declaration.value(1).toString().toUpper());declaration.finish();assert(types.size()==2);
+            assert(q.exec("SELECT ArtikelNr,Adressen_ID,Preis,Summe"+QString(closedLine?",offen":"")+" FROM ["+name+"]")&&q.next());
+            const auto monetary=[&](int i,const QString& type){const auto raw=q.value(i);
+                if(type=="CURRENCY_TICKS")return raw.userType()==QMetaType::LongLong&&raw.toLongLong()==amount;
+                if(type=="REAL"||type=="CURRENCY_REAL"||type.isEmpty())return (raw.userType()==QMetaType::Double||raw.userType()==QMetaType::LongLong||raw.userType()==QMetaType::Int)&&std::abs(raw.toDouble()-amount/10000.0)<1e-10;
+                return false;};
+            std::cerr<<"Open-item temp price type="<<types["Preis"].toStdString()<<" amount type="<<types["Summe"].toStdString()<<" price matches="<<monetary(2,types["Preis"])<<" sum matches="<<monetary(3,types["Summe"])<<'\n';
+            assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==address&&monetary(2,types["Preis"])&&monetary(3,types["Summe"]));
+            if(closedLine)assert(!q.value(4).isNull()&&q.value(4).toLongLong()==0);assert(!q.next());q.finish();
+        };
+        verifyTemporary("tblBonOP",false);verifyTemporary("tblLtztRe",true);
+        assert(form.close());
+    }
+    assert(db.rollback()&&cashRowDigest(db)==original&&tableDigest("tblArtikel")==beforeArticle&&tableDigest("tblOP")==beforeOP&&tableDigest("tblTmpArtNrOP")==beforePool&&tableDigest("tblLtztRe")==beforeLast&&tableDigest("tblBonOP")==beforeBonOP);
+    std::cout<<"Original open-item settlement boundary: barcode and type 4 verified, new payment posted, prior receipt lost after basket clear, old invoice still open; rollback verified\n";
+}
+
 // The original saved parking form is tested independently of its business
 // event code, with the original physical currency fields in a disposable copy.
 void verifyOriginalParkingRebind(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
@@ -2382,6 +2477,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     verifyOriginalBarcodeSales(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalParkingRebind(db,directory,objects);assert(cashRowDigest(db)==original);
     verifyOriginalParkingWorkflow(db,formName,definition,code);assert(cashRowDigest(db)==original);
+    verifyOriginalOpenItemSettlement(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalCoinList(db);
     verifyOriginalCoinReport(db);
     verifyOriginalImportedTableCopy(db);

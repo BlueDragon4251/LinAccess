@@ -273,3 +273,38 @@ No original VBA, added transaction or automatic idempotency guard is used
 to mask the source's write-before-print ordering. Correct output, original
 Access 11 comparison and a separately agreed application-level recovery
 strategy remain open.
+
+
+## Original open-item payment boundary
+
+The exact matched MDB contains an existing open invoice, its generated
+article, matching open-item record and previous journal entries. The
+test independently selects a unique normal numeric open-item barcode with
+matching customer, exact cents and receipt amount, starts the original
+cash form (historical operator witness, not authentication), selects that
+real customer, and enters the barcode via the original keyboard event.
+The unchanged handler selects booking type 4 (Bezahlung OP) automatically,
+and the physical basket has the exact generated article, address, price,
+quantity and total. The actual BAR button then posts one matching payment
+header, detail and six journal rows before failing.
+
+The failure is at original line 507, error 3075. The original source has
+already emptied and requeried the basket, then concatenates the previous
+receipt identifier from a calculated control whose source is the just-
+cleared basket. The native observed value is Null. Consequently the prior
+invoice is still open, all its prior journal rows are unchanged, the
+generated article still exists, and the original OP and allocation-pool
+rows remain unchanged. The new payment receipt exists, but the basket is
+empty. No successful settlement is claimed. The two temporary receipt
+tables hold the expected monetary values and the last receipt has the
+closed-line flag; their calculated Preis/Summe outputs currently have no
+declared SQLite storage type, whereas the actual Access 11 qryBon metadata
+reports Currency (5) for Preis and Double (7) for Summe. This is separate
+remaining make-table type/lineage work, not a claim of exact metadata parity.
+
+All tested physical rows and both temporary table schemas/data are rolled
+back; no original MDB or source code is changed. The negative regression
+reproduces the actual source order on the supplied data; it is not an
+Access 11 oracle for empty-form control behavior. Do not silently cache a
+lost receipt identifier or add automatic recovery that was not in the
+original application. Full OP settlement remains unresolved.
