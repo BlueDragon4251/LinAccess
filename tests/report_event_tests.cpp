@@ -495,6 +495,8 @@ Me.Line(60,12)-(65,12), RGB(128,0,128)
 Me.PSet(65,13), RGB(0,0,255)
 Me.ScaleMode = 1
 Me.Circle Step(300,0), 150, RGB(0,128,128)
+Me.Circle(6000,4500), 450, RGB(128,0,0), 0, 1.570796327
+Me.Circle(7500,4500), 450, RGB(0,128,64), -0.00000001, -1.570796327
 End Sub
 )VBA");
         auto graphicsLayout=pageLayout;graphicsLayout.replace("ScaleMode =1","ScaleMode =1\nDrawWidth =1\nDrawStyle =0\nFillStyle =1\nForeColor =0");
@@ -530,6 +532,12 @@ End Sub
             assert(closeColor(QPoint(144,240),Qt::blue)&&closeColor(QPoint(192,192),Qt::red)&&closeColor(QPoint(288,192),Qt::green));
             assert(closeColor(QPoint(500,192),QColor(128,0,128))&&closeColor(QPoint(520,208),Qt::blue));
             assert(closeColor(QPoint(550,208),QColor(0,128,128))&&closeColor(QPoint(540,208),Qt::white));
+            // The arc samples occupy a separate empty area; do not
+            // overdraw the scale/cursor witnesses checked above.
+            assert(closeColor(QPoint(430,300),QColor(128,0,0))&&closeColor(QPoint(400,270),QColor(128,0,0)));
+            assert(closeColor(QPoint(421,279),QColor(128,0,0))&&!closeColor(QPoint(370,300),QColor(128,0,0))&&!closeColor(QPoint(400,330),QColor(128,0,0)));
+            assert(closeColor(QPoint(515,300),QColor(0,128,64))&&closeColor(QPoint(500,285),QColor(0,128,64)));
+            assert(closeColor(QPoint(521,279),QColor(0,128,64))&&closeColor(QPoint(515,285),Qt::white));
             // Every source page gets the same static drawing, not only page 3.
             for(const auto& rendered:graphicsPages)assert(rendered.pixelColor(origin+QPoint(50,50))==image.pixelColor(origin+QPoint(50,50)));
         }
@@ -542,7 +550,10 @@ End Sub
         auto omittedFirst=graphicsCode;omittedFirst.replace("Me.Line(150,150)","Me.Line ");refusedPage(graphicsLayout,omittedFirst);
         auto relativeOutside=graphicsCode;relativeOutside.replace("Step(300,0)","Step(-999999,0)");refusedPage(graphicsLayout,relativeOutside);
         auto relativeEdge=graphicsCode;relativeEdge.replace("Step(300,0)","Step(Me.ScaleWidth,0)");refusedPage(graphicsLayout,relativeEdge);
-        auto partialCircle=graphicsCode;partialCircle.replace("450, RGB(0,128,128)","450, RGB(0,128,128), 0, 1");refusedPage(graphicsLayout,partialCircle);
+        auto invalidAngle=graphicsCode;invalidAngle.replace("0, 1.570796327","0, 7");refusedPage(graphicsLayout,invalidAngle);
+        auto unsupportedAspect=graphicsCode;unsupportedAspect.replace("0, 1.570796327","0, 1.570796327, 2");refusedPage(graphicsLayout,unsupportedAspect);
+        auto emptyArc=graphicsCode;emptyArc.replace("0, 1.570796327","0, 0");refusedPage(graphicsLayout,emptyArc);
+        auto trailingArc=graphicsCode;trailingArc.replace("0, 1.570796327","0, 1.570796327,");refusedPage(graphicsLayout,trailingArc);
         auto customScale=graphicsCode;customScale.replace("Me.ScaleMode = 3","Me.ScaleMode = 0");refusedPage(graphicsLayout,customScale);
         auto invalidScale=graphicsCode;invalidScale.replace("Me.ScaleMode = 3","Me.ScaleMode = 8");refusedPage(graphicsLayout,invalidScale);
         auto characterCircle=graphicsCode;characterCircle.replace("Me.ScaleMode = 1","Me.ScaleMode = 4");refusedPage(graphicsLayout,characterCircle);

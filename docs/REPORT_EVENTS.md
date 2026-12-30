@@ -148,13 +148,13 @@ PSet of one point, and Circle with a positive literal twip radius and optional
 RGB color. Default solid width and transparent interior are maintained. The
 renderer records filled vector shapes rather than a cosmetic pen: diagonal
 strokes are clipped at the validated printable bounds, a point is a one-unit
-rectangle, and a complete circle is a transparent one-unit outline. Partial arcs, aspect, variable expressions, custom drawing state,
+rectangle, and a complete circle is a transparent one-unit outline. Non-default aspect, variable expressions, custom drawing state,
 zero-radius and circles crossing the page remain unsupported. The previous
 horizontal/vertical lines and filled rectangles retain their rendering.
 
 The PDF raster regression checks actual diagonal samples, the point, circle
 edge and transparent interior on the blank final source page, and rejects
-outside, unproven-relative or partial graphics without replacing an earlier PDF. This
+outside, unproven-relative or unsupported graphics without replacing an earlier PDF. This
 is a native output proof, not a Windows Access 2003 pixel comparison.
 
 Access 2003 reference: [Line](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221362(v=office.11)), [PSet](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221546(v=office.11)), and [Circle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221156(v=office.11)).
@@ -211,3 +211,16 @@ checks expected and opposite positions for both parities, and exact replay
 of all pages in reverse collated two-copy output. A single-axis initial
 assignment or out-of-bounds assignment refuses output without replacing
 the prior PDF. See [Access 2003 CurrentX](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224170(v=office.11)).
+
+### Circle arcs and explicitly drawn radii
+
+Closed Circle commands also accept optional literal start/end radians in
+the documented -2π to 2π range with default aspect 1. The native vector
+path advances counterclockwise, wrapping through zero when needed. A
+negative start or end draws its respective radius segment. The default
+transparent interior remains unchanged; no implicit pie filling. Out-of-range
+angles, ambiguous zero-length arcs, non-default aspect, trailing omitted
+arguments, and nonuniform character-mode circle remain refused before
+output. Actual PDF raster tests verify a quarter arc, both radii, opposite
+quadrants and transparent inside, plus prior-output preservation for invalid
+arguments. Source: [Access 2003 Circle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221156(v=office.11)).

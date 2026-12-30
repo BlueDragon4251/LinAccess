@@ -20,6 +20,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPainterPathStroker>
 #include <QPolygonF>
 #include <QPrintDialog>
 #include "native_report_page_setup.hpp"
@@ -220,6 +221,7 @@ struct PageDrawing {
     PageCoordinate x1,y1,x2,y2;QColor color{Qt::black};Kind kind{Kind::Line};
     std::optional<PageCondition> condition;bool whenTrue{true};qreal radiusUnits{};int scaleMode{1};
     bool relativeStart{},relativeEnd{},omittedStart{};
+    qreal arcStart{},arcSweep{};bool radiusAtStart{},radiusAtEnd{},partialCircle{};
 };
 struct PageProgram {QString sectionModule;QVector<PageDrawing> drawings;bool usesPages{};};
 std::optional<PageDrawing> parsePageDrawing(const QString& line) {
@@ -244,7 +246,9 @@ std::optional<PageDrawing> parsePageDrawing(const QString& line) {
         R"()\s*\)\s*)?-\s*(?:(?<endStep>Step)\s*)?\(\s*(?<x2>)"+x+R"()\s*,\s*(?<y2>)"+y+
         R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"()?\s*(?:,\s*(?<style>BF|B))?)?\s*$)",flags);
     static const QRegularExpression point(QString(R"(^Me\.PSet\s*(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
-    static const QRegularExpression circle(QString(R"(^Me\.Circle\s*(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*,\s*(?<radius>)"+magnitude+R"()\s*(?:,\s*(?<color>)"+color+R"())?\s*$)",flags);
+    static const QString angle=R"([+-]?(?:[0-9]{1,2}(?:\.[0-9]{1,9})?|\.[0-9]{1,9}))";
+    static const QRegularExpression circle(QString(R"(^Me\.Circle\s*(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+R"()\s*\)\s*,\s*(?<radius>)"+magnitude+
+        R"()\s*(?:,\s*(?<color>)"+color+R"()?\s*(?:,\s*(?<arcStart>)"+angle+R"()?\s*(?:,\s*(?<arcEnd>)"+angle+R"()?\s*(?:,\s*(?<aspect>)"+magnitude+R"())?)?)?)?\s*$)",flags);
     auto match=statement.match(line);auto kind=PageDrawing::Kind::Line;
     if(!match.hasMatch()){match=point.match(line);kind=PageDrawing::Kind::Point;}
     if(!match.hasMatch()){match=circle.match(line);kind=PageDrawing::Kind::Circle;}
@@ -252,7 +256,20 @@ std::optional<PageDrawing> parsePageDrawing(const QString& line) {
 
     const auto x1=coordinate(match.captured("x1")),y1=coordinate(match.captured("y1"));
     PageDrawing command{x1,y1,kind==PageDrawing::Kind::Line?coordinate(match.captured("x2")):x1,kind==PageDrawing::Kind::Line?coordinate(match.captured("y2")):y1};
-    command.kind=kind;if(kind==PageDrawing::Kind::Circle){command.radiusUnits=match.captured("radius").toDouble();if(command.radiusUnits<=0)return {};}
+    command.kind=kind;
+    if(kind==PageDrawing::Kind::Circle){
+        command.radiusUnits=match.captured("radius").toDouble();
+        if(command.radiusUnits<=0||line.trimmed().endsWith(',')||(!match.captured("aspect").isEmpty()&&match.captured("aspect").toDouble()!=1.0))return {};
+        const qreal tau=2*std::acos(-1.0);
+        const auto start=match.captured("arcStart"),end=match.captured("arcEnd");
+        const auto first=start.isEmpty()?0.0:start.toDouble(),last=end.isEmpty()?tau:end.toDouble();
+        if(std::abs(first)>tau||std::abs(last)>tau)return {};
+        command.radiusAtStart=first<0;command.radiusAtEnd=last<0;
+        command.arcStart=std::abs(first);command.arcSweep=std::abs(last)-command.arcStart;
+        if(command.arcSweep<0)command.arcSweep+=tau;
+        if(command.arcSweep<=0)return {};
+        command.partialCircle=command.arcSweep<tau||command.radiusAtStart||command.radiusAtEnd;
+    }
     command.relativeStart=!match.captured("startStep").isEmpty();
     command.relativeEnd=kind==PageDrawing::Kind::Line&&!match.captured("endStep").isEmpty();
     command.omittedStart=kind==PageDrawing::Kind::Line&&match.captured("x1").isEmpty();
@@ -375,10 +392,26 @@ bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,q
             if(scaleX!=scaleY)return false; // Nonuniform character-mode circle radius is not established.
             const qreal radius=command.radiusUnits*scaleX;
             if(radius<=1||x1-radius-0.5<0||y1-radius-0.5<0||x1+radius+0.5>width||y1+radius+0.5>height)return false;
-            QPainterPath ring;ring.setFillRule(Qt::OddEvenFill);
-            ring.addEllipse(QPointF(x1,y1),radius+0.5,radius+0.5);
-            ring.addEllipse(QPointF(x1,y1),radius-0.5,radius-0.5);
-            addPath(std::move(ring));
+            if(command.partialCircle){
+                // Positive Access angles advance counterclockwise from the
+                // positive x axis. Negative endpoint denotes the same angle
+                // plus its own radius; transparent FillStyle remains in force.
+                const qreal degrees=180/std::acos(-1.0);
+                const QPointF center(x1,y1),start(x1+radius*std::cos(command.arcStart),y1-radius*std::sin(command.arcStart));
+                QPainterPath outline;
+                if(command.radiusAtStart){outline.moveTo(center);outline.lineTo(start);}
+                else outline.moveTo(start);
+                outline.arcTo(QRectF(x1-radius,y1-radius,2*radius,2*radius),command.arcStart*degrees,command.arcSweep*degrees);
+                if(command.radiusAtEnd)outline.lineTo(center);
+                QPainterPathStroker stroker;stroker.setWidth(1);stroker.setCapStyle(Qt::FlatCap);stroker.setJoinStyle(Qt::MiterJoin);
+                const auto shape=stroker.createStroke(outline);if(shape.isEmpty())return false;
+                addPath(shape);
+            }else{
+                QPainterPath ring;ring.setFillRule(Qt::OddEvenFill);
+                ring.addEllipse(QPointF(x1,y1),radius+0.5,radius+0.5);
+                ring.addEllipse(QPointF(x1,y1),radius-0.5,radius-0.5);
+                addPath(std::move(ring));
+            }
         }else if(command.kind==PageDrawing::Kind::Line){
             if(left==right&&bottom>top)add(QRectF(qBound(0.0,left-0.5,width-1),top,1,bottom-top));
             else if(top==bottom&&right>left)add(QRectF(left,qBound(0.0,top-0.5,height-1),right-left,1));
