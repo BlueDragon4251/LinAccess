@@ -344,3 +344,27 @@ whole conversion matrix.
 The separate eager IIf with Null behavior requires an Access 11 expression oracle
 and should not be hidden with a speculative short-circuit change. This is
 not quantity/price-save parity or a positive Windows reference.
+
+## Original dynamic article quick-key boundary
+
+A separate disposable Kassa copy uses an actual visible B1–B14 command button
+whose original Form_Load Tag resolves to a physical positive-priced ordinary
+article. No Tag, article or handler is replaced. A real mouse click executes
+the saved event and its Reg procedure. The original creates one basket row with
+the actual article, operator, customer, quantity of one and independently
+calculated total in Currency ticks. However, the physical price remains zero.
+The matching decoded original frmBon source is observed executing Form_Close
+with error 2110 at line 27 (SetFocus on its close button), before the assignment
+of the price from PreisInterim. The parent button handler itself completes
+and the child closes without a message dialog. The test verifies this boundary
+and rolls back the entire cash row digest. It does not book the incorrect
+basket or present this as a successful sale.
+
+The native focus transfer currently refuses a closing document. The
+[Access 2003 Close event](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211347(v=office.11))
+is after Unload and Deactivate and the
+[SetFocus method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221598(v=office.11))
+describes targeting the active form. These descriptions do not establish the
+actual focus or subsequent record-save behavior inside this original Close
+handler. Do not silently skip focus, change event order or claim price-save
+parity without appropriate evidence.

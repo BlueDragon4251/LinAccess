@@ -2376,6 +2376,69 @@ void verifyOriginalOpenItemSettlement(QSqlDatabase db,const QString& formName,co
     std::cout<<"Original open-item settlement boundary: barcode and type 4 verified, new payment posted, prior receipt lost after basket clear, old invoice still open; rollback verified\n";
 }
 
+void verifyOriginalQuickKeyBoundary(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
+    using namespace linaccess;
+    const auto original=cashRowDigest(db);
+    assert(db.transaction());
+    {
+        QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
+        AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+        const auto opened=form.eventResult("OnOpen"),loaded=form.eventResult("OnLoad");assert(opened&&opened->status==VbaExecutionStatus::Completed&&loaded&&loaded->status==VbaExecutionStatus::Completed);
+        auto root=makePreviewFormObject(form);QSqlQuery q(db);
+        assert(q.exec("SELECT COUNT(*) FROM tblBon")&&q.next()&&q.value(0).toInt()==0);q.finish();
+        assert(q.exec("SELECT PersonalNr FROM tblAnmeldeJournal WHERE Status='angemeldet' ORDER BY Zeitpunkt DESC LIMIT 1")&&q.next());const auto expectedOperator=q.value(0).toLongLong();q.finish();
+        const auto observedOperator=root->item("BedienerTmp");assert(observedOperator.kind!=VbaValue::Kind::Null&&observedOperator.kind!=VbaValue::Kind::Error&&observedOperator.asNumber()==expectedOperator);
+        auto address=root->member("Controls",{VbaValue::string("cmboAdressen")}).object;
+        auto addressValue=address->member("Value",{});if(addressValue.kind==VbaValue::Kind::Null||addressValue.kind==VbaValue::Kind::Empty) {
+            assert(q.exec("SELECT AdressenID_P FROM tblAdressen ORDER BY AdressenID_P LIMIT 1")&&q.next());const auto key=q.value(0).toLongLong();q.finish();address->assign("Value",VbaValue::longInteger(key));addressValue=address->member("Value",{});
+        }
+        assert(addressValue.kind!=VbaValue::Kind::Null&&addressValue.kind!=VbaValue::Kind::Error);const auto expectedAddress=addressValue.asNumber();
+        assert(q.exec("SELECT BuTyp_ID FROM tblBuchungstyp WHERE Art='Barverkauf' AND Geldfluss=-1 AND Warenfluss=-1 AND EK=0 AND NegativBuchung=0 AND offen=0")&&q.next());const auto cashType=q.value(0).toLongLong();assert(!q.next());q.finish();
+        root->assignItem("cmboBuTyp",VbaValue::longInteger(cashType));
+
+        // The original Form_Load sets button tags from the real article table.
+        QPushButton* button=nullptr;QString key; qint64 expectedArticle=0,expectedPrice=0;
+        for(int i=1;i<=14;++i){
+            auto name="B"+QString::number(i);auto* candidate=form.findChild<QPushButton*>("access-control-"+name);
+            if(!candidate||!candidate->isVisible()||!candidate->isEnabled())continue;
+            auto tag=root->member("Controls",{VbaValue::string(name.toStdString())}).object->member("Tag",{}).asText();
+            bool valid=false;const auto article=QString::fromStdString(tag).toLongLong(&valid);if(!valid||article<=0)continue;
+            q.prepare("SELECT VKP FROM tblArtikel WHERE ArtikelNr=? AND VKP>0 AND NegBuch=0 AND coalesce(ReNrOP,0)=0 AND Adressen_ID IS NULL");q.addBindValue(article);assert(q.exec());
+            if(q.next()){const auto euros=q.value(0).toDouble();const auto cents=std::llround(euros*100);if(cents>0&&cents<100000000&&std::abs(euros*100-cents)<1e-7){button=candidate;key=name;expectedArticle=article;expectedPrice=cents*100;}}
+            q.finish();if(button)break;
+        }
+        assert(button);
+        q.prepare("SELECT source_bytes FROM main._la_access_artifacts WHERE kind='vba' AND name='Form_frmBon'");assert(q.exec()&&q.next());
+        const auto closeHash=QCryptographicHash::hash(decodeVbaSource(q.value(0).toByteArray()).toUtf8(),QCryptographicHash::Sha256).toHex();assert(!q.next());q.finish();
+        int dialogs=0;QTimer dismiss;QObject::connect(&dismiss,&QTimer::timeout,&form,[&]{
+            if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){++dialogs;box->done(QMessageBox::Ok);}
+            else if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());dialog&&dialog!=&form){++dialogs;dialog->reject();}
+        });
+        QApplication::setActiveWindow(&form);button->setFocus();QApplication::processEvents();assert(button->hasFocus());
+        clearExecutionObservations(db);dismiss.start(1);QTest::mouseClick(button,Qt::LeftButton);QApplication::processEvents();drainNativeKeys();dismiss.stop();
+        auto event=form.eventResult("control:"+key+":Click");
+        assert(event&&event->status==VbaExecutionStatus::Completed&&!dialogs);
+        // The parent handler completes although its genuine child Close
+        // handler aborts before the price assignment. Observe the exact
+        // child's decoded source hash, not another form with same event name.
+        int closeErrors=0;
+        for(const auto& item:executionObservations(db)) {
+            const auto x=item.toObject();
+            if(x["procedure"]=="Form_Close"&&x["source_sha256"].toString().toLatin1()==closeHash){
+                assert(x["status"]=="error"&&x["error"].toInt()==2110&&x["line"].toInt()==27);
+                ++closeErrors;
+            }
+        }
+        assert(closeErrors==1);
+        assert(q.exec("SELECT ArtikelNr,PersonalNr,Adressen_ID,Menge,Preis,Summe FROM tblBon ORDER BY BonID")&&q.next());
+        assert(q.value(0).toLongLong()==expectedArticle&&q.value(1).toLongLong()==expectedOperator&&q.value(2).toDouble()==expectedAddress&&q.value(3).toDouble()==1);
+        assert(q.value(4).userType()==QMetaType::LongLong&&q.value(4).toLongLong()==0&&q.value(5).userType()==QMetaType::LongLong&&q.value(5).toLongLong()==expectedPrice&&!q.next());q.finish();
+        for(auto* w:QApplication::topLevelWidgets())if(auto* other=dynamic_cast<AccessFormPreview*>(w);other&&other!=&form&&other->isVisible())assert(makePreviewFormObject(*other)->member("Name",{}).asText()!="frmBon");
+    }
+    assert(db.rollback()&&cashRowDigest(db)==original);
+    std::cout<<"Original quick-key boundary: article and total match; child Close focus error leaves price zero; rollback verified\n";
+}
+
 void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
     using namespace linaccess;
     const auto original=cashRowDigest(db);
@@ -2566,6 +2629,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     verifyOriginalParkingWorkflow(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalOpenItemSettlement(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalBasketEditBoundary(db,formName,definition,code);assert(cashRowDigest(db)==original);
+    verifyOriginalQuickKeyBoundary(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalCoinList(db);
     verifyOriginalCoinReport(db);
     verifyOriginalImportedTableCopy(db);
