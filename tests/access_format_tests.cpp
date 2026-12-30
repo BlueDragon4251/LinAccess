@@ -242,6 +242,21 @@ int main(int argc,char** argv) {
     assert(format(decimalLiteral("-0.00012345"),"0.000E-00").asText()=="-1,234E-04");
     assert(format(decimalLiteral("12.5"),"0.0e-000").asText()=="1,2e001");
     assert(format(decimalLiteral("0"),"Scientific").asText()=="0,00E+00");
+    assert(format(decimalLiteral("12.5"),R"("reading="0.00E+00" V")").asText()=="reading=1,25E+01 V");
+    assert(format(decimalLiteral("-12.5"),R"("reading="0.00E+00" V")").asText()=="-reading=1,25E+01 V");
+    assert(format(decimalLiteral("-0.00012345"),R"(0.000E-00;(0.000E-00);"zero";"N/A")").asText()=="(1,234E-04)");
+    assert(format(decimalLiteral("9.995"),R"(0.00E+00;(0.00E+00);"zero";"N/A")").asText()=="1,00E+01");
+    assert(format(decimalLiteral("0"),R"(0.00E+00;(0.00E+00);"zero";"N/A")").asText()=="zero");
+    assert(format(VbaValue{},R"(0.00E+00;(0.00E+00);"zero";"N/A")",false).asText()=="N/A");
+    assert(format(decimalLiteral("-1.25"),R"(0.00E+00;;"zero")").asText()=="-1,25E+00");
+    assert(format(decimalLiteral("1234"),R"(0.0e-000\x)").asText()=="1,2e003x");
+    assert(format(VbaValue::currency(std::numeric_limits<std::int64_t>::max()),R"(0.000000000000000000E+00" USD")").asText()=="9,223372036854775807E+14 USD");
+    assert(eval(R"VBA(Format(12.5,"""reading=""0.00E+00"" V"""))VBA").asText()=="reading=1,25E+01 V");
+    rejects(decimalLiteral("12"),"0.00E+00%",5);
+    rejects(decimalLiteral("12"),"0.00E+#",5);
+    rejects(decimalLiteral("12"),"E0.00",5);
+    rejects(decimalLiteral("12"),"0+0",5);
+
     assert(format(VbaValue::numeric(1e100),"Scientific").asText()=="1,00E+100");
     assert(format(VbaValue::numeric(std::numeric_limits<double>::denorm_min()),"0.00E+00").asText()=="4,94E-324");
     assert(format(VbaValue::currency(std::numeric_limits<std::int64_t>::max()),"0.000000000000000000E+00").asText()=="9,223372036854775807E+14");
@@ -292,6 +307,9 @@ int main(int argc,char** argv) {
     assert(model.data(model.index(0,0)).toString()=="ab " && model.data(model.index(0,1)).toString()=="XY" && model.data(model.index(0,2)).toString()=="EMPTY");
     model.execute(db,"SELECT Format(1e100,'Scientific'),Format(9007199254740993,'General Number')");
     assert(model.data(model.index(0,0)).toString()=="1,00E+100" && model.data(model.index(0,1)).toString()=="9007199254740993");
+    model.execute(db,R"SQL(SELECT Format(12.5,'"reading="0.00E+00" V"'),Format(-0.125,'0.000E-00;(0.000E-00);"zero";"N/A"'),Format(0,'0.00E+00;(0.00E+00);"zero";"N/A"'),Format(Null,'0.00E+00;(0.00E+00);"zero";"N/A"'))SQL");
+    assert(model.data(model.index(0,0)).toString()=="reading=1,25E+01 V"&&model.data(model.index(0,1)).toString()=="(1,250E-01)"&&model.data(model.index(0,2)).toString()=="zero"&&model.data(model.index(0,3)).toString()=="N/A");
+
 
     assert(format(VbaValue::numeric(0.75),"General Date").asText()=="18:00:00");
     model.execute(db,"SELECT Format(stamp,'Medium Date'),Format(stamp,'Medium Time'),Format(stamp,'c'),Format(stamp,'ttttt'),Format(stamp,'h AM/PM') FROM week_source");

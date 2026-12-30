@@ -237,3 +237,19 @@ documents these masks:
 https://learn.microsoft.com/en-us/previous-versions/office/aa195898(v=office.11).
 Native Qt locale labels and separators are not a verified Windows NLS profile;
 custom regional separators remain open. No new Windows reference was run.
+
+Scientific custom numeric sections now accept the already supported single-digit
+mantissa and signed exponent core alongside quoted or escaped prefix/suffix text,
+positive/negative/zero sections and the explicit literal Null section. The
+existing exact Decimal/Currency section-selection and rounding path is shared;
+the automatic minus sign precedes the complete positive fallback. Unsupported
+interleaved notation, percent/scientific combinations and malformed exponent
+masks are refused. Standalone scientific formatting still supports finite
+floating values beyond the Decimal range; composed section masks remain bounded
+by the existing Decimal input conversion. The VBA and actual SQL regressions
+exercise rounding carry, sign/zero/Null selection, exact Currency, literals and
+malformed masks. This is not a new Access 2003 Windows reference result.
+A native DAO-created Currency field also has its composed scientific and Null
+formats verified in the actual report and datasheet PDFs, with the original
+checked REAL storage and raw clipboard value unchanged. This test deliberately
+does not claim the bounded native Currency creation route now uses integer ticks.

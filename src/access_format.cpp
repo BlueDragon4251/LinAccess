@@ -152,14 +152,14 @@ std::optional<QString> customNumericText(const VbaValue& input,const QString& pa
         const auto& piece=pieces[index];if(piece.literal) continue;
         if(piece.character=='0' || piece.character=='#') {if(first<0) first=index;last=index;}
         else if(piece.character=='%') ++percents;
-        else if(piece.character.isLetter() || piece.character=='[' || piece.character==']' || piece.character=='@' || piece.character=='&' || piece.character=='!' || piece.character=='<' || piece.character=='>') throw VbaRuntimeError(5,"Numeric mask token unsupported");
+        else if((piece.character.isLetter()&&piece.character!='E'&&piece.character!='e') || piece.character=='[' || piece.character==']' || piece.character=='@' || piece.character=='&' || piece.character=='!' || piece.character=='<' || piece.character=='>') throw VbaRuntimeError(5,"Numeric mask token unsupported");
     }
     if(percents>1) throw VbaRuntimeError(5,"Repeated numeric percent tokens are not validated");
     const auto literal=[&](int begin,int end) {
         QString result;
         for(int index=begin;index<end;++index) {
             const auto& piece=pieces[index];
-            if(!piece.literal && (piece.character=='.' || piece.character==',')) throw VbaRuntimeError(5,"Numeric separator outside its digit mask");
+            if(!piece.literal && (piece.character=='.' || piece.character==',' || piece.character=='E' || piece.character=='e')) throw VbaRuntimeError(5,"Numeric separator or exponent outside its digit mask");
             result+=!piece.literal && piece.character=='%' ? locale.percent() : QString(piece.character);
         }
         return result;
@@ -171,9 +171,20 @@ std::optional<QString> customNumericText(const VbaValue& input,const QString& pa
     QString core;
     for(int index=first;index<=last;++index) {
         const auto& piece=pieces[index];
-        if(piece.literal || (piece.character!='0' && piece.character!='#' && piece.character!='.' && piece.character!=',')) throw VbaRuntimeError(5,"Interleaved numeric literals are not validated");
+        if(piece.literal || !QStringLiteral("0#.,Ee+-").contains(piece.character)) throw VbaRuntimeError(5,"Interleaved numeric literals are not validated");
         core+=piece.character;
     }
+    // A scientific core has exactly the same bounded mantissa/exponent
+    // grammar as the standalone scientific mask. Section selection and
+    // literal storage are shared with ordinary custom numeric formats.
+    if(core.contains('E',Qt::CaseInsensitive)) {
+        static const QRegularExpression scientific("^0(?:\\.([0#]+))?([Ee])([+-])(0+)$");
+        const auto match=scientific.match(core);
+        if(!match.hasMatch()||percents)throw VbaRuntimeError(5,"Scientific section mask unsupported");
+        const auto rendered=scientificText(value,match.captured(1),match.captured(2)[0],match.captured(3)[0],match.captured(4).size(),locale);
+        return (automaticNegative ? locale.negativeSign() : QString{})+literal(0,first)+rendered+literal(last+1,pieces.size());
+    }
+    if(core.contains('+')||core.contains('-'))throw VbaRuntimeError(5,"Interleaved numeric literals are not validated");
     if(core.count('.')>1) throw VbaRuntimeError(5,"Multiple numeric decimal points");
     const int point=core.indexOf('.');
     auto integer=point<0 ? core : core.left(point),fraction=point<0 ? QString{} : core.mid(point+1);

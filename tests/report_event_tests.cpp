@@ -184,17 +184,38 @@ End Sub
 
 void testNullLiteralPrint() {
     using namespace linaccess;
+    const auto previous=QLocale();QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-null-format-print");db.setDatabaseName(":memory:");assert(db.open());
     auto dao=makeDaoDatabase(db);
     const auto run=[&](const char* statement){dao->member("Execute",{VbaValue::string(statement)});};
-    run("CREATE TABLE NullPrintRows(ID LONG CONSTRAINT NullPrintPK PRIMARY KEY, Marker TEXT(20), Amount CURRENCY, Note TEXT(30))");
-    run("INSERT INTO NullPrintRows VALUES(1,'NULL_ROW',Null,Null)");
-    run("INSERT INTO NullPrintRows VALUES(2,'VALUE_ROW',2,'present')");
+    auto table=dao->member("CreateTableDef",{VbaValue::string("NullPrintRows")}).object;
+    const auto fields=table->member("Fields",{}).object;
+    const auto add=[&](const char* name,int type,int size=0) {
+        auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(type),VbaValue::longInteger(size)});
+        fields->member("Append",{field});
+    };
+    add("ID",4);add("Marker",10,20);add("Amount",5);add("Note",10,30);add("ScientificAmount",5);
+    auto primary=table->member("CreateIndex",{VbaValue::string("NullPrintPK")}).object;
+    primary->assign("Primary",VbaValue::logical(true));
+    primary->member("Fields",{}).object->member("Append",{primary->member("CreateField",{VbaValue::string("ID")})});
+    table->member("Indexes",{}).object->member("Append",{VbaValue::reference(primary)});
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    run("INSERT INTO NullPrintRows VALUES(1,'NULL_ROW',Null,Null,Null)");
+    run("INSERT INTO NullPrintRows VALUES(2,'VALUE_ROW',2,'present',-12.5)");
+    assert(table->member("Fields",{VbaValue::string("ScientificAmount")}).object->member("Type",{}).asNumber()==5);
+    // DAO's bounded native Currency creation uses checked REAL storage,
+    // whereas imported exact Jet Currency can use integer ticks. Observe
+    // this actual representation before printing rather than assume ticks.
+    QSqlQuery check(db);
+    assert(check.exec("SELECT ScientificAmount,typeof(ScientificAmount) FROM NullPrintRows WHERE ID=2")&&check.next());
+    const auto storedAmount=check.value(0),storedType=check.value(1);
+    assert(storedType.toString()=="real"&&storedAmount.toDouble()==-12.5);check.finish();
     updateNativeFieldProperties(db,"NullPrintRows","Amount",{{"Format",VbaValue::string(R"MASK(0.00;(0.00);"zero";"NULL_AMOUNT")MASK")}});
     updateNativeFieldProperties(db,"NullPrintRows","Note",{{"Format",VbaValue::string(R"MASK(@;"NULL_NOTE")MASK")}});
+    updateNativeFieldProperties(db,"NullPrintRows","ScientificAmount",{{"Format",VbaValue::string(R"MASK(0.00E+00" V";(0.00E+00" V");"zero";"SCI_NULL")MASK")}});
     const QByteArray reportSource=R"REPORT(Begin Report
-RecordSource ="SELECT ID,Marker,Amount,Note FROM NullPrintRows ORDER BY ID"
-Width =6500
+RecordSource ="SELECT ID,Marker,Amount,Note,ScientificAmount FROM NullPrintRows ORDER BY ID"
+Width =9000
 Begin Section
 Name ="Detail"
 Height =600
@@ -220,22 +241,30 @@ Left =4300
 Width =2000
 Height =300
 End
+Begin TextBox
+Name ="ScientificAmount"
+ControlSource ="ScientificAmount"
+Format ="0.00E+00"" V"";(0.00E+00"" V"");""zero"";""SCI_NULL"""
+Left =6400
+Width =2500
+Height =300
+End
 End
 End
 )REPORT";
     QTemporaryDir output;assert(output.isValid());const auto reportPath=output.filePath("null-format-report.pdf"),sheetPath=output.filePath("null-format-datasheet.pdf");
     AccessFormPreview report("Native Null format report",reportSource,{},db);
     assert(report.hasDataSource());auto root=makePreviewFormObject(report);
-    assert(root->item("Amount").kind==VbaValue::Kind::Null&&root->item("Note").kind==VbaValue::Kind::Null);
+    assert(root->item("Amount").kind==VbaValue::Kind::Null&&root->item("Note").kind==VbaValue::Kind::Null&&root->item("ScientificAmount").kind==VbaValue::Kind::Null);
     const bool generated=report.exportReportPdf(reportPath);
     if(!generated)std::cerr<<"Null format report failure: "<<report.property("la_report_output_error").toString().toStdString()<<'\n';
     assert(generated&&QFileInfo(reportPath).size()>0);
-    assert(root->item("Amount").kind==VbaValue::Kind::Null&&root->item("Note").kind==VbaValue::Kind::Null&&report.close());
+    assert(root->item("Amount").kind==VbaValue::Kind::Null&&root->item("Note").kind==VbaValue::Kind::Null&&root->item("ScientificAmount").kind==VbaValue::Kind::Null&&report.close());
     AccessTableModel model(nullptr,db);model.setTable("NullPrintRows");model.setSort(model.fieldIndex("ID"),Qt::AscendingOrder);assert(model.select());
     QTableView view;view.setModel(&model);const auto snapshot=nativeDatasheetSnapshot(view,"Native Null format datasheet");
     assert(snapshot.rows.size()==2);
-    assert(snapshot.rows[0].contains("NULL_ROW")&&snapshot.rows[0].contains("NULL_AMOUNT")&&snapshot.rows[0].contains("NULL_NOTE"));
-    assert(snapshot.rows[1].contains("VALUE_ROW")&&snapshot.rows[1].contains("present")&&!snapshot.rows[1].contains("NULL_AMOUNT"));
+    assert(snapshot.rows[0].contains("NULL_ROW")&&snapshot.rows[0].contains("NULL_AMOUNT")&&snapshot.rows[0].contains("NULL_NOTE")&&snapshot.rows[0].contains("SCI_NULL"));
+    assert(snapshot.rows[1].contains("VALUE_ROW")&&snapshot.rows[1].contains("present")&&!snapshot.rows[1].contains("NULL_AMOUNT")&&snapshot.rows[1].contains("(1.25E+01 V)"));
     exportNativeDatasheetPdf(snapshot,sheetPath);assert(QFileInfo(sheetPath).size()>0);
     if(const auto reader=QStandardPaths::findExecutable("pdftotext");!reader.isEmpty())for(const auto& path:{reportPath,sheetPath}) {
         QProcess process;process.start(reader,{"-layout",path,"-"});assert(process.waitForFinished(10000)&&process.exitCode()==0);
@@ -243,13 +272,16 @@ End
         assert(text.count("NULL_AMOUNT")==1&&text.count("NULL_NOTE")==1&&text.contains("NULL_ROW")&&text.contains("VALUE_ROW")&&text.contains("present"));
         bool nullRow=false,valueRow=false;
         for(const auto& line:text.split('\n')) {
-            if(line.contains("NULL_ROW")){assert(line.contains("NULL_AMOUNT")&&line.contains("NULL_NOTE"));nullRow=true;}
-            if(line.contains("VALUE_ROW")){assert(line.contains("present")&&!line.contains("NULL_AMOUNT")&&!line.contains("NULL_NOTE"));valueRow=true;}
+            if(line.contains("NULL_ROW")){assert(line.contains("NULL_AMOUNT")&&line.contains("NULL_NOTE")&&line.contains("SCI_NULL"));nullRow=true;}
+            if(line.contains("VALUE_ROW")){assert(line.contains("present")&&!line.contains("NULL_AMOUNT")&&!line.contains("NULL_NOTE")&&line.contains("(1.25E+01 V)"));valueRow=true;}
         }
         assert(nullRow&&valueRow);
     }
-    QSqlQuery check(db);assert(check.exec("SELECT Amount IS NULL,Note IS NULL FROM NullPrintRows WHERE ID=1")&&check.next()&&check.value(0).toBool()&&check.value(1).toBool());check.finish();
+    assert(check.exec("SELECT Amount IS NULL,Note IS NULL,ScientificAmount IS NULL FROM NullPrintRows WHERE ID=1")&&check.next()&&check.value(0).toBool()&&check.value(1).toBool()&&check.value(2).toBool());check.finish();
     assert(!model.isDirty()&&model.clipboardText(model.index(0,model.fieldIndex("Amount"))).isEmpty());
+    assert(model.clipboardText(model.index(1,model.fieldIndex("ScientificAmount")))=="-12.5");
+    assert(check.exec("SELECT ScientificAmount,typeof(ScientificAmount) FROM NullPrintRows WHERE ID=2")&&check.next()&&check.value(0)==storedAmount&&check.value(1)==storedType);check.finish();
+    QLocale::setDefault(previous);
 }
 
 void testReportEvents() {
