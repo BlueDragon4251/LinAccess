@@ -197,3 +197,17 @@ Actual PDF raster samples cover chained pixel/point cursor movement, exact
 inches, millimeters, centimeters and distinct character axes, and a return
 to twips. Custom/invalid scale and character-mode Circle preserve prior
 output. Source: [Access 2003 ScaleMode](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196565(v=office.11)).
+
+### Explicit CurrentX and CurrentY and conditional cursor replay
+
+Closed CurrentX/CurrentY assignments with literal positions or the matching
+ScaleWidth/Height offset now establish each physical axis independently.
+An omitted Line start or Step still requires both known axes or a preceding
+absolute drawing; missing initial state is never assumed to be zero. The
+source-page cursor and current scale are local to the selected Page program.
+A genuine three-page raster test assigns both axes, shifts the starting
+point only on even source pages, then draws a relative line and point. It
+checks expected and opposite positions for both parities, and exact replay
+of all pages in reverse collated two-copy output. A single-axis initial
+assignment or out-of-bounds assignment refuses output without replacing
+the prior PDF. See [Access 2003 CurrentX](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224170(v=office.11)).

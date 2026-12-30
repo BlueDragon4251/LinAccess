@@ -216,7 +216,7 @@ std::optional<PageCondition> parsePageCondition(const QString& source) {
     return result;
 }
 struct PageDrawing {
-    enum class Kind {Line,Border,Filled,Point,Circle,ScaleMode};
+    enum class Kind {Line,Border,Filled,Point,Circle,ScaleMode,CurrentX,CurrentY};
     PageCoordinate x1,y1,x2,y2;QColor color{Qt::black};Kind kind{Kind::Line};
     std::optional<PageCondition> condition;bool whenTrue{true};qreal radiusUnits{};int scaleMode{1};
     bool relativeStart{},relativeEnd{},omittedStart{};
@@ -231,6 +231,14 @@ std::optional<PageDrawing> parsePageDrawing(const QString& line) {
     static const auto y=QString("(?:[+-]?")+magnitude+R"(|Me\.ScaleHeight(?:\s*-\s*)"+magnitude+")?)";
     static const QRegularExpression setScale(R"(^Me\.ScaleMode\s*=\s*([1-7])$)",flags);
     if(const auto scale=setScale.match(line);scale.hasMatch()){PageDrawing command;command.kind=PageDrawing::Kind::ScaleMode;command.scaleMode=scale.captured(1).toInt();return command;}
+    const auto coordinate=[](QString source)->PageCoordinate{
+        source=source.trimmed();if(!source.startsWith("Me.",Qt::CaseInsensitive))return {source.toDouble(),false};
+        const auto minus=source.indexOf('-');return {minus<0?0.0:source.mid(minus+1).trimmed().toDouble(),true};
+    };
+    static const QRegularExpression setX(QString(R"(^Me\.CurrentX\s*=\s*(?<value>)")+x+R"()\s*$)",flags);
+    static const QRegularExpression setY(QString(R"(^Me\.CurrentY\s*=\s*(?<value>)")+y+R"()\s*$)",flags);
+    if(const auto position=setX.match(line);position.hasMatch()){PageDrawing command;command.kind=PageDrawing::Kind::CurrentX;command.x1=coordinate(position.captured("value"));return command;}
+    if(const auto position=setY.match(line);position.hasMatch()){PageDrawing command;command.kind=PageDrawing::Kind::CurrentY;command.y1=coordinate(position.captured("value"));return command;}
     static const QString color=R"((?:[0-9]{1,8}|RGB\s*\(\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*\)))";
     static const QRegularExpression statement(QString(R"(^Me\.Line\s*(?:(?:(?<startStep>Step)\s*)?\(\s*(?<x1>)")+x+R"()\s*,\s*(?<y1>)"+y+
         R"()\s*\)\s*)?-\s*(?:(?<endStep>Step)\s*)?\(\s*(?<x2>)"+x+R"()\s*,\s*(?<y2>)"+y+
@@ -241,10 +249,7 @@ std::optional<PageDrawing> parsePageDrawing(const QString& line) {
     if(!match.hasMatch()){match=point.match(line);kind=PageDrawing::Kind::Point;}
     if(!match.hasMatch()){match=circle.match(line);kind=PageDrawing::Kind::Circle;}
     if(!match.hasMatch())return {};
-    const auto coordinate=[](QString source)->PageCoordinate{
-        source=source.trimmed();if(!source.startsWith("Me.",Qt::CaseInsensitive))return {source.toDouble(),false};
-        const auto minus=source.indexOf('-');return {minus<0?0.0:source.mid(minus+1).trimmed().toDouble(),true};
-    };
+
     const auto x1=coordinate(match.captured("x1")),y1=coordinate(match.captured("y1"));
     PageDrawing command{x1,y1,kind==PageDrawing::Kind::Line?coordinate(match.captured("x2")):x1,kind==PageDrawing::Kind::Line?coordinate(match.captured("y2")):y1};
     command.kind=kind;if(kind==PageDrawing::Kind::Circle){command.radiusUnits=match.captured("radius").toDouble();if(command.radiusUnits<=0)return {};}
@@ -319,10 +324,10 @@ bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,q
     struct Paint {QRectF rectangle;QColor color;QPainterPath path;};
     QVector<Paint> paints;
     // Do not guess the incoming CurrentX/Y from section events. Once this
-    // selected Page program has drawn an absolute point, its cursor is
-    // known. Access 2003 defines the Line ending point relative to the
+    // selected Page program has assigned both axes or drawn an absolute
+    // point, its cursor is known. Access 2003 defines the Line ending point relative to the
     // resolved start, and PSet/Circle Step relative to the current point.
-    std::optional<QPointF> current;
+    std::optional<qreal> currentX,currentY;
     qreal scaleX=1.0/15.0,scaleY=scaleX;
     for(const auto& command:drawings){
         if(command.condition&&command.condition->matches(sourcePage,pages)!=command.whenTrue)continue;
@@ -343,17 +348,24 @@ bool recordPageGraphics(QPicture& picture,const QVector<PageDrawing>& drawings,q
             }
             continue;
         }
+        if(command.kind==PageDrawing::Kind::CurrentX||command.kind==PageDrawing::Kind::CurrentY){
+            const bool x=command.kind==PageDrawing::Kind::CurrentX;
+            const auto value=x?command.x1.value(width,scaleX):command.y1.value(height,scaleY);
+            if(!std::isfinite(value)||value<0||value>(x?width:height))return false;
+            if(x)currentX=value;else currentY=value;
+            continue;
+        }
         qreal x1=command.x1.value(width,scaleX),y1=command.y1.value(height,scaleY);
         if(command.relativeStart||command.omittedStart){
-            if(!current)return false;
-            if(command.omittedStart){x1=current->x();y1=current->y();}
-            else{x1+=current->x();y1+=current->y();}
+            if(!currentX||!currentY)return false;
+            if(command.omittedStart){x1=*currentX;y1=*currentY;}
+            else{x1+=*currentX;y1+=*currentY;}
         }
         const bool line=command.kind==PageDrawing::Kind::Line||command.kind==PageDrawing::Kind::Border||command.kind==PageDrawing::Kind::Filled;
         qreal x2=line?command.x2.value(width,scaleX):x1,y2=line?command.y2.value(height,scaleY):y1;
         if(command.relativeEnd){x2+=x1;y2+=y1;}
         if(qMin(x1,x2)<0||qMin(y1,y2)<0||qMax(x1,x2)>width||qMax(y1,y2)>height)return false;
-        current=QPointF(x2,y2);
+        currentX=x2;currentY=y2;
         const qreal left=qMin(x1,x2),right=qMax(x1,x2),top=qMin(y1,y2),bottom=qMax(y1,y2);
         const auto add=[&](QRectF rectangle){paints.append({rectangle,command.color,{}});};
         const auto addPath=[&](QPainterPath path){paints.append({{},command.color,std::move(path)});};

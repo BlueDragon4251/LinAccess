@@ -558,6 +558,12 @@ Else
 Me.Line(1500,1500)-(2100,2100), RGB(255,0,0), BF
 End If
 If Page >= 2 Then Me.Line(2400,1500)-(3000,2100), RGB(0,255,0), BF
+Me.ScaleMode = 3
+Me.CurrentX = 100
+Me.CurrentY = 210
+If Page Mod 2 = 0 Then Me.PSet(300,210), RGB(0,0,255)
+Me.Line -Step(100,0), RGB(240,0,120)
+Me.PSet Step(0,20), RGB(0,120,240)
 End Sub
 )VBA");
         AccessFormPreview conditionalPage("Conditional page drawings",pageLayout,conditionalCode,db);
@@ -571,6 +577,17 @@ End Sub
             const auto sample=[&](int page,QPoint at){return conditionalPages[page].pixelColor(pageOrigin+at);};
             assert(sample(0,QPoint(120,120))==Qt::red&&sample(1,QPoint(120,120))==Qt::blue&&sample(2,QPoint(120,120))==Qt::red);
             assert(sample(0,QPoint(180,120))==Qt::white&&sample(1,QPoint(180,120))==Qt::green&&sample(2,QPoint(180,120))==Qt::green);
+            const auto closeColor=[&](int page,QPoint at,QColor expected){
+                for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){const auto actual=sample(page,at+QPoint(dx,dy));if(std::abs(actual.red()-expected.red())<25&&std::abs(actual.green()-expected.green())<25&&std::abs(actual.blue()-expected.blue())<25)return true;}
+                return false;
+            };
+            for(int i=0;i<conditionalPages.size();++i){
+                const bool even=(i+1)%2==0;const int base=even?300:100,opposite=even?100:300;
+                assert(closeColor(i,QPoint(base+50,210),QColor(240,0,120)));
+                assert(!closeColor(i,QPoint(opposite+50,210),QColor(240,0,120)));
+                assert(closeColor(i,QPoint(base+100,230),QColor(0,120,240)));
+                assert(!closeColor(i,QPoint(opposite+100,230),QColor(0,120,240)));
+            }
         }
         conditionalPage.show();QApplication::setActiveWindow(&conditionalPage);QApplication::processEvents();
         const auto conditionalCopies=output.filePath("conditional-copies.pdf");
@@ -582,6 +599,13 @@ End Sub
         });
         conditionalPage.findChild<QAction*>("access-report-print")->trigger();assert(QFileInfo::exists(conditionalCopies));
         if(!rasterTool.isEmpty()){const auto copies=rasterize(conditionalCopies,output.filePath("conditional-copy-raster"),6);for(int i=0;i<copies.size();++i)assert(copies[i]==conditionalPages[2-i%3]);}
+        const QByteArray partialCursor=splitCallback+QByteArray(R"VBA(Private Sub Report_Page()
+Me.CurrentX = 1500
+Me.Line -Step(1500,0), RGB(255,0,0)
+End Sub
+)VBA");
+        refusedPage(pageLayout,partialCursor);
+        auto invalidCursor=conditionalCode;invalidCursor.replace("Me.CurrentY = 210","Me.CurrentY = 999999");refusedPage(pageLayout,invalidCursor);
         // VBA total Pages requires a real Pages-using TextBox in Access
         // 2003. Exercise an actual visible PageFooter =Pages field.
         const QByteArray lastPageCode=splitCallback+QByteArray(R"VBA(Private Sub Report_Page()
