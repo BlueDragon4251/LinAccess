@@ -496,3 +496,11 @@ The generated native form layout contains the actual Access properties;
 opening the saved form applies them without modifying the source data.
 This is scoped to the Form view, not complete Access design or datasheet
 chrome equivalence.
+
+RecordSelectors is authored independently in the same form-options dialog.
+A hidden current-record marker uses version 5, extending the version 4
+fields with the Boolean record_selectors. A visible selector leaves the
+earlier versions' encoding unchanged; all versions 1–4 default to a
+visible selector where the form has a record source. The generated
+Form view receives the RecordSelectors property, not an alteration to
+record data, navigation availability, or clipboard permissions.

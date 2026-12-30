@@ -574,7 +574,16 @@ End
     auto snapshot=fromV1;snapshot.recordsetType=2;const auto v3=snapshot.definition();
     assert(v3.value("version")==3&&nativeFormOptions(v3,true).definition()==v3);
     snapshot.navigationButtons=false;snapshot.scrollBars=2;const auto v4=snapshot.definition();
-    assert(v4.value("version")==4&&nativeFormOptions(v4,true).definition()==v4);
+    assert(v4.value("version")==4&&nativeFormOptions(v4,true).definition()==v4&&nativeFormOptions(v4,true).recordSelectors);
+    auto noMarker=snapshot;noMarker.recordSelectors=false;const auto v5=noMarker.definition();
+    assert(v5.value("version")==5&&nativeFormOptions(v5,true).definition()==v5&&!nativeFormOptions(v5,true).recordSelectors);
+    // RecordSelectors is independent: default navigation and scroll choices
+    // must not erase the nondefault marker setting.
+    auto independent=fromV1;independent.recordSelectors=false;
+    const auto independentResult=nativeFormOptions(independent.definition(),true);
+    assert(independentResult.navigationButtons&&independentResult.scrollBars==3&&!independentResult.recordSelectors);
+    auto invalidMarker=v5;invalidMarker.insert("record_selectors",0);int markerReason=0;
+    try{(void)nativeFormOptions(invalidMarker,true);}catch(const VbaRuntimeError& error){markerReason=error.number;}assert(markerReason==5);
     auto noSnapshot=snapshot;noSnapshot.recordsetType=0;assert(nativeFormOptions(noSnapshot.definition(),true).recordsetType==0);
     for(const auto& [key,value]:QList<QPair<QString,QJsonValue>>{{"navigation_buttons",QJsonValue(0)},{"scroll_bars",QJsonValue(4)},{"scroll_bars",QJsonValue(1.5)},{"recordset_type",QJsonValue(1)}}) {
         auto invalid=v4;invalid.insert(key,value);int reason=0;
@@ -584,6 +593,12 @@ End
     AccessFormPreview authored(packet.name,packet.layout,packet.code,db);
     auto authoredRoot=makePreviewFormObject(authored);assert(!authoredRoot->member("NavigationButtons",{}).truthy()&&authoredRoot->member("ScrollBars",{}).asNumber()==2&&authoredRoot->member("RecordsetType",{}).asNumber()==2);
     assert(authored.close());
+    const auto noMarkerPacket=nativeStoredForm("Without record selector",{{"table","NavRows"},{"fields",QJsonArray{"ID","Label"}},{"form_options",v5}},db);
+    AccessFormPreview authoredWithout(noMarkerPacket.name,noMarkerPacket.layout,noMarkerPacket.code,db);
+    auto withoutRoot=makePreviewFormObject(authoredWithout);
+    auto* savedMarker=authoredWithout.findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
+    assert(savedMarker&&savedMarker->isHidden()&&!withoutRoot->member("RecordSelectors",{}).truthy()&&!withoutRoot->member("NavigationButtons",{}).truthy());
+    assert(authoredWithout.close());
 }
 
 void testNativeControlTips() {

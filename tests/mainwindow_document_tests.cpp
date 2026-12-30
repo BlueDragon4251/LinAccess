@@ -67,6 +67,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QScrollArea>
+#include <QToolButton>
 #include <QPlainTextEdit>
 #include <QTableView>
 #include <QTableWidget>
@@ -3923,16 +3924,17 @@ End Sub)VBA");
         QTimer::singleShot(0,designer,[=] {
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
             auto* navigation=dialog->findChild<QCheckBox*>("native-form-option-navigation-buttons");
+            auto* marker=dialog->findChild<QCheckBox*>("native-form-option-record-selectors");
             auto* scroll=dialog->findChild<QComboBox*>("native-form-option-scroll-bars");
-            assert(navigation&&navigation->isChecked()&&scroll&&scroll->currentIndex()==3);
-            navigation->setChecked(false);scroll->setCurrentIndex(1);
+            assert(navigation&&navigation->isChecked()&&marker&&marker->isChecked()&&scroll&&scroll->currentIndex()==3);
+            navigation->setChecked(false);marker->setChecked(false);scroll->setCurrentIndex(1);
             dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::RestoreDefaults)->click();
-            assert(navigation->isChecked()&&scroll->currentIndex()==3);
+            assert(navigation->isChecked()&&marker->isChecked()&&scroll->currentIndex()==3);
             dialog->findChild<QCheckBox*>("native-form-option-edits")->setChecked(false);
             dialog->findChild<QCheckBox*>("native-form-option-additions")->setChecked(entry);
             dialog->findChild<QCheckBox*>("native-form-option-deletions")->setChecked(false);
             dialog->findChild<QCheckBox*>("native-form-option-data-entry")->setChecked(entry);
-            navigation->setChecked(entry);scroll->setCurrentIndex(entry?0:2);
+            navigation->setChecked(entry);marker->setChecked(!entry);scroll->setCurrentIndex(entry?0:2);
             dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
         });
         designer->findChild<QPushButton*>("native-form-options")->click();
@@ -3946,6 +3948,7 @@ End Sub)VBA");
             QTimer::singleShot(0,designer,[&] {
                 auto* options=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(options&&options->objectName()=="native-form-options-dialog");
                 options->findChild<QCheckBox*>("native-form-option-navigation-buttons")->setChecked(false);
+                options->findChild<QCheckBox*>("native-form-option-record-selectors")->setChecked(false);
                 options->findChild<QComboBox*>("native-form-option-scroll-bars")->setCurrentIndex(1);
                 options->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Cancel)->click();
             });
@@ -3955,14 +3958,16 @@ End Sub)VBA");
             designer->findChild<QPushButton*>("native-form-save")->click();
         });action(window,"+ Formular")->trigger();
         const auto savedOptions=QJsonDocument::fromJson(definition("form",name)).object().value("form_options").toObject();
-        assert(savedOptions.value("version")==4&&savedOptions.value("navigation_buttons").toBool()==entry&&savedOptions.value("scroll_bars").toInt()==(entry?0:2));
+        assert(savedOptions.value("version")==QJsonValue(entry?5:4)&&savedOptions.value("navigation_buttons").toBool()==entry&&savedOptions.value("scroll_bars").toInt()==(entry?0:2));
+        if(entry)assert(savedOptions.value("record_selectors")==QJsonValue(false));else assert(!savedOptions.contains("record_selectors"));
         for(int reopen=0;reopen<2;++reopen) {
             open("form",name);auto preview=locate(name);auto root=makePreviewFormObject(*preview);
             auto* field=preview->findChild<QLineEdit*>("access-control-v");auto* selector=preview->findChild<QComboBox*>("access-record-selector");
             assert(preview->hasDataSource() && field && selector);
             assert(!root->member("AllowEdits",{}).truthy() && root->member("AllowAdditions",{}).truthy()==entry && !root->member("AllowDeletions",{}).truthy() && root->member("DataEntry",{}).truthy()==entry);
             auto* scroll=preview->findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
-            assert(scroll&&selector->isHidden()==!entry&&root->member("NavigationButtons",{}).truthy()==entry&&root->member("ScrollBars",{}).asNumber()==(entry?0:2));
+            auto* marker=preview->findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
+            assert(scroll&&marker&&marker->isHidden()==entry&&selector->isHidden()==!entry&&root->member("RecordSelectors",{}).truthy()==!entry&&root->member("NavigationButtons",{}).truthy()==entry&&root->member("ScrollBars",{}).asNumber()==(entry?0:2));
             assert(scroll->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff&&scroll->verticalScrollBarPolicy()==(entry?Qt::ScrollBarAlwaysOff:Qt::ScrollBarAsNeeded));
             if(!entry) {
                 assert(field->isReadOnly() && field->text()=="existing" && selector->currentIndex()==1);
@@ -4003,7 +4008,7 @@ End Sub)VBA");
         auto* field=preview->findChild<QLineEdit*>("access-control-v");auto* selector=preview->findChild<QComboBox*>("access-record-selector");
         assert(preview->hasDataSource() && field && selector && field->isReadOnly() && selector->count()==3);
         assert(root->member("AllowEdits",{}).truthy() && root->member("AllowAdditions",{}).truthy() && root->member("AllowDeletions",{}).truthy() && root->member("RecordsetType",{}).asNumber()==2);
-        assert(root->member("NavigationButtons",{}).truthy()&&root->member("ScrollBars",{}).asNumber()==3&&!selector->isHidden());
+        assert(root->member("NavigationButtons",{}).truthy()&&root->member("RecordSelectors",{}).truthy()&&root->member("ScrollBars",{}).asNumber()==3&&!selector->isHidden());
         assert(QJsonDocument::fromJson(definition("form","Native author snapshot")).object().value("form_options").toObject().value("version")==3);
         selector->setCurrentIndex(0);assert(selector->currentIndex()==1);
         assert(preview->close());dispose();
