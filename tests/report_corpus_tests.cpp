@@ -2021,6 +2021,97 @@ void verifyOriginalImportedQueryCopy(QSqlDatabase db) {
     std::cout<<"Original Kassa logical query overlay: edited aggregate and restored source results verified; archive unchanged\n";
 }
 
+// Real original form and barcode keyboard event on the matching Access 11
+// test data. The historical operator is verified from the physical journal;
+// this is not authentication. Each sale runs on a disposable rollback scope.
+void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
+    using namespace linaccess;
+    const auto original=cashRowDigest(db);
+    for(const int scenario:{0,1,2}) {
+    const bool package=scenario==1,invoice=scenario==2;
+    assert(db.transaction());
+    {
+        QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
+        AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+        const auto opened=form.eventResult("OnOpen"),loaded=form.eventResult("OnLoad");assert(opened&&opened->status==VbaExecutionStatus::Completed&&loaded&&loaded->status==VbaExecutionStatus::Completed);
+        auto root=makePreviewFormObject(form);QSqlQuery q(db);
+        assert(q.exec("SELECT COUNT(*) FROM tblBon")&&q.next()&&q.value(0).toInt()==0);q.finish();
+        assert(q.exec("SELECT PersonalNr FROM tblAnmeldeJournal WHERE Status='angemeldet' ORDER BY Zeitpunkt DESC LIMIT 1")&&q.next());const auto expectedOperator=q.value(0).toLongLong();q.finish();
+        const auto observedOperator=root->item("BedienerTmp");assert(observedOperator.kind!=VbaValue::Kind::Null&&observedOperator.kind!=VbaValue::Kind::Error&&observedOperator.asNumber()==expectedOperator);
+        auto address=root->member("Controls",{VbaValue::string("cmboAdressen")}).object;
+        auto addressValue=address->member("Value",{});if(addressValue.kind==VbaValue::Kind::Null||addressValue.kind==VbaValue::Kind::Empty) {
+            assert(q.exec("SELECT AdressenID_P FROM tblAdressen ORDER BY AdressenID_P LIMIT 1")&&q.next());const auto key=q.value(0).toLongLong();q.finish();address->assign("Value",VbaValue::longInteger(key));addressValue=address->member("Value",{});
+        }
+        assert(addressValue.kind!=VbaValue::Kind::Null&&addressValue.kind!=VbaValue::Kind::Error);const auto expectedAddress=addressValue.asNumber();
+        assert(q.exec("SELECT BuTyp_ID FROM tblBuchungstyp WHERE Art='Barverkauf' AND Geldfluss=-1 AND Warenfluss=-1 AND EK=0 AND NegativBuchung=0 AND offen=0")&&q.next());const auto cashType=q.value(0).toLongLong();assert(!q.next());q.finish();
+        root->assignItem("cmboBuTyp",VbaValue::longInteger(cashType));
+        const auto barcodeColumn=package?QString("a.GebEAN"):QString("a.EAN");
+        const auto candidate="SELECT a.ArtikelNr,"+barcodeColumn+",a.VKP,a.EinhVKGeb FROM tblArtikel a WHERE "+barcodeColumn+" IS NOT NULL AND "+barcodeColumn+"<>'' AND "+barcodeColumn+" NOT GLOB '*[^0-9]*' AND length("+barcodeColumn+")<32 AND a.VKP>0 AND a.NegBuch=0 AND coalesce(a.ReNrOP,0)=0 AND a.Adressen_ID IS NULL AND (SELECT count(*) FROM tblArtikel x WHERE x.EAN="+barcodeColumn+" OR x.GebEAN="+barcodeColumn+" OR x.OPEAN="+barcodeColumn+")=1"+(package?" AND a.EinhVKGeb>1 AND a.EinhVKGeb=CAST(a.EinhVKGeb AS INTEGER) AND a.EAN<>a.GebEAN":"")+" ORDER BY a.ArtikelNr";
+        assert(q.exec(candidate));qint64 article=0,price=0,quantity=0;QString barcode;
+        while(q.next()){const double sourcePrice=q.value(2).toDouble();const auto cents=std::llround(sourcePrice*100);const auto units=package?q.value(3).toLongLong():1;if(cents>0&&cents<100000000&&std::abs(sourcePrice*100-cents)<1e-7&&units>0&&units<=1000){article=q.value(0).toLongLong();price=cents*100;quantity=units;barcode=q.value(1).toString();break;}}
+        q.finish();assert(!barcode.isEmpty()&&price>0&&quantity>0);const auto total=price*quantity;
+        auto* editor=form.findChild<QLineEdit*>("access-control-Andere");assert(editor&&editor->isVisible()&&editor->isEnabled());QApplication::setActiveWindow(&form);editor->setFocus();QApplication::processEvents();assert(editor->hasFocus());editor->selectAll();
+        int unexpected=0,printerDialogs=0;bool expectPrinter=false;QTimer dismiss;
+        QObject::connect(&dismiss,&QTimer::timeout,&form,[&]{
+            if(auto* printer=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());printer&&expectPrinter){++printerDialogs;printer->reject();}
+            else if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());dialog&&dialog!=&form){++unexpected;dialog->reject();}
+        });dismiss.start(1);
+        QTest::keyClicks(editor,barcode);assert(editor->text()==barcode);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();drainNativeKeys();dismiss.stop();
+        const auto event=form.eventResult("control:Andere:AfterUpdate");if(!event||event->status!=VbaExecutionStatus::Completed||unexpected)std::cerr<<"Original barcode event status="<<(event?static_cast<int>(event->status):-1)<<" error="<<(event?event->errorNumber:0)<<" line="<<(event?event->line:0)<<" dialogs="<<unexpected<<'\n';
+        assert(event&&event->status==VbaExecutionStatus::Completed&&!unexpected);
+        assert(q.exec("SELECT ArtikelNr,PersonalNr,Adressen_ID,Menge,Preis,Summe FROM tblBon ORDER BY BonID")&&q.next());
+        assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==expectedOperator&&q.value(2).toDouble()==expectedAddress&&q.value(3).toDouble()==quantity&&q.value(4).userType()==QMetaType::LongLong&&q.value(4).toLongLong()==price&&q.value(5).userType()==QMetaType::LongLong&&q.value(5).toLongLong()==total&&!q.next());q.finish();
+        // Original sale type selection, followed by the actual form button.
+        qint64 saleType=cashType;
+        if(invoice){assert(q.exec("SELECT BuTyp_ID FROM tblBuchungstyp WHERE BuTyp_ID=2")&&q.next());saleType=q.value(0).toLongLong();q.finish();}
+        root->assignItem("cmboBuTyp",VbaValue::longInteger(saleType));std::vector<VbaValue> args;
+        const auto selected=form.executeProcedure("cmboBuTyp_AfterUpdate",args);assert(selected.status==VbaExecutionStatus::Completed);
+        assert(q.exec("SELECT (SELECT count(*) FROM tblJournal),(SELECT count(*) FROM tblRechnungenDetails),(SELECT count(*) FROM tblRechnungskopf),(SELECT max(ReNr) FROM tblRechnungskopf)")&&q.next());
+        const auto journal=q.value(0).toLongLong(),details=q.value(1).toLongLong(),headers=q.value(2).toLongLong(),number=q.value(3).toLongLong()+1;q.finish();
+        assert(root->item("nextReNr").asNumber()==number);const qint64 tender=total+10000,change=total-tender;
+        if(invoice) {
+            // Exact source has the original report grouping sidecar, so its
+            // normal print path reaches a dialog. Cancel before any printing;
+            // writes preceding the dialog are observable on this copy.
+            auto* button=form.findChild<QPushButton*>("access-control-TB");assert(button&&button->isVisible()&&button->isEnabled());
+            expectPrinter=true;dismiss.start(1);button->click();dismiss.stop();expectPrinter=false;
+            const auto outcome=form.eventResult("control:TB:Click");
+            if(!outcome||outcome->status!=VbaExecutionStatus::Error||outcome->errorNumber!=2501||printerDialogs!=1||unexpected)
+                std::cerr<<"Original invoice boundary status="<<(outcome?static_cast<int>(outcome->status):-1)<<" error="<<(outcome?outcome->errorNumber:0)<<" printer dialogs="<<printerDialogs<<" other dialogs="<<unexpected<<'\n';
+            assert(outcome&&outcome->status==VbaExecutionStatus::Error&&outcome->errorNumber==2501&&outcome->line==2152&&printerDialogs==1&&!unexpected);
+        } else {
+            root->assignItem("gegeben",VbaValue::currency(tender));const auto changeValue=root->item("Rueckgeld");assert(changeValue.kind==VbaValue::Kind::Currency&&changeValue.currencyUnits==change);
+            auto* bar=form.findChild<QPushButton*>("access-control-BAR");assert(bar&&bar->isVisible()&&bar->isEnabled());
+            dismiss.start(1);bar->click();dismiss.stop();const auto payment=form.eventResult("control:BAR:Click");
+            if(!payment||payment->status!=VbaExecutionStatus::Completed||unexpected)
+                std::cerr<<"Original cash payment status="<<(payment?static_cast<int>(payment->status):-1)<<" error="<<(payment?payment->errorNumber:0)<<" dialogs="<<unexpected<<'\n';
+            assert(payment&&payment->status==VbaExecutionStatus::Completed&&!unexpected);
+        }
+        assert(q.exec("SELECT (SELECT count(*) FROM tblJournal),(SELECT count(*) FROM tblRechnungenDetails),(SELECT count(*) FROM tblRechnungskopf),(SELECT count(*) FROM tblBon)")&&q.next());
+        assert(q.value(0).toLongLong()==journal+6&&q.value(1).toLongLong()==details+1&&q.value(2).toLongLong()==headers+1&&q.value(3).toLongLong()==(invoice?1:0));q.finish();
+        const auto ticks=[&](int i,qint64 expected){assert(q.value(i).userType()==QMetaType::LongLong&&q.value(i).toLongLong()==expected);};
+        assert(q.exec("SELECT ArtikelNr,Adressen_ID,Preis,Summe,Menge,ReNr FROM tblRechnungenDetails ORDER BY rowid DESC LIMIT 1")&&q.next());
+        assert(q.value(0).toLongLong()==article&&q.value(1).toDouble()==expectedAddress&&q.value(4).toDouble()==quantity&&q.value(5).toLongLong()==number);ticks(2,price);ticks(3,total);q.finish();
+        assert(q.exec("SELECT Summe,gegeben,[zurück],ReNr,Adressen_ID,PersonalNr,BuTyp FROM tblRechnungskopf ORDER BY rowid DESC LIMIT 1")&&q.next());
+        ticks(0,total);assert(q.value(3).toLongLong()==number&&q.value(4).toDouble()==expectedAddress&&q.value(5).toLongLong()==expectedOperator&&q.value(6).toLongLong()==saleType);
+        if(!invoice)assert(std::abs(q.value(1).toDouble()-tender/10000.0)<1e-12&&std::abs(q.value(2).toDouble()-change/10000.0)<1e-12);q.finish();
+        if(invoice) {
+            const auto source=accessQuerySource(db,"qryltzteRe");const auto direct=executeAccessQueryPlan(db,compileAccessQuery(source),{}),saved=executeAccessQueryPlan(db,compileAccessQuery("SELECT * FROM [qryltzteRe]"),{});
+            assert(saved.rows.size()==1&&saved.rows==direct.rows);const auto column=saved.columns.indexOf("ArtSumme");
+            assert(column>=0&&saved.columnTypes.value(column)=="CURRENCY_TICKS"&&saved.rows[0][column].toLongLong()==total);
+        } else {
+            assert(q.exec("SELECT Preis,Summe,ReNr FROM (SELECT rowid,Preis,Summe,ReNr FROM tblJournal ORDER BY rowid DESC LIMIT 6) ORDER BY rowid"));
+            for(const auto amount:{total,total,tender,change}){assert(q.next()&&q.value(2).toLongLong()==number);ticks(1,amount);}
+            for(int i=0;i<2;++i)assert(q.next()&&q.value(0).isNull()&&q.value(1).isNull());assert(!q.next()&&!q.lastError().isValid());q.finish();
+        }
+        assert(form.close());
+    }
+    assert(db.rollback()&&cashRowDigest(db)==original);
+    if(invoice)std::cout<<"Original exact barcode invoice: posting verified, one printer dialog cancelled, basket retained and rollback verified\n";
+    else std::cout<<"Original exact barcode cash sale: "<<(package?"package":"unit")<<" EAN, independent price/quantity, six journal rows, invoice and empty basket verified; rollback verified\n";
+    }
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -2069,6 +2160,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     assert(db.rollback()&&cashRowDigest(db)==original);assert(db.transaction());
     verifySyntheticCashFloat(db,formName,definition,code);assert(db.rollback()&&cashRowDigest(db)==original);
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
+    verifyOriginalBarcodeSales(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalCoinList(db);
     verifyOriginalCoinReport(db);
     verifyOriginalImportedTableCopy(db);

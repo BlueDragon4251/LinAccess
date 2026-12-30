@@ -215,6 +215,8 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original Kassa counter table field rename: ordinary Long field and generated ID renamed; 1000 original rows, both frontiers and independent next ID verified':print(line)
     if re.fullmatch(r'Original open-item DAO form parameter: [0-9]+ actual EAN result sets, projected multiplicity and original SQL matched',line):print(line)
     if re.fullmatch(r'Original live Kassa form inputs: article=[0-9]+, button=[0-9]+, open-item=[0-9]+ actual parent/child witness sets; six saved queries and original SQL verified',line):print(line)
+    if re.fullmatch(r'Original exact barcode cash sale: (?:unit|package) EAN, independent price/quantity, six journal rows, invoice and empty basket verified; rollback verified',line):print(line)
+    if line=='Original exact barcode invoice: posting verified, one printer dialog cancelled, basket retained and rollback verified':print(line)
     if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original direct DAO form parameter: [0-9]+ actual article result sets and GebOpt matched; original SQL unchanged',line):print(line)

@@ -173,3 +173,37 @@ checks still follow this verification. This covers six real dependent saved
 queries in live original form context in addition to the prior eight-way
 inventory; it does not claim an authenticated full sale or Windows result
 oracle. The original receipt-search tests remain separate.
+
+## Exact-source barcode sale and invoice workflow (2026-12-30)
+
+The matching original Access 11 MDB and all its actual source artifacts now
+support two complete native cash-payment scenarios on isolated test copies:
+ordinary unit EAN and package EAN. The original form's Open/Load code runs;
+its historical operator value is independently checked against the physical
+login journal, but this is **not** a new authenticated login. No credentials,
+article price, original VBA, macros or query definitions are changed. Unique
+actual article codes and cent-exact Double source prices are chosen from the
+original physical table; the package case has its real integral package size.
+The expected money values are computed independently as integer Currency
+units, not from the native query under test.
+
+Actual keyboard entry and Return trigger the unchanged `Andere_AfterUpdate`
+handler. The original price/quantity calculation, linked subform requeries,
+`frmBon` opening and its actual MoveSize macro run without a supplemented macro.
+Both original single-item and package baskets contain exactly the expected
+article, operator, address, quantity and exact Currency price/total.
+The real cash sale type is selected through its original event, and the actual
+BAR button is clicked with an exact positive tender. Each scenario verifies
+six journal rows, a new receipt header and detail with matching invoice number,
+exact totals and change, and an empty basket. All changes are rolled back;
+original cash/invoice/basket row digests and the pinned MDB are unchanged.
+
+A third original unit-barcode scenario selects the actual invoice type and
+clicks the TB button. It verifies six journal rows, the original receipt
+header/detail values and matching direct/saved receipt-query exact amount.
+The native printer selection dialog is reached and deliberately cancelled
+(error 2501 at the original call). The posted invoice exists and the basket
+is still populated at that boundary, as observed in the native execution;
+the test rolls everything back. No PDF or printer output, complete Windows
+Access 2003 result parity or actual user authentication is claimed. Missing
+lookup and other original-report sources remain explicit independent blockers.
