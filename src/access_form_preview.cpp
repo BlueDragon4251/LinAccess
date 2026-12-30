@@ -2740,6 +2740,24 @@ void AccessFormPreview::refreshTextAlignments() {
         if (auto* widget=controls_.value(control.name.toCaseFolded()).data()) applyTextAlignment(widget,control);
 }
 
+void AccessFormPreview::applyControlTipText(QWidget* widget,const QString& text) {
+    // Qt can interpret tooltip strings as rich text. Access ControlTipText
+    // is a literal String, so escape possible markup while retaining the
+    // original value separately in the imported control definition.
+    const auto rendered=text.contains('<') ? "<qt>"+text.toHtmlEscaped().replace("\n","<br>")+"</qt>" : text;
+    const auto previous=widget->property("la_access_tip_display");
+    bool diagnostic=false;
+    for(const auto* key:{"la_default_tooltip","la_mask_original_tooltip","la_list_source_tooltip"}) {
+        const auto backup=widget->property(key);
+        if(!backup.isValid())continue;
+        diagnostic=true;
+        if(!previous.isValid()||backup==previous)widget->setProperty(key,rendered);
+    }
+    // Preserve temporary diagnostics, which already restore their saved
+    // tooltip once their own error is cleared.
+    if(!diagnostic)widget->setToolTip(rendered);
+    widget->setProperty("la_access_tip_display",rendered);
+}
 void AccessFormPreview::buildControls(QWidget* canvas) {
     for (const auto& control : layout_.controls) {
 
@@ -2922,6 +2940,8 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         applyTextAlignment(widget,control);
         widget->setObjectName("access-control-" + control.name);
         widget->setProperty("la_access_tag",control.tag);
+        if(layout_.kind==linaccess::AccessDocumentKind::Form&&linaccess::nativeFormControlTipSupported(control.type)&&!control.controlTipText.isEmpty())
+            applyControlTipText(widget,control.controlTipText);
         auto* mouseEditor=dynamic_cast<AccessTextBox*>(widget);
         auto* mouseButton=dynamic_cast<AccessPushButton*>(widget);
         auto* mouseCheck=dynamic_cast<AccessCheckBox*>(widget);

@@ -113,6 +113,7 @@ private:
     static void applyControlBackground(QWidget* widget,const linaccess::AccessVisualControl& control);
     static bool supportsTextAlignment(const linaccess::AccessVisualControl& control);
     static void applyTextAlignment(QWidget* widget,const linaccess::AccessVisualControl& control);
+    static void applyControlTipText(QWidget* widget,const QString& text);
     void refreshTextAlignments();
     void buildControls(QWidget* canvas);
     void loadRecords();

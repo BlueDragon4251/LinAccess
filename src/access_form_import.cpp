@@ -8,6 +8,10 @@
 #include <QHash>
 
 namespace linaccess {
+bool nativeFormControlTipSupported(const QString& type) {
+    static const QSet<QString> supported{"TextBox","CommandButton","Label","ComboBox","ListBox","CheckBox","OptionButton","ToggleButton","OptionGroup"};
+    return supported.contains(type);
+}
 namespace {
 QString propertyValue(const QString& raw);
 QStringList saveAsTextLines(const QString& source);
@@ -535,6 +539,10 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "Visible") control.visible = accessBoolean(value,true);
             else if (key == "Enabled") control.enabled = accessBoolean(value,true);
             else if (key == "Locked") control.locked = accessBoolean(value,false);
+            else if (key == "ControlTipText") {
+                if(value.size()>255||!value.isValidUtf16()||value.contains(QChar(0)))throw std::runtime_error("Invalid imported ControlTipText");
+                control.controlTipText=value;
+            }
             else if (key == "TabStop") control.tabStop = accessBoolean(value,true);
             else if (key == "TabIndex") {
                 bool valid=false; const auto index=value.toInt(&valid);

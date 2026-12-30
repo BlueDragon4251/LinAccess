@@ -396,7 +396,75 @@ End Sub
 }
 }
 
+void testNativeControlTips() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-control-tips");db.setDatabaseName(":memory:");assert(db.open());
+    const QByteArray layout=R"FORM(Begin Form
+Width =4200
+Begin Section
+Height =1500
+Begin CommandButton
+Name ="TipButton"
+Caption ="Open"
+ControlTipText ="Original Hinweis"
+Width =1600
+Height =400
+End
+Begin TextBox
+Name ="TipInput"
+Top =500
+ControlTipText ="Eingabe auswählen"
+InputMask ="0000"
+Width =1600
+Height =300
+End
+Begin Label
+Name ="TipLabel"
+Top =1000
+Caption ="Label"
+ControlTipText ="Beschreibung"
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Native ControlTipText",layout,{},db);
+    preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    const auto get=[&](const char* name){return root->objectMember(name,{}).object;};
+    auto button=get("TipButton"),input=get("TipInput"),label=get("TipLabel");
+    auto* buttonWidget=preview.findChild<QWidget*>("access-control-TipButton");
+    auto* editWidget=preview.findChild<QWidget*>("access-control-TipInput");
+    auto* labelWidget=preview.findChild<QWidget*>("access-control-TipLabel");
+    assert(buttonWidget&&editWidget&&labelWidget);
+    assert(button->member("ControlTipText",{}).asText()=="Original Hinweis"&&buttonWidget->toolTip()=="Original Hinweis");
+    assert(label->member("ControlTipText",{}).asText()=="Beschreibung"&&labelWidget->toolTip()=="Beschreibung");
+    assert(input->member("ControlTipText",{}).asText()=="Eingabe auswählen");
+    const auto diagnostic=editWidget->toolTip();assert(diagnostic.contains("3251")&&diagnostic!="Eingabe auswählen");
+    input->assign("ControlTipText",VbaValue::string("Neuer Eingabehinweis"));
+    assert(input->member("ControlTipText",{}).asText()=="Neuer Eingabehinweis"&&editWidget->toolTip()==diagnostic);
+    input->assign("InputMask",VbaValue::string(""));
+    assert(editWidget->toolTip()=="Neuer Eingabehinweis");
+    button->assign("ControlTipText",VbaValue::string("A <b>literal</b>"));
+    assert(button->member("ControlTipText",{}).asText()=="A <b>literal</b>"&&buttonWidget->toolTip().contains("&lt;b&gt;"));
+    for(const auto& [value,expected]:std::vector<std::pair<VbaValue,int>>{{VbaValue{},94},{VbaValue::string(std::string(256,'x')),5}}) {
+        int failure=0;try{button->assign("ControlTipText",value);}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==expected);
+        assert(button->member("ControlTipText",{}).asText()=="A <b>literal</b>");
+    }
+    button->assign("ControlTipText",VbaValue::string(std::string(255,'x')));
+    assert(button->member("ControlTipText",{}).asText().size()==255&&buttonWidget->toolTip().size()==255);
+    button->assign("ControlTipText",VbaValue::string(""));
+    assert(button->member("ControlTipText",{}).asText().empty()&&buttonWidget->toolTip().isEmpty());
+    assert(!preview.hasUnsavedChanges()&&preview.close());
+    AccessFormPreview reopened("Native ControlTipText reopened",layout,{},db);
+    auto reopenedRoot=makePreviewFormObject(reopened);
+    assert(reopenedRoot->objectMember("TipButton",{}).object->member("ControlTipText",{}).asText()=="Original Hinweis");
+    assert(reopened.close());
+}
+
 void testFormObjects() {
+    testNativeControlTips();
     testPostCloseGlobalForms();
     testRuntimeTextControlSource();
     testNativeTableDefaults();

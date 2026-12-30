@@ -525,6 +525,14 @@ public:
             throw linaccess::VbaRuntimeError(438,"CanGrow/CanShrink requires a textbox");
         }
         if (key == "tag") return linaccess::VbaValue::string(bytes(widget->property("la_access_tag").toString()));
+        if(key=="controltiptext") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"ControlTipText takes no arguments");
+            if(preview.layout_.kind==linaccess::AccessDocumentKind::Form)
+                for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&linaccess::nativeFormControlTipSupported(definition.type))
+                    return linaccess::VbaValue::string(bytes(definition.controlTipText));
+            throw linaccess::VbaRuntimeError(438,"ControlTipText is unavailable for this native control");
+        }
+
         if (key == "caption") return linaccess::VbaValue::string(bytes(caption()));
         if (key=="backcolor" || key=="backstyle") {
             const auto& definition=alignmentDefinition();
@@ -1098,6 +1106,18 @@ public:
         if(key=="runningsum") throw linaccess::VbaRuntimeError(3251,"RunningSum mutation during runtime is unsupported");
         if(key=="hideduplicates")throw linaccess::VbaRuntimeError(3251,"HideDuplicates can only be changed in report design view");
         if (key=="cangrow"||key=="canshrink") throw linaccess::VbaRuntimeError(3251,"CanGrow/CanShrink can only be changed in design view");
+        if(key=="controltiptext") {
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null ControlTipText");
+            const auto raw=linaccess::coerceVbaModuleValue(scalar,"string").text;(void)linaccess::vbaStringCodeUnits(raw);const auto tip=text(raw);
+            (void)checked();widget=control();
+            if(tip.size()>255||tip.contains(QChar(0)))throw linaccess::VbaRuntimeError(5,"Invalid ControlTipText length or contents");
+            if(preview.layout_.kind==linaccess::AccessDocumentKind::Form)
+                for(auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&linaccess::nativeFormControlTipSupported(definition.type)) {
+                    definition.controlTipText=tip;preview.applyControlTipText(widget,tip);return;
+                }
+            throw linaccess::VbaRuntimeError(438,"ControlTipText is unavailable for this native control");
+        }
         if (key=="tag") {
             if (value.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null Tag");
             control()->setProperty("la_access_tag",text(value.asText())); return;

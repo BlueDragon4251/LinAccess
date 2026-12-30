@@ -2544,6 +2544,51 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
 
 // The original saved parking form is tested independently of its business
 // event code, with the original physical currency fields in a disposable copy.
+void verifyOriginalControlTips(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
+    using namespace linaccess;
+    struct Expected {QString form;QByteArray hash;QMap<QString,QString> tips;};
+    const QVector<Expected> expected{
+        {"frmArtikel","cc6cffc97f8caf29b311525eac80b7300f81f5ef0ddac9adc81186d8d020e869",
+            {{"SF_frmArtikel_schliessen","Formular schließen"},{"DSduplizieren","Datensatz duplizieren"},{"ArtikelNEU","Datensatz hinzufügen"},{"Artlöschen","Datensatz löschen"}}},
+        {"frmKalender","c41791f3730a70a0b537b26054893d3561d7a12c764ff291d0d96051ba15fd9b",
+            {{"Befehl2","Datensatz suchen"},{"Befehl3","Datensatz suchen"}}},
+        {"VorfuehrFormular","b7a13cd0fb0bf009966c418ac5eaecaba184f4117c40777a8d3149b9f9d5f907",
+            {{"Text0","Doppelklick zum Kalenderaufruf"}}},
+        {"frmBon","c2777a44c38d83e4e67b7b987a7121979a389062bee1e1e424673d7d45ab796a",{{"SF_frmBon_Schliessen","Formular schließen"}}},
+        {"frm_mehrereKriterienReDruck","4480943bd1372986a103cc2400deca5b3a0305df6dd7fd8b77f701199363b167",{{"btn_Close","Formular schließen"}}}
+    };
+    int parsed=0,displayed=0;
+    for(const auto& item:expected) {
+        QByteArray bytes;
+        for(const auto& entry:objects) {
+            const auto artifact=entry.toObject();
+            if(artifact["kind"]!="form"||artifact["name"]!=item.form)continue;
+            assert(bytes.isEmpty()&&artifact["sha256"].toString().toLatin1()==item.hash);
+            QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));bytes=file.readAll();
+            assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==item.hash);
+        }
+        assert(!bytes.isEmpty());
+        const auto layout=parseAccessFormLayout(decodeVbaSource(bytes));
+        QMap<QString,QString> found;
+        for(const auto& definition:layout.controls)if(!definition.controlTipText.isEmpty())found.insert(definition.name,definition.controlTipText);
+        assert(found==item.tips);parsed+=found.size();
+        // These are actual original layouts, not reconstructed controls.
+        // Leave the business event source unopened for this appearance check.
+        if(item.form=="frmArtikel"||item.form=="frmKalender"||item.form=="VorfuehrFormular") {
+            AccessFormPreview preview(item.form,bytes,{},db);
+            auto root=makePreviewFormObject(preview);
+            for(auto at=item.tips.cbegin();at!=item.tips.cend();++at) {
+                auto control=root->objectMember(at.key().toStdString(),{}).object;
+                auto* widget=preview.findChild<QWidget*>("access-control-"+at.key());
+                assert(control&&widget&&control->member("ControlTipText",{}).asText()==at.value().toStdString()&&widget->toolTip()==at.value());++displayed;
+            }
+            assert(preview.close());
+        }
+    }
+    assert(parsed==9&&displayed==7);
+    std::cout<<"Original imported ControlTipText: nine source values, seven actual widgets verified\n";
+}
+
 void verifyOriginalParkingRebind(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
     using namespace linaccess;
     QByteArray bytes;
@@ -2642,6 +2687,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     verifySyntheticCashFloat(db,formName,definition,code);assert(db.rollback()&&cashRowDigest(db)==original);
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
     verifyOriginalBarcodeSales(db,formName,definition,code);assert(cashRowDigest(db)==original);
+    verifyOriginalControlTips(db,directory,objects);assert(cashRowDigest(db)==original);
     verifyOriginalParkingRebind(db,directory,objects);assert(cashRowDigest(db)==original);
     verifyOriginalParkingWorkflow(db,formName,definition,code);assert(cashRowDigest(db)==original);
     verifyOriginalOpenItemSettlement(db,formName,definition,code);assert(cashRowDigest(db)==original);

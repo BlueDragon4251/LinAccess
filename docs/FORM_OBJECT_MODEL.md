@@ -151,3 +151,29 @@ disposable copy, compare the complete physical row and roll back. This is
 not a claim that the original parking transaction handlers have been tested.
 
 Access 2003 reference: [ControlSource Property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224120(v=office.11)).
+
+## Original form ControlTipText
+
+Explicit SaveAsText ControlTipText is retained as a String (up to 255 UTF-16
+code units) on native form text boxes, command buttons, labels, list/combo
+boxes, check/option/toggle buttons and option groups. The actual widget uses
+the original text as its Qt tooltip; potential rich-text markup is escaped
+for literal presentation. The native control getter returns the exact
+original String, independent of temporary diagnostic tooltips. Runtime
+assignment changes the session property and hover text immediately; an
+empty String clears the tip, and the original source is unchanged. Existing
+mask/default/list diagnostics remain visible and restore the changed
+normal tip when their saved base value is released. Invalid length, Null
+and invalid literal contents are refused. This is a bounded native Form
+view implementation, not a claim about all Access controls, default-style
+inheritance, design-time property persistence, Page tabs, image/OLE/ActiveX
+tips or the exact Windows mouse-hover timeout.
+See [Access 2003 ControlTipText](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224131(v=office.11)).
+
+The exact Access 11 handoff has nine explicit values in five original
+forms. All nine are read from their independently hash-verified original
+layouts; seven are checked against actual native widgets in frmArtikel,
+frmKalender and VorfuehrFormular, without executing the original business
+events. The native Form object tests also exercise a live runtime change,
+empty value, 255-character bound and unchanged reopened source, including
+an actual existing input-mask diagnostic which keeps its precedence.

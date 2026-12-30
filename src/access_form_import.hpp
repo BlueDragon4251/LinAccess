@@ -36,6 +36,7 @@ struct AccessVisualControl {
     QString eventProcPrefix;
     QString caption;
     QString tag;
+    QString controlTipText;
     QString controlSource;
     QString defaultValue;
     QString validationRule;
@@ -172,4 +173,5 @@ struct AccessFormLayout {
 };
 
 AccessFormLayout parseAccessFormLayout(const QString& text);
+bool nativeFormControlTipSupported(const QString& controlType);
 }
