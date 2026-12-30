@@ -2,6 +2,10 @@
 #include "native_project_startup.hpp"
 #include "native_datasheet_page_store.hpp"
 #include "native_report_page_store.hpp"
+#include "access_query.hpp"
+#include "vba_source_codec.hpp"
+#include <QCryptographicHash>
+#include <QRegularExpression>
 
 namespace linaccess {
 struct NativeDocumentRevision {
@@ -76,6 +80,85 @@ inline NativeDocumentRevision storeNativeDesign(QSqlDatabase db,const QString& k
     rollback.dismiss();return {kind,name,QString::fromUtf8(QJsonDocument(stored).toJson(QJsonDocument::Compact))};
 }
 
+// Access 11 exports preserve QueryDef.SQL as UTF-8 bytes.  A copy becomes
+// an independent native SQL draft, not a replacement for the archived
+// object or a claim that every original QueryDef property is implemented.
+struct ImportedQueryCopyRevision {
+    qint64 id=0;
+    QString name,sourceSha,sql;
+    QByteArray bytesHash;
+    bool operator==(const ImportedQueryCopyRevision&) const = default;
+};
+inline std::optional<ImportedQueryCopyRevision> findImportedQueryCopy(QSqlDatabase db,const QString& name) {
+    QSqlQuery query(db);
+    if(!query.exec("SELECT id,name,status,format,source_sha256,source_bytes FROM main._la_access_artifacts WHERE kind='query'"))
+        throw VbaRuntimeError(3146,"Imported query catalog unavailable");
+    std::optional<ImportedQueryCopyRevision> result;int rows=0;
+    while(query.next()) {
+        if(++rows>1000000) throw VbaRuntimeError(3251,"Imported query catalog limit exceeded");
+        const auto actual=query.value(1).toString();
+        if(actual.compare(name,Qt::CaseInsensitive)!=0) continue;
+        if(result) throw VbaRuntimeError(5,"Imported query name is ambiguous");
+        const auto hash=query.value(4).toString().toLower();
+        const auto bytes=query.value(5).toByteArray();
+        const auto decoded=QString::fromUtf8(bytes);
+        if(query.value(2).toString()!="source_only" || query.value(3).toString()!="access-query-sql"
+                || !QRegularExpression("^[0-9a-f]{64}$").match(hash).hasMatch()
+                || bytes.size()>16*1024*1024 || decoded.trimmed().isEmpty() || decoded.contains(QChar::Null)
+                || decoded.toUtf8()!=bytes || decodeVbaSource(bytes)!=decoded)
+            throw VbaRuntimeError(3251,"Imported query has no proven UTF-8 SQL source");
+        result=ImportedQueryCopyRevision{query.value(0).toLongLong(),actual,hash,decoded,
+            QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()};
+    }
+    if(query.lastError().isValid()) throw VbaRuntimeError(3146,"Imported query catalog read failed");
+    query.finish();
+    if(result) {
+        QString canonical;bool owned=false;
+        if(accessQuerySource(db,result->name,&canonical,&owned)!=result->sql || owned || canonical!=result->name)
+            throw VbaRuntimeError(3251,"Imported query SQL identity could not be established");
+    }
+    return result;
+}
+inline void checkQueryCopyDestination(QSqlDatabase db,const QString& destination) {
+    // Includes temporary query views, so no native name shadows a different
+    // stored/executable object. Archive and native catalog checks are separate.
+    QSqlQuery names(db);
+    if(!names.exec("SELECT name FROM main.sqlite_schema WHERE type IN ('table','view') UNION ALL SELECT name FROM temp.sqlite_schema WHERE type IN ('table','view')"))
+        throw VbaRuntimeError(3146,"Query destination catalog unavailable");
+    int rows=0;
+    while(names.next()) {
+        if(++rows>1000000) throw VbaRuntimeError(3251,"Query destination catalog limit exceeded");
+        if(names.value(0).toString().compare(destination,Qt::CaseInsensitive)==0)
+            throw VbaRuntimeError(3010,"Query destination already belongs to a table or view");
+    }
+    if(names.lastError().isValid()) throw VbaRuntimeError(3146,"Query destination catalog read failed");
+}
+inline QString copyImportedQuery(QSqlDatabase db,const ImportedQueryCopyRevision& expected,const QString& destination) {
+    if(destination.isEmpty() || destination.trimmed()!=destination || destination.size()>64
+            || !destination.isValidUtf16() || destination.contains(QChar::Null) || destination.contains('\n') || destination.contains('\r'))
+        throw VbaRuntimeError(5,"Invalid query copy name");
+    QSqlQuery query(db);
+    if(!query.exec("SAVEPOINT linaccess_imported_query_copy")) throw VbaRuntimeError(3146,"Imported query could not be locked");
+    auto rollback=qScopeGuard([&] {query.finish();query.exec("ROLLBACK TO linaccess_imported_query_copy");query.exec("RELEASE linaccess_imported_query_copy");});
+    const auto current=findImportedQueryCopy(db,expected.name);
+    if(!current || *current!=expected) throw VbaRuntimeError(3420,"Imported query changed; select it again");
+    if(findNativeDocument(db,"query",destination)) throw VbaRuntimeError(3012,"Native query name already exists");
+    checkQueryCopyDestination(db,destination);
+    const auto source=datasheet_page_store::read(db,"query",expected.name);
+    const auto target=datasheet_page_store::read(db,"query",destination);
+    if(target.present) throw VbaRuntimeError(3251,"Destination query has orphaned datasheet page settings");
+    const QJsonObject provenance{{"name",expected.name},{"source_sha256",expected.sourceSha},
+        {"sql_sha256",QString::fromLatin1(expected.bytesHash)}};
+    const QJsonObject definition{{"sql",expected.sql},{"imported_query_origin",provenance}};
+    query.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES('query',?,?)");
+    query.addBindValue(destination);query.addBindValue(QString::fromUtf8(QJsonDocument(definition).toJson(QJsonDocument::Compact)));
+    if(!query.exec() || query.numRowsAffected()!=1) throw VbaRuntimeError(3146,"Imported query copy could not be saved");
+    query.finish();
+    if(source.present) datasheet_page_store::save(db,"query",destination,target,datasheet_page_store::decode(source));
+    if(!query.exec("RELEASE linaccess_imported_query_copy")) throw VbaRuntimeError(3146,"Imported query copy could not be completed");
+    rollback.dismiss();return destination;
+}
+
 enum class NativeDocumentMutation { Copy, Rename, Delete };
 inline QString changeNativeDocument(QSqlDatabase db,const NativeDocumentRevision& expected,
                                     NativeDocumentMutation mutation,const QString& destination={}) {
@@ -95,6 +178,7 @@ inline QString changeNativeDocument(QSqlDatabase db,const NativeDocumentRevision
     if(!remove) {
         const auto other=findNativeDocument(db,expected.kind,destination);
         if(other && (copy || other->name!=expected.name)) throw VbaRuntimeError(3012,"Native document name already exists");
+        if(copy && expected.kind=="query") checkQueryCopyDestination(db,destination);
     }
     if(!copy && !remove && destination==expected.name) {
         if(!query.exec("RELEASE linaccess_document_change")) throw VbaRuntimeError(3146,"Native document change could not be completed");

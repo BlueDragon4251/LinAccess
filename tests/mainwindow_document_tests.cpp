@@ -21,6 +21,7 @@
 #include "native_relation_designer.hpp"
 #include "native_field_designer.hpp"
 #include "native_datasheet_page_store.hpp"
+#include "native_document_catalog.hpp"
 #include <QInputDialog>
 #include "mainwindow.hpp"
 #include "native_project_file.hpp"
@@ -3547,6 +3548,61 @@ End Sub
 )VBA",db,&window);
     std::vector<VbaValue> none;assert(copier.executeProcedure("CopySaved",none).status==VbaExecutionStatus::Completed);
     assert(definition("query","Query copy")==queryDef && linaccess::datasheet_page_store::read(db,"query","Query copy").raw==queryPageRaw && copier.close());dispose();
+    // Import-format SQL source stays immutable while an explicitly independent
+    // copy is edited in the real designer and executed from the saved catalog.
+    const QString importedName="Archived SQL original",copiedName="Archived SQL editable",runtimeName="Archived SQL runtime";
+    const QByteArray originalSql("SELECT id FROM author_detail ORDER BY id");
+    const auto importedId=artifact(db,"query",importedName,originalSql);
+    assert(check.prepare("UPDATE main._la_access_artifacts SET format='access-query-sql' WHERE id=?"));
+    check.addBindValue(importedId);assert(check.exec());check.finish();
+    action(window,"Aktualisieren")->trigger();
+    const auto importedRevision=linaccess::findImportedQueryCopy(db,importedName);
+    assert(importedRevision && importedRevision->sql==QString::fromUtf8(originalSql));
+    const auto setArchiveSql=[&](const QByteArray& source) {
+        QSqlQuery write(db);assert(write.prepare("UPDATE main._la_access_artifacts SET source_bytes=? WHERE id=?"));
+        write.addBindValue(source);write.addBindValue(importedId);assert(write.exec() && write.numRowsAffected()==1);
+    };
+    setArchiveSql("SELECT 999 AS id");
+    int staleCode=0;try {(void)linaccess::copyImportedQuery(db,*importedRevision,"Stale SQL copy");}catch(const VbaRuntimeError& error){staleCode=error.number;}
+    assert(staleCode==3420 && definition("query","Stale SQL copy").isEmpty());setArchiveSql(originalSql);
+    QTreeWidgetItem* archivedQuery=nullptr;
+    for(QTreeWidgetItemIterator it(explorer);*it;++it) if((*it)->data(0,Qt::UserRole).toString()=="access_artifact"
+            && (*it)->data(0,Qt::UserRole+1).toInt()==importedId) {archivedQuery=*it;break;}
+    assert(archivedQuery);explorer->setCurrentItem(archivedQuery);assert(copyAction->isEnabled());
+    QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-document-copy-dialog");input->setTextValue(copiedName);input->accept();});
+    copyAction->trigger();
+    auto copiedDefinition=QJsonDocument::fromJson(definition("query",copiedName)).object();
+    const auto provenance=copiedDefinition.value("imported_query_origin").toObject();
+    assert(copiedDefinition.value("sql").toString()==QString::fromUtf8(originalSql) && provenance.value("name").toString()==importedName
+           && provenance.value("source_sha256").toString()==importedRevision->sourceSha
+           && provenance.value("sql_sha256").toString()==QString::fromLatin1(importedRevision->bytesHash));
+    invokeCopy(VbaValue::missing(),runtimeName,1,importedName);
+    assert(definition("query",runtimeName)==definition("query",copiedName));
+    assert(window.copyDatabaseObject("author_detail",1,importedName).value("error").toInt()==3010);
+    assert(window.copyDatabaseObject(importedName,1,importedName).value("error").toInt()==3251);
+    find("query",copiedName);auto* copiedEdit=window.findChild<QAction*>("native-query-edit");assert(copiedEdit);
+    assert(QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection) && copiedEdit->isEnabled());
+    const QString updatedSql="SELECT id FROM author_detail WHERE 1=0";
+    QTimer::singleShot(0,&window,[&] {
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor && editor->objectName()=="native-query-designer");
+        auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");
+        assert(source && source->toPlainText()==QString::fromUtf8(originalSql));
+        source->setPlainText(updatedSql);editor->findChild<QPushButton*>("native-query-save")->click();
+    });copiedEdit->trigger();
+    copiedDefinition=QJsonDocument::fromJson(definition("query",copiedName)).object();
+    assert(copiedDefinition.value("sql").toString()==updatedSql && copiedDefinition.value("imported_query_origin").toObject()==provenance);
+    assert(linaccess::findImportedQueryCopy(db,importedName)==importedRevision);
+    auto importedDatabase=linaccess::makeDaoDatabase(db);
+    for(const auto& name:{importedName,copiedName,runtimeName}) {
+        auto def=importedDatabase->member("QueryDefs",{VbaValue::string(name.toStdString())}).object;
+        auto rows=def->member("OpenRecordset",{VbaValue::numeric(4)}).object;
+        if(!rows->member("EOF",{}).truthy()) rows->member("MoveLast",{});
+        assert(rows->member("RecordCount",{}).asNumber()==(name==copiedName?0:4));rows->member("Close",{});
+    }
+    assert(window.deleteDatabaseObject(1,copiedName).value("error").toInt()==0 && window.deleteDatabaseObject(1,runtimeName).value("error").toInt()==0);
+    assert(linaccess::findImportedQueryCopy(db,importedName)==importedRevision);
+    check.prepare("DELETE FROM main._la_access_artifacts WHERE id=?");check.addBindValue(importedId);assert(check.exec());check.finish();
+    action(window,"Aktualisieren")->trigger();
     const auto outside=directory.filePath("must-not-copy.linaccess");int code=0;
     try {invokeCopy(VbaValue::string(outside.toStdString()),"Outside copy",2,"Author entry");}catch(const VbaRuntimeError& error) {code=error.number;}
     assert(code==3251 && !QFileInfo::exists(outside) && definition("form","Outside copy").isEmpty());

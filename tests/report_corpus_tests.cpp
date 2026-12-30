@@ -21,6 +21,7 @@
 #include "vba_currency.hpp"
 #include "native_send_keys.hpp"
 #include "native_report_metadata.hpp"
+#include "native_document_catalog.hpp"
 #include <QAction>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -1704,6 +1705,40 @@ void verifyOriginalCoinReport(QSqlDatabase db) {
     std::cout<<"Original Kassa coin journal report: 7 source rows, 7 PDF pages, 6 date strings and 51 detail/group amount occurrences verified; source unchanged\n";
 }
 
+void verifyOriginalImportedQueryCopy(QSqlDatabase db) {
+    using namespace linaccess;
+    // The pinned Access 11 export has a real saved max-receipt QueryDef.
+    // Copy and edit only its separate native SQL definition on the disposable
+    // project. Compare both queries against independent physical-table SQL.
+    const QString name="qryMaxReNr",target="LA test independent query";
+    QSqlQuery query(db);assert(query.exec("SAVEPOINT original_query_copy"));
+    assert(query.exec("CREATE TABLE IF NOT EXISTS main._la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    const auto revision=findImportedQueryCopy(db,name);assert(revision);
+    assert(revision->sourceSha=="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102");
+    assert(copyImportedQuery(db,*revision,target)==target);
+    QString canonical;bool owned=false;
+    assert(accessQuerySource(db,target,&canonical,&owned)==revision->sql && owned && canonical==target);
+    assert(query.exec("SELECT MAX(ReNr),COUNT(*) FROM main.tblRechnungskopf") && query.next());
+    const auto max=query.value(0);const auto count=query.value(1).toLongLong();query.finish();assert(count>0&&!max.isNull());
+    const auto execute=[&](const QString& saved) {return executeAccessQueryPlan(db,compileAccessQuery(accessQuerySource(db,saved)),{});};
+    const auto original=execute(name),copy=execute(target);
+    assert(original.columns==copy.columns && original.rows==copy.rows && original.rows.size()==1 && original.rows[0][0].toLongLong()==max.toLongLong());
+    auto database=makeDaoDatabase(db);
+    auto copied=database->member("QueryDefs",{VbaValue::string(target.toStdString())}).object;
+    copied->assign("SQL",VbaValue::string("SELECT Count(*) AS Total FROM tblRechnungskopf"));
+    const auto changed=execute(target);
+    assert(changed.rows.size()==1 && changed.rows[0][0].toLongLong()==count);
+    assert(execute(name).rows==original.rows && findImportedQueryCopy(db,name)==revision);
+    const auto definition=QJsonDocument::fromJson(findNativeDocument(db,"query",target)->definition.toUtf8()).object();
+    const auto provenance=definition.value("imported_query_origin").toObject();
+    assert(provenance.value("name").toString()==name && provenance.value("source_sha256").toString()==revision->sourceSha
+        && provenance.value("sql_sha256").toString()==QString::fromLatin1(revision->bytesHash));
+    copied.reset();database.reset();
+    assert(query.exec("ROLLBACK TO original_query_copy") && query.exec("RELEASE original_query_copy"));
+    assert(findImportedQueryCopy(db,name)==revision && execute(name).rows==original.rows);
+    std::cout<<"Original Kassa saved query copy: exact SQL source, independent native edit, physical result and unchanged archive verified\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -1753,6 +1788,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
     verifyOriginalCoinList(db);
     verifyOriginalCoinReport(db);
+    verifyOriginalImportedQueryCopy(db);
     testOriginalArticleMouseSearch(directory,objects,db);
 }
 

@@ -636,6 +636,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         const auto* item=explorer_->currentItem();
         if(!db_.isOpen() || !item || QApplication::activeModalWidget() || queryExecutionDepth_>0) return false;
         const auto kind=item->data(0,Qt::UserRole).toString();
+        if(copy && kind=="access_artifact" && item->data(0,Qt::UserRole+2).toString()=="query") try {
+            const auto imported=linaccess::findImportedQueryCopy(db_,item->data(0,Qt::UserRole+3).toString());
+            return imported && imported->id==item->data(0,Qt::UserRole+1).toLongLong();
+        }catch(const std::exception&) {return false;}
         if(copy && kind=="table") try {
             const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,item->text(0));return !fields.isEmpty() && std::all_of(fields.cbegin(),fields.cend(),[](const auto& field) {return field.nativeOwned;});
         }catch(const std::exception&) {return false;}
@@ -644,7 +648,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     const auto documentOperation=[this,documentSelection](linaccess::NativeDocumentMutation mutation) {
         const bool copy=mutation==linaccess::NativeDocumentMutation::Copy,remove=mutation==linaccess::NativeDocumentMutation::Delete;
         if(!documentSelection(copy)) return;
-        const auto* item=explorer_->currentItem();const auto kind=item->data(0,Qt::UserRole).toString(),name=item->text(0);
+        const auto* item=explorer_->currentItem();
+        const bool importedSelection=copy && item->data(0,Qt::UserRole).toString()=="access_artifact";
+        const auto kind=importedSelection ? item->data(0,Qt::UserRole+2).toString() : item->data(0,Qt::UserRole).toString();
+        const auto name=importedSelection ? item->data(0,Qt::UserRole+3).toString() : item->text(0);
+        const auto selectedId=importedSelection ? item->data(0,Qt::UserRole+1).toLongLong() : 0;
         const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
         const auto loaded=[&] {return !copy && AccessFormPreview::projectObjectLoaded(db_,kind=="form" ? linaccess::AccessDocumentKind::Form : linaccess::AccessDocumentKind::Report,name);};
         try {
@@ -673,7 +681,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 const auto result=copyDatabaseObject(input.textValue(),0,name);if(const int error=result.value("error").toInt()) throw linaccess::VbaRuntimeError(error,result.value("description").toString().toStdString());
                 statusBar()->showMessage("Tabelle kopiert: "+input.textValue());return;
             }
-            const auto revision=linaccess::findNativeDocument(db_,kind,name);if(!revision) throw linaccess::VbaRuntimeError(7874,"Eigenes Objekt wurde nicht gefunden.");
+            const auto imported=importedSelection ? linaccess::findImportedQueryCopy(db_,name) : std::nullopt;
+            if(importedSelection && (!imported || imported->id!=selectedId)) throw linaccess::VbaRuntimeError(3420,"Die gewählte Abfragequelle hat sich geändert.");
+            const auto revision=imported ? std::nullopt : linaccess::findNativeDocument(db_,kind,name);
+            if(!imported && !revision) throw linaccess::VbaRuntimeError(7874,"Eigenes Objekt wurde nicht gefunden.");
             if(loaded()) throw linaccess::VbaRuntimeError(3251,"Formular oder Bericht zuerst schließen.");
             QString destination;
             if(remove) {
@@ -682,12 +693,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 if(confirm.exec()!=QMessageBox::Yes) return;
             } else {
                 QInputDialog input(this);input.setObjectName(copy ? "native-document-copy-dialog" : "native-document-rename-dialog");input.setWindowTitle(copy ? "Objekt kopieren" : "Objekt umbenennen");
-                input.setLabelText(copy ? "Name der eigenständigen Entwurfskopie (Daten bleiben unverändert)." : "Neuer Name. VBA-, SQL- und Formularverweise werden nicht automatisch angepasst.");
+                input.setLabelText(imported ? "Name der bearbeitbaren SQL-Kopie. Originalabfrage, Daten und Verweise bleiben unverändert." : copy ? "Name der eigenständigen Entwurfskopie (Daten bleiben unverändert)." : "Neuer Name. VBA-, SQL- und Formularverweise werden nicht automatisch angepasst.");
                 input.setTextValue(copy ? name.left(58)+" Kopie" : name);if(auto* editor=input.findChild<QLineEdit*>()) editor->setMaxLength(64);
                 if(input.exec()!=QDialog::Accepted) return;destination=input.textValue();
             }
             if(!db_.isOpen() || db_.databaseName()!=identity || property("la_project_generation")!=generation || loaded()) throw linaccess::VbaRuntimeError(3420,"Objekt oder Projekt hat sich geändert.");
-            const auto target=linaccess::changeNativeDocument(db_,*revision,mutation,destination);refreshExplorer();
+            const auto target=imported ? linaccess::copyImportedQuery(db_,*imported,destination) : linaccess::changeNativeDocument(db_,*revision,mutation,destination);refreshExplorer();
             if(!target.isEmpty()) for(auto* current:explorer_->findItems(target,Qt::MatchExactly|Qt::MatchRecursive,0)) if(current->data(0,Qt::UserRole).toString()==kind) {explorer_->setCurrentItem(current);break;}
             statusBar()->showMessage(remove ? "Objekt gelöscht: "+name : copy ? "Objekt kopiert: "+target : "Objekt umbenannt: "+target);
         }catch(const std::exception& error) {messageError(this,QString::fromUtf8(error.what()));}
@@ -1064,9 +1075,10 @@ QVariantMap MainWindow::copyDatabaseObject(const QString& newName,int objectType
         }
         const auto kind=linaccess::nativeDocumentKind(objectType);
         if(kind.isEmpty()) return tableCommandFailure(3251,"CopyObject unterstützt hier eigene Tabellen, Abfragen, Formulare, Berichte und Makros im aktuellen Projekt.");
-        const auto revision=linaccess::findNativeDocument(db_,kind,oldName);
-        if(!revision) return tableCommandFailure(7874,"Eigenes Objekt wurde nicht gefunden.");
-        const auto canonical=linaccess::changeNativeDocument(db_,*revision,linaccess::NativeDocumentMutation::Copy,newName);refreshExplorer();
+        const auto imported=kind=="query" ? linaccess::findImportedQueryCopy(db_,oldName) : std::nullopt;
+        const auto revision=imported ? std::nullopt : linaccess::findNativeDocument(db_,kind,oldName);
+        if(!imported && !revision) return tableCommandFailure(7874,"Eigenes Objekt wurde nicht gefunden.");
+        const auto canonical=imported ? linaccess::copyImportedQuery(db_,*imported,newName) : linaccess::changeNativeDocument(db_,*revision,linaccess::NativeDocumentMutation::Copy,newName);refreshExplorer();
         for(auto* item:explorer_->findItems(canonical,Qt::MatchExactly|Qt::MatchRecursive,0)) if(item->data(0,Qt::UserRole).toString()==kind) {explorer_->setCurrentItem(item);break;}
         return {{"handled",true},{"error",0}};
     }catch(const linaccess::VbaRuntimeError& error) {return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}
@@ -2534,6 +2546,7 @@ void MainWindow::showExplorerContextMenu(const QPoint& position) {
     if(kind=="table") append("XML importieren...","native-xml-import");
     if(kind=="table" || kind=="query") append("Als HTML, RTF oder XML exportieren...","native-formatted-export");
     if(kind=="macro") append("Makro ausführen","native-macro-run");
+    if(importedQuery) append("Bearbeitbare SQL-Kopie erstellen...","native-document-copy");
     if(kind=="table" || kind=="query" || kind=="form" || kind=="report" || kind=="macro") {
         menu.addSeparator();append("Kopieren...","native-document-copy");
         append("Umbenennen...",kind=="table" ? "native-table-rename" : kind=="query" ? "native-query-rename" : "native-document-rename");
@@ -3451,7 +3464,7 @@ void MainWindow::editQuery(const QString& existingName) {
     QString storedName;QJsonObject old;auto expectedSql=std::make_shared<std::optional<QString>>();
     if(!existingName.isEmpty()) try {
         bool owned=false;(void)linaccess::accessQuerySource(db_,existingName,&storedName,&owned,true);
-        if(!owned) throw linaccess::VbaRuntimeError(3251,"Importierte Abfragen können hier nicht bearbeitet werden.");
+        if(!owned) throw linaccess::VbaRuntimeError(3251,"Importierte Abfragen bleiben unverändert. Erstelle zuerst über „Objekt kopieren“ eine bearbeitbare SQL-Kopie.");
         if(findOpenQuery(storedName)) {
             const auto closed=closeQueryDocument(1,storedName,0);
             if(const int error=closed.value("error").toInt()) {
