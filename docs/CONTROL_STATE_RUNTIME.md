@@ -15,8 +15,10 @@ check (2110), including the legacy direct statement path.
 
 TextBox Locked maps to QLineEdit read-only state while keeping focus/selection.
 VBA Value assignments remain possible on writable sources and follow normal
-SQL save rules. Locked on other kinds is explicitly unsupported (3251); imported
-locked unsupported kinds show a diagnostic instead of an editable substitute.
+SQL save rules. Native ordinary Form ComboBoxes and ListBoxes now also retain
+the actual control when explicitly authored or imported as Locked, rather than
+rendering a diagnostic placeholder. Other unsupported Locked kinds remain
+explicit diagnostics (3251).
 
 Read-only data sources preserve configured Enabled. Line/combo editors prevent
 input; checkbox/radio/checkable-button transitions are suppressed without
@@ -56,9 +58,33 @@ Windows OCX activation/persistence has not been compared with an Access oracle.
 This is not full Access keyboard or visual parity. General nested/page cycle behavior (bounded flat Cycle is now implemented in
 FORM_CYCLE_RUNTIME.md), mouse focus validation, Enter/Shift-Enter behavior,
 label access keys, container/subform tab scopes, disabling a focused control,
-all Locked kinds, default-property inheritance and exact Windows focus/rendering
+remaining Locked kinds, default-property inheritance and exact Windows focus/rendering
 traces remain open. Qt rendering is not an Access 2003 pixel reference.
 
 References: [TabIndex](https://learn.microsoft.com/en-us/office/vba/api/access.textbox.tabindex),
 [TabStop](https://learn.microsoft.com/en-us/office/vba/api/access.textbox.tabstop),
 [Locked](https://learn.microsoft.com/en-us/office/vba/api/access.textbox.locked).
+
+## Locked list controls in ordinary forms
+
+The Access 2003 [Locked property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa213208(v=office.11))
+distinguishes editable data from the Enabled state. A saved native ComboBox and
+ListBox now retain their actual models, display values and enabled focus when
+explicitly marked Locked. The native designer already stores this property
+for both list kinds; the preview now honors that persisted definition. The
+existing read-only input restrictions prevent a locked ComboBox editor from
+accepting typed characters or arrow/wheel value changes and refuse opening its
+popup. The ListBox uses its existing read-only mouse and keyboard restrictions.
+Explicit Requery and allowed VBA Value assignments continue to work against
+the genuine underlying data. Runtime Locked on a stable ordinary form combo
+can be read and toggled without modifying the design or the record; a pending
+edit or visible popup must be resolved first rather than discarded. Null
+assignment is rejected. Navigation retains the current instance state and
+reopening restores the saved design state.
+
+A native designer interaction and actual SQL-backed form regression exercise
+both list kinds, rejected keyboard and mouse edits, focus, programmatic
+updates, navigation, unlock and actual user edits, undo and reopening.
+Exact Access 11 popup/focus/event behavior for locked controls, dynamic lock
+during active validation, inherited default-template Locked and report-specific
+behavior are not claimed.

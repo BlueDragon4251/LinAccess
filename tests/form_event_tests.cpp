@@ -554,7 +554,80 @@ End
     offRoot->member("Undo",{});assert(noExpand.close());
 }
 
+void testNativeLockedLists() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-locked-lists");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE choices(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(sql.exec("INSERT INTO choices VALUES(1,'first'),(2,'second'),(3,'third')"));
+    assert(sql.exec("CREATE TABLE locked_rows(id INTEGER PRIMARY KEY,pick INTEGER,listpick INTEGER)"));
+    assert(sql.exec("INSERT INTO locked_rows VALUES(1,1,1),(2,2,2)"));sql.finish();
+    QJsonArray controls{
+        QJsonObject{{"type","ComboBox"},{"name","Chooser"},{"control_source","pick"},{"row_source","SELECT id,label FROM choices ORDER BY id"},{"column_count",2},{"column_widths","0;1440"},{"left",240},{"top",700},{"width",2200},{"height",300}},
+        QJsonObject{{"type","ListBox"},{"name","Listing"},{"control_source","listpick"},{"row_source","SELECT id,label FROM choices ORDER BY id"},{"column_count",2},{"column_widths","0;1440"},{"left",240},{"top",1150},{"width",2200},{"height",1500}}
+    };
+    QTimer::singleShot(0,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor);
+        auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");
+        auto* locked=editor->findChild<QCheckBox*>("native-form-control-locked");
+        assert(grid&&locked&&grid->rowCount()==2);
+        for(int row=0;row<2;++row){grid->setCurrentCell(row,1);assert(locked->isEnabled()&&!locked->isChecked());locked->setChecked(true);}
+        auto* buttons=editor->findChild<QDialogButtonBox*>(QString(),Qt::FindDirectChildrenOnly);assert(buttons);buttons->button(QDialogButtonBox::Ok)->click();
+    });
+    assert(editNativeFormControls(nullptr,controls,QStringList{"id"},QStringList{"id","pick","listpick"},"Locked lists"));
+    for(const auto& item:controls)assert(item.toObject().value("locked").toBool());
+    const QJsonObject definition{{"table","locked_rows"},{"fields",QJsonArray{"id"}},{"controls",controls}};
+    const auto stored=nativeStoredForm("Locked lists",definition,db);
+    const auto layout=parseAccessFormLayout(QString::fromUtf8(stored.layout));
+    int lockedCount=0;for(const auto& item:layout.controls)if(item.name=="Chooser"||item.name=="Listing"){assert(item.locked);++lockedCount;}assert(lockedCount==2);
+    AccessFormPreview preview(stored.name,stored.layout,stored.code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview),choice=root->objectMember("Chooser",{}).object,listing=root->objectMember("Listing",{}).object;
+    auto* combo=preview.findChild<QComboBox*>("access-control-Chooser");auto* list=preview.findChild<QAbstractItemView*>("access-control-Listing");
+    assert(combo&&combo->lineEdit()&&list&&combo->isEnabled()&&list->isEnabled()&&combo->lineEdit()->isReadOnly());
+    auto* line=combo->lineEdit();choice->member("Requery",{});listing->member("Requery",{});
+    const auto physical=[&](int id,int a,int b){sql.prepare("SELECT pick,listpick FROM locked_rows WHERE id=?");sql.addBindValue(id);assert(sql.exec()&&sql.next()&&sql.value(0).toInt()==a&&sql.value(1).toInt()==b);sql.finish();};
+    const auto rejected=[&](auto action,int expected){int result=0;try{action();}catch(const VbaRuntimeError& error){result=error.number;}assert(result==expected);};
+    assert(choice->member("Locked",{}).truthy()&&listing->member("Locked",{}).truthy()&&combo->currentText()=="first");
+    choice->member("SetFocus",{});assert(combo->hasFocus()||line->hasFocus());line->selectAll();QTest::keyClicks(line,"third");
+    for(const auto key:{Qt::Key_Up,Qt::Key_Down,Qt::Key_PageUp,Qt::Key_PageDown,Qt::Key_Home,Qt::Key_End}) {
+        QTest::keyClick(combo,key);assert(combo->currentText()=="first");
+    }
+    const auto middle=combo->rect().center();
+    QWheelEvent wheel(QPointF(middle),QPointF(combo->mapToGlobal(middle)),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+    QApplication::sendEvent(combo,&wheel);assert(combo->currentText()=="first");
+    rejected([&]{choice->member("Dropdown",{});},2448);
+    const auto hit=list->model()->index(1,1);QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualRect(hit).center());QTest::keyClick(list,Qt::Key_Down);
+    assert(choice->member("Value",{}).asNumber()==1&&listing->member("Value",{}).asNumber()==1&&!preview.hasUnsavedChanges());physical(1,1,1);
+    // Locked affects actual user interaction, not a permitted VBA Value assignment.
+    choice->assign("Value",VbaValue::integer(3));listing->assign("Value",VbaValue::integer(3));
+    assert(combo->currentText()=="third"&&preview.hasUnsavedChanges());physical(1,1,1);
+    root->assign("Dirty",VbaValue::logical(false));physical(1,3,3);
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(selector);selector->setCurrentIndex(2);
+    assert(choice->member("Locked",{}).truthy()&&listing->member("Locked",{}).truthy()&&combo->currentText()=="second"&&combo->lineEdit()->isReadOnly());
+    choice->assign("Locked",VbaValue::logical(false));listing->assign("Locked",VbaValue::logical(false));
+    assert(!combo->lineEdit()->isReadOnly()&&!choice->member("Locked",{}).truthy()&&!listing->member("Locked",{}).truthy());
+    rejected([&]{choice->assign("Locked",VbaValue{});},94);
+    line->setFocus();line->selectAll();QTest::keyClicks(line,"first");
+    rejected([&]{choice->assign("Locked",VbaValue::logical(true));},3251);
+    assert(!choice->member("Locked",{}).truthy()&&preview.hasUnsavedChanges());physical(2,2,2);
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&combo->currentText()=="second");
+    choice->member("Dropdown",{});QApplication::processEvents();assert(combo->view()->isVisible());
+    rejected([&]{choice->assign("Locked",VbaValue::logical(true));},3251);
+    assert(!choice->member("Locked",{}).truthy()&&!preview.hasUnsavedChanges());combo->hidePopup();QApplication::processEvents();
+    choice->assign("Locked",VbaValue::logical(true));assert(combo->lineEdit()->isReadOnly());
+    choice->assign("Locked",VbaValue::logical(false));line->setFocus();line->selectAll();QTest::keyClicks(line,"first");
+    QTest::keyClick(line,Qt::Key_Return);QApplication::processEvents();
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualRect(list->model()->index(0,1)).center());
+    root->assign("Dirty",VbaValue::logical(false));physical(2,1,1);assert(!preview.hasUnsavedChanges());
+    assert(preview.close());
+    // Reopen the authored definition; runtime property changes are not design edits.
+    AccessFormPreview reopened(stored.name,stored.layout,stored.code,db);reopened.show();QApplication::setActiveWindow(&reopened);QApplication::processEvents();
+    auto reopenedRoot=makePreviewFormObject(reopened);assert(reopenedRoot->objectMember("Chooser",{}).object->member("Locked",{}).truthy());
+    assert(reopenedRoot->objectMember("Listing",{}).object->member("Locked",{}).truthy()&&reopenedRoot->item("Chooser").asNumber()==3);
+    assert(reopened.close());
+}
+
 void testFormEvents() {
+    testNativeLockedLists();
     testNativeComboAutoExpand();
     testNativeCancellableControlExit();
     testNativeControlFocusEvents();

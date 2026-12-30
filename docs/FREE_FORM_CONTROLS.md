@@ -91,7 +91,7 @@ F015/F071/F080/F081/F115 requirements and catalog totals remain unchanged.
 
 A selected-control panel stores Visible, Enabled, Locked, TabStop and TabIndex.
 The actual saved layout applies them through the existing native state/focus
-implementation. Locked authoring is restricted to supported TextBox/ListBox;
+implementation. Locked authoring is restricted to supported TextBox/ListBox/ComboBox;
 labels have no tab controls. Boolean and integer ranges are checked before save.
 Type changes display only meaningful state settings. Existing controls without
 these fields retain the prior defaults. Equal tab indexes keep native stable

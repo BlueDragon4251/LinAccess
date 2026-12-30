@@ -2602,7 +2602,7 @@ void AccessFormPreview::activateDocument() {
 }
 
 bool AccessFormPreview::supportsControlFont(const linaccess::AccessVisualControl& control) {
-    return !(control.locked && control.type!="TextBox" && control.type!="ListBox") &&
+    return !(control.locked && control.type!="TextBox" && control.type!="ListBox" && control.type!="ComboBox") &&
         (control.type=="TextBox" || control.type=="Label" || control.type=="CommandButton"
          || control.type=="ComboBox" || control.type=="ListBox" || control.type=="CheckBox"
          || control.type=="OptionButton" || control.type=="ToggleButton");
@@ -2725,7 +2725,8 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 // not an update to a physical record or a programmatic Value.
                 if(!binding.isEmpty())(void)runControlBinding(name,"Change",binding);
             });
-        } else if (control.locked && control.type!="TextBox") {
+        } else if (control.locked && control.type!="TextBox" &&
+                   !(layout_.kind==linaccess::AccessDocumentKind::Form && (control.type=="ComboBox" || control.type=="ListBox"))) {
             auto* unavailable=new QLabel("Steuerelement-Sperre nicht unterstützt (3251)",canvas); unavailable->setWordWrap(true); widget=unavailable;
             if (control.type=="Subform") subformErrors_.insert(control.name.toCaseFolded(),3251);
         } else if (control.type=="OptionGroup") {
@@ -3251,7 +3252,7 @@ void AccessFormPreview::dispatchControlFocusTransition(QWidget* oldWidget,QWidge
 }
 
 bool AccessFormPreview::supportsControlDefault(const linaccess::AccessVisualControl& control) {
-    return control.optionGroupIndex<0 && !control.multiSelect && !(control.locked && control.type!="TextBox" && control.type!="ListBox") &&
+    return control.optionGroupIndex<0 && !control.multiSelect && !(control.locked && control.type!="TextBox" && control.type!="ListBox" && control.type!="ComboBox") &&
         (control.type=="TextBox" || control.type=="ComboBox" || control.type=="ListBox" || control.type=="CheckBox" || control.type=="OptionButton" || control.type=="OptionGroup");
 }
 void AccessFormPreview::initializeControlDefaults(bool unbound) {
