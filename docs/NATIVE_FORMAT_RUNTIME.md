@@ -226,3 +226,14 @@ literal. The test exports both documents from two real native rows and
 checks the extracted PDF text using pdftotext when available: both labels
 belong to the Null row, not the populated row. The original values,
 VBA Null identity and unformatted clipboard value remain unchanged.
+
+The native date formatter also handles the Access 2003 named Medium Date and
+Medium Time patterns, composite `c` (General Date) and `ttttt` (Long Time)
+tokens, and distinguishes explicitly English AM/PM or A/P markers from AMPM,
+which preserves the native locale's morning/afternoon label. Tests exercise
+date-only, time-only, midnight/noon, composed literals, US/Chinese/Austrian
+profiles, VBA and an actual typed SQL date field. The Access 2003 reference
+documents these masks:
+https://learn.microsoft.com/en-us/previous-versions/office/aa195898(v=office.11).
+Native Qt locale labels and separators are not a verified Windows NLS profile;
+custom regional separators remain open. No new Windows reference was run.

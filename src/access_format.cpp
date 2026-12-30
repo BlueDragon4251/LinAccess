@@ -280,33 +280,47 @@ QString longTimeText(const QTime& time,const QLocale& locale) {
     }
     return locale.toString(time,local.trimmed().replace(QChar(0x00a0),' ').replace(QChar(0x202f),' '));
 }
+QString generalDateText(const DateParts& parts,const QLocale& locale) {
+    if(parts.date==QDate(1899,12,30)) return longTimeText(parts.time,locale);
+    const auto date=locale.toString(parts.date,QLocale::ShortFormat);
+    return parts.time==QTime(0,0) ? date : date+" "+longTimeText(parts.time,locale);
+}
+int twelveHour(const QTime& time) {return time.hour()%12==0 ? 12 : time.hour()%12;}
+QString fixedMeridiem(const QTime& time,bool shortMarker,bool lowercase) {
+    QString text=time.hour()<12 ? "AM" : "PM";
+    if(shortMarker)text=text.left(1);
+    return lowercase ? text.toLower() : text;
+}
 QString dateText(const VbaValue& value,const QString& pattern,const QLocale& locale,int firstDay,int firstWeek) {
     const auto lower=pattern.toCaseFolded();
-    if(lower=="general date") {
-        const auto parts=dateParts(value);
-        if(parts.date==QDate(1899,12,30)) return longTimeText(parts.time,locale);
-        const auto date=locale.toString(parts.date,QLocale::ShortFormat);
-        return parts.time==QTime(0,0) ? date : date+" "+longTimeText(parts.time,locale);
-    }
+    if(lower=="general date") return generalDateText(dateParts(value),locale);
     if(lower=="long date" || lower=="short date") return locale.toString(dateParts(value).date,lower=="long date" ? QLocale::LongFormat : QLocale::ShortFormat);
+    if(lower=="medium date") return locale.toString(dateParts(value).date,QStringLiteral("d-MMM-yy"));
+    if(lower=="medium time") {
+        const auto time=dateParts(value).time;
+        return localDigits(QString::number(twelveHour(time))+":"+QString::number(time.minute()).rightJustified(2,'0'),locale)+" "+fixedMeridiem(time,false,false);
+    }
     if(lower=="long time" || lower=="short time") {const auto time=dateParts(value).time;return lower=="long time" ? longTimeText(time,locale) : time.toString("HH:mm");}
-    static const QStringList names{"am/pm","a/p","dddddd","ddddd","dddd","ddd","dd","d","yyyy","yy","y","mmmm","mmm","mm","m","hh","h","nn","n","ss","s","ww","w","q"};QVector<DateToken> tokens;bool ampm=false,hasDate=false;
+    static const QStringList names{"am/pm","ampm","a/p","ttttt","dddddd","ddddd","dddd","ddd","dd","d","yyyy","yy","y","mmmm","mmm","mm","m","hh","h","nn","n","ss","s","ww","w","q","c"};QVector<DateToken> tokens;bool ampm=false,hasDate=false;
     for(int position=0;position<pattern.size();) {
         const auto ch=pattern[position];if(ch=='\\') {if(++position>=pattern.size()) throw VbaRuntimeError(5,"Incomplete format escape");tokens.append({{},pattern.mid(position++,1)});continue;}
         if(ch=='"') {QString literal;++position;bool closed=false;while(position<pattern.size()) {if(pattern[position]=='"') {++position;closed=true;break;}literal+=pattern[position++];}if(!closed) throw VbaRuntimeError(5,"Unterminated format literal");tokens.append({{},literal});continue;}
-        bool found=false;for(const auto& name:names) if(lower.mid(position,name.size())==name) {tokens.append({name,pattern.mid(position,name.size())});ampm|=name=="am/pm" || name=="a/p";position+=name.size();found=true;hasDate=true;break;}if(found) continue;
+        bool found=false;for(const auto& name:names) if(lower.mid(position,name.size())==name) {tokens.append({name,pattern.mid(position,name.size())});ampm|=name=="am/pm" || name=="a/p" || name=="ampm";position+=name.size();found=true;hasDate=true;break;}if(found) continue;
         if(ch.isLetter() || ch=='0' || ch=='#' || ch==';' || ch=='@' || ch=='&' || ch=='!' || ch=='<' || ch=='>') throw VbaRuntimeError(5,"Access format token unsupported");tokens.append({{},pattern.mid(position++,1)});
     }
     if(!hasDate) {QString result;for(const auto& token:tokens) result+=token.raw;return result;}const auto parts=dateParts(value);const auto date=parts.date;const auto time=parts.time;QString result,previous;
     const auto number=[&](int n,int width=1) {return localDigits(QString::number(n).rightJustified(width,'0'),locale);};
     for(const auto& token:tokens) {const auto& key=token.key;if(key.isEmpty()) {result+=token.raw;continue;}
-        if(key=="yyyy") result+=number(date.year(),4);else if(key=="yy") result+=number(date.year()%100,2);else if(key=="y") result+=number(date.dayOfYear());
+        if(key=="c") result+=generalDateText(parts,locale);else if(key=="ttttt") result+=longTimeText(time,locale);
+        else if(key=="yyyy") result+=number(date.year(),4);else if(key=="yy") result+=number(date.year()%100,2);else if(key=="y") result+=number(date.dayOfYear());
         else if(key=="ddddd" || key=="dddddd") result+=locale.toString(date,key=="ddddd" ? QLocale::ShortFormat : QLocale::LongFormat);
         else if(key=="d" || key=="dd") result+=number(date.day(),key.size());else if(key=="ddd" || key=="dddd") result+=locale.dayName(date.dayOfWeek(),key=="ddd" ? QLocale::ShortFormat : QLocale::LongFormat);
         else if(key=="m" || key=="mm") result+=number(previous=="h" || previous=="hh" ? time.minute() : date.month(),key.size());else if(key=="mmm" || key=="mmmm") result+=locale.monthName(date.month(),key=="mmm" ? QLocale::ShortFormat : QLocale::LongFormat);
-        else if(key=="h" || key=="hh") result+=number(ampm ? (time.hour()%12==0 ? 12 : time.hour()%12) : time.hour(),key.size());else if(key=="n" || key=="nn") result+=number(time.minute(),key.size());else if(key=="s" || key=="ss") result+=number(time.second(),key.size());
+        else if(key=="h" || key=="hh") result+=number(ampm ? twelveHour(time) : time.hour(),key.size());else if(key=="n" || key=="nn") result+=number(time.minute(),key.size());else if(key=="s" || key=="ss") result+=number(time.second(),key.size());
         else if(key=="q") result+=number((date.month()-1)/3+1);else if(key=="w") result+=number((date.dayOfWeek()%7+7-(firstDay-1))%7+1);else if(key=="ww") result+=number(vbaCalendarWeek(date.year(),date.month(),date.day(),firstDay,firstWeek));
-        else {auto marker=time.hour()<12 ? locale.amText() : locale.pmText();if(key=="a/p") marker=marker.left(1);if(token.raw==token.raw.toLower()) marker=marker.toLower();else if(token.raw==token.raw.toUpper()) marker=marker.toUpper();result+=marker;}previous=key;
+        else if(key=="ampm") result+=time.hour()<12 ? locale.amText() : locale.pmText();
+        else if(key=="am/pm" || key=="a/p") result+=fixedMeridiem(time,key=="a/p",token.raw==token.raw.toLower());
+        previous=key;
     }
     return result;
 }

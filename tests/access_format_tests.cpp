@@ -171,6 +171,40 @@ int main(int argc,char** argv) {
     }
 
     assert(format(date,"Long Date").text=="Mittwoch, 31. Dezember 2003");
+    // Access 2003 documents separate named formats, composite date/time
+    // tokens and fixed versus system-defined meridiem markers.
+    const auto morning=VbaValue::string("1993-04-03 05:34:23");
+    const auto midnight=VbaValue::string("1993-04-03 00:00:00");
+    const auto noon=VbaValue::string("1993-04-03 12:00:00");
+    QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+    assert(format(morning,"Medium Date").text=="3-Apr-93");
+    assert(format(morning,"Medium Time").text=="5:34 AM");
+    assert(format(date,"Medium Time").text=="6:05 PM");
+    assert(format(morning,"c").text==format(morning,"General Date").text);
+    assert(format(midnight,"c").text==format(midnight,"Short Date").text);
+    assert(format(VbaValue::dateSerial(0.75),"c").text==format(VbaValue::dateSerial(0.75),"Long Time").text);
+    assert(format(morning,"ttttt").text==format(morning,"Long Time").text);
+    assert(format(morning,R"("Time: "ttttt)").text=="Time: "+format(morning,"Long Time").text);
+    assert(format(morning,"hh:nn:ss AM/PM").text=="05:34:23 AM");
+    assert(format(date,"h:nn am/pm").text=="6:05 pm");
+    assert(format(midnight,"h A/P").text=="12 A");
+    assert(format(noon,"h a/p").text=="12 p");
+    assert(eval(R"(Format$(#4/3/1993#,"Medium Date"))").asText()=="3-Apr-93");
+    assert(eval(R"(Format$(#12/31/2003 18:05:06#,"Medium Time"))").asText()=="6:05 PM");
+    QLocale::setDefault(QLocale(QLocale::Chinese,QLocale::China));
+    assert(QLocale().pmText()!="PM");
+    assert(format(date,"h AM/PM").text=="6 PM");
+    assert(format(date,"h a/p").text=="6 p");
+    assert(format(date,"h AMPM").text=="6 "+QLocale().pmText().toStdString());
+    assert(format(date,"h ampm").text=="6 "+QLocale().pmText().toStdString());
+    assert(format(morning,"h AMPM").text=="5 "+QLocale().amText().toStdString());
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    assert(format(date,"Medium Time").text=="6:05 PM");
+    assert(format(date,"ttttt").text=="18:05:06");
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
+    rejects(VbaValue::string("invalid"),"ttttt",13);
+    rejects(VbaValue{},"Medium Date",94);
+
     const auto january=VbaValue::string("2004-01-12");
     assert(formatAccessValue(january,"w/ww",true,2,1).text=="1/3");
     assert(formatAccessValue(january,"w/ww",true,2,2).text=="1/3");
@@ -260,6 +294,14 @@ int main(int argc,char** argv) {
     assert(model.data(model.index(0,0)).toString()=="1,00E+100" && model.data(model.index(0,1)).toString()=="9007199254740993");
 
     assert(format(VbaValue::numeric(0.75),"General Date").asText()=="18:00:00");
+    model.execute(db,"SELECT Format(stamp,'Medium Date'),Format(stamp,'Medium Time'),Format(stamp,'c'),Format(stamp,'ttttt'),Format(stamp,'h AM/PM') FROM week_source");
+    assert(model.rowCount()==1);
+    assert(model.data(model.index(0,0)).toString()==QString::fromStdString(format(january,"Medium Date").text));
+    assert(model.data(model.index(0,1)).toString()=="12:00 AM");
+    assert(model.data(model.index(0,2)).toString()==QString::fromStdString(format(january,"Short Date").text));
+    assert(model.data(model.index(0,3)).toString()=="00:00:00");
+    assert(model.data(model.index(0,4)).toString()=="12 AM");
+
     model.execute(db,"SELECT FormatDateTime('2003-12-31 18:05:06',1),FormatDateTime('2003-12-31 18:05:06',3),FormatDateTime('2003-12-31 18:05:06',4),FormatDateTime(0.75)");
     assert(model.data(model.index(0,0)).toString()=="Mittwoch, 31. Dezember 2003" && model.data(model.index(0,1)).toString()=="18:05:06" && model.data(model.index(0,2)).toString()=="18:05" && model.data(model.index(0,3)).toString()=="18:00:00");
     for(const auto& [expression,wanted]:std::vector<std::pair<const char*,int>>{{"SELECT FormatDateTime(Null)",94},{"SELECT FormatDateTime(1,5)",5},{"SELECT FormatDateTime(1,Null)",94},{"SELECT FormatDateTime()",450},{"SELECT FormatDateTime('invalid')",13}}) {
