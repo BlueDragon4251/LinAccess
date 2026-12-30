@@ -107,3 +107,41 @@ ausdrücklich nicht zum veröffentlichten Quellcode oder Debian-Paket.
    vollständigen Regressionstests implementieren.
 5. Erst dann komplexe Bestandsanwendungen mit praktischen, kontrollierten
    Funktionstests abnehmen. Ohne Nachweise keine 1:1-Kompatibilitätszusage.
+
+## Exact Access-11 handoff query inventory (2026-12-30)
+
+The later matching MDB / Access 11 handoff, rather than the older mismatched
+fixture, now has an independent complete catalog inventory. All 100 saved
+QueryDefs are present in both the read-only original MDB catalog and the
+Access 11 inventory. Exactly 98 SQL files have matching original Bridge hashes
+and independent DAO metadata (96 SELECT, two UPDATE). The two hidden receipt
+lookup QueryDefs missing from the Bridge are independently reconstructed by
+MDBTools directly from the exact MDB. Both agree with the saved report
+RowSource `SELECT [tblReKopf].[ReNr] FROM [tblReKopf]`, and both are refused
+because the referenced table is absent. They are not byte-identical COM SQL
+artifacts; no data or alternate table is invented.
+
+The focused `--query-inventory-only` handoff test imports all 29 tables into a
+fresh disposable native database and inventories every exported query:
+
+| Result | Count |
+|---|---:|
+| Native standalone execution, returned projection names checked where original metadata available | 72 |
+| Original parameterized date filters, positive actual input and independent expected count | 5 |
+| Live form/control context needed, including parsed saved-query dependencies | 8 |
+| Other unbound original parameters | 3 |
+| Native error 3078 | 7 |
+| Native error 3251 | 2 |
+| UPDATE target unavailable; not executed | 1 |
+| Original MDB lookup SQL reconstructed; missing source | 2 |
+| Total | 100 |
+
+Every one of the 72 successful queries and all five date-filter witnesses is an
+explicit regression baseline, not just an aggregate success percentage.
+Action attempts occur only on known local targets in a transaction; target
+state is independently checked after rollback, and the original MDB SHA-256
+is unchanged. The two unresolved 3251 cases are the logged-in operator TOP 1
+query and a joined receipt update; no successful action is claimed. This is
+native execution and source provenance, not full row-by-row Windows parity.
+Only aggregate categories reach CI logs. The earlier legacy corpus remains
+untouched. F075, F067 and the remaining original workflow requirements are open.

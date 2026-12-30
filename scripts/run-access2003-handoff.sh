@@ -50,6 +50,21 @@ with zipfile.ZipFile(path) as archive:
 print('Pinned Access 11 handoff SHA and all member hashes verified.')
 PY
 if [[ ${2:-} == --verify-only ]]; then exit 0; fi
+run_exact_query_inventory() {
+    local querystatus=0
+    QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 300 "$build/linaccess_exact_query_inventory_tests" "$work/payload/database-002/bridge" "$work/payload/database-002/Kassa_CSE_V2.0.mdb" "$work/payload/database-002/access11-inventory.json" >"$work/exact-query-inventory.log" 2>&1 || querystatus=$?
+    python3 - "$work/exact-query-inventory.log" <<'PY_QUERY_INVENTORY'
+import pathlib,re,sys
+for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
+    if re.fullmatch(r'Exact Kassa query class: [a-z_0-9]+=\d+',line):print(line)
+    if line=='Exact Kassa query inventory: 100 catalog entries, 98 hash-matched Bridge SQL sources, 2 MDBTools lookup sources; original unchanged.':print(line)
+    match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
+    if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
+PY_QUERY_INVENTORY
+    echo "Exact-source full query inventory exit status: $querystatus"
+    return "$querystatus"
+}
+if [[ ${2:-} == --query-inventory-only ]]; then run_exact_query_inventory; exit 0; fi
 run_table_defaults() {
     local folder=$1 filename=$2 tablestatus=0
     QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 240 "$build/linaccess_access_layout_tests" "$work/payload/$folder/bridge" "$work/payload/$folder/$filename" --table-defaults-only >"$work/table-defaults-$folder.log" 2>&1 || tablestatus=$?
@@ -133,6 +148,7 @@ PY_TYPE
     if (( metastatus != 0 )); then metadataoverall=$metastatus; fi
 done
 if [[ ${2:-} == --query-type-only ]]; then exit "$metadataoverall"; fi
+run_exact_query_inventory || metadataoverall=$?
 # Kassa is checked inside its already-imported cash workflow below.
 run_table_defaults database-001 Keksrezepte.mdb || metadataoverall=$?
 run_original_defaults

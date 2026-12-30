@@ -72,7 +72,7 @@ try {
     $export = Join-Path $work 'bridge'
     & $bridgeScript -DatabasePath $source -OutputDirectory $export -AccessProgId Access.Application.11 -RequiredAccessMajorVersion 11 -ReportMetadataOnly -ReportNames @($wanted.Keys)
     $manifestPath = Join-Path $export 'manifest.json'
-    $result = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $result = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($result.scope -ne 'report_metadata_only' -or $result.source.sha256 -ne $old.source.sha256 -or $result.access.version -notmatch '^11([.,]|$)') { throw 'Retry result identity mismatch.' }
     $diagnostics = foreach ($reportName in $wanted.Keys) {
         $reportEntries = @($result.objects | Where-Object {$_.name -ceq $reportName -and $_.kind -eq 'report'})
@@ -91,7 +91,7 @@ try {
         }
         $read = 0
         if ($metadata.status -eq 'metadata_only') {
-            $data = Get-Content -LiteralPath (Join-Path $export (SafeObjectFile $metadata.file)) -Raw | ConvertFrom-Json
+            $data = Get-Content -LiteralPath (Join-Path $export (SafeObjectFile $metadata.file)) -Raw -Encoding UTF8 | ConvertFrom-Json
             $read = @($data.levels | Where-Object {$_.status -eq 'read'}).Count
         }
         [pscustomobject]@{name=$reportName;status=$metadata.status;read_levels=$read}
