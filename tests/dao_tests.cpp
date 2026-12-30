@@ -84,6 +84,18 @@ void testDaoIndexes() {
     error([&] { field->assign("Attributes",VbaValue::numeric(0)); },383);
     error([&] { primary->member("Foreign",{}); },3251);
     error([&] { field->member("Type",{}); },3251);
+    auto fieldProperties=field->member("Properties",{}).object;
+    auto fieldName=field->member("Properties",{VbaValue::string("Name")}).object;
+    auto fieldAttributes=fieldProperties->member("Item",{VbaValue::string("aTTRIBUTES")}).object;
+    assert(fieldName->scalarValue().asText()=="primary_a"&&fieldName->member("Type",{}).asNumber()==10);
+    assert(fieldAttributes->scalarValue().asNumber()==1&&fieldAttributes->scalarValue().numericType==VbaValue::NumericType::Long&&fieldAttributes->member("Type",{}).asNumber()==4);
+    assert(fieldAttributes==field->member("Properties",{VbaValue::string("Attributes")}).object);
+    auto ascending=primary->member("Fields",{VbaValue::integer(1)}).object;
+    assert(ascending->member("Properties",{VbaValue::string("Attributes")}).object->scalarValue().asNumber()==0);
+    error([&]{fieldAttributes->assign("Value",VbaValue::longInteger(0));},383);
+    error([&]{field->member("OrdinalPosition",{});},3251);
+    for(const auto* name:{"OrdinalPosition","Type","ForeignName","Size"})error([&]{field->member("Properties",{VbaValue::string(name)});},3251);
+    error([&]{fieldProperties->member("Count",{});},3251);error([&]{fieldProperties->member("Item",{VbaValue::integer(0)});},3251);
     auto properties=primary->member("Properties",{}).object;
     auto unique=properties->member("Item",{VbaValue::string("UNIQUE")}).object;
     assert(unique==primary->member("Properties",{VbaValue::string("Unique")}).object);
@@ -133,6 +145,9 @@ Set fields=index.Fields
 Set field=index.Fields(Index:="primary_a")
 If field.Name<>"primary_a" Or field.Attributes<>dbDescending Or VarType(field.Attributes)<>vbLong Then Err.Raise 5
 If index.Fields(1).Attributes<>0 Then Err.Raise 5
+Set prop=field.Properties("Attributes")
+If prop.Type<>dbLong Or CLng(prop)<>dbDescending Then Err.Raise 5
+If CStr(field.Properties("Name"))<>"primary_a" Then Err.Raise 5
 For Each index In indexes
 For Each field In index.Fields
 count=count+1
@@ -149,6 +164,8 @@ End Sub)VBA","InspectIndexes",host);
     assert(indexes->member("Count",{}).asNumber()==2 && field->member("Name",{}).asText()=="primary_a");
     auto entries=definition["indexes"].toArray(); auto entry=entries[1].toObject(); entry["flags"]=0; entries[1]=entry; definition["indexes"]=entries; store();
     error([&] { unique->scalarValue(); },3420);
+    error([&]{fieldAttributes->scalarValue();},3420);error([&]{fieldName->member("Name",{});},3420);
+    error([&]{fieldProperties->member("Refresh",{});},3420);
     error([&] { unique->member("Name",{}); },3420);
     error([&] { properties->member("Refresh",{}); },3420);
     error([&] { field->member("Name",{}); },3420); primary=indexes->member("Item",{VbaValue::numeric(0)}).object;
@@ -239,6 +256,16 @@ void testDaoRelations() {
     error([&] { relation->assign("Name",VbaValue::string("renamed")); },383);
     error([&] { field->assign("ForeignName",VbaValue::string("other")); },383);
     error([&] { field->member("Type",{}); },3251);
+    auto fieldProperties=field->member("Properties",{}).object;
+    auto fieldName=field->member("Properties",{VbaValue::string("Name")}).object;
+    auto foreignName=fieldProperties->member("Item",{VbaValue::string("FOReignNAME")}).object;
+    assert(fieldName->scalarValue().asText()=="primary_a"&&fieldName->member("Type",{}).asNumber()==10);
+    assert(foreignName->scalarValue().asText()=="foreign_a"&&foreignName->member("Type",{}).asNumber()==10);
+    assert(foreignName==field->member("Properties",{VbaValue::string("ForeignName")}).object);
+    error([&]{foreignName->assign("Value",VbaValue::string("other"));},383);
+    error([&]{field->member("OrdinalPosition",{});},3251);
+    for(const auto* name:{"OrdinalPosition","Attributes","Type","Size","SourceTable"})error([&]{field->member("Properties",{VbaValue::string(name)});},3251);
+    error([&]{fieldProperties->member("Count",{});},3251);
     auto foreign=relation->member("Properties",{VbaValue::string("foreigntable")}).object;
     assert(foreign->member("Type",{}).asNumber()==10 && foreign->scalarValue().asText()=="foreign_rows");
     error([&] { foreign->assignDefaultMember({},VbaValue::string("changed")); },383);
@@ -261,6 +288,7 @@ If relation.Properties("Table").Value<>"primary_rows" Then Err.Raise 5
 Set fields=relation.Fields
 Set field=relation.Fields(Index:="primary_b")
 If field.Name<>"primary_b" Or field.ForeignName<>"foreign_b" Then Err.Raise 5
+If CStr(field.Properties("ForeignName"))<>"foreign_b" Or field.Properties("ForeignName").Type<>dbText Then Err.Raise 5
 For Each relation In relations
 For Each field In relation.Fields
 total=total+1
@@ -277,6 +305,8 @@ End Sub)VBA","InspectRelations",host);
     assert(relations->member("Count",{}).asNumber()==1 && field->member("Name",{}).asText()=="primary_a");
     assert(sql.exec("UPDATE main._la_access_relations SET source_file='changed'"));
     error([&] { foreign->member("Type",{}); },3420);
+    error([&]{foreignName->scalarValue();},3420);error([&]{fieldName->member("Name",{});},3420);
+    error([&]{fieldProperties->member("Refresh",{});},3420);
     error([&] { field->member("Name",{}); },3420);
     relation=relations->member("Item",{VbaValue::numeric(0)}).object;
     auto engine=linaccess::makeDaoEngine(db); engine->member("BeginTrans",{});

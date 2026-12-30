@@ -1,6 +1,7 @@
 #include "access_query.hpp"
 #include "access_catalog.hpp"
 #include "access_table_import.hpp"
+#include "access_index_metadata.hpp"
 #include "dao_database.hpp"
 #include "vba_qt_value.hpp"
 #include "vba_source_codec.hpp"
@@ -202,6 +203,42 @@ int main(int argc,char** argv) {
         assert(unresolved);
     }
     assert(installAccessQueryViews(db)>0);auto database=makeDaoDatabase(db);
+    // Independently read the original MDB schema and relationships rather
+    // than comparing the imported native catalog with its own sidecar.
+    int indexFields=0,relationFields=0;
+    for(const auto& item:catalog.objects()) {
+        if(item.kind!="table"||item.internal)continue;
+        const auto schema=parseMdbSchema(catalog.tableSchema(item.name));
+        QStringList columns;for(const auto& column:schema.columns)columns.append(column.name);
+        const auto expected=checkedAccessSourceIndexes(schema.sourceIndexMetadata,columns);
+        auto table=database->member("TableDefs",{VbaValue::string(item.name.toStdString())}).object;
+        auto indexes=table->member("Indexes",{}).object;
+        int expectedIndexes=0;
+        for(const auto& index:expected) {
+            if(index.kind!=0&&index.kind!=1)continue;
+            ++expectedIndexes;
+            auto actual=indexes->member("Item",{VbaValue::string(index.name.toStdString())}).object;
+            auto fields=actual->member("Fields",{}).object;
+            assert(fields->member("Count",{}).asNumber()==index.columns.size());
+            for(int i=0;i<index.columns.size();++i) {
+                auto field=fields->member("Item",{VbaValue::integer(i)}).object;
+                assert(field->member("Properties",{VbaValue::string("Name")}).object->scalarValue().asText()==index.columns[i].toStdString());
+                assert(field->member("Properties",{VbaValue::string("Attributes")}).object->scalarValue().asNumber()==(index.descending[i]?1:0));
+                ++indexFields;
+            }
+        }
+        assert(indexes->member("Count",{}).asNumber()==expectedIndexes);
+    }
+    const auto sourceRelations=catalog.relationships();auto relations=database->member("Relations",{}).object;
+    for(const auto& mapping:sourceRelations) {
+        auto relation=relations->member("Item",{VbaValue::string(mapping.name.toStdString())}).object;
+        auto field=relation->member("Fields",{VbaValue::integer(mapping.ordinal)}).object;
+        assert(field->member("Properties",{VbaValue::string("Name")}).object->scalarValue().asText()==mapping.parentColumn.toStdString());
+        assert(field->member("Properties",{VbaValue::string("ForeignName")}).object->scalarValue().asText()==mapping.childColumn.toStdString());
+        ++relationFields;
+    }
+    assert(indexFields==68&&relationFields==8);
+
     // Compare named QueryDef Field properties with the actual Access 11
     // metadata, including a qualified duplicate projection and the exact
     // empty origins of calculated fields in both basket queries.

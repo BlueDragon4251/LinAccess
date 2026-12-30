@@ -484,3 +484,20 @@ DAO.Indexes: lesender originaler Indexkatalog mit nativen Typen/TypeOf, Integer 
 Unveränderliche74d75c7-Folgeprüfung abgeschlossen: Debian12/GCC12/Qt6.4 und Ubuntu24.04/GCC13/Qt6.4 jeweils5/5 gezielte Ziele (30,64 s /27,39 s), neues mdbtools-dev/pkg-config, Paketinstallation, Backend3.54.1, Originalhashes und tatsächlich installierter Helfer mit originalen Jet-Namen/Richtungen unter MDBTools1.0.0 bestanden. Diese Snapshots enthalten die Metadaten-Grundlage, noch nicht die folgende DAO.Indexes-Anbindung; keine GitHub-CI- oder Vollsuitebehauptung für die Matrix.
 
 Exakter Single-Import: realer MDB_FLOAT-Rohwertzugriff im vorhandenen lesenden Helfer (--single-values), IEEE754-Bitmuster statt verlustbehafteter %.8g-Speicherung. Source-SHA256 vor/nach Scan und atomarem Import, echte SINGLE-Spalten/REAL-Affinität, CSV-Zeilen/NULL/8g-Abgleich,1M-Zellen/16MiB-Grenze. Rohwerte bleiben außerhalb des angezeigten SQL-Schemas. Gegenfallbits509022793, minimale Subnormale, maximaler endlicher Single, Brüche/+0/NULL nach unabhängiger Jackcess-Jet-Erzeugung im tatsächlichen Gesamt-/Teilimport und DAO bitgenau nachgewiesen. NaN/Infinity/negatives Null oder inkonsistente CSV-Daten verweigern atomar. Bestehende relevante Ziele5/5 (27,76 s), finaler Affinitätsguard im Importziel1/1 (1,05 s); aktuelle App/Paket/Build-IDs/SQLite3.54.1/vier Originalfixture-/drei Uploadhashes und tatsächlich entpackter Helfer mit bekannten Originalbits/Quellhash bestanden. Details docs/SOURCE_SINGLE_PRECISION.md. Legacy-CSV, Double/Decimal/Currency, generische SQL-/Default-/Query-Semantik und Windows bleiben offen;456/384/72 unverändert. Letzte Vollsuite74d75c7:48/48 (85,91 s), neue Matrix noch nicht behaupten.
+
+Appended Index.Fields now exposes the named Field.Properties Name and
+Attributes (the preserved ascending/descending bit); Relation.Fields
+exposes Name and ForeignName. These read-only properties retain the
+existing index/relation catalog generation checks and cannot assign or
+delete stored metadata. Unsupported property names, ordinals and full
+collection enumeration remain explicit refusals. DAO does not support a
+Field.OrdinalPosition property on either an Index or Relation: their
+Fields collection still supports numbered item access and enumeration,
+but this separate scalar property is no longer synthesized for them.
+
+References: [DAO Field.Attributes](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/field-attributes-property-dao),
+[Field.ForeignName](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/field-foreignname-property-dao),
+[Field.OrdinalPosition](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/field-ordinalposition-property-dao).
+The pinned Access 11 handoff regression independently compares the raw
+original MDB schema and relationships with named metadata for all 68
+original index fields and all eight original relationship field pairs.
