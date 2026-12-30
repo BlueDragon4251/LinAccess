@@ -214,6 +214,7 @@ MakeTableFieldStorage intrinsicMakeTableField(int code,int size,const QString& n
     if(code==7)return {"DOUBLE","DOUBLE",column+" IS NULL OR (typeof("+column+") IN ('integer','real') AND abs("+column+")<=1.7976931348623157e308)"};
     return {};
 }
+bool applyImportedMakeTableNumericTypes(QSqlDatabase db,AccessMakeTableSource& select);
 QVector<MakeTableFieldStorage> makeTableDirectStorage(QSqlDatabase db,const AccessMakeTableSource& select);
 void verifyMakeTableDirectStorage(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& fields);
 void verifyMadeNativeOwnership(QSqlDatabase db,const QString& table,const QJsonArray& metadata);
@@ -369,10 +370,11 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
             QSqlQuery query(db);
             QString action;
             if(makeTable) {
-                const auto select=accessMakeTableSource(db,plan);
+                auto select=accessMakeTableSource(db,plan);
+                const bool savedNumeric=applyImportedMakeTableNumericTypes(db,select);
                 const auto directFields=makeTableDirectStorage(db,select);
                 const bool intrinsic=std::any_of(directFields.cbegin(),directFields.cend(),[](const auto& field){return !field.declaration.isEmpty();});
-                if(intrinsic || !select.decimalShapes.isEmpty() || select.types.contains("CURRENCY_REAL") || select.types.contains("CURRENCY_TICKS")
+                if(savedNumeric || intrinsic || !select.decimalShapes.isEmpty() || select.types.contains("CURRENCY_REAL") || select.types.contains("CURRENCY_TICKS")
                     || select.types.contains("DATETIME") || select.types.contains("DATE"))
                     action=createTypedMakeTable(db,plan.makeTable,select,directFields);
             }
@@ -2711,6 +2713,45 @@ std::optional<QVector<TableSchemaColumn>> provenImportedQueryFields(QSqlDatabase
     return columns;
 }
 
+// A complete, matching original DAO Fields snapshot identifies the intended
+// computed output storage. Apply it only to direct projections whose native
+// source proof explicitly establishes ordinary DOUBLE values, never to a
+// guessed first row, arbitrary SQL, or integral Currency ticks.
+bool applyImportedMakeTableNumericTypes(QSqlDatabase db,AccessMakeTableSource& select) {
+    if(!select.savedNumeric)return false;
+    const auto& witness=*select.savedNumeric;
+    const auto identity=importedQueryIdentity(db,witness.name,witness.sql);
+    if(!identity)return false;
+    const auto fields=provenImportedQueryFields(db,witness.name,witness.sql,*identity);
+    if(!fields||fields->size()!=witness.sourceColumns.size()||witness.fields.size()!=select.columns.size()||witness.storageTypes.size()!=select.columns.size())return false;
+    for(qsizetype i=0;i<fields->size();++i)if(fields->at(i).name!=witness.sourceColumns[i])return false;
+    QStringList values;QSet<QString> labels;bool applied=false;
+    auto types=select.types;
+    for(qsizetype i=0;i<select.columns.size();++i) {
+        const auto name=select.columns[i],key=name.toCaseFolded();
+        if(name.isEmpty()||labels.contains(key))return false;
+        labels.insert(key);
+        auto expression=quote(name);
+        if(witness.storageTypes[i]=="DOUBLE"&&(types.value(i).isEmpty()||types.value(i)=="DOUBLE")) {
+            const auto found=std::find_if(fields->cbegin(),fields->cend(),[&](const auto& field){return field.name==witness.fields[i];});
+            if(found!=fields->cend()&&found->fieldOrigin.first.isEmpty()&&found->fieldOrigin.second.isEmpty()&&found->provenQuerySize==8) {
+                if(found->sourceType==5) {
+                    expression="linaccess_jet_currency_field_store('CURRENCY_TICKS','DOUBLE',"+expression+")";
+                    types[i]="CURRENCY_TICKS";applied=true;
+                }else if(found->sourceType==7) {
+                    expression="linaccess_jet_field_store('DOUBLE',"+expression+")";
+                    types[i]="DOUBLE";applied=true;
+                }
+            }
+        }
+        values.append(expression+" AS "+quote(name));
+    }
+    if(!applied)return false;
+    auto sql=select.sql.trimmed();if(sql.endsWith(';'))sql.chop(1);
+    select.sql="SELECT "+values.join(',')+" FROM ("+sql+") AS "+quote("__la_made_numeric");
+    select.types=std::move(types);
+    return true;
+}
 struct QueryParameterInfo {
     QString name;
     int type{-1};

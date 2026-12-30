@@ -2361,15 +2361,19 @@ void verifyOriginalOpenItemSettlement(QSqlDatabase db,const QString& formName,co
             QSqlQuery declaration(db);assert(declaration.prepare("SELECT name,type FROM pragma_table_info(?) WHERE name IN ('Preis','Summe') ORDER BY name"));declaration.addBindValue(name);assert(declaration.exec());
             QMap<QString,QString> types;while(declaration.next())types.insert(declaration.value(0).toString(),declaration.value(1).toString().toUpper());declaration.finish();assert(types.size()==2);
             assert(q.exec("SELECT ArtikelNr,Adressen_ID,Preis,Summe"+QString(closedLine?",offen":"")+" FROM ["+name+"]")&&q.next());
-            const auto monetary=[&](int i,const QString& type){const auto raw=q.value(i);
-                if(type=="CURRENCY_TICKS")return raw.userType()==QMetaType::LongLong&&raw.toLongLong()==amount;
-                if(type=="REAL"||type=="CURRENCY_REAL"||type.isEmpty())return (raw.userType()==QMetaType::Double||raw.userType()==QMetaType::LongLong||raw.userType()==QMetaType::Int)&&std::abs(raw.toDouble()-amount/10000.0)<1e-10;
-                return false;};
-            std::cerr<<"Open-item temp price type="<<types["Preis"].toStdString()<<" amount type="<<types["Summe"].toStdString()<<" price matches="<<monetary(2,types["Preis"])<<" sum matches="<<monetary(3,types["Summe"])<<'\n';
-            assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==address&&monetary(2,types["Preis"])&&monetary(3,types["Summe"]));
+            assert(types["Preis"]=="CURRENCY_TICKS"&&types["Summe"]=="DOUBLE");
+            assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==address&&q.value(2).userType()==QMetaType::LongLong&&q.value(2).toLongLong()==amount&&q.value(3).userType()==QMetaType::Double&&std::abs(q.value(3).toDouble()-amount/10000.0)<1e-10);
             if(closedLine)assert(!q.value(4).isNull()&&q.value(4).toLongLong()==0);assert(!q.next());q.finish();
+            auto dao=makeDaoDatabase(db);auto table=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
+            assert(table->member("Fields",{VbaValue::string("Preis")}).object->member("Type",{}).asNumber()==5&&table->member("Fields",{VbaValue::string("Summe")}).object->member("Type",{}).asNumber()==7);
+            auto rows=dao->member("OpenRecordset",{VbaValue::string(name.toStdString())}).object;
+            const auto money=rows->item("Preis"),total=rows->item("Summe");
+            assert(money.kind==VbaValue::Kind::Currency&&money.currencyUnits==amount&&total.kind==VbaValue::Kind::Number&&total.numericType==VbaValue::NumericType::Double&&std::abs(total.asNumber()-amount/10000.0)<1e-10);
+            rows->member("Close",{});
+
         };
         verifyTemporary("tblBonOP",false);verifyTemporary("tblLtztRe",true);
+        std::cout<<"Original make-table stored Currency and Double values verified\n";
         assert(form.close());
     }
     assert(db.rollback()&&cashRowDigest(db)==original&&tableDigest("tblArtikel")==beforeArticle&&tableDigest("tblOP")==beforeOP&&tableDigest("tblTmpArtNrOP")==beforePool&&tableDigest("tblLtztRe")==beforeLast&&tableDigest("tblBonOP")==beforeBonOP);

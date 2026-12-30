@@ -6336,6 +6336,72 @@ void testImportedQueryOverlay() {
     assert(importedQuerySourceRevision(db,"OriginalQuery")==baseline);
     assert(q.exec("SELECT COUNT(*),SUM(value) FROM records")&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==17);q.finish();
 }
+void testImportedComputedMakeTableTypes() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","computed-imported-make-table");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);QSqlQuery q(db);
+    const auto run=[&](const QString& sql){dao->member("Execute",{VbaValue::string(sql.toStdString())});};
+    assert(q.exec("CREATE TABLE NumericSource (ID INTEGER4, Amount DOUBLE, Flag BOOLEAN)"));
+    assert(q.exec("INSERT INTO NumericSource VALUES(1,12.3456,0),(2,2.5,-1)"));q.finish();
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB,source_sha256 TEXT)"));
+    const QString origin(64,'a'),otherOrigin(64,'b');
+    const QByteArray first="SELECT ID,CDbl(Amount) AS Base,Flag FROM NumericSource;";
+    const QByteArray second="SELECT SourceLayer.ID,IIf([Flag]=0,[Base],[Base]*[Flag]) AS Price,Sum(IIf([Flag]=0,[Base],[Base]*[Flag])) AS Total FROM SourceLayer GROUP BY SourceLayer.ID,IIf([Flag]=0,[Base],[Base]*[Flag]);";
+    const auto put=[&](const QString& name,const QByteArray& source,const QString& hash){
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query',?,'source_only','access-query-sql',?,?)"));
+        q.addBindValue(name);q.addBindValue(source);q.addBindValue(hash);assert(q.exec());q.finish();
+    };
+    put("SourceLayer",first,origin);put("FinalLayer",second,origin);
+    const auto field=[](QString name,int type,int size,QString table={},QString source={}){return QJsonObject{{"name",name},{"dao_type",type},{"size",size},{"source_table",table},{"source_field",source}};};
+    const auto row=[&](QString name,QByteArray source,QJsonArray fields){
+        return QJsonObject{{"name",name},{"status","metadata_only"},{"query_type",0},{"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex())},{"fields",fields},{"parameters",QJsonArray{}}};
+    };
+    const auto base=row("SourceLayer",first,{field("ID",4,4,"NumericSource","ID"),field("Base",7,8),field("Flag",1,1,"NumericSource","Flag")});
+    const auto final=row("FinalLayer",second,{field("ID",4,4,"NumericSource","ID"),field("Price",5,8),field("Total",7,8)});
+    const auto sidecar=[&](QJsonObject finalRow,bool executed=false){
+        assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='query_metadata'"));
+        const auto bytes=QJsonDocument(QJsonObject{{"format","linaccess-access-query-fields-v1"},{"records_executed",executed},{"queries",QJsonArray{base,finalRow}}}).toJson(QJsonDocument::Compact);
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query_metadata','(DAO query fields)','metadata_only','access-dao-field-metadata',?,?)"));
+        q.addBindValue(bytes);q.addBindValue(origin);assert(q.exec());q.finish();
+    };
+    sidecar(final);
+    assert(installAccessQueryViews(db)>0);
+    const auto proof=accessMakeTableSource(db,compileAccessQuery("SELECT Q.Price AS P,Q.Total AS T INTO ComputedCopy FROM FinalLayer Q"));
+    assert(proof.savedNumeric&&proof.savedNumeric->name=="FinalLayer"&&proof.savedNumeric->storageTypes==QVector<QString>({"DOUBLE","DOUBLE"}));
+    run("SELECT Q.Price AS P,Q.Total AS T INTO ComputedCopy FROM FinalLayer Q");
+    assert(dao->member("RecordsAffected",{}).asNumber()==2);
+    const auto types=[&](QString table){return sqliteColumnTypes(db,table);};
+    assert(types("ComputedCopy").value("p")=="CURRENCY_TICKS"&&types("ComputedCopy").value("t")=="DOUBLE");
+    assert(q.exec("SELECT P,T FROM ComputedCopy ORDER BY P DESC")&&q.next()&&q.value(0).toLongLong()==123456&&q.value(1).toDouble()==12.3456);
+    assert(q.next()&&q.value(0).toLongLong()==-25000&&q.value(1).toDouble()==-2.5&&!q.next());q.finish();
+    auto table=dao->member("TableDefs",{VbaValue::string("ComputedCopy")}).object;
+    assert(table->member("Fields",{VbaValue::string("P")}).object->member("Type",{}).asNumber()==5&&table->member("Fields",{VbaValue::string("T")}).object->member("Type",{}).asNumber()==7);
+    auto rec=dao->member("OpenRecordset",{VbaValue::string("SELECT P,T FROM ComputedCopy ORDER BY P DESC")}).object;
+    assert(rec->item("P").kind==VbaValue::Kind::Currency&&rec->item("P").currencyUnits==123456&&rec->item("T").kind==VbaValue::Kind::Number&&rec->item("T").numericType==VbaValue::NumericType::Double);rec->member("Close",{});
+    run("SELECT Q.* INTO EmptyComputedCopy FROM FinalLayer Q WHERE Q.ID=99");
+    assert(dao->member("RecordsAffected",{}).asNumber()==0&&types("EmptyComputedCopy").value("price")=="CURRENCY_TICKS"&&types("EmptyComputedCopy").value("total")=="DOUBLE");
+    // A changed/missing DAO receipt or computed outer expression is not an
+    // authoritative output type. Keep the existing untyped fallback.
+    auto bad=final;bad["sql_sha256"]=QString(64,'c');sidecar(bad);
+    run("SELECT Price,Total INTO StaleMetadataCopy FROM FinalLayer");
+    assert(types("StaleMetadataCopy").value("price")!="CURRENCY_TICKS");
+    sidecar(final,true);run("SELECT Price,Total INTO ExecutedMetadataCopy FROM FinalLayer");
+    assert(types("ExecutedMetadataCopy").value("price")!="CURRENCY_TICKS");
+    auto partial=final;partial["fields"]=QJsonArray{field("Price",5,8),field("Total",7,8)};sidecar(partial);
+    run("SELECT Price,Total INTO PartialMetadataCopy FROM FinalLayer");
+    assert(types("PartialMetadataCopy").value("price")!="CURRENCY_TICKS");
+    sidecar(final);
+    run("SELECT Price+1 AS shifted,Total INTO ComputedExpressionCopy FROM FinalLayer");
+    assert(types("ComputedExpressionCopy").value("shifted")!="CURRENCY_TICKS");
+    assert(q.exec("DROP VIEW temp.FinalLayer"));assert(q.exec("CREATE TEMP VIEW FinalLayer AS SELECT ID,999 AS Price,999 AS Total FROM NumericSource"));
+    assert(!accessMakeTableSource(db,compileAccessQuery("SELECT Price,Total INTO SubstitutedNumericCopy FROM FinalLayer")).savedNumeric);
+    run("SELECT Price,Total INTO RepairedNumericCopy FROM FinalLayer");
+    assert(types("RepairedNumericCopy").value("price")=="CURRENCY_TICKS");
+    assert(q.exec("UPDATE _la_access_artifacts SET source_sha256='"+otherOrigin+"' WHERE name='SourceLayer'"));
+    run("SELECT Price,Total INTO OtherArchiveCopy FROM FinalLayer");
+    assert(types("OtherArchiveCopy").value("price")!="CURRENCY_TICKS");
+}
+
 void testProvenImportedQueryDefType() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","proven-imported-querytype");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
@@ -6562,6 +6628,7 @@ void testProvenImportedQueryDefType() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     testProvenImportedQueryDefType();
+    testImportedComputedMakeTableTypes();
     testImportedQueryOverlay();
     testProjectErrorContexts();
     testNativeDaoArrays();

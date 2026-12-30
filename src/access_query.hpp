@@ -143,12 +143,18 @@ AccessQueryPlan bindSavedProjection(QSqlDatabase db,const AccessSavedProjection&
 AccessQueryPlan compileAccessFindCriteria(const QString& criteria,const QMap<QString,QString>& fieldTypes);
 // Resolves compiled action metadata against the live writable destination.
 QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan);
+struct AccessSavedNumericProjection {
+    QString name,sql;
+    QStringList sourceColumns;
+    QVector<QString> fields,storageTypes; // Direct outer projection; proven ordinary numeric input units.
+};
 struct AccessMakeTableSource {
     QString sql;
     QStringList columns;
     QVector<QString> types;
     QVector<QPair<QString,QString>> directOrigins; // Lexically direct projection plus matching SQLite origin.
     QVector<QPair<int,int>> decimalShapes; // Empty unless an exact Decimal output requires explicit storage.
+    std::optional<AccessSavedNumericProjection> savedNumeric;
 };
 // Refresh only named sources of a bounded make-table before its action savepoint.
 void refreshAccessMakeTableViews(QSqlDatabase db,const AccessQueryPlan& plan);

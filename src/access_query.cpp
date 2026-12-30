@@ -4533,6 +4533,106 @@ QVector<QPair<QString,QString>> savedMakeTableOrigins(QSqlDatabase db,const QVec
     }
     return result;
 }
+// Prove the units of computed ordinary numeric outputs from the installed
+// source, not from observed rows or an unverified DAO Type declaration.
+// The original query must still match its compiled TEMP view and dependencies.
+// A single level of simple arithmetic/IIf/Sum over a separately proven saved
+// input is admitted for projects with a layered, already-installed query.
+struct SavedNumericTypes {QString name,source,sourceHash;QStringList columns;QVector<QString> types;QVector<QPair<QString,QString>> origins;};
+std::optional<SavedNumericTypes> savedNumericTypes(QSqlDatabase db,const QString& requested,bool allowLayer) {
+    QString canonical;bool owned=false;
+    const auto source=accessQuerySource(db,requested,&canonical,&owned);
+    if(owned||canonical.isEmpty()||!verifiedQueryView(db,canonical))return {};
+    const auto identity=importedQuerySourceRevision(db,canonical);
+    if(!identity||identity->name!=canonical||identity->sql!=source)return {};
+    const auto plan=compileAccessQuery(source);
+    if(!plan.parameters.isEmpty()||plan.hiddenRank||plan.topLimit||plan.daoQueryType!=0||!plan.makeTable.isEmpty())return {};
+    QSqlQuery view(db);
+    view.prepare("SELECT sql FROM temp.sqlite_schema WHERE type='view' AND name=? COLLATE NOCASE "
+                 "AND NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view'))");
+    view.addBindValue(canonical);view.addBindValue(canonical);
+    if(!view.exec())failAccessQuery(view);
+    if(!view.next()||!db.driver()->property("la_query_views").toStringList().contains(canonical))return {};
+    const auto installed=tokenize(view.value(0).toString(),true);if(view.next())return {};
+    view.finish();
+    qsizetype at=1;
+    if(makeTableWord(installed,at,"TEMP")||makeTableWord(installed,at,"TEMPORARY"))++at;
+    if(!makeTableWord(installed,0,"CREATE")||!makeTableWord(installed,at,"VIEW")||
+       !makeTableIdentifier(installed,at+1)||installed[at+1].value!=canonical||!makeTableWord(installed,at+2,"AS"))return {};
+    auto live=installed.mid(at+3);
+    SavedNumericTypes result{canonical,source,identity->sourceSha};
+    PreparedOutputStorage storage;
+    result.columns=preparedQueryColumns(db,plan,&result.types,&result.origins,&storage);
+    if(result.columns.isEmpty()||result.columns.size()!=result.types.size()||result.columns.size()!=result.origins.size()||
+       !sameMakeTableSqlTokens(live,tokenize(storage.sql,true)))return {};
+    QSet<QString> seen;
+    for(const auto& name:result.columns){const auto key=name.toCaseFolded();if(key.isEmpty()||seen.contains(key))return {};seen.insert(key);}
+    if(!allowLayer||!result.types.contains(QString{}))return result;
+
+    // Do not infer the output of a foreign or arbitrary SQL expression.
+    // The following proof uses the actual installed SELECT tokens and only
+    // ordinary numeric inputs whose storage has already been checked above.
+    if(!makeTableWord(live,0,"SELECT"))return result;
+    qsizetype from=-1;int depth=0;
+    for(qsizetype i=1;i<live.size();++i) {
+        if(makeTableWord(live,i,"SELECT")||makeTableWord(live,i,"UNION")||makeTableWord(live,i,"INTERSECT")||makeTableWord(live,i,"EXCEPT")||
+           makeTableWord(live,i,"JOIN")||makeTableWord(live,i,"HAVING"))return result;
+        if(symbol(live[i],"("))++depth;
+        else if(symbol(live[i],")"))--depth;
+        else if(!depth&&from<0&&makeTableWord(live,i,"FROM"))from=i;
+    }
+    if(from<0||!makeTableIdentifier(live,from+1))return result;
+    const auto relation=live[from+1].value;
+    if(relation.compare(canonical,Qt::CaseInsensitive)==0)return result;
+    const auto boundary=[&](qsizetype i){return i>=live.size()||symbol(live[i],";")||makeTableWord(live,i,"WHERE")||makeTableWord(live,i,"ORDER")||makeTableWord(live,i,"GROUP");};
+    auto next=from+2;if(makeTableWord(live,next,"AS"))++next;
+    const auto qualifier=!boundary(next)&&makeTableIdentifier(live,next)?live[next++].value:relation;
+    if(!boundary(next))return result;
+    const auto input=savedNumericTypes(db,relation,false);
+    if(!input||input->sourceHash!=result.sourceHash||input->types.contains("CURRENCY_TICKS")||input->types.contains("CURRENCY_REAL")||input->types.contains("DECIMAL_EXACT"))return result;
+    QMap<QString,QString> fields;
+    const QSet<QString> numeric{"BOOLEAN","BOOL","INTEGER1","INTEGER2","INTEGER4","SINGLE_REAL","DOUBLE"};
+    for(qsizetype i=0;i<input->columns.size();++i)if(numeric.contains(input->types[i])) {
+        const auto key=input->columns[i].toCaseFolded();
+        fields.insert(key,input->types[i]);fields.insert(qualifier.toCaseFolded()+'.'+key,input->types[i]);
+    }
+    if(fields.isEmpty())return result;
+    const QSet<QString> functions{"linaccess_jet_iif","linaccess_jet_boolean_result","sum"};
+    // No calls to custom VBA, casting, storage-unit functions or unknown
+    // computations are used when inferring this additional DOUBLE proof.
+    for(qsizetype i=1;i+1<from;++i)if(live[i].kind==Token::Word&&symbol(live[i+1],"(")&&!functions.contains(live[i].value.toCaseFolded()))return result;
+    auto analysis=live;
+    const auto inferred=typedProjectionExpressions(analysis,0,{},fields,{});
+    if(inferred.size()==result.columns.size())for(qsizetype i=0;i<inferred.size();++i)
+        if(result.types[i].isEmpty()&&result.origins[i].first.isEmpty()&&inferred[i]=="DOUBLE")result.types[i]="DOUBLE";
+    return result;
+}
+std::optional<AccessSavedNumericProjection> savedNumericMakeProjection(QSqlDatabase db,const QVector<Token>& outer,
+        qsizetype body,qsizetype from,const QString& relation,const QString& qualifier,const QStringList& output) {
+    try {
+        const auto source=savedNumericTypes(db,relation,true);
+        if(!source)return {};
+        const auto fields=makeTableDirectProjection(outer,body,from,qualifier);
+        const bool wildcard=fields.size()==1&&fields.front()=="*";
+        if((wildcard&&source->columns.size()!=output.size())||
+           (!wildcard&&(fields.size()!=output.size()||fields.contains("*")||fields.contains(QString{}))))return {};
+        AccessSavedNumericProjection result{source->name,source->source,source->columns};
+        bool found=false;
+        for(qsizetype i=0;i<output.size();++i){
+            const auto field=wildcard?source->columns[i]:fields[i];
+            const auto match=std::find_if(source->columns.cbegin(),source->columns.cend(),[&](const auto& name){return name.compare(field,Qt::CaseInsensitive)==0;});
+            if(match==source->columns.cend()||(wildcard&&*match!=output[i]))return {};
+            const auto column=std::distance(source->columns.cbegin(),match);
+            result.fields.append(*match);
+            // Only computed DOUBLE inputs get new storage from the exact DAO
+            // metadata witness. Direct physical fields keep existing paths.
+            const auto type=source->origins[column].first.isEmpty()&&source->types[column]=="DOUBLE"?QString("DOUBLE"):QString{};
+            result.storageTypes.append(type);found|=!type.isEmpty();
+        }
+        if(found)return result;
+    } catch(const VbaRuntimeError& error) {if(error.number==3146||error.number==3035)throw;}
+    return {};
+}
 bool makeTableReadsDecimal(QSqlDatabase db,const QVector<Token>& tokens,QSet<QString>& seen) {
     QSet<int> relationScopes;
     int depth=0;
@@ -4664,6 +4764,11 @@ AccessMakeTableSource accessMakeTableSource(QSqlDatabase db,const AccessQueryPla
                 result.directOrigins=savedMakeTableOrigins(db,tokens,body,into,relation,qualifier,origins,result.columns.size());
             if(std::any_of(result.directOrigins.cbegin(),result.directOrigins.cend(),[](const auto& origin){return !origin.first.isEmpty();}))
                 result.sql=storage.sql; // Execute the same prepared source whose origins were witnessed.
+        }
+        if(!compound && !select.hiddenRank && !select.topLimit && select.daoQueryType==0 && select.rightJoinSql.isEmpty() &&
+           isBoundary(next) && !makeTableWord(tokens,next,"GROUP") && !makeTableWord(tokens,next,"HAVING") && !decimalOutput) {
+            result.savedNumeric=savedNumericMakeProjection(db,tokens,body,into,relation,qualifier,result.columns);
+            if(result.savedNumeric)result.sql=storage.sql;
         }
         if(decimalOutput) {
             // The bounded joined or saved-query case is admitted only when EVERY projected

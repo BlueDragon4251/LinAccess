@@ -297,10 +297,13 @@ generated article still exists, and the original OP and allocation-pool
 rows remain unchanged. The new payment receipt exists, but the basket is
 empty. No successful settlement is claimed. The two temporary receipt
 tables hold the expected monetary values and the last receipt has the
-closed-line flag; their calculated Preis/Summe outputs currently have no
-declared SQLite storage type, whereas the actual Access 11 qryBon metadata
-reports Currency (5) for Preis and Double (7) for Summe. This is separate
-remaining make-table type/lineage work, not a claim of exact metadata parity.
+closed-line flag. The Access 11 qryBon metadata reports Currency (5) for
+Preis and Double (7) for Summe. The original, unchanged make-table
+statements now store those computed fields as signed Currency ticks and
+Double, respectively. Both physical storage and DAO Field.Type/Recordset
+subtypes are independently checked for both temporary tables. The exact
+original settlement failure remains at the same line; correct storage
+does not make the entire workflow successful.
 
 All tested physical rows and both temporary table schemas/data are rolled
 back; no original MDB or source code is changed. The negative regression
@@ -368,3 +371,32 @@ describes targeting the active form. These descriptions do not establish the
 actual focus or subsequent record-save behavior inside this original Close
 handler. Do not silently skip focus, change event order or claim price-save
 parity without appropriate evidence.
+
+
+## Original computed SELECT INTO storage
+
+A direct projection from an unchanged imported saved SELECT may use its
+complete, source-hash-matched Access 11 DAO Fields receipt for computed
+Currency and Double fields only after independent numeric storage proof.
+The exact prepared SQL must match the installed TEMP view, with its source
+and dependencies current and unshadowed. The proof uses the native compiled
+output types, or one bounded layer of the already-installed simple numeric
+IIf/arithmetic/Sum expression over a separately proven imported saved input
+of the same source MDB. That additional inference does not change the view
+or execute a different query; its only admitted new storage input is
+ordinary DOUBLE, not Currency ticks, Decimal, text or an arbitrary unknown
+unit. The projected outer fields must be explicit direct fields or a sole
+wildcard. Metadata field labels and order must match the complete verified
+source output; unavailable, partial, contradictory or stale metadata does
+not supply a type. No type is based on the first observed row.
+
+For an eligible computed field the unchanged SELECT is wrapped with the
+existing checked conversion to Currency ticks or Double. New Currency
+storage retains the signed integer backing; the existing Double adapter
+checks its numeric input. Direct physical fields and unknown computed
+results keep their existing paths. This test proves destination storage
+and current original amounts, not full Access parity for every expression
+or arbitrary imported query metadata. Synthetic tests include positive and
+negative values, empty results, aliases, wildcard, stale/partial receipts,
+executed-output receipts, foreign source hashes, a substituted view and an
+outer computed expression outside the admitted direct projection.
