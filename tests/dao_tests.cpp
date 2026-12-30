@@ -4140,6 +4140,28 @@ void testNativeFieldDisplayProperties() {
     field=table->member("Fields",{VbaValue::string("StoredName")}).object;field->assign("Size",VbaValue::longInteger(30));field->assign("Name",VbaValue::string("RenamedField"));table->assign("Name",VbaValue::string("RenamedDisplayRows"));const auto display=linaccess::nativeTableFieldDisplayProperties(db,"RenamedDisplayRows");assert(display.value("renamedfield").caption==QString("VBA Kopf") && display.value("renamedfield").description==QString("VBA Hinweis") && display.value("renamedfield").format==QString("0.0"));
 }
 
+void testNativeNullFormatDisplay() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-null-format-display");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);
+    const auto execute=[&](const char* statement){dao->member("Execute",{VbaValue::string(statement)});};
+    execute("CREATE TABLE NullFormatRows(ID LONG CONSTRAINT NullFormatPK PRIMARY KEY, Amount CURRENCY, Note TEXT(30), Unformatted TEXT(30))");
+    execute("INSERT INTO NullFormatRows VALUES(1,Null,Null,Null)");
+    execute("INSERT INTO NullFormatRows VALUES(2,1.25,'present',Null)");
+    updateNativeFieldProperties(db,"NullFormatRows","Amount",{{"Format",VbaValue::string(R"MASK(0.00;(0.00);"zero";"N/A")MASK")}});
+    updateNativeFieldProperties(db,"NullFormatRows","Note",{{"Format",VbaValue::string(R"MASK(@;"not set")MASK")}});
+    AccessTableModel model(nullptr,db);model.setTable("NullFormatRows");model.setSort(model.fieldIndex("ID"),Qt::AscendingOrder);assert(model.select());
+    const auto amount=model.index(0,model.fieldIndex("Amount")),note=model.index(0,model.fieldIndex("Note")),plain=model.index(0,model.fieldIndex("Unformatted"));
+    assert(amount.data().toString()=="N/A"&&note.data().toString()=="not set"&&plain.data().isNull());
+    assert(model.formattedText(amount)=="N/A"&&model.formattedText(note)=="not set");
+    assert(amount.data(Qt::EditRole).isNull()&&note.data(Qt::EditRole).isNull());
+    assert(model.clipboardText(amount).isEmpty()&&model.clipboardText(note).isEmpty());
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("SELECT Amount,Note FROM NullFormatRows WHERE ID=1")}).object;
+    assert(rows->item("Amount").kind==VbaValue::Kind::Null&&rows->item("Note").kind==VbaValue::Kind::Null);rows->member("Close",{});
+    QSqlQuery check(db);assert(check.exec("SELECT Amount IS NULL,Note IS NULL FROM NullFormatRows WHERE ID=1")&&check.next()&&check.value(0).toInt()==1&&check.value(1).toInt()==1);check.finish();
+    assert(model.index(1,model.fieldIndex("Note")).data().toString()=="present");
+}
+
 void testNativeDecimalPlacesAuthoring() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-decimal-places");db.setDatabaseName(":memory:");assert(db.open());
@@ -7243,6 +7265,7 @@ int main(int argc, char** argv) {
     testNativeDaoArrays();
     testNativeIntrinsicFieldProperties();
     testNativeFieldDisplayProperties();
+    testNativeNullFormatDisplay();
     testNativeDecimalPlacesAuthoring();
     testNativeLookupAuthoring();
     testNativeDateIndexSeek();

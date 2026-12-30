@@ -551,6 +551,61 @@ void testNativeWindowChrome() {
     assert(!child.isWindow()&&makePreviewFormObject(child)->member("BorderStyle",{}).asNumber()==0&&child.close());
 }
 
+void testNativeNullControlFormat() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-null-control-format");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE NullFormRows(ID INTEGER4 PRIMARY KEY, Amount CURRENCY_TICKS, Note TEXT)"));
+    assert(sql.exec("INSERT INTO NullFormRows VALUES(1,NULL,NULL)"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="NullFormRows"
+Width =6000
+Begin Section
+Height =2200
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Format ="0.00;(0.00);""zero"";""N/A"""
+Width =2000
+Height =300
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Format ="@;""not set"""
+Top =400
+Width =2000
+Height =300
+End
+Begin CommandButton
+Name ="Other"
+Caption ="Other"
+Top =800
+Width =2000
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Null format bound controls",source,{},db);
+    preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* amount=preview.findChild<QLineEdit*>("access-control-Amount");auto* note=preview.findChild<QLineEdit*>("access-control-Note");
+    auto* other=preview.findChild<QPushButton*>("access-control-Other");assert(amount&&note&&other);
+    other->setFocus();QApplication::processEvents();
+    assert(other->hasFocus()&&amount->text()=="N/A"&&note->text()=="not set");
+    assert(root->item("Amount").kind==VbaValue::Kind::Null&&root->item("Note").kind==VbaValue::Kind::Null&&!preview.hasUnsavedChanges());
+    amount->setFocus();QApplication::processEvents();assert(amount->hasFocus()&&amount->text().isEmpty());
+    other->setFocus();QApplication::processEvents();assert(amount->text()=="N/A"&&!preview.hasUnsavedChanges());
+    note->setFocus();QApplication::processEvents();assert(note->hasFocus()&&note->text().isEmpty());
+    other->setFocus();QApplication::processEvents();assert(note->text()=="not set"&&!preview.hasUnsavedChanges());
+    assert(sql.exec("SELECT Amount IS NULL,Note IS NULL FROM NullFormRows WHERE ID=1")&&sql.next()&&sql.value(0).toBool()&&sql.value(1).toBool());sql.finish();
+    root->assignItem("Amount",VbaValue::currency(12500));root->assignItem("Note",VbaValue::string("present"));
+    assert(root->item("Amount").currencyUnits==12500&&root->item("Note").asText()=="present");
+    root->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT Amount,Note FROM NullFormRows WHERE ID=1")&&sql.next()&&sql.value(0).toLongLong()==12500&&sql.value(1).toString()=="present");sql.finish();
+    assert(preview.close());
+}
+
 void testNativeSavedWindowSize() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-saved-window-size");db.setDatabaseName(":memory:");assert(db.open());
@@ -818,6 +873,7 @@ void testFormObjects() {
     testNativeControlTipAuthoring();
     testNativeControlTips();
     testNativeWindowChrome();
+    testNativeNullControlFormat();
     testNativeSavedWindowSize();
     testNativeDocumentAutoCenter();
     testNativeFormNavigationChrome();

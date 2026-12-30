@@ -5317,7 +5317,11 @@ void AccessFormPreview::displayFormattedControl(QWidget* widget,const QString& n
         const auto* line=qobject_cast<QLineEdit*>(widget);
         const QSignalBlocker blocked(widget);
         if(control.format.isEmpty() || (line && line->hasFocus() && !line->isReadOnly())) {setText(widget,editing,value.kind==linaccess::VbaValue::Kind::Null);return;}
-        if(value.kind==linaccess::VbaValue::Kind::Null || value.kind==linaccess::VbaValue::Kind::Error) return;
+        if(value.kind==linaccess::VbaValue::Kind::Null) {
+            const auto literal=linaccess::accessExplicitNullDisplay(control.format.toUtf8().toStdString());
+            setText(widget,literal?QString::fromStdString(*literal):QString{},true);return;
+        }
+        if(value.kind==linaccess::VbaValue::Kind::Error) return;
         try {setText(widget,QString::fromStdString(linaccess::formatAccessTableNumber(value,control.format.toUtf8().toStdString(),control.decimalPlaces).asText()));}
         catch(const linaccess::VbaRuntimeError& failure) {widget->setProperty("la_format_error",failure.number);setText(widget,"#Fehler ("+QString::number(failure.number)+")");}
         return;

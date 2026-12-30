@@ -374,17 +374,20 @@ VbaValue formatAccessNumericValue(const VbaValue& input,bool currency,const VbaN
     const auto value=scalarVbaValue(input);if(value.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Numeric format: invalid use of Null");const QLocale locale;const auto digits=options.digits.value_or(currency ? currencyStyle(locale).digits : 2);
     return VbaValue::string(numberText(value,1,digits,digits,options.group.value_or(true),options.leading.value_or(true),options.parens.value_or(false),currency,false,locale).toUtf8().toStdString());
 }
+std::optional<std::string> accessExplicitNullDisplay(std::string_view mask) {
+    if(mask.size()>1024||mask.find(';')==std::string_view::npos)return {};
+    const auto pattern=QString::fromUtf8(mask.data(),mask.size()).trimmed();
+    if(!pattern.isValidUtf16()||pattern.contains(QChar(0)))return {};
+    if(const auto literal=explicitNullFormat(pattern))return literal->toUtf8().toStdString();
+    return {};
+}
 VbaValue formatAccessValue(const VbaValue& input,std::string_view mask,bool stringResult,int firstDay,int firstWeek) {
     if(firstDay==0 || firstWeek==0) throw VbaRuntimeError(3251,"System calendar option requires regional reference");
     if(firstDay<1 || firstDay>7 || firstWeek<1 || firstWeek>3) throw VbaRuntimeError(5,"Invalid Format calendar options");
     const auto value=scalarVbaValue(input);
     if(value.kind==VbaValue::Kind::Null) {
         if(stringResult)throw VbaRuntimeError(94,"Format$: invalid use of Null");
-        if(mask.size()<=1024&&mask.find(';')!=std::string_view::npos) {
-            const auto pattern=QString::fromUtf8(mask.data(),mask.size()).trimmed();
-            if(pattern.isValidUtf16()&&!pattern.contains(QChar(0)))if(const auto literal=explicitNullFormat(pattern))
-                return VbaValue::string(literal->toUtf8().toStdString());
-        }
+        if(const auto literal=accessExplicitNullDisplay(mask))return VbaValue::string(*literal);
         return {};
     }
     const QLocale locale;

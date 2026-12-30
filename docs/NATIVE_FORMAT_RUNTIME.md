@@ -210,3 +210,12 @@ bound Null controls. Empty, unquoted format-dependent and otherwise
 unsupported Null sections are not guessed.
 
 Reference: [Microsoft VBA Format function](https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/format-function-visual-basic-for-applications).
+
+The explicit literal Null display is also applied to native bound TextBox
+and native typed datasheet presentation. The stored value remains a real
+Null: focus restores the unformatted empty editor, a focus-only roundtrip
+does not dirty the record, VBA sees Null, and the datasheet clipboard
+retains its underlying empty/Null representation. Formatted table
+display and print-value retrieval can read the descriptive literal.
+No unsupported format is substituted and no database field is altered
+merely because a format label is displayed.

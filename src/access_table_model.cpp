@@ -546,8 +546,13 @@ QVariant AccessTableModel::data(const QModelIndex& index,int role) const {
     if(!index.isValid() || (role!=Qt::DisplayRole && role!=Qt::EditRole)) return raw;
     const auto name=record().fieldName(index.column()).toCaseFolded(),type=types_.value(name);
     if(generated_.contains(name) && (raw.isNull() || raw.metaType().id()==QMetaType::QString) && role==Qt::DisplayRole) return QStringLiteral("(AutoWert)");
-    if(role==Qt::DisplayRole && !raw.isNull() && !formats_.value(name).isEmpty()) {
-        try {return formattedText(index);}catch(const VbaRuntimeError& failure) {return QStringLiteral("#Fehler (%1)").arg(failure.number);}
+    if(role==Qt::DisplayRole && !formats_.value(name).isEmpty()) {
+        if(raw.isNull()) {
+            if(!type.contains("BOOL",Qt::CaseInsensitive)&&!type.contains("BLOB",Qt::CaseInsensitive))
+                if(const auto literal=accessExplicitNullDisplay(formats_.value(name).toUtf8().toStdString()))return QString::fromStdString(*literal);
+        } else {
+            try {return formattedText(index);}catch(const VbaRuntimeError& failure) {return QStringLiteral("#Fehler (%1)").arg(failure.number);}
+        }
     }
     // Typed null spin/date editors otherwise materialize their own defaults.
     // A null QString selects the text editor without losing SQL NULL identity.
@@ -569,7 +574,12 @@ QString AccessTableModel::formattedText(const QModelIndex& index) const {
     const auto field=record().fieldName(index.column()).toCaseFolded();
     const auto mask=formats_.value(field);
     const auto raw=QSqlTableModel::data(index,Qt::EditRole);
-    if(mask.isEmpty() || raw.isNull() || columnType(index.column()).contains("BOOL",Qt::CaseInsensitive)) return clipboardText(index);
+    if(mask.isEmpty() || columnType(index.column()).contains("BOOL",Qt::CaseInsensitive)) return clipboardText(index);
+    if(raw.isNull()) {
+        if(!columnType(index.column()).contains("BLOB",Qt::CaseInsensitive))
+            if(const auto literal=accessExplicitNullDisplay(mask.toUtf8().toStdString()))return QString::fromStdString(*literal);
+        return clipboardText(index);
+    }
     if((raw.metaType().id()==QMetaType::QByteArray && columnType(index.column())!="DECIMAL_EXACT") || columnType(index.column()).contains("BLOB",Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Binary cells have no text format");
     const auto value=qtFieldValue(raw,columnType(index.column()));const auto pattern=mask.toUtf8().toStdString();
     if(decimalPlaces_.contains(field)) return QString::fromStdString(formatAccessTableNumber(value,pattern,decimalPlaces_.value(field)).asText());
