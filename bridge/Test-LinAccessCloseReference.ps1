@@ -20,8 +20,11 @@ $formName = 'CloseProbe'
 $tableName = 'qryt'+'blM'+[char]0x00fc+'nzliste'
 $keyName = 'ID'
 $controlName = 'KaEB'
-if (!$ValidateOnly -and ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or [IntPtr]::Size -ne 4)) {
-    throw 'Use 32-bit Windows PowerShell with Access 2003.'
+# Actual Access 11 reference machine: the two-argument NewCurrentDatabase
+# call terminated the PowerShell process with AccessViolationException.
+# Keep the verified input-only path available; do not invite another crash.
+if (!$ValidateOnly) {
+    throw 'Reference run suspended: Access 11 COM crashed in NewCurrentDatabase. Use -ValidateOnly only.'
 }
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem

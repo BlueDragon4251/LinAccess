@@ -223,7 +223,17 @@ property; it displayed error 2450 because the calling form was absent.
 The recorded positive control failed at OpenForm (HRESULT 0x800A09C5),
 so no dirty/delete/close result exists from that version.
 
-Version 2 of `Test-LinAccessCloseReference.ps1` enters **two entirely new
+**Version 2 is also suspended for live execution.** The actual Access 11
+machine terminated the 32-bit PowerShell process with an unhandled
+System.AccessViolationException at the two-argument
+`ApplicationClass.NewCurrentDatabase(filepath, FileFormat,...)` call,
+before any form or dirty-record test. The original source was not opened.
+Changing Windows or Access security settings is not indicated. Do not retry
+either pinned live version; the current script accepts `-ValidateOnly`
+only. Existing screenshots and console receipts establish no Access behavior
+for the deleted dirty record.
+
+The intended version 2 procedure enters **two entirely new
 empty Jet 4 databases**, not a copy of the original application. The only
 handoff member extracted is the SHA-256-pinned eventless one-textbox design
 from the actual Access 11 export. The archive and exact design are checked,
@@ -235,7 +245,7 @@ data, startup form, closeout button, print or shutdown action is opened
 or executed. Close existing Access windows first.
 
 ```powershell
-& "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File .\Test-LinAccessCloseReference.ps1 -HandoffZip "C:\Test\LinAccess-Handoff.zip"
+& "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File .\Test-LinAccessCloseReference.ps1 -HandoffZip "C:\Test\LinAccess-Handoff.zip" -ValidateOnly
 ```
 
 The positive control seeds a single previously persisted synthetic coin
@@ -250,5 +260,5 @@ behavior and full closeout are not measured here. If Access presents a
 dialog or fails to finish, stop and report that fact; do not lower security
 settings. No automatic upload or database content is returned.
 `-ValidateOnly` checks the pinned archive and eventless form design without
-starting Access, including on Linux. Actual Access 11 COM execution of
-version 2 remains unverified until run on Windows.
+starting Access, including on Linux. The actual Access 11 live execution failed before database creation;
+only input validation is available until a different automation path is verified.
