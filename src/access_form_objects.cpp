@@ -1,3 +1,4 @@
+#include "native_control_lock.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
 #include "native_report_grouping.hpp"
@@ -573,7 +574,9 @@ public:
         if (key=="locked" || key=="tabstop" || key=="tabindex") {
             for (const auto& definition:preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 if (key=="locked") {
-                    if (definition.type!="TextBox" && !dynamic_cast<AccessListBox*>(widget) && !(preview.layout_.kind==linaccess::AccessDocumentKind::Form && qobject_cast<QComboBox*>(widget))) throw linaccess::VbaRuntimeError(3251,"Locked adapter is not implemented for this control");
+                    if (definition.type!="TextBox" && !dynamic_cast<AccessListBox*>(widget) &&
+                        !(preview.layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormLockableControl(definition.type,definition.optionGroupIndex) &&
+                          (qobject_cast<QComboBox*>(widget) || qobject_cast<QAbstractButton*>(widget) || qobject_cast<QGroupBox*>(widget)))) throw linaccess::VbaRuntimeError(3251,"Locked adapter is not implemented for this control");
                     return linaccess::VbaValue::logical(definition.locked);
                 }
                 if (qobject_cast<QLabel*>(widget) || definition.type=="Page") throw linaccess::VbaRuntimeError(438,"Control has no tab properties");
@@ -1110,12 +1113,16 @@ public:
             if(reportVisibility&&preview.reportAggregateCaching_)throw linaccess::VbaRuntimeError(3251,"Control visibility mutation during rendering unsupported");
             for (auto& definition:preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 if (key=="tabstop" && (qobject_cast<QLabel*>(widget) || definition.type=="Page")) throw linaccess::VbaRuntimeError(438,"Control has no tab properties");
-                if (key=="locked" && definition.type!="TextBox" && !dynamic_cast<AccessListBox*>(widget) && !(preview.layout_.kind==linaccess::AccessDocumentKind::Form && qobject_cast<QComboBox*>(widget))) throw linaccess::VbaRuntimeError(3251,"Locked adapter is not implemented for this control");
+                if (key=="locked" && definition.type!="TextBox" && !dynamic_cast<AccessListBox*>(widget) &&
+                        !(preview.layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormLockableControl(definition.type,definition.optionGroupIndex) &&
+                          (qobject_cast<QComboBox*>(widget) || qobject_cast<QAbstractButton*>(widget) || qobject_cast<QGroupBox*>(widget)))) throw linaccess::VbaRuntimeError(3251,"Locked adapter is not implemented for this control");
                 if (key=="visible") definition.visible=scalar.truthy();
                 if (key=="enabled") definition.enabled=scalar.truthy();
                 if (key=="locked") {
                     if(auto* combo=qobject_cast<QComboBox*>(widget); combo && (combo->view()->isVisible() || preview.pendingControls_.contains(definition.name)))
                         throw linaccess::VbaRuntimeError(3251,"Changing Locked requires a stable combo without a pending edit");
+                    if((definition.type=="CheckBox" || definition.type=="OptionButton" || definition.type=="OptionGroup") && preview.pendingControls_.contains(definition.name))
+                        throw linaccess::VbaRuntimeError(3251,"Changing Locked requires a stable choice control without a pending edit");
                     definition.locked=scalar.truthy();
                 }
                 if (key=="tabstop") definition.tabStop=scalar.truthy();

@@ -58,6 +58,7 @@ import pathlib,re,sys
 for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     line=line.strip()
     if re.fullmatch(r'Original DefaultValue metadata retained: [0-9]+; unbound literal initializations: [0-9]+; unsupported control adapters: [0-9]+',line):print(line)
+    if re.fullmatch(r'Original Locked metadata retained: forms=[0-9]+; textboxes=[0-9]+; subforms=[0-9]+; other=[0-9]+',line):print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY_DEFAULTS

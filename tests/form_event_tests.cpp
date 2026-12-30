@@ -33,6 +33,8 @@
 #include <QSqlQuery>
 #include <QTest>
 #include <QMouseEvent>
+#include <QStyle>
+#include <QStyleOptionButton>
 #include <QTemporaryDir>
 #include <QMessageBox>
 #include <QTimer>
@@ -626,7 +628,122 @@ void testNativeLockedLists() {
     assert(reopened.close());
 }
 
+void testNativeLockedChoices() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-locked-choices");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE choice_lock_rows(id INTEGER PRIMARY KEY,flag BOOLEAN,category INTEGER)"));
+    assert(sql.exec("INSERT INTO choice_lock_rows VALUES(1,0,1),(2,1,2)"));
+    assert(sql.exec("CREATE TABLE lock_trace(event TEXT)"));sql.finish();
+    QJsonArray controls{
+        QJsonObject{{"type","CheckBox"},{"name","FlagChoice"},{"caption","Flag"},{"control_source","flag"},{"left",240},{"top",700},{"width",2200},{"height",300},{"default_value","True"}},
+        QJsonObject{{"type","OptionGroup"},{"name","CategoryChoice"},{"control_source","category"},{"left",240},{"top",1150},{"width",2600},{"height",1200},{"default_value","2"},
+            {"options",QJsonArray{QJsonObject{{"name","FirstOption"},{"caption","First"},{"value",1}},QJsonObject{{"name","SecondOption"},{"caption","Second"},{"value",2}}}}}
+    };
+    QTimer::singleShot(0,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor);
+        auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");auto* locked=editor->findChild<QCheckBox*>("native-form-control-locked");
+        assert(grid&&locked&&grid->rowCount()==2);
+        for(int row=0;row<2;++row){grid->setCurrentCell(row,1);assert(locked->isEnabled()&&!locked->isChecked());locked->setChecked(true);}
+        auto* buttons=editor->findChild<QDialogButtonBox*>(QString(),Qt::FindDirectChildrenOnly);assert(buttons);buttons->button(QDialogButtonBox::Ok)->click();
+    });
+    assert(editNativeFormControls(nullptr,controls,QStringList{"id"},QStringList{"id","flag","category"},"Locked choices"));
+    for(const auto& item:controls)assert(item.toObject().value("locked").toBool());
+    const QString code=R"VBA(Private Sub FlagChoice_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO lock_trace VALUES('flag-before')"
+End Sub
+Private Sub FlagChoice_AfterUpdate()
+CurrentDb.Execute "INSERT INTO lock_trace VALUES('flag-after')"
+End Sub
+Private Sub CategoryChoice_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO lock_trace VALUES('category-before')"
+End Sub
+Private Sub CategoryChoice_AfterUpdate()
+CurrentDb.Execute "INSERT INTO lock_trace VALUES('category-after')"
+End Sub
+Sub EnableChoices()
+Me.FlagChoice.Locked=False
+Me.CategoryChoice.Locked=False
+End Sub
+Sub DisableChoices()
+Me.FlagChoice.Locked=True
+Me.CategoryChoice.Locked=True
+End Sub
+)VBA";
+    const auto stored=nativeStoredForm("Locked choices",{{"table","choice_lock_rows"},{"fields",QJsonArray{"id"}},{"controls",controls},{"vba",code}},db);
+    const auto layout=parseAccessFormLayout(QString::fromUtf8(stored.layout));int count=0;
+    for(const auto& item:layout.controls)if(item.name=="FlagChoice"||item.name=="CategoryChoice"){assert(item.locked);++count;}assert(count==2);
+    AccessFormPreview preview(stored.name,stored.layout,stored.code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview),flag=root->objectMember("FlagChoice",{}).object,group=root->objectMember("CategoryChoice",{}).object;
+    auto* check=preview.findChild<QCheckBox*>("access-control-FlagChoice");auto* first=preview.findChild<QRadioButton*>("access-control-FirstOption");auto* second=preview.findChild<QRadioButton*>("access-control-SecondOption");
+    assert(check&&first&&second&&check->isEnabled()&&first->isEnabled()&&second->isEnabled());
+    const auto physical=[&](int id,bool selected,int option){sql.prepare("SELECT flag,category FROM choice_lock_rows WHERE id=?");sql.addBindValue(id);assert(sql.exec()&&sql.next()&&sql.value(0).toBool()==selected&&sql.value(1).toInt()==option);sql.finish();};
+    const auto trace=[&](int expected){assert(sql.exec("SELECT count(*) FROM lock_trace")&&sql.next()&&sql.value(0).toInt()==expected);sql.finish();};
+    const auto rejected=[&](auto action,int expected){int result=0;try{action();}catch(const VbaRuntimeError& error){result=error.number;}assert(result==expected);};
+    const auto click=[&](QAbstractButton* b){QStyleOptionButton style;style.initFrom(b);auto rect=b->style()->subElementRect(qobject_cast<QRadioButton*>(b)?QStyle::SE_RadioButtonIndicator:QStyle::SE_CheckBoxIndicator,&style,b);QTest::mouseClick(b,Qt::LeftButton,Qt::NoModifier,rect.center());QApplication::processEvents();};
+    assert(flag->member("Locked",{}).truthy()&&group->member("Locked",{}).truthy()&&!check->isChecked()&&first->isChecked()&&!second->isChecked());
+    flag->member("SetFocus",{});assert(check->hasFocus());click(check);QTest::keyClick(check,Qt::Key_Space);
+    click(second);QTest::keyClick(second,Qt::Key_Space);first->setFocus();
+    for(auto key:{Qt::Key_Right,Qt::Key_Down,Qt::Key_Left,Qt::Key_Up})QTest::keyClick(first,key);
+    assert(!check->isChecked()&&first->isChecked()&&!second->isChecked()&&!flag->member("Value",{}).truthy()&&group->member("Value",{}).asNumber()==1&&!preview.hasUnsavedChanges());physical(1,false,1);trace(0);
+    rejected([&]{flag->assign("Locked",VbaValue{});},94);
+    rejected([&]{root->objectMember("FirstOption",{}).object->assign("Locked",VbaValue::logical(true));},3251);
+    // Programmatic writes are allowed through the regular writable-source path.
+    flag->assign("Value",VbaValue::logical(true));group->assign("Value",VbaValue::integer(2));
+    assert(check->isChecked()&&second->isChecked()&&!first->isChecked()&&preview.hasUnsavedChanges());physical(1,false,1);
+    root->assign("Dirty",VbaValue::logical(false));physical(1,true,2);trace(0);
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(selector);selector->setCurrentIndex(0);
+    assert(flag->member("Locked",{}).truthy()&&group->member("Locked",{}).truthy()&&check->isChecked()&&second->isChecked()&&!preview.hasUnsavedChanges());
+    assert(sql.exec("SELECT count(*) FROM choice_lock_rows")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+    selector->setCurrentIndex(2);assert(check->isChecked()&&second->isChecked());
+    std::vector<VbaValue> args;assert(preview.executeProcedure("EnableChoices",args).status==VbaExecutionStatus::Completed);
+    assert(!flag->member("Locked",{}).truthy()&&!group->member("Locked",{}).truthy());
+    click(check);click(first);assert(!check->isChecked()&&first->isChecked()&&!second->isChecked()&&preview.hasUnsavedChanges());
+    root->assign("Dirty",VbaValue::logical(false));physical(2,false,1);trace(4);
+    assert(preview.executeProcedure("DisableChoices",args).status==VbaExecutionStatus::Completed);
+    click(check);click(second);assert(!check->isChecked()&&first->isChecked()&&!preview.hasUnsavedChanges());physical(2,false,1);trace(4);
+    assert(preview.close());
+    AccessFormPreview reopened(stored.name,stored.layout,stored.code,db);reopened.show();QApplication::setActiveWindow(&reopened);QApplication::processEvents();
+    auto again=makePreviewFormObject(reopened);assert(again->objectMember("FlagChoice",{}).object->member("Locked",{}).truthy()&&again->objectMember("CategoryChoice",{}).object->member("Locked",{}).truthy());
+    assert(again->item("FlagChoice").truthy()&&again->item("CategoryChoice").asNumber()==2);assert(reopened.close());
+    // Default-control templates are not instantiated. Each supported
+    // native input type inherits Locked, with an explicit instance override.
+    for(const auto* type:{"TextBox","CheckBox","ComboBox","ListBox","OptionButton","OptionGroup"}) {
+        const auto definition=QString("Begin Form\nBegin %1\nLocked =NotDefault\nEnd\nBegin Section\nBegin %1\nName =\"Inherited\"\nEnd\nBegin %1\nName =\"Override\"\nLocked =0\nEnd\nEnd\nEnd").arg(type);
+        const auto parsed=parseAccessFormLayout(definition);
+        assert(parsed.controls.size()==2&&parsed.controls[0].name=="Inherited"&&parsed.controls[0].locked&&!parsed.controls[1].locked);
+    }
+    const auto memberTemplate=parseAccessFormLayout(QStringLiteral(
+        "Begin Form\nBegin OptionButton\nLocked =NotDefault\nEnd\nBegin OptionGroup\nLocked =NotDefault\nEnd\n"
+        "Begin Section\nBegin OptionGroup\nName =\"Parent\"\nBegin\nBegin OptionButton\nName =\"Child\"\nOptionValue =1\nEnd\nEnd\nEnd\nEnd\nEnd"));
+    assert(memberTemplate.controls.size()==2&&memberTemplate.controls[0].locked&&memberTemplate.controls[1].optionGroupIndex==0&&!memberTemplate.controls[1].locked);
+    // An imported standalone option button is a Boolean choice, not a
+    // radio group member. Inherit Locked from the original template.
+    const QByteArray imported=R"FORM(Begin Form
+RecordSource ="choice_lock_rows"
+Begin OptionButton
+Locked =NotDefault
+End
+Begin Section
+Begin OptionButton
+Name ="Standalone"
+ControlSource ="flag"
+Width =2200
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview importedForm("Imported standalone",imported,{},db);importedForm.show();QApplication::setActiveWindow(&importedForm);QApplication::processEvents();
+    auto importedRoot=makePreviewFormObject(importedForm),option=importedRoot->objectMember("Standalone",{}).object;
+    auto* optionWidget=importedForm.findChild<QCheckBox*>("access-control-Standalone");
+    assert(optionWidget&&optionWidget->isChecked()&&option->member("Locked",{}).truthy());
+    click(optionWidget);QTest::keyClick(optionWidget,Qt::Key_Space);assert(optionWidget->isChecked()&&!importedForm.hasUnsavedChanges());physical(1,true,2);
+    option->assign("Locked",VbaValue::logical(false));click(optionWidget);assert(!optionWidget->isChecked()&&importedForm.hasUnsavedChanges());
+    importedRoot->assign("Dirty",VbaValue::logical(false));physical(1,false,2);assert(importedForm.close());
+}
+
 void testFormEvents() {
+    testNativeLockedChoices();
     testNativeLockedLists();
     testNativeComboAutoExpand();
     testNativeCancellableControlExit();
@@ -1796,7 +1913,10 @@ End
 End
 )FORM");
     assert(!defaults.allowAdditions && !defaults.allowDeletions && defaults.modal && defaults.keyPreview && defaults.filterOnLoad);
-    assert(defaults.controls.size()==1 && defaults.controls[0].visible && !defaults.controls[0].locked);
+    // The unnamed template still never creates an extra control. Locked
+    // now inherits its supported template state; the unrelated Visible
+    // template behavior is unchanged by this package.
+    assert(defaults.controls.size()==1 && defaults.controls[0].visible && defaults.controls[0].locked);
     auto db=QSqlDatabase::addDatabase("QSQLITE","imported-control-states"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery sql(db); assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,value TEXT)")); assert(sql.exec("INSERT INTO records VALUES(1,'alpha'),(2,'beta')"));
     const QByteArray layout=R"FORM(Begin Form
@@ -4000,12 +4120,18 @@ void testOriginalTextAlignment(const QDir& directory,const QJsonArray& objects) 
 void testOriginalControlDefaults(const QDir& directory,const QJsonArray& objects) {
     using linaccess::VbaValue;
     auto db=QSqlDatabase::addDatabase("QSQLITE","original-control-defaults-empty"); db.setDatabaseName(":memory:"); assert(db.open());
-    int retained=0,unbound=0,unsupported=0;
+    int retained=0,unbound=0,unsupported=0,formCount=0,lockedText=0,lockedSubform=0,otherLocked=0;
     for(const auto& entry:objects) {
         const auto artifact=entry.toObject(); if(artifact["kind"]!="form") continue;
         QFile input(directory.filePath(artifact["file"].toString())); assert(input.open(QIODevice::ReadOnly)); const auto bytes=input.readAll();
         assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
         const auto layout=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(bytes));
+        ++formCount;
+        for(const auto& control:layout.controls)if(control.locked) {
+            if(control.type=="TextBox")++lockedText;
+            else if(control.type=="Subform")++lockedSubform;
+            else ++otherLocked;
+        }
         if(std::none_of(layout.controls.begin(),layout.controls.end(),[](const auto& control) { return !control.defaultValue.isEmpty(); })) continue;
         AccessFormPreview form(artifact["name"].toString(),bytes,{},db); auto root=makePreviewFormObject(form);
         for(const auto& control:layout.controls) {
@@ -4028,5 +4154,9 @@ void testOriginalControlDefaults(const QDir& directory,const QJsonArray& objects
         assert(!form.hasUnsavedChanges() && form.close());
     }
     assert(retained>0 && unbound>0);
+    // Exact Kassa source: 47 explicitly locked textboxes and one locked
+    // subform; template inheritance must not manufacture additional locks.
+    assert(formCount==47&&lockedText==47&&lockedSubform==1&&otherLocked==0);
+    std::cout<<"Original Locked metadata retained: forms="<<formCount<<"; textboxes="<<lockedText<<"; subforms="<<lockedSubform<<"; other="<<otherLocked<<"\n";
     std::cout<<"Original DefaultValue metadata retained: "<<retained<<"; unbound literal initializations: "<<unbound<<"; unsupported control adapters: "<<unsupported<<"\n";
 }

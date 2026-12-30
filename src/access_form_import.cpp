@@ -1,4 +1,5 @@
 #include "access_form_import.hpp"
+#include "native_control_lock.hpp"
 #include <stdexcept>
 #include <limits>
 
@@ -132,7 +133,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,int> templateRunningSum;
     QHash<QString,int> templateDisplayWhen;
     QHash<QString,int> templateMultiSelect;
-    QHash<QString,bool> templateColumnHeads,templateLimitToList,templateAutoExpand;
+    QHash<QString,bool> templateColumnHeads,templateLimitToList,templateAutoExpand,templateLocked;
     QHash<QString,int> templateListRows,templateListWidths;
     QHash<QString,bool> templateDefaultButtons;
     QHash<QString,bool> templateCancelButtons;
@@ -214,6 +215,8 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 item.runningSum=templateRunningSum.value(type,0);
                 for (auto it=stack.crbegin();it!=stack.crend();++it)
                     if (it->type=="OptionGroup" && it->control>=0) { item.optionGroupIndex=it->control; break; }
+                if(form.kind==AccessDocumentKind::Form && nativeFormLockableControl(type,item.optionGroupIndex))
+                    item.locked=templateLocked.value(type,false);
                 if (type=="Label")
                     for (auto it=stack.crbegin();it!=stack.crend();++it)
                         if (it->control>=0) { item.attachedControlIndex=it->control; break; }
@@ -387,6 +390,10 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             const auto setting=accessBoolean(value,true);
             if(current.controlTemplate)templateAutoExpand[current.type]=setting;
             else form.controls[current.control].autoExpand=setting;
+            continue;
+        }
+        if(key=="Locked" && current.controlTemplate && form.kind==AccessDocumentKind::Form && nativeFormLockableType(current.type)) {
+            templateLocked[current.type]=accessBoolean(value,false);
             continue;
         }
         if(key=="LimitToList" && (current.controlTemplate || current.control>=0)) {

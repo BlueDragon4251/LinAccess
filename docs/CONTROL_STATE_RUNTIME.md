@@ -15,7 +15,7 @@ check (2110), including the legacy direct statement path.
 
 TextBox Locked maps to QLineEdit read-only state while keeping focus/selection.
 VBA Value assignments remain possible on writable sources and follow normal
-SQL save rules. Native ordinary Form ComboBoxes and ListBoxes now also retain
+SQL save rules. Native ordinary Form ComboBoxes, ListBoxes, CheckBoxes, standalone imported OptionButtons, and OptionGroups now also retain
 the actual control when explicitly authored or imported as Locked, rather than
 rendering a diagnostic placeholder. Other unsupported Locked kinds remain
 explicit diagnostics (3251).
@@ -58,7 +58,7 @@ Windows OCX activation/persistence has not been compared with an Access oracle.
 This is not full Access keyboard or visual parity. General nested/page cycle behavior (bounded flat Cycle is now implemented in
 FORM_CYCLE_RUNTIME.md), mouse focus validation, Enter/Shift-Enter behavior,
 label access keys, container/subform tab scopes, disabling a focused control,
-remaining Locked kinds, default-property inheritance and exact Windows focus/rendering
+remaining Locked kinds, other default-property inheritance and exact Windows focus/rendering
 traces remain open. Qt rendering is not an Access 2003 pixel reference.
 
 References: [TabIndex](https://learn.microsoft.com/en-us/office/vba/api/access.textbox.tabindex),
@@ -86,5 +86,33 @@ A native designer interaction and actual SQL-backed form regression exercise
 both list kinds, rejected keyboard and mouse edits, focus, programmatic
 updates, navigation, unlock and actual user edits, undo and reopening.
 Exact Access 11 popup/focus/event behavior for locked controls, dynamic lock
-during active validation, inherited default-template Locked and report-specific
-behavior are not claimed.
+during active validation and report-specific behavior are not claimed.
+
+## Locked Boolean controls and option groups
+
+Native form authoring and the runtime now share the supported control-type
+policy for CheckBox and OptionGroup Locked. Imported standalone OptionButtons
+also use their native Boolean input path. An explicitly locked group retains
+its real radio-button controls and selected value instead of a placeholder.
+The group-level read-only state applies to its members; unsupported independent
+member locks are not presented as implemented. The native read-only button
+adapter suppresses arrow-key selection as well as value changes by mouse or
+Space, because Qt exclusive-button focus movement could otherwise select a
+different option. Tab navigation, Enabled and protected data are separate.
+Programmatic Value assignment follows normal writable-source checks. A stable
+choice control can be locked/unlocked through VBA; pending validation is not
+silently discarded. Saved defaults apply on the clean new record without
+automatically inserting it.
+
+A real native designer and SQL-backed form test covers the stored Locked
+flags, default values, keyboard and mouse rejection, unchanged data and update
+events, permitted programmatic writes, runtime VBA unlock/relock, actual user
+edits, navigation and reopened design. A separate imported standalone option
+inherits the original NotDefault representation and verifies unchanged data then
+a genuine unlocked edit. For the six supported ordinary form control kinds,
+Locked is now read from the unnamed type template, while an explicit instance
+setting overrides it. No independent group-member lock is inherited. Native
+metadata tests exercise each type; real imported standalone input verifies the
+behavior. These paths preserve the prior event policy; full Access 11 focus/click
+timing, independently locked group members, ToggleButton and other unsupported
+control kinds remain outside the verified scope.

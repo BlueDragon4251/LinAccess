@@ -1,3 +1,4 @@
+#include "native_control_lock.hpp"
 #include "vba_project_types.hpp"
 #include "native_class_catalog.hpp"
 #include "vba_array.hpp"
@@ -419,6 +420,15 @@ public:
     NativeMouseHandler mouse;
 protected:
     void nextCheckState() override { if (!this->property("la_access_input_readonly").toBool()) Button::nextCheckState(); }
+    void keyPressEvent(QKeyEvent* event) override {
+        // Qt's exclusive radio-button arrow handling can select another
+        // button without going through this button's nextCheckState.
+        if(this->isCheckable() && this->property("la_access_input_readonly").toBool() &&
+           (event->key()==Qt::Key_Left || event->key()==Qt::Key_Right || event->key()==Qt::Key_Up || event->key()==Qt::Key_Down)) {
+            event->accept();return;
+        }
+        Button::keyPressEvent(event);
+    }
     void mousePressEvent(QMouseEvent* event) override {
         const QPointer<Button> alive(this); const auto callback=mouse; const bool doublePress=doublePress_;
         Button::mousePressEvent(event);
@@ -2602,7 +2612,7 @@ void AccessFormPreview::activateDocument() {
 }
 
 bool AccessFormPreview::supportsControlFont(const linaccess::AccessVisualControl& control) {
-    return !(control.locked && control.type!="TextBox" && control.type!="ListBox" && control.type!="ComboBox") &&
+    return (!control.locked || linaccess::nativeFormLockableControl(control.type,control.optionGroupIndex)) &&
         (control.type=="TextBox" || control.type=="Label" || control.type=="CommandButton"
          || control.type=="ComboBox" || control.type=="ListBox" || control.type=="CheckBox"
          || control.type=="OptionButton" || control.type=="ToggleButton");
@@ -2726,7 +2736,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if(!binding.isEmpty())(void)runControlBinding(name,"Change",binding);
             });
         } else if (control.locked && control.type!="TextBox" &&
-                   !(layout_.kind==linaccess::AccessDocumentKind::Form && (control.type=="ComboBox" || control.type=="ListBox"))) {
+                   !(layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormLockableControl(control.type,control.optionGroupIndex))) {
             auto* unavailable=new QLabel("Steuerelement-Sperre nicht unterstützt (3251)",canvas); unavailable->setWordWrap(true); widget=unavailable;
             if (control.type=="Subform") subformErrors_.insert(control.name.toCaseFolded(),3251);
         } else if (control.type=="OptionGroup") {
@@ -3252,7 +3262,7 @@ void AccessFormPreview::dispatchControlFocusTransition(QWidget* oldWidget,QWidge
 }
 
 bool AccessFormPreview::supportsControlDefault(const linaccess::AccessVisualControl& control) {
-    return control.optionGroupIndex<0 && !control.multiSelect && !(control.locked && control.type!="TextBox" && control.type!="ListBox" && control.type!="ComboBox") &&
+    return control.optionGroupIndex<0 && !control.multiSelect && (!control.locked || linaccess::nativeFormLockableControl(control.type,control.optionGroupIndex)) &&
         (control.type=="TextBox" || control.type=="ComboBox" || control.type=="ListBox" || control.type=="CheckBox" || control.type=="OptionButton" || control.type=="OptionGroup");
 }
 void AccessFormPreview::initializeControlDefaults(bool unbound) {
