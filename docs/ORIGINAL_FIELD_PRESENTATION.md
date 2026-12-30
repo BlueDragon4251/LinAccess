@@ -165,3 +165,22 @@ ComboBox, types a displayed caption and saves the real bound numeric key.
 A separate main-window designer test verifies the persisted snapshot from
 the actual + Formular save path. These tests are in addition to the
 datasheet and native field designer coverage.
+
+## Explicit form designer control type
+
+The generated bound field's Feldeigenschaften dialog now offers three
+choices: preserve the existing control (automatic inheritance only for a
+newly selected field), use a TextBox, or freshly copy the supported lookup
+from the table. The choice is a designer draft action, included in the
+draft undo/redo history and consumed on save; the actual saved control is
+the resulting field_lookups snapshot or its absence. An ordinary save
+cannot silently refresh an existing snapshot. Explicit refresh refuses an
+unsupported or missing lookup, and cannot be combined with a Password
+input mask. The visual designer shows the resulting ComboBox or TextBox.
+
+The native form test checks old snapshot preservation versus explicit
+removal and recopy of a changed lookup, missing-source/password/unknown
+field refusal, then real bound ComboBox entry and physical save. The
+main-window GUI test edits a previously created form via its Design
+context menu, chooses an ordinary TextBox and subsequently refreshes
+the lookup from the changed table configuration.

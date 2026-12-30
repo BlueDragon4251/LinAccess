@@ -5731,6 +5731,35 @@ void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
     const auto stored=nativeStoredForm("Inherited lookup wizard",definition,db);
     const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored.layout));bool found=false;
     for(const auto& item:parsed.controls)if(item.name=="Choice"){assert(item.type=="ComboBox"&&item.boundColumn==1);found=true;}assert(found);
+    // Actual design context menu: replace that saved ComboBox with a
+    // TextBox, then explicitly copy a changed table lookup once.
+    const auto changeMode=[&](const QString& mode) {
+        auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);
+        QTreeWidgetItem* entry=nullptr;for(QTreeWidgetItemIterator it(explorer);*it;++it)if((*it)->data(0,Qt::UserRole).toString()=="form"&&(*it)->text(0)=="Inherited lookup wizard"){entry=*it;break;}
+        assert(entry);explorer->setCurrentItem(entry);explorer->scrollToItem(entry);const auto position=explorer->visualItemRect(entry).center();
+        QTimer::singleShot(0,&window,[&]{
+            auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());assert(menu&&menu->objectName()=="native-explorer-context");
+            auto* design=menu->findChild<QAction*>("navigator-design");assert(design);
+            QTimer::singleShot(0,&window,[&]{
+                auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-form-designer");
+                QTimer::singleShot(0,editor,[&]{
+                    auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-document-field-dialog");
+                    auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");int row=-1;
+                    for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="Choice")row=i;
+                    assert(row>=0&&grid->columnCount()==9);auto* lookup=qobject_cast<QComboBox*>(grid->cellWidget(row,8));assert(lookup&&lookup->findData(mode)>=0);
+                    lookup->setCurrentIndex(lookup->findData(mode));dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok)->click();
+                });editor->findChild<QPushButton*>("native-form-field-properties")->click();
+                editor->findChild<QPushButton*>("native-form-save")->click();
+            });menu->setActiveAction(design);QTest::keyClick(menu,Qt::Key_Return);
+        });
+        assert(QMetaObject::invokeMethod(explorer,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,position)));
+        QSqlQuery read(db);assert(read.exec("SELECT definition FROM _la_objects WHERE kind='form' AND name='Inherited lookup wizard'")&&read.next());
+        const auto result=QJsonDocument::fromJson(read.value(0).toByteArray()).object();read.finish();return result;
+    };
+    const auto plain=changeMode("text");assert(!plain.contains("field_lookups"));
+    auto changed=config;changed.insert("rowsource","SELECT ID,Label FROM WizardLookupOptions ORDER BY ID DESC");
+    updateNativeFieldLookup(db,"WizardLookupRows","Choice",changed);
+    const auto refreshed=changeMode("inherit");assert(refreshed.value("field_lookups").toObject().value("choice").toObject()==changed);
 }
 
 int main(int argc,char** argv) {

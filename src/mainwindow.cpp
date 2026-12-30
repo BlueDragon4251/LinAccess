@@ -327,7 +327,7 @@ DocumentFieldShape documentFieldShape(QSqlDatabase db,const QString& source) {
     QSet<QString> names;for(const auto& column:result.columns) {if(column.isEmpty() || names.contains(column.toCaseFolded())) throw linaccess::VbaRuntimeError(5,"Mehrdeutige Feldnamen.");names.insert(column.toCaseFolded());}
     return result;
 }
-struct DocumentFieldRow {QString name,type,caption;std::optional<QString> format;QJsonObject options;};
+struct DocumentFieldRow {QString name,type,caption;std::optional<QString> format;QJsonObject options;QString lookupMode;};
 void checkNewDocumentFormat(const QString& mask,const QString& type) {
     if(mask.isEmpty()) return;
     if(mask.toUtf8().size()>1024 || !mask.isValidUtf16() || mask.contains(QChar::Null) || mask.contains('\n') || mask.contains('\r'))
@@ -344,13 +344,13 @@ void checkNewDocumentFormat(const QString& mask,const QString& type) {
 }
 std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const QList<DocumentFieldRow>& initial,bool form) {
     if(initial.isEmpty() || initial.size()>255) throw linaccess::VbaRuntimeError(5,"Keine unterstützten Felder ausgewählt.");
-    QDialog dialog(owner);dialog.setObjectName("native-document-field-dialog");dialog.setWindowTitle("Feldeigenschaften");dialog.resize(form?900:840,440);
+    QDialog dialog(owner);dialog.setObjectName("native-document-field-dialog");dialog.setWindowTitle("Feldeigenschaften");dialog.resize(form?1050:840,440);
     auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel(form?
-        "Beschriftung und Format ändern nur die Darstellung. Sperren und Tabstopp steuern die Bedienung; Passwortmaske verdeckt Zeichen, verschlüsselt aber keine Daten.":
+        "Beschriftung und Format ändern nur die Darstellung. Sperren und Tabstopp steuern die Bedienung; Passwortmaske verdeckt Zeichen, verschlüsselt aber keine Daten. Nachschlagen: bestehendes Feld beibehalten, Textfeld wählen oder erneut aus der Tabelle übernehmen.":
         "Beschriftung und Format gelten für den Bericht, nicht für die Quelldaten. Gleiche aufeinanderfolgende Werte können ausgeblendet werden.",&dialog);
     help->setWordWrap(true);layout->addWidget(help);
-    auto* grid=new QTableWidget(initial.size(),form?8:6,&dialog);grid->setObjectName("native-document-fields-grid");
-    QStringList headers{"Feld","Typ","Beschriftung","Format"};if(form) headers<< "Gesperrt"<<"Aktiviert"<<"Tabstopp"<<"Passwortmaske";else headers<<"Wiederholungen ausblenden"<<"Drucksichtbarkeit";grid->setHorizontalHeaderLabels(headers);
+    auto* grid=new QTableWidget(initial.size(),form?9:6,&dialog);grid->setObjectName("native-document-fields-grid");
+    QStringList headers{"Feld","Typ","Beschriftung","Format"};if(form) headers<< "Gesperrt"<<"Aktiviert"<<"Tabstopp"<<"Passwortmaske"<<"Nachschlagen";else headers<<"Wiederholungen ausblenden"<<"Drucksichtbarkeit";grid->setHorizontalHeaderLabels(headers);
     grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);grid->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);grid->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);
     for(int row=0;row<initial.size();++row) {
         const auto item=initial[row];for(int c=0;c<4;++c) {
@@ -360,6 +360,12 @@ std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const Q
         if(form) {
             const QList<bool> checked{item.options.value("locked").toBool(false),item.options.value("enabled").toBool(true),item.options.value("tab_stop").toBool(true),item.options.value("input_mask").toString()=="Password"};
             for(int c=4;c<8;++c) {auto* box=new QCheckBox(grid);box->setAccessibleName(headers[c]);box->setChecked(checked[c-4]);grid->setCellWidget(row,c,box);}
+            auto* lookup=new QComboBox(grid);lookup->setAccessibleName(headers[8]);lookup->setObjectName("native-form-lookup-mode");
+            lookup->addItem("Beibehalten / automatisch",QString{});
+            lookup->addItem("Textfeld",QString("text"));
+            lookup->addItem("Nachschlagefeld neu übernehmen",QString("inherit"));
+            lookup->setCurrentIndex(qMax(0,lookup->findData(item.lookupMode)));grid->setCellWidget(row,8,lookup);
+
         }else{
             auto* box=new QCheckBox(grid);box->setAccessibleName(headers[4]);box->setChecked(item.options.value("hide_duplicates").toBool());grid->setCellWidget(row,4,box);
             auto* display=new QComboBox(grid);display->setAccessibleName(headers[5]);display->addItem("Immer",0);display->addItem("Nur Druck",1);display->addItem("Nur Bildschirm",2);
@@ -384,6 +390,8 @@ std::optional<QList<DocumentFieldRow>> editDocumentFields(QWidget* owner,const Q
                 if(checked(4))options.insert("locked",true);if(!checked(5))options.insert("enabled",false);if(!checked(6))options.insert("tab_stop",false);
                 if(checked(7)) {if(!format.isEmpty()) throw linaccess::VbaRuntimeError(3251,"Passwortmaske und Format können nicht kombiniert werden.");options.insert("input_mask","Password");}
                 field.options=options;
+                field.lookupMode=qobject_cast<QComboBox*>(grid->cellWidget(row,8))->currentData().toString();
+                if(checked(7)&&field.lookupMode=="inherit")throw linaccess::VbaRuntimeError(3251,"Passwortmaske und Nachschlagefeld können nicht kombiniert werden.");
             }else{field.options=QJsonObject{};if(qobject_cast<QCheckBox*>(grid->cellWidget(row,4))->isChecked())field.options.insert("hide_duplicates",true);
                 const int mode=qobject_cast<QComboBox*>(grid->cellWidget(row,5))->currentData().toInt();if(mode<0||mode>2)throw linaccess::VbaRuntimeError(5,"Ungültige Drucksichtbarkeit");if(mode)field.options.insert("display_when",mode);
             }
@@ -3700,6 +3708,15 @@ void MainWindow::editForm(const QString& existingName) {
                 auto* field=fields->item(row);const auto key=field->data(Qt::UserRole).toString();const int ordinal=selected.size();selected.append(key);
                 elements.append({key,field->text(),"TextBox",{},rectangle(field->data(Qt::UserRole+1).toJsonObject(),QRect(2160,240+ordinal*420,3300,300)),QSize(1,1),row,-1});
             }
+            QJsonArray selectedJson;QJsonObject optionDraft,lookupDraft;
+            for(int row=0;row<fields->count();++row)if(fields->item(row)->checkState()==Qt::Checked) {
+                const auto* field=fields->item(row);const auto key=field->data(Qt::UserRole).toString();selectedJson.append(key);
+                const auto options=field->data(Qt::UserRole+4).toJsonObject();if(!options.isEmpty())optionDraft.insert(key.toCaseFolded(),options);
+                const auto mode=field->data(Qt::UserRole+5).toString();if(!mode.isEmpty())lookupDraft.insert(key.toCaseFolded(),mode);
+            }
+            const auto saved=revision->has_value()?QJsonDocument::fromJson((**revision).definition.toUtf8()).object():old;
+            const auto inherited=linaccess::inheritedNativeFormLookups(db_,source->currentText(),selectedJson,saved,optionDraft,lookupDraft);
+            for(auto& element:elements)if(inherited.contains(element.name.toCaseFolded()))element.type="ComboBox";
             const auto schema=source->currentText().isEmpty()?QStringList{}:linaccess::nativeFormSourceColumns(db_,source->currentText());
             (void)linaccess::nativeFormControls(extraControls,selected,schema,{},name->text().trimmed(),db_);
             for(int row=0;row<extraControls.size();++row) {
@@ -3806,7 +3823,7 @@ void MainWindow::editForm(const QString& existingName) {
     });
     connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,visual,hash,checkProject,revision,startView,formOptions] {
         try{checkProject();}catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));return;}
-        QJsonArray chosen; QJsonObject captions,positions,eventBindings,fieldOptions,editedFormats;
+        QJsonArray chosen; QJsonObject captions,positions,eventBindings,fieldOptions,editedFormats,lookupOverrides;
         for(int index=0;index<fields->count();++index) if(fields->item(index)->checkState()==Qt::Checked) {
             const auto field=fields->item(index)->data(Qt::UserRole).toString(); chosen.append(field); captions.insert(field,fields->item(index)->text());
             const auto position=fields->item(index)->data(Qt::UserRole+1).toJsonObject();
@@ -3814,6 +3831,8 @@ void MainWindow::editForm(const QString& existingName) {
             const auto events=fields->item(index)->data(Qt::UserRole+2).toJsonObject();if(!events.isEmpty()) eventBindings.insert(field.toCaseFolded(),events);
             const auto format=fields->item(index)->data(Qt::UserRole+3);if(format.isValid()) editedFormats.insert(field.toCaseFolded(),format.toString());
             const auto options=fields->item(index)->data(Qt::UserRole+4).toJsonObject();if(!options.isEmpty()) fieldOptions.insert(field.toCaseFolded(),options);
+            const auto lookup=fields->item(index)->data(Qt::UserRole+5).toString();if(!lookup.isEmpty())lookupOverrides.insert(field.toCaseFolded(),lookup);
+
         }
         auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
         const bool sameFormatSource=content.value("table").toString()==source->currentText();
@@ -3823,7 +3842,7 @@ void MainWindow::editForm(const QString& existingName) {
         for(const auto& value:chosen) {const auto key=value.toString().toCaseFolded();if(editedFormats.contains(key)) formats.insert(key,editedFormats.value(key));else if(previousFormats.contains(key)) formats.insert(key,previousFormats.value(key));else if(inherited.value(key).format) formats.insert(key,*inherited.value(key).format);}
         content.insert("field_formats",formats);if(fieldOptions.isEmpty()) content.remove("field_options");else content.insert("field_options",fieldOptions);
         try {
-            const auto lookups=linaccess::inheritedNativeFormLookups(db_,source->currentText(),chosen,content,fieldOptions);
+            const auto lookups=linaccess::inheritedNativeFormLookups(db_,source->currentText(),chosen,content,fieldOptions,lookupOverrides);
             if(lookups.isEmpty())content.remove("field_lookups");else content.insert("field_lookups",lookups);
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));return;}
         content.insert("table",source->currentText()); content.insert("fields",chosen);
@@ -3840,6 +3859,10 @@ void MainWindow::editForm(const QString& existingName) {
             (void)linaccess::nativeStoredForm(candidate,content,db_);checkProject();
             if(AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Form,candidate)) throw linaccess::VbaRuntimeError(3251,"Formular zuerst schließen.");
             *revision=linaccess::storeNativeDesign(db_,"form",candidate,content,*revision);
+            // The refresh/disable choice is a one-shot draft action. The
+            // resulting saved snapshot (or absence) is the new form design.
+            {const QSignalBlocker blockFields(fields),blockModel(fields->model());
+                for(int row=0;row<fields->count();++row)fields->item(row)->setData(Qt::UserRole+5,QVariant{});}
             name->setText((**revision).name);name->setReadOnly(true);refreshExplorer();
             tagProjectObject(&dialog,this,db_,"form",(**revision).name);completeDesignerSave(dialog,(**revision).name);
             if(history) history->markSaved();
@@ -3856,6 +3879,7 @@ void MainWindow::editForm(const QString& existingName) {
                 {"checked",item->checkState()==Qt::Checked},{"layout",item->data(Qt::UserRole+1).toJsonObject()},
                 {"events",item->data(Qt::UserRole+2).toJsonObject()},{"options",item->data(Qt::UserRole+4).toJsonObject()},{"tooltip",item->toolTip()}};
             if(const auto format=item->data(Qt::UserRole+3);format.isValid())properties.insert("format",format.toString());
+            const auto lookup=item->data(Qt::UserRole+5).toString();if(!lookup.isEmpty())properties.insert("lookup_override",lookup);
             items.append(properties);
         }
         return QJsonObject{{"name",name->text()},{"caption",caption->text()},{"source",source->currentText()},
@@ -3875,6 +3899,7 @@ void MainWindow::editForm(const QString& existingName) {
             entry->setData(Qt::UserRole+2,item.value("events").toObject());entry->setToolTip(item.value("tooltip").toString());
             if(item.value("format").isString())entry->setData(Qt::UserRole+3,item.value("format").toString());
             entry->setData(Qt::UserRole+4,item.value("options").toObject());
+            if(item.value("lookup_override").isString())entry->setData(Qt::UserRole+5,item.value("lookup_override").toString());
             entry->setFlags(entry->flags()|Qt::ItemIsUserCheckable|Qt::ItemIsEditable);entry->setCheckState(item.value("checked").toBool() ? Qt::Checked : Qt::Unchecked);
             if(item.value("field").toString()==current) selection=fields->row(entry);
         }
@@ -3921,7 +3946,7 @@ void MainWindow::editForm(const QString& existingName) {
                 auto* item=fields->item(i);const auto name=item->data(Qt::UserRole).toString();const auto position=shape.columns.indexOf(name);
                 if(position<0) throw linaccess::VbaRuntimeError(3420,"Formularfeld wurde geändert.");
                 const auto format=item->data(Qt::UserRole+3);
-                rows.append({name,shape.types.value(position),item->text(),format.isValid()?std::optional<QString>(format.toString()):std::nullopt,item->data(Qt::UserRole+4).toJsonObject()});
+                rows.append({name,shape.types.value(position),item->text(),format.isValid()?std::optional<QString>(format.toString()):std::nullopt,item->data(Qt::UserRole+4).toJsonObject(),item->data(Qt::UserRole+5).toString()});
             }
             const auto edited=editDocumentFields(&dialog,rows,true);if(!edited)return;
             checkProject();const auto now=documentFieldShape(db_,captured);
@@ -3931,8 +3956,8 @@ void MainWindow::editForm(const QString& existingName) {
             {const QSignalBlocker blockFields(fields),blockModel(fields->model());
                 for(int i=0;i<fields->count();++i) if(fields->item(i)->checkState()==Qt::Checked) {
                     const auto& row=(*edited)[index];const auto& prior=rows[index++];auto* item=fields->item(i);
-                    if(row.caption!=prior.caption || row.format!=prior.format || row.options!=prior.options) {
-                        changed=true;item->setText(row.caption);item->setData(Qt::UserRole+3,row.format?QVariant(*row.format):QVariant{});item->setData(Qt::UserRole+4,row.options);
+                    if(row.caption!=prior.caption || row.format!=prior.format || row.options!=prior.options || row.lookupMode!=prior.lookupMode) {
+                        changed=true;item->setText(row.caption);item->setData(Qt::UserRole+3,row.format?QVariant(*row.format):QVariant{});item->setData(Qt::UserRole+4,row.options);item->setData(Qt::UserRole+5,row.lookupMode.isEmpty()?QVariant{}:QVariant(row.lookupMode));
                     }
                 }
             }

@@ -109,27 +109,37 @@ inline QJsonObject nativeBoundFieldLookups(const QJsonValue& value,const QString
 // Access table Lookup properties are copied when a new bound control is
 // generated. Previously authored controls retain their original snapshot
 // (or their original TextBox) even when the table's design changes.
-inline QJsonObject inheritedNativeFormLookups(QSqlDatabase db,const QString& table,const QJsonArray& selected,const QJsonObject& previous,const QJsonObject& options={}) {
+inline QJsonObject inheritedNativeFormLookups(QSqlDatabase db,const QString& table,const QJsonArray& selected,const QJsonObject& previous,const QJsonObject& options={},const QJsonObject& overrides={}) {
     QJsonObject result;const bool same=previous.value("table").toString().compare(table,Qt::CaseInsensitive)==0;
-    QSet<QString> priorFields; if(same)for(const auto& item:previous.value("fields").toArray())priorFields.insert(item.toString().toCaseFolded());
+    QSet<QString> priorFields,selectedFields;
+    if(same)for(const auto& item:previous.value("fields").toArray())priorFields.insert(item.toString().toCaseFolded());
+    for(const auto& item:selected)selectedFields.insert(item.toString().toCaseFolded());
+    for(auto it=overrides.constBegin();it!=overrides.constEnd();++it) {
+        if(!selectedFields.contains(it.key())||(it.value()!="text"&&it.value()!="inherit"))
+            throw VbaRuntimeError(5,"Invalid bound lookup override");
+    }
     const auto prior= same?previous.value("field_lookups").toObject():QJsonObject{};
     const bool physical=nativeFormLookupPhysicalSource(db,table);
     const auto display=physical?nativeTableFieldDisplayProperties(db,table):QMap<QString,NativeFieldDisplayProperties>{};
     const auto types=physical?sqliteColumnTypes(db,table):QMap<QString,QString>{};
     for(const auto& item:selected) {
-        const auto key=item.toString().toCaseFolded();
-        if(priorFields.contains(key)) {if(prior.contains(key))result.insert(key,prior.value(key));continue;}
-        if(!physical||!options.value(key).toObject().value("input_mask").toString().isEmpty())continue;
-        const auto observed=display.value(key).sourcePresentation;if(!observed||observed->value("displaycontrol")!=111)continue;
+        const auto key=item.toString().toCaseFolded(),mode=overrides.value(key).toString();
+        if(mode=="text")continue;
+        const bool explicitRefresh=mode=="inherit";
+        if(!explicitRefresh&&priorFields.contains(key)) {if(prior.contains(key))result.insert(key,prior.value(key));continue;}
+        const auto fail=[&]{if(explicitRefresh)throw VbaRuntimeError(3251,"Nachschlagefeld kann nicht übernommen werden: "+item.toString().toStdString());};
+        if(!physical||!options.value(key).toObject().value("input_mask").toString().isEmpty()){fail();continue;}
+        const auto observed=display.value(key).sourcePresentation;if(!observed||observed->value("displaycontrol")!=111){fail();continue;}
         QJsonObject configuration;
         for(const auto& property:{"displaycontrol","rowsourcetype","rowsource","boundcolumn","columncount","columnheads","columnwidths","limittolist"})
             if(observed->contains(property))configuration.insert(property,observed->value(property));
+        bool supported=false;
         try{
             (void)checkedNativeLookupPresentation(configuration);
             const auto source=configuration.value("rowsource").toString();
-            if(source.contains(QChar(10))||source.contains(QChar(13)))continue;
-            if(nativeTableLookup(db,configuration,types.value(key)))result.insert(key,configuration);
-        }catch(const std::exception&){/* Unsupported or missing original lookup remains a TextBox. */}
+            if(!source.contains(QChar(10))&&!source.contains(QChar(13)))supported=nativeTableLookup(db,configuration,types.value(key)).has_value();
+        }catch(const std::exception&){/* Unsupported or missing original lookup remains a TextBox unless explicitly requested. */}
+        if(supported)result.insert(key,configuration);else fail();
     }
     return result;
 }

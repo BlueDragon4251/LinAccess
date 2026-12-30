@@ -90,6 +90,16 @@ void testInheritedTableLookupControls() {
     assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,{{"table","LookupFormRows"},{"fields",QJsonArray{"ID"}}})==fresh);
     assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,{},{{"choice",QJsonObject{{"input_mask","Password"}}}}).isEmpty());
     auto definition=old;definition.insert("field_lookups",fresh);
+    const QJsonObject textOverride{{"choice","text"}},refreshOverride{{"choice","inherit"}};
+    assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,definition,{},textOverride).isEmpty());
+    auto textDefinition=definition;textDefinition.remove("field_lookups");
+    auto replacement=lookup;replacement.insert("rowsource","SELECT ID,Label FROM LookupFormOptions ORDER BY ID DESC");
+    updateNativeFieldLookup(db,"LookupFormRows","Choice",replacement);
+    assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,definition)==fresh);
+    assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,textDefinition,{},refreshOverride).value("choice").toObject()==replacement);
+    const auto refuse=[](const auto& operation,int expected){int error=0;try{operation();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+    refuse([&]{(void)inheritedNativeFormLookups(db,"LookupFormRows",fields,textDefinition,{},{{"missing","text"}});},5);
+    refuse([&]{(void)inheritedNativeFormLookups(db,"LookupFormRows",fields,textDefinition,{{"choice",QJsonObject{{"input_mask","Password"}}}},refreshOverride);},3251);
     auto stored=nativeStoredForm("LookupFormNative",definition,db);
     const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored.layout));bool found=false;
     for(const auto& item:parsed.controls)if(item.name=="Choice"){
@@ -98,6 +108,10 @@ void testInheritedTableLookupControls() {
     updateNativeFieldLookup(db,"LookupFormRows","Choice",{});
     assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,definition)==fresh);
     assert(inheritedNativeFormLookups(db,"LookupFormRows",fields,{}).isEmpty());
+    refuse([&]{(void)inheritedNativeFormLookups(db,"LookupFormRows",fields,textDefinition,{},refreshOverride);},3251);
+    const auto textStored=nativeStoredForm("LookupFormText",textDefinition,db);const auto textLayout=parseAccessFormLayout(QString::fromUtf8(textStored.layout));
+    bool plain=false;for(const auto& item:textLayout.controls)if(item.name=="Choice"){assert(item.type=="TextBox");plain=true;}assert(plain);
+
     stored=nativeStoredForm("LookupFormNative",definition,db);
     AccessFormPreview preview("LookupFormNative",stored.layout,stored.code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
     auto* combo=preview.findChild<QComboBox*>("access-control-Choice");auto* save=preview.findChild<QPushButton*>("access-save-record");
