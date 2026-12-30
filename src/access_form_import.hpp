@@ -136,6 +136,7 @@ struct AccessFormLayout {
     bool orderByOnLoad{};
     bool modal{};
     bool popup{};
+    bool autoCenter{};
     bool keyPreview{};
     bool navigationButtons{true};
     bool recordSelectors{true};

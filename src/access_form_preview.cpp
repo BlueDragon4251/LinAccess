@@ -2204,6 +2204,18 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     setWindowTitle((layout_.caption.isEmpty() ? formName_ : layout_.caption) + " — LinAccess");
     setProperty("la_access_tag",layout_.tag);
     resize(950, 720);
+    // Access 2003 AutoCenter is opening geometry, not an ongoing
+    // constraint. Only a known application/project window establishes the
+    // coordinate reference; embedded forms keep their parent's layout.
+    // Apply before original Open/Load/Current code can explicitly move it.
+    if(!embedded && layout_.autoCenter) {
+        for(auto* ancestor=parentWidget();ancestor;ancestor=ancestor->parentWidget()) {
+            if(auto* project=qobject_cast<QMainWindow*>(ancestor)) {
+                const auto center=project->mapToGlobal(project->rect().center());
+                move(center-QPoint(width()/2,height()/2));break;
+            }
+        }
+    }
     auto* outer = new QVBoxLayout(this);
     if (layout_.kind==linaccess::AccessDocumentKind::Report) buildPrintToolbar(outer);
     auto* controls = new QHBoxLayout();

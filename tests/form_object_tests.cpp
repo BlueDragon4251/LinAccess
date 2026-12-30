@@ -502,6 +502,39 @@ void testNativeControlTipAuthoring() {
     assert(tips.value("HintButton")=="Weiter mit \"Änderung\""&&tips.value("HintInput").isEmpty()&&tips.value("HintLabel")=="Beschreibung öffnen");
 }
 
+void testNativeDocumentAutoCenter() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-document-auto-center");db.setDatabaseName(":memory:");assert(db.open());
+    const QByteArray form="Begin Form\nAutoCenter = NotDefault\nWidth =4000\nBegin Section\nHeight =1500\nEnd\nEnd\n";
+    const QByteArray report="Begin Report\nAutoCenter = NotDefault\nWidth =4000\nBegin Section\nHeight =1500\nEnd\nEnd\n";
+    const QByteArray defaultForm="Begin Form\nBegin Section\nHeight =1500\nEnd\nEnd\n";
+    assert(parseAccessFormLayout(QString::fromUtf8(form)).autoCenter);
+    assert(parseAccessFormLayout(QString::fromUtf8(report)).autoCenter);
+    assert(!parseAccessFormLayout(QString::fromUtf8(defaultForm)).autoCenter);
+    QMainWindow project;project.setGeometry(120,80,1200,900);project.show();QApplication::processEvents();
+    for(const auto& [name,source]:std::vector<std::pair<QString,QByteArray>>{{"Center form",form},{"Center report",report}}) {
+        AccessFormPreview preview(name,source,{},db,&project);
+        const auto expected=project.mapToGlobal(project.rect().center())-QPoint(preview.width()/2,preview.height()/2);
+        assert((preview.pos()-expected).manhattanLength()<=4);
+        auto root=makePreviewFormObject(preview);
+        assert(root->objectMember("AutoCenter",{}).truthy());
+        int error=0;try{root->assign("AutoCenter",VbaValue::logical(false));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+        assert(root->member("AutoCenter",{}).truthy());
+        preview.show();QApplication::processEvents();
+        const auto centered=preview.geometry().center();
+        assert((centered-project.mapToGlobal(project.rect().center())).manhattanLength()<=12);
+        // Later movement is not overridden on visibility change.
+        const auto target=preview.pos()+QPoint(32,27);preview.move(target);preview.hide();preview.show();QApplication::processEvents();
+        assert((preview.pos()-target).manhattanLength()<=4);assert(preview.close());
+    }
+    AccessFormPreview defaultPreview("Default center",defaultForm,{},db,&project);
+    assert(!makePreviewFormObject(defaultPreview)->member("AutoCenter",{}).truthy());assert(defaultPreview.close());
+    QWidget parent(&project);parent.setGeometry(30,40,300,200);
+    AccessFormPreview embedded("Embedded center",form,{},db,&parent,true);
+    assert(!embedded.isWindow()&&embedded.pos()==QPoint(0,0));assert(makePreviewFormObject(embedded)->member("AutoCenter",{}).truthy());
+    assert(embedded.close());
+}
+
 void testNativeFormNavigationChrome() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-form-navigation-chrome");db.setDatabaseName(":memory:");assert(db.open());
@@ -672,6 +705,7 @@ void testFormObjects() {
     testNativeBoundControlTips();
     testNativeControlTipAuthoring();
     testNativeControlTips();
+    testNativeDocumentAutoCenter();
     testNativeFormNavigationChrome();
     testPostCloseGlobalForms();
     testRuntimeTextControlSource();
