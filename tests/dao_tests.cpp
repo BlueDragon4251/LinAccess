@@ -3953,6 +3953,51 @@ void testNativeFieldDisplayProperties() {
     field=table->member("Fields",{VbaValue::string("StoredName")}).object;field->assign("Size",VbaValue::longInteger(30));field->assign("Name",VbaValue::string("RenamedField"));table->assign("Name",VbaValue::string("RenamedDisplayRows"));const auto display=linaccess::nativeTableFieldDisplayProperties(db,"RenamedDisplayRows");assert(display.value("renamedfield").caption==QString("VBA Kopf") && display.value("renamedfield").description==QString("VBA Hinweis") && display.value("renamedfield").format==QString("0.0"));
 }
 
+void testNativeDecimalPlacesAuthoring() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-decimal-places");db.setDatabaseName(":memory:");assert(db.open());
+    const auto oldLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto dao=makeDaoDatabase(db);const auto refuse=[](const auto& operation,int expected){int error=0;try{operation();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+    auto table=dao->member("CreateTableDef",{VbaValue::string("PrecisionRows")}).object;
+    auto field=table->member("CreateField",{VbaValue::string("Amount"),VbaValue::integer(7)}).object;
+    auto places=field->member("Properties",{VbaValue::string("DecimalPlaces")}).object;
+    assert(places->member("Type",{}).asNumber()==2&&places->scalarValue().numericType==VbaValue::NumericType::Byte&&places->scalarValue().asNumber()==255);
+    places->assign("Value",VbaValue::integer(3));assert(places->scalarValue().asNumber()==3);
+    refuse([&]{field->assign("Type",VbaValue::integer(10));},3251);
+    refuse([&]{places->assign("Value",VbaValue::numeric(1.5));},5);
+    refuse([&]{places->assign("Value",VbaValue::integer(16));},5);
+    refuse([&]{places->assign("Value",VbaValue{});},94);
+    table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    assert(places->scalarValue().asNumber()==3);
+    const auto execute=[&](const char* sql){dao->member("Execute",{VbaValue::string(sql)});};
+    execute("INSERT INTO PrecisionRows VALUES (12.3456)");
+    updateNativeFieldProperties(db,"PrecisionRows","Amount",{{"Format",VbaValue::string("Fixed")},{"Caption",VbaValue::string("Amount label")}});
+    assert(nativeTableFieldDisplayProperties(db,"PrecisionRows").value("amount").decimalPlaces==3);
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("PrecisionRows")}).object;
+    auto readOnly=rows->member("Fields",{VbaValue::string("Amount")}).object->member("Properties",{VbaValue::string("DecimalPlaces")}).object;
+    assert(readOnly->scalarValue().asNumber()==3);refuse([&]{readOnly->assign("Value",VbaValue::integer(0));},383);
+    {AccessTableModel model(nullptr,db);model.setTable("PrecisionRows");assert(model.select());const auto i=model.index(0,0);assert(i.data().toString()=="12,346"&&i.data(Qt::EditRole).toDouble()==12.3456&&model.clipboardText(i).toDouble()==12.3456);}
+    field->assignIndexedMember("Properties",{VbaValue::string("DecimalPlaces")},VbaValue::integer(0));
+    assert(readOnly->scalarValue().asNumber()==0&&rows->item("Amount").asNumber()==12.3456);
+    refuse([&]{updateNativeFieldProperties(db,"PrecisionRows","Amount",{{"Caption",VbaValue::string("Not stored")},{"DecimalPlaces",VbaValue::integer(16)}});},5);
+    assert(nativeTableFieldDisplayProperties(db,"PrecisionRows").value("amount").caption==QString("Amount label"));
+    {AccessTableModel model(nullptr,db);model.setTable("PrecisionRows");assert(model.select());assert(model.index(0,0).data().toString()=="12");}
+    rows->member("Close",{});refuse([&]{(void)readOnly->scalarValue();},3420);
+    places->assign("Value",VbaValue::integer(255));assert(places->scalarValue().asNumber()==255);
+    {AccessTableModel model(nullptr,db);model.setTable("PrecisionRows");assert(model.select());assert(model.index(0,0).data().toString()=="12,35");}
+    execute("CREATE TABLE OtherPrecision (N LONG, T TEXT(10), C COUNTER CONSTRAINT PrecisionPK PRIMARY KEY)");
+    execute("INSERT INTO OtherPrecision (N,T) VALUES (0,'test')");
+    updateNativeFieldProperties(db,"OtherPrecision","N",{{"DecimalPlaces",VbaValue::byte(1)}});
+    refuse([&]{updateNativeFieldProperties(db,"OtherPrecision","T",{{"DecimalPlaces",VbaValue::byte(1)}});},383);
+    refuse([&]{updateNativeFieldProperties(db,"OtherPrecision","C",{{"DecimalPlaces",VbaValue::byte(1)}});},383);
+    refuse([&]{changeNativeNumericFieldType(db,"OtherPrecision","N",1);},3251);
+    updateNativeFieldProperties(db,"OtherPrecision","N",{{"DecimalPlaces",VbaValue::byte(255)}});
+    changeNativeNumericFieldType(db,"OtherPrecision","N",1);
+    assert(!nativeTableFieldDisplayProperties(db,"OtherPrecision").value("n").decimalPlaces);
+    QLocale::setDefault(oldLocale);
+}
+
 void testNativeLookupAuthoring() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-lookup-authoring");db.setDatabaseName(":memory:");assert(db.open());
@@ -6388,6 +6433,7 @@ int main(int argc, char** argv) {
     testNativeDaoArrays();
     testNativeIntrinsicFieldProperties();
     testNativeFieldDisplayProperties();
+    testNativeDecimalPlacesAuthoring();
     testNativeLookupAuthoring();
     testNativeDateIndexSeek();
     testNativeTableIndexSeek();

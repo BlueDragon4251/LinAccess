@@ -87,10 +87,7 @@ bool AccessTableModel::refreshTypes() {
             if(it.value().description) descriptions_.insert(it.key(),*it.value().description);
             if(it.value().format) formats_.insert(it.key(),*it.value().format);
             if(it.value().nativeOwned) nativeOwnedFields_.insert(it.key());
-            if(it.value().sourcePresentation && checkedDisplay(types_.value(it.key()))) {
-                const auto places=it.value().sourcePresentation->value("decimalplaces");
-                if(places.isDouble()) decimalPlaces_.insert(it.key(),places.toInt(-1));
-            }
+            if(it.value().decimalPlaces && checkedDisplay(types_.value(it.key()))) decimalPlaces_.insert(it.key(),*it.value().decimalPlaces);
             if(it.value().sourcePresentation && it.value().sourcePresentation->value("displaycontrol")==111 &&
                it.value().sourcePresentation->value("limittolist").isBool()) {
                 try {

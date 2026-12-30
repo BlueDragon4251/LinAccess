@@ -5675,9 +5675,9 @@ void testNativeLookupDesigner() {
     auto dao=makeDaoDatabase(db);
     const auto execute=[&](const char* statement){dao->member("Execute",{VbaValue::string(statement)});};
     execute("CREATE TABLE LookupGuiOptions (ID LONG NOT NULL CONSTRAINT OptionPK PRIMARY KEY, Label TEXT(20))");
-    execute("CREATE TABLE LookupGuiRows (ID LONG NOT NULL CONSTRAINT RowPK PRIMARY KEY, Choice LONG)");
+    execute("CREATE TABLE LookupGuiRows (ID LONG NOT NULL CONSTRAINT RowPK PRIMARY KEY, Choice LONG, Amount DOUBLE)");
     execute("INSERT INTO LookupGuiOptions VALUES (10,'Alpha')");execute("INSERT INTO LookupGuiOptions VALUES (20,'Beta')");
-    execute("INSERT INTO LookupGuiRows VALUES (1,10)");
+    execute("INSERT INTO LookupGuiRows VALUES (1,10,12.3456)");
     QWidget parent;bool saved=false;
     QTimer::singleShot(0,&parent,[&]{
         auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog);
@@ -5695,13 +5695,21 @@ void testNativeLookupDesigner() {
         mode->setCurrentIndex(mode->findData(111));type->setCurrentIndex(type->findData("Table/Query"));
         source->setText("SELECT ID,Label FROM LookupGuiOptions ORDER BY ID");cols->setValue(2);widths->setText("0;1440");limit->setChecked(true);assert(save->isEnabled());
         save->click();assert(nativeTableFieldDisplayProperties(db,"LookupGuiRows").value("choice").sourcePresentation.has_value());
+        tabs->setCurrentIndex(1);for(int row=0;row<list->rowCount();++row)if(list->item(row,0)->text()=="Amount")list->setCurrentCell(row,0);
+        auto* places=dialog->findChild<QComboBox*>("native-field-property-decimal-places");auto* format=dialog->findChild<QLineEdit*>("native-field-property-format");
+        assert(places&&places->isEnabled()&&places->currentData()==255&&format&&format->isEnabled());
+        places->setCurrentIndex(places->findData(3));format->setText("Fixed");dialog->findChild<QPushButton*>("native-field-display-save")->click();
+        assert(nativeTableFieldDisplayProperties(db,"LookupGuiRows").value("amount").decimalPlaces==3&&places->currentData()==3);
+
         saved=true;dialog->accept();
     });
     editNativeFields(&parent,db,"LookupGuiRows");assert(saved);
     db.close();}
     QSqlDatabase::removeDatabase("native-lookup-designer");
     {auto db=QSqlDatabase::addDatabase("QSQLITE","native-lookup-designer-reopen");db.setDatabaseName(directory.filePath("lookup.linaccess"));assert(db.open());auto dao=makeDaoDatabase(db);
-    AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);model.setTable("LookupGuiRows");assert(model.select());const auto index=model.index(0,model.fieldIndex("Choice"));assert(index.data().toString()=="Alpha"&&model.lookupChoices(index)->choices.size()==2);db.close();}
+    AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);model.setTable("LookupGuiRows");assert(model.select());const auto index=model.index(0,model.fieldIndex("Choice"));assert(index.data().toString()=="Alpha"&&model.lookupChoices(index)->choices.size()==2);
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));const auto amount=model.index(0,model.fieldIndex("Amount"));
+    assert(nativeTableFieldDisplayProperties(db,"LookupGuiRows").value("amount").decimalPlaces==3&&amount.data().toString()=="12,346"&&amount.data(Qt::EditRole).toDouble()==12.3456);QLocale::setDefault(previousLocale);db.close();}
     QSqlDatabase::removeDatabase("native-lookup-designer-reopen");
 }
 

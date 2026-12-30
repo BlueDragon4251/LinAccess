@@ -196,3 +196,15 @@ keep their declared digits. This changes presentation only, not the VBA
 The original Kassa Fixed/0 and General Number/0 fields are exercised against
 real imported rows. No full Access 11 regional formatting parity is claimed.
 See the [Access 2003 DecimalPlaces reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195835(v=office.11)).
+
+Owned native non-counter Byte/Integer/Long, Single/Double, Currency and
+Decimal fields now have a separate numeric `DecimalPlaces` setting (Auto
+255 when unset). The field designer saves it atomically with Caption,
+Description and Format. Native DAO fields, including detached builders,
+expose the built-in Byte-valued property; recordset property values are
+read-only. Clearing to Auto does not touch the actual stored numeric value,
+and a nonnumeric datatype change or new AutoNumber requires Auto first.
+Lookup metadata and original read-only properties are independent. Named
+formats apply the stored precision; custom masks keep their explicit digits.
+The tests cover actual DAO storage and field-designer reopen of a native
+SQLite project, not Windows Access 11 runtime equivalence.
