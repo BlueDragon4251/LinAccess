@@ -137,6 +137,10 @@ struct AccessFormLayout {
     bool modal{};
     bool popup{};
     bool autoCenter{};
+    bool controlBox{true};
+    bool closeButton{true};
+    int minMaxButtons{3};
+    int windowBorderStyle{2};
     bool keyPreview{};
     bool navigationButtons{true};
     bool recordSelectors{true};

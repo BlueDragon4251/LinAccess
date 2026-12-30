@@ -2180,7 +2180,26 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     QScopedValueRollback<QStringList> constructionGuard(constructionStack);
     constructionStack.append(identity);
     if (embedded) setWindowFlags(Qt::Widget);
-    else if (layout_.modal) setWindowModality(Qt::ApplicationModal);
+    else {
+        // Access's saved chrome is independent of Modal/PopUp, explicit
+        // DoCmd.Close, and programmatic window movement. Qt exposes the
+        // requested system decorations; the compositor controls their
+        // exact rendering (including hidden vs. disabled Close).
+        auto flags=windowFlags();
+        flags|=Qt::CustomizeWindowHint;
+        flags.setFlag(Qt::FramelessWindowHint,layout_.windowBorderStyle==0);
+        const bool title=layout_.windowBorderStyle!=0;
+        const bool box=title&&layout_.controlBox;
+        const bool minmax=box&&layout_.windowBorderStyle!=3;
+        flags.setFlag(Qt::WindowTitleHint,title);
+        flags.setFlag(Qt::WindowSystemMenuHint,box);
+        flags.setFlag(Qt::WindowCloseButtonHint,box&&layout_.closeButton);
+        flags.setFlag(Qt::WindowMinimizeButtonHint,minmax&&(layout_.minMaxButtons&1));
+        flags.setFlag(Qt::WindowMaximizeButtonHint,minmax&&(layout_.minMaxButtons&2));
+        flags.setFlag(Qt::WindowContextHelpButtonHint,false);
+        setWindowFlags(flags);
+        if(layout_.modal)setWindowModality(Qt::ApplicationModal);
+    }
     filter_=whereCondition.trimmed().isEmpty() ? layout_.filter : whereCondition;
     filterOn_=whereCondition.trimmed().isEmpty() ? layout_.filterOnLoad && !filter_.trimmed().isEmpty() : true;
     orderBy_=layout_.orderBy; orderByOn_=layout_.orderByOnLoad && !orderBy_.trimmed().isEmpty();

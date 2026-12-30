@@ -502,6 +502,55 @@ void testNativeControlTipAuthoring() {
     assert(tips.value("HintButton")=="Weiter mit \"Änderung\""&&tips.value("HintInput").isEmpty()&&tips.value("HintLabel")=="Beschreibung öffnen");
 }
 
+void testNativeWindowChrome() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-window-chrome");db.setDatabaseName(":memory:");assert(db.open());
+    struct Example {QByteArray options;bool control,close;int minmax,border;};
+    const std::vector<Example> examples={
+        {"",true,true,3,2},
+        {"MinButton = NotDefault\n",true,true,2,2},
+        {"MaxButton = NotDefault\n",true,true,1,2},
+        {"MinButton = NotDefault\nMaxButton = NotDefault\n",true,true,0,2},
+        {"ControlBox = NotDefault\n",false,true,3,2},
+        {"CloseButton = NotDefault\n",true,false,3,2},
+        {"BorderStyle = 3\n",true,true,3,3},
+        {"BorderStyle = 0\n",true,true,3,0},
+        {"BorderStyle = 1\nMinMaxButtons = 1\n",true,true,1,1}
+    };
+    QMainWindow project;project.show();QApplication::processEvents();
+    for(const auto& example:examples) {
+        const QByteArray source="Begin Form\n"+example.options+"Begin Section\nHeight =1500\nEnd\nEnd\n";
+        const auto layout=parseAccessFormLayout(QString::fromUtf8(source));
+        assert(layout.controlBox==example.control&&layout.closeButton==example.close&&layout.minMaxButtons==example.minmax&&layout.windowBorderStyle==example.border);
+        AccessFormPreview preview("Native window chrome",source,{},db,&project);
+        const auto check=[&] {
+            auto root=makePreviewFormObject(preview);
+            assert(root->objectMember("ControlBox",{}).truthy()==example.control&&root->member("CloseButton",{}).truthy()==example.close);
+            assert(root->member("MinMaxButtons",{}).asNumber()==example.minmax&&root->member("BorderStyle",{}).asNumber()==example.border);
+            const auto flags=preview.windowFlags();
+            const bool title=example.border!=0,box=title&&example.control,minmax=box&&example.border!=3;
+            assert(flags.testFlag(Qt::FramelessWindowHint)==!title&&flags.testFlag(Qt::WindowTitleHint)==title);
+            assert(flags.testFlag(Qt::WindowSystemMenuHint)==box&&flags.testFlag(Qt::WindowCloseButtonHint)==(box&&example.close));
+            assert(flags.testFlag(Qt::WindowMinimizeButtonHint)==(minmax&&static_cast<bool>(example.minmax&1)));
+            assert(flags.testFlag(Qt::WindowMaximizeButtonHint)==(minmax&&static_cast<bool>(example.minmax&2)));
+            for(const auto* name:{"ControlBox","CloseButton","MinMaxButtons","BorderStyle"}) {
+                int error=0;try{root->assign(name,VbaValue::integer(0));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+            }
+        };
+        check();preview.show();QApplication::processEvents();check();
+        // Access permits programmatic closing independently of title-bar
+        // controls. The native document lifetime path must remain usable.
+        assert(preview.close());
+    }
+    const QByteArray report="Begin Report\nControlBox = NotDefault\nBegin Section\nHeight =1500\nEnd\nEnd\n";
+    AccessFormPreview reportPreview("Native report chrome",report,{},db,&project);
+    assert(!makePreviewFormObject(reportPreview)->member("ControlBox",{}).truthy());
+    assert(!reportPreview.windowFlags().testFlag(Qt::WindowCloseButtonHint)&&reportPreview.close());
+    QWidget parent(&project);const QByteArray childSource="Begin Form\nBorderStyle = 0\nBegin Section\nHeight =1500\nEnd\nEnd\n";
+    AccessFormPreview child("Embedded window chrome",childSource,{},db,&parent,true);
+    assert(!child.isWindow()&&makePreviewFormObject(child)->member("BorderStyle",{}).asNumber()==0&&child.close());
+}
+
 void testNativeDocumentAutoCenter() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-document-auto-center");db.setDatabaseName(":memory:");assert(db.open());
@@ -721,6 +770,7 @@ void testFormObjects() {
     testNativeBoundControlTips();
     testNativeControlTipAuthoring();
     testNativeControlTips();
+    testNativeWindowChrome();
     testNativeDocumentAutoCenter();
     testNativeFormNavigationChrome();
     testPostCloseGlobalForms();

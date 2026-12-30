@@ -2591,7 +2591,7 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
 // event code, with the original physical currency fields in a disposable copy.
 void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
     using namespace linaccess;
-    int count=0,hidden=0,noSelectors=0,none=0,vertical=0,both=0,shown=0,centered=0;
+    int count=0,hidden=0,noSelectors=0,none=0,vertical=0,both=0,shown=0,centered=0,noBox=0,noClose=0,noMin=0,noMax=0,dialogBorder=0,thinBorder=0;
     for(const auto& item:objects) {
         const auto artifact=item.toObject();if(artifact["kind"]!="form")continue;
         QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
@@ -2604,6 +2604,16 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
         const auto navMatch=nav.match(source),barsMatch=bars.match(source),selectorMatch=selectors.match(source),centerMatch=center.match(source);
         assert(!centerMatch.hasMatch()||centerMatch.captured(1)=="NotDefault");
         assert(layout.autoCenter==centerMatch.hasMatch());centered+=centerMatch.hasMatch();
+        const auto hiddenWindowProperty=[&](const QString& name){
+            const auto match=QRegularExpression("^    "+name+R"([ \t]*=[ \t]*(\w+)[ \t]*\r?$)",QRegularExpression::MultilineOption).match(source);
+            assert(!match.hasMatch()||match.captured(1)=="NotDefault");return match.hasMatch();
+        };
+        const bool box=!hiddenWindowProperty("ControlBox"),close=!hiddenWindowProperty("CloseButton");
+        const int minmax=(hiddenWindowProperty("MinButton")?0:1)|(hiddenWindowProperty("MaxButton")?0:2);
+        const auto borderMatch=QRegularExpression(R"(^    BorderStyle[ \t]*=[ \t]*(\d+)[ \t]*\r?$)",QRegularExpression::MultilineOption).match(source);
+        const int border=borderMatch.hasMatch()?borderMatch.captured(1).toInt():2;
+        assert(layout.controlBox==box&&layout.closeButton==close&&layout.minMaxButtons==minmax&&layout.windowBorderStyle==border);
+        noBox+=!box;noClose+=!close;noMin+=!(minmax&1);noMax+=!(minmax&2);dialogBorder+=border==3;thinBorder+=border==1;
         assert(!navMatch.hasMatch()||navMatch.captured(1)=="NotDefault");
         assert(!selectorMatch.hasMatch()||selectorMatch.captured(1)=="NotDefault");
         const auto expectedNav=!navMatch.hasMatch(),expectedSelectors=!selectorMatch.hasMatch();const auto mode=barsMatch.hasMatch()?barsMatch.captured(1).toInt():3;
@@ -2627,12 +2637,19 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
             assert(selector&&scroll&&marker&&selector->isHidden()==!expectedNav&&marker->isHidden()==!expectedSelectors);
             assert(root->objectMember("NavigationButtons",{}).truthy()==expectedNav&&root->member("RecordSelectors",{}).truthy()==expectedSelectors&&root->member("ScrollBars",{}).asNumber()==mode);
             assert(root->member("AutoCenter",{}).truthy()==centerMatch.hasMatch());
+            assert(root->member("ControlBox",{}).truthy()==box&&root->member("CloseButton",{}).truthy()==close);
+            assert(root->member("MinMaxButtons",{}).asNumber()==minmax&&root->member("BorderStyle",{}).asNumber()==border);
+            const bool actualBox=border!=0&&box,actualMinMax=actualBox&&border!=3;
+            const auto flags=preview.windowFlags();
+            assert(flags.testFlag(Qt::WindowSystemMenuHint)==actualBox&&flags.testFlag(Qt::WindowCloseButtonHint)==(actualBox&&close));
+            assert(flags.testFlag(Qt::WindowMinimizeButtonHint)==(actualMinMax&&static_cast<bool>(minmax&1)));
+            assert(flags.testFlag(Qt::WindowMaximizeButtonHint)==(actualMinMax&&static_cast<bool>(minmax&2)));
             assert(scroll->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff);
             assert(scroll->verticalScrollBarPolicy()==(mode==2?Qt::ScrollBarAsNeeded:Qt::ScrollBarAlwaysOff));
             assert(preview.close());++shown;
         }
     }
-    assert(count==47&&hidden==35&&noSelectors==30&&none==29&&vertical==7&&both==11&&shown==2&&centered==28);
+    assert(count==47&&hidden==35&&noSelectors==30&&none==29&&vertical==7&&both==11&&shown==2&&centered==28&&noBox==24&&noClose==22&&noMin==31&&noMax==31&&dialogBorder==9&&thinBorder==3);
     std::cout<<"Original form navigation properties: 47 exact layouts, 35 hidden navigators, 30 hidden record selectors, 29 no scrollbars and 7 vertical-only; two native forms verified\n";
 }
 

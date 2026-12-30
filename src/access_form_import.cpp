@@ -597,6 +597,17 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "Modal") form.modal = accessBoolean(value,false);
             else if (key == "PopUp") form.popup = accessBoolean(value,false);
             else if (key == "AutoCenter") form.autoCenter = accessBoolean(value,false);
+            else if (key == "ControlBox") form.controlBox=accessBoolean(value,true);
+            else if (key == "CloseButton") form.closeButton=accessBoolean(value,true);
+            else if (key == "MinButton" || key == "MaxButton") {
+                const int bit=key=="MinButton"?1:2;
+                if(accessBoolean(value,true))form.minMaxButtons|=bit;else form.minMaxButtons&=~bit;
+            }
+            else if (key=="MinMaxButtons" || key=="BorderStyle") {
+                bool valid=false;const auto mode=value.toInt(&valid);
+                if(!valid || mode<0 || mode>3)throw std::runtime_error("Invalid imported window appearance property");
+                if(key=="MinMaxButtons")form.minMaxButtons=mode;else form.windowBorderStyle=mode;
+            }
             else if (key == "FilterOnLoad") form.filterOnLoad = accessBoolean(value,false);
             else if (key == "Width") form.width = integer();
         } else if (current.type == "Section" || current.type == "FormHeader"
