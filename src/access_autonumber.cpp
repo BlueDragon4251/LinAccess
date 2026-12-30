@@ -257,7 +257,25 @@ void verifyNativeCopyCounterTriggers(QSqlDatabase db,const QString& table,const 
         expected.insert("_la_counter32_"+identity+"_null",jetLongNullTrigger(table,column));
         expected.insert("_la_counter_readonly_"+identity,readonlyCounterTrigger(table,column));
     }
-    QSqlQuery query(db);query.prepare("SELECT name,sql FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=?");query.addBindValue(table);
+    QSqlQuery query(db);
+    if(db.tables().contains("_la_counter_sequences")) {
+        query.prepare("SELECT column_name,value,typeof(value) FROM main._la_counter_sequences WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+        if(!query.exec())throw VbaRuntimeError(3146,"DAO: Legacy counter catalog unavailable");
+        QSet<QString> legacy;
+        while(query.next()) {
+            const auto column=query.value(0).toString();
+            if(!columns.contains(column)||legacy.contains(column)||query.value(2).toString()!="integer"||query.value(1).toLongLong()<0)
+                throw VbaRuntimeError(3251,"DAO: Unproven legacy counter metadata");
+            legacy.insert(column);
+            const auto prefix="_la_counter_"+counterIdentity(table,column);
+            const auto key=literal(table)+" AND column_name="+literal(column);
+            const auto body=" BEGIN SELECT CASE WHEN typeof(NEW."+identifier(column)+")!='integer' THEN RAISE(ABORT,'LinAccess SQL function error 13') END; UPDATE _la_counter_sequences SET value=MAX(value,NEW."+identifier(column)+") WHERE table_name="+key+"; END";
+            expected.insert(prefix+"_insert","CREATE TRIGGER "+identifier(prefix+"_insert")+" AFTER INSERT ON "+identifier(table)+body);
+            expected.insert(prefix+"_update","CREATE TRIGGER "+identifier(prefix+"_update")+" AFTER UPDATE OF "+identifier(column)+" ON "+identifier(table)+body);
+        }
+        if(query.lastError().isValid())throw VbaRuntimeError(3146,"DAO: Legacy counter catalog unavailable");query.finish();
+    }
+    query.prepare("SELECT name,sql FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=?");query.addBindValue(table);
     if(!query.exec()) throw VbaRuntimeError(3146,"DAO: Table trigger catalog unavailable");
     while(query.next()) {
         const auto name=query.value(0).toString();

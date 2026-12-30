@@ -20,7 +20,7 @@ format/caption/description property identities are regenerated. The copied
 logical indexes have independent physical names. The original field
 declarations, row values and constraints must remain unchanged.
 
-This initial scope refuses AutoNumber/other generated values, relationships,
+The scope refuses unproven AutoNumber/other generated values, relationships,
 custom triggers, unproven fields, mixed native/imported declarations,
 ambiguous destinations or stale table metadata. The operation has no
 silent schema reconstruction or omitted relationship. Structural changes
@@ -37,3 +37,12 @@ Normal DeleteObject and the explorer Delete action also accept local imported
 tables with readable metadata (including independent copies), through the
 existing DAO schema transaction and normal confirmation. ACE attachment
 snapshots and open datasheets remain protected.
+
+Verified managed Long counters from Jet imports retain their exact allocator
+witnesses, with source and destination DDL reconstructed separately and the
+new generator default bound to the target identity. The exact legacy observer
+pair is preserved where its stored frontier is present; unknown triggers
+remain refused. The pinned original article-number table has 1000 rows and
+is exercised with a separate DAO AddNew allocation, preserving both original
+frontiers and rolling back only the test copy. This does not claim Windows
+Access clipboard/allocator seed parity.

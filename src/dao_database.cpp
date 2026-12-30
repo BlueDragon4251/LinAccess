@@ -6475,7 +6475,7 @@ ImportedPhysicalTableCopy importedPhysicalTableCopy(QSqlDatabase db,const QStrin
         const QVector<TableSchemaColumn>& columns,const QVector<NativeIndexData>& indexes,const QString& metadata) {
     const auto parsed=QJsonDocument::fromJson(metadata.toUtf8());
     if(!parsed.isArray()||parsed.array().size()!=columns.size())throw VbaRuntimeError(3251,"DAO: Imported copy requires complete field metadata");
-    QStringList definitions,primary;QJsonArray copiedMetadata;std::optional<AccessSourceIndex> pk;
+    QStringList definitions,targetDefinitions,primary;QJsonArray copiedMetadata;std::optional<AccessSourceIndex> pk;
     for(const auto& item:indexes)if(item.source.kind==1) {
         if(pk)throw VbaRuntimeError(3251,"DAO: Imported primary index ambiguous");
         pk=item.source;
@@ -6487,16 +6487,17 @@ ImportedPhysicalTableCopy importedPhysicalTableCopy(QSqlDatabase db,const QStrin
     for(const auto& column:columns) {
         auto field=fields[ordinal++].toObject();
         const auto origin=field.value("source_origin").toString(),storage=field.value("sqlite_type").toString();
-        const auto type=field.value("source_type").toString();
+        const auto type=field.value("source_type").toString();const bool counter=column.generatorAttributes==17;
         if(field.value("name").toString()!=column.name||column.nativeAttributes||
            (origin!="MDBTOOLS_ACCESS"&&origin!="MDBTOOLS_MYSQL")||
            !QSet<int>{1,2,3,4,5,6,7,8,10,11,12,15,20}.contains(column.sourceType)||
            !QSet<QString>{"TEXT","INTEGER","REAL","BLOB","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(storage)||
-           storage!=column.physicalType||!field.value("auto_number").isBool()||field.value("auto_number").toBool()||
-           !field.value("auto_number_native").isBool()||field.value("auto_number_native").toBool()||
+           (!counter&&storage!=column.physicalType)||(counter&&(storage!="INTEGER"||column.physicalType!="INT"||type!="INT"||column.sourceType!=4))||
+           !field.value("auto_number").isBool()||field.value("auto_number").toBool()!=counter||
+           !field.value("auto_number_native").isBool()||field.value("auto_number_native").toBool()!=counter||
            !field.value("required").isBool()||!field.value("has_default").isBool()||
            column.name.compare("rowid",Qt::CaseInsensitive)==0||column.name.compare("_rowid_",Qt::CaseInsensitive)==0||column.name.compare("oid",Qt::CaseInsensitive)==0)
-            throw VbaRuntimeError(3251,"DAO: Imported table copy requires proven standalone non-counter fields");
+            throw VbaRuntimeError(3251,"DAO: Imported table copy requires proven standalone fields and managed Long generators");
         const auto capacity=field.value("source_size").toInt(-1),precision=field.value("source_precision").toInt(-1),scale=field.value("source_scale").toInt(-1);
         if(capacity!=column.sourceSize||precision<0||scale<0||capacity<0||capacity>255||
             (capacity>0&&(type!="VARCHAR"||origin!="MDBTOOLS_MYSQL"||storage!="TEXT")))
@@ -6510,13 +6511,19 @@ ImportedPhysicalTableCopy importedPhysicalTableCopy(QSqlDatabase db,const QStrin
         if(keyOrder!=expectedOrder||keyOrder<0)throw VbaRuntimeError(3251,"DAO: Imported primary key order changed");
         for(const auto* prop:{"source_required","source_allow_zero_length"})
             if(field.contains(prop)&&!field.value(prop).isBool())throw VbaRuntimeError(3251,"DAO: Imported field constraint metadata invalid");
-        auto def=quote(column.name)+" "+storage;
+        auto def=quote(column.name)+" "+(counter?QString("INT"):storage);
         if(descendingSingle&&keyOrder)def+=" PRIMARY KEY DESC";
         const bool hasDefault=field.value("has_default").toBool();
         const auto sourceDefault=field.value("source_default"),defaultSql=field.value("default_sql");
-        if(!sourceDefault.isString()||!defaultSql.isString()||hasDefault!=column.hasDefault)
+        if(!sourceDefault.isString()||!defaultSql.isString()||(!counter&&hasDefault!=column.hasDefault))
             throw VbaRuntimeError(3251,"DAO: Imported default metadata differs from storage");
-        if(hasDefault) {
+        QString targetDef;
+        if(counter) {
+            if(hasDefault||!column.hasDefault||!sourceDefault.toString().isEmpty()||!defaultSql.toString().isEmpty()||(descendingSingle&&keyOrder))
+                throw VbaRuntimeError(3251,"DAO: Imported managed Long default metadata unproven");
+            targetDef=def+" DEFAULT ("+accessCounterDefault(destination,column.name)+")";
+            def+=" DEFAULT ("+accessCounterDefault(table,column.name)+")";
+        }else if(hasDefault) {
             const auto checked=accessLiteralDefaultSql(sourceDefault.toString());
             if(!checked||*checked!=defaultSql.toString())throw VbaRuntimeError(3251,"DAO: Imported default literal unproven");
             auto stored=*checked;
@@ -6534,25 +6541,27 @@ ImportedPhysicalTableCopy importedPhysicalTableCopy(QSqlDatabase db,const QStrin
             def+=" DEFAULT "+stored;
         }else if(!sourceDefault.toString().isEmpty()||!defaultSql.toString().isEmpty())
             throw VbaRuntimeError(3251,"DAO: Imported default metadata is inconsistent");
-        if(storage=="DECIMAL_EXACT")def+=" CHECK (linaccess_jet_decimal_field_valid("+quote(column.name)+","+QString::number(precision)+","+QString::number(scale)+"))";
-        if(storage=="CURRENCY_TICKS")def+=" CHECK (typeof("+quote(column.name)+") IN ('integer','null'))";
-        if(field.value("required").toBool()||field.value("source_required").toBool()||keyOrder)def+=" NOT NULL";
-        if(field.contains("source_allow_zero_length")&&!field.value("source_allow_zero_length").toBool())def+=" CHECK (linaccess_jet_nonempty_text("+quote(column.name)+"))";
-        if(capacity>0)def+=" CHECK (linaccess_jet_text_capacity("+quote(column.name)+","+QString::number(capacity)+"))";
-        definitions.append(def);
+        if(!counter)targetDef=def;
+        QString constraints;
+        if(storage=="DECIMAL_EXACT")constraints+=" CHECK (linaccess_jet_decimal_field_valid("+quote(column.name)+","+QString::number(precision)+","+QString::number(scale)+"))";
+        if(storage=="CURRENCY_TICKS")constraints+=" CHECK (typeof("+quote(column.name)+") IN ('integer','null'))";
+        if(field.value("required").toBool()||field.value("source_required").toBool()||keyOrder||counter)constraints+=" NOT NULL";
+        if(field.contains("source_allow_zero_length")&&!field.value("source_allow_zero_length").toBool())constraints+=" CHECK (linaccess_jet_nonempty_text("+quote(column.name)+"))";
+        if(capacity>0)constraints+=" CHECK (linaccess_jet_text_capacity("+quote(column.name)+","+QString::number(capacity)+"))";
+        definitions.append(def+constraints);targetDefinitions.append(targetDef+constraints);
         for(const auto* property:{"source_format_id","source_caption_id","source_description_id"})
             if(field.contains(property))field.insert(property,QUuid::createUuid().toString(QUuid::WithoutBraces));
         copiedMetadata.append(field);
     }
     if(pk&&!descendingSingle) {
         for(int i=0;i<pk->columns.size();++i)primary.append(quote(pk->columns[i])+(pk->descending[i]?" DESC":" ASC"));
-        definitions.append("PRIMARY KEY ("+primary.join(',')+")");
+        definitions.append("PRIMARY KEY ("+primary.join(',')+")");targetDefinitions.append(definitions.back());
     }
     const auto expectedSql="CREATE TABLE "+quote(table)+" ("+definitions.join(',')+")";
     QSqlQuery proof(db);proof.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=?");proof.addBindValue(table);
     if(!proof.exec()||!proof.next())queryFailure(proof);const auto actual=proof.value(0).toString();
     if(proof.next()||(actual!=expectedSql&&!equivalentNativeSchemaSql(actual,expectedSql)))throw VbaRuntimeError(3251,"DAO: Imported physical table schema does not match its declarations");proof.finish();
-    return {"CREATE TABLE "+quote(destination)+" ("+definitions.join(',')+")",QString::fromUtf8(QJsonDocument(copiedMetadata).toJson(QJsonDocument::Compact))};
+    return {"CREATE TABLE "+quote(destination)+" ("+targetDefinitions.join(',')+")",QString::fromUtf8(QJsonDocument(copiedMetadata).toJson(QJsonDocument::Compact))};
 }
 }
 QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& destination) {
@@ -6586,7 +6595,7 @@ QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& 
     const bool native=std::all_of(columns.cbegin(),columns.cend(),[](const auto& column){return column.nativeAttributes.has_value()&&column.required.has_value();});
     QStringList names,counters;for(const auto& column:columns) {
         if(!native&&column.nativeAttributes)throw VbaRuntimeError(3251,"DAO: Mixed imported and native field copy is not yet supported");
-        names.append(column.name);if(column.nativeAttributes&&(*column.nativeAttributes&16))counters.append(column.name);
+        names.append(column.name);if((column.nativeAttributes&&(*column.nativeAttributes&16))||(!native&&column.generatorAttributes==17))counters.append(column.name);
     }
     QSet<QString> declared;for(const auto& name:counters) declared.insert(name.toCaseFolded());
     if(jetLongAccessColumns(db,table)!=declared || generatedAccessColumns(db,table)!=declared)
@@ -6606,7 +6615,18 @@ QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& 
     auto indexMetadata=QJsonDocument::fromJson(metadata("_la_access_indexes").toUtf8()).object();indexMetadata.insert("source_table",destination);
     const auto indexDefinition=QString::fromUtf8(QJsonDocument(indexMetadata).toJson(QJsonDocument::Compact));
     (void)checkedAccessSourceIndexes(indexDefinition.toUtf8(),names);
-    QMap<QString,qint32> frontiers,steps;
+    QMap<QString,qint32> frontiers,steps;QMap<QString,qlonglong> legacyFrontiers;
+    if(db.tables().contains("_la_counter_sequences")) {
+        query.prepare("SELECT column_name,value,typeof(value) FROM main._la_counter_sequences WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+        if(!query.exec())queryFailure(query);
+        while(query.next()) {
+            const auto column=query.value(0).toString();const auto value=query.value(1).toLongLong();
+            if(native||!counters.contains(column)||legacyFrontiers.contains(column)||query.value(2).toString()!="integer"||value<0)
+                throw VbaRuntimeError(3251,"DAO: Imported legacy counter witness invalid");
+            legacyFrontiers.insert(column,value);
+        }
+        if(query.lastError().isValid())queryFailure(query);query.finish();
+    }
     for(const auto& column:counters) {
         const auto state=currentAccessCounterReservation(db,{table,column,0,false,true});
         if(state.value<std::numeric_limits<qint32>::min() || state.value>std::numeric_limits<qint32>::max()) throw VbaRuntimeError(3251,"DAO: Invalid stored AutoNumber frontier");
@@ -6644,6 +6664,11 @@ QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& 
     for(const auto& pair:QList<QPair<QString,QString>>{{"_la_table_schema",imported?imported->metadata:fields},{"_la_access_indexes",indexDefinition}}) {
         query.prepare("INSERT INTO main."+quote(pair.first)+"(table_name,definition) VALUES(?,?)");query.addBindValue(destination);query.addBindValue(pair.second);if(!query.exec()) queryFailure(query);
     }
+    for(auto it=legacyFrontiers.cbegin();it!=legacyFrontiers.cend();++it) {
+        createAccessCounter(db,destination,it.key());
+        query.prepare("UPDATE main._la_counter_sequences SET value=? WHERE table_name=? AND column_name=?");query.addBindValue(it.value());query.addBindValue(destination);query.addBindValue(it.key());
+        if(!query.exec()||query.numRowsAffected()!=1)queryFailure(query);
+    }
     for(const auto& column:counters) {createJetLongCounter(db,destination,column,frontiers.value(column));protectAccessCounterUpdates(db,destination,column);}
     for(auto step=steps.cbegin();step!=steps.cend();++step) {
         query.prepare("INSERT INTO main._la_counter32_steps VALUES(?,?,?)");query.addBindValue(destination);query.addBindValue(step.key());query.addBindValue(step.value());if(!query.exec()) queryFailure(query);
@@ -6658,6 +6683,9 @@ QString copyNativeTable(QSqlDatabase db,const QString& requested,const QString& 
     verifyNativeCopyCounterTriggers(db,destination,counters);checkNativeForeignKeys(db);
     for(const auto& column:counters) if(currentAccessCounterReservation(db,{destination,column,0,false,true}).value!=frontiers.value(column) ||
         currentAccessCounterReservation(db,{table,column,0,false,true}).value!=frontiers.value(column)) throw VbaRuntimeError(3251,"DAO: Native table copy changed counter frontier");
+    for(auto it=legacyFrontiers.cbegin();it!=legacyFrontiers.cend();++it)
+        if(currentAccessCounterReservation(db,{table,it.key(),0,false,false}).value!=it.value()||currentAccessCounterReservation(db,{destination,it.key(),0,false,false}).value!=it.value())
+            throw VbaRuntimeError(3251,"DAO: Imported legacy counter witness changed");
     query.finish();if(!query.exec("RELEASE "+savepoint)) queryFailure(query);completed=true;workspace->tableGenerations[destination.toCaseFolded()]=generation+1;
     return destination;
 }

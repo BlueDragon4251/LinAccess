@@ -9,6 +9,7 @@
 #include "access_form_objects.hpp"
 #include "access_form_import.hpp"
 #include "access_table_import.hpp"
+#include "access_autonumber.hpp"
 #include "access_query.hpp"
 #include "dao_database.hpp"
 #include "sqlite_execution.hpp"
@@ -1800,10 +1801,37 @@ void verifyOriginalImportedTableCopy(QSqlDatabase db) {
     assert(!copiedRows->member("EOF",{}).truthy());const auto amount=copiedRows->item("ISTGeld");assert(amount.kind==VbaValue::Kind::Currency&&amount.currencyUnits<std::numeric_limits<qlonglong>::max());
     copiedRows->member("Edit",{});copiedRows->assignItem("ISTGeld",VbaValue::currency(amount.currencyUnits+1));copiedRows->member("Update",{});copiedRows->member("Close",{});
     const auto edited=totals(target);assert(edited.first==original.first&&edited.second==original.second+1&&totals(source)==original);
-    int counterRefused=0;try{(void)copyNativeTable(db,"tblTmpArtNrOP","LA unsupported counter copy");}catch(const VbaRuntimeError& error){counterRefused=error.number;}
-    assert(counterRefused==3251&&!db.tables().contains("LA unsupported counter copy"));
+    // The pinned article-number table has one real managed Long counter,
+    // a legacy observer pair and 1000 actual rows. Copy and allocate only
+    // on the target, comparing both original allocator witnesses.
+    const QString counterSource="tblTmpArtNrOP",counterTarget="LA test managed counter copy";
+    const auto frontier=[&](const QString& name,bool jet){return currentAccessCounterReservation(db,{name,"ID",0,false,jet}).value;};
+    const auto sourceFrontier=frontier(counterSource,true),sourceLegacy=frontier(counterSource,false);
+    assert(sourceFrontier<std::numeric_limits<qint32>::max()-2);
+    assert(q.exec("SELECT COUNT(*) FROM [tblTmpArtNrOP]")&&q.next()&&q.value(0).toInt()==1000);q.finish();
+    assert(copyNativeTable(db,counterSource,counterTarget)==counterTarget);
+    assert(frontier(counterTarget,true)==sourceFrontier&&frontier(counterTarget,false)==sourceLegacy);
+    assert(q.exec("SELECT COUNT(*) FROM (SELECT ID,ArtNrOP,vergeben FROM [tblTmpArtNrOP] EXCEPT SELECT ID,ArtNrOP,vergeben FROM [LA test managed counter copy])")&&q.next()&&q.value(0).toInt()==0);q.finish();
+    assert(q.exec("SELECT COUNT(*) FROM [LA test managed counter copy]")&&q.next()&&q.value(0).toInt()==1000);q.finish();
+    auto counterDef=database->member("TableDefs",{VbaValue::string(counterTarget.toStdString())}).object;
+    assert(counterDef->member("Fields",{VbaValue::string("ID")}).object->member("Attributes",{}).asNumber()==17);
+    auto counterRows=database->member("OpenRecordset",{VbaValue::string(counterTarget.toStdString()),VbaValue::integer(2)}).object;
+    assert(counterRows->member("Updatable",{}).truthy());counterRows->member("AddNew",{});
+    const auto allocated=counterRows->item("ID").asNumber();assert(allocated==sourceFrontier+1);
+    counterRows->assignItem("ArtNrOP",VbaValue{});counterRows->assignItem("vergeben",VbaValue::longInteger(0));counterRows->member("Update",{});
+    counterRows->member("Close",{});counterRows.reset();counterDef.reset();
+    assert(frontier(counterTarget,true)==sourceFrontier+1&&frontier(counterSource,true)==sourceFrontier&&frontier(counterSource,false)==sourceLegacy);
+    assert(q.exec("SELECT COUNT(*) FROM [LA test managed counter copy]")&&q.next()&&q.value(0).toInt()==1001);q.finish();
+    assert(q.exec("SELECT COUNT(*) FROM [tblTmpArtNrOP]")&&q.next()&&q.value(0).toInt()==1000);q.finish();
+    // Reject even an otherwise harmless unmanaged trigger instead of dropping
+    // it from the copied table. The original source itself is never changed.
+    assert(q.exec("CREATE TRIGGER la_test_counter_guard AFTER INSERT ON [LA test managed counter copy] BEGIN SELECT 1; END"));
+    int counterRefused=0;try{(void)copyNativeTable(db,counterTarget,"LA unsupported trigger copy");}catch(const VbaRuntimeError& error){counterRefused=error.number;}
+    assert(counterRefused==3251&&!db.tables().contains("LA unsupported trigger copy"));
     copiedRows.reset();sourceFields.reset();copyFields.reset();originalTable.reset();copiedTable.reset();database.reset();
-    assert(db.rollback()&&!db.tables().contains(target)&&totals(source)==original);
+    assert(db.rollback()&&!db.tables().contains(target)&&!db.tables().contains(counterTarget)&&totals(source)==original);
+    assert(frontier(counterSource,true)==sourceFrontier&&frontier(counterSource,false)==sourceLegacy);
+    std::cout<<"Original Kassa imported counter copy: 1000 source rows, independent allocation, both source frontiers unchanged and rollback verified\n";
     std::cout<<"Original Kassa imported table copy: 27 fields, 7 rows, exact Currency edit, default/index metadata and source rollback verified\n";
 }
 
