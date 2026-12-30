@@ -150,6 +150,9 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         }
         const auto defaultValue=string("default_value"),format=string("format"),inputMask=string("input_mask");
         const auto tag=string("tag");if(tag.size()>2048) throw VbaRuntimeError(5,"Native Tag exceeds 2048 characters");
+        const auto controlTip=string("control_tip_text");
+        if(controlTip.size()>255||(!controlTip.isEmpty()&&!nativeFormControlTipSupported(type)))
+            throw VbaRuntimeError(5,"Native ControlTipText requires a supported control and at most 255 characters");
         if(defaultValue.size()>255 || format.size()>1024) throw VbaRuntimeError(5,"Native default/format property exceeds its limit");
         if(!defaultValue.isEmpty()) {
             if(type=="Label" || type=="CommandButton" || tab || page || subform || source.startsWith('=')) throw VbaRuntimeError(5,"This control has no editable default value");
@@ -224,6 +227,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         ++ordinal;
         if(!caption.isEmpty()) lines<<"            Caption = "+quoted(caption);
         if(!tag.isEmpty()) lines<<"            Tag = "+quoted(tag);
+        if(!controlTip.isEmpty())lines<<"            ControlTipText = "+quoted(controlTip);
         if(!source.isEmpty()) lines<<"            ControlSource = "+quoted(source);
         if(subform)lines<<"            SourceObject = "+quoted("Form."+nativeSubformName(sourceObject));
         if(!linkMaster.isEmpty())lines<<"            LinkMasterFields = "+quoted(linkMaster)<<"            LinkChildFields = "+quoted(linkChild);

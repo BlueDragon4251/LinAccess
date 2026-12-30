@@ -780,7 +780,12 @@ End Sub
             stateRow(8);editor->findChild<QCheckBox*>("native-form-control-visible")->setChecked(false);editor->findChild<QCheckBox*>("native-form-control-enabled")->setChecked(false);
             assert(!editor->findChild<QCheckBox*>("native-form-control-tab-stop")->isEnabled());
             stateRow(0);grid->item(0,7)->setText("420");
-            editor->findChild<QLineEdit*>("native-form-control-tag")->setText("entry metadata");editor->findChild<QComboBox*>("native-form-control-alignment")->setCurrentIndex(2);
+            editor->findChild<QLineEdit*>("native-form-control-tag")->setText("entry metadata");
+            auto* tipEditor=editor->findChild<QLineEdit*>("native-form-control-tip-text");assert(tipEditor&&tipEditor->isEnabled()&&tipEditor->maxLength()==255);
+            tipEditor->setText("Wert eingeben");
+            stateRow(3);assert(tipEditor->text().isEmpty());tipEditor->setText("Änderung übernehmen");
+            stateRow(0);assert(tipEditor->text()=="Wert eingeben");
+            editor->findChild<QComboBox*>("native-form-control-alignment")->setCurrentIndex(2);
             QTimer::singleShot(0,&window,[&] {auto* picker=qobject_cast<QFontDialog*>(QApplication::activeModalWidget());assert(picker);QFont font;bool found=false;for(const auto& family:QFontDatabase::families()) {for(const auto& style:QFontDatabase::styles(family)) if(QFontDatabase::bold(family,style) && QFontDatabase::italic(family,style)) {font=QFontDatabase::font(family,style,12);found=true;break;}if(found) break;}assert(found);font.setUnderline(true);picker->setCurrentFont(font);picker->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();});
             QTest::mouseClick(editor->findChild<QPushButton*>("native-form-control-font"),Qt::LeftButton);assert(grid->currentRow()==0);
             for(const auto& choice:QList<QPair<QString,QColor>>{{"native-form-control-fore-color",QColor(12,34,56)},{"native-form-control-back-color",QColor(230,220,210)}}) {
@@ -808,6 +813,8 @@ End Sub
     assert(sql.exec("SELECT definition FROM main._la_objects WHERE kind='form' AND name='Free Controls Form'") && sql.next());
     const auto freeDefinition=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
     assert(freeDefinition.value("table").toString().isEmpty() && freeDefinition.value("fields").toArray().isEmpty() && freeDefinition.value("controls").toArray().size()==9);
+    assert(freeDefinition.value("controls").toArray()[0].toObject().value("control_tip_text").toString()=="Wert eingeben");
+    assert(freeDefinition.value("controls").toArray()[3].toObject().value("control_tip_text").toString()=="Änderung übernehmen");
     selected=nullptr;for(QTreeWidgetItemIterator item(explorer);*item;++item) if((*item)->data(0,Qt::UserRole).toString()=="form" && (*item)->text(0)=="Free Controls Form") selected=*item;
     assert(selected);explorer->setCurrentItem(selected);open();auto freeForm=locate("Free Controls Form");assert(freeForm && !freeForm->hasDataSource());
     auto freeObject=makePreviewFormObject(*freeForm);
@@ -820,6 +827,8 @@ End Sub
     }
     assert(entry->alignment()&Qt::AlignHCenter);
     assert(freeObject->member("Controls",{linaccess::VbaValue::string("EntryValue")}).object->member("Tag",{}).asText()=="entry metadata");
+    assert(freeObject->member("Controls",{linaccess::VbaValue::string("EntryValue")}).object->member("ControlTipText",{}).asText()=="Wert eingeben"&&entry->toolTip()=="Wert eingeben");
+    assert(freeObject->member("Controls",{linaccess::VbaValue::string("ApplyValue")}).object->member("ControlTipText",{}).asText()=="Änderung übernehmen"&&button->toolTip()=="Änderung übernehmen");
     assert(entry->font().pointSize()==12 && entry->font().weight()==QFont::Bold && entry->font().italic() && entry->font().underline());
     assert(QFontInfo(entry->font()).weight()>=QFont::Bold && QFontInfo(entry->font()).italic());
     if(entry->palette().color(QPalette::Active,QPalette::Text)!=QColor(12,34,56) || entry->palette().color(QPalette::Active,QPalette::Base)!=QColor(230,220,210)) {

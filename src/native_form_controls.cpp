@@ -1,5 +1,6 @@
 #include "native_control_lock.hpp"
 #include "native_form_controls.hpp"
+#include "access_form_import.hpp"
 #include "native_form_control_metadata.hpp"
 #include "native_form_events.hpp"
 #include "native_column_widths.hpp"
@@ -66,30 +67,44 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
         QJsonObject policy;for(const auto& key:listPolicyKeys)if(object.contains(key))policy.insert(key,object.value(key));grid->item(row,1)->setData(Qt::UserRole+3,policy);
     };
     for(const auto& value:controls) append(value.toObject());
-    auto* states=new QGroupBox("Ausgewähltes Steuerelement",&dialog);auto* stateLayout=new QHBoxLayout(states);layout->addWidget(states);
+    auto* states=new QGroupBox("Ausgewähltes Steuerelement",&dialog);auto* stateBody=new QVBoxLayout(states);auto* stateLayout=new QHBoxLayout;stateBody->addLayout(stateLayout);layout->addWidget(states);
     auto* visible=new QCheckBox("Sichtbar",states);visible->setObjectName("native-form-control-visible");stateLayout->addWidget(visible);
     auto* enabled=new QCheckBox("Aktiviert",states);enabled->setObjectName("native-form-control-enabled");stateLayout->addWidget(enabled);
     auto* locked=new QCheckBox("Gesperrt",states);locked->setObjectName("native-form-control-locked");stateLayout->addWidget(locked);
     auto* tabStop=new QCheckBox("Tabstopp",states);tabStop->setObjectName("native-form-control-tab-stop");stateLayout->addWidget(tabStop);
     stateLayout->addWidget(new QLabel("Tabreihenfolge",states));auto* tabIndex=new QSpinBox(states);tabIndex->setObjectName("native-form-control-tab-index");tabIndex->setRange(0,32767);stateLayout->addWidget(tabIndex);
     stateLayout->addWidget(new QLabel("Tag",states));auto* tag=new QLineEdit(states);tag->setObjectName("native-form-control-tag");tag->setMaxLength(2048);stateLayout->addWidget(tag);
+    auto* tipRow=new QHBoxLayout;stateBody->addLayout(tipRow);
+    auto* tipLabel=new QLabel("Hinweistext (ControlTipText)",states);tipRow->addWidget(tipLabel);
+    auto* controlTip=new QLineEdit(states);controlTip->setObjectName("native-form-control-tip-text");controlTip->setMaxLength(255);
+    tipLabel->setBuddy(controlTip);tipRow->addWidget(controlTip,1);
     const int fieldCount=fields.size();
-    *refreshStates=[grid,states,visible,enabled,locked,tabStop,tabIndex,tag,fieldCount] {
+    *refreshStates=[grid,states,visible,enabled,locked,tabStop,tabIndex,tag,controlTip,fieldCount] {
         auto* item=grid->item(grid->currentRow(),1);auto* typeEditor=qobject_cast<QComboBox*>(grid->cellWidget(grid->currentRow(),0));states->setEnabled(item && typeEditor);if(!item || !typeEditor) return;
         const auto type=typeEditor->currentText();const auto data=item->data(Qt::UserRole).toJsonObject();
-        const QSignalBlocker a(visible),b(enabled),c(locked),d(tabStop),e(tabIndex),f(tag);tag->setText(data.value("tag").toString());
+        const QSignalBlocker a(visible),b(enabled),c(locked),d(tabStop),e(tabIndex),f(tag),g(controlTip);tag->setText(data.value("tag").toString());
+        const bool tipSupported=nativeFormControlTipSupported(type);
+        controlTip->setEnabled(tipSupported);controlTip->setText(tipSupported?data.value("control_tip_text").toString():QString{});
         visible->setChecked(data.value("visible").toBool(true));enabled->setChecked(data.value("enabled").toBool(true));
         const bool canLock=nativeFormLockableType(type) || type=="Subform";locked->setEnabled(canLock);locked->setChecked(canLock && data.value("locked").toBool());
         tabStop->setEnabled(type!="Label" && type!="Page");tabStop->setChecked(type!="Label" && type!="Page" && data.value("tab_stop").toBool(true));
         tabIndex->setEnabled(type!="Label" && type!="Page");tabIndex->setValue(type=="Label" || type=="Page" ? 0 : data.value("tab_index").toInt(fieldCount+grid->currentRow()));
     };
-    const auto storeStates=[grid,visible,enabled,locked,tabStop,tabIndex,tag] {
-        if(auto* item=grid->item(grid->currentRow(),1)) item->setData(Qt::UserRole,QJsonObject{{"visible",visible->isChecked()},{"enabled",enabled->isChecked()},{"locked",locked->isChecked()},{"tab_stop",tabStop->isChecked()},{"tab_index",tabIndex->value()},{"tag",tag->text()}});
+    const auto storeStates=[grid,visible,enabled,locked,tabStop,tabIndex,tag,controlTip] {
+        if(auto* item=grid->item(grid->currentRow(),1)) {
+            auto state=item->data(Qt::UserRole).toJsonObject();
+            state.insert("visible",visible->isChecked());state.insert("enabled",enabled->isChecked());
+            state.insert("locked",locked->isChecked());state.insert("tab_stop",tabStop->isChecked());
+            state.insert("tab_index",tabIndex->value());state.insert("tag",tag->text());
+            if(controlTip->isEnabled())state.insert("control_tip_text",controlTip->text());
+            item->setData(Qt::UserRole,state);
+        }
     };
     QObject::connect(grid,&QTableWidget::currentCellChanged,&stateConnections,[refreshStates,refreshStyle] {if(*refreshStates) (*refreshStates)();if(*refreshStyle) (*refreshStyle)();});
     for(auto* box:{visible,enabled,locked,tabStop}) QObject::connect(box,&QCheckBox::toggled,&stateConnections,storeStates);
     QObject::connect(tabIndex,&QSpinBox::valueChanged,&stateConnections,storeStates);
     QObject::connect(tag,&QLineEdit::textChanged,&stateConnections,storeStates);
+    QObject::connect(controlTip,&QLineEdit::textChanged,&stateConnections,storeStates);
     if(grid->rowCount()) grid->setCurrentCell(0,1);(*refreshStates)();
     auto* buttons=new QHBoxLayout;auto* add=new QPushButton("Steuerelement hinzufügen",&dialog);add->setObjectName("native-form-controls-add");buttons->addWidget(add);auto* remove=new QPushButton("Ausgewähltes entfernen",&dialog);remove->setObjectName("native-form-controls-remove");buttons->addWidget(remove);auto* listOptions=new QPushButton("Listeneigenschaften…",&dialog);listOptions->setObjectName("native-form-list-options");buttons->addWidget(listOptions);layout->addLayout(buttons);
     QObject::connect(add,&QPushButton::clicked,&dialog,[&] {if(grid->rowCount()>=128) return;int ordinal=1;QString name;bool used;do {name="Control"+QString::number(ordinal++);used=fields.contains(name,Qt::CaseInsensitive);for(int row=0;row<grid->rowCount();++row) used|=grid->item(row,1)->text().compare(name,Qt::CaseInsensitive)==0;}while(used);append(QJsonObject{{"type","TextBox"},{"name",name},{"left",240},{"top",240+(fields.size()+grid->rowCount())*420},{"width",2200},{"height",300}});grid->setCurrentCell(grid->rowCount()-1,1);});
@@ -183,6 +198,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
                 object.insert("tab_stop",type!="Label" && type!="Page" && state.value("tab_stop").toBool(true));
                 object.insert("tab_index",type=="Label" || type=="Page" ? 0 : state.value("tab_index").toInt(fieldCount+row));
                 object.insert("tag",state.value("tag").toString());
+                if(nativeFormControlTipSupported(type)&&state.contains("control_tip_text"))object.insert("control_tip_text",state.value("control_tip_text").toString());
                 if(type=="OptionGroup")object.insert("options",grid->item(row,1)->data(Qt::UserRole+2).toJsonArray());
                 if(type=="ComboBox"||type=="ListBox"){
                     const auto policy=grid->item(row,1)->data(Qt::UserRole+3).toJsonObject();

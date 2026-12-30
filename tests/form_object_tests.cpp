@@ -1,3 +1,9 @@
+#include <QJsonDocument>
+#include <QTableWidget>
+#include <QDialogButtonBox>
+#include "native_document_catalog.hpp"
+#include "native_stored_form.hpp"
+#include "native_form_controls.hpp"
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
@@ -396,6 +402,72 @@ End Sub
 }
 }
 
+void testNativeControlTipAuthoring() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-control-tip-design");db.setDatabaseName(directory.filePath("tips.linaccess"));assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));query.finish();
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));query.finish();
+    QJsonArray controls{
+        QJsonObject{{"type","CommandButton"},{"name","HintButton"},{"caption","Weiter"},{"tag","keep"},{"control_tip_text","Vorher"}},
+        QJsonObject{{"type","TextBox"},{"name","HintInput"}},
+        QJsonObject{{"type","Label"},{"name","HintLabel"},{"caption","Beschreibung"}}
+    };
+    QWidget parent;
+    const auto editor=[](){auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-controls-editor");return dialog;};
+    QTimer::singleShot(0,&parent,[&] {
+        auto* dialog=editor();auto* grid=dialog->findChild<QTableWidget*>("native-form-controls-grid");
+        auto* tip=dialog->findChild<QLineEdit*>("native-form-control-tip-text");auto* tag=dialog->findChild<QLineEdit*>("native-form-control-tag");
+        assert(grid&&tip&&tag&&tip->isEnabled()&&tip->maxLength()==255&&tip->text()=="Vorher");
+        tip->setText("Weiter mit \"Änderung\"");
+        grid->setCurrentCell(1,1);assert(tip->text().isEmpty());tip->setText(QString(255,'x'));
+        grid->setCurrentCell(2,1);tip->setText("Beschreibung öffnen");
+        grid->setCurrentCell(0,1);assert(tip->text()=="Weiter mit \"Änderung\""&&tag->text()=="keep");
+        // A temporary unsupported type disables the property without
+        // destroying the row's draft when the user changes their mind.
+        auto* type=qobject_cast<QComboBox*>(grid->cellWidget(0,0));type->setCurrentText("Subform");
+        assert(!tip->isEnabled()&&tip->text().isEmpty());tag->setText("keep-v2");
+        type->setCurrentText("CommandButton");assert(tip->isEnabled()&&tip->text()=="Weiter mit \"Änderung\"");
+        grid->setCurrentCell(1,1);assert(tip->text()==QString(255,'x'));
+        dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+    });
+    assert(editNativeFormControls(&parent,controls,{},{},"TipDesign",db));
+    assert(controls[0].toObject().value("control_tip_text")=="Weiter mit \"Änderung\""&&controls[0].toObject().value("tag")=="keep-v2");
+    assert(controls[1].toObject().value("control_tip_text").toString().size()==255&&controls[2].toObject().value("control_tip_text")=="Beschreibung öffnen");
+    QJsonObject definition{{"table",""},{"fields",QJsonArray{}},{"caption","Hinweise"},{"controls",controls},{"vba",""}};
+    (void)nativeStoredForm("TipDesign",definition,db);
+    auto revision=storeNativeDesign(db,"form","TipDesign",definition,std::nullopt);
+    const auto verify=[&](const QString& inputTip) {
+        const auto stored=loadNativeStoredForm(db,"TipDesign");assert(stored);
+        AccessFormPreview preview(stored->name,stored->layout,stored->code,db);
+        const auto root=makePreviewFormObject(preview);
+        for(const auto& [name,tip]:std::vector<std::pair<QString,QString>>{{"HintButton","Weiter mit \"Änderung\""},{"HintInput",inputTip},{"HintLabel","Beschreibung öffnen"}}) {
+            const auto control=root->objectMember(name.toStdString(),{}).object;
+            auto* widget=preview.findChild<QWidget*>("access-control-"+name);
+            assert(control&&widget&&control->member("ControlTipText",{}).asText()==tip.toStdString()&&widget->toolTip()==tip);
+        }
+        assert(preview.close());
+    };
+    verify(QString(255,'x'));
+    const auto before=controls;
+    QTimer::singleShot(0,&parent,[&]{auto* dialog=editor();auto* tip=dialog->findChild<QLineEdit*>("native-form-control-tip-text");assert(tip->text()=="Weiter mit \"Änderung\"");tip->setText("not saved");dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel)->click();});
+    assert(!editNativeFormControls(&parent,controls,{},{},"TipDesign",db)&&controls==before);
+    assert(findNativeDocument(db,"form","TipDesign")->definition==revision.definition);
+    QTimer::singleShot(0,&parent,[&]{auto* dialog=editor();auto* grid=dialog->findChild<QTableWidget*>("native-form-controls-grid");grid->setCurrentCell(1,1);auto* tip=dialog->findChild<QLineEdit*>("native-form-control-tip-text");assert(tip->text()==QString(255,'x'));tip->clear();dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();});
+    assert(editNativeFormControls(&parent,controls,{},{},"TipDesign",db));
+    definition.insert("controls",controls);(void)nativeStoredForm("TipDesign",definition,db);revision=storeNativeDesign(db,"form","TipDesign",definition,revision);
+    verify("");
+    auto invalid=controls;auto object=invalid[0].toObject();object.insert("control_tip_text",QString(256,'x'));invalid[0]=object;
+    int failure=0;try{(void)nativeFormControls(invalid,{},{},{});}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==5);
+    assert(findNativeDocument(db,"form","TipDesign")->definition==revision.definition);
+    db.close();
+    auto reopened=QSqlDatabase::addDatabase("QSQLITE","native-control-tip-reopen");reopened.setDatabaseName(directory.filePath("tips.linaccess"));assert(reopened.open());
+    const auto saved=loadNativeStoredForm(reopened,"TipDesign");assert(saved);
+    const auto reopenedLayout=parseAccessFormLayout(QString::fromUtf8(saved->layout));QMap<QString,QString> tips;
+    for(const auto& control:reopenedLayout.controls)tips.insert(control.name,control.controlTipText);
+    assert(tips.value("HintButton")=="Weiter mit \"Änderung\""&&tips.value("HintInput").isEmpty()&&tips.value("HintLabel")=="Beschreibung öffnen");
+}
+
 void testNativeControlTips() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-control-tips");db.setDatabaseName(":memory:");assert(db.open());
@@ -464,6 +536,7 @@ End
 }
 
 void testFormObjects() {
+    testNativeControlTipAuthoring();
     testNativeControlTips();
     testPostCloseGlobalForms();
     testRuntimeTextControlSource();

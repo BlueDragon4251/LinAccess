@@ -166,8 +166,10 @@ mask/default/list diagnostics remain visible and restore the changed
 normal tip when their saved base value is released. Invalid length, Null
 and invalid literal contents are refused. This is a bounded native Form
 view implementation, not a claim about all Access controls, default-style
-inheritance, design-time property persistence, Page tabs, image/OLE/ActiveX
-tips or the exact Windows mouse-hover timeout.
+inheritance, imported design-time property editing, Page tabs, image/OLE/ActiveX
+tips or the exact Windows mouse-hover timeout. Authored additional native
+controls can store this property through the dedicated control designer;
+see [FREE_FORM_CONTROLS.md](FREE_FORM_CONTROLS.md).
 See [Access 2003 ControlTipText](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224131(v=office.11)).
 
 The exact Access 11 handoff has nine explicit values in five original

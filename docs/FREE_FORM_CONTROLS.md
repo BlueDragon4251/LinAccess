@@ -152,3 +152,22 @@ Final GUI 1/1 (14.11 s) and prior layout 1/1 (12.81 s) passed. Only the failed G
 path was repeated while correcting that test focus setup. No new CTest, Windows/
 physical desktop/original/full-suite/core/installer run is claimed. Full F050/
 F080/F081/F148/F155 remain open; catalog totals do not change.
+
+## ControlTipText authoring
+
+The selected-control property panel now offers a 255-character, single-line
+`Hinweistext (ControlTipText)` for the supported native control types. Each
+row stores the independent optional `control_tip_text` design value; the
+native serializer emits the ordinary Access ControlTipText property with
+literal quoting. Other row properties and tags remain independent. Switching
+to a control type without this property disables the editor, and switching
+back before saving restores the row draft. An unsupported final type does
+not receive the property. Unchanged older designs and empty tip values
+need no generated property.
+
+The actual control editor, checked native design catalog save and reopened
+Form view verify multiple independent Unicode/quoted tips, 255-character
+capacity, cancelled changes, clearing and persistence after a separate
+database connection reopens the project. This covers authored additional
+native controls; it does not edit imported original layouts, author the
+default control style or add an unrestricted Access property sheet.
