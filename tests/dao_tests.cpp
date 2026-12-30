@@ -6360,6 +6360,88 @@ void testImportedQueryOverlay() {
     assert(importedQuerySourceRevision(db,"OriginalQuery")==baseline);
     assert(q.exec("SELECT COUNT(*),SUM(value) FROM records")&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==17);q.finish();
 }
+void testImportedComputedScalarMakeTableTypes() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","computed-scalar-make-table");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);QSqlQuery q(db);
+    const auto run=[&](const QString& sql){dao->member("Execute",{VbaValue::string(sql.toStdString())});};
+    assert(q.exec("CREATE TABLE ScalarRows(ID INTEGER4, SmallValue INTEGER2, Quantity DOUBLE, Flag BOOLEAN)"));
+    assert(q.exec("INSERT INTO ScalarRows VALUES(1,-12,1.25,0),(2,32767,2.5,-1)"));q.finish();
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB,source_sha256 TEXT)"));
+    const QString origin(64,'c');
+    const QByteArray first="SELECT ID,CByte(ID) AS ByteKey,CInt(SmallValue) AS ShortKey,CLng(ID) AS LongKey,CSng(Quantity) AS Reading,CBool(Flag) AS Enabled,CDbl(Quantity) AS ExactDouble FROM ScalarRows;";
+    const QByteArray second="SELECT [ScalarBase].[ByteKey],[ScalarBase].[ShortKey],[ScalarBase].[LongKey],[ScalarBase].[Reading],[ScalarBase].[Enabled],[ScalarBase].[ExactDouble] FROM ScalarBase;";
+    const auto put=[&](const QString& name,const QByteArray& source) {
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query',?,'source_only','access-query-sql',?,?)"));
+        q.addBindValue(name);q.addBindValue(source);q.addBindValue(origin);assert(q.exec());q.finish();
+    };
+    put("ScalarBase",first);put("ScalarFinal",second);
+    const auto field=[](QString name,int type,int size,QString table={},QString source={}){return QJsonObject{{"name",name},{"dao_type",type},{"size",size},{"source_table",table},{"source_field",source}};};
+    const auto receipt=[&](QString name,QByteArray source,QJsonArray fields){
+        return QJsonObject{{"name",name},{"status","metadata_only"},{"query_type",0},{"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex())},{"fields",fields},{"parameters",QJsonArray{}}};
+    };
+    const QJsonArray fields{field("ByteKey",2,1),field("ShortKey",3,2),field("LongKey",4,4),
+                            field("Reading",6,4),field("Enabled",1,1),field("ExactDouble",7,8)};
+    auto baseFields=fields;baseFields.prepend(field("ID",4,4,"ScalarRows","ID"));
+    const auto base=receipt("ScalarBase",first,baseFields);
+    const auto final=receipt("ScalarFinal",second,fields);
+    const auto sidecar=[&](QJsonObject finalRow){
+        assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='query_metadata'"));
+        const auto bytes=QJsonDocument(QJsonObject{{"format","linaccess-access-query-fields-v1"},{"records_executed",false},{"queries",QJsonArray{base,finalRow}}}).toJson(QJsonDocument::Compact);
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('query_metadata','(DAO query fields)','metadata_only','access-dao-field-metadata',?,?)"));
+        q.addBindValue(bytes);q.addBindValue(origin);assert(q.exec());q.finish();
+    };
+    sidecar(final);assert(installAccessQueryViews(db)>0);
+    const auto proof=accessMakeTableSource(db,compileAccessQuery("SELECT Q.* INTO ScalarCopy FROM ScalarFinal Q"));
+    assert(proof.savedNumeric&&proof.savedNumeric->storageTypes==QVector<QString>({"INTEGER1","INTEGER2","INTEGER4","SINGLE_REAL","BOOLEAN","DOUBLE"}));
+    run("SELECT Q.* INTO ScalarCopy FROM ScalarFinal Q");
+    assert(dao->member("RecordsAffected",{}).asNumber()==2);
+    const std::vector<std::tuple<QString,QString,int,int>> wanted{{"ByteKey","INTEGER1",2,1},{"ShortKey","INTEGER2",3,2},{"LongKey","INTEGER4",4,4},{"Reading","SINGLE_REAL",6,4},{"Enabled","BOOLEAN",1,1},{"ExactDouble","DOUBLE",7,8}};
+    const auto checkTypes=[&](const QString& table){
+        const auto types=sqliteColumnTypes(db,table);auto fields=dao->member("TableDefs",{VbaValue::string(table.toStdString())}).object->member("Fields",{}).object;
+        for(const auto& [name,type,daoType,size]:wanted){
+            assert(types.value(name.toCaseFolded())==type);
+            auto result=fields->item(name.toStdString()).object;
+            assert(result->member("Type",{}).asNumber()==daoType&&result->member("Size",{}).asNumber()==size);
+        }
+    };
+    checkTypes("ScalarCopy");
+    auto row=dao->member("OpenRecordset",{VbaValue::string("SELECT * FROM ScalarCopy ORDER BY ByteKey")}).object;
+    assert(row->item("ByteKey").numericType==VbaValue::NumericType::Byte&&row->item("ByteKey").asNumber()==1);
+    assert(row->item("ShortKey").numericType==VbaValue::NumericType::Integer&&row->item("ShortKey").asNumber()==-12);
+    assert(row->item("LongKey").numericType==VbaValue::NumericType::Long&&row->item("LongKey").asNumber()==1);
+    assert(row->item("Reading").numericType==VbaValue::NumericType::Single&&row->item("Reading").asNumber()==1.25);
+    assert(row->item("Enabled").kind==VbaValue::Kind::Boolean&&!row->item("Enabled").truthy());
+    assert(row->item("ExactDouble").numericType==VbaValue::NumericType::Double&&row->item("ExactDouble").asNumber()==1.25);
+    row->member("MoveNext",{});assert(row->item("ShortKey").asNumber()==32767&&row->item("Enabled").boolean&&row->item("Reading").asNumber()==2.5);
+    row->member("MoveNext",{});assert(row->member("EOF",{}).truthy());row->member("Close",{});
+    // Checked destination storage is independent and rejects raw invalid
+    // writes instead of relying on the observed values of two source rows.
+    assert(!q.exec("UPDATE ScalarCopy SET ByteKey=256"));q.finish();
+    assert(!q.exec("UPDATE ScalarCopy SET ShortKey=32768"));q.finish();
+    assert(!q.exec("UPDATE ScalarCopy SET LongKey=2147483648"));q.finish();
+    assert(!q.exec("UPDATE ScalarCopy SET Enabled=1"));q.finish();
+    assert(!q.exec("UPDATE ScalarCopy SET Reading='bad'"));q.finish();
+    assert(!q.exec("UPDATE ScalarCopy SET ExactDouble='bad'"));q.finish();
+    assert(q.exec("SELECT count(*) FROM ScalarCopy")&&q.next()&&q.value(0).toInt()==2);q.finish();
+    auto editable=dao->member("TableDefs",{VbaValue::string("ScalarCopy")}).object;
+    const auto reading=editable->member("Fields",{VbaValue::string("Reading")}).object;
+    const auto places=reading->member("Properties",{VbaValue::string("DecimalPlaces")}).object;
+    places->assign("Value",VbaValue::byte(2));assert(places->member("Value",{}).asNumber()==2);
+    run("UPDATE ScalarCopy SET ByteKey=7 WHERE ByteKey=1");
+    assert(dao->member("RecordsAffected",{}).asNumber()==1);
+    assert(q.exec("SELECT ByteKey,Reading FROM ScalarCopy WHERE ByteKey=7")&&q.next()&&q.value(0).toInt()==7&&q.value(1).toDouble()==1.25&&!q.next());q.finish();
+    assert(q.exec("SELECT SmallValue,Flag FROM ScalarRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==-12&&q.value(1).toInt()==0);
+    assert(q.next()&&q.value(0).toInt()==32767&&q.value(1).toInt()==-1&&!q.next());q.finish();
+    run("SELECT Q.ByteKey,Q.ShortKey,Q.LongKey,Q.Reading,Q.Enabled,Q.ExactDouble INTO EmptyScalarCopy FROM ScalarBase Q WHERE Q.ID=99");
+    assert(dao->member("RecordsAffected",{}).asNumber()==0);checkTypes("EmptyScalarCopy");
+    // A conflicting native Long vs imported Double receipt is not a
+    // supported output type conversion.
+    auto mismatch=final;auto modified=fields;modified[2]=field("LongKey",7,8);mismatch["fields"]=modified;sidecar(mismatch);
+    run("SELECT LongKey INTO ConflictingScalarCopy FROM ScalarFinal");
+    assert(sqliteColumnTypes(db,"ConflictingScalarCopy").value("longkey")!="DOUBLE");
+}
+
 void testImportedComputedMakeTableTypes() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","computed-imported-make-table");db.setDatabaseName(":memory:");assert(db.open());
@@ -6669,6 +6751,7 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     testProvenImportedQueryDefType();
     testImportedComputedMakeTableTypes();
+    testImportedComputedScalarMakeTableTypes();
     testImportedQueryOverlay();
     testProjectErrorContexts();
     testNativeDaoArrays();

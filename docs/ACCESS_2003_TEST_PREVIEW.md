@@ -20,8 +20,8 @@ wird nicht bearbeitet.
   als Währungswert berechnet. Das **vollständige Speichern** der Preis-
   oder Mengenänderung ist noch nicht bestätigt.
 - Zwischentabellen aus der Originalabfrage: Preis als Currency
-  (vier Nachkommastellen) und Summe als Double. Das bestätigt nicht den
-  gesamten Zahlungsvorgang.
+  (vier Nachkommastellen), Summe als Double und berechnete Kunden-ID als
+  Long. Das bestätigt nicht den gesamten Zahlungsvorgang.
 
 ## Noch nicht zuverlässig – nicht für Buchungen verwenden
 

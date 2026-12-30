@@ -298,10 +298,11 @@ rows remain unchanged. The new payment receipt exists, but the basket is
 empty. No successful settlement is claimed. The two temporary receipt
 tables hold the expected monetary values and the last receipt has the
 closed-line flag. The Access 11 qryBon metadata reports Currency (5) for
-Preis and Double (7) for Summe. The original, unchanged make-table
-statements now store those computed fields as signed Currency ticks and
-Double, respectively. Both physical storage and DAO Field.Type/Recordset
-subtypes are independently checked for both temporary tables. The exact
+Preis, Double (7) for Summe and Long (4) for the computed Adressen_ID.
+The original, unchanged make-table statements now store these fields as
+signed Currency ticks, Double and checked Long, respectively. Both physical
+storage and DAO Field.Type/Recordset subtypes are independently checked
+for both temporary tables. The exact
 original settlement failure remains at the same line; correct storage
 does not make the entire workflow successful.
 
@@ -377,15 +378,16 @@ parity without appropriate evidence.
 
 A direct projection from an unchanged imported saved SELECT may use its
 complete, source-hash-matched Access 11 DAO Fields receipt for computed
-Currency and Double fields only after independent numeric storage proof.
+numeric and Boolean fields only after independent storage proof.
 The exact prepared SQL must match the installed TEMP view, with its source
 and dependencies current and unshadowed. The proof uses the native compiled
 output types, or one bounded layer of the already-installed simple numeric
 IIf/arithmetic/Sum expression over a separately proven imported saved input
 of the same source MDB. That additional inference does not change the view
-or execute a different query; its only admitted new storage input is
-ordinary DOUBLE, not Currency ticks, Decimal, text or an arbitrary unknown
-unit. The projected outer fields must be explicit direct fields or a sole
+or execute a different query; its admitted storage inputs are proven
+ordinary Boolean, Byte, Integer, Long, Single and Double, not Currency
+ticks, Decimal, text or an arbitrary unknown unit. Mixed/untyped integral
+arithmetic is not assigned a subtype. The projected outer fields must be explicit direct fields or a sole
 wildcard. Metadata field labels and order must match the complete verified
 source output; unavailable, partial, contradictory or stale metadata does
 not supply a type. A legacy source-only catalog without the later
@@ -393,13 +395,28 @@ status, format or origin-hash columns also retains its existing executable
 path; optional type proof must never be treated as a required schema
 migration. No type is based on the first observed row.
 
-For an eligible computed field the unchanged SELECT is wrapped with the
-existing checked conversion to Currency ticks or Double. New Currency
-storage retains the signed integer backing; the existing Double adapter
-checks its numeric input. Direct physical fields and unknown computed
-results keep their existing paths. This test proves destination storage
+For an eligible computed field the unchanged SELECT is wrapped with an
+existing checked storage conversion. A proven Double input may be stored
+as Currency ticks when the receipt identifies Currency; otherwise the
+native input type, DAO type and size must match exactly. Matching Boolean,
+Byte, Integer, Long, Single and Double outputs receive independently
+checked physical declarations and new-field metadata, not inherited
+indexes, defaults, required flags or fabricated origins. If every field
+is witnessed, the resulting table is editable as new native storage.
+Direct physical fields and unknown computed results keep their existing
+paths. This test proves destination storage
 and current original amounts, not full Access parity for every expression
 or arbitrary imported query metadata. Synthetic tests include positive and
 negative values, empty results, aliases, wildcard, stale/partial receipts,
 executed-output receipts, foreign source hashes, a substituted view and an
 outer computed expression outside the admitted direct projection.
+
+
+The computed scalar regression checks all six exact ordinary numeric/Boolean
+types through a real two-layer imported saved query, including empty
+results, field sizes and typed record reads. Invalid raw destination values
+are rejected by constraints; native DecimalPlaces and valid field edits
+change the new independent table only. A conflicting Long/Double receipt
+does not authorize a type change. The exact Kassa customer/price/total
+temporary-table tests continue to stop at the original later settlement
+error; no complete payment parity is inferred.

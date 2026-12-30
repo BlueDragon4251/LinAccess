@@ -214,13 +214,13 @@ MakeTableFieldStorage intrinsicMakeTableField(int code,int size,const QString& n
     if(code==7)return {"DOUBLE","DOUBLE",column+" IS NULL OR (typeof("+column+") IN ('integer','real') AND abs("+column+")<=1.7976931348623157e308)"};
     return {};
 }
-bool applyImportedMakeTableNumericTypes(QSqlDatabase db,AccessMakeTableSource& select);
+QVector<MakeTableFieldStorage> applyImportedMakeTableNumericTypes(QSqlDatabase db,AccessMakeTableSource& select,bool& applied);
 QVector<MakeTableFieldStorage> makeTableDirectStorage(QSqlDatabase db,const AccessMakeTableSource& select);
-void verifyMakeTableDirectStorage(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& fields);
+void verifyMakeTableFieldStorage(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& fields);
 void verifyMadeNativeOwnership(QSqlDatabase db,const QString& table,const QJsonArray& metadata);
-QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& directFields) {
+QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& storageFields) {
     const bool decimal=!select.decimalShapes.isEmpty();
-    const bool intrinsic=std::any_of(directFields.cbegin(),directFields.cend(),[](const auto& field){return !field.declaration.isEmpty();});
+    const bool intrinsic=std::any_of(storageFields.cbegin(),storageFields.cend(),[](const auto& field){return !field.declaration.isEmpty();});
     const bool managed=decimal || intrinsic;
     const QSet<QString> allowed{"CURRENCY_REAL","DATETIME","DATE","TEXT","BOOLEAN","INTEGER1","INTEGER2",
                                 "INTEGER4","INTEGER","INT","REAL","DOUBLE","FLOAT"};
@@ -241,8 +241,8 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
             metadata.append(QJsonObject{{"name",name},{"sqlite_type",type},{"source_type","DECIMAL"},
                                         {"source_origin","DAO_SELECT_INTO"},{"source_precision",shape.first},{"source_scale",shape.second}});
             expectedShapes.insert(key,shape);
-        } else if(!directFields.value(at).declaration.isEmpty()) {
-            const auto field=directFields[at];
+        } else if(!storageFields.value(at).declaration.isEmpty()) {
+            const auto field=storageFields[at];
             definition+=" "+field.declaration+" CHECK ("+field.check+')';
             metadata.append(QJsonObject{{"name",name},{"sqlite_type",field.declaration},{"source_type",field.sourceType},
                                         {"source_origin","DAO_SELECT_INTO"},{"source_size",field.size}});
@@ -300,7 +300,7 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
             if(!query.exec())queryFailure(query);
             if(query.numRowsAffected()!=1)throw VbaRuntimeError(3251,"Typed make-table index metadata already exists");
             query.finish();
-            if(intrinsic)verifyMakeTableDirectStorage(db,table,select,directFields);
+            if(intrinsic)verifyMakeTableFieldStorage(db,table,select,storageFields);
         }
         // Every fully witnessed result field has an independently enforced
         // physical type/size. It is a newly authored table, not a read-only
@@ -328,7 +328,7 @@ QString createTypedMakeTable(QSqlDatabase db,const QString& table,const AccessMa
             if(query.numRowsAffected()!=1)throw VbaRuntimeError(3251,"Typed make-table field ownership changed");
             query.finish();
             verifyMadeNativeOwnership(db,table,owned);
-            if(intrinsic)verifyMakeTableDirectStorage(db,table,select,directFields);
+            if(intrinsic)verifyMakeTableFieldStorage(db,table,select,storageFields);
             if(decimal&&nativeTableDecimalTypes(db,table)!=expectedShapes)throw VbaRuntimeError(3251,"Decimal make-table ownership changed storage proof");
         }
     }
@@ -371,12 +371,17 @@ qlonglong executeAction(QSqlDatabase db,const AccessQueryPlan& plan,const QMap<Q
             QString action;
             if(makeTable) {
                 auto select=accessMakeTableSource(db,plan);
-                const bool savedNumeric=applyImportedMakeTableNumericTypes(db,select);
-                const auto directFields=makeTableDirectStorage(db,select);
-                const bool intrinsic=std::any_of(directFields.cbegin(),directFields.cend(),[](const auto& field){return !field.declaration.isEmpty();});
+                bool savedNumeric=false;
+                const auto computedFields=applyImportedMakeTableNumericTypes(db,select,savedNumeric);
+                auto storageFields=makeTableDirectStorage(db,select);
+                for(qsizetype i=0;i<computedFields.size();++i)if(!computedFields[i].declaration.isEmpty()) {
+                    if(!storageFields[i].declaration.isEmpty())throw VbaRuntimeError(3251,"Make-table computed and physical proofs overlap");
+                    storageFields[i]=computedFields[i];
+                }
+                const bool intrinsic=std::any_of(storageFields.cbegin(),storageFields.cend(),[](const auto& field){return !field.declaration.isEmpty();});
                 if(savedNumeric || intrinsic || !select.decimalShapes.isEmpty() || select.types.contains("CURRENCY_REAL") || select.types.contains("CURRENCY_TICKS")
                     || select.types.contains("DATETIME") || select.types.contains("DATE"))
-                    action=createTypedMakeTable(db,plan.makeTable,select,directFields);
+                    action=createTypedMakeTable(db,plan.makeTable,select,storageFields);
             }
             if(action.isEmpty()) action=accessActionSql(db,plan);
             if (!query.prepare(action)) queryFailure(query);
@@ -884,7 +889,7 @@ QVector<MakeTableFieldStorage> makeTableDirectStorage(QSqlDatabase db,const Acce
     }
     return result;
 }
-void verifyMakeTableDirectStorage(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& fields) {
+void verifyMakeTableFieldStorage(QSqlDatabase db,const QString& table,const AccessMakeTableSource& select,const QVector<MakeTableFieldStorage>& fields) {
     const auto actual=readTableSchemaColumns(db,table);
     if(actual.size()!=select.columns.size())throw VbaRuntimeError(3251,"Typed make-table output count changed");
     for(qsizetype at=0;at<fields.size();++at) if(!fields[at].declaration.isEmpty()) {
@@ -2714,43 +2719,53 @@ std::optional<QVector<TableSchemaColumn>> provenImportedQueryFields(QSqlDatabase
 }
 
 // A complete, matching original DAO Fields snapshot identifies the intended
-// computed output storage. Apply it only to direct projections whose native
-// source proof explicitly establishes ordinary DOUBLE values, never to a
-// guessed first row, arbitrary SQL, or integral Currency ticks.
-bool applyImportedMakeTableNumericTypes(QSqlDatabase db,AccessMakeTableSource& select) {
-    if(!select.savedNumeric)return false;
+// computed output storage. Apply it only to direct projections with proven
+// native ordinary numeric types. Matching integral/floating/Boolean outputs
+// receive the same checked new field storage as other witnessed make-tables;
+// a proven ordinary DOUBLE may additionally be converted to Currency ticks.
+QVector<MakeTableFieldStorage> applyImportedMakeTableNumericTypes(QSqlDatabase db,AccessMakeTableSource& select,bool& applied) {
+    applied=false;
+    if(!select.savedNumeric)return {};
     const auto& witness=*select.savedNumeric;
     const auto identity=importedQueryIdentity(db,witness.name,witness.sql);
-    if(!identity)return false;
+    if(!identity)return {};
     const auto fields=provenImportedQueryFields(db,witness.name,witness.sql,*identity);
-    if(!fields||fields->size()!=witness.sourceColumns.size()||witness.fields.size()!=select.columns.size()||witness.storageTypes.size()!=select.columns.size())return false;
-    for(qsizetype i=0;i<fields->size();++i)if(fields->at(i).name!=witness.sourceColumns[i])return false;
-    QStringList values;QSet<QString> labels;bool applied=false;
+    if(!fields||fields->size()!=witness.sourceColumns.size()||witness.fields.size()!=select.columns.size()||witness.storageTypes.size()!=select.columns.size())return {};
+    for(qsizetype i=0;i<fields->size();++i)if(fields->at(i).name!=witness.sourceColumns[i])return {};
+    const QMap<QString,QPair<int,int>> expected{{"BOOLEAN",{1,1}},{"INTEGER1",{2,1}},{"INTEGER2",{3,2}},
+        {"INTEGER4",{4,4}},{"SINGLE_REAL",{6,4}},{"DOUBLE",{7,8}}};
+    QStringList values;QSet<QString> labels;bool foundAny=false;
     auto types=select.types;
+    QVector<MakeTableFieldStorage> storage(select.columns.size());
     for(qsizetype i=0;i<select.columns.size();++i) {
         const auto name=select.columns[i],key=name.toCaseFolded();
-        if(name.isEmpty()||labels.contains(key))return false;
+        if(name.isEmpty()||labels.contains(key))return {};
         labels.insert(key);
         auto expression=quote(name);
-        if(witness.storageTypes[i]=="DOUBLE"&&(types.value(i).isEmpty()||types.value(i)=="DOUBLE")) {
+        const auto input=witness.storageTypes[i];
+        const auto outerType=types.value(i)=="BOOL"?QString("BOOLEAN"):types.value(i);
+        if(expected.contains(input)&&(outerType.isEmpty()||outerType==input)) {
             const auto found=std::find_if(fields->cbegin(),fields->cend(),[&](const auto& field){return field.name==witness.fields[i];});
-            if(found!=fields->cend()&&found->fieldOrigin.first.isEmpty()&&found->fieldOrigin.second.isEmpty()&&found->provenQuerySize==8) {
-                if(found->sourceType==5) {
+            if(found!=fields->cend()&&found->fieldOrigin.first.isEmpty()&&found->fieldOrigin.second.isEmpty()) {
+                const auto matching=expected.value(input);
+                if(input=="DOUBLE"&&found->sourceType==5&&found->provenQuerySize==8) {
                     expression="linaccess_jet_currency_field_store('CURRENCY_TICKS','DOUBLE',"+expression+")";
-                    types[i]="CURRENCY_TICKS";applied=true;
-                }else if(found->sourceType==7) {
-                    expression="linaccess_jet_field_store('DOUBLE',"+expression+")";
-                    types[i]="DOUBLE";applied=true;
+                    types[i]="CURRENCY_TICKS";foundAny=true;
+                }else if(found->sourceType==matching.first&&found->provenQuerySize==matching.second) {
+                    const auto field=intrinsicMakeTableField(matching.first,matching.second,name);
+                    if(field.declaration!=input)return {};
+                    expression="linaccess_jet_field_store('"+input+"',"+expression+")";
+                    types[i]=input;storage[i]=field;foundAny=true;
                 }
             }
         }
         values.append(expression+" AS "+quote(name));
     }
-    if(!applied)return false;
+    if(!foundAny)return {};
     auto sql=select.sql.trimmed();if(sql.endsWith(';'))sql.chop(1);
     select.sql="SELECT "+values.join(',')+" FROM ("+sql+") AS "+quote("__la_made_numeric");
-    select.types=std::move(types);
-    return true;
+    select.types=std::move(types);applied=true;
+    return storage;
 }
 struct QueryParameterInfo {
     QString name;

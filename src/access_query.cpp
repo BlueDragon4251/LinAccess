@@ -4609,12 +4609,13 @@ std::optional<SavedNumericTypes> savedNumericTypes(QSqlDatabase db,const QString
     if(fields.isEmpty())return result;
     const QSet<QString> functions{"linaccess_jet_iif","linaccess_jet_boolean_result","sum"};
     // No calls to custom VBA, casting, storage-unit functions or unknown
-    // computations are used when inferring this additional DOUBLE proof.
+    // computations are used when inferring these additional numeric types.
+    // Unknown integral arithmetic or mixed branches stay untyped.
     for(qsizetype i=1;i+1<from;++i)if(live[i].kind==Token::Word&&symbol(live[i+1],"(")&&!functions.contains(live[i].value.toCaseFolded()))return result;
     auto analysis=live;
     const auto inferred=typedProjectionExpressions(analysis,0,{},fields,{});
     if(inferred.size()==result.columns.size())for(qsizetype i=0;i<inferred.size();++i)
-        if(result.types[i].isEmpty()&&result.origins[i].first.isEmpty()&&inferred[i]=="DOUBLE")result.types[i]="DOUBLE";
+        if(result.types[i].isEmpty()&&result.origins[i].first.isEmpty()&&numeric.contains(inferred[i]))result.types[i]=inferred[i];
     return result;
 }
 std::optional<AccessSavedNumericProjection> savedNumericMakeProjection(QSqlDatabase db,const QVector<Token>& outer,
@@ -4634,9 +4635,12 @@ std::optional<AccessSavedNumericProjection> savedNumericMakeProjection(QSqlDatab
             if(match==source->columns.cend()||(wildcard&&*match!=output[i]))return {};
             const auto column=std::distance(source->columns.cbegin(),match);
             result.fields.append(*match);
-            // Only computed DOUBLE inputs get new storage from the exact DAO
-            // metadata witness. Direct physical fields keep existing paths.
-            const auto type=source->origins[column].first.isEmpty()&&source->types[column]=="DOUBLE"?QString("DOUBLE"):QString{};
+            // Only compiler-proven ordinary numeric inputs can receive
+            // matching computed DAO storage. Direct physical fields use
+            // their prior path; unknown units are never inferred from rows.
+            static const QSet<QString> supported{"BOOLEAN","BOOL","INTEGER1","INTEGER2","INTEGER4","SINGLE_REAL","DOUBLE"};
+            auto type=source->origins[column].first.isEmpty()&&supported.contains(source->types[column])?source->types[column]:QString{};
+            if(type=="BOOL")type="BOOLEAN";
             result.storageTypes.append(type);found|=!type.isEmpty();
         }
         if(found)return result;
