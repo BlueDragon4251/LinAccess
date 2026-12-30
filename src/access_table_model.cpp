@@ -602,7 +602,7 @@ std::optional<NativeTableLookup> AccessTableModel::lookupChoices(const QModelInd
     if(!lookups_.contains(key))return {};
     return lookups_.value(key);
 }
-bool AccessTableModel::commitLookupChoice(const QModelIndex& index,const QVariant& key,const QString& caption) {
+bool AccessTableModel::commitLookupChoice(const QModelIndex& index,const QVariant& key,const QStringList& witness) {
     if(!index.isValid()||index.model()!=this||!flags(index).testFlag(Qt::ItemIsEditable))return reject(2448);
     const auto field=record().fieldName(index.column()).toCaseFolded();
     if(!lookupDefinitions_.contains(field))return reject(3251);
@@ -614,8 +614,8 @@ bool AccessTableModel::commitLookupChoice(const QModelIndex& index,const QVarian
         const auto fresh=nativeTableLookup(database(),*current,types_.value(field));
         if(!fresh)return reject(3251);
         if(!key.isNull()){
-            const auto actual=fresh->caption(key);
-            if(!actual||*actual!=caption)return rejectEdit(3197,"Nachschlagewert wurde inzwischen geändert; bitte erneut auswählen.");
+            const auto* actual=fresh->choice(key);
+            if(!actual||actual->witness!=witness)return rejectEdit(3197,"Nachschlagewert wurde inzwischen geändert; bitte erneut auswählen.");
         }
         if(!setData(index,key,Qt::EditRole))return false;
         return true;

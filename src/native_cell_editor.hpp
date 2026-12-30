@@ -2,6 +2,9 @@
 #include <QLineEdit>
 #include <QComboBox>
 #include <QSignalBlocker>
+#include <QStandardItemModel>
+#include <QTableView>
+#include <QHeaderView>
 #include "access_table_model.hpp"
 #include <QMetaProperty>
 #include <QModelIndex>
@@ -13,8 +16,27 @@ class NativeLookupCellEditor final : public QComboBox {
 public:
     NativeLookupCellEditor(QWidget* parent,const NativeTableLookup& lookup):QComboBox(parent) {
         setObjectName("native-table-lookup-editor");setEditable(false);
-        addItem(QStringLiteral("(Null)"),QVariant{});
-        for(const auto& item:lookup.choices)addItem(item.caption,item.key);
+        auto* choices=new QStandardItemModel(this);choices->setColumnCount(lookup.visibleWidths.size());
+        const auto add=[&](const QStringList& display,const QVariant& key,const QStringList& witness){
+            QList<QStandardItem*> cells;
+            for(int col=0;col<lookup.visibleWidths.size();++col){auto* cell=new QStandardItem(display.value(col));cell->setEditable(false);cells.append(cell);}
+            cells[0]->setData(key,Qt::UserRole);cells[0]->setData(witness,Qt::UserRole+1);choices->appendRow(cells);
+        };
+        add({QStringLiteral("(Null)")},QVariant{},{});
+        for(const auto& item:lookup.choices)add(item.displayCells,item.key,item.witness);
+        setModel(choices);setModelColumn(0);
+        if(lookup.visibleWidths.size()>1) {
+            auto* popup=new QTableView(this);popup->setSelectionBehavior(QAbstractItemView::SelectRows);
+            popup->setSelectionMode(QAbstractItemView::SingleSelection);popup->setEditTriggers(QAbstractItemView::NoEditTriggers);
+            popup->verticalHeader()->hide();popup->horizontalHeader()->hide();popup->setShowGrid(false);popup->setWordWrap(true);
+            setView(popup);int width=0;
+            for(int col=0;col<lookup.visibleWidths.size();++col){const int pixels=qMax(24,lookup.visibleWidths[col]);popup->setColumnWidth(col,pixels);width+=pixels;}
+            popup->setMinimumWidth(qMin(1200,width+24));
+            for(int row=0;row<lookup.choices.size();++row) {
+                int lines=1;for(auto text:lookup.choices[row].displayCells){text.replace("\r\n","\n");text.replace('\r','\n');lines=qMax(lines,static_cast<int>(text.count('\n'))+1);}
+                if(lines>1)popup->setRowHeight(row+1,qMin(240,popup->verticalHeader()->defaultSectionSize()*lines));
+            }
+        }
     }
     void initialize(const QVariant& key) {
         const QSignalBlocker blocker(this);
@@ -26,7 +48,7 @@ public:
     bool commit(const QModelIndex& target) {
         if(!changed())return true;
         auto* model=qobject_cast<AccessTableModel*>(const_cast<QAbstractItemModel*>(target.model()));
-        if(!model || !model->commitLookupChoice(target,currentData(),currentIndex()==0?QString{}:currentText()))return false;
+        if(!model || !model->commitLookupChoice(target,currentData(),currentData(Qt::UserRole+1).toStringList()))return false;
         initial_=currentIndex();return true;
     }
 private:int initial_{-1};

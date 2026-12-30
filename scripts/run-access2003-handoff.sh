@@ -63,6 +63,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original absent text constraints: two empty strings refused, Null accepted, rollback verified':print(line)
     if re.fullmatch(r'Original field presentation: source=(?:Kassa|Keks); properties=[0-9]+; lookup-fields=[0-9]+',line):print(line)
     if line=='Original Keks lookup: stored key, displayed caption, stale choice refusal and physical update verified':print(line)
+    if re.fullmatch(r'Original Kassa article lookup: rows=[0-9]+; two visible columns; stale numeric witness refused; pending key reverted',line):print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY_TABLE_DEFAULTS
@@ -155,6 +156,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line=='Original absent text constraints: two empty strings refused, Null accepted, rollback verified':print(line)
     if re.fullmatch(r'Original field presentation: source=(?:Kassa|Keks); properties=[0-9]+; lookup-fields=[0-9]+',line):print(line)
     if line=='Original Keks lookup: stored key, displayed caption, stale choice refusal and physical update verified':print(line)
+    if re.fullmatch(r'Original Kassa article lookup: rows=[0-9]+; two visible columns; stale numeric witness refused; pending key reverted',line):print(line)
     if re.fullmatch(r'Original open-item DAO form parameter: [0-9]+ actual EAN result sets, projected multiplicity and original SQL matched',line):print(line)
     if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)

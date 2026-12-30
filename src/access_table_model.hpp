@@ -36,7 +36,7 @@ public:
     QString fieldSqlType(int column) const;
     bool setReadOnly(bool value);
     std::optional<NativeTableLookup> lookupChoices(const QModelIndex& index) const;
-    bool commitLookupChoice(const QModelIndex& index,const QVariant& key,const QString& caption);
+    bool commitLookupChoice(const QModelIndex& index,const QVariant& key,const QStringList& witness);
     bool isReadOnly() const { return readOnly_ || snapshotReadOnly_; }
     bool setQueryColumnAliases(const QMap<int,QString>& aliases);
     bool setSourceSort(const QVector<QPair<int,Qt::SortOrder>>& ordering);

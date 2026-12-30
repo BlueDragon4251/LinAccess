@@ -58,3 +58,22 @@ stale-choice refusal, pending versus stored key, then physical save.
 The missing original ingredient source remains unsupported. This is a
 bounded datasheet implementation, not general Lookup Wizard, multi-column
 display, unrestricted text input or original Access UI equivalence.
+
+The same editor also supports a three-column direct table projection with
+a hidden bound key and two visible cells. The first visible cell is the
+datasheet caption; the popup is an actual two-column table view. A finite
+floating-point supplementary value is rendered as readable numeric text,
+while its exact physical double bits are retained in the selection witness.
+Both visible values must still match when accepting an old popup choice.
+Multiline source text is preserved rather than dropping the whole lookup.
+
+The exact original Kassa article lookup on tblSchaltflaecheArtikel selects
+from tblArtikel, with caption and VKP as its two visible columns. The
+disposable native import test checks all 5,786 ordered source rows against
+independent physical SQL, including actual multiline article descriptions
+and numerical values. It verifies the real two-column Qt editor, rejects
+a stale changed supplementary price even though the primary caption is
+unchanged, then accepts the restored selection into the pending buffer and
+reverts it without changing the original stored relationship. The previous
+Keks physical-save test remains intact. Full Access formatting, arbitrary
+lookup SQL and other configurations are not claimed.

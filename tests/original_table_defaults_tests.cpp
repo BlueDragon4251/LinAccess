@@ -99,6 +99,46 @@ void verifyOriginalRecipeLookup(QSqlDatabase db) {
     std::cout<<"Original Keks lookup: stored key, displayed caption, stale choice refusal and physical update verified\n";
 }
 
+void verifyOriginalArticleLookup(QSqlDatabase db) {
+    AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);
+    model.setTable("tblSchaltflaecheArtikel");assert(model.select());
+    const auto column=model.fieldIndex("ArtikelNr");assert(column>=0);int row=-1;
+    for(int r=0;r<model.rowCount();++r)if(!model.index(r,column).data(Qt::EditRole).isNull()){row=r;break;}assert(row>=0);
+    const auto index=model.index(row,column);const auto old=index.data(Qt::EditRole);
+    const auto lookup=model.lookupChoices(index);assert(lookup&&lookup->visibleWidths.size()==2);
+    // Compare every actual ordered source row through an independent physical
+    // projection, not the lookup helper's translated SQL or display strings.
+    QSqlQuery q(db);assert(q.exec("SELECT ArtikelNr,Bezeichnung,VKP FROM tblArtikel ORDER BY ArtikelNr"));int count=0;
+    while(q.next()){
+        assert(count<lookup->choices.size());const auto& choice=lookup->choices[count++];
+        assert(nativeReportLookupKey(choice.key)==nativeReportLookupKey(q.value(0)));
+        assert(choice.displayCells.size()==2&&choice.displayCells[0]==q.value(1).toString());
+        if(q.value(2).isNull())assert(choice.displayCells[1].isEmpty()&&choice.witness[1]=="N:");
+        else {const auto number=q.value(2).toDouble();assert(choice.displayCells[1]==QString::number(number,'g',15));
+            assert(choice.witness[1]=="F:"+QString::number(std::bit_cast<quint64>(number),16));}
+    }
+    q.finish();assert(count==lookup->choices.size()&&count>1);
+    const auto* original=lookup->choice(old);assert(original&&index.data().toString()==original->caption);
+    QTableView view;view.setModel(&model);AccessTableDelegate delegate(&view);view.setItemDelegate(&delegate);QStyleOptionViewItem option;
+    auto* editor=dynamic_cast<NativeLookupCellEditor*>(delegate.createEditor(&view,option,index));assert(editor);delegate.setEditorData(editor,index);
+    assert(qobject_cast<QTableView*>(editor->view())&&editor->model()->columnCount()==2&&editor->count()==count+1);
+    assert(!editor->changed()&&editor->currentIndex()>0&&editor->currentText()==original->caption);
+    int selected=-1;for(int i=1;i<editor->count();++i)if(nativeReportLookupKey(editor->itemData(i))!=nativeReportLookupKey(old)&&lookup->choices[i-1].witness[1]!="N:"){selected=i;break;}assert(selected>0);
+    const auto newKey=editor->itemData(selected);const auto choice=lookup->choices[selected-1];
+    assert(editor->model()->index(selected,1).data().toString()==choice.displayCells[1]);
+    editor->setCurrentIndex(selected);assert(editor->changed());
+    assert(db.transaction());QSqlQuery change(db);assert(change.prepare("UPDATE tblArtikel SET VKP=VKP+1 WHERE ArtikelNr=?"));change.addBindValue(newKey);assert(change.exec()&&change.numRowsAffected()==1);change.finish();
+    // The primary caption is unchanged; stale supplementary price must
+    // nevertheless reject because the original raw numeric witness differs.
+    assert(!commitNativeCellEditor(editor,index)&&editor->changed()&&nativeReportLookupKey(index.data(Qt::EditRole))==nativeReportLookupKey(old));
+    assert(db.rollback());
+    assert(commitNativeCellEditor(editor,index)&&!editor->changed());
+    assert(nativeReportLookupKey(index.data(Qt::EditRole))==nativeReportLookupKey(newKey)&&index.data().toString()==choice.caption);
+    model.revertRow(row);assert(nativeReportLookupKey(index.data(Qt::EditRole))==nativeReportLookupKey(old));
+    delete editor;
+    std::cout<<"Original Kassa article lookup: rows="<<count<<"; two visible columns; stale numeric witness refused; pending key reverted\n";
+}
+
 }
 void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     const auto sha=digest(mdb);const bool kassa=sha=="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102";
@@ -194,7 +234,9 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
         assert(q.exec("SELECT count(*) FROM Konvertierungsfehler")&&q.next()&&q.value(0).toInt()==before);q.finish();
         std::cout<<"Original absent text constraints: two empty strings refused, Null accepted, rollback verified\n";
     }
-    verifyOmittedDefault(db,kassa);assert(digest(mdb)==sha);
+    verifyOmittedDefault(db,kassa);
+    if(kassa)verifyOriginalArticleLookup(db);
+    assert(digest(mdb)==sha);
 }
 void testOriginalTableDefaultsOnly(const QString& mdb) {
     QTemporaryDir temporary;assert(temporary.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","original-table-defaults");db.setDatabaseName(temporary.filePath("copy.linaccess"));assert(db.open());

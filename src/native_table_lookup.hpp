@@ -11,33 +11,42 @@
 #include <QSet>
 #include <QHash>
 #include <optional>
+#include <bit>
+#include <cmath>
 
 namespace linaccess {
 struct NativeTableLookupChoice {
     QVariant key;
     QString caption;
+    QStringList displayCells,witness;
 };
 struct NativeTableLookup {
     QVector<NativeTableLookupChoice> choices;
-    QHash<QString,QString> captions;
-    std::optional<QString> caption(const QVariant& value) const {
+    QVector<int> visibleWidths;
+    QHash<QString,int> keyRows;
+    const NativeTableLookupChoice* choice(const QVariant& value) const {
         const auto key=nativeReportLookupKey(value);
-        if(!key || !captions.contains(*key))return {};
-        return captions.value(*key);
+        if(!key || !keyRows.contains(*key))return nullptr;
+        return &choices[keyRows.value(*key)];
+    }
+    std::optional<QString> caption(const QVariant& value) const {
+        if(const auto* found=choice(value))return found->caption;
+        return {};
     }
 };
-// A deliberately bounded table lookup: two direct physical columns, stored
-// key in the first (hidden) column, one visible caption, LimitToList and no
-// headings. Do not run original SQL, callbacks, expressions or missing
-// references. Generate a read-only projection of independently proven names.
+// Bounded direct two/three-column physical projections, stored key in the
+// hidden first column, one or two visible cells, LimitToList and no headings.
+// Never execute original SQL, callbacks, expressions or missing references.
 inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const QJsonObject& presentation,const QString& fieldType) {
     if(presentation.value("displaycontrol")!=111 || presentation.value("rowsourcetype")!="Table/Query" ||
-       presentation.value("boundcolumn")!=1 || presentation.value("columncount")!=2 ||
+       presentation.value("boundcolumn")!=1 || (presentation.value("columncount")!=2 && presentation.value("columncount")!=3) ||
        presentation.value("columnheads")!=false || presentation.value("limittolist")!=true ||
        !presentation.value("columnwidths").isString() || !presentation.value("rowsource").isString())return {};
     const auto unsupported=[] {throw VbaRuntimeError(3251,"Native table lookup source is unsupported or unproven");};
     const auto widths=nativeColumnWidths(presentation.value("columnwidths").toString());
-    if(widths.size()!=2 || widths[0]!=0 || widths[1]<=0)return {};
+    const int count=presentation.value("columncount").toInt();
+    if(widths.size()!=count || widths[0]!=0)return {};
+    for(int col=1;col<count;++col)if(widths[col]<=0)return {};
     // Access exports identifiers such as 3_tbl_Rezepte unquoted. A token
     // must resolve to one actual physical table/column; never evaluate it.
     const QString ident=R"((?:\[(?:[^\]\r\n]|\]\])+\]|[A-Za-z0-9_]+))";
@@ -64,31 +73,56 @@ inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const 
         QString field;for(const auto& name:fields)if(name.compare(unbracket(m.captured(2)),Qt::CaseInsensitive)==0){if(!field.isEmpty())unsupported();field=name;}
         if(field.isEmpty())throw VbaRuntimeError(3061,"Table lookup field missing");return field;
     };
-    const auto projection=match.captured(1).split(',');if(projection.size()!=2)unsupported();
-    const auto keyField=canonical(projection[0]),captionField=canonical(projection[1]);if(keyField==captionField)unsupported();
-    const auto family=[](const QString& type){static const QSet<QString> integers{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","SMALLINT","TINYINT","BIGINT","LONG"};if(integers.contains(type.toUpper()))return QString("I");if(type=="TEXT"||type=="VARCHAR"||type=="MEMO")return QString("T");return QString{};};
-    const auto keyFamily=family(sourceTypes.value(keyField.toCaseFolded())),captionFamily=family(sourceTypes.value(captionField.toCaseFolded()));
-    if(keyFamily.isEmpty()||captionFamily.isEmpty()||family(fieldType)!=keyFamily)unsupported();
+    const auto projection=match.captured(1).split(',');if(projection.size()!=count)unsupported();
+    QStringList projected;QSet<QString> projectedNames;
+    for(const auto& item:projection){const auto name=canonical(item);if(projectedNames.contains(name.toCaseFolded()))unsupported();projectedNames.insert(name.toCaseFolded());projected.append(name);}
+    const auto keyField=projected[0];
+    const auto family=[](const QString& type){static const QSet<QString> integers{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","SMALLINT","TINYINT","BIGINT","LONG"};if(integers.contains(type.toUpper()))return QString("I");if(type=="TEXT"||type=="VARCHAR"||type=="MEMO")return QString("T");if(type=="DOUBLE"||type=="REAL"||type=="FLOAT"||type=="SINGLE")return QString("F");return QString{};};
+    const auto keyFamily=family(sourceTypes.value(keyField.toCaseFolded()));
+    if((keyFamily!="I"&&keyFamily!="T")||family(fieldType)!=keyFamily)unsupported();
+    QStringList visibleFamilies;
+    for(int col=1;col<count;++col){const auto kind=family(sourceTypes.value(projected[col].toCaseFolded()));if(kind.isEmpty())unsupported();visibleFamilies.append(kind);}
     QStringList ordering; if(!match.captured(3).isEmpty())for(auto item:match.captured(3).split(',')){
         const auto direction=QRegularExpression("\\s+(ASC|DESC)\\s*$",QRegularExpression::CaseInsensitiveOption).match(item);
         QString order=" ASC";if(direction.hasMatch()){order=" "+direction.captured(1).toUpper();item.truncate(direction.capturedStart());}
         ordering.append(quoted(canonical(item))+order);
     }
-    const auto sql="SELECT "+quoted(keyField)+","+quoted(captionField)+" FROM main."+quoted(table)+(ordering.isEmpty()?QString{}:" ORDER BY "+ordering.join(','))+" LIMIT 10001";
+    QStringList sqlColumns;for(const auto& column:projected)sqlColumns.append(quoted(column));
+    const auto sql="SELECT "+sqlColumns.join(',')+" FROM main."+quoted(table)+(ordering.isEmpty()?QString{}:" ORDER BY "+ordering.join(','))+" LIMIT 10001";
     QSqlQuery rows(db);if(!rows.exec(sql))throw VbaRuntimeError(3146,"Table lookup read failed");
-    NativeTableLookup result;QSet<QString> seen;qsizetype units=0;
+    NativeTableLookup result;for(int col=1;col<count;++col)result.visibleWidths.append(widths[col]);
+    QSet<QString> seen;qsizetype units=0;
     while(rows.next()){
         if(result.choices.size()>=10000)unsupported();
-        const auto key=rows.value(0),value=rows.value(1);
+        const auto key=rows.value(0);
         const auto identity=nativeReportLookupKey(key);if(!identity||!identity->startsWith(keyFamily+':'))unsupported();
         const auto folded=keyFamily=="T"?identity->toCaseFolded():*identity;if(seen.contains(folded))unsupported();seen.insert(folded);
-        QString caption;if(!value.isNull()){
-            const auto checked=nativeReportLookupKey(value);
-            if(!checked||!checked->startsWith(captionFamily+':'))unsupported();
-            caption=checked->mid(2);if(caption.contains(QChar(0))||caption.contains('\n')||caption.contains('\r'))unsupported();
+        NativeTableLookupChoice choice;choice.key=key;units+=identity->size();
+        for(int col=1;col<count;++col) {
+            const auto value=rows.value(col);const auto kind=visibleFamilies[col-1];
+            QString display,witness="N:";
+            if(!value.isNull()){
+                if(kind=="F") {
+                    if(value.metaType().id()!=QMetaType::Double && value.metaType().id()!=QMetaType::Float)unsupported();
+                    const auto number=value.toDouble();if(!std::isfinite(number))unsupported();
+                    display=QString::number(number,'g',15);
+                    witness="F:"+QString::number(std::bit_cast<quint64>(number),16);
+                } else {
+                    const auto checked=nativeReportLookupKey(value);
+                    if(!checked||!checked->startsWith(kind+':'))unsupported();
+                    display=checked->mid(2);witness=*checked;
+                }
+                // Multiline source text is valid (four actual article
+                // descriptions contain CR/LF). Preserve the entire value
+                // rather than dropping the list or changing its witness.
+                if(display.contains(QChar(0)))unsupported();
+            }
+            units+=display.size()+witness.size();if(units>4000000)unsupported();
+            choice.displayCells.append(display);choice.witness.append(witness);
         }
-        units+=identity->size()+caption.size();if(units>4000000)unsupported();
-        result.choices.append({key,caption});result.captions.insert(*identity,caption);
+        choice.caption=choice.displayCells.first();
+        result.keyRows.insert(*identity,result.choices.size());
+        result.choices.append(std::move(choice));
     }
     if(rows.lastError().isValid())throw VbaRuntimeError(3146,"Table lookup read failed");
     return result;
