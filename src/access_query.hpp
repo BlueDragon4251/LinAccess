@@ -134,6 +134,10 @@ AccessQueryPlan compileAccessQuery(const QString& source);
 // Bounded direct, token-matched Forms reference to an explicit Text bind.
 // The caller must separately prove the original DAO parameter identity.
 std::optional<AccessQueryPlan> compileDirectFormParameter(const QString& source,const QString& parameterName);
+struct AccessSavedProjection {QString relation;QStringList columns;};
+// A narrow projection of one named saved query, not arbitrary SQL expansion.
+std::optional<AccessSavedProjection> directSavedProjection(const QString& source);
+AccessQueryPlan bindSavedProjection(QSqlDatabase db,const AccessSavedProjection& projection,const AccessQueryPlan& inner);
 // Bind an already-known native recordset schema; no result-value type inference.
 AccessQueryPlan compileAccessFindCriteria(const QString& criteria,const QMap<QString,QString>& fieldTypes);
 // Resolves compiled action metadata against the live writable destination.

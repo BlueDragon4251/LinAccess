@@ -148,3 +148,34 @@ form references and the previously proven explicit VALUE parameter) and six
 still unbound. Actual EAN and GebEAN result sets, GebOpt and the article-row
 digest passed the independent native comparison. Full implicit parameter
 resolution and unsupported query chains remain open.
+
+## Explicit form parameters inherited through a saved projection
+
+A proven original QueryDef with one Text form-reference parameter may now
+inherit an explicit bind through one saved SELECT dependency. The outer
+syntax is limited to a qualified, duplicate-free list of fields from exactly
+one named original SELECT (no WHERE, aliases, grouping, joins, wildcards or
+nested dependency chain in the outer query). Both saved SQL artifacts must
+have unique identities from the same source MDB and independent metadata
+for the same parameter, outer field order and inner field names/types. Owned
+or physical-table shadows, a self-reference, unknown/mismatching provenance
+and unsupported inner direct-reference plans are refused. The assigned
+parameter's identity also includes the dependency SQL hash; later evidence
+changes cannot silently retarget an assignment.
+
+At execution the existing direct Text bind is carried through a checked
+internal SELECT wrapper over the inner plan. The actual prepared inner
+columns and types must match the requested unique fields. The wrapper
+preserves those proven types and explicit column order and does not change
+either saved SQL source, install a temporary view, interpolate a value or
+replace the normal unassigned resolver. Arbitrary query chains, other
+parameter types, grouped outer queries and inherited unproven field
+references remain open.
+
+The synthetic test verifies actual projected rows, direct resolver isolation,
+provenance removal and same-name physical-table shadow refusal. The exact
+original article subquery compares both original EAN/GebEAN result sets
+and four projected fields against the already independently verified parent
+query, with both SQL sources and row digest intact. The original metadata
+check includes the two additional one-layer inherited parameter identities;
+it does not claim full execution of every inherited original query.

@@ -1433,13 +1433,15 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
                     ++boundParameters;
                 }
                 if(name=="qry tblArtikel fuer Kassa"||expected["name"].toString()=="__AnmeldeID")assert(assigned);
-                if(name.startsWith("~sq_")&&expected["name"].toString()!="__AnmeldeID")assert(!assigned);
+                const bool inherited=name=="~sq_cfrmOPEAN~sq_cKombinationsfeld20"||name=="~sq_fufrm_qry tblArtikel fuer Kassa";
+                if(inherited)assert(assigned);
+                else if(name.startsWith("~sq_")&&expected["name"].toString()!="__AnmeldeID")assert(!assigned);
                 ++parameterCount;
             }
         }
         def->member("Close",{});
     }
-    assert(parameterCount==(kassa?12:0)&&parameterQueries==(kassa?11:0)&&boundParameters==(kassa?6:0));
+    assert(parameterCount==(kassa?12:0)&&parameterQueries==(kassa?11:0)&&boundParameters==(kassa?8:0));
     std::cout<<"Exact original QueryDef.Parameters: source="<<(kassa?"Kassa":"Keks")<<", queries="<<parameterQueries<<", parameters="<<parameterCount<<", bound="<<boundParameters<<"; names and types verified, unbound values refused\n";
     assert(selects==(kassa?96:19)&&updates==(kassa?2:0));
     assert(fieldCount==(kassa?553:4)&&fieldQueries==(kassa?63:1));
@@ -1467,6 +1469,10 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
     const auto originalSql=def->member("SQL",{}).asText();
     auto parameter=def->member("Parameters",{VbaValue::string("[formulare]![frmRegistrierkasse]![Andere]")}).object;
     assert(parameter->member("Type",{}).asNumber()==10);
+    auto inherited=database->member("QueryDefs",{VbaValue::string("~sq_fufrm_qry tblArtikel fuer Kassa")}).object;
+    const auto inheritedSql=inherited->member("SQL",{}).asText();
+    auto inheritedParameter=inherited->member("Parameters",{VbaValue::string("[formulare]![frmRegistrierkasse]![Andere]")}).object;
+    const QStringList projected{"ArtikelNr","EinhVKGeb","GebOpt","NegBuch"};
     QSqlQuery q(db);QStringList values;
     for(const auto& column:QStringList{"EAN","GebEAN"}) {
         assert(q.exec("SELECT ["+column+"] FROM tblArtikel WHERE ["+column+"] IS NOT NULL AND ["+column+"]<>'' ORDER BY ArtikelNr LIMIT 1")&&q.next());
@@ -1475,19 +1481,35 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
     int tested=0;
     for(const auto& value:values) {
         QMap<qlonglong,int> expected,actual;
+        QMap<qlonglong,QStringList> directRows,inheritedRows;
         assert(q.prepare("SELECT ArtikelNr,CASE WHEN :v=EAN THEN 0 WHEN :v=GebEAN THEN -1 ELSE 0 END FROM tblArtikel WHERE EAN=:v OR GebEAN=:v OR OPEAN=:v"));
         q.bindValue(":v",value);assert(q.exec());while(q.next())expected.insert(q.value(0).toLongLong(),q.value(1).toInt());q.finish();
         assert(!expected.isEmpty());
         parameter->assign("Value",VbaValue::string(value.toStdString()));
         auto rs=def->member("OpenRecordset",{VbaValue::integer(4)}).object;
         while(!rs->member("EOF",{}).truthy()) {
-            actual.insert(static_cast<qlonglong>(rs->item("ArtikelNr").asNumber()),static_cast<int>(rs->item("GebOpt").asNumber()));
+            const auto key=static_cast<qlonglong>(rs->item("ArtikelNr").asNumber());
+            actual.insert(key,static_cast<int>(rs->item("GebOpt").asNumber()));
+            QStringList row;for(const auto& field:projected) {const auto v=rs->item(field.toStdString());row.append(QString::number(static_cast<int>(v.kind))+":"+(v.kind==VbaValue::Kind::Null?QString{}:QString::fromStdString(v.asText())));}
+            directRows.insert(key,row);
             rs->member("MoveNext",{});
         }
-        rs->member("Close",{});assert(actual==expected);++tested;
+        rs->member("Close",{});assert(actual==expected);
+        inheritedParameter->assign("Value",VbaValue::string(value.toStdString()));
+        auto projectedRs=inherited->member("OpenRecordset",{VbaValue::integer(4)}).object;
+        auto fields=projectedRs->member("Fields",{}).object;
+        assert(fields->member("Count",{}).asNumber()==projected.size());
+        for(int i=0;i<projected.size();++i)assert(fields->member("Item",{VbaValue::integer(i)}).object->member("Name",{}).asText()==projected[i].toStdString());
+        while(!projectedRs->member("EOF",{}).truthy()) {
+            const auto key=static_cast<qlonglong>(projectedRs->item("ArtikelNr").asNumber());
+            QStringList row;for(const auto& field:projected) {const auto v=projectedRs->item(field.toStdString());row.append(QString::number(static_cast<int>(v.kind))+":"+(v.kind==VbaValue::Kind::Null?QString{}:QString::fromStdString(v.asText())));}
+            inheritedRows.insert(key,row);projectedRs->member("MoveNext",{});
+        }
+        projectedRs->member("Close",{});assert(inheritedRows==directRows);++tested;
     }
-    assert(def->member("SQL",{}).asText()==originalSql&&articleDigest()==before);def->member("Close",{});
+    assert(def->member("SQL",{}).asText()==originalSql&&inherited->member("SQL",{}).asText()==inheritedSql&&articleDigest()==before);def->member("Close",{});inherited->member("Close",{});
     std::cout<<"Original direct DAO form parameter: "<<tested<<" actual article result sets and GebOpt matched; original SQL unchanged\n";
+    std::cout<<"Original inherited DAO form parameter: "<<tested<<" actual projected article result sets, four typed fields and original SQL matched\n";
 }
 
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {

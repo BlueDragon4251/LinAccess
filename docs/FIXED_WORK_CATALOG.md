@@ -852,3 +852,8 @@ Explicit direct original QueryDef form parameters (2026-12-30): DAO_QUERYDEF_TYP
 Verified direct single Text reference with actual explicit bind, native form
 resolver preserved when unassigned, independent Recordset behavior and exact
 article-query comparison. F068/F121 remain broader open, 456/386/70 unchanged.
+
+Explicit inherited original QueryDef form parameters (2026-12-30): DAO_QUERYDEF_TYPE.md.
+One proven saved direct projection carries the explicit original Text form
+parameter through a checked inner source; actual typed output and shadow/
+provenance guards. F068/F121 remain broader open, 456/386/70 unchanged.

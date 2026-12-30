@@ -2292,6 +2292,26 @@ std::optional<AccessQueryPlan> compileDirectFormParameter(const QString& source,
     } catch(const std::exception&) {return {};}
 }
 
+std::optional<AccessSavedProjection> directSavedProjection(const QString& source) {
+    try {
+        const auto tokens=tokenize(source);
+        const auto name=[](const Token& token){return token.kind==Token::Word||token.kind==Token::Identifier;};
+        const auto word=[](const Token& token,const QString& expected){return token.kind==Token::Word&&token.value.compare(expected,Qt::CaseInsensitive)==0;};
+        const auto end=tokens.size()-(tokens.isEmpty()||!symbol(tokens.last(),";")?0:1);
+        if(end<6||!word(tokens[0],"select")||!word(tokens[end-2],"from")||!name(tokens[end-1]))return {};
+        AccessSavedProjection projection{tokens[end-1].value,{}};QSet<QString> seen;
+        for(qsizetype i=1;i<end-2;) {
+            if(i+2>=end-2||!name(tokens[i])||!symbol(tokens[i+1],".")||!name(tokens[i+2])||
+               tokens[i].value.compare(projection.relation,Qt::CaseInsensitive)!=0||
+               tokens[i+2].value.isEmpty()||seen.contains(tokens[i+2].value.toCaseFolded()))return {};
+            projection.columns.append(tokens[i+2].value);seen.insert(tokens[i+2].value.toCaseFolded());i+=3;
+            if(i<end-2) {if(!symbol(tokens[i],","))return {};++i;if(i>=end-2)return {};}
+        }
+        if(projection.columns.isEmpty())return {};
+        return projection;
+    } catch(const std::exception&) {return {};}
+}
+
 static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions,bool strictActionDates,const QVector<Token>* boundSource,QSqlDatabase distinctRowDatabase) {
     auto tokens = boundSource ? *boundSource : tokenize(source);
     require(!tokens.empty(), "Jet SQL: empty query");
@@ -3413,6 +3433,34 @@ QString accessActionSql(QSqlDatabase db,const AccessQueryPlan& plan) {
     }
     sql.replace(identifier(plan.updateIdentity),identifier(identity));
     return sql;
+}
+AccessQueryPlan bindSavedProjection(QSqlDatabase db,const AccessSavedProjection& projection,const AccessQueryPlan& inner) {
+    // The source is recompiled from the already token-checked direct binding.
+    // Keep the actual physical projection types and refuse ambiguous labels.
+    const auto resolved=resolveCurrencyQuery(db,inner);
+    if(resolved.daoQueryType!=0||resolved.topLimit||resolved.hiddenRank||!resolved.makeTable.isEmpty()||
+       resolved.parameters.size()!=1||resolved.parameters.front().type!="text")
+        throw VbaRuntimeError(3251,"DAO: Inherited form parameter source shape unsupported");
+    QVector<QString> types;const auto columns=accessQueryColumns(db,resolved,&types);
+    if(columns.size()!=types.size())throw VbaRuntimeError(3251,"DAO: Inherited projection metadata unavailable");
+    QStringList fields;QSet<QString> seen;AccessQueryPlan wrapper;
+    for(const auto& requested:projection.columns) {
+        int position=-1;
+        for(int i=0;i<columns.size();++i) if(columns[i].compare(requested,Qt::CaseInsensitive)==0) {
+            if(position>=0)throw VbaRuntimeError(3251,"DAO: Inherited projection field ambiguous");
+            position=i;
+        }
+        if(position<0||seen.contains(requested.toCaseFolded()))throw VbaRuntimeError(3251,"DAO: Inherited projection field unavailable");
+        seen.insert(requested.toCaseFolded());
+        fields.append(identifier(projection.relation)+"."+identifier(columns[position])+" AS "+identifier(requested));
+        wrapper.resultTypes.append(types[position]);
+    }
+    auto sql=resolveQueryOrigins(db,useLeftJoin(db,resolved)?resolved.rightJoinSql:resolved.sql).trimmed();
+    while(sql.endsWith(';'))sql.chop(1);
+    wrapper.sql="SELECT "+fields.join(',')+" FROM ("+sql+") AS "+identifier(projection.relation);
+    wrapper.parameters=resolved.parameters;wrapper.daoQueryType=0;
+    // Internal checked wrapper: no source recompile should discard the bind.
+    return wrapper;
 }
 AccessQueryPlan filterAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& untyped,const QString& criteria) {
     const auto source=resolveCurrencyQuery(db,untyped);

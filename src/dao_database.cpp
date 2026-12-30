@@ -2602,6 +2602,7 @@ struct QueryParameterInfo {
     bool bindable{};
     bool original{};
     bool formOverride{};
+    QString bindingIdentity;
     bool operator==(const QueryParameterInfo&) const=default;
 };
 int compiledParameterType(const QString& type) {
@@ -2629,6 +2630,12 @@ std::optional<QVector<QueryParameterInfo>> provenImportedQueryParameters(QSqlDat
     }
     return result;
 }
+
+struct OriginalFormBindingPlan {
+    AccessQueryPlan inner;
+    std::optional<AccessSavedProjection> projection;
+    QString identity;
+};
 
 class QueryDefinition;
 class QueryParameter final : public VbaObject {
@@ -2699,11 +2706,12 @@ public:
             if(!formOverrideValues_.isEmpty()) {
                 const auto infos=parameterInfo();
                 if(infos.size()!=1||!infos.front().formOverride||formOverrideValues_.size()!=1||
-                   !formOverrideValues_.contains(infos.front().name.toCaseFolded()))
+                   !formOverrideValues_.contains(infos.front().name.toCaseFolded())||
+                   infos.front().bindingIdentity!=formOverrideIdentity_)
                     throw VbaRuntimeError(3251,"DAO: Explicit original form parameter evidence changed");
-                const auto overridePlan=compileDirectFormParameter(source_,infos.front().name);
-                if(!overridePlan)throw VbaRuntimeError(3251,"DAO: Direct original form parameter binding unavailable");
-                executionPlan=*overridePlan;
+                const auto overridePlan=originalFormBindingPlan(infos.front().name);
+                if(!overridePlan||overridePlan->identity!=formOverrideIdentity_)throw VbaRuntimeError(3251,"DAO: Original form parameter binding unavailable");
+                executionPlan=overridePlan->projection?bindSavedProjection(db_,*overridePlan->projection,overridePlan->inner):overridePlan->inner;
                 executionValues.clear();
                 executionValues.insert(executionPlan.parameters.front().name.toCaseFolded(),formOverrideValues_.value(infos.front().name.toCaseFolded()));
             }
@@ -2845,7 +2853,7 @@ private:
     }
     std::shared_ptr<VbaObject> parameters();
     void installSource(const QString& source,const AccessQueryPlan& plan) {
-        source_=source; plan_=plan;planFailure_={}; values_.clear(); formOverrideValues_.clear(); parameterObjects_.clear(); ++generation_;
+        source_=source; plan_=plan;planFailure_={}; values_.clear(); formOverrideValues_.clear(); formOverrideIdentity_.clear(); parameterObjects_.clear(); ++generation_;
     }
     void alive() const {
         workspace_->check(); if(closed_) throw VbaRuntimeError(3420,"DAO: QueryDef is closed");
@@ -2866,6 +2874,45 @@ private:
         alive();
         if(owned_) { const auto source=ownedSource(); if(source!=source_) { const auto plan=source.trimmed().isEmpty() ? AccessQueryPlan{} : compileAccessQuery(source); installSource(source,plan); } }
     }
+    std::optional<OriginalFormBindingPlan> originalFormBindingPlan(const QString& parameterName) const {
+        if(!importedIdentity_||planFailure_||plan_.daoQueryType!=0||!plan_.parameters.isEmpty())return {};
+        const auto outerIdentity=importedQueryIdentity(db_,name_,source_);
+        if(!outerIdentity||outerIdentity->sourceHash!=importedIdentity_->sourceHash||outerIdentity->sqlHash!=importedIdentity_->sqlHash)return {};
+        const auto originalParameters=provenImportedQueryParameters(db_,name_,source_,*importedIdentity_);
+        if(!originalParameters||originalParameters->size()!=1||originalParameters->front().type!=10||
+           originalParameters->front().name!=parameterName)return {};
+        if(const auto direct=compileDirectFormParameter(source_,parameterName))
+            return OriginalFormBindingPlan{*direct,{},QString::fromLatin1(outerIdentity->sqlHash)};
+        const auto projection=directSavedProjection(source_);
+        if(!projection||projection->relation.compare(name_,Qt::CaseInsensitive)==0||
+           db_.tables(QSql::Tables).contains(projection->relation,Qt::CaseInsensitive))return {};
+        try {
+            QString canonical;bool owned=false;
+            const auto innerSource=accessQuerySource(db_,projection->relation,&canonical,&owned);
+            if(owned||canonical.compare(projection->relation,Qt::CaseInsensitive)!=0)return {};
+            const auto innerIdentity=importedQueryIdentity(db_,canonical,innerSource);
+            if(!innerIdentity||innerIdentity->sourceHash!=outerIdentity->sourceHash)return {};
+            const auto innerParameters=provenImportedQueryParameters(db_,canonical,innerSource,*innerIdentity);
+            if(!innerParameters||innerParameters->size()!=1||innerParameters->front().type!=10||
+               innerParameters->front().name.compare(parameterName,Qt::CaseInsensitive)!=0)return {};
+            const auto outerFields=provenImportedQueryFields(db_,name_,source_,*outerIdentity);
+            const auto innerFields=provenImportedQueryFields(db_,canonical,innerSource,*innerIdentity);
+            if(!outerFields||!innerFields||outerFields->size()!=projection->columns.size())return {};
+            // Both the outer saved field order and the actual inner source
+            // field labels must be independently present in the same export.
+            for(int i=0;i<projection->columns.size();++i) {
+                const auto& requested=projection->columns[i];
+                if(outerFields->at(i).name.compare(requested,Qt::CaseInsensitive)!=0)return {};
+                const auto match=std::find_if(innerFields->cbegin(),innerFields->cend(),[&](const auto& field){
+                    return field.name.compare(requested,Qt::CaseInsensitive)==0;
+                });
+                if(match==innerFields->cend()||match->sourceType!=outerFields->at(i).sourceType)return {};
+            }
+            const auto inner=compileDirectFormParameter(innerSource,innerParameters->front().name);
+            if(!inner)return {};
+            return OriginalFormBindingPlan{*inner,*projection,QString::fromLatin1(outerIdentity->sqlHash)+":"+QString::fromLatin1(innerIdentity->sqlHash)};
+        }catch(const std::exception&){return {};}
+    }
     QVector<QueryParameterInfo> parameterInfo() const {
         QVector<QueryParameterInfo> compiled;
         for(const auto& parameter:plan_.parameters)compiled.append({parameter.name,compiledParameterType(parameter.type),true,false});
@@ -2875,10 +2922,12 @@ private:
                     // Only a proven, directly present, single original Text
                     // form reference can be explicitly overridden. Inherited,
                     // missing-field, failed-plan and mixed bindings stay unbound.
-                    if(!planFailure_&&plan_.daoQueryType==0&&original->size()==1&&original->front().type==10&&
-                       compileDirectFormParameter(source_,original->front().name)) {
-                        original->front().bindable=true;
-                        original->front().formOverride=true;
+                    if(original->size()==1&&original->front().type==10) {
+                        if(const auto binding=originalFormBindingPlan(original->front().name)) {
+                            original->front().bindable=true;
+                            original->front().formOverride=true;
+                            original->front().bindingIdentity=binding->identity;
+                        }
                     }
                     return *original;
                 }
@@ -2927,6 +2976,7 @@ private:
     std::optional<ImportedQueryIdentity> importedIdentity_;
     std::exception_ptr planFailure_;
     QMap<QString,QVariant> values_,formOverrideValues_;
+    QString formOverrideIdentity_;
     std::weak_ptr<VbaObject> parameters_;
     std::weak_ptr<VbaObject> fields_;
     QVector<TableSchemaColumn> fieldColumns_;
@@ -3034,6 +3084,7 @@ void QueryParameter::assign(std::string_view name, const VbaValue& value) {
     const auto scalar=scalarVbaValue(value);query_->checkParameterInfo(info_,generation_);
     if(info_.formOverride) {
         query_->formOverrideValues_.insert(info_.name.toCaseFolded(),toSql(scalar));
+        query_->formOverrideIdentity_=info_.bindingIdentity;
         return;
     }
     query_->setParameter(info_.name,scalar);

@@ -6101,7 +6101,8 @@ void testProvenImportedQueryDefType() {
     const QByteArray declared="PARAMETERS p Text; SELECT p AS actual;";
     const QByteArray direct="SELECT id,value,IIf([Forms]![Example]![Find]='9',1,0) AS matched FROM records WHERE value=[Forms]![Example]![Find];";
     const QByteArray quoted="SELECT '[Forms]![Example]![Find]' AS literal FROM records;";
-    put("OriginalSelect",select);put("OriginalUpdate",update);put("OriginalCrosstab",cross);put("OriginalDeclared",declared);put("OriginalDirect",direct);put("OriginalQuoted",quoted);
+    const QByteArray wrapper="SELECT [OriginalDirect].[id], [OriginalDirect].[matched] FROM [OriginalDirect];";
+    put("OriginalSelect",select);put("OriginalUpdate",update);put("OriginalCrosstab",cross);put("OriginalDeclared",declared);put("OriginalDirect",direct);put("OriginalQuoted",quoted);put("OriginalWrapper",wrapper);
     const auto row=[&](const QString& name,const QByteArray& source,int type,const QString& status="metadata_only"){
         return QJsonObject{{"name",name},{"query_type",type},{"status",status},{"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex())}};
     };
@@ -6116,7 +6117,11 @@ void testProvenImportedQueryDefType() {
     declaredRow["parameters"]=QJsonArray{implicitParameter,declaredParameter};
     auto directRow=row("OriginalDirect",direct,0),quotedRow=row("OriginalQuoted",quoted,0);
     directRow["parameters"]=QJsonArray{implicitParameter};quotedRow["parameters"]=QJsonArray{implicitParameter};
-    const QJsonArray rows{selectRow,row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),crossRow,declaredRow,directRow,quotedRow};
+    const QJsonObject matchedField{{"name","matched"},{"dao_type",4},{"size",4},{"source_table",""},{"source_field",""}};
+    directRow["fields"]=QJsonArray{idField,computedField,matchedField};
+    auto wrapperRow=row("OriginalWrapper",wrapper,0);wrapperRow["parameters"]=QJsonArray{implicitParameter};
+    wrapperRow["fields"]=QJsonArray{idField,matchedField};
+    const QJsonArray rows{selectRow,row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),crossRow,declaredRow,directRow,quotedRow,wrapperRow};
     const auto sidecar=[&](const QJsonArray& entries,const QString& hash=QString(64,'a'),bool executed=false,bool duplicate=false){
         if(!duplicate)assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='query_metadata'"));
         const auto bytes=QJsonDocument(QJsonObject{{"format","linaccess-access-query-fields-v1"},{"records_executed",executed},{"queries",entries}}).toJson(QJsonDocument::Compact);
@@ -6173,10 +6178,18 @@ void testProvenImportedQueryDefType() {
     assert(noMatch->member("EOF",{}).truthy()&&formCalls==priorCalls);noMatch->member("Close",{});
     overridden->member("Requery",{});assert(overridden->item("id").asNumber()==1&&formCalls==priorCalls);
     overridden->member("Close",{});
+    auto wrapperDef=get("OriginalWrapper"),wrapperParam=wrapperDef->member("Parameters",{VbaValue::integer(0)}).object;
+    wrapperParam->assign("Value",VbaValue::string("9"));
+    auto wrapperRows=wrapperDef->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(wrapperRows->member("Fields",{}).object->member("Count",{}).asNumber()==2);
+    assert(wrapperRows->item("id").asNumber()==1&&wrapperRows->item("matched").asNumber()==1&&formCalls==priorCalls);
+    wrapperRows->member("Close",{});
+    assert(wrapperDef->member("SQL",{}).asText()==wrapper.toStdString());
     auto quotedDef=get("OriginalQuoted");auto quotedParam=quotedDef->member("Parameters",{VbaValue::integer(0)}).object;
     int quotedRefused=0;try{quotedParam->assign("Value",VbaValue::string("9"));}catch(const VbaRuntimeError& error){quotedRefused=error.number;}assert(quotedRefused==3251);
     auto staleRows=rows;auto staleDirect=directRow;staleDirect["parameters"]=QJsonArray{};staleRows[4]=staleDirect;sidecar(staleRows);
     int overrideRefused=0;try{(void)directDef->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError& error){overrideRefused=error.number;}assert(overrideRefused==3251);
+    int inheritedRefused=0;try{(void)wrapperDef->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError& error){inheritedRefused=error.number;}assert(inheritedRefused==3251);
     sidecar(rows);
     setJetSqlObjectResolver(db,{});
     auto fields=first->member("Fields",{}).object, computed=fields->member("Item",{VbaValue::integer(1)}).object;
@@ -6214,7 +6227,12 @@ void testProvenImportedQueryDefType() {
     first->assign("SQL",VbaValue::string("SELECT id FROM records;"));refuse();
     assert(q.exec("SELECT value FROM records")&&q.next()&&q.value(0).toInt()==9);q.finish();
     unsupported->member("Close",{});
+    // This final shadow lives only in the disposable in-memory database.
+    // Avoid unrelated DROP TABLE while prepared DAO schema handles still exist.
+    assert(q.exec("CREATE TABLE OriginalDirect (id INTEGER, matched INTEGER)"));
+    int shadowRefused=0;try{(void)wrapperDef->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError& error){shadowRefused=error.number;}assert(shadowRefused==3251);
 }
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
