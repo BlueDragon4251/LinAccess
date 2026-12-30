@@ -132,6 +132,9 @@ QString checkedAccessNamedFilter(QSqlDatabase db,const QString& source,const QSt
 // Bounded scalar domain expression; no clauses, aggregates or unregistered calls.
 QString accessScalarDomainExpression(const QString& expression,bool deterministicOnly=false);
 AccessQueryPlan compileAccessQuery(const QString& source);
+// Internal generated CREATE TABLE only; preserves checked physical column
+// definitions and never routes them back into the public Access DDL parser.
+AccessQueryPlan compileNativePhysicalTableDefinition(const QString& source);
 // Bounded direct, token-matched Forms reference to an explicit Text bind.
 // The caller must separately prove the original DAO parameter identity.
 std::optional<AccessQueryPlan> compileDirectFormParameter(const QString& source,const QString& parameterName);

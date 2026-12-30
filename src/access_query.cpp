@@ -2271,8 +2271,18 @@ static bool rewriteQualifiedDistinctRowJoin(QVector<Token>& tokens,qsizetype sta
     rewritten.append({Token::Other,")"});if(order>=0){rewritten+=QVector<Token>{{Token::Word,"ORDER"},{Token::Word,"BY"}};rewritten+=ordering;}tokens=std::move(rewritten);return true;
 }
 
-static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions={},bool strictActionDates=false,const QVector<Token>* boundSource=nullptr,QSqlDatabase distinctRowDatabase={});
+static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions={},bool strictActionDates=false,const QVector<Token>* boundSource=nullptr,QSqlDatabase distinctRowDatabase={},bool physicalTableDefinition=false);
 AccessQueryPlan compileAccessQuery(const QString& source) { return compileCurrencyQuery(source,{}); }
+AccessQueryPlan compileNativePhysicalTableDefinition(const QString& source) {
+    // Only the checked DAO schema builder calls this entry point with its
+    // generated physical field declarations (including CHECK and DEFAULT).
+    // Do not feed those declarations back into public managed Access DDL.
+    const auto plan=compileCurrencyQuery(source,{},{},false,nullptr,{},true);
+    if(plan.daoQueryType!=96||plan.managedTable||plan.managedColumn||plan.managedConstraint||plan.managedIndex||
+       !plan.sql.startsWith("CREATE TABLE ",Qt::CaseInsensitive)||!plan.parameters.isEmpty()||!plan.makeTable.isEmpty())
+        throw VbaRuntimeError(3251,"DAO: Invalid generated physical table definition");
+    return plan;
+}
 std::optional<AccessQueryPlan> compileDirectFormParameter(const QString& source,const QString& parameterName) {
     // Only an exact direct Forms!form!control value token sequence may be
     // replaced. No text scanning, interpolation, indirect query dependency,
@@ -2367,7 +2377,7 @@ std::optional<AccessSavedProjection> directSavedProjection(const QString& source
     } catch(const std::exception&) {return {};}
 }
 
-static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions,bool strictActionDates,const QVector<Token>* boundSource,QSqlDatabase distinctRowDatabase) {
+static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QString,QString>& fields,const QMap<QString,QString>& functions,bool strictActionDates,const QVector<Token>* boundSource,QSqlDatabase distinctRowDatabase,bool physicalTableDefinition) {
     auto tokens = boundSource ? *boundSource : tokenize(source);
     require(!tokens.empty(), "Jet SQL: empty query");
     AccessQueryPlan plan;
@@ -2519,8 +2529,8 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
             // are not reinterpreted as a managed operation.
             if(explicitJet||mode==Mode::Drop||(mode==Mode::Alter&&!word(pos+6,"COUNTER")))throw VbaRuntimeError(3251,"DAO: Unsupported Access column DDL statement shape");
         }
-        if(word(pos,"CREATE")&&word(pos+1,"TABLE")&&sym(pos+3,"(")) {
-            static const QSet<QString> explicitTypes{"BYTE","SHORT","LONG","TINYINT","SMALLINT","MEMO","LONGTEXT","LONGBINARY","OLEOBJECT","SINGLE","CURRENCY","MONEY"};
+        if(!physicalTableDefinition&&word(pos,"CREATE")&&word(pos+1,"TABLE")&&sym(pos+3,"(")) {
+            static const QSet<QString> explicitTypes{"BIT","BOOLEAN","LOGICAL","LOGICAL1","YESNO","BYTE","SHORT","LONG","TINYINT","SMALLINT","MEMO","LONGTEXT","LONGBINARY","OLEOBJECT","SINGLE","CURRENCY","MONEY"};
             bool managed=false;int depth=0;qsizetype start=pos+4;
             const auto part=[&](qsizetype at){if(at+1<tokens.size()&&validName(at)&&tokens[at+1].kind==Token::Word){const auto type=tokens[at+1].value.toUpper();managed|=explicitTypes.contains(type)||((type=="TEXT"||type=="CHAR")&&sym(at+2,"("));}};
             part(start);
@@ -2529,7 +2539,7 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
                 const auto fail=[] {throw VbaRuntimeError(3251,"DAO: Unsupported Access table DDL field, constraint or statement shape");};
                 if(pos||boundSource||!plan.parameters.isEmpty()||!validName(2))fail();
                 AccessManagedTableDeclaration declaration;declaration.table=tokens[2].value;
-                static const QMap<QString,int> types{{"BYTE",2},{"TINYINT",2},{"INTEGER1",2},{"SHORT",3},{"SMALLINT",3},{"INTEGER2",3},{"LONG",4},{"INTEGER",4},{"INT",4},{"INTEGER4",4},{"MONEY",5},{"CURRENCY",5},{"SINGLE",6},{"REAL",6},{"DOUBLE",7},{"FLOAT",7},{"DATETIME",8},{"DATE",8},{"CHAR",10},{"VARCHAR",10},{"TEXT",10},{"LONGBINARY",11},{"OLEOBJECT",11},{"MEMO",12},{"LONGTEXT",12},{"COUNTER",4}};
+                static const QMap<QString,int> types{{"BIT",1},{"BOOLEAN",1},{"LOGICAL",1},{"LOGICAL1",1},{"YESNO",1},{"BYTE",2},{"TINYINT",2},{"INTEGER1",2},{"SHORT",3},{"SMALLINT",3},{"INTEGER2",3},{"LONG",4},{"INTEGER",4},{"INT",4},{"INTEGER4",4},{"MONEY",5},{"CURRENCY",5},{"SINGLE",6},{"REAL",6},{"DOUBLE",7},{"FLOAT",7},{"DATETIME",8},{"DATE",8},{"CHAR",10},{"VARCHAR",10},{"TEXT",10},{"LONGBINARY",11},{"OLEOBJECT",11},{"MEMO",12},{"LONGTEXT",12},{"COUNTER",4}};
                 qsizetype at=4;bool constraints=false;
                 const auto parseIndex=[&](QString column){
                     if(!word(at,"CONSTRAINT")||!validName(at+1))fail();

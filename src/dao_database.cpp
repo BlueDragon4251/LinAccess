@@ -4346,8 +4346,8 @@ QString nativeDecimalDdlPlaceholder(const QString& name,const QString& physical,
     replacements.insert(quote(name)+" TEXT DEFAULT '"+marker+"'",physical);
     return schemaJetName(name)+" TEXT DEFAULT '"+marker+"'";
 }
-AccessQueryPlan compileNativeDecimalDdl(const QString& source,const QMap<QString,QString>& replacements) {
-    auto plan=compileAccessQuery(source);
+AccessQueryPlan compileNativeDecimalDdl(const QString& source,const QMap<QString,QString>& replacements,bool tableDefinition=false) {
+    auto plan=tableDefinition?compileNativePhysicalTableDefinition(source):compileAccessQuery(source);
     for(auto it=replacements.cbegin();it!=replacements.cend();++it) {
         if(plan.sql.count(it.key())!=1)throw VbaRuntimeError(3251,"Decimal compiled field identity unavailable");
         plan.sql.replace(it.key(),it.value());
@@ -4355,7 +4355,7 @@ AccessQueryPlan compileNativeDecimalDdl(const QString& source,const QMap<QString
     return plan;
 }
 AccessQueryPlan compileNativeTableDdl(const QString& table,const QStringList& definitions,const QMap<QString,QString>& replacements) {
-    return compileNativeDecimalDdl("CREATE TABLE "+schemaJetName(table)+" ("+definitions.join(',')+")",replacements);
+    return compileNativeDecimalDdl("CREATE TABLE "+schemaJetName(table)+" ("+definitions.join(',')+")",replacements,true);
 }
 QString nativeCurrencyDefaultSql(QString token) {
     token=token.trimmed();if(token.startsWith('=')) token=token.mid(1).trimmed();

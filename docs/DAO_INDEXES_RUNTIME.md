@@ -284,6 +284,17 @@ A checked `CREATE TABLE` statement with explicit Jet type evidence (e.g.
 `TEXT(n)`) uses the same native authoring route as DAO TableDefs.Append.
 Other compatible explicit field types in that statement include Integer,
 Double, Date/Time, sized Char/VarChar and an ordinary default-step COUNTER.
+Boolean declarations `BIT`, `BOOLEAN`, `LOGICAL`, `LOGICAL1` and `YESNO`
+now use DAO type 1, size 1, even in a table containing only a Boolean field.
+The managed source route preserves explicit NOT NULL, enforces canonical
+physical values 0/-1 and exposes a Boolean Recordset subtype. All five
+spellings were exercised through saved DDL QueryDef and standalone Execute;
+explicit True/False inserts, updates and rollback are tested. Generated physical
+CREATE TABLE definitions remain on the internal compiler route so their existing
+CHECK clauses survive schema reconstruction. This does not
+claim Access 11 implicit defaults or ALTER COLUMN Boolean parity. See the
+[Microsoft Jet type synonyms](https://learn.microsoft.com/en-us/office/vba/access/concepts/error-codes/comparison-of-data-types)
+and [Access 2003 datatype reference](https://learn.microsoft.com/en-us/previous-versions/office/aa195829(v=office.11)).
 The source statement may declare field NOT NULL and named inline or
 multi-field PRIMARY KEY / UNIQUE constraints. Unique-only constraints
 require explicitly non-null or primary-key members. The native table,

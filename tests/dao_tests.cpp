@@ -5125,6 +5125,66 @@ End Sub)VBA","Run",host);assert(result.status==VbaExecutionStatus::Completed);
     const auto reopened=QSqlDatabase::addDatabase("QSQLITE","dao-native-create-table-reopened");auto reader=reopened;reader.setDatabaseName(db.databaseName());assert(reader.open());auto reopenedDao=makeDaoDatabase(reader);auto reopenedTable=reopenedDao->member("TableDefs",{str("Native SQL rows")}).object;assert(reopenedTable->member("Fields",{str("Label")}).object->member("Size",{}).asNumber()==12&&reopenedTable->member("Indexes",{str("Composite key")}).object->member("Primary",{}).truthy());
 }
 
+void testManagedSqlBooleanCreateTable() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","managed-sql-boolean-create");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db),tables=dao->member("TableDefs",{}).object;QSqlQuery q(db);
+    const auto run=[&](const QString& sql){dao->member("Execute",{VbaValue::string(sql.toStdString()),VbaValue::integer(128)});};
+    const auto fail=[](auto operation,int wanted){int found=0;try{operation();}catch(const VbaRuntimeError& error){found=error.number;}assert(found==wanted);};
+    const QString ddl="CREATE TABLE [Flag fields] (ID LONG NOT NULL CONSTRAINT [FlagPK] PRIMARY KEY, Label TEXT(8), A BIT NOT NULL, B BOOLEAN, C LOGICAL,D LOGICAL1,E YESNO)";
+    const auto plan=compileAccessQuery(ddl);
+    assert(plan.managedTable&&plan.managedTable->fields.size()==7&&plan.daoQueryType==96);
+    for(qsizetype i=2;i<7;++i)assert(plan.managedTable->fields[i].type==1);
+    auto saved=dao->member("CreateQueryDef",{VbaValue::string("Build flags"),VbaValue::string(ddl.toStdString())}).object;
+    assert(saved->member("Type",{}).asNumber()==96);
+    saved->member("Execute",{});assert(saved->member("RecordsAffected",{}).asNumber()==0);
+    const auto table=tables->item("Flag fields").object;
+    for(const auto* name:{"A","B","C","D","E"}) {
+        const auto field=table->member("Fields",{VbaValue::string(name)}).object;
+        assert(field->member("Type",{}).asNumber()==1&&field->member("Size",{}).asNumber()==1);
+        assert(sqliteColumnTypes(db,"Flag fields").value(QString(name).toCaseFolded())=="BOOLEAN");
+    }
+    assert(table->member("Fields",{VbaValue::string("A")}).object->member("Required",{}).truthy());
+    run("INSERT INTO [Flag fields] VALUES(1,'hello',True,False,True,False,True)");
+    run("INSERT INTO [Flag fields] VALUES(2,'world',False,True,False,True,False)");
+    assert(q.exec("SELECT A,B,C,D,E FROM [Flag fields] ORDER BY ID")&&q.next());
+    for(int i=0;i<5;++i)assert(q.value(i).toInt()==(i%2?0:-1));
+    assert(q.next());for(int i=0;i<5;++i)assert(q.value(i).toInt()==(i%2?-1:0));assert(!q.next());q.finish();
+    auto rows=dao->member("OpenRecordset",{VbaValue::string("SELECT * FROM [Flag fields] ORDER BY ID")}).object;
+    for(const auto* name:{"A","B","C","D","E"})assert(rows->item(name).kind==VbaValue::Kind::Boolean);
+    assert(rows->item("A").truthy()&&!rows->item("B").truthy());rows->member("Close",{});
+    for(const auto* name:{"A","B","C","D","E"}) {
+        assert(!q.exec(QString("UPDATE [Flag fields] SET ")+name+"=2"));q.finish();
+        assert(!q.exec(QString("UPDATE [Flag fields] SET ")+name+"='bad'"));q.finish();
+    }
+    assert(!q.exec("UPDATE [Flag fields] SET A=NULL"));q.finish();
+    run("UPDATE [Flag fields] SET A=False,E=True WHERE ID=1");
+    assert(dao->member("RecordsAffected",{}).asNumber()==1);
+    assert(q.exec("SELECT A,E FROM [Flag fields] WHERE ID=1")&&q.next()&&q.value(0).toInt()==0&&q.value(1).toInt()==-1);q.finish();
+    // Schema reconstruction must remain on the internal physical route.
+    // The Boolean CHECK clauses must survive unrelated native field edits.
+    auto label=table->member("Fields",{VbaValue::string("Label")}).object;
+    label->assign("Size",VbaValue::integer(12));assert(label->member("Size",{}).asNumber()==12);
+    assert(q.exec("SELECT A,B,C,D,E FROM [Flag fields] WHERE ID=2")&&q.next());
+    for(int i=0;i<5;++i)assert(q.value(i).toInt()==(i%2?-1:0));q.finish();
+    assert(!q.exec("UPDATE [Flag fields] SET E=2"));q.finish();
+    for(const auto* alias:{"BIT","BOOLEAN","LOGICAL","LOGICAL1","YESNO"}) {
+        const auto name=QString("Only")+alias,statement="CREATE TABLE "+name+"(Flag "+alias+")";
+        assert(compileAccessQuery(statement).managedTable);run(statement);
+        auto def=tables->item(name.toStdString()).object,field=def->member("Fields",{VbaValue::string("Flag")}).object;
+        assert(field->member("Type",{}).asNumber()==1&&field->member("Size",{}).asNumber()==1);
+        run("INSERT INTO "+name+" VALUES(True)");
+        assert(q.exec("SELECT Flag FROM "+name)&&q.next()&&q.value(0).toInt()==-1);q.finish();
+    }
+    for(const auto* invalid:{"CREATE TABLE InvalidFlag(A YESNO(2))","CREATE TABLE InvalidFlag(A BIT); DROP TABLE [Flag fields]","CREATE TABLE InvalidFlag(A LOGICAL,A LONG)"}) {
+        int error=0;try{run(invalid);}catch(const VbaRuntimeError& problem){error=problem.number;}assert(error);
+        assert(q.exec("SELECT count(*) FROM main.sqlite_schema WHERE name='InvalidFlag'")&&q.next()&&q.value(0).toInt()==0);q.finish();
+    }
+    auto engine=makeDaoEngine(db);engine->member("BeginTrans",{});run("CREATE TABLE RollbackFlags(A YESNO)");run("INSERT INTO RollbackFlags VALUES(True)");engine->member("Rollback",{});
+    assert(q.exec("SELECT count(*) FROM main.sqlite_schema WHERE name='RollbackFlags'")&&q.next()&&q.value(0).toInt()==0);q.finish();
+    fail([&]{run(ddl);},3010);
+}
+
 void testNativeManagedSqlIndexOptions() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-index-ddl-options");db.setDatabaseName(":memory:");assert(db.open());
@@ -6844,6 +6904,7 @@ int main(int argc, char** argv) {
     testNativeIgnoreNullsSqlDdl();
     testNativeManagedSqlIndexOptions();
     testManagedSqlCreateTable();
+    testManagedSqlBooleanCreateTable();
     testManagedSqlAlterColumns();
     testManagedSqlNamedConstraints();
     testNativeDecimalIndexSeek();
