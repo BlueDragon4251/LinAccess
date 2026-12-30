@@ -61,6 +61,7 @@ void testReceiptSearchOnly(const QDir&,const QJsonArray&,const QString&);
 void testReceiptMetadataOnly(const QDir&,const QJsonArray&,const QString&);
 void testCashFloatOnly(const QDir&,const QJsonArray&,const QString&);
 void testOriginalQueryTypeMetadataOnly(const QDir&,const QJsonArray&,const QString&);
+void testOriginalControlDefaults(const QDir&,const QJsonArray&);
 void testOriginalControls(const QDir&,const QJsonArray&);
 void testOriginalAsciiKeyPress(const QDir&,const QJsonArray&);
 
@@ -71,6 +72,10 @@ int main(int argc, char** argv) {
     QFile manifest(directory.filePath("manifest.json"));
     assert(manifest.open(QIODevice::ReadOnly));
     const auto objects = QJsonDocument::fromJson(manifest.readAll()).object().value("objects").toArray();
+    if(argc==4&&QString::fromLocal8Bit(argv[3])=="--original-defaults-only"){
+        testOriginalControlDefaults(directory,objects);
+        return 0;
+    }
     if(argc==4&&QString::fromLocal8Bit(argv[3])=="--query-type-metadata-only"){
         testOriginalQueryTypeMetadataOnly(directory,objects,QString::fromLocal8Bit(argv[2]));
         return 0;

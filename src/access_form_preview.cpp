@@ -3291,13 +3291,14 @@ void AccessFormPreview::initializeControlDefaults(bool unbound) {
                 for(const auto& other:layout_.controls) if(columnIndex(other.controlSource,dataColumns_)==column && !other.defaultValue.isEmpty() && other.defaultValue!=control.defaultValue)
                     throw linaccess::VbaRuntimeError(3251,"Conflicting defaults for one field unsupported");
             }
+            bool referencedDefault=false;
             const auto resolve=[&](const QString& name)->std::optional<linaccess::VbaValue> {
-                if(control.type!="TextBox"||control.tabPageIndex>=0||control.optionGroupIndex>=0)return {};
+                if(!linaccess::nativeScalarDefaultReferenceControl(control.type)||control.tabPageIndex>=0||control.optionGroupIndex>=0)return {};
                 const linaccess::AccessVisualControl* ref=nullptr;
                 for(const auto& candidate:layout_.controls)if(candidate.name.compare(name,Qt::CaseInsensitive)==0){
                     if(ref)return {};ref=&candidate;
                 }
-                if(!ref||ref==&control||ref->type!="TextBox"||ref->section!=control.section||
+                if(!ref||ref==&control||!linaccess::nativeScalarDefaultReferenceControl(ref->type)||ref->section!=control.section||
                    ref->tabPageIndex>=0||ref->optionGroupIndex>=0||ref->tabIndex>=control.tabIndex||
                    ref->controlSource.isEmpty()!=unbound||ref->controlSource.startsWith('='))return {};
                 if(!unbound){
@@ -3306,9 +3307,19 @@ void AccessFormPreview::initializeControlDefaults(bool unbound) {
                 }
                 const auto widget=controls_.value(ref->name.toCaseFolded());
                 if(!widget||widget->property("la_default_error").toInt()!=0)return {};
+                referencedDefault=true;
                 return getFieldValue(ref->name.toUtf8().toStdString());
             };
             const auto value=linaccess::nativeControlDefaultLiteral(control.defaultValue,resolve,formName_);
+            if(referencedDefault&&control.type=="OptionGroup"&&value.kind!=linaccess::VbaValue::Kind::Null) {
+                if(value.kind!=linaccess::VbaValue::Kind::Number||!std::isfinite(value.number)||std::floor(value.number)!=value.number||
+                   value.number<std::numeric_limits<qint32>::min()||value.number>std::numeric_limits<qint32>::max())
+                    throw linaccess::VbaRuntimeError(5,"OptionGroup default must be an option value or Null");
+                int matches=0;
+                for(const auto& option:layout_.controls)
+                    if(option.optionGroupIndex==at&&option.optionValue==static_cast<qint32>(value.number))++matches;
+                if(matches!=1)throw linaccess::VbaRuntimeError(5,"OptionGroup default does not identify a unique option");
+            }
             if(unbound) setFieldValue(control.name.toUtf8().toStdString(),value,true);
             else for(const auto& other:layout_.controls) if(columnIndex(other.controlSource,dataColumns_)==column && supportsControlDefault(other))
                 setFieldValue(other.name.toUtf8().toStdString(),value,true);

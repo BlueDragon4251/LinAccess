@@ -3047,6 +3047,45 @@ End
     root->objectMember("LabelValue",{}).object->assign("Value",VbaValue::string("saved"));root->assign("Dirty",VbaValue::logical(false));
     assert(sql.exec("SELECT base,derived,caption FROM refdefaults WHERE label='saved'")&&sql.next()&&sql.value(0).toInt()==4&&sql.value(1).toInt()==8&&sql.value(2).toString()=="MIX8");sql.finish();
     assert(preview.close());
+
+    // Native designer and real new-record buffers: a typed earlier check
+    // box drives a group, that group drives a combo and a text field, whose
+    // accepted bound key can be read by a later text control.
+    assert(sql.exec("CREATE TABLE scalar_defaults(id INTEGER PRIMARY KEY AUTOINCREMENT,flag BOOLEAN,choice INTEGER,mirror INTEGER,picked TEXT,label TEXT,marker TEXT)"));
+    assert(sql.exec("INSERT INTO scalar_defaults(flag,choice,mirror,picked,label,marker) VALUES(0,1,3,'1','existing','old')"));sql.finish();
+    const QJsonArray options{QJsonObject{{"name","choiceOne"},{"caption","One"},{"value",1}},QJsonObject{{"name","choiceTwo"},{"caption","Two"},{"value",2}}};
+    const QJsonArray controls{
+        QJsonObject{{"type","CheckBox"},{"name","FlagInput"},{"control_source","flag"},{"default_value","True"},{"tab_index",1}},
+        QJsonObject{{"type","OptionGroup"},{"name","ChoiceGroup"},{"control_source","choice"},{"default_value","=Abs([FlagInput])+1"},{"tab_index",2},{"width",2200},{"height",1200},{"options",options}},
+        QJsonObject{{"type","TextBox"},{"name","MirrorValue"},{"control_source","mirror"},{"default_value","=[ChoiceGroup]*3"},{"tab_index",3}},
+        QJsonObject{{"type","ComboBox"},{"name","KeyPicker"},{"control_source","picked"},{"row_source_type","Value List"},{"row_source","1;2"},{"default_value","=[ChoiceGroup]"},{"tab_index",4}},
+        QJsonObject{{"type","TextBox"},{"name","LabelValue"},{"control_source","label"},{"default_value","=[KeyPicker] & \"!\""},{"tab_index",5}},
+        QJsonObject{{"type","TextBox"},{"name","MarkerValue"},{"control_source","marker"},{"tab_index",6}}
+    };
+    const auto make=[&](const QJsonArray& definition,const QString& name){
+        return linaccess::nativeStoredForm(name,{{"table","scalar_defaults"},{"fields",QJsonArray{"id"}},{"controls",definition}},db);
+    };
+    const auto authored=make(controls,"scalar reference defaults");
+    AccessFormPreview scalar(authored.name,authored.layout,authored.code,db);
+    auto scalarRoot=makePreviewFormObject(scalar);
+    assert(scalarRoot->item("ChoiceGroup").asNumber()==1&&scalarRoot->item("LabelValue").asText()=="existing");
+    auto* scalarSelector=scalar.findChild<QComboBox*>("access-record-selector");assert(scalarSelector);scalarSelector->setCurrentIndex(0);
+    assert(scalarRoot->item("FlagInput").truthy()&&scalarRoot->item("ChoiceGroup").asNumber()==2);
+    assert(scalarRoot->item("MirrorValue").asNumber()==6&&scalarRoot->item("KeyPicker").asText()=="2"&&scalarRoot->item("LabelValue").asText()=="2!");
+    assert(!scalar.hasUnsavedChanges()&&sql.exec("SELECT COUNT(*) FROM scalar_defaults")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
+    scalarRoot->objectMember("MarkerValue",{}).object->assign("Value",VbaValue::string("saved"));scalarRoot->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT flag,choice,mirror,picked,label FROM scalar_defaults WHERE marker='saved'")&&sql.next());
+    assert(sql.value(0).toBool()&&sql.value(1).toInt()==2&&sql.value(2).toInt()==6&&sql.value(3).toString()=="2"&&sql.value(4).toString()=="2!");sql.finish();
+    assert(scalar.close());
+    auto invalid=controls;auto invalidGroup=invalid[1].toObject();invalidGroup["default_value"]="=Abs([FlagInput])+98";invalid[1]=invalidGroup;
+    const auto invalidStored=make(invalid,"invalid scalar group default");
+    AccessFormPreview badGroup(invalidStored.name,invalidStored.layout,invalidStored.code,db);
+    auto badRoot=makePreviewFormObject(badGroup);
+    auto* badSelector=badGroup.findChild<QComboBox*>("access-record-selector");assert(badSelector);badSelector->setCurrentIndex(0);
+    int badValue=0;try{(void)badRoot->item("ChoiceGroup");}catch(const VbaRuntimeError& error){badValue=error.number;}assert(badValue==5&&!badGroup.hasUnsavedChanges());
+    assert(badGroup.close()&&sql.exec("SELECT COUNT(*) FROM scalar_defaults")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
+    auto forward=controls;auto forwardGroup=forward[1].toObject();forwardGroup["default_value"]="=[MirrorValue]";forward[1]=forwardGroup;
+    int rejected=0;try{(void)make(forward,"forward scalar group default");}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
 }
 
 void testControlDefaultInheritance() {

@@ -9,6 +9,12 @@
 #include <optional>
 namespace linaccess {
 using NativeDefaultReferenceResolver=std::function<std::optional<VbaValue>(const QString&)>;
+// These controls expose a single typed Value without evaluating arbitrary
+// expressions or depending on multiple selection/child option state.
+inline bool nativeScalarDefaultReferenceControl(const QString& type) {
+    return type=="TextBox"||type=="CheckBox"||type=="ComboBox"||type=="OptionGroup";
+}
+
 inline VbaValue nativeControlDefaultLiteral(QString expression,const NativeDefaultReferenceResolver& resolve={},const QString& currentForm={}) {
     expression=expression.trimmed(); if(expression.startsWith('=')) expression=expression.mid(1).trimmed();
     if(expression.size()>255)throw VbaRuntimeError(5,"Default expression exceeds 255 characters");

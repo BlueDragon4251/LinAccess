@@ -862,3 +862,8 @@ Grouped inherited original QueryDef form parameters (2026-12-30): DAO_QUERYDEF_T
 Exact full-field GROUP BY wrapper with actual duplicate elimination and
 original Kassa button/open-item workflow diagnostics. F068/F121 remain broader
 open, 456/386/70 unchanged.
+
+Typed scalar-control default references (2026-12-30): CONTROL_DEFAULT_RUNTIME.md.
+Earlier CheckBox, ComboBox and OptionGroup typed values participate in
+isolated defaults with native designer/reopen, real bound buffers and checked
+invalid option selection. F081/F115 remain broader open, 456/386/70 unchanged.

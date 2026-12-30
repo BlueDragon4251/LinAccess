@@ -245,3 +245,35 @@ locale parity.
 
 [Access 2003 DefaultValue property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195837(v=office.11))
 and [DAO Field.DefaultValue](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/field-defaultvalue-property-dao).
+
+## Typed defaults across earlier scalar controls
+
+The existing closed scalar evaluator now supports unambiguous earlier
+TextBox, CheckBox, single ComboBox and OptionGroup values as default-expression
+references in the same form/section. These four top-level control types can
+also receive a supported default expression. Earlier tab order, matching
+bound/unbound scope, distinct physical fields, no calculated controls, no
+nested/option-child references and the exact same-form qualifier remain
+required. No arbitrary live object evaluator or cross-form lookup is added.
+The native designer recognizes and saves this same bounded shape; dynamic
+OptionGroup values are checked at actual initialization, rather than treating
+a Null design placeholder as a real selected value. A non-Null reference-based group default
+must be an integral unique option value; invalid values are explicit error 5,
+not an unrelated selected child or an inserted row.
+
+The native authored case checks real existing and new-record buffers: a
+checked earlier control selects an option, that group supplies a numeric
+text field and bound ComboBox key, and a later text control reads the actual
+accepted key. Displaying defaults leaves the record clean and does not insert;
+an intentional edit/save persists the actual flag, group choice, derived
+number, combo key and text. A dynamic invalid choice and forward reference
+are separately refused. Complete cross-form/default-expression and Access 11
+reference behavior remain open.
+
+The exact user-provided Access 11 Kassa handoff also retains all 34 original
+DefaultValue properties and verifies 15 unbound literal initializations with
+zero unsupported control adapters, independently of original event handlers.
+The focused `run-access2003-handoff.sh <build> --defaults-only` path verifies
+all archive hashes and uses the existing real form default diagnostic; the
+regular handoff workflow executes it separately from the query, report and
+cash tests without skipping any of them.

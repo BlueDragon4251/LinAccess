@@ -50,6 +50,20 @@ with zipfile.ZipFile(path) as archive:
 print('Pinned Access 11 handoff SHA and all member hashes verified.')
 PY
 if [[ ${2:-} == --verify-only ]]; then exit 0; fi
+run_original_defaults() {
+    defaultstatus=0
+    QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 120 "$build/linaccess_access_layout_tests" "$work/payload/database-002/bridge" "$work/payload/database-002/Kassa_CSE_V2.0.mdb" --original-defaults-only >"$work/defaults.log" 2>&1 || defaultstatus=$?
+    python3 - "$work/defaults.log" <<'PY_DEFAULTS'
+import pathlib,re,sys
+for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
+    line=line.strip()
+    if re.fullmatch(r'Original DefaultValue metadata retained: [0-9]+; unbound literal initializations: [0-9]+; unsupported control adapters: [0-9]+',line):print(line)
+    match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
+    if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
+PY_DEFAULTS
+    echo "Exact-source original defaults verification exit status: $defaultstatus"
+}
+if [[ ${2:-} == --defaults-only ]]; then run_original_defaults; exit "$defaultstatus"; fi
 metadataoverall=0
 # Inspect actual DAO metadata for both selected databases without executing
 # any stored SQL or importing data into the development checkout.
@@ -72,6 +86,7 @@ PY_TYPE
     if (( metastatus != 0 )); then metadataoverall=$metastatus; fi
 done
 if [[ ${2:-} == --query-type-only ]]; then exit "$metadataoverall"; fi
+run_original_defaults
 status=0
 QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 240 "$build/linaccess_access_layout_tests" "$work/payload/database-002/bridge" "$work/payload/database-002/Kassa_CSE_V2.0.mdb" --receipt-metadata-only >"$work/test.log" 2>&1 || status=$?
 python3 - "$work/test.log" <<'PY'
@@ -127,5 +142,6 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
 PY_CASH
 echo "Exact-source cash-float verification exit status: $cashstatus"
 if [[ $metadataoverall != 0 ]]; then exit "$metadataoverall"; fi
+if [[ $defaultstatus != 0 ]]; then exit "$defaultstatus"; fi
 if [[ $status != 0 ]]; then exit "$status"; fi
 exit "$cashstatus"

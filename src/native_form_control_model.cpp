@@ -111,9 +111,10 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         const auto flag=[&](const QString& key,bool fallback) {const auto value=object.value(key);if(value.isUndefined()) return fallback;if(!value.isBool()) throw VbaRuntimeError(13,"Native control state requires a Boolean");return value.toBool();};
         const bool visible=flag("visible",true),enabled=flag("enabled",true),locked=flag("locked",false),tabStop=flag("tab_stop",type!="Label" && !page);
         const int tabIndex=integer("tab_index",type=="Label" || page ? 0 : ordinal,0);
+        bool hasDefaultReference=false;std::optional<VbaValue> validatedDefault;
         if(!defaultValue.isEmpty()) {
             const auto resolve=[&](const QString& reference)->std::optional<VbaValue>{
-                if(type!="TextBox"||!container.isEmpty()||reference.compare(name,Qt::CaseInsensitive)==0)return {};
+                if(!nativeScalarDefaultReferenceControl(type)||!container.isEmpty()||reference.compare(name,Qt::CaseInsensitive)==0)return {};
                 int matches=0;bool valid=false;
                 for(int i=0;i<fields.size();++i)if(fields[i].compare(reference,Qt::CaseInsensitive)==0){
                     ++matches;valid=!source.isEmpty()&&source.compare(fields[i],Qt::CaseInsensitive)!=0&&i<tabIndex;
@@ -126,7 +127,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
                     const auto candidateSource=candidate.value("control_source").toString();
                     const auto index=candidate.value("tab_index");
                     const double candidateIndex=index.isUndefined()?double(fields.size()+i):index.toDouble(-1);
-                    valid=candidate.value("type").toString()=="TextBox"&&candidate.value("container").toString().trimmed().isEmpty()&&
+                    valid=nativeScalarDefaultReferenceControl(candidate.value("type").toString())&&candidate.value("container").toString().trimmed().isEmpty()&&
                         candidateSource.isEmpty()==source.isEmpty()&&!candidateSource.startsWith('=')&&
                         (source.isEmpty()||candidateSource.compare(source,Qt::CaseInsensitive)!=0)&&
                         std::isfinite(candidateIndex)&&std::floor(candidateIndex)==candidateIndex&&candidateIndex>=0&&candidateIndex<tabIndex;
@@ -134,9 +135,10 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
                 // Validate the closed expression shape with a typed Null
                 // placeholder. A real value is evaluated only on form load.
                 if(matches!=1||!valid)return {};
+                hasDefaultReference=true;
                 return VbaValue{};
             };
-            (void)nativeControlDefaultLiteral(defaultValue,resolve,formName);
+            validatedDefault=nativeControlDefaultLiteral(defaultValue,resolve,formName);
         }
         if(tabIndex>32767 || ((type=="Label" || page) && (tabStop || tabIndex!=0))) throw VbaRuntimeError(5,"Invalid native tab configuration");
         if(locked && type!="TextBox" && type!="ListBox" && type!="ComboBox") throw VbaRuntimeError(3251,"Locked authoring requires a text or list control");
@@ -235,8 +237,8 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
                 }
                 lines<<"            End";
             }
-            if(!defaultValue.isEmpty()) {
-                const auto value=nativeControlDefaultLiteral(defaultValue);
+            if(validatedDefault&&!hasDefaultReference) {
+                const auto& value=*validatedDefault;
                 if(value.kind!=VbaValue::Kind::Null && (value.kind!=VbaValue::Kind::Number || std::floor(value.number)!=value.number || value.number<std::numeric_limits<qint32>::min() || value.number>std::numeric_limits<qint32>::max() || !optionValues.contains(static_cast<qint32>(value.number))))throw VbaRuntimeError(5,"OptionGroup default must be an option value or Null");
             }
         }
