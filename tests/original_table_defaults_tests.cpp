@@ -184,6 +184,42 @@ void verifyOriginalSalutationList(QSqlDatabase db,const QJsonObject& inventory) 
     std::cout<<"Original Kassa Value List: four choices; free text; Null distinct from empty; pending changes reverted\n";
 }
 
+void verifyOriginalOpenNumericLookup(QSqlDatabase db) {
+    // All invoice lookup keys are real physical keys, and the other original
+    // A_R source still names the unavailable tblReKopf; never substitute it.
+    {
+        AccessTableModel invoices(nullptr,db);invoices.setEditStrategy(QSqlTableModel::OnManualSubmit);invoices.setTable("A_R");assert(invoices.select()&&invoices.rowCount()>0);
+        const auto lookup=invoices.lookupChoices(invoices.index(0,invoices.fieldIndex("ReNr")));
+        assert(lookup&&lookup->allowFreeText&&lookup->visibleWidths.size()==1);
+        QSqlQuery q(db);assert(q.exec("SELECT ReNr FROM tblRechnungskopf"));QSet<QString> keys;
+        while(q.next()){const auto k=nativeReportLookupKey(q.value(0));assert(k&&!keys.contains(*k));keys.insert(*k);}q.finish();
+        assert(keys.size()==lookup->choices.size());for(const auto& choice:lookup->choices){const auto k=nativeReportLookupKey(choice.key);assert(k&&keys.contains(*k)&&choice.caption==choice.key.toString());}
+        assert(!invoices.lookupChoices(invoices.index(0,invoices.fieldIndex("ArtikelNr"))));
+        std::cout<<"Original Kassa invoice lookup: keys="<<keys.size()<<"; missing alternate source not substituted\n";
+    }
+    AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);model.setTable("tblGeldeinlageGrund");assert(model.select()&&model.rowCount()>0);
+    const auto index=model.index(0,model.fieldIndex("BuTyp"));const auto old=index.data(Qt::EditRole),pk=model.index(0,model.fieldIndex("ID")).data(Qt::EditRole);
+    const auto lookup=model.lookupChoices(index);assert(lookup&&lookup->allowFreeText&&lookup->visibleWidths.size()==2);
+    QSqlQuery q(db);assert(q.exec("SELECT BuTyp_ID,Art FROM tblBuchungstyp ORDER BY BuTyp_ID"));int count=0;
+    while(q.next()){assert(count<lookup->choices.size());const auto& choice=lookup->choices[count++];
+        assert(nativeReportLookupKey(choice.key)==nativeReportLookupKey(q.value(0))&&choice.displayCells==QStringList({q.value(0).toString(),q.value(1).toString()}));}
+    q.finish();assert(count==15&&count==lookup->choices.size());
+    QTableView view;view.setModel(&model);AccessTableDelegate delegate(&view);view.setItemDelegate(&delegate);QStyleOptionViewItem option;
+    auto* editor=dynamic_cast<NativeLookupCellEditor*>(delegate.createEditor(&view,option,index));assert(editor&&editor->isEditable()&&editor->model()->columnCount()==2);
+    delegate.setEditorData(editor,index);assert(!editor->changed());
+    int selected=1;while(selected<editor->count()&&nativeReportLookupKey(editor->itemData(selected))==nativeReportLookupKey(old))++selected;assert(selected<editor->count());
+    editor->setCurrentIndex(selected);const auto chosen=editor->currentData();assert(commitNativeCellEditor(editor,index)&&nativeReportLookupKey(index.data(Qt::EditRole))==nativeReportLookupKey(chosen));
+    editor->lineEdit()->selectAll();QTest::keyClicks(editor->lineEdit(),"invalid");
+    assert(editor->changed()&&!commitNativeCellEditor(editor,index)&&editor->lineEdit()->text()=="invalid"&&nativeReportLookupKey(index.data(Qt::EditRole))==nativeReportLookupKey(chosen));
+    assert(!lookup->choice(QVariant(900001)));
+    editor->lineEdit()->selectAll();QTest::keyClicks(editor->lineEdit(),"900001");
+    assert(commitNativeCellEditor(editor,index)&&index.data(Qt::EditRole).toLongLong()==900001&&index.data().toString()=="900001");
+    assert(editor->count()==16&&!editor->changed());
+    assert(q.prepare("SELECT BuTyp FROM tblGeldeinlageGrund WHERE ID=?"));q.addBindValue(pk);assert(q.exec()&&q.next()&&q.value(0).isNull()==old.isNull()&&q.value(0).toString()==old.toString());q.finish();
+    model.revertRow(0);assert(index.data(Qt::EditRole).isNull()==old.isNull()&&index.data(Qt::EditRole).toString()==old.toString());
+    delete editor;std::cout<<"Original Kassa numeric lookup: 15 choices; invalid text refused; open numeric key buffered and reverted\n";
+}
+
 }
 void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     const auto sha=digest(mdb);const bool kassa=sha=="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102";
@@ -280,7 +316,7 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
         std::cout<<"Original absent text constraints: two empty strings refused, Null accepted, rollback verified\n";
     }
     verifyOmittedDefault(db,kassa);
-    if(kassa){verifyOriginalArticleLookup(db);verifyOriginalSalutationList(db,root);}
+    if(kassa){verifyOriginalArticleLookup(db);verifyOriginalSalutationList(db,root);verifyOriginalOpenNumericLookup(db);}
     assert(digest(mdb)==sha);
 }
 void testOriginalTableDefaultsOnly(const QString& mdb) {

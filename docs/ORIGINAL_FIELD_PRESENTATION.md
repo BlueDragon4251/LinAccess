@@ -97,3 +97,25 @@ zero-length text, and verification of unchanged physical data followed by
 reverting the pending edit. The Keks and Kassa limited lookup tests still
 pass. Other unrestricted Table/Query configurations, native lookup
 authoring and full Access formatting remain separate work.
+
+## Open numeric Table/Query lookups
+
+A bounded direct Table/Query projection can now show the bound key as its
+first visible column and accept unrestricted entry when LimitToList is No.
+One/two visible columns, one to three direct physical projection columns,
+and an optional direct ORDER BY are supported. Hidden bound keys still
+require LimitToList Yes. Text/numeric conversion uses the existing checked
+native field input path; unlisted numeric text becomes the typed key,
+invalid numeric text is rejected without replacing the pending key, and
+the lookup source is never edited. Actual relationship constraints still
+apply when saving the edited record.
+
+On the exact original Kassa database, A_R.ReNr's list contains all 9,084
+unique physical invoice keys from tblRechnungskopf. The other original
+A_R lookup refers to unavailable tblReKopf; it is not substituted.
+The independent tblGeldeinlageGrund.BuTyp test checks all 15 ordered
+booking-type keys and supplementary text values, real two-column editable
+Qt selection, invalid typed text refusal, and valid unlisted numeric
+pending input followed by reversion. The stored original row remains
+unchanged. This does not claim arbitrary SQL/lookup styles or native
+Lookup Wizard authoring.

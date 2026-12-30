@@ -36,8 +36,9 @@ struct NativeTableLookup {
         return {};
     }
 };
-// Bounded direct two/three-column physical projections, stored key in the
-// hidden first column, one or two visible cells, LimitToList and no headings.
+// Bounded direct one/two/three-column physical projections, stored key in
+// the first column and no headings. A hidden key requires LimitToList;
+// unrestricted input is supported only when the key itself is visible first.
 // Never execute original SQL, callbacks, expressions or missing references.
 inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const QJsonObject& presentation,const QString& fieldType) {
     if(presentation.value("displaycontrol")==111 && presentation.value("rowsourcetype")=="Value List" &&
@@ -64,14 +65,20 @@ inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const 
         return result;
     }
     if(presentation.value("displaycontrol")!=111 || presentation.value("rowsourcetype")!="Table/Query" ||
-       presentation.value("boundcolumn")!=1 || (presentation.value("columncount")!=2 && presentation.value("columncount")!=3) ||
-       presentation.value("columnheads")!=false || presentation.value("limittolist")!=true ||
+       presentation.value("boundcolumn")!=1 || presentation.value("columncount").toInt()<1 || presentation.value("columncount").toInt()>3 ||
+       presentation.value("columnheads")!=false || !presentation.value("limittolist").isBool() ||
        !presentation.value("columnwidths").isString() || !presentation.value("rowsource").isString())return {};
     const auto unsupported=[] {throw VbaRuntimeError(3251,"Native table lookup source is unsupported or unproven");};
     const auto widths=nativeColumnWidths(presentation.value("columnwidths").toString());
     const int count=presentation.value("columncount").toInt();
-    if(widths.size()!=count || widths[0]!=0)return {};
-    for(int col=1;col<count;++col)if(widths[col]<=0)return {};
+    if(widths.size()!=count)return {};
+    const bool restricted=presentation.value("limittolist").toBool();
+    QVector<int> visible;
+    for(int col=0;col<count;++col){if(widths[col]<0)return {};if(widths[col]>0)visible.append(col);}
+    if(visible.isEmpty()||(!restricted&&visible.first()!=0))return {};
+    // The existing editor supports at most two visible columns; preserve
+    // raw fallback for configurations with a third visible column.
+    if(visible.size()>2)return {};
     // Access exports identifiers such as 3_tbl_Rezepte unquoted. A token
     // must resolve to one actual physical table/column; never evaluate it.
     const QString ident=R"((?:\[(?:[^\]\r\n]|\]\])+\]|[A-Za-z0-9_]+))";
@@ -106,7 +113,7 @@ inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const 
     const auto keyFamily=family(sourceTypes.value(keyField.toCaseFolded()));
     if((keyFamily!="I"&&keyFamily!="T")||family(fieldType)!=keyFamily)unsupported();
     QStringList visibleFamilies;
-    for(int col=1;col<count;++col){const auto kind=family(sourceTypes.value(projected[col].toCaseFolded()));if(kind.isEmpty())unsupported();visibleFamilies.append(kind);}
+    for(const int col:visible){const auto kind=family(sourceTypes.value(projected[col].toCaseFolded()));if(kind.isEmpty())unsupported();visibleFamilies.append(kind);}
     QStringList ordering; if(!match.captured(3).isEmpty())for(auto item:match.captured(3).split(',')){
         const auto direction=QRegularExpression("\\s+(ASC|DESC)\\s*$",QRegularExpression::CaseInsensitiveOption).match(item);
         QString order=" ASC";if(direction.hasMatch()){order=" "+direction.captured(1).toUpper();item.truncate(direction.capturedStart());}
@@ -115,7 +122,7 @@ inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const 
     QStringList sqlColumns;for(const auto& column:projected)sqlColumns.append(quoted(column));
     const auto sql="SELECT "+sqlColumns.join(',')+" FROM main."+quoted(table)+(ordering.isEmpty()?QString{}:" ORDER BY "+ordering.join(','))+" LIMIT 10001";
     QSqlQuery rows(db);if(!rows.exec(sql))throw VbaRuntimeError(3146,"Table lookup read failed");
-    NativeTableLookup result;for(int col=1;col<count;++col)result.visibleWidths.append(widths[col]);
+    NativeTableLookup result;result.allowFreeText=!restricted;for(const int col:visible)result.visibleWidths.append(widths[col]);
     QSet<QString> seen;qsizetype units=0;
     while(rows.next()){
         if(result.choices.size()>=10000)unsupported();
@@ -123,8 +130,8 @@ inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const 
         const auto identity=nativeReportLookupKey(key);if(!identity||!identity->startsWith(keyFamily+':'))unsupported();
         const auto folded=keyFamily=="T"?identity->toCaseFolded():*identity;if(seen.contains(folded))unsupported();seen.insert(folded);
         NativeTableLookupChoice choice;choice.key=key;units+=identity->size();
-        for(int col=1;col<count;++col) {
-            const auto value=rows.value(col);const auto kind=visibleFamilies[col-1];
+        for(int position=0;position<visible.size();++position) {
+            const auto value=rows.value(visible[position]);const auto kind=visibleFamilies[position];
             QString display,witness="N:";
             if(!value.isNull()){
                 if(kind=="F") {

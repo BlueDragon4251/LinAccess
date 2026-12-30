@@ -88,9 +88,7 @@ bool AccessTableModel::refreshTypes() {
             if(it.value().format) formats_.insert(it.key(),*it.value().format);
             if(it.value().nativeOwned) nativeOwnedFields_.insert(it.key());
             if(it.value().sourcePresentation && it.value().sourcePresentation->value("displaycontrol")==111 &&
-               (it.value().sourcePresentation->value("limittolist")==true ||
-                (it.value().sourcePresentation->value("rowsourcetype")=="Value List" &&
-                 it.value().sourcePresentation->value("limittolist")==false))) {
+               it.value().sourcePresentation->value("limittolist").isBool()) {
                 try {
                     const auto lookup=nativeTableLookup(database(),*it.value().sourcePresentation,types_.value(it.key()));
                     if(lookup) {lookupDefinitions_.insert(it.key(),*it.value().sourcePresentation);lookups_.insert(it.key(),*lookup);}
