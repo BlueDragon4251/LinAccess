@@ -1,0 +1,39 @@
+# Copy standalone imported Jet 4 tables
+
+The usual database navigator Copy action and same-project DoCmd.CopyObject
+can now copy a bounded standalone imported table in addition to an
+authored native table. The original source table stays unchanged; the
+target has its own table name, preserved row identity and actual stored
+values. The native application can read and edit the copied records
+independently.
+
+The imported branch reconstructs the known MDBTools import DDL from the
+exact field declarations, verified index catalog, physical declared type,
+primary-key order, source default literal, text capacity, required and
+zero-length constraints, and exact Currency/Decimal storage. It compares
+this reconstruction against the actual SQLite schema before creating the
+target, then rechecks the new physical schema, index catalog and complete
+row-value digest. Currency tick and encoded Decimal representation are
+never converted through native REAL. Source field metadata remains source
+metadata; the copy does not invent DAO-native declarations. Independent
+format/caption/description property identities are regenerated. The copied
+logical indexes have independent physical names. The original field
+declarations, row values and constraints must remain unchanged.
+
+This initial scope refuses AutoNumber/other generated values, relationships,
+custom triggers, unproven fields, mixed native/imported declarations,
+ambiguous destinations or stale table metadata. The operation has no
+silent schema reconstruction or omitted relationship. Structural changes
+to original imported field metadata still require further support; exact
+Access 2003 allocator/linked-table copy and Windows comparison remain open.
+
+Verification exercises the actual native navigator with a synthetic
+imported table and independent Currency edit; the pinned original Kassa
+coin journal has 27 fields, seven rows, eight exact Currency columns,
+a source literal default and one index. Its actual disposable copy is
+edited independently by DAO and the source is unchanged after rollback.
+
+Normal DeleteObject and the explorer Delete action also accept local imported
+tables with readable metadata (including independent copies), through the
+existing DAO schema transaction and normal confirmation. ACE attachment
+snapshots and open datasheets remain protected.

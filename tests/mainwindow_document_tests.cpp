@@ -4858,6 +4858,54 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     assert(!check.exec("UPDATE author_copy_target SET id=17 WHERE id=16"));check.finish();
     assert(window.deleteDatabaseObject(0,"author_copy_target").value("error").toInt()==0 && window.deleteDatabaseObject(0,"author_copy_source").value("error").toInt()==0);
     assert(!db.tables().contains("author_copy_target") && !db.tables().contains("author_copy_source"));
+    // The usual Copy action also supports an independently proven imported
+    // standalone table. Keep its exact physical Currency representation and
+    // source field declarations, rather than relabelling it as DAO_NATIVE.
+    const QString importedTable="imported_copy_source",importedTarget="imported_copy_target";
+    assert(check.exec(R"SQL(CREATE TABLE "imported_copy_source" ("id" INTEGER NOT NULL,"label" TEXT CHECK (linaccess_jet_nonempty_text("label")) CHECK (linaccess_jet_text_capacity("label",12)),"amount" CURRENCY_TICKS DEFAULT 12500 CHECK (typeof("amount") IN ('integer','null')),PRIMARY KEY ("id" ASC)))SQL"));
+    const auto sourceField=[](const QString& name,const QString& type,const QString& storage,const QString& origin,int size,bool required,int primary,const QString& defaultSql={}) {
+        return QJsonObject{{"name",name},{"source_type",type},{"sqlite_type",storage},{"source_origin",origin},{"source_size",size},
+            {"source_precision",0},{"source_scale",0},{"required",required},{"primary_key_order",primary},{"auto_number",false},{"auto_number_native",false},
+            {"has_default",!defaultSql.isEmpty()},{"source_default",defaultSql},{"default_sql",defaultSql},{"default_native",!defaultSql.isEmpty()}};
+    };
+    auto labelField=sourceField("label","VARCHAR","TEXT","MDBTOOLS_MYSQL",12,false,0);
+    labelField.insert("source_display_properties_proven",true);labelField.insert("source_allow_zero_length",false);
+    const QJsonArray importFields{sourceField("id","INT","INTEGER","MDBTOOLS_ACCESS",0,true,1),labelField,
+        sourceField("amount","CURRENCY","CURRENCY_TICKS","MDBTOOLS_ACCESS",0,false,0,"1.25")};
+    const QJsonObject importIndex{{"version",1},{"source_table",importedTable},{"columns",QJsonArray{"id","label","amount"}},
+        {"indexes",QJsonArray{QJsonObject{{"name","PrimaryKey"},{"kind",1},{"flags",1},{"fields",QJsonArray{QJsonObject{{"name","id"},{"descending",false}}}}}}}};
+    for(const auto& item:QList<QPair<QString,QByteArray>>{{"_la_table_schema",QJsonDocument(importFields).toJson(QJsonDocument::Compact)},
+                {"_la_access_indexes",QJsonDocument(importIndex).toJson(QJsonDocument::Compact)}}) {
+        assert(check.prepare("INSERT INTO main."+item.first+"(table_name,definition) VALUES(?,?)"));
+        check.addBindValue(importedTable);check.addBindValue(QString::fromUtf8(item.second));assert(check.exec());check.finish();
+    }
+    assert(check.exec("INSERT INTO imported_copy_source(id,label,amount) VALUES(1,'sample',12345),(2,'other',NULL)"));
+    action(window,"Aktualisieren")->trigger();find("table",importedTable);assert(copyAction->isEnabled());
+    QTimer::singleShot(0,&window,[&] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input&&input->objectName()=="native-document-copy-dialog");input->setTextValue(importedTarget);input->accept();});
+    tableCopyError.start();copyAction->trigger();tableCopyError.stop();assert(db.tables().contains(importedTarget));
+    assert(check.exec("SELECT id,label,amount FROM imported_copy_target ORDER BY id")&&check.next()&&check.value(0).toInt()==1&&check.value(1).toString()=="sample"&&check.value(2).toLongLong()==12345
+        &&check.next()&&check.value(0).toInt()==2&&check.value(2).isNull()&&!check.next());check.finish();
+    auto importedDef=database->member("TableDefs",{VbaValue::string(importedTarget.toStdString())}).object;
+    assert(importedDef->member("Fields",{VbaValue::string("amount")}).object->member("Type",{}).asNumber()==5);
+    assert(importedDef->member("Fields",{VbaValue::string("label")}).object->member("Size",{}).asNumber()==12);
+    auto copiedImportRows=database->member("OpenRecordset",{VbaValue::string(importedTarget.toStdString()),VbaValue::integer(2)}).object;
+    copiedImportRows->member("Edit",{});copiedImportRows->assignItem("amount",VbaValue::currency(12346));copiedImportRows->member("Update",{});copiedImportRows->member("Close",{});
+    assert(check.exec("SELECT amount FROM imported_copy_source WHERE id=1")&&check.next()&&check.value(0).toLongLong()==12345);check.finish();
+    assert(check.exec("SELECT amount FROM imported_copy_target WHERE id=1")&&check.next()&&check.value(0).toLongLong()==12346);check.finish();
+    // An unmodelled physical trigger must never disappear silently in a copy.
+    assert(check.exec("CREATE TRIGGER imported_copy_guard AFTER INSERT ON imported_copy_source BEGIN SELECT 1; END"));
+    assert(window.copyDatabaseObject("imported_trigger_copy",0,importedTable).value("error").toInt()==3251&&!db.tables().contains("imported_trigger_copy"));
+    assert(check.exec("DROP TRIGGER imported_copy_guard"));
+    copiedImportRows.reset();importedDef.reset();
+    find("table",importedTarget);auto* removeImported=window.findChild<QAction*>("native-object-delete");assert(removeImported);
+    QMetaObject::invokeMethod(removeImported->parent(),"aboutToShow",Qt::DirectConnection);assert(removeImported->isEnabled());
+    QTimer::singleShot(0,&window,[] {auto* confirm=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(confirm&&confirm->objectName()=="native-object-delete-confirm");confirm->done(QMessageBox::No);});
+    removeImported->trigger();assert(db.tables().contains(importedTarget));
+    QTimer::singleShot(0,&window,[] {auto* confirm=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(confirm&&confirm->objectName()=="native-object-delete-confirm");confirm->done(QMessageBox::Yes);});
+    tableCopyError.start();removeImported->trigger();tableCopyError.stop();
+    assert(!db.tables().contains(importedTarget)&&db.tables().contains(importedTable));
+    assert(check.exec("SELECT amount FROM imported_copy_source WHERE id=1")&&check.next()&&check.value(0).toLongLong()==12345);check.finish();
+    assert(window.deleteDatabaseObject(0,importedTable).value("error").toInt()==0&&!db.tables().contains(importedTable));
     action(window,"Alle schließen")->trigger();dispose();
     openProject(window,oldProject);
     const auto exported=qEnvironmentVariable("LINACCESS_AUTHORED_PROJECT_OUTPUT");

@@ -1731,13 +1731,24 @@ void verifyOriginalCoinReport(QSqlDatabase db) {
         assert(lines[anchors[0]].simplified().contains("'Tagesdatum' = "+row.date+" ("));
         if(closesOuter)assert(lines[anchors[1]].simplified().contains("'MüLiID' = "+QString::number(row.id)+" ("));
         const auto verifyBand=[&](int anchor,int stop,const QVariantList& values) {
-            assert(values.size()==3);QString sumLine;int sumLines=0;QMap<QString,int> wanted;int amountCount=0;
+            assert(values.size()==3);QMap<QString,int> wanted;int amountCount=0;
             for(const auto& value:values)if(!value.isNull()){++wanted[formattedSum(value)];++amountCount;}
-            for(int j=anchor+1;j<stop;++j)if(lines[j].simplified().startsWith("Summe")){sumLine=lines[j].simplified();++sumLines;}
-            assert(sumLines==1&&sumLine.count(QChar(0x20ac))==amountCount);
+            // Poppler can emit the caption and independently positioned
+            // currency controls on different text lines for the same footer.
+            // Restrict evidence to the exact interval between summary anchors,
+            // not a platform-dependent single reconstructed line.
+            const auto band=lines.mid(anchor+1,stop-anchor-1).join(QChar(10)).simplified();
+            static const QRegularExpression sumCaption(R"((?<![\p{L}\p{N}_])Summe(?![\p{L}\p{N}_]))");
+            auto captions=sumCaption.globalMatch(band);int captionCount=0;while(captions.hasNext()){captions.next();++captionCount;}
+            const auto currencyCount=band.count(QChar(0x20ac));
+            if(captionCount!=1||currencyCount!=amountCount)
+                std::cerr<<"Coin report footer structure: page "<<i+1<<", ordinal "<<(anchor==anchors[0]?1:2)<<", captions "<<captionCount<<", currency symbols "<<currencyCount<<", expected "<<amountCount<<"\n";
+            assert(captionCount==1&&currencyCount==amountCount);
             for(auto it=wanted.cbegin();it!=wanted.cend();++it) {
                 const QRegularExpression token("(?<![0-9.,+-])"+QRegularExpression::escape(it.key())+"(?![0-9.,])");
-                auto matches=token.globalMatch(sumLine);int seen=0;while(matches.hasNext()){matches.next();++seen;}assert(seen==it.value());
+                auto matches=token.globalMatch(band);int seen=0;while(matches.hasNext()){matches.next();++seen;}
+                if(seen!=it.value())std::cerr<<"Coin report footer amount multiplicity: page "<<i+1<<", ordinal "<<(anchor==anchors[0]?1:2)<<", occurrences "<<seen<<", expected "<<it.value()<<"\n";
+                assert(seen==it.value());
             }
             bandAmounts+=amountCount;
         };
@@ -1756,6 +1767,44 @@ void verifyOriginalCoinReport(QSqlDatabase db) {
     std::cout<<"Original Kassa coin journal report: 12 exact footer bands and 32 group amounts on their expected pages; 19 detail amount occurrences verified\n";
     assert(report.close());assert(q.exec("SELECT [MüLiID],Tagesdatum,ISTGeld,SOLLGeld,KassaDifferenz FROM [tblMünzlisteJournal]"));QMap<QByteArray,int> after;while(q.next()){QVariantList row;for(int i=0;i<5;++i)row.append(q.value(i));++after[witness(row)];}assert(!q.lastError().isValid()&&before==after);q.finish();assert(tableDigest()==fullBefore);
     std::cout<<"Original Kassa coin journal report: 7 source rows, 7 PDF pages, 6 date strings and 51 detail/group amount occurrences verified; source unchanged\n";
+}
+
+void verifyOriginalImportedTableCopy(QSqlDatabase db) {
+    using namespace linaccess;
+    // The pinned original Jet4 journal is standalone and has no AutoNumber.
+    // The copied table retains exact integer Currency ticks, floating values,
+    // short Text capacity, original default and native index identity.
+    const QString source="tblMünzlisteJournal",target="LA test coin journal copy";
+    QSqlQuery q(db);
+    const auto totals=[&](const QString& name){
+        assert(q.exec("SELECT COUNT(*),SUM(ISTGeld) FROM ["+name+"]")&&q.next());
+        const auto result=qMakePair(q.value(0).toLongLong(),q.value(1).toLongLong());q.finish();return result;
+    };
+    const auto original=totals(source);assert(original.first==7&&db.transaction());
+    assert(copyNativeTable(db,source,target)==target&&totals(target)==original);
+    auto database=makeDaoDatabase(db);
+    auto originalTable=database->member("TableDefs",{VbaValue::string(source.toStdString())}).object;
+    auto copiedTable=database->member("TableDefs",{VbaValue::string(target.toStdString())}).object;
+    auto sourceFields=originalTable->member("Fields",{}).object,copyFields=copiedTable->member("Fields",{}).object;
+    assert(sourceFields->member("Count",{}).asNumber()==27&&copyFields->member("Count",{}).asNumber()==27);
+    for(const auto* name:{"MüLiID","Tagesdatum","ISTGeld","SOLLGeld","KassaDifferenz"}) {
+        const auto before=sourceFields->item(name).object,after=copyFields->item(name).object;
+        for(const auto* property:{"Name","Type","Size"})assert(before->member(property,{}).asText()==after->member(property,{}).asText());
+    }
+    assert(copyFields->item("ISTGeld").object->member("Type",{}).asNumber()==5&&copyFields->item("Tagesdatum").object->member("Size",{}).asNumber()==255);
+    assert(copyFields->item("MüLiID").object->member("DefaultValue",{}).asText()==sourceFields->item("MüLiID").object->member("DefaultValue",{}).asText());
+    assert(copiedTable->member("Indexes",{}).object->member("Count",{}).asNumber()==originalTable->member("Indexes",{}).object->member("Count",{}).asNumber());
+    auto copiedRows=database->member("OpenRecordset",{VbaValue::string(target.toStdString()),VbaValue::integer(2)}).object;
+    assert(copiedRows->member("Updatable",{}).truthy());
+    while(!copiedRows->member("EOF",{}).truthy()&&copiedRows->item("ISTGeld").kind==VbaValue::Kind::Null)copiedRows->member("MoveNext",{});
+    assert(!copiedRows->member("EOF",{}).truthy());const auto amount=copiedRows->item("ISTGeld");assert(amount.kind==VbaValue::Kind::Currency&&amount.currencyUnits<std::numeric_limits<qlonglong>::max());
+    copiedRows->member("Edit",{});copiedRows->assignItem("ISTGeld",VbaValue::currency(amount.currencyUnits+1));copiedRows->member("Update",{});copiedRows->member("Close",{});
+    const auto edited=totals(target);assert(edited.first==original.first&&edited.second==original.second+1&&totals(source)==original);
+    int counterRefused=0;try{(void)copyNativeTable(db,"tblTmpArtNrOP","LA unsupported counter copy");}catch(const VbaRuntimeError& error){counterRefused=error.number;}
+    assert(counterRefused==3251&&!db.tables().contains("LA unsupported counter copy"));
+    copiedRows.reset();sourceFields.reset();copyFields.reset();originalTable.reset();copiedTable.reset();database.reset();
+    assert(db.rollback()&&!db.tables().contains(target)&&totals(source)==original);
+    std::cout<<"Original Kassa imported table copy: 27 fields, 7 rows, exact Currency edit, default/index metadata and source rollback verified\n";
 }
 
 void verifyOriginalImportedQueryCopy(QSqlDatabase db) {
@@ -1882,6 +1931,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
     verifyOriginalCoinList(db);
     verifyOriginalCoinReport(db);
+    verifyOriginalImportedTableCopy(db);
     verifyOriginalImportedQueryCopy(db);
     testOriginalArticleMouseSearch(directory,objects,db);
 }

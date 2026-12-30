@@ -662,7 +662,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             return imported && imported->id==item->data(0,Qt::UserRole+1).toLongLong();
         }catch(const std::exception&) {return false;}
         if(copy && kind=="table") try {
-            const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,item->text(0));return !fields.isEmpty() && std::all_of(fields.cbegin(),fields.cend(),[](const auto& field) {return field.nativeOwned;});
+            const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,item->text(0));return !fields.isEmpty();
         }catch(const std::exception&) {return false;}
         return kind=="form" || kind=="report" || kind=="macro" || (copy && kind=="query");
     };
@@ -693,7 +693,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             }
             if(copy && kind=="table") {
                 const auto held=linaccess::makeDaoDatabase(db_)->member("TableDefs",{linaccess::VbaValue::string(name.toStdString())}).object;
-                QInputDialog input(this);input.setObjectName("native-document-copy-dialog");input.setWindowTitle("Native Tabelle kopieren");
+                QInputDialog input(this);input.setObjectName("native-document-copy-dialog");input.setWindowTitle("Tabelle kopieren");
                 input.setLabelText("Name für die Kopie der gespeicherten Tabellenstruktur und Daten. Verknüpfte Tabellen/Beziehungen werden noch nicht kopiert.");
                 input.setTextValue(name.left(58)+" Kopie");if(auto* editor=input.findChild<QLineEdit*>()) editor->setMaxLength(64);
                 if(input.exec()!=QDialog::Accepted) return;
@@ -768,7 +768,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(renameDocument,&QAction::triggered,this,[documentOperation] {documentOperation(linaccess::NativeDocumentMutation::Rename);});
     connect(deleteDocument,&QAction::triggered,this,[documentOperation] {documentOperation(linaccess::NativeDocumentMutation::Delete);});
     auto* deleteObject=viewMenu->addAction("Ausgewähltes Objekt löschen...");deleteObject->setObjectName("native-object-delete");
-    const auto selectedOwned=[this] {const auto* item=explorer_->currentItem();if(!db_.isOpen() || !item || QApplication::activeModalWidget()) return false;const auto kind=item->data(0,Qt::UserRole).toString();try {if(kind=="macro") return linaccess::readNativeMacroRevision(db_,item->text(0)).has_value();if(kind=="query") {bool owned=false;(void)linaccess::accessQuerySource(db_,item->text(0),nullptr,&owned,true);return owned;}if(kind=="table") {const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,item->text(0));return !fields.isEmpty() && std::all_of(fields.cbegin(),fields.cend(),[](const auto& field) {return field.nativeOwned;});}}catch(const std::exception&) {}return false;};
+    const auto selectedOwned=[this] {const auto* item=explorer_->currentItem();if(!db_.isOpen() || !item || QApplication::activeModalWidget()) return false;const auto kind=item->data(0,Qt::UserRole).toString();try {if(kind=="macro") return linaccess::readNativeMacroRevision(db_,item->text(0)).has_value();if(kind=="query") {bool owned=false;(void)linaccess::accessQuerySource(db_,item->text(0),nullptr,&owned,true);return owned;}if(kind=="table") {const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,item->text(0));return !fields.isEmpty() && !linaccess::aceAttachmentTableArchive(db_,item->text(0)).has_value();}}catch(const std::exception&) {}return false;};
     connect(deleteObject,&QAction::triggered,this,[this,selectedOwned] {
         if(!selectedOwned()) return;const auto* item=explorer_->currentItem();const auto kind=item->data(0,Qt::UserRole).toString(),name=item->text(0);
         if(kind=="macro") {
@@ -1102,7 +1102,7 @@ QVariantMap MainWindow::deleteDatabaseObject(int objectType,const QString& name)
         }
         if(objectType==4) {const auto revision=linaccess::readNativeMacroRevision(db_,name);if(!revision) throw linaccess::VbaRuntimeError(linaccess::importedMacroNameExists(db_,name) ? 3251 : 2485,"Kein eigenes gespeichertes Makroobjekt verfügbar.");linaccess::deleteNativeMacro(db_,*revision);refreshExplorer();return {{"handled",true},{"error",0}};}
         if(objectType==0) {
-            const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,name);if(fields.isEmpty() || std::any_of(fields.cbegin(),fields.cend(),[](const auto& field) {return !field.nativeOwned;})) return tableCommandFailure(3251,"DeleteObject benötigt hier eine selbst angelegte native Tabelle.");
+            const auto fields=linaccess::nativeTableFieldDisplayProperties(db_,name);if(fields.isEmpty()) return tableCommandFailure(3251,"DeleteObject benötigt eine verfügbare lokale Tabelle.");if(linaccess::aceAttachmentTableArchive(db_,name))return tableCommandFailure(3027,"Die ACE-Archivkopie ist schreibgeschützt.");
             for(auto* model:findChildren<linaccess::AccessTableModel*>()) if(model->tableName().compare(name,Qt::CaseInsensitive)==0) return tableCommandFailure(3251,"Tabelle und zugehörige bearbeitbare Abfragen vor dem Löschen schließen.");
         }else if(findOpenQuery(name)) return tableCommandFailure(3251,"Abfrage vor dem Löschen schließen.");
         linaccess::makeDaoDatabase(db_)->member(objectType==0 ? "TableDefs" : "QueryDefs",{}).object->member("Delete",{linaccess::VbaValue::string(name.toStdString())});refreshExplorer();return {{"handled",true},{"error",0}};

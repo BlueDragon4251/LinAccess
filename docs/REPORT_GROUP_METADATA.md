@@ -150,3 +150,9 @@ for all twelve bands and 32 footer amounts; the source remains unchanged.
 This is a native text/band result, not a Windows printer-coordinate
 comparison or proof that the three unavailable day-report group metadata
 receipts are known.
+
+The footer verification uses the bounded text interval between the independently
+verified summary anchors, rather than expecting Poppler to place the caption
+and all separately drawn Currency controls on one reconstructed text line.
+The page, group key, unique Summe caption, exact Euro-symbol count and exact
+per-band amount multiplicities remain mandatory; no aggregate-only fallback.
