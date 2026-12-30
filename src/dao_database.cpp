@@ -4597,13 +4597,16 @@ struct DetachedIndexState {
     void check() const {table->workspace->check();if(table->attached && !attachedIndex) throw VbaRuntimeError(3420,"DAO: Detached index was not attached");if(attachedIndex) (void)attachedIndex->member("Name",{});if(table->existing && !table->existing->valid()) throw VbaRuntimeError(3420,"DAO: Index builder table invalidated");if(table->attached && !table->attached->valid()) throw VbaRuntimeError(3420,"DAO: Index table unavailable");}
     void mutableCheck() const {check();if(table->attached) throw VbaRuntimeError(383,"DAO: Attached index is read-only");}
 };
-class DetachedIndexField final : public VbaObject {
+class DetachedIndexField final : public VbaObject,public std::enable_shared_from_this<DetachedIndexField> {
 public:
     DetachedIndexField(std::shared_ptr<DetachedIndexState> owner,QString name):owner_(std::move(owner)),name_(std::move(name)) {}
     std::string_view className() const override {return "Field";}
     bool isNativeType(std::string_view type) const override {return type=="dao.field";}
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {if(lower(name)=="properties")return VbaArgumentSignature{{"Index"},0};return {};}
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
-        owner_->check();if(!args.empty()) throw VbaRuntimeError(450,"DAO: Index field property takes no arguments");
+        owner_->check();
+        if(lower(name)=="properties")return nativeSchemaFieldCatalogProperties(shared_from_this(),properties_,SchemaFieldCatalogKind::Index,args);
+        if(!args.empty()) throw VbaRuntimeError(450,"DAO: Index field property takes no arguments");
         if(owner_->table->attached) return owner_->attachedIndex->member("Fields",{VbaValue::string(name_.toStdString())}).object->member(name,args);
         const auto key=lower(name);if(key=="name") return VbaValue::string(name_.toStdString());if(key=="attributes") return VbaValue::longInteger(descending_ ? 1 : 0);
         throw VbaRuntimeError(3251,"DAO: Index field property unsupported");
@@ -4614,7 +4617,12 @@ public:
         if(lower(name)=="attributes") {const auto flag=coerceVbaModuleValue(value,"long").number;if(flag!=0 && flag!=1) throw VbaRuntimeError(3251,"DAO: Only dbDescending index field attribute supported");descending_=flag==1;return;}
         throw VbaRuntimeError(3251,"DAO: Index field assignment unsupported");
     }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="properties"||args.size()!=1)throw VbaRuntimeError(438,"DAO: Unsupported indexed Index field property");
+        member("Properties",args).object->assign("Value",value);
+    }
     std::shared_ptr<DetachedIndexState> owner_;QString name_;bool descending_{},appended_{};
+private:std::weak_ptr<VbaObject> properties_;
 };
 class DetachedIndexFields final : public VbaObject {
 public:
@@ -4645,14 +4653,18 @@ public:
     std::vector<VbaValue> enumerate() override {owner_->check();if(owner_->table->attached) return owner_->attachedIndex->member("Fields",{}).object->enumerate();std::vector<VbaValue> result;for(const auto& field:fields_) result.push_back(VbaValue::reference(field));return result;}
     std::shared_ptr<DetachedIndexState> owner_;QVector<std::shared_ptr<DetachedIndexField>> fields_;
 };
-class DetachedIndex final : public VbaObject {
+class DetachedIndex final : public VbaObject,public std::enable_shared_from_this<DetachedIndex> {
 public:
     DetachedIndex(std::shared_ptr<DetachedTableState> owner,QString name):state_(std::make_shared<DetachedIndexState>()) {state_->table=std::move(owner);state_->data.name=std::move(name);fields_=std::make_shared<DetachedIndexFields>(state_);}
     std::string_view className() const override {return "Index";}
     bool isNativeType(std::string_view type) const override {return type=="dao.index";}
-    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {const auto key=lower(name);if(state_->table->attached&&state_->attachedIndex)return state_->attachedIndex->argumentSignature(name);if(key=="createfield") return VbaArgumentSignature{{"Name"},0};if(key=="fields") return VbaArgumentSignature{{"Index"},0};return {};}
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {const auto key=lower(name);if(state_->table->attached&&state_->attachedIndex)return state_->attachedIndex->argumentSignature(name);if(key=="properties") return VbaArgumentSignature{{"Index"},0};if(key=="createfield") return VbaArgumentSignature{{"Name"},0};if(key=="fields") return VbaArgumentSignature{{"Index"},0};return {};}
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         state_->check();const auto key=lower(name);
+        if(key=="properties") {
+            static const CatalogProperties::Names names{{"Name",10},{"Primary",1},{"Unique",1},{"Required",1},{"IgnoreNulls",1},{"DistinctCount",4}};
+            return CatalogProperties::get(shared_from_this(),properties_,names,args);
+        }
         if(state_->table->attached) return state_->attachedIndex->member(name,args);
         if(key=="fields") return args.empty() ? VbaValue::reference(fields_) : fields_->member("Item",args);
         if(key=="createfield") {if(args.size()>1) throw VbaRuntimeError(450,"DAO: Index.CreateField takes Name only");return VbaValue::reference(std::make_shared<DetachedIndexField>(state_,args.empty() ? QString{} : text(args[0].asText())));}
@@ -4666,7 +4678,7 @@ public:
     }
     void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
         state_->check();
-        if(state_->table->attached&&lower(name)=="properties") {state_->attachedIndex->assignIndexedMember(name,args,value);return;}
+        if(lower(name)=="properties"&&args.size()==1) {member("Properties",args).object->assign("Value",value);return;}
         throw VbaRuntimeError(438,"DAO: Unsupported indexed Index property");
     }
     void assign(std::string_view name,const VbaValue& raw) override {
@@ -4682,6 +4694,7 @@ public:
         throw VbaRuntimeError(3251,"DAO: Index option unsupported");
     }
     std::shared_ptr<DetachedIndexState> state_;std::shared_ptr<DetachedIndexFields> fields_;
+private:std::weak_ptr<VbaObject> properties_;
 };
 class DetachedIndexes final : public VbaObject {
 public:
@@ -5459,13 +5472,16 @@ struct DetachedRelationState {
     void check() const {workspace->check();if(attached) (void)attached->member("Name",{});}
     void mutableCheck() const {check();if(attached) throw VbaRuntimeError(383,"DAO: Attached relation is read-only");}
 };
-class DetachedRelationField final : public VbaObject {
+class DetachedRelationField final : public VbaObject,public std::enable_shared_from_this<DetachedRelationField> {
 public:
     DetachedRelationField(std::shared_ptr<DetachedRelationState> owner,QString name):owner_(std::move(owner)),name_(std::move(name)) {}
     std::string_view className() const override {return "Field";}
     bool isNativeType(std::string_view type) const override {return type=="dao.field";}
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {if(lower(name)=="properties")return VbaArgumentSignature{{"Index"},0};return {};}
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
-        owner_->check();if(owner_->attached) return owner_->attached->member("Fields",{VbaValue::string(name_.toStdString())}).object->member(name,args);
+        owner_->check();
+        if(lower(name)=="properties")return nativeSchemaFieldCatalogProperties(shared_from_this(),properties_,SchemaFieldCatalogKind::Relation,args);
+        if(owner_->attached) return owner_->attached->member("Fields",{VbaValue::string(name_.toStdString())}).object->member(name,args);
         if(!args.empty()) throw VbaRuntimeError(450,"DAO: Relation field property takes no arguments");
         const auto key=lower(name);if(key=="name") return VbaValue::string(name_.toStdString());if(key=="foreignname") return VbaValue::string(foreign_.toStdString());
         throw VbaRuntimeError(3251,"DAO: Relation field property unsupported");
@@ -5475,7 +5491,12 @@ public:
         if(lower(name)=="name") {name_=text(value.asText());return;}if(lower(name)=="foreignname") {foreign_=text(value.asText());return;}
         throw VbaRuntimeError(3251,"DAO: Relation field assignment unsupported");
     }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="properties"||args.size()!=1)throw VbaRuntimeError(438,"DAO: Unsupported indexed Relation field property");
+        member("Properties",args).object->assign("Value",value);
+    }
     std::shared_ptr<DetachedRelationState> owner_;QString name_,foreign_;bool appended_{};
+private:std::weak_ptr<VbaObject> properties_;
 };
 class DetachedRelationFields final : public VbaObject {
 public:
@@ -5504,14 +5525,19 @@ public:
     std::vector<VbaValue> enumerate() override {owner_->check();if(owner_->attached) return owner_->attached->member("Fields",{}).object->enumerate();std::vector<VbaValue> result;for(const auto& field:fields_) result.push_back(VbaValue::reference(field));return result;}
     std::shared_ptr<DetachedRelationState> owner_;QVector<std::shared_ptr<DetachedRelationField>> fields_;
 };
-class DetachedRelation final : public VbaObject {
+class DetachedRelation final : public VbaObject,public std::enable_shared_from_this<DetachedRelation> {
 public:
     DetachedRelation(QSqlDatabase db,QString name,QString parent,QString child,quint32 attributes):state_(std::make_shared<DetachedRelationState>()) {state_->db=db;state_->workspace=workspaceState(db);state_->name=std::move(name);state_->parent=std::move(parent);state_->child=std::move(child);state_->attributes=attributes;fields_=std::make_shared<DetachedRelationFields>(state_);}
     std::string_view className() const override {return "Relation";}
     bool isNativeType(std::string_view type) const override {return type=="dao.relation";}
-    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {const auto key=lower(name);if(key=="createfield") return VbaArgumentSignature{{"Name"},0};if(key=="fields") return VbaArgumentSignature{{"Index"},0};return {};}
+    std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {const auto key=lower(name);if(key=="properties") return VbaArgumentSignature{{"Index"},0};if(key=="createfield") return VbaArgumentSignature{{"Name"},0};if(key=="fields") return VbaArgumentSignature{{"Index"},0};return {};}
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
-        state_->check();if(state_->attached) return state_->attached->member(name,args);const auto key=lower(name);
+        state_->check();const auto key=lower(name);
+        if(key=="properties") {
+            static const CatalogProperties::Names names{{"Name",10},{"Attributes",4},{"Table",10},{"ForeignTable",10}};
+            return CatalogProperties::get(shared_from_this(),properties_,names,args);
+        }
+        if(state_->attached) return state_->attached->member(name,args);
         if(key=="fields") return args.empty() ? VbaValue::reference(fields_) : fields_->member("Item",args);
         if(key=="createfield") {if(args.size()>1) throw VbaRuntimeError(450,"DAO: Relation.CreateField takes Name only");if(!args.empty() && args[0].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null relation field name");return VbaValue::reference(std::make_shared<DetachedRelationField>(state_,args.empty() ? QString{} : text(args[0].asText())));}
         if(!args.empty()) throw VbaRuntimeError(450,"DAO: Relation property takes no arguments");
@@ -5523,7 +5549,12 @@ public:
         const auto key=lower(name);if(key=="name") {state_->name=text(value.asText());return;}if(key=="table") {state_->parent=text(value.asText());return;}if(key=="foreigntable") {state_->child=text(value.asText());return;}if(key=="attributes") {state_->attributes=static_cast<quint32>(static_cast<qint32>(coerceVbaModuleValue(value,"long").number));return;}
         throw VbaRuntimeError(3251,"DAO: Relation property assignment unsupported");
     }
+    void assignIndexedMember(std::string_view name,const std::vector<VbaValue>& args,const VbaValue& value) override {
+        if(lower(name)!="properties"||args.size()!=1)throw VbaRuntimeError(438,"DAO: Unsupported indexed Relation property");
+        member("Properties",args).object->assign("Value",value);
+    }
     std::shared_ptr<DetachedRelationState> state_;std::shared_ptr<DetachedRelationFields> fields_;
+private:std::weak_ptr<VbaObject> properties_;
 };
 struct NativeFieldChange {std::optional<bool> required,allowZeroLength,validationStrictNull;std::optional<int> size,type;std::optional<QString> defaultValue,validationRule,validationText;std::optional<QPair<int,int>> decimalShape;};
 

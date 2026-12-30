@@ -501,3 +501,13 @@ References: [DAO Field.Attributes](https://learn.microsoft.com/en-us/office/clie
 The pinned Access 11 handoff regression independently compares the raw
 original MDB schema and relationships with named metadata for all 68
 original index fields and all eight original relationship field pairs.
+
+Detached Index and Relation builders and their CreateField objects use
+the same proven named Property facade. Name/flags or relation endpoints
+and field names/attributes/foreign names are assignable through
+Property.Value or indexed Properties assignment according to the
+existing builder rules. A held Property reference follows its owner's
+transition to a checked attached native catalog; the existing attached
+write restrictions and owner lifetime errors still apply. The actual
+VBA schema and relation creation regressions exercise physical catalog
+creation and read back previously held named properties after append.

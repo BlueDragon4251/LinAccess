@@ -3315,6 +3315,8 @@ Dim database As DAO.Database
 Dim table As DAO.TableDef
 Dim field As DAO.Field
 Dim index As DAO.Index
+Dim prop As DAO.Property, indexProp As DAO.Property
+Dim heldError As Long
 Set database=CurrentDb
 Set table=database.CreateTableDef("OwnTable")
 Set field=table.CreateField("ID",dbLong)
@@ -3327,16 +3329,29 @@ table.Fields.Append field
 Set field=table.CreateField("Enabled",dbBoolean)
 table.Fields.Append field
 Set index=table.CreateIndex("PrimaryKey")
-index.Primary=True
+index.Properties("Primary")=True
+If Not index.Properties("Unique").Value Then Err.Raise 5
 index.Fields.Append index.CreateField("ID")
 table.Indexes.Append index
 Set index=table.CreateIndex("LabelDescending")
-index.Unique=True
+Set indexProp=index.Properties("Unique")
+indexProp.Value=True
 Set field=index.CreateField("Label")
-field.Attributes=dbDescending
+Set prop=field.Properties("Attributes")
+prop.Value=dbDescending
+If CLng(prop)<>dbDescending Or prop.Type<>dbLong Then Err.Raise 5
+If CStr(field.Properties("Name"))<>"Label" Then Err.Raise 5
 index.Fields.Append field
 table.Indexes.Append index
 database.TableDefs.Append table
+If Not indexProp.Value Or CLng(prop)<>dbDescending Then Err.Raise 5
+On Error Resume Next
+prop.Value=0
+heldError=Err.Number
+Err.Clear
+On Error GoTo 0
+If heldError<>383 Then Err.Raise 5
+If CLng(prop)<>dbDescending Then Err.Raise 5
 database.Execute "INSERT INTO OwnTable (Enabled) VALUES (True)"
 End Sub)VBA","BuildSchema",host);
     if(result.status!=linaccess::VbaExecutionStatus::Completed) std::cerr<<"Schema builder error="<<result.errorNumber<<", line="<<result.line<<", reason="<<result.explanation<<"\n";
@@ -3651,6 +3666,8 @@ void testDetachedRelationCreation() {
     Host host(db);
     const auto result=linaccess::executeVbaProcedure(R"VBA(Sub BuildRelations()
 Dim table As DAO.TableDef, relation As DAO.Relation, field As DAO.Field
+Dim foreign As DAO.Property, relationProp As DAO.Property
+Dim heldError As Long
 Set table=CurrentDb.CreateTableDef("RelParent")
 table.Fields.Append table.CreateField("ID",dbLong)
 CurrentDb.TableDefs.Append table
@@ -3659,10 +3676,23 @@ table.Fields.Append table.CreateField("ID",dbLong)
 table.Fields.Append table.CreateField("ParentID",dbLong)
 CurrentDb.TableDefs.Append table
 Set relation=CurrentDb.CreateRelation(Name:="ParentChild",Table:="RelParent",ForeignTable:="RelChild",Attributes:=dbRelationDontEnforce)
+Set relationProp=relation.Properties("Attributes")
+relationProp.Value=dbRelationDontEnforce
+If CStr(relation.Properties("Table"))<>"RelParent" Then Err.Raise 5
 Set field=relation.CreateField("ID")
-field.ForeignName="ParentID"
+Set foreign=field.Properties("ForeignName")
+field.Properties("ForeignName")="ParentID"
+If CStr(foreign)<>"ParentID" Or foreign.Type<>dbText Then Err.Raise 5
 relation.Fields.Append field
 CurrentDb.Relations.Append relation
+If CLng(relationProp)<>dbRelationDontEnforce Or CStr(foreign)<>"ParentID" Then Err.Raise 5
+On Error Resume Next
+foreign.Value="other"
+heldError=Err.Number
+Err.Clear
+On Error GoTo 0
+If heldError<>383 Then Err.Raise 5
+If CStr(foreign)<>"ParentID" Then Err.Raise 5
 If relation.Attributes<>dbRelationDontEnforce Or relation.Fields(0).ForeignName<>"ParentID" Then Err.Raise 5
 CurrentDb.Execute "INSERT INTO RelParent VALUES (1)"
 CurrentDb.Execute "INSERT INTO RelChild VALUES (1,999)"
