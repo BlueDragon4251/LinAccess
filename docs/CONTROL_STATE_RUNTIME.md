@@ -17,8 +17,8 @@ TextBox Locked maps to QLineEdit read-only state while keeping focus/selection.
 VBA Value assignments remain possible on writable sources and follow normal
 SQL save rules. Native ordinary Form ComboBoxes, ListBoxes, CheckBoxes, standalone imported OptionButtons, and OptionGroups now also retain
 the actual control when explicitly authored or imported as Locked, rather than
-rendering a diagnostic placeholder. Other unsupported Locked kinds remain
-explicit diagnostics (3251).
+rendering a diagnostic placeholder. Supported explicitly locked linked subforms are described below. Other unsupported
+Locked kinds remain explicit diagnostics (3251).
 
 Read-only data sources preserve configured Enabled. Line/combo editors prevent
 input; checkbox/radio/checkable-button transitions are suppressed without
@@ -116,3 +116,36 @@ metadata tests exercise each type; real imported standalone input verifies the
 behavior. These paths preserve the prior event policy; full Access 11 focus/click
 timing, independently locked group members, ToggleButton and other unsupported
 control kinds remain outside the verified scope.
+
+
+## Explicit Locked on a linked subform
+
+Access 2003 distinguishes the subform control's Locked property from the
+contained form's editable recordset. Native authoring now accepts an explicit
+Locked setting for a linked Subform with real master/child field definitions.
+Imported SaveAsText Locked=NotDefault (including the unnamed Subform type
+template unless explicitly overridden) uses the same bounded path. A locked
+linked control resolves the actual source and validates the saved link and
+write-policy proof; it then opens the existing native **read-only linked
+snapshot**, with editing, additions and deletions disabled. It does not merely
+disable a widget over a still-writable recordset. The effective snapshot
+continues to show the matching rows, navigate children and follow master
+navigation; the parent remains independently editable. The saved design
+permissions are retained, so reopening a newly unlocked design may use its
+formerly proven editable linked policy. Reading the control's Locked property
+reports its actual saved flag; dynamically changing the flag on an already
+open embedded object is explicitly refused rather than silently replacing a
+live recordset or losing pending state.
+
+Native designer, actual SQL, recordset and imported-form regressions verify
+locked browsing, parent and child navigation, rejected input and direct
+Value/DAO mutations, refusal to enable child edits or switch its recordset,
+independent parent save, a fresh editable child after design unlock, and
+preserved missing-source diagnostics. An imported locked subform whose source
+does not exist still reports the actual unavailable source; no missing data or
+object is synthesized. The original Kassa linked control
+frmArtikel.ufrmÄnderungenArtikelstamm refers to a missing source form in the
+supplied archive and is not certified as working. Direct independent database
+VBA/SQL operations are not sandboxed by a control property. Unlinked locked
+subforms, live toggle/reentrant recordset replacement and complete Windows
+Access 11 event behavior remain outside this scope.

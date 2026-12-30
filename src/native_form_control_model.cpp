@@ -197,7 +197,8 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
             validatedDefault=nativeControlDefaultLiteral(defaultValue,resolve,formName,external);
         }
         if(tabIndex>32767 || ((type=="Label" || page) && (tabStop || tabIndex!=0))) throw VbaRuntimeError(5,"Invalid native tab configuration");
-        if(locked && !nativeFormLockableType(type)) throw VbaRuntimeError(3251,"Locked authoring requires a supported input control");
+        if(locked && !nativeFormLockableType(type) && !(subform && !linkMaster.isEmpty() && !linkChild.isEmpty()))
+            throw VbaRuntimeError(3251,"Locked authoring requires a supported input control or a linked subform");
         const int tabStyle=integer("tab_style",0,0);if(tabStyle>2 || (!tab && object.contains("tab_style")))throw VbaRuntimeError(5,"Tab Style requires a Tab and value 0, 1 or 2");
         const int columns=integer("column_count",1,1),bound=integer("bound_column",1,0);const auto columnWidths=string("column_widths");
         if(columns>255 || bound>columns) throw VbaRuntimeError(5,"Invalid native list column configuration");
@@ -218,7 +219,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         QStringList lines;lines<<"        Begin "+type<<"            Name = "+quoted(name)<<"            EventProcPrefix = "+quoted(name)
             <<"            Left = "+QString::number(left)<<"            Top = "+QString::number(top)<<"            Width = "+QString::number(width)<<"            Height = "+QString::number(height)<<"            Visible = "+QString::number(visible ? -1 : 0)<<"            Enabled = "+QString::number(enabled ? -1 : 0);
         if(type!="Label" && !page) lines<<"            TabIndex = "+QString::number(tabIndex)<<"            TabStop = "+QString::number(tabStop ? -1 : 0);
-        if(nativeFormLockableType(type)) lines<<"            Locked = "+QString::number(locked ? -1 : 0);
+        if(nativeFormLockableType(type) || subform) lines<<"            Locked = "+QString::number(locked ? -1 : 0);
         if(tab)lines<<"            Style = "+QString::number(tabStyle);
         ++ordinal;
         if(!caption.isEmpty()) lines<<"            Caption = "+quoted(caption);

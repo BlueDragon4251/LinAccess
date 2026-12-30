@@ -2736,7 +2736,9 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if(!binding.isEmpty())(void)runControlBinding(name,"Change",binding);
             });
         } else if (control.locked && control.type!="TextBox" &&
-                   !(layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormLockableControl(control.type,control.optionGroupIndex))) {
+                   !(layout_.kind==linaccess::AccessDocumentKind::Form &&
+                     (linaccess::nativeFormLockableControl(control.type,control.optionGroupIndex) ||
+                      (control.type=="Subform" && !control.linkMasterFields.isEmpty() && !control.linkChildFields.isEmpty())))) {
             auto* unavailable=new QLabel("Steuerelement-Sperre nicht unterstützt (3251)",canvas); unavailable->setWordWrap(true); widget=unavailable;
             if (control.type=="Subform") subformErrors_.insert(control.name.toCaseFolded(),3251);
         } else if (control.type=="OptionGroup") {
@@ -2845,6 +2847,11 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                         for(const auto& procedure:analysis.procedures){const auto name=QString::fromStdString(procedure.name).toCaseFolded();if(!name.endsWith("_afterupdate") && !name.endsWith("_beforeupdate"))throw linaccess::VbaRuntimeError(3251,"Imported linked child procedure is outside browsing scope");}
                     }
                     link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields,control.nativeLinkedEditExisting,control.nativeLinkedAddNew,control.nativeLinkedDeleteExisting);
+                    // Preserve the saved write-policy proof before opening
+                    // a separate read-only linked snapshot when Locked.
+                    // Never start an editable child and merely gray its UI.
+                    if(control.locked)
+                        link=linaccess::checkedNativeLinkedSubform(db_,layout_.recordSource.trimmed(),control.linkMasterFields,childLayout.recordSource.trimmed(),control.linkChildFields);
                     link->currentEvent=childCurrent;
                 }
                 auto* child=new AccessFormPreview(name,definition,code,db_,canvas,true,{}, {},0,linked?2:-1,{}, {},{},link);

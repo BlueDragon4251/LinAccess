@@ -79,7 +79,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
         const auto type=typeEditor->currentText();const auto data=item->data(Qt::UserRole).toJsonObject();
         const QSignalBlocker a(visible),b(enabled),c(locked),d(tabStop),e(tabIndex),f(tag);tag->setText(data.value("tag").toString());
         visible->setChecked(data.value("visible").toBool(true));enabled->setChecked(data.value("enabled").toBool(true));
-        const bool canLock=nativeFormLockableType(type);locked->setEnabled(canLock);locked->setChecked(canLock && data.value("locked").toBool());
+        const bool canLock=nativeFormLockableType(type) || type=="Subform";locked->setEnabled(canLock);locked->setChecked(canLock && data.value("locked").toBool());
         tabStop->setEnabled(type!="Label" && type!="Page");tabStop->setChecked(type!="Label" && type!="Page" && data.value("tab_stop").toBool(true));
         tabIndex->setEnabled(type!="Label" && type!="Page");tabIndex->setValue(type=="Label" || type=="Page" ? 0 : data.value("tab_index").toInt(fieldCount+grid->currentRow()));
     };
@@ -179,7 +179,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
                 }
                 const auto state=grid->item(row,1)->data(Qt::UserRole).toJsonObject();const auto type=object.value("type").toString();
                 object.insert("visible",state.value("visible").toBool(true));object.insert("enabled",state.value("enabled").toBool(true));
-                object.insert("locked",nativeFormLockableType(type) && state.value("locked").toBool());
+                object.insert("locked",(nativeFormLockableType(type) || type=="Subform") && state.value("locked").toBool());
                 object.insert("tab_stop",type!="Label" && type!="Page" && state.value("tab_stop").toBool(true));
                 object.insert("tab_index",type=="Label" || type=="Page" ? 0 : state.value("tab_index").toInt(fieldCount+row));
                 object.insert("tag",state.value("tag").toString());

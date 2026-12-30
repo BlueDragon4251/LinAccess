@@ -1,6 +1,14 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
+#include "native_stored_form.hpp"
+#include "native_form_controls.hpp"
+#include <QCheckBox>
+#include <QTableWidget>
+#include <QDialogButtonBox>
+#include <QPushButton>
+#include <QTimer>
+#include <QJsonDocument>
 #include <QSqlQuery>
 #include <QLineEdit>
 #include <QComboBox>
@@ -146,7 +154,135 @@ End Sub
     assert(form.close());
 }
 }
+void testNativeLockedLinkedSubform() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-locked-linked-form");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE lock_master(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(sql.exec("CREATE TABLE lock_detail(id INTEGER PRIMARY KEY,owner_id INTEGER NOT NULL,note TEXT)"));
+    assert(sql.exec("INSERT INTO lock_master VALUES(1,'first'),(2,'second'),(3,'empty')"));
+    assert(sql.exec("INSERT INTO lock_detail VALUES(1,1,'A1'),(2,1,'A2'),(3,2,'B1')"));
+    assert(sql.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));sql.finish();
+    const QJsonObject childDef{{"table","lock_detail"},{"fields",QJsonArray{"id","owner_id","note"}},{"form_options",NativeFormOptions{true,true,true,false}.definition()}};
+    sql.prepare("INSERT INTO _la_objects VALUES('form','Locked detail',?)");sql.addBindValue(QString::fromUtf8(QJsonDocument(childDef).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    QJsonArray controls{QJsonObject{{"type","Subform"},{"name","Details"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","Locked detail"},{"link_master_field","id"},{"link_child_field","owner_id"},{"link_edit_existing",true},{"link_add_new",true},{"link_delete_existing",true}}};
+    const auto setDesignLock=[&](bool enabled) {
+        QTimer::singleShot(0,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog);
+            auto* grid=dialog->findChild<QTableWidget*>("native-form-controls-grid");auto* box=dialog->findChild<QCheckBox*>("native-form-control-locked");
+            assert(grid&&box&&grid->rowCount()==1);grid->setCurrentCell(0,1);assert(box->isEnabled()&&box->isChecked()!=enabled);box->setChecked(enabled);
+            auto* buttons=dialog->findChild<QDialogButtonBox*>(QString(),Qt::FindDirectChildrenOnly);assert(buttons);buttons->button(QDialogButtonBox::Ok)->click();
+        });
+        assert(editNativeFormControls(nullptr,controls,QStringList{"id","label"},QStringList{"id","label"},"Locked parent",db));
+        const auto control=controls[0].toObject();assert(control.value("locked").toBool()==enabled&&control.value("link_edit_existing").toBool()&&control.value("link_add_new").toBool()&&control.value("link_delete_existing").toBool());
+    };
+    setDesignLock(true);
+    auto unlinked=controls[0].toObject();
+    for(const auto* key:{"link_master_field","link_child_field","link_edit_existing","link_add_new","link_delete_existing"})unlinked.remove(key);
+    int unlinkedRefusal=0;try{(void)nativeFormControls(QJsonArray{unlinked},{"id","label"},{"id","label"},{},"Unsupported lock",db);}catch(const VbaRuntimeError& error){unlinkedRefusal=error.number;}assert(unlinkedRefusal==3251);
+    const auto design=[&]{return nativeStoredForm("Locked parent",QJsonObject{{"table","lock_master"},{"fields",QJsonArray{"id","label"}},{"controls",controls}},db);};
+    const auto stored=design();const auto verify=[&](int id,int owner,const QString& note) {
+        sql.prepare("SELECT owner_id,note FROM lock_detail WHERE id=?");sql.addBindValue(id);assert(sql.exec()&&sql.next()&&sql.value(0).toInt()==owner&&sql.value(1).toString()==note);sql.finish();
+    };
+    int rejectionSequence=0;
+    const auto reject=[&](auto action,int expected){++rejectionSequence;int result=0;try{action();}catch(const VbaRuntimeError& error){result=error.number;}
+        if(result!=expected)std::cerr<<"Locked linked subform rejection "<<rejectionSequence<<": expected "<<expected<<", got "<<result<<"\n";
+        assert(result==expected);
+    };
+    {
+        AccessFormPreview parent(stored.name,stored.layout,stored.code,db);parent.show();QApplication::setActiveWindow(&parent);QApplication::processEvents();
+        auto root=makePreviewFormObject(parent),container=root->objectMember("Details",{}).object;
+        auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-Details"));assert(child&&child->hasDataSource());
+        auto childRoot=container->member("Form",{}).object;assert(childRoot&&container->member("Locked",{}).truthy()&&child->isEnabled());
+        auto* note=child->findChild<QLineEdit*>("access-control-note");auto* parentSelector=parent.findChild<QComboBox*>("access-record-selector");auto* childSelector=child->findChild<QComboBox*>("access-record-selector");
+        assert(note&&parentSelector&&childSelector&&note->isReadOnly()&&note->text()=="A1"&&childSelector->count()==3);
+        assert(!childRoot->member("AllowEdits",{}).truthy()&&!childRoot->member("AllowAdditions",{}).truthy()&&!childRoot->member("AllowDeletions",{}).truthy()&&childRoot->member("RecordsetType",{}).asNumber()==2);
+        note->setFocus();note->selectAll();QTest::keyClicks(note,"forbidden");assert(note->text()=="A1"&&!child->hasUnsavedChanges());
+        reject([&]{childRoot->assignItem("note",VbaValue::string("forbidden"));},2448);
+        for(const auto* policy:{"AllowEdits","AllowAdditions","AllowDeletions","DataEntry"})
+            reject([&]{childRoot->assign(policy,VbaValue::logical(true));},3251);
+        reject([&]{childRoot->assign("RecordsetType",VbaValue::integer(0));},3251);
+        reject([&]{container->assign("Locked",VbaValue::logical(false));},3251);
+        auto live=childRoot->member("Recordset",{}).object,clone=childRoot->member("RecordsetClone",{}).object;
+        assert(live&&clone&&!clone->member("Updatable",{}).truthy());
+        for(const auto* op:{"Edit","AddNew","Delete"}){
+            reject([&]{live->member(op,{});},QString(op)=="Delete"?2046:3251);
+            // The existing detached snapshot uses its own explicit
+            // read-only exception rather than the live adapter's 3251.
+            bool cloneRejected=false;
+            try{clone->member(op,{});}catch(const std::runtime_error& error){
+                const auto message=QString::fromUtf8(error.what());
+                cloneRejected=message==(QString(op)=="Delete"?"DAO: Cannot delete this Recordset":"DAO: Recordset is read-only");
+            }
+            assert(cloneRejected);
+        }
+        verify(1,1,"A1");verify(2,1,"A2");verify(3,2,"B1");
+        childSelector->setCurrentIndex(2);assert(note->text()=="A2");
+        parentSelector->setCurrentIndex(2);assert(note->text()=="B1"&&childSelector->count()==2);
+        parentSelector->setCurrentIndex(3);assert(childSelector->count()==1&&note->text().isEmpty());
+        parentSelector->setCurrentIndex(1);assert(note->text()=="A1"&&childSelector->count()==3);
+        // Parent remains independently editable, even though its child is a snapshot.
+        root->assignItem("label",VbaValue::string("changed master"));root->assign("Dirty",VbaValue::logical(false));
+        assert(sql.exec("SELECT label FROM lock_master WHERE id=1")&&sql.next()&&sql.value(0).toString()=="changed master");sql.finish();
+        verify(1,1,"A1");assert(parent.close());
+    }
+    // A design-time unlock retains the separately proven write permissions,
+    // creating a fresh editable child instead of mutating the old snapshot.
+    setDesignLock(false);const auto unlocked=design();
+    {
+        AccessFormPreview parent(unlocked.name,unlocked.layout,unlocked.code,db);parent.show();QApplication::setActiveWindow(&parent);QApplication::processEvents();
+        auto container=makePreviewFormObject(parent)->objectMember("Details",{}).object;
+        auto childRoot=container->member("Form",{}).object;auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-Details"));assert(child);
+        auto* note=child->findChild<QLineEdit*>("access-control-note");assert(note&&!note->isReadOnly()&&!container->member("Locked",{}).truthy());
+        assert(childRoot->member("AllowEdits",{}).truthy()&&childRoot->member("AllowAdditions",{}).truthy()&&childRoot->member("AllowDeletions",{}).truthy());
+        note->setFocus();note->selectAll();QTest::keyClicks(note,"edited detail");childRoot->assign("Dirty",VbaValue::logical(false));
+        verify(1,1,"edited detail");verify(2,1,"A2");verify(3,2,"B1");
+        assert(parent.close());
+    }
+    // Explicit imported SaveAsText Locked must preserve the linked source,
+    // and a truly missing source remains an ordinary unavailable child.
+    assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));sql.finish();
+    sql.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('form','Imported detail',?)");
+    sql.addBindValue(QByteArray("Begin Form\nRecordSource =\"lock_detail\"\nBegin Section\nBegin TextBox\nName =\"note\"\nControlSource =\"note\"\nEnd\nEnd\nEnd"));assert(sql.exec());sql.finish();
+    const QByteArray imported=R"FORM(Begin Form
+RecordSource ="lock_master"
+Begin Section
+Begin Subform
+Name ="Details"
+SourceObject ="Form.Imported detail"
+LinkMasterFields ="id"
+LinkChildFields ="owner_id"
+Locked =NotDefault
+Width =4000
+Height =4000
+End
+End
+End
+)FORM";
+    AccessFormPreview fromAccess("Imported parent",imported,{},db);
+    auto importedContainer=makePreviewFormObject(fromAccess)->objectMember("Details",{}).object;
+    assert(importedContainer->member("Locked",{}).truthy());
+    auto importedChild=importedContainer->member("Form",{}).object;assert(importedChild->item("note").asText()=="edited detail"&&!importedChild->member("AllowEdits",{}).truthy());assert(fromAccess.close());
+    // The unnamed subform template also carries Locked. The explicit
+    // false override remains distinct from the ordinary imported browse-only
+    // link policy; neither case invents write permissions.
+    auto inherited=imported;inherited.replace("Locked =NotDefault\n","");inherited.replace("Begin Section","Begin Subform\nLocked =NotDefault\nEnd\nBegin Section");
+    for(bool overrideLock:{false,true}) {
+        auto layout=inherited;if(overrideLock)layout.replace("Name =\"Details\"","Name =\"Details\"\nLocked =0");
+        AccessFormPreview preview(overrideLock?"Explicit override":"Inherited lock",layout,{},db);
+        auto link=makePreviewFormObject(preview)->objectMember("Details",{}).object;
+        assert(link->member("Locked",{}).truthy()!=overrideLock);
+        auto source=link->member("Form",{}).object;
+        assert(source->item("note").asText()=="edited detail"&&!source->member("AllowEdits",{}).truthy());
+        assert(preview.close());
+    }
+    auto missing=imported;missing.replace("Form.Imported detail","Form.Missing detail");
+    AccessFormPreview unavailable("Missing parent",missing,{},db);
+    reject([&]{makePreviewFormObject(unavailable)->objectMember("Details",{}).object->member("Form",{});},2455);
+    assert(unavailable.close());
+}
+
 void testSubforms() {
+    testNativeLockedLinkedSubform();
     testNativeDomainLookup();
     auto db=QSqlDatabase::addDatabase("QSQLITE","embedded-form-test"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db);

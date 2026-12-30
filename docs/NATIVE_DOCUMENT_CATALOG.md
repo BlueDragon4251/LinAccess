@@ -468,3 +468,5 @@ detail section and report width as necessary. Changing SQL invalidates stale
 geometry rather than guessing field mappings. The native PDF uses this layout;
 header/footer/group section geometry and complete Access report designer
 semantics remain outside this bounded detail-field editor.
+
+Explicit Locked on a proven linked Subform opens a read-only linked snapshot, preserving saved design permissions. See [the scoped control-state contract](CONTROL_STATE_RUNTIME.md#explicit-locked-on-a-linked-subform). Dynamic lock changes and missing original child sources remain unsupported.

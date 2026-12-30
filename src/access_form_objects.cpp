@@ -574,6 +574,9 @@ public:
         if (key=="locked" || key=="tabstop" || key=="tabindex") {
             for (const auto& definition:preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) {
                 if (key=="locked") {
+                    if(definition.type=="Subform" && dynamic_cast<AccessFormPreview*>(widget) &&
+                       !definition.linkMasterFields.isEmpty() && !definition.linkChildFields.isEmpty())
+                        return linaccess::VbaValue::logical(definition.locked);
                     if (definition.type!="TextBox" && !dynamic_cast<AccessListBox*>(widget) &&
                         !(preview.layout_.kind==linaccess::AccessDocumentKind::Form && linaccess::nativeFormLockableControl(definition.type,definition.optionGroupIndex) &&
                           (qobject_cast<QComboBox*>(widget) || qobject_cast<QAbstractButton*>(widget) || qobject_cast<QGroupBox*>(widget)))) throw linaccess::VbaRuntimeError(3251,"Locked adapter is not implemented for this control");

@@ -215,7 +215,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 item.runningSum=templateRunningSum.value(type,0);
                 for (auto it=stack.crbegin();it!=stack.crend();++it)
                     if (it->type=="OptionGroup" && it->control>=0) { item.optionGroupIndex=it->control; break; }
-                if(form.kind==AccessDocumentKind::Form && nativeFormLockableControl(type,item.optionGroupIndex))
+                if(form.kind==AccessDocumentKind::Form && (nativeFormLockableControl(type,item.optionGroupIndex) || type=="Subform"))
                     item.locked=templateLocked.value(type,false);
                 if (type=="Label")
                     for (auto it=stack.crbegin();it!=stack.crend();++it)
@@ -392,7 +392,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else form.controls[current.control].autoExpand=setting;
             continue;
         }
-        if(key=="Locked" && current.controlTemplate && form.kind==AccessDocumentKind::Form && nativeFormLockableType(current.type)) {
+        if(key=="Locked" && current.controlTemplate && form.kind==AccessDocumentKind::Form && (nativeFormLockableType(current.type) || current.type=="Subform")) {
             templateLocked[current.type]=accessBoolean(value,false);
             continue;
         }
