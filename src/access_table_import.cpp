@@ -372,6 +372,27 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                 throw fail("ACE-Anhangsfeld hat unzulässige native Metadaten");
         }
     }
+    // Only the actual verified Jet4 source can prove that a field had no
+    // explicit DefaultValue. Old/synthetic schemas lack this evidence.
+    bool verifiedAbsentDefaults=false;
+    if(!insertOnly && floatingSource==AccessFloatingSource::NativeMdbBits && sourceDisplay &&
+       std::any_of(sourceDisplay->cbegin(),sourceDisplay->cend(),[](const auto& property){return property.defaultAbsent;})) {
+        const auto catalog=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
+        const auto table=catalog.value("source_table").toString();
+        const auto hash=catalog.value("source_sha256").toString().toLatin1();
+        if(catalog.value("source_format").toString()!="JET4" || table.isEmpty() || hash.size()!=64 ||
+           accessSourceDigest(floatingReadPath)!=hash) throw fail("Jet4-Standardwert-Quellnachweis fehlt");
+        const auto fresh=AccessCatalog::tool("linaccess-mdb-metadata",{floatingReadPath,table});
+        const auto original=QJsonDocument::fromJson(fresh).object();
+        const auto freshDisplay=checkedAccessSourceFieldDisplayProperties(fresh,actualNames);
+        if(original.value("source_format")!="JET4" || original.value("source_table").toString()!=table ||
+           original.value("source_sha256").toString().toLatin1()!=hash || !freshDisplay)
+            throw fail("Jet4-Standardwert-Quellnachweis widerspricht der Originaldatei");
+        for(auto property=sourceDisplay->cbegin();property!=sourceDisplay->cend();++property)
+            if(property->defaultAbsent && !freshDisplay->value(property.key()).defaultAbsent)
+                throw fail("Jet4-Standardwert-Quellnachweis widerspricht der Originaldatei");
+        verifiedAbsentDefaults=true;
+    }
     QByteArray aceDisplayDigest;
     if(sourceDisplay && !sourceDisplay->isEmpty()) {
         const auto metadata=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
@@ -704,7 +725,10 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                 {"has_default", col.hasDefault}, {"source_default", col.sourceDefault}, {"default_sql", col.sqlDefault},
                 {"default_native", col.hasDefault && !col.autoNumber}};
                 if(verifiedAttachments && sourceCounterStates.contains(col.name)) entry.insert("source_counter_last_value",sourceCounterStates.value(col.name));
-                if(sourceDisplay && sourceDisplay->contains(col.name.toCaseFolded())) {entry.insert("source_display_properties_proven",true);const auto properties=sourceDisplay->value(col.name.toCaseFolded());if(properties.formatProven) entry.insert("source_format_properties_proven",true);if(properties.format) {entry.insert("source_format",*properties.format);entry.insert("source_format_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(properties.required) entry.insert("source_required",*properties.required);if(properties.allowZeroLength) entry.insert("source_allow_zero_length",*properties.allowZeroLength);if(properties.caption) {entry.insert("source_caption",*properties.caption);entry.insert("source_caption_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(properties.description) {entry.insert("source_description",*properties.description);entry.insert("source_description_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}}metadata.append(entry);}
+                if(sourceDisplay && sourceDisplay->contains(col.name.toCaseFolded())) {entry.insert("source_display_properties_proven",true);const auto properties=sourceDisplay->value(col.name.toCaseFolded());if(properties.formatProven) entry.insert("source_format_properties_proven",true);if(properties.format) {entry.insert("source_format",*properties.format);entry.insert("source_format_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(verifiedAbsentDefaults && properties.defaultAbsent &&
+                    (!col.hasDefault || ((col.sourceType=="BOOLEAN" || col.sourceType=="BIT") && col.sqlDefault=="0")))
+                    entry.insert("source_default_absent",true);
+                if(properties.required) entry.insert("source_required",*properties.required);if(properties.allowZeroLength) entry.insert("source_allow_zero_length",*properties.allowZeroLength);if(properties.caption) {entry.insert("source_caption",*properties.caption);entry.insert("source_caption_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(properties.description) {entry.insert("source_description",*properties.description);entry.insert("source_description_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}}metadata.append(entry);}
 
             query.prepare("INSERT INTO _la_table_schema VALUES (?,?)");
             query.addBindValue(tableName);

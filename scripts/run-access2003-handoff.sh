@@ -50,6 +50,27 @@ with zipfile.ZipFile(path) as archive:
 print('Pinned Access 11 handoff SHA and all member hashes verified.')
 PY
 if [[ ${2:-} == --verify-only ]]; then exit 0; fi
+run_table_defaults() {
+    local folder=$1 filename=$2 tablestatus=0
+    QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 240 "$build/linaccess_access_layout_tests" "$work/payload/$folder/bridge" "$work/payload/$folder/$filename" --table-defaults-only >"$work/table-defaults-$folder.log" 2>&1 || tablestatus=$?
+    python3 - "$work/table-defaults-$folder.log" <<'PY_TABLE_DEFAULTS'
+import pathlib,re,sys
+for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
+    line=line.strip()
+    if re.fullmatch(r'Original table defaults: source=(?:Kassa|Keks); tables=[0-9]+; fields=[0-9]+; explicit=[0-9]+; empty=[0-9]+; empty-unavailable=[0-9]+; implicit-boolean=[0-9]+',line):print(line)
+    if re.fullmatch(r'Original omitted-field insert: source=(?:Kassa|Keks); verified defaults=[0-9]+; rollback verified',line):print(line)
+    match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
+    if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
+PY_TABLE_DEFAULTS
+    echo "Exact-source table defaults verification $folder exit status: $tablestatus"
+    return "$tablestatus"
+}
+if [[ ${2:-} == --table-defaults-only ]]; then
+    tableoverall=0
+    run_table_defaults database-001 Keksrezepte.mdb || tableoverall=$?
+    run_table_defaults database-002 Kassa_CSE_V2.0.mdb || tableoverall=$?
+    exit "$tableoverall"
+fi
 run_original_defaults() {
     defaultstatus=0
     QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 120 "$build/linaccess_access_layout_tests" "$work/payload/database-002/bridge" "$work/payload/database-002/Kassa_CSE_V2.0.mdb" --original-defaults-only >"$work/defaults.log" 2>&1 || defaultstatus=$?
@@ -87,6 +108,8 @@ PY_TYPE
     if (( metastatus != 0 )); then metadataoverall=$metastatus; fi
 done
 if [[ ${2:-} == --query-type-only ]]; then exit "$metadataoverall"; fi
+# Kassa is checked inside its already-imported cash workflow below.
+run_table_defaults database-001 Keksrezepte.mdb || metadataoverall=$?
 run_original_defaults
 status=0
 QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 240 "$build/linaccess_access_layout_tests" "$work/payload/database-002/bridge" "$work/payload/database-002/Kassa_CSE_V2.0.mdb" --receipt-metadata-only >"$work/test.log" 2>&1 || status=$?
@@ -122,6 +145,8 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
         'Original article new: original MouseDown opens an unsaved draft, synthetic assigned key and saved article, helper requery and exact rollback verified.'):
         print(line)
     if re.fullmatch(r'(?:Original InputBox cancel|Synthetic cash-float path): status=[0-9]+, error=[0-9]+, line=[0-9]+, dialogs=[0-9]+, unexpected=[01]',line):print(line)
+    if re.fullmatch(r'Original table defaults: source=(?:Kassa|Keks); tables=[0-9]+; fields=[0-9]+; explicit=[0-9]+; empty=[0-9]+; empty-unavailable=[0-9]+; implicit-boolean=[0-9]+',line):print(line)
+    if re.fullmatch(r'Original omitted-field insert: source=(?:Kassa|Keks); verified defaults=[0-9]+; rollback verified',line):print(line)
     if re.fullmatch(r'Original open-item DAO form parameter: [0-9]+ actual EAN result sets, projected multiplicity and original SQL matched',line):print(line)
     if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)

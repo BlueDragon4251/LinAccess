@@ -1,0 +1,128 @@
+#include "access_table_import.hpp"
+#include "access_floating_metadata.hpp"
+#include "dao_database.hpp"
+#include "vba_qt_value.hpp"
+#include <QCryptographicHash>
+#include <QFile>
+#include <QFileInfo>
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <iostream>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
+namespace {
+using namespace linaccess;
+QByteArray digest(const QString& path) {
+    QFile input(path);assert(input.open(QIODevice::ReadOnly));QCryptographicHash hash(QCryptographicHash::Sha256);assert(hash.addData(&input));return hash.result().toHex();
+}
+VbaValue expectedDefault(QSqlDatabase db,const QString& source,int type) {
+    const auto literal=accessLiteralDefaultSql(source);assert(literal);
+    if(literal->compare("NULL",Qt::CaseInsensitive)==0)return {};
+    if(type==5){const auto ticks=accessCurrencyLiteralTicks(*literal);assert(ticks);return VbaValue::currency(*ticks);}
+    const QString storage=type==1?"BOOLEAN":type==4?"INTEGER4":type==7?"DOUBLE":type==10?"TEXT":QString{};
+    assert(!storage.isEmpty());QSqlQuery q(db);assert(q.exec("SELECT "+*literal)&&q.next());
+    return qtFieldValue(q.value(0),storage);
+}
+bool equalDefault(const VbaValue& a,const VbaValue& b) {
+    if(a.kind!=b.kind)return false;
+    if(a.kind==VbaValue::Kind::Null)return true;
+    if(a.kind==VbaValue::Kind::Currency)return a.currencyUnits==b.currencyUnits;
+    if(a.kind==VbaValue::Kind::Text)return a.text==b.text;
+    return a.asNumber()==b.asNumber();
+}
+void verifyOmittedDefault(QSqlDatabase db,bool kassa) {
+    auto dao=makeDaoDatabase(db);QSqlQuery q(db);
+    const auto count=[&](const QString& name){assert(q.exec("SELECT count(*) FROM ["+name+"]")&&q.next());const auto value=q.value(0).toInt();q.finish();return value;};
+    const QString table=kassa?"tblBuchungstyp":"33_tbl_ZutatenRezept";const auto original=count(table);
+    const auto defaults=nativeTableLiteralDefaults(db,table);const QString primary=kassa?"BuTyp_ID":"ZutatenID";
+    assert(db.transaction());auto rows=dao->member("OpenRecordset",{VbaValue::string(table.toStdString())}).object;
+    rows->member("AddNew",{});
+    const QStringList omitted=kassa?QStringList{"U_wirksam","Geldfluss","Warenfluss","EK","NegativBuchung","offen"}:QStringList{"Menge (g)"};
+    const auto types=sqliteColumnTypes(db,table);
+    for(const auto& name:omitted) {
+        const auto key=name.toCaseFolded();assert(defaults.contains(key));
+        if(kassa)assert(rows->member("Fields",{VbaValue::string(name.toStdString())}).object->member("DefaultValue",{}).asText().empty());
+        const auto pending=rows->item(name.toStdString());assert(equalDefault(pending,qtFieldValue(defaults.value(key),types.value(key))));
+        if(kassa)assert(!pending.truthy());
+    }
+    if(kassa) {
+        assert(q.exec("SELECT count(*) FROM tblBuchungstyp WHERE Art='LA-TEST-308'")&&q.next()&&q.value(0).toInt()==0);q.finish();
+        rows->assignItem("Art",VbaValue::string("LA-TEST-308"));
+    }else{
+        assert(q.exec("SELECT RezeptNr FROM [3_tbl_Rezepte] ORDER BY RezeptNr LIMIT 1")&&q.next());
+        const auto recipe=q.value(0).toInt();q.finish();rows->assignItem("Rezept",VbaValue::longInteger(recipe));
+    }
+    rows->member("Update",{});rows->assign("Bookmark",rows->member("LastModified",{}));
+    const auto key=rows->item(primary.toStdString()).asNumber();
+    QStringList fields;for(const auto& name:omitted)fields.append("["+name+"]");
+    assert(q.prepare("SELECT "+fields.join(',')+" FROM ["+table+"] WHERE ["+primary+"]=?"));q.addBindValue(static_cast<qlonglong>(key));assert(q.exec()&&q.next());
+    for(int i=0;i<omitted.size();++i){const auto field=omitted[i].toCaseFolded();assert(equalDefault(qtFieldValue(q.value(i),types.value(field)),qtFieldValue(defaults.value(field),types.value(field))));}
+    assert(!q.next());q.finish();rows->member("Close",{});assert(count(table)==original+1);assert(db.rollback());assert(count(table)==original);
+    std::cout<<"Original omitted-field insert: source="<<(kassa?"Kassa":"Keks")<<"; verified defaults="<<omitted.size()<<"; rollback verified\n";
+}
+}
+void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
+    const auto sha=digest(mdb);const bool kassa=sha=="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102";
+    assert(kassa||sha=="04a0ce0a02ce410575aa4317f503964a35e522f24aa88bfe847b7fcbf7aeb01f");
+    QFile inventory(QFileInfo(mdb).dir().filePath("access11-inventory.json"));assert(inventory.open(QIODevice::ReadOnly));
+    const auto root=QJsonDocument::fromJson(inventory.readAll()).object();
+    assert(root.value("access_version").toString().startsWith("11")&&root.value("format")=="linaccess-access11-inventory-v1"&&root.value("source_sha256").toString().toLatin1()==sha);
+    auto dao=makeDaoDatabase(db);int tables=0,fields=0,explicitDefaults=0,empty=0,unavailableEmpty=0,implicitBoolean=0;
+    for(const auto& item:root.value("tables").toArray()){
+        const auto t=item.toObject();assert(!t.value("linked").toBool());++tables;const auto name=t.value("name").toString();
+        auto table=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
+        const auto types=sqliteColumnTypes(db,name);const auto defaults=nativeTableLiteralDefaults(db,name);
+        for(const auto& fitem:t.value("fields").toArray()){
+            const auto f=fitem.toObject();++fields;const auto fieldName=f.value("name").toString(),key=fieldName.toCaseFolded();const int type=f.value("type").toInt();
+            const auto property=f.value("properties").toObject().value("DefaultValue").toObject();
+            assert(property.value("status")=="read"&&property.value("value").isString());
+            const auto source=property.value("value").toString();auto field=table->member("Fields",{VbaValue::string(fieldName.toStdString())}).object;
+            if(source.isEmpty()) {
+                try{assert(field->member("DefaultValue",{}).asText().empty());++empty;}
+                catch(const VbaRuntimeError& error){assert(error.number==3251);++unavailableEmpty;}
+                if(type==1&&defaults.contains(key)){assert(!qtFieldValue(defaults.value(key),types.value(key)).truthy());++implicitBoolean;}
+            } else {
+                ++explicitDefaults;
+                assert(QString::fromStdString(field->member("DefaultValue",{}).asText())==source);
+                assert(defaults.contains(key));
+                assert(equalDefault(expectedDefault(db,source,type),qtFieldValue(defaults.value(key),types.value(key))));
+            }
+        }
+    }
+    assert(tables==(kassa?29:2)&&fields==(kassa?316:9)&&explicitDefaults==(kassa?81:1));
+    assert(implicitBoolean==(kassa?15:0)&&unavailableEmpty==0&&empty==fields-explicitDefaults);
+    std::cout<<"Original table defaults: source="<<(kassa?"Kassa":"Keks")<<"; tables="<<tables<<"; fields="<<fields<<"; explicit="<<explicitDefaults<<"; empty="<<empty<<"; empty-unavailable="<<unavailableEmpty<<"; implicit-boolean="<<implicitBoolean<<"\n";
+    verifyOmittedDefault(db,kassa);assert(digest(mdb)==sha);
+}
+void testOriginalTableDefaultsOnly(const QString& mdb) {
+    QTemporaryDir temporary;assert(temporary.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","original-table-defaults");db.setDatabaseName(temporary.filePath("copy.linaccess"));assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));
+    const int count=importAccessDatabase(db,mdb);assert(count==2||count==29);
+    verifyOriginalTableDefaultInventory(db,mdb);
+    if(count==2) {
+        // A claimed absence on a field with a real source literal must
+        // reject before a new imported table or default can be fabricated.
+        const auto sourceTable=QString("33_tbl_ZutatenRezept");
+        auto schema=parseMdbSchema(AccessCatalog(mdb).tableSchema(sourceTable));
+        auto root=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();
+        auto properties=root.value("field_properties").toArray();bool found=false;
+        for(int i=0;i<properties.size();++i) {
+            auto field=properties[i].toObject();
+            if(field.value("name")=="Menge (g)") {
+                assert(!field.contains("default_absent"));field.insert("default_absent",true);properties[i]=field;found=true;
+            }
+        }
+        assert(found);root.insert("field_properties",properties);schema.sourceIndexMetadata=QJsonDocument(root).toJson(QJsonDocument::Compact);
+        const auto csv=AccessCatalog::exportTable(mdb,sourceTable,true);
+        const auto rows=parseCsvDetailed(std::string_view(csv.constData(),static_cast<size_t>(csv.size())));
+        bool refused=false;try{importAccessTable(db,mdb,"TamperedDefault",schema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);}
+        catch(const std::exception& error){refused=QString::fromUtf8(error.what()).contains("Jet4-Standardwert-Quellnachweis widerspricht");}
+        assert(refused&&!db.tables().contains("TamperedDefault"));
+    }
+}

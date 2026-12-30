@@ -574,11 +574,14 @@ QString closedNativeTableDefault(const QString& source,int fieldType) {
     if(stored.metaType().id()==QMetaType::Double||stored.metaType().id()==QMetaType::Float)return QString::number(stored.toDouble(),'g',17);
     return QString::number(stored.toLongLong());
 }
-struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType;std::optional<int> provenQuerySize;bool provenQueryOrigin{}; };
+struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{},sourceDefaultAbsent{},sourceDefaultAbsentCounter{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType;std::optional<int> provenQuerySize;bool provenQueryOrigin{}; };
 using TableSchemaReader=std::function<QVector<TableSchemaColumn>()>;
 using NativeFieldSetter=std::function<TableSchemaReader(const QString&,std::string_view,const VbaValue&)>;
 std::shared_ptr<VbaObject> makeNativeFieldProperties(TableSchemaReader reader,QString field,NativeFieldSetter setter={},std::function<VbaValue(std::string_view)> intrinsic={});
 std::optional<QString> nativeFieldDefaultExpression(const TableSchemaColumn& field) {
+    // Explicit Access Field.DefaultValue is different from the physical
+    // implicit Boolean default synthesized by the import backend.
+    if(field.sourceDefaultAbsent)return QString{};
     if(field.dateDefaultSource)return field.dateDefaultSource;
     if(field.scalarDefaultSource)return field.scalarDefaultSource;
     if(provenDaoFieldType(field.type)==11 || field.sourceType==11) return {};
@@ -721,6 +724,16 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
                         if(object.contains("source_required")) {const auto value=object.value("source_required");if(!value.isBool() || (value.toBool() && !notNull.value(name))) throw VbaRuntimeError(3251,"DAO: Source Required definition is not enforced");column.required=value.toBool();}
                         if(object.contains("source_allow_zero_length")) {const auto value=object.value("source_allow_zero_length");if(!value.isBool() || (code!=10 && code!=12) || column.type!="TEXT") throw VbaRuntimeError(3251,"DAO: Source AllowZeroLength definition invalid");column.allowZeroLength=value.toBool();}
                     }
+                    if(object.contains("source_default_absent")) {
+                        const auto value=object.value("source_default_absent");
+                        const bool counter=object.value("auto_number").toBool();
+                        if(!value.isBool() || !value.toBool() || !column.sourceDisplayProven ||
+                           (origin!="MDBTOOLS_MYSQL" && origin!="MDBTOOLS_ACCESS") ||
+                           (counter && (!object.value("auto_number_native").toBool() || code!=4)) ||
+                           (!counter && column.hasDefault && (code!=1 || column.literalDefault!="0")) || code==101)
+                            throw VbaRuntimeError(3251,"DAO: Original empty DefaultValue provenance invalid");
+                        column.sourceDefaultAbsent=true;column.sourceDefaultAbsentCounter=counter;
+                    }
                     if(object.contains("source_format_properties_proven")) {
                         const auto proof=object.value("source_format_properties_proven");
                         if(!proof.isBool() || !column.sourceDisplayProven || (origin!="MDBTOOLS_MYSQL" && origin!="MDBTOOLS_ACCESS")) throw VbaRuntimeError(3251,"DAO: Original field Format provenance invalid");
@@ -789,6 +802,8 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
     for(auto& column:columns) {
         if(column.nativeAttributes && (*column.nativeAttributes&16) && !counter32.contains(column.name.toCaseFolded())) throw VbaRuntimeError(3251,"DAO native AutoNumber attribute lacks a generator");
         if(counter32.contains(column.name.toCaseFolded())) {column.type="INTEGER4";column.sourceType=4;column.generatorAttributes=17;}
+        if(column.sourceDefaultAbsentCounter && column.generatorAttributes!=17)
+            throw VbaRuntimeError(3251,"DAO: Original empty AutoNumber DefaultValue lacks a proven generator");
     }
     bool encodedDefault=false;for(const auto& column:columns) encodedDefault|=column.type=="DECIMAL_EXACT" && column.literalDefault.startsWith("X'");
     if(encodedDefault) {

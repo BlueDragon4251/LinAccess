@@ -15,7 +15,7 @@ struct AccessSourceIndex {
 struct AccessSourceFieldDisplay {
     std::optional<QString> caption,description,format;
     std::optional<bool> required,allowZeroLength;
-    bool formatProven{};
+    bool formatProven{},defaultAbsent{};
     bool operator==(const AccessSourceFieldDisplay&) const = default;
 };
 // Missing component means unknown, not a proven empty property catalog.

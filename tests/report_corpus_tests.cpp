@@ -1599,6 +1599,7 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
     std::cout<<"Original open-item DAO form parameter: "<<opSets<<" actual EAN result sets, projected multiplicity and original SQL matched\n";
 }
 
+void verifyOriginalTableDefaultInventory(QSqlDatabase,const QString&);
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -1606,6 +1607,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     {QFile input(mdb);assert(input.open(QIODevice::ReadOnly));QCryptographicHash hash(QCryptographicHash::Sha256);assert(hash.addData(&input)&&hash.result().toHex()==expected);}
     QTemporaryDir temporary;assert(temporary.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","exact-cash-float");db.setDatabaseName(temporary.filePath("copy.linaccess"));assert(db.open());
     QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));assert(linaccess::importAccessDatabase(db,mdb)==29);
+    verifyOriginalTableDefaultInventory(db,mdb);
     assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,status TEXT,format TEXT,source_sha256 TEXT)"));
     QByteArray definition,code;const QString formName="frmRegistrierkasse";
     for(const auto& item:objects){const auto artifact=item.toObject();const auto kind=artifact["kind"].toString(),name=artifact["name"].toString();

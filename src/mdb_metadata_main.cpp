@@ -57,6 +57,11 @@ QJsonObject displayProperties(MdbColumn* column,const QString& name,bool jet4,bo
             properties.insert(QString::fromLatin1(outputKey),bytes=="yes");
         }
     };
+    // Jet4 MDBTools' SQL backend can synthesize DEFAULT 0 for a
+    // Yes/No field even when the actual Access DefaultValue is absent.
+    // Preserve this separate read-only source property evidence.
+    const auto* originalDefault=mdb_col_get_prop(column,"DefaultValue");
+    if(!originalDefault || !*originalDefault) properties.insert("default_absent",true);
     addBoolean("Required","required");
     if(column->col_type==MDB_TEXT || column->col_type==MDB_MEMO)
         addBoolean("AllowZeroLength","allow_zero_length");
