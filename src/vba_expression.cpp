@@ -2089,8 +2089,12 @@ private:
                     return value;
                 };
                 const auto firstDay=option(2,7),firstWeek=option(3,3);
-                if(jetEval_ && word=="format" && args[0].kind==VbaValue::Kind::Null) return VbaValue::string("");
-                return host_->formatValue(args[0],defaultMask ? std::string{} : args[1].asText(),word=="format$",firstDay,firstWeek);
+                auto formatted=host_->formatValue(args[0],defaultMask ? std::string{} : args[1].asText(),word=="format$",firstDay,firstWeek);
+                // The Access Eval witness preserves the empty String for a
+                // propagated Null; an explicit literal Null section, when
+                // supported by the formatter, is already a String.
+                if(jetEval_&&word=="format"&&args[0].kind==VbaValue::Kind::Null&&formatted.kind==VbaValue::Kind::Null)return VbaValue::string("");
+                return formatted;
             }
             if(word=="filter") {
                 if(!host_) return {};

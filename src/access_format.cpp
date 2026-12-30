@@ -90,6 +90,37 @@ QString scientificText(const VbaValue& value,const QString& fraction,QChar marke
     return mantissa+marker+exponentSign+localDigits(QString::number(std::abs(parts.exponent)).rightJustified(width,'0'),locale);
 }
 struct NumericMaskPiece {QChar character;bool literal{};};
+// Only a fully explicit literal is accepted as a Null result; an
+// unquoted numeric placeholder, date token or color directive must not
+// become guessed text when the input is Null.
+std::optional<QString> nullLiteralSection(const QVector<NumericMaskPiece>& pieces) {
+    if(pieces.isEmpty())return {};
+    QString result;
+    for(const auto& piece:pieces) {if(!piece.literal&&!piece.character.isSpace())return {};result+=piece.character;}
+    return result;
+}
+std::optional<QString> explicitNullFormat(const QString& pattern) {
+    QVector<QVector<NumericMaskPiece>> sections(1);
+    bool numeric=false,text=false;
+    for(int position=0;position<pattern.size();++position) {
+        const auto ch=pattern[position];
+        if(ch=='\\') {
+            if(++position>=pattern.size())return {};
+            sections.last().append({pattern[position],true});
+        } else if(ch=='"') {
+            bool closed=false;
+            while(++position<pattern.size()) {if(pattern[position]=='"'){closed=true;break;}sections.last().append({pattern[position],true});}
+            if(!closed)return {};
+        } else if(ch==';')sections.append(QVector<NumericMaskPiece>{});
+        else {
+            sections.last().append({ch,false});
+            if(sections.size()==1) {numeric|=ch=='0'||ch=='#';text|=ch=='@'||ch=='&';}
+        }
+    }
+    if(numeric&&!text&&sections.size()==4)return nullLiteralSection(sections[3]);
+    if(text&&!numeric&&sections.size()==2)return nullLiteralSection(sections[1]);
+    return {};
+}
 std::optional<QString> customNumericText(const VbaValue& input,const QString& pattern,const QLocale& locale) {
     QVector<QVector<NumericMaskPiece>> sections(1);
     bool placeholders=false;
@@ -106,7 +137,8 @@ std::optional<QString> customNumericText(const VbaValue& input,const QString& pa
         else {sections.last().append({ch,false});placeholders|=ch=='0' || ch=='#';}
     }
     if(!placeholders) return {};
-    if(sections.size()>3) throw VbaRuntimeError(5,"Numeric Null sections are not validated");
+    if(sections.size()>4||(sections.size()==4&&!nullLiteralSection(sections[3])))
+        throw VbaRuntimeError(5,"Numeric Null section requires an explicit quoted or escaped literal");
     auto value=numericValue(input,locale);
     const int sign=decimalCompare(value,decimalLiteral("0"));
     int selected=0;
@@ -345,7 +377,16 @@ VbaValue formatAccessNumericValue(const VbaValue& input,bool currency,const VbaN
 VbaValue formatAccessValue(const VbaValue& input,std::string_view mask,bool stringResult,int firstDay,int firstWeek) {
     if(firstDay==0 || firstWeek==0) throw VbaRuntimeError(3251,"System calendar option requires regional reference");
     if(firstDay<1 || firstDay>7 || firstWeek<1 || firstWeek>3) throw VbaRuntimeError(5,"Invalid Format calendar options");
-    const auto value=scalarVbaValue(input);if(value.kind==VbaValue::Kind::Null) {if(stringResult) throw VbaRuntimeError(94,"Format$: invalid use of Null");return {};}
+    const auto value=scalarVbaValue(input);
+    if(value.kind==VbaValue::Kind::Null) {
+        if(stringResult)throw VbaRuntimeError(94,"Format$: invalid use of Null");
+        if(mask.size()<=1024&&mask.find(';')!=std::string_view::npos) {
+            const auto pattern=QString::fromUtf8(mask.data(),mask.size()).trimmed();
+            if(pattern.isValidUtf16()&&!pattern.contains(QChar(0)))if(const auto literal=explicitNullFormat(pattern))
+                return VbaValue::string(literal->toUtf8().toStdString());
+        }
+        return {};
+    }
     const QLocale locale;
     if(mask.empty()) {
         switch(value.kind) {

@@ -69,8 +69,8 @@ Scaling checks an exact inverse before rendering, refuses a lossy scale with3251
 and is bounded to eight comma factors. Leading fractional masks such as .00
 remain supported. Unique sections are chosen from the unrounded input sign.
 
-Scientific notation, conditional/color directives, fourth Null sections,
-interleaved digit/literal masks and full Windows regional/custom-mask equivalence
+Scientific notation, conditional/color directives, general fourth Null sections
+(except the bounded literal case documented below), interleaved digit/literal masks and full Windows regional/custom-mask equivalence
 remain explicitly unsupported. Existing Format/Format$ Null rules are preserved.
 The code is shared by native VBA/SQL/form formatting; technical regression cases
 are implementation checks, not newly supplied Windows Access observations.
@@ -194,3 +194,19 @@ week calculations.
 
 Reference: [MS-VBAL Format](https://learn.microsoft.com/en-us/openspecs/microsoft_general_purpose_programming_languages/ms-vbal/c2022d53-37dc-4597-8321-728e385afc92),
 [DatePart](https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/datepart-function).
+
+For the documented four-section numeric and two-section text Format
+syntax, a nonempty explicitly quoted or escaped literal Null section
+is now supported by the native Variant-returning Format evaluator.
+Positive, negative and zero values still use their earlier numeric
+sections; empty strings and Null may share the explicitly literal
+second text section. Quoted semicolons are not section separators.
+Native SQL Format and typed Currency expressions use the same path.
+Access Eval retains its previously observed empty String when Null
+propagates, but uses the explicit literal when present. Format$'s
+existing Null error remains unchanged; no new Windows oracle is
+claimed for the dollar-suffixed function or formatting properties of
+bound Null controls. Empty, unquoted format-dependent and otherwise
+unsupported Null sections are not guessed.
+
+Reference: [Microsoft VBA Format function](https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/format-function-visual-basic-for-applications).

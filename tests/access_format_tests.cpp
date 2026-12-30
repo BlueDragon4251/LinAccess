@@ -154,6 +154,17 @@ int main(int argc,char** argv) {
     assert(eval(R"(Format(Expression:=CDec("9007199254740993.125")))").asText()=="9007199254740993,125");
     assert(eval(R"(Format$("001,25",))").asText()=="001,25");
     assert(eval(R"(Format$(CDate(0.75)))").asText()=="18:00:00");
+    assert(eval(R"VBA(Format(Null,"0.00;(0.00);""zero"";""N/A"""))VBA").asText()=="N/A");
+    assert(eval(R"VBA(Format(1.25,"0.00;(0.00);""zero"";""N/A"""))VBA").asText()=="1,25");
+    assert(eval(R"VBA(Format(-1.25,"0.00;(0.00);""zero"";""N/A"""))VBA").asText()=="(1,25)");
+    assert(eval(R"VBA(Format(0,"0.00;(0.00);""zero"";""N/A"""))VBA").asText()=="zero");
+    assert(eval(R"VBA(Format(Null,"@;""not set"""))VBA").asText()=="not set");
+    assert(eval(R"VBA(Format("","@;""not set"""))VBA").asText()=="not set");
+    assert(eval(R"VBA(Format(Null,"0.00;;;""missing; value"""))VBA").asText()=="missing; value");
+    assert(eval(R"VBA(Format(Null,"0.00;;;0"))VBA").kind==VbaValue::Kind::Null);
+    assert(eval(R"VBA(Format(Null,"0.00;0.00"))VBA").kind==VbaValue::Kind::Null);
+    assert(eval(R"VBA(Eval("Format(Null,""0.00;;;""""missing"""""")"))VBA").asText()=="missing");
+
     assert(eval(R"(Format$(#1/12/2004#,"ww",,vbFirstFullWeek))").asText()=="2");
     for(const auto& [expression,wanted]:std::vector<std::pair<const char*,int>>{{"Format()",450},{"Format(1,Null)",94},{"Format$(Null)",94},{"Format(1,\"0\",9)",5},{"Format(1,FirstWeekOfYear:=0)",3251},{"Format(Bad:=1)",448}}) {
         int actual=0;try {(void)eval(expression);}catch(const VbaRuntimeError& failure){actual=failure.number;}assert(actual==wanted);
@@ -264,6 +275,12 @@ int main(int argc,char** argv) {
 
     model.execute(db,"SELECT Format(-1234.5,'#,##0.00;(#,##0.00)'),Format(1234500,'0,.00'),Format(0,'0.00;(0.00);\"zero\"')");
     assert(model.data(model.index(0,0)).toString()=="(1.234,50)" && model.data(model.index(0,1)).toString()=="1234,50" && model.data(model.index(0,2)).toString()=="zero");
+    model.execute(db,R"SQL(SELECT Format(Null,'0.00;(0.00);"zero";"N/A"'),Format(-1.25,'0.00;(0.00);"zero";"N/A"'),Format(0,'0.00;(0.00);"zero";"N/A"'),Format(Null,'@;"not set"'))SQL");
+    assert(model.data(model.index(0,0)).toString()=="N/A"&&model.data(model.index(0,1)).toString()=="(1,25)"&&model.data(model.index(0,2)).toString()=="zero"&&model.data(model.index(0,3)).toString()=="not set");
+    assert(weekSource.exec("CREATE TABLE null_section_probe(id INTEGER4,amount CURRENCY_TICKS)"));
+    assert(weekSource.exec("INSERT INTO null_section_probe VALUES(1,NULL),(2,12500),(3,-12500),(4,0)"));weekSource.finish();
+    model.execute(db,R"SQL(SELECT Format(amount,'0.00;(0.00);"zero";"N/A"') FROM null_section_probe ORDER BY id)SQL");
+    assert(model.rowCount()==4&&model.data(model.index(0,0)).toString()=="N/A"&&model.data(model.index(1,0)).toString()=="1,25"&&model.data(model.index(2,0)).toString()=="(1,25)"&&model.data(model.index(3,0)).toString()=="zero");
     model.execute(db,"SELECT Format$(#12/31/2003#,\"Long Date\"),Format(Null,\"yyyy\")");
     assert(model.data(model.index(0,0)).toString()=="Mittwoch, 31. Dezember 2003");
     assert(model.data(model.index(0,1)).isNull());
