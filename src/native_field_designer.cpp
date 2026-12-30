@@ -71,17 +71,47 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     propertyLayout->addWidget(new QLabel("Datum/Uhrzeit: Datumliteral, Date(), Now(), Time() oder konstantes DateSerial()/TimeSerial().",propertyPage));
     propertyLayout->addWidget(new QLabel("Neue Standardwerte gelten für neue Datensätze; vorhandene Werte werden nicht ersetzt.",propertyPage));
     auto* apply=new QPushButton("Eigenschaften speichern",propertyPage);apply->setObjectName("native-field-property-save");propertyLayout->addWidget(apply);tabs->addTab(propertyPage,"Eigenschaften");
+    auto* lookupPage=new QWidget(tabs);auto* lookupLayout=new QVBoxLayout(lookupPage);auto* lookupForm=new QFormLayout;
+    auto* lookupName=new QLabel(lookupPage);lookupForm->addRow("Ausgewähltes Feld",lookupName);
+    auto* lookupMode=new QComboBox(lookupPage);lookupMode->setObjectName("native-field-lookup-mode");
+    lookupMode->addItem("Textfeld (kein Nachschlagen)",109);lookupMode->addItem("Kombinationsfeld",111);lookupForm->addRow("Anzeige-Steuerelement",lookupMode);
+    auto* lookupSourceType=new QComboBox(lookupPage);lookupSourceType->setObjectName("native-field-lookup-source-type");lookupSourceType->addItem("Tabelle/Abfrage","Table/Query");lookupSourceType->addItem("Wertliste","Value List");lookupForm->addRow("Herkunftsart",lookupSourceType);
+    auto* lookupSource=new QLineEdit(lookupPage);lookupSource->setObjectName("native-field-lookup-source");lookupSource->setMaxLength(16384);
+    lookupSource->setPlaceholderText("SELECT ID, Name FROM Kategorien ORDER BY ID; oder A;B;C");lookupForm->addRow("Datensatzherkunft",lookupSource);
+    auto* lookupColumns=new QSpinBox(lookupPage);lookupColumns->setObjectName("native-field-lookup-columns");lookupColumns->setRange(1,3);lookupColumns->setValue(2);lookupForm->addRow("Spaltenanzahl",lookupColumns);
+    auto* lookupWidths=new QLineEdit(lookupPage);lookupWidths->setObjectName("native-field-lookup-widths");lookupWidths->setText("0;1440");lookupForm->addRow("Spaltenbreiten (Twips)",lookupWidths);
+    auto* lookupLimit=new QCheckBox("Nur Listeneinträge",lookupPage);lookupLimit->setObjectName("native-field-lookup-limit");lookupLimit->setChecked(true);lookupForm->addRow(QString{},lookupLimit);
+    lookupLayout->addLayout(lookupForm);
+    auto* lookupHelp=new QLabel("Die erste Spalte ist der gespeicherte Schlüssel (BoundColumn 1), höchstens zwei Spalten sichtbar. 0 blendet eine Spalte aus. Wertlisten unterstützen Text; freie Table/Query-Eingabe benötigt einen sichtbaren Schlüssel. Originalfelder bleiben schreibgeschützt.",lookupPage);lookupHelp->setWordWrap(true);lookupLayout->addWidget(lookupHelp);
+    auto* saveLookup=new QPushButton("Nachschlageeigenschaften speichern",lookupPage);saveLookup->setObjectName("native-field-lookup-save");lookupLayout->addWidget(saveLookup);lookupLayout->addStretch();
+    bool lookupEditable=false,loadingLookup=false;
+    const auto refreshLookupControls=[&]{
+        lookupMode->setEnabled(lookupEditable);saveLookup->setEnabled(lookupEditable);
+        const bool active=lookupEditable&&lookupMode->currentData()==111;
+        const bool valueList=lookupSourceType->currentData()=="Value List";
+        lookupSourceType->setEnabled(active);lookupSource->setEnabled(active);lookupColumns->setEnabled(active&&!valueList);
+        lookupWidths->setEnabled(active);lookupLimit->setEnabled(active);
+    };
+    QObject::connect(lookupMode,&QComboBox::currentIndexChanged,&dialog,[&]{if(!loadingLookup)refreshLookupControls();});
+    QObject::connect(lookupSourceType,&QComboBox::currentIndexChanged,&dialog,[&]{
+        if(loadingLookup)return;
+        if(lookupSourceType->currentData()=="Value List"){lookupColumns->setValue(1);lookupWidths->clear();}
+        else {lookupColumns->setValue(2);lookupWidths->setText("0;1440");}
+        refreshLookupControls();
+    });
+    refreshLookupControls();
     auto* recordPage=new QWidget(tabs);auto* recordLayout=new QVBoxLayout(recordPage);auto* recordForm=new QFormLayout;
     auto* recordRule=new QLineEdit(recordPage);recordRule->setObjectName("native-table-validation");recordRule->setMaxLength(2048);recordRule->setPlaceholderText("EndDate > StartDate");recordForm->addRow("Datensatz-Gültigkeitsregel",recordRule);
     auto* recordMessage=new QLineEdit(recordPage);recordMessage->setObjectName("native-table-validation-text");recordMessage->setMaxLength(255);recordForm->addRow("Fehlermeldung",recordMessage);recordLayout->addLayout(recordForm);
     auto* recordHelp=new QLabel("Vergleiche von Feldern derselben Tabelle, auch Is Null und And/Or. Die Regel wird beim Speichern des Datensatzes geprüft.",recordPage);recordHelp->setWordWrap(true);recordLayout->addWidget(recordHelp);
     auto* recordSave=new QPushButton("Tabellenregel speichern",recordPage);recordSave->setObjectName("native-table-validation-save");recordLayout->addWidget(recordSave);recordLayout->addStretch();
     const int recordTab=tabs->addTab(recordPage,"Tabellenregel");tabs->setTabEnabled(recordTab,false);
+    const int lookupTab=tabs->addTab(lookupPage,"Nachschlagen");
     auto* status=new QLabel(&dialog);status->setWordWrap(true);layout->addWidget(status);
     auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);layout->addWidget(close);QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     std::shared_ptr<VbaObject> table,selectedField;bool catalogValid=true,allNative=false;int selectedType=0;
     const auto error=[&](const std::exception& problem) {QMessageBox::warning(&dialog,"Feld konnte nicht geändert werden",QString::fromUtf8(problem.what()));};
-    const auto disable=[&] {catalogValid=false;append->setEnabled(false);remove->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);move->setEnabled(false);position->setEnabled(false);changeType->setEnabled(false);targetType->setEnabled(false);decimalShapeRow->setEnabled(false);saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyFormat->setEnabled(false);propertyFormat->clear();recordSave->setEnabled(false);tabs->setTabEnabled(recordTab,false);list->setEnabled(false);};
+    const auto disable=[&] {catalogValid=false;lookupEditable=false;refreshLookupControls();append->setEnabled(false);remove->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);move->setEnabled(false);position->setEnabled(false);changeType->setEnabled(false);targetType->setEnabled(false);decimalShapeRow->setEnabled(false);saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyFormat->setEnabled(false);propertyFormat->clear();recordSave->setEnabled(false);tabs->setTabEnabled(recordTab,false);list->setEnabled(false);};
     const auto property=[](const std::shared_ptr<VbaObject>& field,const char* member) {try {return field->member(member,{});}catch(const VbaRuntimeError& problem) {if(problem.number!=3251) throw;return VbaValue::empty();}};
     const auto reload=[&] {
         const auto previous=list->currentRow()>=0 && list->item(list->currentRow(),0) ? list->item(list->currentRow(),0)->text() : QString{};
@@ -105,7 +135,7 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
     };
     const auto updateDelete=[&] {const int row=list->currentRow();remove->setEnabled(catalogValid && allNative && row>=0 && row<list->rowCount() && list->rowCount()>1 && list->item(row,0) && !list->item(row,0)->data(Qt::UserRole).toBool());};
     const auto loadProperties=[&] {
-        selectedField.reset();saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyCaption->clear();propertyDescription->clear();changeType->setEnabled(false);targetType->setEnabled(false);decimalShapeRow->setEnabled(false);move->setEnabled(false);position->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);propertySize->setEnabled(false);propertyRequired->setEnabled(false);propertyZero->setEnabled(false);propertyDefault->setEnabled(false);propertyValidation->setEnabled(false);propertyValidation->clear();propertyValidationText->setEnabled(false);propertyValidationText->clear();const int row=list->currentRow();
+        selectedField.reset();lookupEditable=false;refreshLookupControls();lookupName->clear();saveDisplay->setEnabled(false);propertyCaption->setEnabled(false);propertyDescription->setEnabled(false);propertyCaption->clear();propertyDescription->clear();changeType->setEnabled(false);targetType->setEnabled(false);decimalShapeRow->setEnabled(false);move->setEnabled(false);position->setEnabled(false);apply->setEnabled(false);renameButton->setEnabled(false);propertySize->setEnabled(false);propertyRequired->setEnabled(false);propertyZero->setEnabled(false);propertyDefault->setEnabled(false);propertyValidation->setEnabled(false);propertyValidation->clear();propertyValidationText->setEnabled(false);propertyValidationText->clear();const int row=list->currentRow();
         if(!catalogValid || row<0 || !list->item(row,0)) {selectedName->clear();return;}
         selectedName->setText(list->item(row,0)->text());renameName->setText(selectedName->text());
         try {
@@ -117,6 +147,18 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
             const bool decimalProven=selectedType!=20||shapes.contains(selectedName->text().toCaseFolded());
             const bool eligible=decimalProven&&allNative && mandatory.kind==VbaValue::Kind::Boolean && attributes.kind==VbaValue::Kind::Number && !(static_cast<int>(attributes.number)&16) && (selectedType!=10 || capacity.kind==VbaValue::Kind::Number);
             const auto display=nativeTableFieldDisplayProperties(database,tableName).value(selectedName->text().toCaseFolded());propertyCaption->setText(display.caption.value_or(QString{}));propertyDescription->setText(display.description.value_or(QString{}));propertyFormat->setText(display.format.value_or(QString{}));const bool displayEditable=display.nativeOwned;propertyCaption->setEnabled(displayEditable);propertyDescription->setEnabled(displayEditable);propertyFormat->setEnabled(displayEditable);saveDisplay->setEnabled(displayEditable);
+            lookupName->setText(selectedName->text());
+            lookupEditable=eligible&&display.nativeOwned&&(selectedType==2||selectedType==3||selectedType==4||selectedType==10);
+            loadingLookup=true;
+            const auto presentation=display.sourcePresentation.value_or(QJsonObject{});
+            lookupMode->setCurrentIndex(presentation.value("displaycontrol")==111?1:0);
+            const auto rowType=presentation.value("rowsourcetype").toString();
+            lookupSourceType->setCurrentIndex(rowType=="Value List"?1:0);
+            lookupSource->setText(presentation.value("rowsource").toString());
+            lookupColumns->setValue(presentation.value("columncount").toInt(2));
+            lookupWidths->setText(presentation.value("columnwidths").toString(rowType=="Value List"?QString{}:QString("0;1440")));
+            lookupLimit->setChecked(presentation.value("limittolist").toBool(true));
+            loadingLookup=false;refreshLookupControls();
             const int numeric=targetType->findData(selectedType);targetType->setCurrentIndex(numeric);targetType->setEnabled(eligible && numeric>=0);changeType->setEnabled(eligible && numeric>=0);
             if(eligible&&selectedType==20){
                 const auto shape=shapes.value(selectedName->text().toCaseFolded());propertyPrecision->setValue(shape.first);propertyScale->setValue(shape.second);decimalShapeRow->setEnabled(true);
@@ -173,6 +215,23 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
         if(!catalogValid || !saveDisplay->isEnabled()) return;const auto fieldName=selectedName->text();
         try {const auto value=[](const QString& text) {return text.isEmpty() ? VbaValue{} : VbaValue::string(text.toStdString());};updateNativeFieldProperties(database,tableName,fieldName,{{"Caption",value(propertyCaption->text())},{"Description",value(propertyDescription->text())},{"Format",value(propertyFormat->text())}});}
         catch(const std::exception& problem) {error(problem);return;}refreshAfterCommit("Anzeigeeigenschaften gespeichert: "+fieldName);
+    });
+    QObject::connect(saveLookup,&QPushButton::clicked,&dialog,[&] {
+        if(!catalogValid||!lookupEditable||selectedName->text().isEmpty())return;
+        const auto fieldName=selectedName->text();
+        try {
+            std::optional<QJsonObject> configuration;
+            if(lookupMode->currentData()==111){
+                const auto type=lookupSourceType->currentData().toString();
+                QJsonObject value{{"displaycontrol",111},{"rowsourcetype",type},{"rowsource",lookupSource->text()},
+                                  {"boundcolumn",1},{"columncount",type=="Value List"?1:lookupColumns->value()},
+                                  {"columnheads",false},{"limittolist",lookupLimit->isChecked()}};
+                if(type=="Table/Query"||!lookupWidths->text().isEmpty())value.insert("columnwidths",lookupWidths->text());
+                configuration=value;
+            }
+            updateNativeFieldLookup(database,tableName,fieldName,configuration);
+        }catch(const std::exception& problem){error(problem);return;}
+        refreshAfterCommit("Nachschlageeigenschaften gespeichert: "+fieldName);loadProperties();tabs->setCurrentIndex(lookupTab);
     });
     QObject::connect(changeType,&QPushButton::clicked,&dialog,[&] {
         if(!catalogValid || !changeType->isEnabled()) return;const auto fieldName=selectedName->text();

@@ -36,6 +36,15 @@ struct NativeTableLookup {
         return {};
     }
 };
+inline QString nativeTableLookupFamily(QString type) {
+    type=type.trimmed().toUpper();
+    static const QSet<QString> integers{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","SMALLINT","TINYINT","BIGINT","LONG"};
+    if(integers.contains(type))return "I";
+    if(type=="TEXT"||type=="VARCHAR"||type=="MEMO"||
+       QRegularExpression(R"(^(?:VARCHAR|CHAR|TEXT)\s*\(\s*[0-9]+\s*\)$)").match(type).hasMatch())return "T";
+    if(type=="DOUBLE"||type=="REAL"||type=="FLOAT"||type=="SINGLE"||type=="SINGLE_REAL")return "F";
+    return {};
+}
 // Bounded direct one/two/three-column physical projections, stored key in
 // the first column and no headings. A hidden key requires LimitToList;
 // unrestricted input is supported only when the key itself is visible first.
@@ -44,7 +53,7 @@ inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const 
     if(presentation.value("displaycontrol")==111 && presentation.value("rowsourcetype")=="Value List" &&
        presentation.value("boundcolumn")==1 && presentation.value("columncount")==1 &&
        presentation.value("columnheads")==false && presentation.value("limittolist").isBool() &&
-       presentation.value("rowsource").isString() && fieldType=="TEXT") {
+       presentation.value("rowsource").isString() && nativeTableLookupFamily(fieldType)=="T") {
         NativeTableLookup result;result.visibleWidths={-1};result.allowFreeText=!presentation.value("limittolist").toBool();
         if(presentation.contains("columnwidths")) {
             const auto widths=nativeColumnWidths(presentation.value("columnwidths").toString());
@@ -109,11 +118,11 @@ inline std::optional<NativeTableLookup> nativeTableLookup(QSqlDatabase db,const 
     QStringList projected;QSet<QString> projectedNames;
     for(const auto& item:projection){const auto name=canonical(item);if(projectedNames.contains(name.toCaseFolded()))unsupported();projectedNames.insert(name.toCaseFolded());projected.append(name);}
     const auto keyField=projected[0];
-    const auto family=[](const QString& type){static const QSet<QString> integers{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","SMALLINT","TINYINT","BIGINT","LONG"};if(integers.contains(type.toUpper()))return QString("I");if(type=="TEXT"||type=="VARCHAR"||type=="MEMO")return QString("T");if(type=="DOUBLE"||type=="REAL"||type=="FLOAT"||type=="SINGLE")return QString("F");return QString{};};
-    const auto keyFamily=family(sourceTypes.value(keyField.toCaseFolded()));
-    if((keyFamily!="I"&&keyFamily!="T")||family(fieldType)!=keyFamily)unsupported();
+
+    const auto keyFamily=nativeTableLookupFamily(sourceTypes.value(keyField.toCaseFolded()));
+    if((keyFamily!="I"&&keyFamily!="T")||nativeTableLookupFamily(fieldType)!=keyFamily)unsupported();
     QStringList visibleFamilies;
-    for(const int col:visible){const auto kind=family(sourceTypes.value(projected[col].toCaseFolded()));if(kind.isEmpty())unsupported();visibleFamilies.append(kind);}
+    for(const int col:visible){const auto kind=nativeTableLookupFamily(sourceTypes.value(projected[col].toCaseFolded()));if(kind.isEmpty())unsupported();visibleFamilies.append(kind);}
     QStringList ordering; if(!match.captured(3).isEmpty())for(auto item:match.captured(3).split(',')){
         const auto direction=QRegularExpression("\\s+(ASC|DESC)\\s*$",QRegularExpression::CaseInsensitiveOption).match(item);
         QString order=" ASC";if(direction.hasMatch()){order=" "+direction.captured(1).toUpper();item.truncate(direction.capturedStart());}

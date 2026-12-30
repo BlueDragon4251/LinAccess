@@ -119,3 +119,26 @@ Qt selection, invalid typed text refusal, and valid unlisted numeric
 pending input followed by reversion. The stored original row remains
 unchanged. This does not claim arbitrary SQL/lookup styles or native
 Lookup Wizard authoring.
+
+## Native table Lookup authoring
+
+The native field designer now has a separate Nachschlagen tab for owned
+non-generated Text, Byte, Integer and Long fields. A user can choose the
+ordinary text field or a supported ComboBox, Table/Query or single-column
+Value List, source text, column count/widths, and LimitToList. The editor
+validates the complete supported configuration and actual source before
+saving, with BoundColumn 1 and no column headings. Imported original
+properties remain read-only. Saving is a metadata-only optimistic
+savepoint update with readback, not a reconstruction of the physical
+table. Clearing the lookup leaves stored values intact. Numeric type
+migration requires clearing an installed lookup first; source name/SQL
+repair after unrelated rename remains separate.
+
+Native configurations persist under their own version identity (a removed
+and recreated property cannot revive a previous DAO Property object).
+Named read access uses the same bounded property collection as the
+original metadata; general DAO lookup property authoring is not claimed.
+The actual native source/key editor and Value List have tests with
+physical saved values, bad configurations/missing sources refused,
+clearing/recreation, and a real table field designer save followed by
+closing/reopening the project and observing the bound caption.

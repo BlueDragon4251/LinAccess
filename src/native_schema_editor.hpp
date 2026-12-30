@@ -40,4 +40,7 @@ void changeNativeDecimalFieldShape(QSqlDatabase database,const QString& table,co
 // Atomically replace one native table record rule and its message.
 void updateNativeTableValidation(QSqlDatabase database,const QString& table,const QString& rule,const QString& message);
 void updateNativeFieldProperties(QSqlDatabase database,const QString& table,const QString& field,const QMap<QString,VbaValue>& properties);
+// Desktop authoring: a validated lookup for an existing owned scalar field.
+// Absent configuration clears the lookup without editing any stored value.
+void updateNativeFieldLookup(QSqlDatabase database,const QString& table,const QString& field,const std::optional<QJsonObject>& configuration);
 }

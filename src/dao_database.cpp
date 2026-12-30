@@ -14,6 +14,7 @@
 #include "access_autonumber.hpp"
 #include "access_index_metadata.hpp"
 #include "access_field_presentation.hpp"
+#include "native_table_lookup.hpp"
 #include "access_table_import.hpp"
 #include "vba_qt_value.hpp"
 #include "access_query.hpp"
@@ -575,7 +576,7 @@ QString closedNativeTableDefault(const QString& source,int fieldType) {
     if(stored.metaType().id()==QMetaType::Double||stored.metaType().id()==QMetaType::Float)return QString::number(stored.toDouble(),'g',17);
     return QString::number(stored.toLongLong());
 }
-struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{},sourceDefaultAbsent{},sourceDefaultAbsentCounter{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType;std::optional<int> provenQuerySize;bool provenQueryOrigin{};std::optional<QJsonObject> sourcePresentation; };
+struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{},sourceDefaultAbsent{},sourceDefaultAbsentCounter{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType;std::optional<int> provenQuerySize;bool provenQueryOrigin{};std::optional<QJsonObject> sourcePresentation;QString presentationIdentity; };
 using TableSchemaReader=std::function<QVector<TableSchemaColumn>()>;
 using NativeFieldSetter=std::function<TableSchemaReader(const QString&,std::string_view,const VbaValue&)>;
 std::shared_ptr<VbaObject> makeNativeFieldProperties(TableSchemaReader reader,QString field,NativeFieldSetter setter={},std::function<VbaValue(std::string_view)> intrinsic={});
@@ -730,6 +731,18 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
                             throw VbaRuntimeError(3251,"DAO: Source presentation property provenance invalid");
                         try {column.sourcePresentation=checkedAccessFieldPresentation(object.value("source_presentation"));}
                         catch(const std::exception&) {throw VbaRuntimeError(3251,"DAO: Source presentation property definition invalid");}
+                    }
+                    if(object.contains("native_lookup") || object.contains("native_lookup_id")) {
+                        const auto identity=object.value("native_lookup_id");
+                        if(origin!="DAO_NATIVE" || column.sourcePresentation || !column.nativeAttributes ||
+                           (*column.nativeAttributes&16) || (code!=2&&code!=3&&code!=4&&code!=10) ||
+                           !identity.isString()||QUuid::fromString(identity.toString()).isNull())
+                            throw VbaRuntimeError(3251,"DAO: Native lookup property provenance invalid");
+                        try {column.sourcePresentation=checkedNativeLookupPresentation(object.value("native_lookup"));}
+                        catch(const std::exception&) {throw VbaRuntimeError(3251,"DAO: Native lookup definition invalid");}
+                        if(column.sourcePresentation->value("rowsourcetype")=="Value List"&&code!=10)
+                            throw VbaRuntimeError(3251,"DAO: Native Value List requires a Text field");
+                        column.presentationIdentity=identity.toString();
                     }
                     if(object.contains("source_default_absent")) {
                         const auto value=object.value("source_default_absent");
@@ -3245,8 +3258,8 @@ public:
 };
 class OriginalPresentationProperty final : public VbaObject {
 public:
-    OriginalPresentationProperty(std::shared_ptr<NativeFieldPropertyState> state,QString key,QJsonValue observed):
-        state_(std::move(state)),key_(std::move(key)),observed_(std::move(observed)) {}
+    OriginalPresentationProperty(std::shared_ptr<NativeFieldPropertyState> state,QString key,QJsonValue observed,QString identity):
+        state_(std::move(state)),key_(std::move(key)),observed_(std::move(observed)),identity_(std::move(identity)) {}
     std::string_view className() const override {return "Property";}
     bool isNativeType(std::string_view type) const override {return type=="dao.property";}
     bool hasScalarDefault() const override {return true;}
@@ -3254,7 +3267,7 @@ public:
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         if(!args.empty())throw VbaRuntimeError(450,"DAO: Property takes no arguments");
         const auto field=state_->column();
-        if(!field.sourcePresentation || field.sourcePresentation->value(key_)!=observed_)
+        if(!field.sourcePresentation || field.sourcePresentation->value(key_)!=observed_ || field.presentationIdentity!=identity_)
             throw VbaRuntimeError(3420,"DAO: Source presentation property no longer matches");
         const auto key=lower(name);
         if(key=="name")return VbaValue::string(accessFieldPresentationNames().value(key_).toStdString());
@@ -3273,7 +3286,7 @@ public:
         throw VbaRuntimeError(383,"DAO: Original presentation property is readonly");
     }
 private:
-    std::shared_ptr<NativeFieldPropertyState> state_;QString key_;QJsonValue observed_;
+    std::shared_ptr<NativeFieldPropertyState> state_;QString key_;QJsonValue observed_;QString identity_;
 };
 class NativeFieldProperties final : public VbaObject {
 public:
@@ -3284,10 +3297,10 @@ public:
         (void)state_->column();const auto key=lower(name);if(key=="refresh" && args.empty()) return {};if(key=="count") throw VbaRuntimeError(3251,"DAO: Complete Field.Properties catalog is not implemented");
         if(key=="item" || key=="delete") {if(args.size()!=1) throw VbaRuntimeError(450,"DAO: Properties lookup/delete takes one name");const auto scalar=scalarVbaValue(args[0]);if(scalar.kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"DAO: Null property name");if(scalar.kind!=VbaValue::Kind::Text) throw VbaRuntimeError(3251,"DAO: Property ordinal catalog is not implemented");const auto requested=QString::fromStdString(scalar.text).toCaseFolded();if(accessFieldPresentationNames().contains(requested)) {
             const auto field=state_->column();
-            if(!field.sourcePresentation)throw VbaRuntimeError(3251,"DAO: Original presentation property not proven");
+            if(!field.sourcePresentation)throw VbaRuntimeError(field.nativeAttributes?3270:3251,"DAO: Presentation property unavailable");
             if(!field.sourcePresentation->contains(requested))throw VbaRuntimeError(3270,"DAO: Property not found");
             if(key=="delete")throw VbaRuntimeError(383,"DAO: Original presentation property is readonly");
-            return VbaValue::reference(std::make_shared<OriginalPresentationProperty>(state_,requested,field.sourcePresentation->value(requested)));
+            return VbaValue::reference(std::make_shared<OriginalPresentationProperty>(state_,requested,field.sourcePresentation->value(requested),field.presentationIdentity));
         }if(nativeIntrinsicFieldProperties().contains(requested)) {if(!state_->intrinsic) throw VbaRuntimeError(3251,"DAO: Intrinsic field property context unavailable");(void)state_->intrinsic(requested.toStdString());if(key=="delete") throw VbaRuntimeError(383,"DAO: Built-in field properties cannot be deleted");return VbaValue::reference(std::make_shared<NativeIntrinsicFieldProperty>(state_,requested));}const auto property=nativeTextPropertyKey(requested);if(!state_->value(property)) throw VbaRuntimeError(3270,"DAO: Property not found");if(key=="delete") {state_->store(property,VbaValue{});return {};}auto value=std::make_shared<NativeFieldProperty>(state_,property);value->bindIdentity();return VbaValue::reference(value);}
         if(key=="append") {if(args.size()!=1 || args[0].kind!=VbaValue::Kind::Object) throw VbaRuntimeError(450,"DAO: Properties.Append requires a created Property");const auto property=std::dynamic_pointer_cast<DetachedTextProperty>(args[0].object);if(!property || property->attached_) throw VbaRuntimeError(3219,"DAO: Created unattached text Property required");if(state_->value(property->key_)) throw VbaRuntimeError(3367,"DAO: Property already exists");auto attached=std::make_shared<NativeFieldProperty>(state_,property->key_);state_->store(property->key_,VbaValue::string(property->value_.toStdString()));property->attached_=attached;try {attached->bindIdentity();}catch(...) {throw DaoStoredSchemaChange("DAO: Property stored; metadata reload failed, reopen the project");}return {};}
         throw VbaRuntimeError(3251,"DAO: Field.Properties operation is not implemented");
@@ -5689,7 +5702,7 @@ TableSchemaReader updateNativeFieldPropertiesImpl(QSqlDatabase db,const QString&
         field.designerDecimalShape_=shapes.value(column.name.toCaseFolded());
     }
     const QMap<int,QString> numericTypes{{1,"BOOLEAN"},{2,"INTEGER1"},{3,"INTEGER2"},{4,"INTEGER4"},{5,"CURRENCY_REAL"},{6,"SINGLE_REAL"},{7,"REAL"}};
-    if(evaluated.contains("datatype")) {if(column.scalarDefaultSource)throw VbaRuntimeError(3251,"DAO: Clear the calculated default before changing the field type");if(evaluated.size()!=1 || !numericTypes.contains(column.sourceType)) throw VbaRuntimeError(3251,"DAO: Numeric type conversion must be a separate native numeric field operation");const int type=static_cast<int>(coerceVbaModuleValue(evaluated.value("datatype"),"long").asNumber());if(!numericTypes.contains(type)) throw VbaRuntimeError(3251,"DAO: Numeric target type unsupported");field.type_=type;}
+    if(evaluated.contains("datatype")) {if(column.sourcePresentation)throw VbaRuntimeError(3251,"DAO: Remove the native lookup before changing the field type");if(column.scalarDefaultSource)throw VbaRuntimeError(3251,"DAO: Clear the calculated default before changing the field type");if(evaluated.size()!=1 || !numericTypes.contains(column.sourceType)) throw VbaRuntimeError(3251,"DAO: Numeric type conversion must be a separate native numeric field operation");const int type=static_cast<int>(coerceVbaModuleValue(evaluated.value("datatype"),"long").asNumber());if(!numericTypes.contains(type)) throw VbaRuntimeError(3251,"DAO: Numeric target type unsupported");field.type_=type;}
     const auto lossless=[&](const QVariant& value) {if(value.isNull()) return;const auto type=value.metaType().id();if(type!=QMetaType::Int && type!=QMetaType::LongLong && type!=QMetaType::Double && type!=QMetaType::Float && type!=QMetaType::Bool) throw VbaRuntimeError(3251,"DAO: Non-numeric value/default prevents numeric type conversion");const auto converted=sqlFieldValue(fromSql(value),numericTypes.value(field.type_));if(std::bit_cast<quint64>(value.toDouble())!=std::bit_cast<quint64>(converted.toDouble())) throw VbaRuntimeError(3251,"DAO: Numeric type conversion would change a value or default");};
     if(column.hasDefault) field.default_=nativeStoredFieldDefault(column);
     for(auto it=evaluated.cbegin();it!=evaluated.cend();++it) {
@@ -6440,6 +6453,47 @@ QMap<QString,QPair<int,int>> nativeTableDecimalTypes(QSqlDatabase db,const QStri
 }
 QSet<QString> nativeFieldValidationStrictNulls(QSqlDatabase db,const QString& table) {
     QSet<QString> strict;for(const auto& column:readTableSchemaColumns(db,table))if(column.validationStrictNull)strict.insert(column.name.toCaseFolded());return strict;
+}
+void updateNativeFieldLookup(QSqlDatabase db,const QString& requestedTable,const QString& requestedField,const std::optional<QJsonObject>& configuration) {
+    const auto workspace=workspaceState(db);workspace->check();
+    if(!connectionUpdatable(db))throw VbaRuntimeError(3027,"DAO: Database is read-only");
+    QString table;for(const auto& name:nativeTableNames(db))if(name.compare(requestedTable,Qt::CaseInsensitive)==0){if(!table.isEmpty())throw VbaRuntimeError(3251,"DAO: Lookup table ambiguous");table=name;}
+    if(table.isEmpty())throw VbaRuntimeError(3265,"DAO: Lookup table unavailable");
+    const auto version=nativeSchemaVersion(db),generation=workspace->tableGenerations.value(table.toCaseFolded());
+    std::optional<TableSchemaColumn> selected;
+    for(const auto& column:readTableSchemaColumns(db,table))if(column.name.compare(requestedField,Qt::CaseInsensitive)==0){if(selected)throw VbaRuntimeError(3251,"DAO: Lookup field ambiguous");selected=column;}
+    if(!selected)throw VbaRuntimeError(3265,"DAO: Lookup field unavailable");
+    if(!selected->nativeAttributes || (*selected->nativeAttributes&16) || (selected->sourceType!=2&&selected->sourceType!=3&&selected->sourceType!=4&&selected->sourceType!=10))
+        throw VbaRuntimeError(383,"DAO: Lookup authoring requires an owned non-generated Text or Integer field");
+    if(configuration){
+        try{(void)checkedNativeLookupPresentation(*configuration);}catch(const std::exception&){throw VbaRuntimeError(3251,"DAO: Lookup configuration is unsupported");}
+        if(!nativeTableLookup(db,*configuration,selected->type))throw VbaRuntimeError(3251,"DAO: Lookup source or configuration is unsupported");
+    }
+    if(selected->sourcePresentation==configuration)return;
+    const auto identity=configuration?QUuid::createUuid().toString(QUuid::WithoutBraces):QString{};
+    QSqlQuery query(db);const auto savepoint="la_lookup_"+QUuid::createUuid().toString(QUuid::Id128);
+    if(!query.exec("SAVEPOINT "+savepoint))queryFailure(query);
+    bool complete=false;const auto rollback=qScopeGuard([&]{if(!complete){query.exec("ROLLBACK TO "+savepoint);query.exec("RELEASE "+savepoint);}});
+    if(version!=nativeSchemaVersion(db)||generation!=workspace->tableGenerations.value(table.toCaseFolded()))throw VbaRuntimeError(3420,"DAO: Lookup field changed before update");
+    query.prepare("SELECT definition FROM main._la_table_schema WHERE table_name=? COLLATE NOCASE");query.addBindValue(table);
+    if(!query.exec()||!query.next())throw VbaRuntimeError(3251,"DAO: Native lookup metadata unavailable");
+    const auto previous=query.value(0);if(query.next())throw VbaRuntimeError(3251,"DAO: Native lookup metadata ambiguous");query.finish();
+    auto fields=QJsonDocument::fromJson(previous.toByteArray()).array();bool found=false;
+    for(int i=0;i<fields.size();++i){auto object=fields[i].toObject();if(object.value("name").toString()!=selected->name)continue;
+        if(found||object.value("source_origin")!="DAO_NATIVE")throw VbaRuntimeError(3251,"DAO: Lookup metadata is not an owned field");
+        if(configuration){object.insert("native_lookup",*configuration);object.insert("native_lookup_id",identity);}
+        else {object.remove("native_lookup");object.remove("native_lookup_id");}
+        fields[i]=object;found=true;
+    }
+    if(!found)throw VbaRuntimeError(3420,"DAO: Lookup field metadata missing");
+    query.prepare("UPDATE main._la_table_schema SET definition=? WHERE table_name=? COLLATE NOCASE AND definition=?");
+    query.addBindValue(QJsonDocument(fields).toJson(QJsonDocument::Compact));query.addBindValue(table);query.addBindValue(previous);
+    if(!query.exec()||query.numRowsAffected()!=1)throw VbaRuntimeError(3197,"DAO: Lookup metadata changed during update");
+    bool checked=false;for(const auto& column:readTableSchemaColumns(db,table))if(column.name==selected->name){
+        if(checked||column.sourcePresentation!=configuration||column.presentationIdentity!=identity)throw VbaRuntimeError(3251,"DAO: Lookup readback mismatch");checked=true;
+    }
+    if(!checked)throw VbaRuntimeError(3420,"DAO: Lookup field unavailable after update");
+    if(!query.exec("RELEASE "+savepoint))queryFailure(query);complete=true;
 }
 QMap<QString,NativeFieldDisplayProperties> nativeTableFieldDisplayProperties(QSqlDatabase db,const QString& requested) {
     workspaceState(db)->check();QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(requested,Qt::CaseInsensitive)==0) {table=name;break;}if(table.isEmpty()) return {};QMap<QString,NativeFieldDisplayProperties> result;for(const auto& field:readTableSchemaColumns(db,table)) if(field.nativeAttributes || field.sourceDisplayProven) result.insert(field.name.toCaseFolded(),{field.caption,field.description,field.nativeAttributes.has_value(),field.format,field.sourcePresentation});return result;

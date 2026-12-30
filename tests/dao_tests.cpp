@@ -3953,6 +3953,50 @@ void testNativeFieldDisplayProperties() {
     field=table->member("Fields",{VbaValue::string("StoredName")}).object;field->assign("Size",VbaValue::longInteger(30));field->assign("Name",VbaValue::string("RenamedField"));table->assign("Name",VbaValue::string("RenamedDisplayRows"));const auto display=linaccess::nativeTableFieldDisplayProperties(db,"RenamedDisplayRows");assert(display.value("renamedfield").caption==QString("VBA Kopf") && display.value("renamedfield").description==QString("VBA Hinweis") && display.value("renamedfield").format==QString("0.0"));
 }
 
+void testNativeLookupAuthoring() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-lookup-authoring");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);
+    const auto execute=[&](const char* statement){dao->member("Execute",{VbaValue::string(statement)});};
+    execute("CREATE TABLE LookupOptions (ID LONG NOT NULL CONSTRAINT OptionPK PRIMARY KEY, Label TEXT(40))");
+    execute("CREATE TABLE LookupRows (ID LONG NOT NULL CONSTRAINT RowPK PRIMARY KEY, Choice LONG, Category TEXT(20), Data LONGBINARY)");
+    execute("INSERT INTO LookupOptions VALUES (10,'Alpha')");execute("INSERT INTO LookupOptions VALUES (20,'Beta')");
+    execute("INSERT INTO LookupRows (ID,Choice,Category) VALUES (1,10,'Red')");
+    const auto config=[](const QString& sourceType,const QString& source,int count,const QString& widths,bool limit){
+        QJsonObject result{{"displaycontrol",111},{"rowsourcetype",sourceType},{"rowsource",source},{"boundcolumn",1},{"columncount",count},{"columnheads",false},{"limittolist",limit}};
+        if(!widths.isEmpty())result.insert("columnwidths",widths);return result;
+    };
+    const auto lookup=config("Table/Query","SELECT ID,Label FROM LookupOptions ORDER BY ID",2,"0;1440",true);
+    const auto valueList=config("Value List","Red;Blue",1,{},false);
+    updateNativeFieldLookup(db,"LookupRows","Choice",lookup);updateNativeFieldLookup(db,"LookupRows","Category",valueList);
+    const auto metadata=nativeTableFieldDisplayProperties(db,"LookupRows");
+    assert(metadata.value("choice").nativeOwned&&metadata.value("choice").sourcePresentation==lookup&&metadata.value("category").sourcePresentation==valueList);
+    auto table=dao->member("TableDefs",{VbaValue::string("LookupRows")}).object;
+    auto field=table->member("Fields",{VbaValue::string("Choice")}).object;
+    auto property=field->member("Properties",{VbaValue::string("RowSource")}).object;
+    assert(property->scalarValue().asText()==lookup.value("rowsource").toString().toStdString());
+    const auto refuse=[](const auto& operation,int expected){int error=0;try{operation();}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+    refuse([&]{property->assign("Value",VbaValue::string("SELECT 1"));},383);
+    auto bogus=lookup;bogus.insert("rowsource","SELECT ID,Label FROM MissingLookup");
+    refuse([&]{updateNativeFieldLookup(db,"LookupRows","Choice",bogus);},3078);
+    bogus=lookup;bogus.insert("boundcolumn",2);
+    refuse([&]{updateNativeFieldLookup(db,"LookupRows","Choice",bogus);},3251);
+    refuse([&]{updateNativeFieldLookup(db,"LookupRows","Data",lookup);},383);
+    refuse([&]{changeNativeNumericFieldType(db,"LookupRows","Choice",7);},3251);
+    assert(nativeTableFieldDisplayProperties(db,"LookupRows").value("choice").sourcePresentation==lookup);
+    AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);model.setTable("LookupRows");assert(model.select());
+    const auto index=model.index(0,model.fieldIndex("Choice"));const auto choices=model.lookupChoices(index);assert(choices&&choices->choices.size()==2&&index.data().toString()=="Alpha");
+    const auto beta=choices->choices[1];assert(model.commitLookupChoice(index,beta.key,beta.witness)&&index.data().toString()=="Beta"&&model.submitTransactionally());
+    const auto category=model.index(0,model.fieldIndex("Category"));
+    assert(model.lookupChoices(category)->allowFreeText&&model.commitLookupText(category,"Green")&&model.submitTransactionally());
+    QSqlQuery physical(db);assert(physical.exec("SELECT Choice,Category FROM LookupRows")&&physical.next()&&physical.value(0).toInt()==20&&physical.value(1).toString()=="Green");physical.finish();
+    updateNativeFieldLookup(db,"LookupRows","Choice",{});refuse([&]{property->scalarValue();},3420);
+    updateNativeFieldLookup(db,"LookupRows","Choice",lookup);refuse([&]{property->scalarValue();},3420);
+    assert(model.select()&&model.index(0,model.fieldIndex("Choice")).data().toString()=="Beta");
+    updateNativeFieldLookup(db,"LookupRows","Choice",{});assert(model.select()&&!model.lookupChoices(model.index(0,model.fieldIndex("Choice"))));
+    assert(physical.exec("SELECT Choice,Category FROM LookupRows")&&physical.next()&&physical.value(0).toInt()==20&&physical.value(1).toString()=="Green");physical.finish();
+}
+
 void testNativeDateIndexSeek() {
     using linaccess::VbaValue;auto db=QSqlDatabase::addDatabase("QSQLITE","dao-native-date-index-seek");db.setDatabaseName(":memory:");assert(db.open());auto database=linaccess::makeDaoDatabase(db);auto table=database->member("CreateTableDef",{VbaValue::string("SeekDates")}).object;for(const auto* name:{"Stamp","OrderValue"}) {auto field=table->member("CreateField",{VbaValue::string(name),VbaValue::integer(QString(name)=="Stamp" ? 8 : 4)}).object;field->assign("Required",VbaValue::logical(true));table->member("Fields",{}).object->member("Append",{VbaValue::reference(field)});}auto index=table->member("CreateIndex",{VbaValue::string("ByDate")}).object;for(const auto* name:{"Stamp","OrderValue"}) index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string(name)})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
     for(const auto* values:{"'2026-11-09 12:00:00',2","'2026-11-08',1","'2026-11-09 12:00:00',1"}) database->member("Execute",{VbaValue::string((QString("INSERT INTO SeekDates VALUES(")+values+")").toStdString())});auto rows=database->member("OpenRecordset",{VbaValue::string("SeekDates")}).object;rows->assign("Index",VbaValue::string("ByDate"));const auto key=linaccess::qtFieldValue("2026-11-09 12:00:00","DATETIME");rows->member("Seek",{VbaValue::string("="),key,VbaValue::integer(2)});assert(rows->item("OrderValue").asNumber()==2 && rows->item("Stamp").kind==VbaValue::Kind::Date);rows->member("Seek",{VbaValue::string("<"),key,VbaValue::integer(2)});assert(rows->item("OrderValue").asNumber()==1 && linaccess::sqlFieldValue(rows->item("Stamp"),"DATETIME").toString()=="2026-11-09 12:00:00");rows->member("Seek",{VbaValue::string(">="),linaccess::qtFieldValue("2026-11-08 23:00:00","DATETIME"),VbaValue::integer(0)});assert(rows->item("OrderValue").asNumber()==1 && linaccess::sqlFieldValue(rows->item("Stamp"),"DATETIME").toString()=="2026-11-09 12:00:00");rows->member("Seek",{VbaValue::string(">="),key});assert(rows->item("OrderValue").asNumber()==1);rows->member("Seek",{VbaValue::string("="),key});assert(rows->member("NoMatch",{}).truthy());int problem=0;try {rows->member("Seek",{VbaValue::string("="),VbaValue::string("2026-11-09"),VbaValue::integer(1)});}catch(const linaccess::VbaRuntimeError& error) {problem=error.number;}assert(problem==13);rows->member("Close",{});
@@ -6344,6 +6388,7 @@ int main(int argc, char** argv) {
     testNativeDaoArrays();
     testNativeIntrinsicFieldProperties();
     testNativeFieldDisplayProperties();
+    testNativeLookupAuthoring();
     testNativeDateIndexSeek();
     testNativeTableIndexSeek();
     testNativeIndexRename();

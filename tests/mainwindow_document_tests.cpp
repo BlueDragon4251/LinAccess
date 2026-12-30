@@ -5668,6 +5668,43 @@ static void exerciseNativeWarnings() {
     sql.clear();db.close();
 }
 
+void testNativeLookupDesigner() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());
+    {auto db=QSqlDatabase::addDatabase("QSQLITE","native-lookup-designer");db.setDatabaseName(directory.filePath("lookup.linaccess"));assert(db.open());
+    auto dao=makeDaoDatabase(db);
+    const auto execute=[&](const char* statement){dao->member("Execute",{VbaValue::string(statement)});};
+    execute("CREATE TABLE LookupGuiOptions (ID LONG NOT NULL CONSTRAINT OptionPK PRIMARY KEY, Label TEXT(20))");
+    execute("CREATE TABLE LookupGuiRows (ID LONG NOT NULL CONSTRAINT RowPK PRIMARY KEY, Choice LONG)");
+    execute("INSERT INTO LookupGuiOptions VALUES (10,'Alpha')");execute("INSERT INTO LookupGuiOptions VALUES (20,'Beta')");
+    execute("INSERT INTO LookupGuiRows VALUES (1,10)");
+    QWidget parent;bool saved=false;
+    QTimer::singleShot(0,&parent,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog);
+        auto* list=dialog->findChild<QTableWidget*>("native-field-list");assert(list);
+        auto* tabs=dialog->findChild<QTabWidget*>("native-field-editor-tabs");assert(tabs&&tabs->tabText(3)=="Nachschlagen");tabs->setCurrentIndex(3);
+        for(int row=0;row<list->rowCount();++row)if(list->item(row,0)->text()=="Choice")list->setCurrentCell(row,0);
+        auto* mode=dialog->findChild<QComboBox*>("native-field-lookup-mode");
+        auto* type=dialog->findChild<QComboBox*>("native-field-lookup-source-type");
+        auto* source=dialog->findChild<QLineEdit*>("native-field-lookup-source");
+        auto* cols=dialog->findChild<QSpinBox*>("native-field-lookup-columns");
+        auto* widths=dialog->findChild<QLineEdit*>("native-field-lookup-widths");
+        auto* limit=dialog->findChild<QCheckBox*>("native-field-lookup-limit");
+        auto* save=dialog->findChild<QPushButton*>("native-field-lookup-save");
+        assert(mode&&mode->isEnabled()&&type&&source&&cols&&widths&&limit&&save);
+        mode->setCurrentIndex(mode->findData(111));type->setCurrentIndex(type->findData("Table/Query"));
+        source->setText("SELECT ID,Label FROM LookupGuiOptions ORDER BY ID");cols->setValue(2);widths->setText("0;1440");limit->setChecked(true);assert(save->isEnabled());
+        save->click();assert(nativeTableFieldDisplayProperties(db,"LookupGuiRows").value("choice").sourcePresentation.has_value());
+        saved=true;dialog->accept();
+    });
+    editNativeFields(&parent,db,"LookupGuiRows");assert(saved);
+    db.close();}
+    QSqlDatabase::removeDatabase("native-lookup-designer");
+    {auto db=QSqlDatabase::addDatabase("QSQLITE","native-lookup-designer-reopen");db.setDatabaseName(directory.filePath("lookup.linaccess"));assert(db.open());auto dao=makeDaoDatabase(db);
+    AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);model.setTable("LookupGuiRows");assert(model.select());const auto index=model.index(0,model.fieldIndex("Choice"));assert(index.data().toString()=="Alpha"&&model.lookupChoices(index)->choices.size()==2);db.close();}
+    QSqlDatabase::removeDatabase("native-lookup-designer-reopen");
+}
+
 int main(int argc,char** argv) {
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false); app.setApplicationName("LinAccessSyntheticGuiTest"); app.setOrganizationName("LinAccessSyntheticTests");
@@ -6406,7 +6443,7 @@ int main(int argc,char** argv) {
             assert(!values.exec("UPDATE authored_defaults SET ui_currency=2.0002") && values.lastError().databaseText().contains("Währungsgrenze"));values.finish();
             phase("Currency field validation");
             QTimer::singleShot(0,dialog,[] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->button(QMessageBox::Yes)->click();});dialog->findChild<QPushButton*>("native-field-delete")->click();assert(list->rowCount()==6);
-            auto* fieldTabs=dialog->findChild<QTabWidget*>("native-field-editor-tabs");assert(fieldTabs->count()==3 && fieldTabs->isTabEnabled(2));fieldTabs->setCurrentIndex(2);
+            auto* fieldTabs=dialog->findChild<QTabWidget*>("native-field-editor-tabs");assert(fieldTabs->count()==4 && fieldTabs->isTabEnabled(2) && fieldTabs->tabText(2)=="Tabellenregel" && fieldTabs->tabText(3)=="Nachschlagen");fieldTabs->setCurrentIndex(2);
             auto* recordRule=dialog->findChild<QLineEdit*>("native-table-validation");auto* recordMessage=dialog->findChild<QLineEdit*>("native-table-validation-text");auto* saveRecord=dialog->findChild<QPushButton*>("native-table-validation-save");assert(recordRule && recordMessage && saveRecord && saveRecord->isEnabled());
             recordRule->setText("qty>sample");recordMessage->setText("Menge und Probe prüfen");saveRecord->click();
             assert(recordRule->text()=="qty>sample" && !values.exec("UPDATE authored_defaults SET qty=0") && values.lastError().databaseText().contains("Menge und Probe prüfen"));values.finish();
@@ -6725,6 +6762,7 @@ End Sub
         }
     }
 
+    testNativeLookupDesigner();phase("native lookup designer roundtrip");
     exerciseAuthoredApplication(window,db);phase("integrated authored application");
     assert(window.close()); dispose();phase("finished"); watchdog.stop();
     std::cout<<"Main window: native project/explorer opening, independent nonmodal form/report lifetime, deduplication, modal metadata, cancellation, SQL save and retained close/MsgBox passed\n";

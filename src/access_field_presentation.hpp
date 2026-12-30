@@ -1,6 +1,7 @@
 #pragma once
 #include <QJsonObject>
 #include <QMap>
+#include <QSet>
 #include <QString>
 #include <stdexcept>
 
@@ -40,4 +41,24 @@ inline QJsonObject checkedAccessFieldPresentation(const QJsonValue& value) {
     }
     return object;
 }
+// Native authoring supports the same bounded lookup shape as the native
+// editor. Unlike an observed original catalog, this is a complete declared
+// configuration of the supported subset, not arbitrary field properties.
+inline QJsonObject checkedNativeLookupPresentation(const QJsonValue& value) {
+    const auto object=checkedAccessFieldPresentation(value);
+    const QSet<QString> mandatory{"displaycontrol","rowsourcetype","rowsource","boundcolumn","columncount","columnheads","limittolist"};
+    for(const auto& key:mandatory)if(!object.contains(key))throw std::runtime_error("Native lookup configuration incomplete");
+    for(auto it=object.constBegin();it!=object.constEnd();++it)if(!mandatory.contains(it.key())&&it.key()!="columnwidths")
+        throw std::runtime_error("Native lookup configuration unsupported");
+    const auto sourceType=object.value("rowsourcetype").toString();
+    const auto count=object.value("columncount").toInt();
+    if(object.value("displaycontrol")!=111||object.value("boundcolumn")!=1||object.value("columnheads")!=false||
+       count<1||count>3||object.value("rowsource").toString().trimmed().isEmpty()||
+       (sourceType!="Table/Query"&&sourceType!="Value List")||
+       (sourceType=="Table/Query"&&!object.contains("columnwidths"))||
+       (sourceType=="Value List"&&count!=1))
+        throw std::runtime_error("Native lookup configuration unsupported");
+    return object;
+}
+
 }
