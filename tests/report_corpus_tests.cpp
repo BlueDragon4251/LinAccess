@@ -2336,7 +2336,51 @@ void verifyOriginalOpenItemSettlement(QSqlDatabase db,const QString& formName,co
         const auto tender=amount+10000;root->assignItem("gegeben",VbaValue::currency(tender));
         const auto change=root->item("Rueckgeld");assert(change.kind==VbaValue::Kind::Currency&&change.currencyUnits==amount-tender);
         auto* bar=form.findChild<QPushButton*>("access-control-BAR");assert(bar&&bar->isVisible()&&bar->isEnabled());
-        dismiss.start(1);bar->click();dismiss.stop();event=form.eventResult("control:BAR:Click");
+        // Observe the existing UI/cursor snapshot at original source
+        // checkpoints, without re-evaluating the calculated value or adding
+        // SQL/VBA calls inside the handler.
+        const auto owning=[](QWidget* widget)->AccessFormPreview* {
+            for(;widget;widget=widget->parentWidget())if(auto* doc=dynamic_cast<AccessFormPreview*>(widget))return doc;
+            return nullptr;
+        };
+        QWidget* parentValue=nullptr;AccessFormPreview* child=nullptr;
+        for(auto* widget:form.findChildren<QWidget*>()) {
+            if(widget->objectName()=="access-control-ReNrOP"&&owning(widget)==&form)parentValue=widget;
+            if(auto* doc=dynamic_cast<AccessFormPreview*>(widget);doc&&doc->documentName().compare("ufrmBon",Qt::CaseInsensitive)==0)child=doc;
+        }
+        assert(parentValue&&child);
+        QComboBox* selector=nullptr;
+        for(auto* combo:child->findChildren<QComboBox*>())if(combo->objectName()=="access-record-selector"&&owning(combo)==child)selector=combo;
+        assert(selector);
+        auto childObject=makePreviewFormObject(*child);
+        auto beforeCursor=childObject->member("Recordset",{}).object;
+        assert(!beforeCursor->member("BOF",{}).truthy()&&!beforeCursor->member("EOF",{}).truthy());
+        struct DisplayState {int index,slotCount,kind,error;bool null;};
+        QMap<int,DisplayState> display;
+        {
+            VbaDebuggerSession observer([&](const VbaDebugPause& pause){
+                if(pause.reason==VbaDebugReason::Breakpoint&&!pause.frames.empty()) {
+                    display.insert(pause.frames.back().line,{selector->currentIndex(),selector->count(),
+                        parentValue->property("la_vba_kind").toInt(),parentValue->property("la_calculation_error").toInt(),
+                        parentValue->property("la_null").toBool()});
+                }
+                return VbaDebugAction::Continue;
+            });
+            const auto source=decodeVbaSource(code).toStdString();
+            for(int line:{450,454,494,652,654,656,657,496,503,507})observer.setBreakpoint(source,line);
+            dismiss.start(1);bar->click();dismiss.stop();
+        }
+        for(int line:{450,454,494,652,654,656}) {
+            assert(display.contains(line));const auto state=display.value(line);
+            assert(state.index==1&&state.slotCount==2&&!state.null&&state.error==0&&state.kind!=static_cast<int>(VbaValue::Kind::Null));
+        }
+        for(int line:{657,496,503,507}) {
+            assert(display.contains(line));const auto state=display.value(line);
+            assert(state.index==0&&state.slotCount==1&&state.null&&state.error==0&&state.kind==static_cast<int>(VbaValue::Kind::Null));
+        }
+        auto afterCursor=childObject->member("Recordset",{}).object;
+        assert(afterCursor->member("BOF",{}).truthy()&&afterCursor->member("EOF",{}).truthy());
+        event=form.eventResult("control:BAR:Click");
         std::cerr<<"Open-item payment status="<<(event?static_cast<int>(event->status):-1)<<" error="<<(event?event->errorNumber:0)<<" line="<<(event?event->line:0)<<" dialogs="<<unexpected<<'\n';
         // The source deletes/requeries the basket before building the
         // earlier-receipt UPDATE from a control calculated from that basket.

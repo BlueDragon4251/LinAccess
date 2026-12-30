@@ -423,3 +423,18 @@ change the new independent table only. A conflicting Long/Double receipt
 does not authorize a type change. The exact Kassa customer/price/total
 temporary-table tests continue to stop at the original later settlement
 error; no complete payment parity is inferred.
+
+The original open-item diagnostic also observes the existing native
+display and cursor state through debugger checkpoints, without adding
+evaluations or SQL to the original VBA. The child still displays its
+one stored row and the parent calculated ReNrOP remains non-null after
+the first basket DELETE (450), and after the second DELETE inside
+BonLoeschen_Click (652). Immediately after that procedure's original
+child Requery (656), the child has no stored current row and the parent
+display becomes Null without a calculation error. It remains so at
+the later explicit child Requery (503) and failing UPDATE (507).
+Actual Recordset BOF/EOF are checked outside the handler: both false
+before payment and both true afterward. The original source and all
+physical rollback checks are unchanged. This establishes native timing,
+not the corresponding Access 11 timing, so it does not justify retaining
+a stale invoice identifier or editing the original business logic.
