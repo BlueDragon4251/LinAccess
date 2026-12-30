@@ -123,6 +123,8 @@ private:
     void setAdditionPolicy(bool enabled);
     void setOrderState(const QString& orderBy,bool enabled);
     void setRecordSourceState(const QString& source);
+    void setTextControlSourceState(const QString& name,const QString& source);
+    void loadBoundControl(const linaccess::AccessVisualControl& control);
     void loadRecord();
     static bool supportsControlDefault(const linaccess::AccessVisualControl& control);
     void initializeControlDefaults(bool unbound);
@@ -291,7 +293,7 @@ private:
     bool filterOn_{};
     QString orderBy_;
     bool orderByOn_{},changingOrder_{};
-    bool changingFilter_{},changingRecordSource_{};
+    bool changingFilter_{},changingRecordSource_{},changingControlSource_{};
     bool changingDataEntry_{};
     QSet<qlonglong> dataEntryRows_;
     QString dataEntryQuerySql_,dataEntryQueryTable_;

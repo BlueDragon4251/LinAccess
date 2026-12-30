@@ -2112,6 +2112,57 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
     }
 }
 
+// The original saved parking form is tested independently of its business
+// event code, with the original physical currency fields in a disposable copy.
+void verifyOriginalParkingRebind(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
+    using namespace linaccess;
+    QByteArray bytes;
+    for(const auto& item:objects) {
+        const auto artifact=item.toObject();
+        if(artifact["kind"]!="form"||artifact["name"]!="frmBonParkplatz")continue;
+        assert(bytes.isEmpty()&&artifact["sha256"]=="9dc40911eaef2b6225c7283dc1df90f196b9b252796aa28c8f871882a8d8a7c1");
+        QFile input(directory.filePath(artifact["file"].toString()));assert(input.open(QIODevice::ReadOnly));bytes=input.readAll();
+        assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1());
+    }
+    assert(!bytes.isEmpty());
+    AccessCounterSqlScope scope(db);
+    QSqlQuery q(db);
+    int sumIndex=-1,priceIndex=-1;
+    const auto physical=[&] {
+        assert(q.exec("SELECT rowid,* FROM tblBonParkplatz")&&q.next());
+        if(sumIndex<0) {sumIndex=q.record().indexOf("Summe");priceIndex=q.record().indexOf("Preis");}
+        assert(sumIndex>=0&&priceIndex>=0);
+        QVariantList row;for(int i=0;i<q.record().count();++i)row.append(q.value(i));
+        assert(!q.next());q.finish();return row;
+    };
+    const auto before=physical();
+    const auto price=qtFieldValue(before[priceIndex],"CURRENCY_TICKS"),sum=qtFieldValue(before[sumIndex],"CURRENCY_TICKS");
+    assert(price.kind==VbaValue::Kind::Currency&&sum.kind==VbaValue::Kind::Currency);
+    assert(db.transaction());
+    {
+        AccessFormPreview preview("frmBonParkplatz",bytes,{},db);
+        assert(preview.hasDataSource());preview.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);
+        auto control=root->member("Controls",{VbaValue::string("Preis")}).object;
+        auto second=root->member("Controls",{VbaValue::string("Summe")}).object;
+        assert(control->member("Value",{}).kind==VbaValue::Kind::Currency&&control->member("Value",{}).currencyUnits==price.currencyUnits);
+        assert(second->member("Value",{}).currencyUnits==sum.currencyUnits);
+        control->assign("ControlSource",VbaValue::string("Summe"));
+        assert(control->member("ControlSource",{}).asText()=="Summe");
+        assert(control->member("Value",{}).kind==VbaValue::Kind::Currency&&control->member("Value",{}).currencyUnits==sum.currencyUnits);
+        assert(!preview.hasUnsavedChanges()&&physical()==before);
+        assert(sum.currencyUnits<=std::numeric_limits<std::int64_t>::max()-10000);
+        control->assign("Value",VbaValue::currency(sum.currencyUnits+10000));
+        assert(preview.hasUnsavedChanges()&&second->member("Value",{}).currencyUnits==sum.currencyUnits+10000);
+        root->assign("Dirty",VbaValue::logical(false));
+        auto expected=before;expected[sumIndex]=QVariant::fromValue<qlonglong>(sum.currencyUnits+10000);
+        assert(physical()==expected&&!preview.hasUnsavedChanges());
+        assert(preview.close());
+    }
+    assert(db.rollback()&&physical()==before);
+    std::cout<<"Original parking form: runtime currency rebind, duplicate binding sync, isolated physical write and rollback verified\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -2161,6 +2212,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     verifySyntheticCashFloat(db,formName,definition,code);assert(db.rollback()&&cashRowDigest(db)==original);
     std::cout<<"Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.\n";
     verifyOriginalBarcodeSales(db,formName,definition,code);assert(cashRowDigest(db)==original);
+    verifyOriginalParkingRebind(db,directory,objects);assert(cashRowDigest(db)==original);
     verifyOriginalCoinList(db);
     verifyOriginalCoinReport(db);
     verifyOriginalImportedTableCopy(db);

@@ -120,17 +120,34 @@ Bound OldValue, native text/combo Undo and BeforeUpdate self-change guards are
 documented in TEXT_VALUE_RUNTIME.md. Original record values persist through the
 form AfterUpdate callback; supported field conversion limits are inherited.
 
-## Form control ControlSource readback
+## Form control ControlSource readback and native TextBox rebinding
 
 The supported native TextBox, ComboBox, ListBox, OptionGroup and standalone
 CheckBox, OptionButton and ToggleButton now expose their actual saved
 `ControlSource` as a VBA String. An unbound control returns the empty string;
 no field is guessed from the control name. Group member buttons and other
-unsupported controls remain outside the scope. Property writes still require
-native rebinding and are not implemented. Reading does not evaluate expressions,
+unsupported controls remain outside the scope. Reading does not evaluate expressions,
 change a record or change the form binding. Report group levels retain their
 separate adapter. The existing native form-object test exercises VBA member
 lookup, bound and unbound values, unsupported controls and unchanged binding
 on a rejected setter.
+
+For a native TextBox on a stable clean existing record of a flat, physically
+verified writable-form source, VBA may assign ControlSource to a known direct
+field name or an expression. The same widget and record are retained. The
+field value/type, read-only calculation state, dependent calculations and
+subsequent saved edits follow the new binding. The declared saved layout is
+unchanged on reopening. Unknown fields fail before changing the binding;
+non-TextBox writes, unbinding, dirty/new rows, linked forms, read-only query
+sources and reentrant source changes remain outside the verified scope. In
+particular no Access 11 dirty-on-rebind behavior is assumed. The regression
+checks the actual VBA property assignment, typed field changes, calculation,
+nulls, error-to-field restoration, unbound-to-field binding, navigation,
+independent physical writes and unaffected other controls. The exact matched
+Access 11 Kassa handoff also exercises the original frmBonParkplatz layout
+with its original currency fields (business VBA disabled): rebind Preis to
+Summe, verify exact currency ticks and both controls, save only Summe on a
+disposable copy, compare the complete physical row and roll back. This is
+not a claim that the original parking transaction handlers have been tested.
 
 Access 2003 reference: [ControlSource Property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224120(v=office.11)).

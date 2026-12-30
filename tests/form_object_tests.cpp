@@ -25,6 +25,93 @@
 #include <cassert>
 
 namespace {
+void testRuntimeTextControlSource() {
+    auto db=QSqlDatabase::addDatabase("QSQLITE","runtime-text-controlsource");
+    db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE rebind_rows(id INTEGER PRIMARY KEY, title TEXT, quantity INTEGER, optional TEXT)"));
+    assert(query.exec("INSERT INTO rebind_rows VALUES(1,'first',12,NULL),(2,'second',34,'present')"));
+    const QByteArray form=R"FORM(Begin Form
+RecordSource ="rebind_rows"
+Begin Section
+Height =2000
+Begin TextBox
+Name ="editor"
+ControlSource ="title"
+End
+Begin TextBox
+Name ="mirror"
+ControlSource ="=Nz([editor],0)"
+Top =400
+End
+Begin TextBox
+Name ="notes"
+Top =800
+End
+Begin CommandButton
+Name ="Switch"
+OnClick ="[Event Procedure]"
+Top =1200
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(
+Sub Switch_Click()
+Me.Controls("editor").ControlSource = "[quantity]"
+End Sub
+)VBA";
+    AccessFormPreview preview("rebind form",form,code,db);preview.show();
+    QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto control=root->member("Controls",{linaccess::VbaValue::string("editor")}).object;
+    auto* editor=preview.findChild<QLineEdit*>("access-control-editor");
+    auto* mirror=preview.findChild<QLineEdit*>("access-control-mirror");
+    auto* notes=preview.findChild<QLineEdit*>("access-control-notes");
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+    assert(editor&&mirror&&notes&&selector&&editor->text()=="first"&&mirror->text()=="first");
+    root->assignItem("notes",linaccess::VbaValue::string("unbound note"));
+    const auto position=selector->currentIndex();
+    preview.findChild<QPushButton*>("access-control-Switch")->click();
+    assert(control->member("ControlSource",{}).asText()=="[quantity]"&&control->member("Value",{}).asNumber()==12);
+    assert(editor->text()=="12"&&mirror->text()=="12"&&!editor->isReadOnly()&&!preview.hasUnsavedChanges());
+    assert(selector->currentIndex()==position&&notes->text()=="unbound note");
+    control->assign("Value",linaccess::VbaValue::longInteger(19));
+    assert(preview.hasUnsavedChanges());
+    int error=0;try{control->assign("ControlSource",linaccess::VbaValue::string("title"));}catch(const linaccess::VbaRuntimeError& e){error=e.number;}
+    assert(error==3251&&control->member("ControlSource",{}).asText()=="[quantity]"&&control->member("Value",{}).asNumber()==19);
+    root->assign("Dirty",linaccess::VbaValue::logical(false));
+    assert(query.exec("SELECT title,quantity,optional FROM rebind_rows WHERE id=1")&&query.next());
+    assert(query.value(0).toString()=="first"&&query.value(1).toInt()==19&&query.value(2).isNull());query.finish();
+    control->assign("ControlSource",linaccess::VbaValue::string("= [quantity] + 1"));
+    assert(control->member("Value",{}).asNumber()==20&&editor->text()=="20"&&mirror->text()=="20"&&editor->isReadOnly()&&!preview.hasUnsavedChanges());
+    error=0;try{control->assign("Value",linaccess::VbaValue::longInteger(99));}catch(const linaccess::VbaRuntimeError& e){error=e.number;}assert(error!=0);
+    control->assign("ControlSource",linaccess::VbaValue::string("optional"));
+    assert(control->member("Value",{}).kind==linaccess::VbaValue::Kind::Null&&editor->text().isEmpty()&&!editor->isReadOnly()&&!preview.hasUnsavedChanges());
+    selector->setCurrentIndex(2);
+    assert(control->member("Value",{}).asText()=="present"&&editor->text()=="present");
+    control->assign("ControlSource",linaccess::VbaValue::string("title"));
+    assert(control->member("Value",{}).asText()=="second"&&mirror->text()=="second");
+    error=0;try{control->assign("ControlSource",linaccess::VbaValue::string("unknown_field"));}catch(const linaccess::VbaRuntimeError& e){error=e.number;}
+    assert(error==3265&&control->member("ControlSource",{}).asText()=="title"&&editor->text()=="second");
+    control->assign("Value",linaccess::VbaValue::string("new second"));root->assign("Dirty",linaccess::VbaValue::logical(false));
+    assert(query.exec("SELECT title,quantity,optional FROM rebind_rows WHERE id=2")&&query.next());assert(query.value(0).toString()=="new second"&&query.value(1).toInt()==34&&query.value(2).toString()=="present");query.finish();
+    assert(!preview.hasUnsavedChanges()&&notes->text()=="unbound note");
+    control->assign("ControlSource",linaccess::VbaValue::string("=1/0"));
+    assert(control->member("Value",{}).kind==linaccess::VbaValue::Kind::Error&&editor->isReadOnly());
+    control->assign("ControlSource",linaccess::VbaValue::string("title"));
+    assert(control->member("Value",{}).asText()=="new second"&&editor->text()=="new second"&&!editor->isReadOnly());
+    auto unbound=root->member("Controls",{linaccess::VbaValue::string("notes")}).object;
+    unbound->assign("ControlSource",linaccess::VbaValue::string("optional"));
+    assert(unbound->member("Value",{}).asText()=="present"&&notes->text()=="present"&&!preview.hasUnsavedChanges());
+    unbound->assign("Value",linaccess::VbaValue::string("bound note"));
+    root->assign("Dirty",linaccess::VbaValue::logical(false));
+    assert(query.exec("SELECT title,quantity,optional FROM rebind_rows WHERE id=2")&&query.next());assert(query.value(0).toString()=="new second"&&query.value(1).toInt()==34&&query.value(2).toString()=="bound note");query.finish();
+    assert(preview.close());
+    AccessFormPreview reopened("rebind form",form,code,db);
+    assert(makePreviewFormObject(reopened)->member("Controls",{linaccess::VbaValue::string("editor")}).object->member("ControlSource",{}).asText()=="title");
+    assert(reopened.close());
+}
 void testNativeTableDefaults() {
     auto db=QSqlDatabase::addDatabase("QSQLITE","form-table-defaults"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery sql(db); assert(sql.exec("CREATE TABLE defaults_rows(id INTEGER PRIMARY KEY AUTOINCREMENT,qty INTEGER DEFAULT 7,label TEXT DEFAULT 'table value',flag BOOLEAN DEFAULT 0)"));
@@ -267,6 +354,7 @@ End Sub
 }
 
 void testFormObjects() {
+    testRuntimeTextControlSource();
     testNativeTableDefaults();
     testNativeStatusMeter();
     testNativeFilePicker();
@@ -358,7 +446,10 @@ End Sub
     const auto ctlCollection=makePreviewFormObject(first)->member("Controls",{}).object;
     assert(ctlCollection->member("Item",{linaccess::VbaValue::string("Summary")}).object->member("ControlSource",{}).asText().empty());
     int controlSourceError=0;try{(void)ctlCollection->member("Item",{linaccess::VbaValue::string("Scan")}).object->member("ControlSource",{});}catch(const linaccess::VbaRuntimeError& error){controlSourceError=error.number;}assert(controlSourceError==438);
-    controlSourceError=0;try{control->assign("ControlSource",linaccess::VbaValue::string("id"));}catch(const linaccess::VbaRuntimeError& error){controlSourceError=error.number;}assert(controlSourceError==438&&control->member("ControlSource",{}).asText()=="name");
+    control->assign("ControlSource",linaccess::VbaValue::string("id"));
+    assert(control->member("ControlSource",{}).asText()=="id"&&control->member("Value",{}).asNumber()==1);
+    control->assign("ControlSource",linaccess::VbaValue::string("name"));
+    assert(control->member("ControlSource",{}).asText()=="name"&&control->member("Value",{}).asText()=="changed");
     control->assign("Visible",linaccess::VbaValue::logical(false));
     assert(!control->member("Visible",{}).boolean);
     control->assign("Visible",linaccess::VbaValue::logical(true));

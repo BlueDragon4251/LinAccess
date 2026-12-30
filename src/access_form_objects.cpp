@@ -666,6 +666,15 @@ public:
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="controlsource") {
+            const QPointer<QWidget> initial(widget);
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null ControlSource");
+            const auto requested=text(linaccess::coerceVbaModuleValue(scalar,"string").asText());
+            auto& current=checked();
+            if(control()!=initial.data())throw linaccess::VbaRuntimeError(3420,"Control changed during source evaluation");
+            current.setTextControlSourceState(name_,requested);return;
+        }
         if(key=="optionvalue") {
             const auto groupName=widget->property("la_option_group_name").toString();
             if(groupName.isEmpty()||!qobject_cast<QAbstractButton*>(widget))throw linaccess::VbaRuntimeError(438,"OptionValue requires a grouped option");

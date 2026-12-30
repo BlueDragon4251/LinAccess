@@ -4156,6 +4156,81 @@ void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const 
     filterEditor_->setText(filter_); filterToggle_->setChecked(filterOn_);
 }
 
+void AccessFormPreview::loadBoundControl(const linaccess::AccessVisualControl& control) {
+    if (control.controlSource.isEmpty() || (control.type=="ListBox" && control.multiSelect)) return;
+    auto* widget=controls_.value(control.name.toCaseFolded()).data();
+    if(!widget)return;
+    clearDefaultError(widget);
+    formattedControlValues_.remove(control.name.toCaseFolded());widget->setProperty("la_format_error",0);
+    const int index = columnIndex(control.controlSource,dataColumns_);
+    const int row = currentRecordIndex_-1;
+    QVariant value;
+    if (row >= 0 && row < recordRows_.size() && index >= 0) value = recordRows_[row][index];
+    else if(currentRecordIndex_==0 && directTable_ && dataSourceAvailable_ && layout_.allowAdditions && index>=0) value=tableLiteralDefaults_.value(dataColumns_[index].toCaseFolded());
+    auto type = index >= 0 ? dataTypes_.value(dataColumns_[index].toCaseFolded()) : QString{};
+    if (type.isEmpty() && value.isValid()) {
+        const auto id = value.metaType().id();
+        if (id == QMetaType::LongLong || id == QMetaType::Int) type = "INTEGER";
+        else if (id == QMetaType::Double) type = "REAL";
+        else if (id == QMetaType::Bool) type = "BOOLEAN";
+        else type = "TEXT";
+    }
+    widget->setProperty("la_sql_type",type);
+    widget->setProperty("la_sql_field",index>=0 ? dataColumns_[index] : QString{});
+    setText(widget,linaccess::qtFieldText(value,type),value.isNull()); widget->setProperty("la_null",value.isNull());
+    if(control.type=="TextBox" && (!control.format.isEmpty() || widget->property("la_format_owned_value").toBool())) displayFormattedControl(widget,control.name,linaccess::qtFieldValue(value,type),linaccess::qtFieldText(value,type));
+    widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
+}
+
+void AccessFormPreview::setTextControlSourceState(const QString& name,const QString& requested) {
+    using linaccess::VbaRuntimeError;
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form)throw VbaRuntimeError(438,"Form ControlSource required");
+    auto* widget=qobject_cast<QLineEdit*>(controls_.value(name.toCaseFolded()).data());
+    auto definition=std::find_if(layout_.controls.begin(),layout_.controls.end(),[&](const auto& item){return item.name.compare(name,Qt::CaseInsensitive)==0;});
+    if(!widget||definition==layout_.controls.end()||definition->type!="TextBox"||definition->optionGroupIndex>=0)
+        throw VbaRuntimeError(438,"Native TextBox ControlSource required");
+    if(closed_||openCancelled_||!db_.isOpen())throw VbaRuntimeError(3420,"Form source is unavailable");
+    if(requested==definition->controlSource)return;
+    const auto candidate=requested.trimmed();
+    if(candidate.isEmpty()||candidate.size()>32768||!candidate.isValidUtf16()||candidate.contains(QChar::Null))
+        throw VbaRuntimeError(3251,"Unbound or invalid ControlSource assignment is not supported");
+    const auto old=definition->controlSource.trimmed();
+    // This scope changes the binding of one control in a stable existing
+    // record. The behavior of discarding/saving a dirty row on rebinding is
+    // not inferred; neither linked masters nor new records are substituted.
+    if(!directTable_||!dataSourceAvailable_||currentRecordIndex_<=0||currentRecordIndex_>recordRows_.size()
+       ||formRecordsetDeletedOrdinal_||formRecordsetEditor_||linkedSubform_||!subforms_.isEmpty()||layout_.dataEntry
+       ||dirty_||insertionStarted_||!recordFieldEdits_.isEmpty()||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()
+       ||saving_||loading_||navigating_||closing_||recordCommandRunning_||changingRecordSource_||changingControlSource_
+       ||!validatingControl_.isEmpty()||!calculatingControls_.isEmpty())
+        throw VbaRuntimeError(3251,"Runtime ControlSource requires a stable clean existing record");
+    if(!old.isEmpty()&&!old.startsWith('=')&&columnIndex(old,dataColumns_)<0)
+        throw VbaRuntimeError(3265,"Previous ControlSource field is unavailable");
+    if(!candidate.startsWith('=')&&columnIndex(candidate,dataColumns_)<0)
+        throw VbaRuntimeError(3265,"ControlSource field is unavailable");
+    if(candidate.startsWith('=')&&candidate.mid(1).trimmed().isEmpty())
+        throw VbaRuntimeError(5,"ControlSource expression is empty");
+    checkPhysicalRecordSource();
+    QScopedValueRollback<bool> changing(changingControlSource_,true);
+    const auto canonical=definition->name;
+    {
+        QScopedValueRollback<bool> loading(loading_,true);
+        const QSignalBlocker blocked(widget);
+        definition->controlSource=candidate;
+        calculatedValues_.remove(canonical.toCaseFolded());
+        formattedControlValues_.remove(canonical.toCaseFolded());
+        editOriginals_.remove(canonical);
+        widget->setProperty("la_calculation_error",0);
+        widget->setProperty("la_error_number",0);
+        widget->setProperty("la_format_owned_value",!definition->format.isEmpty());
+        loadBoundControl(*definition);
+        applyControlStates();
+    }
+    const QPointer<QWidget> guarded(widget);
+    refreshCalculatedControls();
+    if(guarded&&!closed_&&!openCancelled_)rememberControlEdit(guarded);
+}
+
 void AccessFormPreview::loadRecord() {
     if(currentRecordIndex_>=0)formRecordsetDeletedOrdinal_.reset();
     clearRecordSelection(); bufferedTextControls_.clear(); dirtyTextControlEpisodes_.clear(); recordFieldEdits_.clear();
@@ -4165,31 +4240,7 @@ void AccessFormPreview::loadRecord() {
         catch(const linaccess::VbaRuntimeError& error) {dataSourceAvailable_=false;dataSourceErrorNumber_=error.number;tableLiteralDefaults_.clear();if(status_) status_->setText("Tabellenstandardwerte nicht verfügbar ("+QString::number(error.number)+")");}
     }
     QScopedValueRollback<bool> loading(loading_,true);
-    for (const auto& control : layout_.controls) {
-        if (control.controlSource.isEmpty() || (control.type=="ListBox" && control.multiSelect)) continue;
-        auto* widget = controls_.value(control.name.toCaseFolded()).data();
-        if (!widget) continue;
-        clearDefaultError(widget);
-        formattedControlValues_.remove(control.name.toCaseFolded());widget->setProperty("la_format_error",0);
-        const int index = columnIndex(control.controlSource,dataColumns_);
-        const int row = currentRecordIndex_-1;
-        QVariant value;
-        if (row >= 0 && row < recordRows_.size() && index >= 0) value = recordRows_[row][index];
-        else if(currentRecordIndex_==0 && directTable_ && dataSourceAvailable_ && layout_.allowAdditions && index>=0) value=tableLiteralDefaults_.value(dataColumns_[index].toCaseFolded());
-        auto type = index >= 0 ? dataTypes_.value(dataColumns_[index].toCaseFolded()) : QString{};
-        if (type.isEmpty() && value.isValid()) {
-            const auto id = value.metaType().id();
-            if (id == QMetaType::LongLong || id == QMetaType::Int) type = "INTEGER";
-            else if (id == QMetaType::Double) type = "REAL";
-            else if (id == QMetaType::Bool) type = "BOOLEAN";
-            else type = "TEXT";
-        }
-        widget->setProperty("la_sql_type",type);
-        widget->setProperty("la_sql_field",index>=0 ? dataColumns_[index] : QString{});
-        setText(widget,linaccess::qtFieldText(value,type),value.isNull()); widget->setProperty("la_null",value.isNull());
-        if(control.type=="TextBox" && (!control.format.isEmpty() || widget->property("la_format_owned_value").toBool())) displayFormattedControl(widget,control.name,linaccess::qtFieldValue(value,type),linaccess::qtFieldText(value,type));
-        widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
-    }
+    for (const auto& control : layout_.controls) loadBoundControl(control);
     for(auto it=reportRunningValues_.cbegin();it!=reportRunningValues_.cend();++it) {
         const int row=currentRecordIndex_-1;
         if(row<0 || row>=it.value().size()) continue;
