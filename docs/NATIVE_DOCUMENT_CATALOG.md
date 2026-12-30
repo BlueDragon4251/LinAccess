@@ -115,7 +115,7 @@ The exact-commit Linux matrix is still the acceptance gate.
 
 ### Saved native form entry options
 
-The native form designer's **Dateneingabe und Bearbeitung** editor stores
+The native form designer's **Dateneingabe, Bearbeitung und Navigation** editor stores
 versioned user-facing AllowEdits, AllowAdditions, AllowDeletions and DataEntry
 properties and supports undo/redo and reopening. Existing forms without these
 settings retain the previous defaults; saved query sources are read-only by default.
@@ -480,3 +480,19 @@ header/footer/group section geometry and complete Access report designer
 semantics remain outside this bounded detail-field editor.
 
 Explicit Locked on a proven linked Subform opens a read-only linked snapshot, preserving saved design permissions. See [the scoped control-state contract](CONTROL_STATE_RUNTIME.md#explicit-locked-on-a-linked-subform). Dynamic lock changes and missing original child sources remain unsupported.
+
+
+### Saved form navigation appearance
+
+The same native form-options dialog now authors NavigationButtons and
+ScrollBars in real form designs. Its two new settings participate in
+the existing designer undo/redo, save, reopen, cancel and Restore Defaults
+workflow. A nondefault chrome setting uses version 4 with an explicit
+recordset_type (0 or 2), Boolean navigation_buttons and integer scroll_bars
+(0–3). Versions 1–3 retain their prior meaning and default navigation
+visible, both scrollbar axes permitted. Default chrome continues to
+serialize through the existing version 2 or 3 format.
+The generated native form layout contains the actual Access properties;
+opening the saved form applies them without modifying the source data.
+This is scoped to the Form view, not complete Access design or datasheet
+chrome equivalence.

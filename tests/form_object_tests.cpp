@@ -547,6 +547,23 @@ End
     auto reopenedRoot=makePreviewFormObject(reopened);assert(!reopenedRoot->member("NavigationButtons",{}).truthy()&&reopenedRoot->member("ScrollBars",{}).asNumber()==0);assert(reopened.close());
     const QByteArray defaults="Begin Form\nBegin Section\nHeight =1000\nEnd\nEnd\n";
     const auto parsed=parseAccessFormLayout(QString::fromUtf8(defaults));assert(parsed.navigationButtons&&parsed.scrollBars==3);
+    const auto older=QJsonObject{{"version",1},{"allow_edits",true},{"allow_additions",false},{"allow_deletions",false},{"data_entry",false}};
+    const auto fromV1=nativeFormOptions(older,true);
+    assert(fromV1.navigationButtons&&fromV1.scrollBars==3&&fromV1.definition().value("version")==2);
+    auto v2=fromV1.definition();assert(nativeFormOptions(v2,true).definition()==v2);
+    auto snapshot=fromV1;snapshot.recordsetType=2;const auto v3=snapshot.definition();
+    assert(v3.value("version")==3&&nativeFormOptions(v3,true).definition()==v3);
+    snapshot.navigationButtons=false;snapshot.scrollBars=2;const auto v4=snapshot.definition();
+    assert(v4.value("version")==4&&nativeFormOptions(v4,true).definition()==v4);
+    auto noSnapshot=snapshot;noSnapshot.recordsetType=0;assert(nativeFormOptions(noSnapshot.definition(),true).recordsetType==0);
+    for(const auto& [key,value]:QList<QPair<QString,QJsonValue>>{{"navigation_buttons",QJsonValue(0)},{"scroll_bars",QJsonValue(4)},{"scroll_bars",QJsonValue(1.5)},{"recordset_type",QJsonValue(1)}}) {
+        auto invalid=v4;invalid.insert(key,value);int reason=0;
+        try{(void)nativeFormOptions(invalid,true);}catch(const VbaRuntimeError& error){reason=error.number;}assert(reason==5);
+    }
+    const auto packet=nativeStoredForm("Authored navigation chrome",{{"table","NavRows"},{"fields",QJsonArray{"ID","Label"}},{"form_options",v4}},db);
+    AccessFormPreview authored(packet.name,packet.layout,packet.code,db);
+    auto authoredRoot=makePreviewFormObject(authored);assert(!authoredRoot->member("NavigationButtons",{}).truthy()&&authoredRoot->member("ScrollBars",{}).asNumber()==2&&authoredRoot->member("RecordsetType",{}).asNumber()==2);
+    assert(authored.close());
 }
 
 void testNativeControlTips() {

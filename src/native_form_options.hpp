@@ -8,27 +8,37 @@ struct NativeFormOptions {
     bool edits{}, additions{}, deletions{}, dataEntry{}, keyPreview{};
     int cycle{};
     int recordsetType{};
+    bool navigationButtons{true};
+    int scrollBars{3};
     QJsonObject definition() const {
-        QJsonObject result{{"version",recordsetType==0?2:3},{"allow_edits",edits},{"allow_additions",additions},
+        const bool customChrome=!navigationButtons||scrollBars!=3;
+        QJsonObject result{{"version",customChrome?4:recordsetType==0?2:3},{"allow_edits",edits},{"allow_additions",additions},
                 {"allow_deletions",deletions},{"data_entry",dataEntry},{"key_preview",keyPreview},{"cycle",cycle}};
-        if(recordsetType!=0) result.insert("recordset_type",recordsetType);
+        if(recordsetType!=0||customChrome) result.insert("recordset_type",recordsetType);
+        if(customChrome) {result.insert("navigation_buttons",navigationButtons);result.insert("scroll_bars",scrollBars);}
         return result;
     }
 };
 inline NativeFormOptions nativeFormOptions(const QJsonValue& value,bool writableTable) {
     if(value.isUndefined()) return {writableTable,writableTable,writableTable,false};
     const auto body=value.toObject();
-    const bool old=body.value("version")==QJsonValue(1), current=body.value("version")==QJsonValue(2), snapshot=body.value("version")==QJsonValue(3);
-    if(!value.isObject() || (!old && !current && !snapshot) || body.size()!=(old?5:snapshot?8:7)
+    const bool old=body.value("version")==QJsonValue(1), current=body.value("version")==QJsonValue(2), snapshot=body.value("version")==QJsonValue(3), chrome=body.value("version")==QJsonValue(4);
+    const auto scroll=body.value("scroll_bars");
+    if(!value.isObject() || (!old && !current && !snapshot && !chrome) || body.size()!=(old?5:chrome?10:snapshot?8:7)
         || !body.value("allow_edits").isBool() || !body.value("allow_additions").isBool()
         || !body.value("allow_deletions").isBool() || !body.value("data_entry").isBool()
-        || ((current || snapshot) && (!body.value("key_preview").isBool() || (body.value("cycle")!=QJsonValue(0) && body.value("cycle")!=QJsonValue(1))))
-        || (snapshot && body.value("recordset_type")!=QJsonValue(2)))
+        || (!old && (!body.value("key_preview").isBool() || (body.value("cycle")!=QJsonValue(0) && body.value("cycle")!=QJsonValue(1))))
+        || (snapshot && body.value("recordset_type")!=QJsonValue(2))
+        || (chrome && (!body.value("navigation_buttons").isBool()
+            || (scroll!=QJsonValue(0)&&scroll!=QJsonValue(1)&&scroll!=QJsonValue(2)&&scroll!=QJsonValue(3))
+            || (body.value("recordset_type")!=QJsonValue(0)&&body.value("recordset_type")!=QJsonValue(2)))))
         throw VbaRuntimeError(5,"Ungültige gespeicherte Formular-Eingabeeinstellungen.");
     return {body.value("allow_edits").toBool(),body.value("allow_additions").toBool(),
-            body.value("allow_deletions").toBool(),body.value("data_entry").toBool(),body.value("key_preview").toBool(),body.value("cycle").toInt(),snapshot?2:0};
+            body.value("allow_deletions").toBool(),body.value("data_entry").toBool(),body.value("key_preview").toBool(),body.value("cycle").toInt(),snapshot?2:chrome?body.value("recordset_type").toInt():0,
+            chrome?body.value("navigation_buttons").toBool():true,chrome?scroll.toInt():3};
 }
 inline void validateNativeFormOptions(const NativeFormOptions& options,bool writableTable,const NativeSourceView& view,bool writableQuery=false,bool fullQueryWrites=false,bool completeProjection=false,bool entryStartViewProven=false) {
+    if(options.scrollBars<0||options.scrollBars>3)throw VbaRuntimeError(5,"Ungültige Formular-Scrollleisten.");
     if(options.recordsetType==2 && options.dataEntry) throw VbaRuntimeError(3251,"Snapshot-Formulare unterstützen keine reine Dateneingabe.");
     if(!writableTable && (options.edits || options.additions || options.deletions || options.dataEntry)) {
         if(!writableQuery || (view.filterOn && !completeProjection) || (!fullQueryWrites && (!options.edits || options.additions || options.deletions || options.dataEntry)))
@@ -44,6 +54,8 @@ inline QStringList nativeFormOptionProperties(const NativeFormOptions& options) 
             "    DataEntry ="+QString::number(options.dataEntry?-1:0),
             "    KeyPreview ="+QString::number(options.keyPreview?-1:0),
             "    Cycle ="+QString::number(options.cycle),
-            "    RecordsetType ="+QString::number(options.recordsetType)};
+            "    RecordsetType ="+QString::number(options.recordsetType),
+            "    NavigationButtons ="+QString::number(options.navigationButtons?-1:0),
+            "    ScrollBars ="+QString::number(options.scrollBars)};
 }
 }
