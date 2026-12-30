@@ -22,3 +22,22 @@ outer REAL parameter binding. That optimization now stays outside action
 expressions; only the affected parameter scope repeated and passed in0.18s.
 No new CTest ID;
 F014/F055/F067/F068 open, fixed456/386/70 unchanged.
+
+## Whole explicit CCur assignments into exact Currency fields
+
+The existing checked direct UPDATE and INSERT VALUES routes now also give
+a proven physical CURRENCY_TICKS destination to a whole outer CCur(...)
+conversion. The original source must be that complete call and the compiled
+root must be the matching native CCur or typed CCur callback with an inferred
+Currency result; only that root's representation is changed to exact ticks.
+The same storage-validation path consumes those ticks. Nested or composite
+expressions, REAL/text destinations, standalone query projections and
+INSERT SELECT projection inference retain their existing contracts.
+No implicit text-to-Currency rule or Currency parameter binding is changed.
+
+The native checks cover positive/negative signed tick extremes from invariant
+and Austrian decimal text, explicit CCur of stored Text, a saved text-parameter
+action and typed Boolean input, round-to-even, invalid Null/text, overflow,
+mixed REAL target rollback and TEMP shadow refusal. A REAL target still refuses
+a value beyond its verified representation without partially writing other
+fields. This does not claim Windows Access 11 regional coercion parity.

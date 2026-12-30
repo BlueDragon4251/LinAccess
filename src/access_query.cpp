@@ -3112,13 +3112,38 @@ static QString currencyParameterHeader(const AccessQueryPlan& plan) {
     for(const auto& parameter:plan.parameters) declarations.append(renderJetTokens({{Token::Identifier,parameter.name}})+' '+parameter.type);
     return declarations.isEmpty()?QString{}:"PARAMETERS "+declarations.join(',')+"; ";
 }
-static QString currencyActionExpression(QSqlDatabase db,const AccessQueryPlan& plan,const QVector<Token>& code,const QMap<QString,QString>& fields={},QString* inputKind=nullptr) {
+static bool wholeNamedCall(const QVector<Token>& code,const QString& function) {
+    if(code.size()<4||code.front().kind!=Token::Word||code.front().value.compare(function,Qt::CaseInsensitive)!=0||
+       !symbol(code[1],"(")||!symbol(code.back(),")"))return false;
+    int depth=0;
+    for(qsizetype at=1;at<code.size();++at) {
+        if(symbol(code[at],"("))++depth;
+        else if(symbol(code[at],")")) {if(--depth==0)return at==code.size()-1;if(depth<0)return false;}
+    }
+    return false;
+}
+static QString currencyActionExpression(QSqlDatabase db,const AccessQueryPlan& plan,const QVector<Token>& code,const QMap<QString,QString>& fields={},QString* inputKind=nullptr,const QString& targetType={}) {
     const auto expression=compileCurrencyQuery(currencyParameterHeader(plan)+"SELECT "+renderJetTokens(code)+" AS [__la_currency_expr]",fields,nativeVbaSqlFunctionResultTypes(db),true);
     if(inputKind) *inputKind=expression.resultTypes.value(0);
     const auto compiled=expression.sql;
     const QString prefix="SELECT ",suffix=" AS "+identifier("__la_currency_expr");
     if(!compiled.startsWith(prefix) || !compiled.endsWith(suffix)) throw VbaRuntimeError(3251,"Typed action expression shape unsupported");
-    return compiled.mid(prefix.size(),compiled.size()-prefix.size()-suffix.size());
+    auto value=compiled.mid(prefix.size(),compiled.size()-prefix.size()-suffix.size());
+    // Direct VALUES/SET assignment to a proven exact Currency column is an
+    // exact result consumer, just like explicit exact Currency arithmetic.
+    // Accept only a whole, original CCur call and its corresponding compiled
+    // root callback. Do not rewrite inner conversions, arbitrary expressions
+    // or a REAL/text target; their existing result contracts are unchanged.
+    if(inputKind&&targetType=="CURRENCY_TICKS"&&*inputKind=="CURRENCY_REAL"&&wholeNamedCall(code,"CCur")) {
+        const auto generated=tokenize(value,true);
+        const auto raw=QString("linaccess_jet_ccur"),typed=QString("linaccess_jet_ccur_typed");
+        const auto function=wholeNamedCall(generated,raw)?raw:wholeNamedCall(generated,typed)?typed:QString{};
+        if(!function.isEmpty()&&value.startsWith(function,Qt::CaseInsensitive)) {
+            value.replace(0,function.size(),function==raw?"linaccess_jet_ccur_exact":"linaccess_jet_ccur_exact_typed");
+            *inputKind="CURRENCY_TICKS";
+        }
+    }
+    return value;
 }
 
 static void requireMainActionTable(QSqlDatabase db,const QString& table) {
@@ -3231,7 +3256,7 @@ static QString checkedInsertSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
     if(!closed || pos!=tokens.size() || expressions.size()!=columns.size()) return plan.sql;
     QStringList targets,values;
     for(qsizetype i=0;i<columns.size();++i) {
-        targets.append(identifier(columns[i]));QString inputKind;auto value=currencyActionExpression(db,plan,expressions[i],{},&inputKind);
+        targets.append(identifier(columns[i]));QString inputKind;auto value=currencyActionExpression(db,plan,expressions[i],{},&inputKind,types.value(columns[i].toCaseFolded()));
         value=checkedSqlStorageValue(types.value(columns[i].toCaseFolded()),value,inputKind,decimalShapes.value(columns[i].toCaseFolded()));
         values.append(value);
     }
@@ -3338,7 +3363,7 @@ static QString checkedUpdateSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
     const auto expression=[&](const QVector<Token>& code) {QString kind;const auto value=currencyActionExpression(db,plan,code,fields,&kind);if(kind=="DECIMAL_EXACT") throw VbaRuntimeError(3251,"Decimal action criteria require explicit Boolean conversion");return value;};
     QStringList set;
     for(const auto& assignment:assignments) {
-        QString inputKind;auto value=currencyActionExpression(db,plan,assignment.expression,fields,&inputKind);
+        QString inputKind;auto value=currencyActionExpression(db,plan,assignment.expression,fields,&inputKind,assignment.targetType);
         value=checkedSqlStorageValue(assignment.targetType,value,inputKind,decimalShapes.value(assignment.column.toCaseFolded()));
         set.append(identifier(assignment.column)+'='+value);
     }

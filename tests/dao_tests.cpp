@@ -6420,6 +6420,50 @@ void testImportedQueryOverlay() {
     assert(importedQuerySourceRevision(db,"OriginalQuery")==baseline);
     assert(q.exec("SELECT COUNT(*),SUM(value) FROM records")&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==17);q.finish();
 }
+void testRootCurrencyAssignmentExact() {
+    using namespace linaccess;
+    const QLocale previous;
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","exact-root-currency-assignment");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);QSqlQuery q(db);
+    const auto run=[&](const QString& sql){dao->member("Execute",{VbaValue::string(sql.toStdString()),VbaValue::integer(128)});};
+    const auto error=[&](const QString& sql,int wanted){int found=0;try{run(sql);}catch(const VbaRuntimeError& failure){found=failure.number;}assert(found==wanted);};
+    const auto maximum=std::numeric_limits<qlonglong>::max(),minimum=std::numeric_limits<qlonglong>::min();
+    assert(q.exec("CREATE TABLE ExactRoot(ID INTEGER4 PRIMARY KEY, Amount CURRENCY_TICKS, Legacy CURRENCY_REAL, RawText TEXT)"));
+    const QString insert="INSERT INTO ExactRoot(ID,Amount,Legacy,RawText) VALUES(1,CCur('922337203685477.5807'),CCur('7,5'),'7,5')";
+    const auto plan=compileAccessQuery(insert);
+    const auto action=accessActionSql(db,plan);
+    assert(action.contains("linaccess_jet_ccur_exact")&&action.contains("CURRENCY_TICKS','CURRENCY_TICKS"));
+    assert(action.contains("CURRENCY_REAL','CURRENCY_REAL"));
+    run(insert);
+    run("INSERT INTO ExactRoot(ID,Amount,Legacy,RawText) VALUES(2,CCur('-922337203685477,5808'),CCur('-7,5'),'922337203685477,5807')");
+    const auto money=[&](int id,qlonglong value){assert(q.prepare("SELECT Amount FROM ExactRoot WHERE ID=?"));q.addBindValue(id);assert(q.exec()&&q.next()&&q.value(0).toLongLong()==value&&q.value(0).metaType().id()==QMetaType::LongLong&&!q.next());q.finish();};
+    money(1,maximum);money(2,minimum);
+    run("UPDATE ExactRoot SET Amount=CCur(RawText) WHERE ID=2");money(2,maximum);
+    auto parameter=dao->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS p TEXT(40); UPDATE ExactRoot SET Amount=CCur(p) WHERE ID=1")}).object;
+    parameter->member("Parameters",{VbaValue::string("p")}).object->assign("Value",VbaValue::string("-922337203685477,5808"));
+    parameter->member("Execute",{});assert(parameter->member("RecordsAffected",{}).asNumber()==1);money(1,minimum);
+    // Type-proven CCur(Date/Boolean etc.) uses the exact typed callback.
+    run("UPDATE ExactRoot SET Amount=CCur(CBool(True)) WHERE ID=2");money(2,-10000);
+    run("UPDATE ExactRoot SET Amount=CCur('1,23455') WHERE ID=2");money(2,12346);
+    error("UPDATE ExactRoot SET Amount=CCur('922337203685477,5808') WHERE ID=2",6);money(2,12346);
+    error("UPDATE ExactRoot SET Amount=CCur(Null) WHERE ID=2",94);money(2,12346);
+    error("UPDATE ExactRoot SET Amount=CCur('7,5,0') WHERE ID=2",13);money(2,12346);
+    // A REAL consumer still refuses values whose exact representation
+    // cannot cross that transport, rolling back a simultaneous tick update.
+    error("UPDATE ExactRoot SET Amount=CCur('22,5'),Legacy=CCur('922337203685477,5807') WHERE ID=2",3251);money(2,12346);
+    assert(q.exec("SELECT Legacy FROM ExactRoot WHERE ID=2")&&q.next()&&q.value(0).toDouble()==-7.5);q.finish();
+    // Do not reclassify a nested CCur or a text/non-exact destination.
+    const auto nested=accessActionSql(db,compileAccessQuery("UPDATE ExactRoot SET Amount=CDbl(CCur('7,5')) WHERE ID=2"));
+    assert(!nested.contains("linaccess_jet_ccur_exact"));
+    const auto text=accessActionSql(db,compileAccessQuery("UPDATE ExactRoot SET RawText=CCur('7,5') WHERE ID=1"));
+    assert(!text.contains("linaccess_jet_ccur_exact"));
+    assert(q.exec("CREATE TEMP TABLE ExactRoot(ID INTEGER4,Amount CURRENCY_TICKS)"));
+    error("UPDATE ExactRoot SET Amount=CCur('7,5')",3251);
+    assert(q.exec("DROP TABLE temp.ExactRoot"));q.finish();money(1,minimum);money(2,12346);
+    QLocale::setDefault(previous);
+}
+
 void testLocalizedExplicitSqlCasts() {
     using namespace linaccess;
     const QLocale previous;
@@ -6456,7 +6500,7 @@ void testLocalizedExplicitSqlCasts() {
     assert(q.exec("SELECT Amount FROM LocaleCurrencyTarget WHERE ID=1")&&q.next()&&q.value(0).toLongLong()==75000);q.finish();
     // A standalone CCur still uses the established bounded REAL channel.
     // The existing exact Currency arithmetic route must retain every tick.
-    error("UPDATE LocaleCurrencyTarget SET Amount=CCur('922337203685477,5807') WHERE ID=1",3251,true);
+    error("SELECT CCur('922337203685477,5807')",3251);
     run("UPDATE LocaleCurrencyTarget SET Amount=CCur('0,0') WHERE ID=1");
     auto money=rows("SELECT Amount+CCur('922337203685477,5807') AS ExactMoney FROM LocaleCurrencyTarget");
     assert(money->item("ExactMoney").kind==VbaValue::Kind::Currency&&money->item("ExactMoney").currencyUnits==std::numeric_limits<std::int64_t>::max());money->member("Close",{});
@@ -6949,6 +6993,7 @@ int main(int argc, char** argv) {
     testImportedComputedScalarMakeTableTypes();
     testImportedGroupedMakeTableOrigins();
     testLocalizedExplicitSqlCasts();
+    testRootCurrencyAssignmentExact();
     testImportedQueryOverlay();
     testProjectErrorContexts();
     testNativeDaoArrays();
