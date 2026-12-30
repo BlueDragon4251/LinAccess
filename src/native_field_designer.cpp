@@ -3,6 +3,7 @@
 #include "dao_schema_change.hpp"
 #include "native_schema_editor.hpp"
 #include "access_autonumber.hpp"
+#include "access_table_import.hpp"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -171,7 +172,9 @@ void editNativeFields(QWidget* parent,QSqlDatabase database,const QString& table
             const auto zero=property(field,"AllowZeroLength");propertyZero->setChecked(zero.kind==VbaValue::Kind::Boolean ? zero.boolean : true);propertyZero->setEnabled(eligible && (selectedType==10 || selectedType==12));
             const auto rule=property(field,"ValidationRule");propertyValidation->setText(rule.kind==VbaValue::Kind::Text ? QString::fromStdString(rule.text) : QString{});propertyValidation->setEnabled(eligible && rule.kind==VbaValue::Kind::Text && (selectedType==1 || selectedType==2 || selectedType==3 || selectedType==4 || selectedType==5 || selectedType==6 || selectedType==7 || selectedType==10 || selectedType==12 || selectedType==20 || (selectedType==8 && nativeFieldHasCanonicalDateStorage(database,tableName,selectedName->text()))));
             const auto message=property(field,"ValidationText");propertyValidationText->setText(message.kind==VbaValue::Kind::Text ? QString::fromStdString(message.text) : QString{});propertyValidationText->setEnabled(propertyValidation->isEnabled() && message.kind==VbaValue::Kind::Text);
-            if(eligible) {selectedField=std::move(field);apply->setEnabled(true);renameButton->setEnabled(true);}
+            const bool importedRename=!allNative&&selectedType>0&&selectedType!=101&&decimalProven&&!aceAttachmentTableArchive(database,tableName)&&generatedAccessColumns(database,tableName).isEmpty()&&nativeTableFieldDisplayProperties(database,tableName).contains(selectedName->text().toCaseFolded());
+            if(eligible||importedRename){selectedField=std::move(field);renameButton->setEnabled(true);}
+            apply->setEnabled(eligible);
         } catch(const std::exception& problem) {disable();error(problem);}
     };
     try {table=makeDaoDatabase(database)->member("TableDefs",{VbaValue::string(tableName.toStdString())}).object;reload();}

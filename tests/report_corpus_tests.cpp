@@ -1851,7 +1851,21 @@ void verifyOriginalImportedTableCopy(QSqlDatabase db) {
     assert(staleCode==3420);
     assert(renameDef->member("Fields",{VbaValue::string("ISTGeld")}).object->member("Type",{}).asNumber()==5);
     assert(renameDef->member("Indexes",{}).object->member("Count",{}).asNumber()==1);
-    staleFields.reset();renameDef.reset();
+    const auto copiedDeclaration=QJsonDocument::fromJson(meta(afterName)).array();
+    auto oldFields=renameDef->member("Fields",{}).object;
+    auto moneyField=oldFields->member("Item",{VbaValue::string("ISTGeld")}).object;
+    int duplicateField=0;try{moneyField->assign("Name",VbaValue::string("SOLLGeld"));}catch(const VbaRuntimeError& error){duplicateField=error.number;}
+    assert(duplicateField==3191);
+    moneyField->assign("Name",VbaValue::string("ISTGeld Kopie"));
+    assert(moneyField->member("Name",{}).asText()=="ISTGeld Kopie"&&moneyField->member("Type",{}).asNumber()==5);
+    int oldFieldCode=0;try{(void)oldFields->member("Count",{});}catch(const VbaRuntimeError& error){oldFieldCode=error.number;}assert(oldFieldCode==3420);
+    auto expectedDeclarations=copiedDeclaration;int renamedFields=0;
+    for(int i=0;i<expectedDeclarations.size();++i){auto field=expectedDeclarations[i].toObject();if(field.value("name").toString()=="ISTGeld"){field.insert("name","ISTGeld Kopie");expectedDeclarations[i]=field;++renamedFields;}}
+    assert(renamedFields==1&&QJsonDocument::fromJson(meta(afterName)).array()==expectedDeclarations);
+    assert(q.exec("SELECT COUNT(*),SUM([ISTGeld Kopie]) FROM [LA imported after rename]")&&q.next()&&q.value(0).toLongLong()==original.first&&q.value(1).toLongLong()==original.second);q.finish();
+    assert(meta(source)==originalMeta&&totals(source)==original);
+    std::cout<<"Original Kassa imported field rename: one changed field name, 27 declarations, seven rows and exact Currency preserved; source unchanged\n";
+    moneyField.reset();oldFields.reset();staleFields.reset();renameDef.reset();
     independentDb->member("TableDefs",{}).object->member("Delete",{VbaValue::string(afterName.toStdString())});
     assert(!db.tables().contains(afterName)&&totals(source)==original&&meta(source)==originalMeta);
     std::cout<<"Original Kassa imported table rename: exact 27 field declarations, index, 7 rows and Currency preserved; old field handle invalidated; source unchanged\n";

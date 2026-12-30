@@ -61,3 +61,11 @@ unresolved expressions. Rename refreshes and temporarily removes only the
 tracked view catalogue inside the same schema savepoint, then reconstructs
 it from unchanged saved SQL. Main and unowned temporary views are not
 dropped; failure rolls back the view catalogue and its connection registry.
+
+Ordinary field rename is also available for proven fields of a standalone
+non-counter imported table through DAO Field.Name and the existing field
+editor. Exact before/after DDL, the full typed values, original declaration
+properties and updated verified index column names are checked. The same
+managed-query-view reconstruction protects unrelated unresolved Access views.
+Other imported field property changes remain outside this bounded operation;
+relations, generated counters, unproven fields and custom triggers are refused.
