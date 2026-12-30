@@ -1246,23 +1246,38 @@ void adaptTypedNumericPredicates(QVector<Token>& tokens,qsizetype start,const QV
         }
     }
 }
-void preserveQualifiedProjectionNames(QVector<Token>& tokens,qsizetype start) {
+void preserveQualifiedProjectionNames(QVector<Token>& tokens,qsizetype start,bool allowCollisions) {
     const auto word=[&](qsizetype i,const char* value) {
         return i<tokens.size() && tokens[i].kind==Token::Word && tokens[i].value.compare(value,Qt::CaseInsensitive)==0;
     };
+    const auto name=[](const Token& token) { return token.kind==Token::Word || token.kind==Token::Identifier; };
     if (!word(start,"SELECT")) return;
     qsizetype first=start+1;
+    allowCollisions &= !word(first,"DISTINCTROW");
     if (word(first,"DISTINCT") || word(first,"DISTINCTROW") || word(first,"ALL")) ++first;
     if (word(first,"TOP")){first+=2;if(word(first,"PERCENT"))++first;}
-    QVector<QPair<qsizetype,QString>> aliases;
+    struct Label {qsizetype end;QString label,owner;};
+    QVector<Label> aliases;
+    QSet<QString> otherLabels;
+    bool unknownLabel=false;
     int depth=0;
     const auto projection=[&](qsizetype end) {
-        const auto name=[](const Token& token) { return token.kind==Token::Word || token.kind==Token::Identifier; };
-        if (end-first!=3 && end-first!=5) return;
-        for (auto i=first;i<end;++i) {
-            if ((i-first)%2==0 ? !name(tokens[i]) : !symbol(tokens[i],".")) return;
+        const auto qualified=[&] {
+            if(end-first!=3 && end-first!=5)return false;
+            for(auto i=first;i<end;++i)if((i-first)%2==0 ? !name(tokens[i]) : !symbol(tokens[i],"."))return false;
+            return true;
+        };
+        if(qualified()) {
+            const auto field=tokens[end-1].value;
+            // A two-part qualified field can acquire a checked Access label.
+            // Three-part logical origins and identifiers containing a dot
+            // retain the established last-component behavior.
+            const auto owner=end-first==3&&!tokens[first].value.contains('.')&&!field.contains('.')?tokens[first].value:QString{};
+            aliases.append({end,field,owner});return;
         }
-        aliases.append({end,tokens[end-1].value});
+        if(end-first==1&&name(tokens[first]))otherLabels.insert(tokens[first].value.toCaseFolded());
+        else if(end-first>=3&&word(end-2,"AS")&&name(tokens[end-1]))otherLabels.insert(tokens[end-1].value.toCaseFolded());
+        else unknownLabel=true; // wildcard, calculation or implicit alias
     };
     for (qsizetype i=first;i<=tokens.size();++i) {
         if (i==tokens.size() || (depth==0 && (word(i,"FROM") || word(i,"WHERE") || word(i,"ORDER") || word(i,"UNION") || symbol(tokens[i],";")))) {
@@ -1272,12 +1287,32 @@ void preserveQualifiedProjectionNames(QVector<Token>& tokens,qsizetype start) {
         else if (symbol(tokens[i],"(")) ++depth;
         else if (symbol(tokens[i],")")) --depth;
     }
+    // Access 2003 qualifies colliding unaliased direct fields from different
+    // sources (e.g. Left.ID and Right.ID). Only qualify a group if every
+    // participant has a known, distinct owner and all new labels are unique;
+    // explicit duplicate aliases and unknown/wildcard labels stay guarded.
+    if(allowCollisions&&!unknownLabel) {
+        QMap<QString,QVector<qsizetype>> groups;QSet<QString> occupied=otherLabels;
+        for(qsizetype i=0;i<aliases.size();++i){const auto key=aliases[i].label.toCaseFolded();groups[key].append(i);occupied.insert(key);}
+        for(auto it=groups.cbegin();it!=groups.cend();++it) {
+            if(it.value().size()<2||otherLabels.contains(it.key()))continue;
+            QSet<QString> proposed;bool valid=true;
+            for(const auto index:it.value()) {
+                const auto& alias=aliases[index];const auto candidate=(alias.owner+'.'+alias.label).toCaseFolded();
+                if(alias.owner.isEmpty()||occupied.contains(candidate)||proposed.contains(candidate)){valid=false;break;}
+                proposed.insert(candidate);
+            }
+            if(!valid)continue;
+            for(const auto index:it.value())aliases[index].label=aliases[index].owner+'.'+aliases[index].label;
+            occupied.unite(proposed);
+        }
+    }
     // Explicit labels prevent SQLite's nested RIGHT JOIN rewrite from leaking
     // private duplicate-column suffixes (e.g. id:1) through saved-query views.
     for (auto i=aliases.size();i>0;--i) {
         const auto& alias=aliases[i-1];
-        tokens.insert(alias.first,{Token::Word,"AS"});
-        tokens.insert(alias.first+1,{Token::Identifier,alias.second});
+        tokens.insert(alias.end,{Token::Word,"AS"});
+        tokens.insert(alias.end+1,{Token::Identifier,alias.label});
     }
 }
 struct TopOneCandidate { QString source; QString table; QString column; };
@@ -2618,7 +2653,7 @@ static AccessQueryPlan compileCurrencyQuery(const QString& source,const QMap<QSt
     adaptPower(tokens,pos);
     adaptConcatenation(tokens,pos);
     adaptDynamicLike(tokens,pos,parameters);
-    preserveQualifiedProjectionNames(tokens,pos);
+    preserveQualifiedProjectionNames(tokens,pos,plan.makeTable.isEmpty()&&plan.daoQueryType==0);
     const auto word = [&](qsizetype index, const char* value) {
         return index >= 0 && index < tokens.size() && tokens[index].kind == Token::Word
             && tokens[index].value.compare(value,Qt::CaseInsensitive) == 0;

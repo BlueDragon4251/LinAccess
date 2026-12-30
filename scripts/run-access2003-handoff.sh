@@ -57,7 +57,7 @@ run_exact_query_inventory() {
 import pathlib,re,sys
 for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if re.fullmatch(r'Exact Kassa query class: [a-z_0-9]+=\d+',line):print(line)
-    if line=='Exact Kassa query inventory: 100 catalog entries, 98 hash-matched Bridge SQL sources, 2 MDBTools lookup sources; original unchanged.':print(line)
+    if line in ('Exact Kassa query inventory: 100 catalog entries, 98 hash-matched Bridge SQL sources, 2 MDBTools lookup sources; original unchanged.', 'Exact original TOP 1 login: one actual ranked row, twelve qualified labels and independent values verified', 'Exact original joined invoice update: 40 ambiguous source dates, 76 affected candidate target rows; independent conflict check'):print(line)
     match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
     if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
 PY_QUERY_INVENTORY

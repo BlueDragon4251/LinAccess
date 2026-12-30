@@ -1,8 +1,10 @@
 #include "access_query.hpp"
+#include "dao_database.hpp"
 #include "jet_sql_functions.hpp"
 #include "sqlite_execution.hpp"
 #include <QCoreApplication>
 #include <QSqlQuery>
+#include <QSet>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -35,6 +37,34 @@ int main(int argc,char** argv) {
     assert(query.exec("INSERT INTO a VALUES(1,10)"));
     assert(query.exec("INSERT INTO b VALUES(1,20)"));
     assert(query.exec("INSERT INTO c VALUES(1)"));
+    {
+        // Actual Access 11 QueryDef field metadata for the matching Kassa
+        // login query qualifies all duplicate direct columns by source.
+        assert(query.exec("CREATE TABLE rank_left(id INTEGER,join_key INTEGER,score INTEGER)"));
+        assert(query.exec("CREATE TABLE rank_right(id INTEGER,join_key INTEGER,score INTEGER)"));
+        assert(query.exec("INSERT INTO rank_left VALUES(10,1,7),(11,1,7),(12,2,8)"));
+        assert(query.exec("INSERT INTO rank_right VALUES(20,1,9),(21,2,9)"));query.finish();
+        const QString sql="SELECT TOP 1 rank_left.id,rank_right.id,rank_left.score,rank_right.score FROM rank_left INNER JOIN rank_right ON rank_left.join_key=rank_right.join_key ORDER BY rank_left.score,rank_right.score DESC";
+        const auto plan=linaccess::compileAccessQuery(sql);const auto result=linaccess::executeAccessQueryPlan(db,plan,{});
+        const QStringList expected{"rank_left.id","rank_right.id","rank_left.score","rank_right.score"};
+        assert(result.columns==expected&&result.rows.size()==2);
+        QSet<int> leftIds;for(const auto& row:result.rows){leftIds.insert(row[0].toInt());assert(row[1].toInt()==20&&row[2].toInt()==7&&row[3].toInt()==9);}assert((leftIds==QSet<int>{10,11}));
+        auto database=linaccess::makeDaoDatabase(db);
+        auto rows=database->member("OpenRecordset",{linaccess::VbaValue::string(sql.toStdString()),linaccess::VbaValue::numeric(4)}).object;
+        const auto fields=rows->member("Fields",{}).object->enumerate();assert(fields.size()==4);
+        for(int i=0;i<4;++i)assert(fields[i].object->member("Name",{}).asText()==expected[i].toStdString());
+        assert(rows->member("Fields",{linaccess::VbaValue::string("rank_right.id")}).object->member("Value",{}).asNumber()==20);
+        rows->member("Close",{});
+        // A unique direct field still has its ordinary unqualified label;
+        // equal explicit aliases and repeated same-owner fields are not
+        // silently made into different source names.
+        const auto unique=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT rank_left.id,rank_right.score FROM rank_left INNER JOIN rank_right ON rank_left.join_key=rank_right.join_key"),{});
+        assert((unique.columns==QStringList{"id","score"}));
+        const auto explicitDuplicates=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT rank_left.id AS same,rank_right.id AS same FROM rank_left INNER JOIN rank_right ON rank_left.join_key=rank_right.join_key"),{});
+        assert((explicitDuplicates.columns==QStringList{"same","same"}));
+        const auto repeated=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT rank_left.id,rank_left.id FROM rank_left"),{});
+        assert((repeated.columns==QStringList{"id","id"}));
+    }
     assert(query.exec("CREATE TABLE distinct_parent(k INTEGER)"));
     assert(query.exec("CREATE TABLE distinct_child(k INTEGER)"));
     assert(query.exec("INSERT INTO distinct_parent VALUES(1),(1),(2),(2)"));

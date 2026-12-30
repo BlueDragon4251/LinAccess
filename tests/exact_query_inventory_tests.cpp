@@ -36,8 +36,31 @@ QByteArray snapshot(QSqlDatabase db,const QString& table) {
     while(q.next()) { QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);for(int j=0;j<q.record().count();++j)stream<<q.value(j);assert(stream.status()==QDataStream::Ok);hash.addData(bytes); }
     assert(!q.lastError().isValid()); return hash.result();
 }
+// The original DAO metadata labels both sets of repeated qualified fields.
+// Compare the native ranked result and DAO values with the physical journal,
+// not with a second invocation of the same saved query.
+void verifyOriginalLoginProjection(QSqlDatabase db,const AccessQueryPlan& plan,const std::shared_ptr<VbaObject>& rows) {
+    QSqlQuery q(db);
+    assert(q.exec("SELECT COUNT(*) FROM (SELECT rank() OVER(ORDER BY a.Zeitpunkt DESC,b.Zeitpunkt DESC) AS r FROM tblAnmeldeJournal a JOIN tblAnmeldeJournal b ON a.PersonalNr=b.PersonalNr WHERE a.Status='angemeldet' AND b.Status='abgemeldet') WHERE r=1")&&q.next()&&q.value(0).toInt()==1);q.finish();
+    const QStringList names{"JournalID","PersonalNr","Bediener","Zeitpunkt","Zeit","Status"};QStringList projections,expected;
+    for(const auto* owner:{"a","b"})for(const auto& name:names){projections.append(QString(owner)+"."+name);expected.append(QString(QString(owner)=="a"?"qry_tblAnmeldeJournal.":"qry_tblAbmeldeJournal.")+name);}
+    assert(q.exec("SELECT "+projections.join(',')+" FROM tblAnmeldeJournal a JOIN tblAnmeldeJournal b ON a.PersonalNr=b.PersonalNr WHERE a.Status='angemeldet' AND b.Status='abgemeldet' ORDER BY a.Zeitpunkt DESC,b.Zeitpunkt DESC LIMIT 1")&&q.next());
+    QVariantList witness;for(int i=0;i<12;++i)witness.append(q.value(i));assert(!q.next());q.finish();
+    const auto result=executeAccessQueryPlan(db,plan,{});
+    assert(result.columns==expected&&result.rows.size()==1&&result.rows[0]==witness);
+    rows->member("MoveFirst",{});const auto fields=rows->member("Fields",{}).object->enumerate();assert(fields.size()==12);
+    const QStringList types{"INTEGER4","INTEGER4","TEXT","DATETIME","TEXT","TEXT"};
+    for(int i=0;i<12;++i) {
+        const auto field=fields[i].object;assert(field->member("Name",{}).asText()==expected[i].toStdString());
+        const auto actual=field->member("Value",{}),wanted=qtFieldValue(witness[i],types[i%6]);assert(actual.kind==wanted.kind);
+        if(actual.kind==VbaValue::Kind::Number||actual.kind==VbaValue::Kind::Date)assert(actual.asNumber()==wanted.asNumber());
+        else if(actual.kind==VbaValue::Kind::Text)assert(actual.asText()==wanted.asText());
+    }
+    std::cout<<"Exact original TOP 1 login: one actual ranked row, twelve qualified labels and independent values verified\n";
+}
 // Exact-source regression baseline, allowing independent new successes.
 const QSet<QString> standaloneBaseline{
+    "qry_tbl_dzt_angemeldet",
     "~sq_cfrmDebitoren~sq_ccmboKundenSucheOP",
     "~sq_cfrmqryRechnungenSearchPrint~sq_cKunden_Search",
     "~sq_cfrmqryRechnungenSearchPrint~sq_cReNr_Search",
@@ -223,6 +246,7 @@ int main(int argc,char** argv) {
                     const auto count=rows->member("RecordCount",{}).asNumber();assert(count>=0&&(!dateCount||count==*dateCount));
                     const auto fields=rows->member("Fields",{}).object->enumerate();const auto observed=m["fields"].toArray();bool matching=observed.isEmpty()||static_cast<int>(fields.size())==observed.size();
                     if(matching&&!observed.isEmpty())for(int i=0;i<observed.size();++i)matching&=fields[i].object->member("Name",{}).asText()==observed[i].toObject()["name"].toString().toStdString();
+                    if(name=="qry_tbl_dzt_angemeldet")verifyOriginalLoginProjection(db,plan,rows);
                     rows->member("Close",{});
                     category=!matching?"projection_mismatch":dateCount?"date_witness_verified":"standalone_executed";
                 }
@@ -239,7 +263,13 @@ int main(int argc,char** argv) {
         std::cout<<"Query diagnostic: "<<name.toStdString()<<" => "<<category.toStdString()<<'\n';
     }
     assert(selects==96&&updates==2&&seen.size()==98&&fileHash(sourceFile)==expected);
-    assert(counts.value("standalone_executed")>=72&&counts.value("date_witness_verified")==5);
+    assert(counts.value("standalone_executed")>=73&&counts.value("date_witness_verified")==5);
+    // This second original query is genuinely ambiguous: date alone matches
+    // several invoice numbers. Count the conflicting date/target groups
+    // independently instead of silently assigning an arbitrary invoice.
+    assert(q.exec("SELECT COUNT(*) FROM (SELECT Datum FROM tblRechnungskopf GROUP BY Datum HAVING COUNT(DISTINCT ReNr)>1)")&&q.next()&&q.value(0).toInt()==40);q.finish();
+    assert(q.exec("WITH conflicts AS (SELECT Datum FROM tblRechnungskopf GROUP BY Datum HAVING COUNT(DISTINCT ReNr)>1) SELECT COUNT(*) FROM tblRechnungenDetails d JOIN conflicts c ON d.Datum=c.Datum")&&q.next()&&q.value(0).toInt()==76);q.finish();
+    std::cout<<"Exact original joined invoice update: 40 ambiguous source dates, 76 affected candidate target rows; independent conflict check\n";
     int categorized=0;for(auto it=counts.cbegin();it!=counts.cend();++it){categorized+=it.value();std::cout<<"Exact Kassa query class: "<<it.key().toStdString()<<"="<<it.value()<<'\n';}
     assert(categorized==98);std::cout<<"Exact Kassa query inventory: 100 catalog entries, 98 hash-matched Bridge SQL sources, 2 MDBTools lookup sources; original unchanged.\n";
 }

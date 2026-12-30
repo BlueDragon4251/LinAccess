@@ -25,3 +25,24 @@ Debian/build-ID/pinned SQLite3.54.1/four original hashes pass. GUI-free runtime 
 unchanged from fresh payment-components core1/1 (1.79 s); this label change is in
 the Qt data layer. Original-query coverage remains78/100 without Access oracle.
 No new test target or catalog ID; fixed456/384/72, F068/F080/F148 remain open.
+
+## Qualified duplicate direct projections (Access 11 original witness)
+
+The exact Kassa `qry_tbl_dzt_angemeldet` QueryDef contains two sets of six
+qualified fields. Original Access 11 DAO metadata names every repeated field
+with its original source qualifier; the former native last-component aliases
+made DAO `Fields` ambiguous. For a SELECT with known direct two-part projections
+from distinct owners, collisions now receive qualified output labels. Unique
+fields retain their normal simple labels. Explicit repeated aliases, repeated
+same-owner fields, unknown/wildcard output labels, three-part origins and
+make-table/DISTINCTROW/compound queries are not silently assigned guessed
+labels. Typed result adaptation and the hidden ranked TOP eligibility column
+retain their existing paths.
+
+The exact original query now returns its real TOP 1 row with all twelve
+qualified names matching Access 11 metadata. The test independently joins the
+physical journal, verifies the TOP rank has one row, and compares all twelve
+native result cells and DAO field values. Synthetic tied TOP 1 rows verify
+both ties and qualified DAO lookup; the old explicit duplicate-alias and
+same-owner guards remain. This is native execution with independent data
+witnesses, not a row-by-row Windows execution oracle.

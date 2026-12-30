@@ -145,3 +145,13 @@ query and a joined receipt update; no successful action is claimed. This is
 native execution and source provenance, not full row-by-row Windows parity.
 Only aggregate categories reach CI logs. The earlier legacy corpus remains
 untouched. F075, F067 and the remaining original workflow requirements are open.
+
+The subsequent qualified-projection correction resolves the logged-in operator
+TOP 1 error: the exact original DAO metadata declares twelve qualified field
+names, and the native result is now the one independently ranked actual
+journal row, with all twelve values checked. This raises the exact standalone
+baseline to 73 plus five date witnesses (78 successful queries). The joined
+invoice update is independently confirmed to have 40 date groups with multiple
+source receipt numbers, matching 76 candidate detail rows. Its ambiguous
+assignment remains unresolved pending original Access behavior; no arbitrary
+receipt number is chosen or successful action claimed.
