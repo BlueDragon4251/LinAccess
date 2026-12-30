@@ -90,9 +90,12 @@ QString canonicalDate(const QString& input, bool literalDate = false) {
 }
 QString literal(QString value) { return '\'' + value.replace('\'', "''") + '\''; }
 QString identifier(QString value) { return '"' + value.replace('"', "\"\"") + '"'; }
-QVector<Token> tokenize(const QString& sql,bool nativeIdentifiers=false,bool expandDerived=false) {
+QVector<Token> tokenize(const QString& sql,bool nativeIdentifiers=false,bool expandDerived=false,QVector<qsizetype>* offsets=nullptr) {
     QVector<Token> result;
+    if(offsets) offsets->clear();
     for (qsizetype i = 0; i < sql.size();) {
+        const auto offset=i,previous=result.size();
+        const auto track=qScopeGuard([&]{if(offsets) for(auto n=previous;n<result.size();++n) offsets->append(offset);});
         const auto ch = sql[i];
         if (ch.isSpace()) { ++i; continue; }
         if (ch == '-' && i + 1 < sql.size() && sql[i + 1] == '-') {
@@ -3146,6 +3149,69 @@ static QString currencyActionExpression(QSqlDatabase db,const AccessQueryPlan& p
     return value;
 }
 
+// Only the checked positional append consumer may promote a whole explicit
+// CCur projection. Do not change WHERE/ORDER/GROUP/DISTINCT/alias semantics,
+// nested calls, wildcard expansion, or unrelated REAL consumers. Retain the
+// exact generated SQL bytes outside the selected root function names.
+static QVector<QPair<qsizetype,qsizetype>> plainAppendProjections(const QVector<Token>& code) {
+    const auto word=[&](qsizetype i,const char* value){return i<code.size()&&code[i].kind==Token::Word&&code[i].value.compare(value,Qt::CaseInsensitive)==0;};
+    if(!word(0,"SELECT")||word(1,"DISTINCT")||word(1,"DISTINCTROW")||word(1,"ALL")||word(1,"TOP"))return {};
+    QVector<QPair<qsizetype,qsizetype>> spans;qsizetype begin=1;int depth=0;bool finished=false;
+    for(qsizetype at=1;at<=code.size();++at) {
+        const auto end=at==code.size();
+        if(!end&&symbol(code[at],"("))++depth;
+        else if(!end&&symbol(code[at],")")) {if(--depth<0)return {};}
+        if(depth)continue;
+        if(!end&&(word(at,"GROUP")||word(at,"ORDER")||word(at,"HAVING")||word(at,"UNION")||word(at,"INTERSECT")||word(at,"EXCEPT")||word(at,"LIMIT")))return {};
+        if(finished)continue;
+        const bool boundary=end||word(at,"FROM")||word(at,"WHERE")||symbol(code[at],";");
+        if(boundary||symbol(code[at],",")) {
+            if(begin==at)return {};
+            if((at==begin+1&&symbol(code[begin],"*"))||(at==begin+3&&symbol(code[begin+1],".")&&symbol(code[begin+2],"*")))return {};
+            spans.append({begin,at});begin=at+1;finished=boundary;
+        }
+    }
+    return depth==0&&finished ? spans : QVector<QPair<qsizetype,qsizetype>>{};
+}
+static QSet<qsizetype> exactAppendCurrencyRoots(const QVector<Token>& original,const AccessQueryPlan& select,
+        const QStringList& outputNames,const QStringList& targets,const QMap<QString,QString>& targetTypes,QString& sql) {
+    QSet<qsizetype> exact;
+    const auto count=targets.size();
+    if(select.resultTypes.size()!=count||outputNames.size()!=count)return exact;
+    const auto input=plainAppendProjections(original);
+    if(input.size()!=count)return exact;
+    QVector<qsizetype> offsets;
+    const auto compiled=tokenize(sql,true,false,&offsets);
+    const auto output=plainAppendProjections(compiled);
+    if(output.size()!=count||offsets.size()!=compiled.size())return exact;
+    const auto name=[](const Token& token){return token.kind==Token::Word||token.kind==Token::Identifier;};
+    const auto as=[](const Token& token){return token.kind==Token::Word&&token.value.compare("AS",Qt::CaseInsensitive)==0;};
+    const QString raw="linaccess_jet_ccur",typed="linaccess_jet_ccur_typed";
+    for(qsizetype i=count;i-->0;) {
+        if(targetTypes.value(targets[i].toCaseFolded())!="CURRENCY_TICKS"||select.resultTypes[i]!="CURRENCY_REAL")continue;
+        auto [first,last]=input[i];
+        if(last-first>=3&&as(original[last-2])&&name(original[last-1]))last-=2;
+        if(!wholeNamedCall(original.mid(first,last-first),"CCur"))continue;
+        auto [start,stop]=output[i];
+        if(stop-start<3||!as(compiled[stop-2])||!name(compiled[stop-1]))continue;
+        // SQLite can resolve same-SELECT aliases inside predicates. A promoted
+        // result must not be referenced by any other token, including another
+        // projection, a physical source name, or a duplicate alias.
+        const auto alias=compiled[stop-1].value;
+        if(alias!=outputNames[i])continue;
+        bool referenced=false;
+        for(qsizetype j=0;j<compiled.size();++j)
+            if(j!=stop-1&&name(compiled[j])&&compiled[j].value.compare(alias,Qt::CaseInsensitive)==0){referenced=true;break;}
+        if(referenced)continue;
+        const auto expression=compiled.mid(start,stop-start-2);
+        const auto function=wholeNamedCall(expression,raw)?raw:wholeNamedCall(expression,typed)?typed:QString{};
+        if(function.isEmpty()||sql.mid(offsets[start],function.size()).compare(function,Qt::CaseInsensitive)!=0)continue;
+        sql.replace(offsets[start],function.size(),function==raw?"linaccess_jet_ccur_exact":"linaccess_jet_ccur_exact_typed");
+        exact.insert(i);
+    }
+    return exact;
+}
+
 static void requireMainActionTable(QSqlDatabase db,const QString& table) {
     QSqlQuery proof(db);
     proof.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type='table' "
@@ -3223,8 +3289,11 @@ static QString checkedInsertSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
         }
         auto select=resolveCurrencyQuery(db,compileAccessQuery(currencyParameterHeader(plan)+renderJetTokens(tokens.mid(pos))));
         QVector<QString> sourceTypes;
-        if(accessQueryColumns(db,select,&sourceTypes).size()!=columns.size()) return plan.sql;
-        auto source=resolveQueryOrigins(db,select.sql).trimmed(); if(source.endsWith(';')) source.chop(1);
+        const auto outputNames=accessQueryColumns(db,select,&sourceTypes);
+        if(outputNames.size()!=columns.size()) return plan.sql;
+        auto source=select.sql;
+        const auto exactRoots=exactAppendCurrencyRoots(tokens.mid(pos),select,outputNames,columns,types,source);
+        source=resolveQueryOrigins(db,source).trimmed(); if(source.endsWith(';')) source.chop(1);
         QString cte="__la_typed_append";
         while(std::any_of(tokens.cbegin(),tokens.cend(),[&](const Token& token) { return token.value.compare(cte,Qt::CaseInsensitive)==0; })) cte+='_';
         QStringList targets,labels,values;
@@ -3232,7 +3301,8 @@ static QString checkedInsertSql(QSqlDatabase db,const AccessQueryPlan& plan,bool
             targets.append(identifier(columns[i])); const auto label=identifier("c"+QString::number(i)); labels.append(label);
             // A wildcard expands at prepare time. Keep its exact physical
             // storage, but do not treat arbitrary SQL declarations as VBA types.
-            const auto input=sourceTypes.value(i)=="CURRENCY_TICKS" ? sourceTypes[i] : select.resultTypes.value(i);
+            const auto input=exactRoots.contains(i) ? QString("CURRENCY_TICKS") :
+                sourceTypes.value(i)=="CURRENCY_TICKS" ? sourceTypes[i] : select.resultTypes.value(i);
             values.append(checkedSqlStorageValue(types.value(columns[i].toCaseFolded()),label,input,decimalShapes.value(columns[i].toCaseFolded())));
         }
         installJetSqlFunctions(db);

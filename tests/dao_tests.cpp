@@ -6461,6 +6461,32 @@ void testRootCurrencyAssignmentExact() {
     assert(q.exec("CREATE TEMP TABLE ExactRoot(ID INTEGER4,Amount CURRENCY_TICKS)"));
     error("UPDATE ExactRoot SET Amount=CCur('7,5')",3251);
     assert(q.exec("DROP TABLE temp.ExactRoot"));q.finish();money(1,minimum);money(2,12346);
+    assert(q.exec("CREATE TABLE AppendInput(ID INTEGER4, RawText TEXT, Flag BOOLEAN, Tag TEXT)"));
+    assert(q.exec("INSERT INTO AppendInput VALUES(3,'922337203685477,5807',-1,'linaccess_jet_ccur'),(4,'-922337203685477.5808',0,'a''b'),(5,'922337203685477,5808',-1,'overflow')"));q.finish();
+    const QString append="INSERT INTO ExactRoot(ID,Amount,Legacy,RawText) SELECT ID,CCur(RawText) AS Converted,CCur('2,5') AS Ordinary,Tag FROM AppendInput WHERE ID<5";
+    const auto appendSql=accessActionSql(db,compileAccessQuery(append));
+    assert(appendSql.contains("linaccess_jet_ccur_exact")&&appendSql.contains("CURRENCY_TICKS','CURRENCY_TICKS"));
+    assert(appendSql.contains("CURRENCY_REAL','CURRENCY_REAL"));
+    run(append);money(3,maximum);money(4,minimum);
+    assert(q.exec("SELECT Legacy,RawText FROM ExactRoot WHERE ID IN(3,4) ORDER BY ID")&&q.next()&&q.value(0).toDouble()==2.5&&q.value(1).toString()=="linaccess_jet_ccur"&&q.next()&&q.value(0).toDouble()==2.5&&q.value(1).toString()=="a'b"&&!q.next());q.finish();
+    run("INSERT INTO ExactRoot(ID,Amount) SELECT 6,CCur(CBool(True)) AS Converted");money(6,-10000);
+    auto appendParameter=dao->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS p TEXT(40); INSERT INTO ExactRoot(ID,Amount) SELECT 7,CCur(p)")}).object;
+    appendParameter->member("Parameters",{VbaValue::string("p")}).object->assign("Value",VbaValue::string("922337203685477,5807"));
+    appendParameter->member("Execute",{});assert(appendParameter->member("RecordsAffected",{}).asNumber()==1);money(7,maximum);
+    // Materialized multirow append is statement-atomic when a later row fails.
+    error("INSERT INTO ExactRoot(ID,Amount) SELECT ID+10,CCur(RawText) AS Converted FROM AppendInput",6);
+    assert(q.exec("SELECT COUNT(*) FROM ExactRoot WHERE ID>=13")&&q.next()&&q.value(0).toInt()==0);q.finish();
+    error("INSERT INTO ExactRoot(ID,Amount,Legacy) SELECT 8,CCur('7,5') AS ExactValue,CCur('922337203685477,5807') AS LegacyValue",3251);
+    assert(q.exec("SELECT COUNT(*) FROM ExactRoot WHERE ID=8")&&q.next()&&q.value(0).toInt()==0);q.finish();
+    const auto rootInWhere=accessActionSql(db,compileAccessQuery("INSERT INTO ExactRoot(ID,Amount) SELECT ID+20,CCur(RawText) AS Converted FROM AppendInput WHERE Converted>0"));
+    assert(!rootInWhere.contains("linaccess_jet_ccur_exact"));
+    const auto duplicate=accessActionSql(db,compileAccessQuery("INSERT INTO ExactRoot(ID,Amount,Legacy) SELECT 9,CCur('7,5') AS SameName,CCur('8,5') AS SameName"));
+    assert(!duplicate.contains("linaccess_jet_ccur_exact"));
+    const auto ordered=accessActionSql(db,compileAccessQuery("INSERT INTO ExactRoot(ID,Amount) SELECT ID+20,CCur(RawText) AS Converted FROM AppendInput ORDER BY Converted"));
+    assert(!ordered.contains("linaccess_jet_ccur_exact"));
+    const auto nestedAppend=accessActionSql(db,compileAccessQuery("INSERT INTO ExactRoot(ID,Amount) SELECT 8,CDbl(CCur('7,5')) AS Converted"));
+    assert(!nestedAppend.contains("linaccess_jet_ccur_exact"));
+    assert(q.exec("SELECT COUNT(*),SUM(ID) FROM AppendInput")&&q.next()&&q.value(0).toInt()==3&&q.value(1).toInt()==12);q.finish();
     QLocale::setDefault(previous);
 }
 

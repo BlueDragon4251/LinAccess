@@ -41,3 +41,23 @@ action and typed Boolean input, round-to-even, invalid Null/text, overflow,
 mixed REAL target rollback and TEMP shadow refusal. A REAL target still refuses
 a value beyond its verified representation without partially writing other
 fields. This does not claim Windows Access 11 regional coercion parity.
+
+## Whole explicit CCur projections in positional append queries
+
+The existing checked, materialized INSERT SELECT consumer also preserves
+the exact signed tick result of a whole CCur projection into an exact
+Currency destination. Both the original and the generated SELECT must
+have matching explicit positional projections, the generated root must
+be the corresponding checked CCur callback, and the prepared label
+must match its unique, unreferenced generated alias. Only the root
+callback name and its destination input kind change; other generated
+SQL bytes, parameters, predicates and target checks are unchanged.
+Queries involving wildcard expansion, DISTINCT, GROUP/ORDER or shared
+aliases retain the previous route. Standalone projections, nested casts
+and REAL destinations keep their own representation contracts.
+
+Regression checks exercise signed extremes from actual source rows,
+typed and parameterized conversions, mixed exact/REAL destinations,
+quoted text, unchanged source rows and statement rollback on a late
+overflow. No claim is made for every Access append shape or Windows
+regional-coercion parity.
