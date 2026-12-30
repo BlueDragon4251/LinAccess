@@ -66,7 +66,7 @@ bool AccessTableModel::rejectEdit(int number,const QString& message) {
 }
 bool AccessTableModel::reject(int number) { return rejectEdit(number,editMessage(number)); }
 bool AccessTableModel::refreshTypes() {
-    types_.clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();formats_.clear();
+    types_.clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();formats_.clear();lookupDefinitions_.clear();lookups_.clear();unavailableLookups_.clear();
     generated_.clear();nativeOwnedFields_.clear();attachmentCounts_.clear();metadataError_=0;snapshotReadOnly_=false;
     try {
         if(const auto archive=aceAttachmentTableArchive(database(),tableName())) {
@@ -87,6 +87,14 @@ bool AccessTableModel::refreshTypes() {
             if(it.value().description) descriptions_.insert(it.key(),*it.value().description);
             if(it.value().format) formats_.insert(it.key(),*it.value().format);
             if(it.value().nativeOwned) nativeOwnedFields_.insert(it.key());
+            if(it.value().sourcePresentation && it.value().sourcePresentation->value("displaycontrol")==111 &&
+               it.value().sourcePresentation->value("limittolist")==true) {
+                try {
+                    const auto lookup=nativeTableLookup(database(),*it.value().sourcePresentation,types_.value(it.key()));
+                    if(lookup) {lookupDefinitions_.insert(it.key(),*it.value().sourcePresentation);lookups_.insert(it.key(),*lookup);}
+                    else unavailableLookups_.insert(it.key());
+                } catch(const std::exception&) {unavailableLookups_.insert(it.key());}
+            }
         }
         return true;
     }
@@ -125,7 +133,7 @@ bool AccessTableModel::select() {
 }
 void AccessTableModel::clear() {
     if(saving_ || changing_) { (void)reject(2501); return; }
-    queryAliases_.clear();sourceSort_.clear();clearBlockHistory();refreshedObservations_.clear();QSqlTableModel::clear();decimalTypes_.clear();captions_.clear();descriptions_.clear(); dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear();
+    queryAliases_.clear();sourceSort_.clear();clearBlockHistory();refreshedObservations_.clear();QSqlTableModel::clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();lookupDefinitions_.clear();lookups_.clear();unavailableLookups_.clear(); dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear();
 }
 QVector<QPersistentModelIndex> AccessTableModel::rowAnchors(const QSet<int>& rows) const {
     QVector<QPersistentModelIndex> result; result.reserve(rows.size());
@@ -509,6 +517,20 @@ QVariant AccessTableModel::data(const QModelIndex& index,int role) const {
             const auto count=group->value(physicalKey);return count==0 ? QString("Keine Anhänge") : QString("%1 Anhang/Anhänge").arg(count);
         }
     }
+    if(index.isValid() && (role==Qt::DisplayRole || role==Qt::ToolTipRole)) {
+        const auto key=record().fieldName(index.column()).toCaseFolded();
+        if(const auto lookup=lookups_.constFind(key);lookup!=lookups_.cend()) {
+            const auto stored=QSqlTableModel::data(index,Qt::EditRole);
+            if(!stored.isNull()) {
+                const auto caption=lookup->caption(stored);
+                if(caption && role==Qt::DisplayRole)return *caption;
+                if(!caption && role==Qt::DisplayRole)return QString("Nicht zugeordnet (%1)").arg(stored.toString());
+                return QString("Gespeicherter Schlüssel: %1").arg(stored.toString());
+            }
+        }
+        if(role==Qt::ToolTipRole && unavailableLookups_.contains(key))
+            return QString("Nachschlagequelle oder Konfiguration nicht unterstützt; gespeicherter Wert bleibt unverändert.");
+    }
     if(index.isValid() && role==Qt::StatusTipRole) {const auto key=record().fieldName(index.column()).toCaseFolded();if(descriptions_.contains(key)) return descriptions_.value(key);}
     if(index.isValid() && columnType(index.column()).contains("BOOL",Qt::CaseInsensitive)) {
         if(role==Qt::CheckStateRole) {
@@ -573,6 +595,32 @@ Qt::ItemFlags AccessTableModel::flags(const QModelIndex& index) const {
         catch(const VbaRuntimeError&) { result &= ~Qt::ItemIsEditable; }
     }
     return result;
+}
+std::optional<NativeTableLookup> AccessTableModel::lookupChoices(const QModelIndex& index) const {
+    if(!index.isValid()||index.model()!=this||!flags(index).testFlag(Qt::ItemIsEditable))return {};
+    const auto key=record().fieldName(index.column()).toCaseFolded();
+    if(!lookups_.contains(key))return {};
+    return lookups_.value(key);
+}
+bool AccessTableModel::commitLookupChoice(const QModelIndex& index,const QVariant& key,const QString& caption) {
+    if(!index.isValid()||index.model()!=this||!flags(index).testFlag(Qt::ItemIsEditable))return reject(2448);
+    const auto field=record().fieldName(index.column()).toCaseFolded();
+    if(!lookupDefinitions_.contains(field))return reject(3251);
+    try {
+        // Re-read the live lookup; a changed caption/key is never silently
+        // accepted from an older popup snapshot.
+        const auto current=nativeTableFieldDisplayProperties(database(),tableName()).value(field).sourcePresentation;
+        if(!current || *current!=lookupDefinitions_.value(field))return reject(3197);
+        const auto fresh=nativeTableLookup(database(),*current,types_.value(field));
+        if(!fresh)return reject(3251);
+        if(!key.isNull()){
+            const auto actual=fresh->caption(key);
+            if(!actual||*actual!=caption)return rejectEdit(3197,"Nachschlagewert wurde inzwischen geändert; bitte erneut auswählen.");
+        }
+        if(!setData(index,key,Qt::EditRole))return false;
+        return true;
+    } catch(const VbaRuntimeError& error){return reject(error.number);}
+    catch(const std::exception&){return reject(3251);}
 }
 bool AccessTableModel::setRawModelData(const QModelIndex& index,const QVariant& value,int role) {
     // Qt captures primaryValues on the first edit. Its internal record must

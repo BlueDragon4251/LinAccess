@@ -36,3 +36,25 @@ caller-provided schema still independently read and verify the source
 properties, and verify the hash again before releasing the savepoint.
 Neither the public schema input nor a forged metadata object can select the
 internal proof lane. No test is skipped and test deadlines are unchanged.
+
+## Bounded original datasheet lookup
+
+For a proven ComboBox with two direct Table/Query columns, BoundColumn 1,
+hidden first column, visible second column, LimitToList Yes and no column
+headings, native table display now resolves the caption and retains the
+physical key in the edit/clipboard/data paths. A direct, checked physical
+SELECT projection with optional direct ORDER BY is constructed from canonical
+table and field names, without executing arbitrary original SQL. Missing
+tables, unsupported expressions, ambiguous/shadowed sources and duplicate
+typed keys are not silently substituted. Other lookup configurations remain
+outside this editor's scope.
+
+The actual Qt table editor uses a noneditable combo whose item data is the
+stored typed key rather than the visible caption. A stale selection must
+pass a fresh same-source caption/key check before writing to the pending
+row buffer. The original Keks recipe lookup is exercised in a disposable
+imported native copy: independent physical caption check, combo selection,
+stale-choice refusal, pending versus stored key, then physical save.
+The missing original ingredient source remains unsupported. This is a
+bounded datasheet implementation, not general Lookup Wizard, multi-column
+display, unrestricted text input or original Access UI equivalence.

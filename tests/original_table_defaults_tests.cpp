@@ -1,5 +1,7 @@
 #include "access_table_import.hpp"
 #include "access_field_presentation.hpp"
+#include "access_table_delegate.hpp"
+#include <QTableView>
 #include "access_floating_metadata.hpp"
 #include "dao_database.hpp"
 #include "vba_qt_value.hpp"
@@ -67,6 +69,36 @@ void verifyOmittedDefault(QSqlDatabase db,bool kassa) {
     assert(!q.next());q.finish();rows->member("Close",{});assert(count(table)==original+1);assert(db.rollback());assert(count(table)==original);
     std::cout<<"Original omitted-field insert: source="<<(kassa?"Kassa":"Keks")<<"; verified defaults="<<omitted.size()<<"; rollback verified\n";
 }
+void verifyOriginalRecipeLookup(QSqlDatabase db) {
+    AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);
+    model.setTable("33_tbl_ZutatenRezept");assert(model.select());
+    const auto column=model.fieldIndex("Rezept");assert(column>=0);int row=-1;
+    for(int r=0;r<model.rowCount();++r)if(!model.index(r,column).data(Qt::EditRole).isNull()){row=r;break;}assert(row>=0);
+    const auto index=model.index(row,column);const auto lookup=model.lookupChoices(index);assert(lookup&&lookup->choices.size()>=2);
+    // The source for the other original lookup is absent. Do not invent it.
+    assert(!model.lookupChoices(model.index(row,model.fieldIndex("Zutat"))));
+    const auto old=index.data(Qt::EditRole),pk=model.index(row,model.fieldIndex("ZutatenID")).data(Qt::EditRole);
+    QSqlQuery q(db);assert(q.prepare("SELECT Rezeptname FROM [3_tbl_Rezepte] WHERE RezeptNr=?"));q.addBindValue(old);assert(q.exec()&&q.next());
+    const auto originalCaption=q.value(0).toString();q.finish();assert(index.data().toString()==originalCaption);
+    QTableView view;view.setModel(&model);AccessTableDelegate delegate(&view);view.setItemDelegate(&delegate);QStyleOptionViewItem option;
+    auto* editor=dynamic_cast<NativeLookupCellEditor*>(delegate.createEditor(&view,option,index));assert(editor);delegate.setEditorData(editor,index);
+    assert(!editor->changed()&&editor->currentIndex()>0&&editor->currentText()==originalCaption);
+    int chosen=-1;for(int i=1;i<editor->count();++i)if(nativeReportLookupKey(editor->itemData(i))!=nativeReportLookupKey(old)){chosen=i;break;}assert(chosen>0);
+    const auto newKey=editor->itemData(chosen);const auto caption=editor->itemText(chosen);editor->setCurrentIndex(chosen);assert(editor->changed());
+    // Change the selected caption in the disposable native copy while the
+    // old editor is open. The key must not be written from a stale choice.
+    const auto rename=[&](const QString& name){QSqlQuery update(db);assert(update.prepare("UPDATE [3_tbl_Rezepte] SET Rezeptname=? WHERE RezeptNr=?"));update.addBindValue(name);update.addBindValue(newKey);assert(update.exec()&&update.numRowsAffected()==1);};
+    rename("LA-TEST-311");
+    assert(!commitNativeCellEditor(editor,index)&&editor->changed()&&nativeReportLookupKey(index.data(Qt::EditRole))==nativeReportLookupKey(old));
+    rename(caption);
+    assert(commitNativeCellEditor(editor,index)&&!editor->changed());
+    assert(nativeReportLookupKey(index.data(Qt::EditRole))==nativeReportLookupKey(newKey)&&index.data().toString()==caption);
+    assert(q.prepare("SELECT Rezept FROM [33_tbl_ZutatenRezept] WHERE ZutatenID=?"));q.addBindValue(pk);assert(q.exec()&&q.next()&&nativeReportLookupKey(q.value(0))==nativeReportLookupKey(old));q.finish();
+    assert(model.submitTransactionally());assert(q.exec()&&q.next()&&nativeReportLookupKey(q.value(0))==nativeReportLookupKey(newKey));q.finish();
+    delete editor;
+    std::cout<<"Original Keks lookup: stored key, displayed caption, stale choice refusal and physical update verified\n";
+}
+
 }
 void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     const auto sha=digest(mdb);const bool kassa=sha=="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102";
@@ -221,6 +253,7 @@ void testOriginalTableDefaultsOnly(const QString& mdb) {
         bool rejected=false;try{importAccessTable(db,mdb,"TamperedLookup",lookupSchema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);}
         catch(const std::exception& error){rejected=QString::fromUtf8(error.what()).contains("Jet4-Feldanzeige-Quellnachweis widerspricht");}
         assert(rejected&&!db.tables().contains("TamperedLookup"));
+        verifyOriginalRecipeLookup(db);
 
     }
 }

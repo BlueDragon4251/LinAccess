@@ -6,6 +6,7 @@
 #include <QPersistentModelIndex>
 #include <QStringList>
 #include <optional>
+#include "native_table_lookup.hpp"
 namespace linaccess {
 class AccessTableModel final : public QSqlTableModel {
     Q_OBJECT
@@ -34,6 +35,8 @@ public:
     bool isSearchableColumn(int column) const;
     QString fieldSqlType(int column) const;
     bool setReadOnly(bool value);
+    std::optional<NativeTableLookup> lookupChoices(const QModelIndex& index) const;
+    bool commitLookupChoice(const QModelIndex& index,const QVariant& key,const QString& caption);
     bool isReadOnly() const { return readOnly_ || snapshotReadOnly_; }
     bool setQueryColumnAliases(const QMap<int,QString>& aliases);
     bool setSourceSort(const QVector<QPair<int,Qt::SortOrder>>& ordering);
@@ -83,6 +86,9 @@ private:
     QVector<QPersistentModelIndex> rowAnchors(const QSet<int>& rows) const;
     QSet<int> anchoredRows(const QVector<QPersistentModelIndex>& anchors) const;
     QMap<QString,QString> types_,captions_,descriptions_,formats_;
+    QMap<QString,QJsonObject> lookupDefinitions_;
+    QMap<QString,NativeTableLookup> lookups_;
+    QSet<QString> unavailableLookups_;
     QMap<QString,QPair<int,int>> decimalTypes_;
     QMap<QString,QMap<qint64,int>> attachmentCounts_;
     QMap<int,QString> queryAliases_;

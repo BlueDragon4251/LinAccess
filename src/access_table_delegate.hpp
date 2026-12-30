@@ -80,11 +80,20 @@ public:
         }
         return QStyledItemDelegate::eventFilter(watched,event);
     }
+    void setEditorData(QWidget* editor,const QModelIndex& index) const override {
+        if(auto* lookup=dynamic_cast<NativeLookupCellEditor*>(editor)){lookup->initialize(index.data(Qt::EditRole));return;}
+        QStyledItemDelegate::setEditorData(editor,index);
+    }
     void setModelData(QWidget* editor,QAbstractItemModel* model,const QModelIndex& index) const override {
+        if(auto* lookup=dynamic_cast<NativeLookupCellEditor*>(editor)){(void)lookup->commit(index);return;}
         if(nativeCellEditorChanged(editor,index)) QStyledItemDelegate::setModelData(editor,model,index);
     }
     QWidget* createEditor(QWidget* parent,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
-        auto* editor=QStyledItemDelegate::createEditor(parent,option,index);
+        QWidget* editor=nullptr;
+        if(const auto* model=qobject_cast<const AccessTableModel*>(index.model())) {
+            if(const auto lookup=model->lookupChoices(index))editor=new NativeLookupCellEditor(parent,*lookup);
+        }
+        if(!editor)editor=QStyledItemDelegate::createEditor(parent,option,index);
         if(editor) {
             editor->setProperty("la_cell_index",QVariant::fromValue(QPersistentModelIndex(index)));
             for(auto* ancestor=parent;ancestor;ancestor=ancestor->parentWidget())

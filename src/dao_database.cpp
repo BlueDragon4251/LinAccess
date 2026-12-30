@@ -6442,7 +6442,7 @@ QSet<QString> nativeFieldValidationStrictNulls(QSqlDatabase db,const QString& ta
     QSet<QString> strict;for(const auto& column:readTableSchemaColumns(db,table))if(column.validationStrictNull)strict.insert(column.name.toCaseFolded());return strict;
 }
 QMap<QString,NativeFieldDisplayProperties> nativeTableFieldDisplayProperties(QSqlDatabase db,const QString& requested) {
-    workspaceState(db)->check();QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(requested,Qt::CaseInsensitive)==0) {table=name;break;}if(table.isEmpty()) return {};QMap<QString,NativeFieldDisplayProperties> result;for(const auto& field:readTableSchemaColumns(db,table)) if(field.nativeAttributes || field.sourceDisplayProven) result.insert(field.name.toCaseFolded(),{field.caption,field.description,field.nativeAttributes.has_value(),field.format});return result;
+    workspaceState(db)->check();QString table;for(const auto& name:nativeTableNames(db)) if(name.compare(requested,Qt::CaseInsensitive)==0) {table=name;break;}if(table.isEmpty()) return {};QMap<QString,NativeFieldDisplayProperties> result;for(const auto& field:readTableSchemaColumns(db,table)) if(field.nativeAttributes || field.sourceDisplayProven) result.insert(field.name.toCaseFolded(),{field.caption,field.description,field.nativeAttributes.has_value(),field.format,field.sourcePresentation});return result;
 }
 std::optional<QString> nativeDateLiteralSql(const QString& expression) {
     auto token=expression.trimmed();if(token.startsWith('=')) token=token.mid(1).trimmed();

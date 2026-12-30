@@ -2,11 +2,12 @@
 #include "vba_expression.hpp"
 #include <QSqlDatabase>
 #include <QMap>
+#include <QJsonObject>
 #include <QSet>
 #include <QString>
 #include <optional>
 namespace linaccess {
-struct NativeFieldDisplayProperties {std::optional<QString> caption,description;bool nativeOwned{};std::optional<QString> format;};
+struct NativeFieldDisplayProperties {std::optional<QString> caption,description;bool nativeOwned{};std::optional<QString> format;std::optional<QJsonObject> sourcePresentation;};
 // Only declared exact Decimal columns with the matching physical constraint.
 QMap<QString,QPair<int,int>> nativeTableDecimalTypes(QSqlDatabase database,const QString& table);
 QMap<QString,NativeFieldDisplayProperties> nativeTableFieldDisplayProperties(QSqlDatabase database,const QString& table);
