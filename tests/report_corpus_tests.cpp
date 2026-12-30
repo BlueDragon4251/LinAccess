@@ -1433,7 +1433,7 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
                     ++boundParameters;
                 }
                 if(name=="qry tblArtikel fuer Kassa"||expected["name"].toString()=="__AnmeldeID")assert(assigned);
-                const bool inherited=name=="~sq_cfrmOPEAN~sq_cKombinationsfeld20"||name=="~sq_fufrm_qry tblArtikel fuer Kassa";
+                const bool inherited=name=="~sq_cfrmOPEAN~sq_cKombinationsfeld20"||name=="~sq_fufrm_qry tblArtikel fuer Kassa"||name=="~sq_fufrm_tblSF_GF";
                 if(inherited)assert(assigned);
                 else if(name.startsWith("~sq_")&&expected["name"].toString()!="__AnmeldeID")assert(!assigned);
                 ++parameterCount;
@@ -1441,7 +1441,7 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
         }
         def->member("Close",{});
     }
-    assert(parameterCount==(kassa?12:0)&&parameterQueries==(kassa?11:0)&&boundParameters==(kassa?8:0));
+    assert(parameterCount==(kassa?12:0)&&parameterQueries==(kassa?11:0)&&boundParameters==(kassa?9:0));
     std::cout<<"Exact original QueryDef.Parameters: source="<<(kassa?"Kassa":"Keks")<<", queries="<<parameterQueries<<", parameters="<<parameterCount<<", bound="<<boundParameters<<"; names and types verified, unbound values refused\n";
     assert(selects==(kassa?96:19)&&updates==(kassa?2:0));
     assert(fieldCount==(kassa?553:4)&&fieldQueries==(kassa?63:1));
@@ -1510,6 +1510,93 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db) {
     assert(def->member("SQL",{}).asText()==originalSql&&inherited->member("SQL",{}).asText()==inheritedSql&&articleDigest()==before);def->member("Close",{});inherited->member("Close",{});
     std::cout<<"Original direct DAO form parameter: "<<tested<<" actual article result sets and GebOpt matched; original SQL unchanged\n";
     std::cout<<"Original inherited DAO form parameter: "<<tested<<" actual projected article result sets, four typed fields and original SQL matched\n";
+
+    // Original grouped cash-flow button query and grouped saved projection.
+    // Compare both to physical join/group output, without inventing button
+    // values or altering the original query definitions.
+    auto button=database->member("QueryDefs",{VbaValue::string("tblSchaltflaecheGeldflussBuchung")}).object;
+    auto buttonChild=database->member("QueryDefs",{VbaValue::string("~sq_fufrm_tblSF_GF")}).object;
+    const auto buttonSql=button->member("SQL",{}).asText(),buttonChildSql=buttonChild->member("SQL",{}).asText();
+    auto buttonParam=button->member("Parameters",{VbaValue::string("[formulare]![frmRegistrierkasse]![SFGF]")}).object;
+    auto buttonChildParam=buttonChild->member("Parameters",{VbaValue::string("[formulare]![frmRegistrierkasse]![SFGF]")}).object;
+    const QStringList buttonFields{"SchaltflaecheNr","ArtikelNr","EAN","Bezeichnung","NegBuch"};
+    QStringList buttonValues;
+    assert(q.exec("SELECT DISTINCT s.SchaltflaecheNr FROM tblSchaltflaecheArtikel s INNER JOIN tblArtikel a ON a.ArtikelNr=s.ArtikelNr WHERE s.SchaltflaecheNr IS NOT NULL ORDER BY s.SchaltflaecheNr LIMIT 2"));
+    while(q.next())buttonValues.append(q.value(0).toString());q.finish();assert(buttonValues.size()==2);
+    int groupedSets=0;
+    for(const auto& value:buttonValues) {
+        QSet<QStringList> physical;
+        assert(q.prepare("SELECT s.SchaltflaecheNr,a.ArtikelNr,a.EAN,a.Bezeichnung,a.NegBuch FROM tblSchaltflaecheArtikel s INNER JOIN tblArtikel a ON a.ArtikelNr=s.ArtikelNr WHERE s.SchaltflaecheNr=:v GROUP BY s.SchaltflaecheNr,a.ArtikelNr,a.EAN,a.Bezeichnung,a.NegBuch"));
+        q.bindValue(":v",value);assert(q.exec());
+        while(q.next()) {
+            QStringList row;
+            for(int i=0;i<5;++i) {
+                const auto v=q.value(i);
+                row.append(v.isNull()?"N":i==4?"B:"+QString::number(v.toBool()?1:0):"V:"+v.toString());
+            }
+            physical.insert(row);
+        }
+        q.finish();assert(!physical.isEmpty());
+        for(const auto& pair:std::array<std::pair<std::shared_ptr<VbaObject>,std::shared_ptr<VbaObject>>,2>{{{button,buttonParam},{buttonChild,buttonChildParam}}}) {
+            pair.second->assign("Value",VbaValue::string(value.toStdString()));
+            auto rs=pair.first->member("OpenRecordset",{VbaValue::integer(4)}).object;
+            auto fields=rs->member("Fields",{}).object;assert(fields->member("Count",{}).asNumber()==buttonFields.size());
+            for(int i=0;i<buttonFields.size();++i)assert(fields->member("Item",{VbaValue::integer(i)}).object->member("Name",{}).asText()==buttonFields[i].toStdString());
+            QSet<QStringList> actual;int actualCount=0;
+            while(!rs->member("EOF",{}).truthy()) {
+                QStringList row;
+                for(int i=0;i<5;++i) {
+                    const auto v=rs->item(buttonFields[i].toStdString());
+                    row.append(v.kind==VbaValue::Kind::Null?"N":i==4?"B:"+QString::number(v.truthy()?1:0):"V:"+QString::fromStdString(v.asText()));
+                }
+                actual.insert(row);++actualCount;rs->member("MoveNext",{});
+            }
+            rs->member("Close",{});assert(actual==physical&&actualCount==physical.size());
+        }
+        ++groupedSets;
+    }
+    assert(button->member("SQL",{}).asText()==buttonSql&&buttonChild->member("SQL",{}).asText()==buttonChildSql&&articleDigest()==before);
+    button->member("Close",{});buttonChild->member("Close",{});
+    std::cout<<"Original grouped DAO form parameter: "<<groupedSets<<" actual button group result sets, five fields and original SQL matched\n";
+
+    // Original open-item/EAN lookup. An independent physical join proves
+    // the set of invoice identifiers; retain multiplicity when comparing the
+    // original detailed parent with its two-field child projection.
+    auto op=database->member("QueryDefs",{VbaValue::string("qryOPEAN")}).object;
+    auto opChild=database->member("QueryDefs",{VbaValue::string("~sq_cfrmOPEAN~sq_cKombinationsfeld20")}).object;
+    const auto opSql=op->member("SQL",{}).asText(),opChildSql=opChild->member("SQL",{}).asText();
+    auto opParam=op->member("Parameters",{VbaValue::string("[formulare]![frmRegistrierkasse]![OPEANTmp]")}).object;
+    auto opChildParam=opChild->member("Parameters",{VbaValue::string("[formulare]![frmRegistrierkasse]![OPEANTmp]")}).object;
+    const QString joins=" FROM tblOP o INNER JOIN tblRechnungenDetails d ON d.ReNr=o.ReNr INNER JOIN tblPersonal p ON p.PersonalNr=o.PersonalNr INNER JOIN tblBuchungstyp b ON b.BuTyp_ID=o.BuTyp INNER JOIN tblAdressen a ON a.AdressenID_P=o.Adressen_ID INNER JOIN tblArtikel t ON t.ArtikelNr=d.ArtikelNr";
+    QStringList opValues;
+    assert(q.exec("SELECT DISTINCT o.OPgenEAN"+joins+" WHERE o.offen=-1 AND o.OPgenEAN IS NOT NULL AND o.OPgenEAN<>'' ORDER BY o.OPgenEAN LIMIT 2"));
+    while(q.next())opValues.append(q.value(0).toString());q.finish();assert(opValues.size()==2);
+    int opSets=0;
+    for(const auto& value:opValues) {
+        QSet<QStringList> physical;
+        assert(q.prepare("SELECT DISTINCT o.OP_ID,o.OPgenEAN"+joins+" WHERE o.offen=-1 AND o.OPgenEAN=:v"));q.bindValue(":v",value);assert(q.exec());
+        while(q.next())physical.insert({q.value(0).toString(),q.value(1).toString()});q.finish();assert(!physical.isEmpty());
+        QMap<QStringList,int> parentRows,childRows;
+        for(const auto& pair:std::array<std::pair<std::shared_ptr<VbaObject>,std::shared_ptr<VbaObject>>,2>{{{op,opParam},{opChild,opChildParam}}}) {
+            pair.second->assign("Value",VbaValue::string(value.toStdString()));
+            auto rs=pair.first->member("OpenRecordset",{VbaValue::integer(4)}).object;
+            auto& destination=pair.first==op?parentRows:childRows;
+            if(pair.first==opChild) {
+                auto fields=rs->member("Fields",{}).object;assert(fields->member("Count",{}).asNumber()==2);
+                assert(fields->member("Item",{VbaValue::integer(0)}).object->member("Name",{}).asText()=="OP_ID");
+                assert(fields->member("Item",{VbaValue::integer(1)}).object->member("Name",{}).asText()=="OPgenEAN");
+            }
+            while(!rs->member("EOF",{}).truthy()) {
+                const QStringList row{QString::fromStdString(rs->item("OP_ID").asText()),QString::fromStdString(rs->item("OPgenEAN").asText())};
+                assert(physical.contains(row));++destination[row];rs->member("MoveNext",{});
+            }
+            rs->member("Close",{});
+        }
+        assert(parentRows==childRows&&parentRows.size()==physical.size());++opSets;
+    }
+    assert(op->member("SQL",{}).asText()==opSql&&opChild->member("SQL",{}).asText()==opChildSql&&articleDigest()==before);
+    op->member("Close",{});opChild->member("Close",{});
+    std::cout<<"Original open-item DAO form parameter: "<<opSets<<" actual EAN result sets, projected multiplicity and original SQL matched\n";
 }
 
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {

@@ -6090,7 +6090,7 @@ void testProvenImportedQueryDefType() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","proven-imported-querytype");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
     assert(q.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,value INTEGER)"));
-    assert(q.exec("INSERT INTO records VALUES (1,9)"));
+    assert(q.exec("INSERT INTO records VALUES (1,9),(2,9)"));
     assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB,source_sha256 TEXT)"));
     const QString origin(64,'a'),otherOrigin(64,'b');
     const QByteArray select="SELECT id,value FROM records;",update="UPDATE records SET value=1;",cross="TRANSFORM Sum(value) SELECT id FROM records GROUP BY id PIVOT id;";
@@ -6102,7 +6102,9 @@ void testProvenImportedQueryDefType() {
     const QByteArray direct="SELECT id,value,IIf([Forms]![Example]![Find]='9',1,0) AS matched FROM records WHERE value=[Forms]![Example]![Find];";
     const QByteArray quoted="SELECT '[Forms]![Example]![Find]' AS literal FROM records;";
     const QByteArray wrapper="SELECT [OriginalDirect].[id], [OriginalDirect].[matched] FROM [OriginalDirect];";
-    put("OriginalSelect",select);put("OriginalUpdate",update);put("OriginalCrosstab",cross);put("OriginalDeclared",declared);put("OriginalDirect",direct);put("OriginalQuoted",quoted);put("OriginalWrapper",wrapper);
+    const QByteArray grouped="SELECT [OriginalDirect].[matched] FROM [OriginalDirect] GROUP BY [OriginalDirect].[matched];";
+    const QByteArray badGrouped="SELECT [OriginalDirect].[id], [OriginalDirect].[matched] FROM [OriginalDirect] GROUP BY [OriginalDirect].[matched];";
+    put("OriginalSelect",select);put("OriginalUpdate",update);put("OriginalCrosstab",cross);put("OriginalDeclared",declared);put("OriginalDirect",direct);put("OriginalQuoted",quoted);put("OriginalWrapper",wrapper);put("OriginalGrouped",grouped);put("OriginalBadGrouped",badGrouped);
     const auto row=[&](const QString& name,const QByteArray& source,int type,const QString& status="metadata_only"){
         return QJsonObject{{"name",name},{"query_type",type},{"status",status},{"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex())}};
     };
@@ -6121,7 +6123,10 @@ void testProvenImportedQueryDefType() {
     directRow["fields"]=QJsonArray{idField,computedField,matchedField};
     auto wrapperRow=row("OriginalWrapper",wrapper,0);wrapperRow["parameters"]=QJsonArray{implicitParameter};
     wrapperRow["fields"]=QJsonArray{idField,matchedField};
-    const QJsonArray rows{selectRow,row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),crossRow,declaredRow,directRow,quotedRow,wrapperRow};
+    auto groupedRow=row("OriginalGrouped",grouped,0),badGroupedRow=row("OriginalBadGrouped",badGrouped,0);
+    groupedRow["parameters"]=QJsonArray{implicitParameter};groupedRow["fields"]=QJsonArray{matchedField};
+    badGroupedRow["parameters"]=QJsonArray{implicitParameter};badGroupedRow["fields"]=QJsonArray{idField,matchedField};
+    const QJsonArray rows{selectRow,row("OriginalUpdate",update,48,"not_inspected_nonlocal_or_action"),crossRow,declaredRow,directRow,quotedRow,wrapperRow,groupedRow,badGroupedRow};
     const auto sidecar=[&](const QJsonArray& entries,const QString& hash=QString(64,'a'),bool executed=false,bool duplicate=false){
         if(!duplicate)assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='query_metadata'"));
         const auto bytes=QJsonDocument(QJsonObject{{"format","linaccess-access-query-fields-v1"},{"records_executed",executed},{"queries",entries}}).toJson(QJsonDocument::Compact);
@@ -6183,7 +6188,15 @@ void testProvenImportedQueryDefType() {
     auto wrapperRows=wrapperDef->member("OpenRecordset",{VbaValue::integer(4)}).object;
     assert(wrapperRows->member("Fields",{}).object->member("Count",{}).asNumber()==2);
     assert(wrapperRows->item("id").asNumber()==1&&wrapperRows->item("matched").asNumber()==1&&formCalls==priorCalls);
+    wrapperRows->member("MoveLast",{});assert(wrapperRows->member("RecordCount",{}).asNumber()==2);
     wrapperRows->member("Close",{});
+    auto groupedDef=get("OriginalGrouped"),groupedParameter=groupedDef->member("Parameters",{VbaValue::integer(0)}).object;
+    groupedParameter->assign("Value",VbaValue::string("9"));
+    auto groupedRs=groupedDef->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    groupedRs->member("MoveLast",{});assert(groupedRs->member("RecordCount",{}).asNumber()==1&&groupedRs->item("matched").asNumber()==1&&formCalls==priorCalls);
+    groupedRs->member("Close",{});assert(groupedDef->member("SQL",{}).asText()==grouped.toStdString());
+    auto badGroupedDef=get("OriginalBadGrouped"),badGroupedParameter=badGroupedDef->member("Parameters",{VbaValue::integer(0)}).object;
+    int badGroupRefused=0;try{badGroupedParameter->assign("Value",VbaValue::string("9"));}catch(const VbaRuntimeError& error){badGroupRefused=error.number;}assert(badGroupRefused==3251);
     assert(wrapperDef->member("SQL",{}).asText()==wrapper.toStdString());
     auto quotedDef=get("OriginalQuoted");auto quotedParam=quotedDef->member("Parameters",{VbaValue::integer(0)}).object;
     int quotedRefused=0;try{quotedParam->assign("Value",VbaValue::string("9"));}catch(const VbaRuntimeError& error){quotedRefused=error.number;}assert(quotedRefused==3251);

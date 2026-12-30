@@ -2298,16 +2298,36 @@ std::optional<AccessSavedProjection> directSavedProjection(const QString& source
         const auto name=[](const Token& token){return token.kind==Token::Word||token.kind==Token::Identifier;};
         const auto word=[](const Token& token,const QString& expected){return token.kind==Token::Word&&token.value.compare(expected,Qt::CaseInsensitive)==0;};
         const auto end=tokens.size()-(tokens.isEmpty()||!symbol(tokens.last(),";")?0:1);
-        if(end<6||!word(tokens[0],"select")||!word(tokens[end-2],"from")||!name(tokens[end-1]))return {};
-        AccessSavedProjection projection{tokens[end-1].value,{}};QSet<QString> seen;
-        for(qsizetype i=1;i<end-2;) {
-            if(i+2>=end-2||!name(tokens[i])||!symbol(tokens[i+1],".")||!name(tokens[i+2])||
-               tokens[i].value.compare(projection.relation,Qt::CaseInsensitive)!=0||
-               tokens[i+2].value.isEmpty()||seen.contains(tokens[i+2].value.toCaseFolded()))return {};
-            projection.columns.append(tokens[i+2].value);seen.insert(tokens[i+2].value.toCaseFolded());i+=3;
-            if(i<end-2) {if(!symbol(tokens[i],","))return {};++i;if(i>=end-2)return {};}
-        }
-        if(projection.columns.isEmpty())return {};
+        if(end<6||!word(tokens[0],"select"))return {};
+        qsizetype from=-1;
+        for(qsizetype i=1;i<end;++i)if(word(tokens[i],"from")){from=i;break;}
+        if(from<0||from+1>=end||!name(tokens[from+1]))return {};
+        AccessSavedProjection projection{tokens[from+1].value,{},false};
+        const auto qualifiedList=[&](qsizetype first,qsizetype last)->std::optional<QStringList> {
+            QStringList result;QSet<QString> seen;
+            for(qsizetype i=first;i<last;) {
+                if(i+2>=last||!name(tokens[i])||!symbol(tokens[i+1],".")||!name(tokens[i+2])||
+                   tokens[i].value.compare(projection.relation,Qt::CaseInsensitive)!=0||
+                   tokens[i+2].value.isEmpty()||seen.contains(tokens[i+2].value.toCaseFolded()))return {};
+                result.append(tokens[i+2].value);seen.insert(tokens[i+2].value.toCaseFolded());i+=3;
+                if(i<last) {if(!symbol(tokens[i],","))return {};++i;if(i>=last)return {};}
+            }
+            if(result.isEmpty())return {};
+            return result;
+        };
+        const auto columns=qualifiedList(1,from);
+        if(!columns)return {};
+        projection.columns=*columns;
+        if(from+2==end)return projection;
+        // A grouped projection is permitted only when every selected
+        // physical field is listed once, in the same order, in GROUP BY.
+        // No aggregates, grouping expressions, HAVING or extra predicates.
+        if(from+4>=end||!word(tokens[from+2],"group")||!word(tokens[from+3],"by"))return {};
+        const auto group=qualifiedList(from+4,end);
+        if(!group||group->size()!=columns->size())return {};
+        for(int i=0;i<columns->size();++i)
+            if(group->at(i).compare(columns->at(i),Qt::CaseInsensitive)!=0)return {};
+        projection.groupAll=true;
         return projection;
     } catch(const std::exception&) {return {};}
 }
@@ -3443,7 +3463,7 @@ AccessQueryPlan bindSavedProjection(QSqlDatabase db,const AccessSavedProjection&
         throw VbaRuntimeError(3251,"DAO: Inherited form parameter source shape unsupported");
     QVector<QString> types;const auto columns=accessQueryColumns(db,resolved,&types);
     if(columns.size()!=types.size())throw VbaRuntimeError(3251,"DAO: Inherited projection metadata unavailable");
-    QStringList fields;QSet<QString> seen;AccessQueryPlan wrapper;
+    QStringList fields,groupFields;QSet<QString> seen;AccessQueryPlan wrapper;
     for(const auto& requested:projection.columns) {
         int position=-1;
         for(int i=0;i<columns.size();++i) if(columns[i].compare(requested,Qt::CaseInsensitive)==0) {
@@ -3452,12 +3472,14 @@ AccessQueryPlan bindSavedProjection(QSqlDatabase db,const AccessSavedProjection&
         }
         if(position<0||seen.contains(requested.toCaseFolded()))throw VbaRuntimeError(3251,"DAO: Inherited projection field unavailable");
         seen.insert(requested.toCaseFolded());
-        fields.append(identifier(projection.relation)+"."+identifier(columns[position])+" AS "+identifier(requested));
+        const auto field=identifier(projection.relation)+"."+identifier(columns[position]);
+        fields.append(field+" AS "+identifier(requested));groupFields.append(field);
         wrapper.resultTypes.append(types[position]);
     }
     auto sql=resolveQueryOrigins(db,useLeftJoin(db,resolved)?resolved.rightJoinSql:resolved.sql).trimmed();
     while(sql.endsWith(';'))sql.chop(1);
     wrapper.sql="SELECT "+fields.join(',')+" FROM ("+sql+") AS "+identifier(projection.relation);
+    if(projection.groupAll)wrapper.sql+=" GROUP BY "+groupFields.join(',');
     wrapper.parameters=resolved.parameters;wrapper.daoQueryType=0;
     // Internal checked wrapper: no source recompile should discard the bind.
     return wrapper;

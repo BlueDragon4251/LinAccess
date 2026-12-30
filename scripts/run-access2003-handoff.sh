@@ -106,6 +106,8 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
         'Original article new: original MouseDown opens an unsaved draft, synthetic assigned key and saved article, helper requery and exact rollback verified.'):
         print(line)
     if re.fullmatch(r'(?:Original InputBox cancel|Synthetic cash-float path): status=[0-9]+, error=[0-9]+, line=[0-9]+, dialogs=[0-9]+, unexpected=[01]',line):print(line)
+    if re.fullmatch(r'Original open-item DAO form parameter: [0-9]+ actual EAN result sets, projected multiplicity and original SQL matched',line):print(line)
+    if re.fullmatch(r'Original grouped DAO form parameter: [0-9]+ actual button group result sets, five fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original inherited DAO form parameter: [0-9]+ actual projected article result sets, four typed fields and original SQL matched',line):print(line)
     if re.fullmatch(r'Original direct DAO form parameter: [0-9]+ actual article result sets and GebOpt matched; original SQL unchanged',line):print(line)
     if re.fullmatch(r'Original cash focus: status=-?[0-9]+, error=-?[0-9]+, line=-?[0-9]+',line):print(line)

@@ -179,3 +179,25 @@ and four projected fields against the already independently verified parent
 query, with both SQL sources and row digest intact. The original metadata
 check includes the two additional one-layer inherited parameter identities;
 it does not claim full execution of every inherited original query.
+
+## Grouped inherited form-reference projections
+
+The checked one-layer projection now also accepts a GROUP BY list only when
+it repeats every projected qualified field, once and in the identical
+order. The generated bound wrapper preserves that grouping; additional
+predicates, missing/extra group fields, expressions or HAVING in the outer
+query still refuse the explicit inherited binding. The same source/database,
+parameter, field/type and dependency-identity checks remain in force.
+
+The synthetic test has two equal underlying projected values and verifies
+that the grouped original produces one record while the ordinary projection
+produces two; a grouped subset is refused. The exact Kassa diagnostic also
+checks the original cash-flow button parent and its grouped child, using
+actual selected button numbers and a separately bound physical-table join
+and group query. The original open-item EAN parent and its simple two-field
+child are checked with actual open-item values, independent joined identifier
+sets and preserved result multiplicity, rather than assuming a metadata-only
+binding proves those queries execute. Nine of the twelve recorded original Kassa parameter identities now bind;
+three unresolved field/compound dependencies still refuse Value. Two actual
+button group sets and two actual open-item EAN sets passed the native
+comparisons. Neither source SQL is rewritten on disk.

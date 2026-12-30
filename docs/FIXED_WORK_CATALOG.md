@@ -857,3 +857,8 @@ Explicit inherited original QueryDef form parameters (2026-12-30): DAO_QUERYDEF_
 One proven saved direct projection carries the explicit original Text form
 parameter through a checked inner source; actual typed output and shadow/
 provenance guards. F068/F121 remain broader open, 456/386/70 unchanged.
+
+Grouped inherited original QueryDef form parameters (2026-12-30): DAO_QUERYDEF_TYPE.md.
+Exact full-field GROUP BY wrapper with actual duplicate elimination and
+original Kassa button/open-item workflow diagnostics. F068/F121 remain broader
+open, 456/386/70 unchanged.
