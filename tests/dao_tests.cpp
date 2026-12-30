@@ -6417,7 +6417,69 @@ void testProvenImportedQueryDefType() {
     int readOnly=0;try{first->assign("Type",VbaValue::integer(48));}catch(const VbaRuntimeError& e){readOnly=e.number;}assert(readOnly==383);
     // Detached SQL changes cannot keep the original classification.
     first->assign("SQL",VbaValue::string("SELECT id FROM records;"));refuse();
+    first->member("Close",{}); // Reopen the unchanged archived QueryDef for the copy checks.
     assert(q.exec("SELECT value FROM records")&&q.next()&&q.value(0).toInt()==9);q.finish();
+    // A native independent SQL copy can expose exact source metadata,
+    // but that evidence must be verified dynamically and cease after edits.
+    assert(q.exec("CREATE TABLE IF NOT EXISTS main._la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    const auto putCopy=[&](const QString& name,const QString& original,const QByteArray& sql,const QString& sourceHash=QString(64,'a')) {
+        const QJsonObject provenance{{"name",original},{"source_sha256",sourceHash},
+            {"sql_sha256",QString::fromLatin1(QCryptographicHash::hash(sql,QCryptographicHash::Sha256).toHex())}};
+        const QJsonObject definition{{"sql",QString::fromUtf8(sql)},{"imported_query_origin",provenance}};
+        assert(q.prepare("INSERT INTO main._la_objects(kind,name,definition) VALUES('query',?,?)"));
+        q.addBindValue(name);q.addBindValue(QString::fromUtf8(QJsonDocument(definition).toJson(QJsonDocument::Compact)));
+        assert(q.exec());q.finish();
+    };
+    putCopy("CopySelect","OriginalSelect",select);putCopy("CopyDeclared","OriginalDeclared",declared);
+    putCopy("CopyUnsupported","OriginalCrosstab",cross);putCopy("CopyDirect","OriginalDirect",direct);
+    putCopy("UnprovenCopy","OriginalSelect",select,otherOrigin);
+    auto copied=get("CopySelect"),copiedFields=copied->member("Fields",{}).object;
+    auto copiedValue=copiedFields->member("Item",{VbaValue::integer(1)}).object;
+    assert(copied->member("Type",{}).asNumber()==0&&copiedValue->member("Type",{}).asNumber()==10&&copiedValue->member("Size",{}).asNumber()==0);
+    assert(copiedValue->member("SourceTable",{}).asText().empty()&&copiedValue->member("SourceField",{}).asText().empty());
+    auto copyRs=copied->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(copyRs->item("value").asNumber()==9);copyRs->member("Close",{});
+    // The raw synthetic SQLite INTEGER column does not itself prove a DAO
+    // field type. Invalid provenance must fall back to that honest refusal.
+    const auto assertUnprovenField=[&](const std::shared_ptr<VbaObject>& query) {
+        auto field=query->member("Fields",{VbaValue::integer(1)}).object;
+        assert(field->member("Name",{}).asText()=="value");
+        int error=0;try{(void)field->member("Type",{});}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==3251);
+    };
+    assertUnprovenField(get("UnprovenCopy"));
+    const auto archiveSql=[&](const QByteArray& source) {
+        assert(q.prepare("UPDATE main._la_access_artifacts SET source_bytes=? WHERE kind='query' AND name='OriginalSelect'"));
+        q.addBindValue(source);assert(q.exec()&&q.numRowsAffected()==1);q.finish();
+    };
+    archiveSql("SELECT id FROM records;");
+    int staleCopyField=0;try{(void)copiedValue->member("Size",{});}catch(const VbaRuntimeError& error){staleCopyField=error.number;}
+    assert(staleCopyField==3420);assertUnprovenField(copied);
+    archiveSql(select);
+    assert(copied->member("Fields",{VbaValue::integer(1)}).object->member("Type",{}).asNumber()==10);
+    auto currentCopyField=copied->member("Fields",{VbaValue::integer(1)}).object;
+    copied->assign("SQL",VbaValue::string("SELECT id FROM records;"));
+    assert(copied->member("Fields",{}).object->member("Count",{}).asNumber()==1);
+    staleCopyField=0;try{(void)currentCopyField->member("Name",{});}catch(const VbaRuntimeError& error){staleCopyField=error.number;}assert(staleCopyField==3420);
+    assert(get("OriginalSelect")->member("Fields",{VbaValue::integer(1)}).object->member("Type",{}).asNumber()==10);
+    auto copiedDeclared=get("CopyDeclared"),copiedParams=copiedDeclared->member("Parameters",{}).object;
+    assert(copiedParams->member("Count",{}).asNumber()==2);
+    auto copiedP=copiedParams->item("p").object,copiedImplicit=copiedParams->item("[Forms]![Example]![Find]").object;
+    assert(copiedImplicit->member("Type",{}).asNumber()==10&&copiedP->member("Type",{}).asNumber()==10);
+    copiedP->assign("Value",VbaValue::string("copy value"));
+    auto paramRs=copiedDeclared->member("OpenRecordset",{}).object;
+    assert(paramRs->item("actual").asText()=="copy value");paramRs->member("Close",{});
+    int noImplicit=0;try{copiedImplicit->assign("Value",VbaValue::string("x"));}catch(const VbaRuntimeError& error){noImplicit=error.number;}assert(noImplicit==3251);
+    auto copiedDirect=get("CopyDirect")->member("Parameters",{VbaValue::integer(0)}).object;
+    noImplicit=0;try{copiedDirect->assign("Value",VbaValue::string("9"));}catch(const VbaRuntimeError& error){noImplicit=error.number;}assert(noImplicit==3251);
+    copiedDeclared->assign("SQL",VbaValue::string("PARAMETERS n Long; SELECT n AS actual;"));
+    assert(copiedParams->member("Count",{}).asNumber()==1&&copiedParams->item("n").object->member("Type",{}).asNumber()==4);
+    int staleCopyParam=0;try{(void)copiedP->member("Type",{});}catch(const VbaRuntimeError& error){staleCopyParam=error.number;}assert(staleCopyParam==3420);
+    auto copiedUnsupported=get("CopyUnsupported");
+    assert(copiedUnsupported->member("Type",{}).asNumber()==16&&copiedUnsupported->member("Fields",{}).object->member("Count",{}).asNumber()==1);
+    rejected=false;try{(void)copiedUnsupported->member("OpenRecordset",{});}catch(const std::exception&){rejected=true;}assert(rejected);
+    copiedUnsupported->assign("SQL",VbaValue::string("SELECT id FROM records;"));
+    assert(copiedUnsupported->member("Type",{}).asNumber()==0&&copiedUnsupported->member("Fields",{}).object->member("Count",{}).asNumber()==1);
     unsupported->member("Close",{});
     // This final shadow lives only in the disposable in-memory database.
     // Avoid unrelated DROP TABLE while prepared DAO schema handles still exist.

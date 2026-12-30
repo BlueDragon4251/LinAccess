@@ -2602,6 +2602,48 @@ std::optional<ImportedQueryIdentity> importedQueryIdentity(QSqlDatabase db,const
         QString::fromUtf8(bytes).toUtf8()!=bytes)return {};
     return ImportedQueryIdentity{hash,QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()};
 }
+// Only the immutable SQL copy created from a proven imported source
+// may borrow that source's exact QueryDef metadata. The archive is checked
+// again, not trusted from the native JSON provenance alone.
+struct OriginalQueryMetadataWitness {QString name;ImportedQueryIdentity identity;};
+std::optional<OriginalQueryMetadataWitness> copiedQueryMetadataWitness(QSqlDatabase db,const QString& name,const QString& source) {
+    QSqlQuery query(db);
+    if(!query.prepare("SELECT name,definition FROM main._la_objects WHERE kind='query' AND name=? COLLATE NOCASE LIMIT 2"))return {};
+    query.addBindValue(name);if(!query.exec()||!query.next())return {};
+    const auto canonical=query.value(0).toString();const auto encoded=query.value(1).toByteArray();
+    if(query.next()||query.lastError().isValid()||canonical!=name||encoded.size()>17*1024*1024)return {};
+    query.finish();
+    QJsonParseError error;const auto document=QJsonDocument::fromJson(encoded,&error);
+    if(error.error!=QJsonParseError::NoError||!document.isObject())return {};
+    const auto definition=document.object();
+    const auto sql=definition.value("sql"),origin=definition.value("imported_query_origin");
+    if(!sql.isString()||sql.toString()!=source||!origin.isObject())return {};
+    const auto provenance=origin.toObject();
+    const auto originalName=provenance.value("name").toString();
+    const auto sourceHash=provenance.value("source_sha256").toString();
+    const auto sqlHash=provenance.value("sql_sha256").toString().toLatin1();
+    if(originalName.isEmpty()||originalName.compare(name,Qt::CaseInsensitive)==0||
+        !QRegularExpression("^[0-9a-f]{64}$").match(sourceHash).hasMatch()||
+        sqlHash!=QCryptographicHash::hash(source.toUtf8(),QCryptographicHash::Sha256).toHex())return {};
+    // SQLite NOCASE is narrower than the navigator's Unicode comparison.
+    // Refuse to borrow from an ambiguous original, even if an extra case
+    // variant does not appear in the indexed SQLite identity lookup.
+    if(!query.exec("SELECT name FROM main._la_access_artifacts WHERE kind='query'"))return {};
+    int rows=0,matches=0;
+    while(query.next()) {
+        if(++rows>1000000)return {};
+        if(query.value(0).toString().compare(originalName,Qt::CaseInsensitive)==0)++matches;
+    }
+    if(query.lastError().isValid()||matches!=1)return {};
+    query.finish();
+    const auto actual=importedQueryIdentity(db,originalName,source);
+    if(!actual||actual->sourceHash!=sourceHash||actual->sqlHash!=sqlHash)return {};
+    try {
+        QString canonicalSource;bool ownedSource=false;
+        if(accessQuerySource(db,originalName,&canonicalSource,&ownedSource)!=source || ownedSource || canonicalSource!=originalName)return {};
+    } catch(const std::exception&) {return {};}
+    return OriginalQueryMetadataWitness{originalName,*actual};
+}
 std::optional<QJsonObject> provenImportedQueryMetadata(QSqlDatabase db,const QString& name,const QString& source,const ImportedQueryIdentity& expected) {
     const auto current=importedQueryIdentity(db,name,source);
     if(!current||current->sourceHash!=expected.sourceHash||current->sqlHash!=expected.sqlHash)return {};
@@ -2748,7 +2790,8 @@ public:
             // Metadata inspection of a proven original query does not
             // require backend support for its SQL. Preserve the exact
             // compiler refusal for every execution/plan-dependent member.
-            if(!importedIdentity_||!provenImportedQueryType(db_,name_,source_,*importedIdentity_))throw;
+            const auto witness=metadataWitness();
+            if(!witness||!provenImportedQueryType(db_,witness->name,source_,witness->identity))throw;
             planFailure_=std::current_exception();
         }
     }
@@ -2802,11 +2845,10 @@ public:
         if (key == "sql") return VbaValue::string(source_.toUtf8().toStdString());
         if (key == "name") return VbaValue::string(name_.toStdString());
         if(key=="type") {
-            if(!name_.isEmpty() && !owned_) {
-                const auto type=importedIdentity_?provenImportedQueryType(db_,name_,source_,*importedIdentity_):std::optional<int>{};
-                if(!type)throw VbaRuntimeError(3251,"DAO: Imported QueryDef type metadata is unavailable or unproven");
-                return VbaValue::integer(static_cast<std::int16_t>(*type));
-            }
+            if(const auto witness=metadataWitness())
+                if(const auto type=provenImportedQueryType(db_,witness->name,source_,witness->identity))
+                    return VbaValue::integer(static_cast<std::int16_t>(*type));
+            if(!name_.isEmpty()&&!owned_) throw VbaRuntimeError(3251,"DAO: Imported QueryDef type metadata is unavailable or unproven");
             if(plan_.daoQueryType<0) throw VbaRuntimeError(3251,"DAO: QueryDef type is not proven for this source");
             return VbaValue::integer(static_cast<std::int16_t>(plan_.daoQueryType));
         }
@@ -2903,9 +2945,14 @@ private:
         if(!query.exec("PRAGMA main.schema_version") || !query.next()) queryFailure(query);
         return query.value(0).toULongLong();
     }
+    std::optional<OriginalQueryMetadataWitness> metadataWitness() const {
+        if(owned_)return copiedQueryMetadataWitness(db_,name_,source_);
+        if(importedIdentity_)return OriginalQueryMetadataWitness{name_,*importedIdentity_};
+        return {};
+    }
     QVector<TableSchemaColumn> queryFieldColumns() const {
-        if(importedIdentity_) {
-            if(const auto columns=provenImportedQueryFields(db_,name_,source_,*importedIdentity_))return *columns;
+        if(const auto witness=metadataWitness()) {
+            if(const auto columns=provenImportedQueryFields(db_,witness->name,source_,witness->identity))return *columns;
         }
         if(planFailure_)std::rethrow_exception(planFailure_);
         const auto fresh=source_.trimmed().isEmpty() ? AccessQueryPlan{} : compileAccessQuery(source_);
@@ -2986,13 +3033,13 @@ private:
     QVector<QueryParameterInfo> parameterInfo() const {
         QVector<QueryParameterInfo> compiled;
         for(const auto& parameter:plan_.parameters)compiled.append({parameter.name,compiledParameterType(parameter.type),true,false});
-        if(importedIdentity_) {
-            if(auto original=provenImportedQueryParameters(db_,name_,source_,*importedIdentity_)) {
+        if(const auto witness=metadataWitness()) {
+            if(auto original=provenImportedQueryParameters(db_,witness->name,source_,witness->identity)) {
                 if(compiled.isEmpty()) {
                     // Only a proven, directly present, single original Text
                     // form reference can be explicitly overridden. Inherited,
                     // missing-field, failed-plan and mixed bindings stay unbound.
-                    if(original->size()==1&&original->front().type==10) {
+                    if(!owned_&&original->size()==1&&original->front().type==10) {
                         if(const auto binding=originalFormBindingPlan(original->front().name)) {
                             original->front().bindable=true;
                             original->front().formOverride=true;

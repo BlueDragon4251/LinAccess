@@ -1725,7 +1725,17 @@ void verifyOriginalImportedQueryCopy(QSqlDatabase db) {
     assert(original.columns==copy.columns && original.rows==copy.rows && original.rows.size()==1 && original.rows[0][0].toLongLong()==max.toLongLong());
     auto database=makeDaoDatabase(db);
     auto copied=database->member("QueryDefs",{VbaValue::string(target.toStdString())}).object;
+    auto originalDef=database->member("QueryDefs",{VbaValue::string(name.toStdString())}).object;
+    assert(copied->member("Type",{}).asNumber()==originalDef->member("Type",{}).asNumber());
+    auto copiedFields=copied->member("Fields",{}).object,originalFields=originalDef->member("Fields",{}).object;
+    assert(copiedFields->member("Count",{}).asNumber()==1&&originalFields->member("Count",{}).asNumber()==1);
+    auto copiedField=copiedFields->member("Item",{VbaValue::integer(0)}).object;
+    auto originalField=originalFields->member("Item",{VbaValue::integer(0)}).object;
+    for(const auto* property:{"Name","Type","Size","SourceTable","SourceField"})
+        assert(copiedField->member(property,{}).asText()==originalField->member(property,{}).asText());
     copied->assign("SQL",VbaValue::string("SELECT Count(*) AS Total FROM tblRechnungskopf"));
+    int staleField=0;try{(void)copiedField->member("Name",{});}catch(const VbaRuntimeError& error){staleField=error.number;}
+    assert(staleField==3420&&copied->member("Fields",{VbaValue::integer(0)}).object->member("Name",{}).asText()=="Total");
     const auto changed=execute(target);
     assert(changed.rows.size()==1 && changed.rows[0][0].toLongLong()==count);
     assert(execute(name).rows==original.rows && findImportedQueryCopy(db,name)==revision);
@@ -1733,8 +1743,27 @@ void verifyOriginalImportedQueryCopy(QSqlDatabase db) {
     const auto provenance=definition.value("imported_query_origin").toObject();
     assert(provenance.value("name").toString()==name && provenance.value("source_sha256").toString()==revision->sourceSha
         && provenance.value("sql_sha256").toString()==QString::fromLatin1(revision->bytesHash));
-    copied.reset();database.reset();
+    // The second genuine query has an original implicit form parameter.
+    // Its exact metadata remains inspectable in an unchanged independent copy,
+    // but that does not make the original form binding a writable parameter.
+    const QString paramName="qry tblArtikel fuer Kassa",paramTarget="LA test copied parameter metadata";
+    const auto paramRevision=findImportedQueryCopy(db,paramName);assert(paramRevision);
+    assert(copyImportedQuery(db,*paramRevision,paramTarget)==paramTarget);
+    auto initial=database->member("QueryDefs",{VbaValue::string(paramName.toStdString())}).object;
+    auto paramCopy=database->member("QueryDefs",{VbaValue::string(paramTarget.toStdString())}).object;
+    auto initialParams=initial->member("Parameters",{}).object,copyParams=paramCopy->member("Parameters",{}).object;
+    assert(initialParams->member("Count",{}).asNumber()==1&&copyParams->member("Count",{}).asNumber()==1);
+    auto initialParam=initialParams->member("Item",{VbaValue::integer(0)}).object;
+    auto clonedParam=copyParams->member("Item",{VbaValue::integer(0)}).object;
+    assert(clonedParam->member("Name",{}).asText()==initialParam->member("Name",{}).asText()&&clonedParam->member("Type",{}).asNumber()==10);
+    int unbound=0;try{clonedParam->assign("Value",VbaValue::string("LA-test"));}catch(const VbaRuntimeError& error){unbound=error.number;}assert(unbound==3251);
+    assert(findImportedQueryCopy(db,paramName)==paramRevision);
+    // All copy handles are local to the disposable rollback project.
+    copiedField.reset();originalField.reset();copiedFields.reset();originalFields.reset();originalDef.reset();copied.reset();
+    clonedParam.reset();initialParam.reset();copyParams.reset();initialParams.reset();paramCopy.reset();initial.reset();database.reset();
     assert(query.exec("ROLLBACK TO original_query_copy") && query.exec("RELEASE original_query_copy"));
+    assert(findImportedQueryCopy(db,paramName)==paramRevision);
+    std::cout<<"Original Kassa copied QueryDef metadata: type, field declarations and implicit parameter verified; edited metadata invalidated\n";
     assert(findImportedQueryCopy(db,name)==revision && execute(name).rows==original.rows);
     std::cout<<"Original Kassa saved query copy: exact SQL source, independent native edit, physical result and unchanged archive verified\n";
 }
