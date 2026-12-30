@@ -351,6 +351,7 @@ private:
     bool insertionEventRunning_{};
     bool loading_{};
     bool saving_{};
+    bool formDataErrorDispatch_{};
     bool recordCommandRunning_{};
     bool findingRecord_{};
     bool visibilityChanging_{};

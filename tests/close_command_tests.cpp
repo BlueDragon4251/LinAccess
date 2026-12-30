@@ -212,6 +212,44 @@ End Sub
             auto* invalidSave=invalid.findChild<QPushButton*>("access-save-record");assert(invalidSave);invalidSave->click();
             const auto invalidEvent=invalid.eventResult("OnError");assert(invalidEvent&&invalidEvent->status==VbaExecutionStatus::Error&&invalidEvent->errorNumber==5&&invalidRoot->member("Dirty",{}).truthy());count(2);
             invalidRoot->member("Undo",{});assert(invalid.close());
+            // Named macro and expression bindings use the noncancellable
+            // event lifecycle, without synthesizing a ByRef Response.
+            const QJsonObject tagAction{{"action","SetValue"},{"arguments",QJsonArray{"Me.Tag","\"macro error\""}}};
+            storeNativeMacro(db,"ActualErrorMacro",QJsonObject{{"version",1},{"actions",QJsonArray{tagAction}}});
+            const QByteArray bindingCode=R"VBA(Sub InstallMacro()
+Me.OnError="ActualErrorMacro"
+If Me.OnError<>"ActualErrorMacro" Then Err.Raise 5
+End Sub
+Sub InstallExpression()
+Me.OnError="=ErrorHook()"
+End Sub
+Function ErrorHook()
+Me.Tag="expression error"
+ErrorHook=0
+End Function
+)VBA";
+            AccessFormPreview binding("ErrorBindings",requiredLayout,bindingCode,db);auto bindingRoot=newDraft(binding);
+            auto* bindingSave=binding.findChild<QPushButton*>("access-save-record");auto* bindingStatus=binding.findChild<QLabel*>("access-record-status");assert(bindingSave&&bindingStatus);
+            assert(binding.executeProcedure("InstallMacro",none).status==VbaExecutionStatus::Completed);
+            bindingRoot->assignItem("label",VbaValue::string("duplicate"));bindingSave->click();
+            assert(binding.eventResult("OnError")->status==VbaExecutionStatus::Completed&&bindingRoot->member("Tag",{}).asText()=="macro error"&&bindingRoot->member("Dirty",{}).truthy()&&bindingStatus->text().startsWith("SQL:"));count(2);bindingRoot->member("Undo",{});
+            bindingRoot=newDraft(binding);assert(binding.executeProcedure("InstallExpression",none).status==VbaExecutionStatus::Completed);
+            bindingRoot->assignItem("label",VbaValue::string("duplicate"));bindingSave->click();
+            assert(binding.eventResult("OnError")->status==VbaExecutionStatus::Completed&&bindingRoot->member("Tag",{}).asText()=="expression error"&&bindingRoot->member("Dirty",{}).truthy()&&bindingStatus->text().startsWith("SQL:"));count(2);bindingRoot->member("Undo",{});assert(binding.close());
+            const QByteArray undoCode=R"VBA(Sub Form_Error(DataErr As Integer, Response As Integer)
+Me.Undo
+Response=acDataErrContinue
+End Sub
+Sub Form_Undo(Cancel As Integer)
+Cancel=True
+End Sub
+)VBA";
+            auto cancelledLayout=errorLayout;cancelledLayout.replace("Begin Form\n","Begin Form\nOnUndo =\"[Event Procedure]\"\n");
+            AccessFormPreview cancelledUndo("ErrorUndoCancelled",cancelledLayout,undoCode,db);auto cancelRoot=newDraft(cancelledUndo);cancelRoot->assignItem("label",VbaValue::string("duplicate"));
+            cancelledUndo.findChild<QPushButton*>("access-save-record")->click();assert(cancelledUndo.eventResult("OnUndo")->cancelled&&cancelledUndo.eventResult("OnError")->status==VbaExecutionStatus::Completed&&cancelRoot->member("Dirty",{}).truthy());count(2);
+            cancelRoot->assign("OnUndo",VbaValue::string(""));cancelRoot->member("Undo",{});assert(cancelledUndo.close());
+            AccessFormPreview explicitUndo("ErrorUndo",errorLayout,undoCode,db);auto undoRoot=newDraft(explicitUndo);undoRoot->assignItem("label",VbaValue::string("duplicate"));
+            explicitUndo.findChild<QPushButton*>("access-save-record")->click();assert(explicitUndo.eventResult("OnError")->status==VbaExecutionStatus::Completed&&!undoRoot->member("Dirty",{}).truthy());count(2);assert(explicitUndo.close());
         }
     }
     assert(owner.close());

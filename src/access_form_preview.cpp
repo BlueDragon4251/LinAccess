@@ -1582,6 +1582,7 @@ public:
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") {makePreviewFormObject(preview_)->assign("DateGrouping",value);return;}
         if (key=="recordsource") {makePreviewFormObject(preview_)->assign("RecordSource",value);return;}
         if(key=="onundo"){makePreviewFormObject(preview_)->assign("OnUndo",value);return;}
+        if(key=="onerror"){makePreviewFormObject(preview_)->assign("OnError",value);return;}
         if(key=="ondblclick"){makePreviewFormObject(preview_)->assign("OnDblClick",value);return;}
         if (key == "recordsettype" || key == "dataentry" || key == "modal" || key == "popup" || key == "orderby" || key == "orderbyon" || key == "visible" || key == "caption" || key=="tag" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="filter" || key=="filteron" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="bookmark" || key=="recordset") { makePreviewFormObject(preview_)->assign(key.toUtf8().toStdString(),value); return; }
         if (key == "selheight" || key == "name" || key == "recordsource" || key == "newrecord" || key == "currentrecord" || key=="openargs")
@@ -1962,7 +1963,7 @@ private:
     std::vector<bool> moduleScopes_;
     static bool recordProperty(std::string_view name) {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
-        return key=="ondblclick" || key=="onundo" || key=="recordsource" || key=="recordsettype" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
+        return key=="ondblclick" || key=="onundo" || key=="onerror" || key=="recordsource" || key=="recordsettype" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
     }
     bool instanceScope() const { return moduleScopes_.empty() || moduleScopes_.back(); }
     void requireInstance() const { if (!instanceScope()) throw linaccess::VbaRuntimeError(438,"Me is unavailable in a standard module"); }
@@ -4744,13 +4745,16 @@ bool AccessFormPreview::saveOwnRecord() {
             else if(message.startsWith("NOT NULL constraint failed:",Qt::CaseInsensitive))dataErr=3314;
         }
         const auto binding=layout_.events.value("onerror");
-        if(dataErr&&!closing_&&opened_&&!isHidden()&&activeDocument()==this&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&subforms_.isEmpty()&&eventProcedure(binding)) {
+        if(dataErr&&!closing_&&opened_&&!isHidden()&&activeDocument()==this&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&subforms_.isEmpty()&&!binding.trimmed().isEmpty()) {
             QPointer<AccessFormPreview> alive(this);
             // The SQL statement failed. Handler diagnostics must not turn
             // it into a successful write or reenter the pending draft.
-            QScopedValueRollback<bool> eventGuard(recordCommandRunning_,true);
+            QScopedValueRollback<bool> eventGuard(recordCommandRunning_,true),errorDispatch(formDataErrorDispatch_,true);
             std::vector<linaccess::VbaValue> args{linaccess::VbaValue::integer(static_cast<std::int16_t>(dataErr)),linaccess::VbaValue::integer(1)};
-            auto event=executeProcedure("Form_Error",args);if(!alive)return false;
+            // Named macros/expressions use the normal noncancellable event
+            // binding; they do not have a mutable Response argument.
+            auto event=eventProcedure(binding)?executeProcedure("Form_Error",args):runBoundEvent(binding,"Form_Error");
+            if(!alive)return false;
             const auto response=args[1];
             if(event.status==linaccess::VbaExecutionStatus::Completed) {
                 if(response.kind!=linaccess::VbaValue::Kind::Number||(response.asNumber()!=0&&response.asNumber()!=1)) {
@@ -5926,8 +5930,11 @@ bool AccessFormPreview::undoControlEdit(const QString& name) {
 }
 bool AccessFormPreview::undoFormEdit() {
     if(!dirty_&&!insertionStarted_)return true;
-    if(recordCommandRunning_||loading_||(closing_&&!saving_)||closed_||openCancelled_)
+    if((recordCommandRunning_&&!formDataErrorDispatch_)||loading_||(closing_&&!saving_)||closed_||openCancelled_)
         return false;
+    // An Error handler may explicitly Undo the failed draft. While its
+    // own OnUndo runs, a nested Undo must still be refused.
+    QScopedValueRollback<bool> noNestedErrorUndo(formDataErrorDispatch_,false);
     if(!layout_.events.value("onundo").trimmed().isEmpty()){
         // No record navigation, saving or editing can reenter this
         // cancellable event. Explicit VBA database side effects are not

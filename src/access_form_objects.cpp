@@ -2228,9 +2228,9 @@ public:
             if(report_)throw linaccess::VbaRuntimeError(438,"OnDblClick requires a form");
             return linaccess::VbaValue::string(bytes(preview.layout_.events.value("ondblclick")));
         }
-        if(key=="onundo") {
-            if(report_)throw linaccess::VbaRuntimeError(438,"OnUndo requires a form");
-            return linaccess::VbaValue::string(bytes(preview.layout_.events.value("onundo")));
+        if(key=="onundo"||key=="onerror") {
+            if(report_)throw linaccess::VbaRuntimeError(438,"This event binding requires a form");
+            return linaccess::VbaValue::string(bytes(preview.layout_.events.value(key)));
         }
         if (key == "caption") return linaccess::VbaValue::string(bytes(preview.layout_.caption));
         if(key=="visible") {
@@ -2350,7 +2350,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -2382,12 +2382,12 @@ public:
             if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)throw linaccess::VbaRuntimeError(3251,"OnDblClick cannot change in the current record context");
             if(binding.isEmpty())current.layout_.events.remove("ondblclick");else current.layout_.events.insert("ondblclick",binding);return;
         }
-        if(key=="onundo"){
-            if(report_)throw linaccess::VbaRuntimeError(438,"OnUndo requires a form");
-            const auto binding=eventBindingValue("OnUndo",value);auto& current=checked();
-            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)throw linaccess::VbaRuntimeError(3251,"OnUndo cannot change in the current record context");
-            if(binding.isEmpty())current.layout_.events.remove("onundo");
-            else current.layout_.events.insert("onundo",binding);
+        if(key=="onundo"||key=="onerror"){
+            if(report_)throw linaccess::VbaRuntimeError(438,"This event binding requires a form");
+            const auto binding=eventBindingValue(key=="onundo"?"OnUndo":"OnError",value);auto& current=checked();
+            if(current.recordCommandRunning_||current.linkedSubform_||current.closing_)throw linaccess::VbaRuntimeError(3251,"Event binding cannot change in the current record context");
+            if(binding.isEmpty())current.layout_.events.remove(key);
+            else current.layout_.events.insert(key,binding);
             return;
         }
         if(report_ && key=="dategrouping") {
