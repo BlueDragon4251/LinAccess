@@ -617,6 +617,22 @@ End
     assert(independentResult.navigationButtons&&independentResult.scrollBars==3&&!independentResult.recordSelectors);
     auto invalidMarker=v5;invalidMarker.insert("record_selectors",0);int markerReason=0;
     try{(void)nativeFormOptions(invalidMarker,true);}catch(const VbaRuntimeError& error){markerReason=error.number;}assert(markerReason==5);
+    for(const auto& previous:{v2,v3,v4,v5})assert(!nativeFormOptions(previous,true).autoCenter);
+    auto centered=fromV1;centered.autoCenter=true;const auto v6=centered.definition();
+    assert(v6.value("version")==6&&v6.size()==12&&v6.value("auto_center")==QJsonValue(true));
+    auto centerRoundtrip=nativeFormOptions(v6,true);assert(centerRoundtrip.autoCenter&&centerRoundtrip.recordSelectors&&centerRoundtrip.navigationButtons&&centerRoundtrip.scrollBars==3&&centerRoundtrip.definition()==v6);
+    auto combined=noMarker;combined.autoCenter=true;auto combinedRoundtrip=nativeFormOptions(combined.definition(),true);
+    assert(combinedRoundtrip.autoCenter&&!combinedRoundtrip.recordSelectors&&!combinedRoundtrip.navigationButtons&&combinedRoundtrip.scrollBars==2&&combinedRoundtrip.recordsetType==2);
+    combinedRoundtrip.autoCenter=false;assert(combinedRoundtrip.definition()==v5);
+    for(const auto bad:{QJsonValue(false),QJsonValue(1),QJsonValue(QString("true"))}) {
+        auto invalid=v6;invalid.insert("auto_center",bad);int error=0;try{(void)nativeFormOptions(invalid,true);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==5);
+    }
+    const auto centerPacket=nativeStoredForm("Authored centered form",{{"table","NavRows"},{"fields",QJsonArray{"ID","Label"}},{"form_options",v6}},db);
+    QMainWindow owningProject;owningProject.setGeometry(120,80,1200,900);owningProject.show();QApplication::processEvents();
+    AccessFormPreview centeredPreview(centerPacket.name,centerPacket.layout,centerPacket.code,db,&owningProject);
+    assert(makePreviewFormObject(centeredPreview)->member("AutoCenter",{}).truthy());
+    const auto centeredPosition=owningProject.mapToGlobal(owningProject.rect().center())-QPoint(centeredPreview.width()/2,centeredPreview.height()/2);
+    assert((centeredPreview.pos()-centeredPosition).manhattanLength()<=4);assert(centeredPreview.close());
     auto noSnapshot=snapshot;noSnapshot.recordsetType=0;assert(nativeFormOptions(noSnapshot.definition(),true).recordsetType==0);
     for(const auto& [key,value]:QList<QPair<QString,QJsonValue>>{{"navigation_buttons",QJsonValue(0)},{"scroll_bars",QJsonValue(4)},{"scroll_bars",QJsonValue(1.5)},{"recordset_type",QJsonValue(1)}}) {
         auto invalid=v4;invalid.insert(key,value);int reason=0;

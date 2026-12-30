@@ -11,13 +11,15 @@ struct NativeFormOptions {
     bool navigationButtons{true};
     int scrollBars{3};
     bool recordSelectors{true};
+    bool autoCenter{};
     QJsonObject definition() const {
-        const bool customChrome=!navigationButtons||scrollBars!=3||!recordSelectors;
-        QJsonObject result{{"version",!recordSelectors?5:customChrome?4:recordsetType==0?2:3},{"allow_edits",edits},{"allow_additions",additions},
+        const bool customChrome=!navigationButtons||scrollBars!=3||!recordSelectors||autoCenter;
+        QJsonObject result{{"version",autoCenter?6:!recordSelectors?5:customChrome?4:recordsetType==0?2:3},{"allow_edits",edits},{"allow_additions",additions},
                 {"allow_deletions",deletions},{"data_entry",dataEntry},{"key_preview",keyPreview},{"cycle",cycle}};
         if(recordsetType!=0||customChrome) result.insert("recordset_type",recordsetType);
         if(customChrome) {result.insert("navigation_buttons",navigationButtons);result.insert("scroll_bars",scrollBars);}
-        if(!recordSelectors)result.insert("record_selectors",recordSelectors);
+        if(!recordSelectors||autoCenter)result.insert("record_selectors",recordSelectors);
+        if(autoCenter)result.insert("auto_center",true);
         return result;
     }
 };
@@ -25,9 +27,9 @@ inline NativeFormOptions nativeFormOptions(const QJsonValue& value,bool writable
     if(value.isUndefined()) return {writableTable,writableTable,writableTable,false};
     const auto body=value.toObject();
     const bool old=body.value("version")==QJsonValue(1), current=body.value("version")==QJsonValue(2), snapshot=body.value("version")==QJsonValue(3),
-        marker=body.value("version")==QJsonValue(5),chrome=body.value("version")==QJsonValue(4)||marker;
+        center=body.value("version")==QJsonValue(6),marker=body.value("version")==QJsonValue(5)||center,chrome=body.value("version")==QJsonValue(4)||marker;
     const auto scroll=body.value("scroll_bars");
-    if(!value.isObject() || (!old && !current && !snapshot && !chrome) || body.size()!=(old?5:marker?11:chrome?10:snapshot?8:7)
+    if(!value.isObject() || (!old && !current && !snapshot && !chrome) || body.size()!=(old?5:center?12:marker?11:chrome?10:snapshot?8:7)
         || !body.value("allow_edits").isBool() || !body.value("allow_additions").isBool()
         || !body.value("allow_deletions").isBool() || !body.value("data_entry").isBool()
         || (!old && (!body.value("key_preview").isBool() || (body.value("cycle")!=QJsonValue(0) && body.value("cycle")!=QJsonValue(1))))
@@ -35,11 +37,12 @@ inline NativeFormOptions nativeFormOptions(const QJsonValue& value,bool writable
         || (chrome && (!body.value("navigation_buttons").isBool()
             || (scroll!=QJsonValue(0)&&scroll!=QJsonValue(1)&&scroll!=QJsonValue(2)&&scroll!=QJsonValue(3))
             || (body.value("recordset_type")!=QJsonValue(0)&&body.value("recordset_type")!=QJsonValue(2))))
-        || (marker&&!body.value("record_selectors").isBool()))
+        || (marker&&!body.value("record_selectors").isBool())
+        || (center&&body.value("auto_center")!=QJsonValue(true)))
         throw VbaRuntimeError(5,"Ungültige gespeicherte Formular-Eingabeeinstellungen.");
     return {body.value("allow_edits").toBool(),body.value("allow_additions").toBool(),
             body.value("allow_deletions").toBool(),body.value("data_entry").toBool(),body.value("key_preview").toBool(),body.value("cycle").toInt(),snapshot?2:chrome?body.value("recordset_type").toInt():0,
-            chrome?body.value("navigation_buttons").toBool():true,chrome?scroll.toInt():3,marker?body.value("record_selectors").toBool():true};
+            chrome?body.value("navigation_buttons").toBool():true,chrome?scroll.toInt():3,marker?body.value("record_selectors").toBool():true,center};
 }
 inline void validateNativeFormOptions(const NativeFormOptions& options,bool writableTable,const NativeSourceView& view,bool writableQuery=false,bool fullQueryWrites=false,bool completeProjection=false,bool entryStartViewProven=false) {
     if(options.scrollBars<0||options.scrollBars>3)throw VbaRuntimeError(5,"Ungültige Formular-Scrollleisten.");
@@ -61,6 +64,7 @@ inline QStringList nativeFormOptionProperties(const NativeFormOptions& options) 
             "    RecordsetType ="+QString::number(options.recordsetType),
             "    NavigationButtons ="+QString::number(options.navigationButtons?-1:0),
             "    ScrollBars ="+QString::number(options.scrollBars),
-            "    RecordSelectors ="+QString::number(options.recordSelectors?-1:0)};
+            "    RecordSelectors ="+QString::number(options.recordSelectors?-1:0),
+            "    AutoCenter ="+QString::number(options.autoCenter?-1:0)};
 }
 }

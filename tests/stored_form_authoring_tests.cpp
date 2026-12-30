@@ -329,6 +329,10 @@ End Sub
         designer->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText(code);
         QTimer::singleShot(0,designer,[&] {
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
+            auto* center=dialog->findChild<QCheckBox*>("native-form-option-auto-center");assert(center&&!center->isChecked());
+            center->setChecked(true);
+            dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::RestoreDefaults)->click();
+            assert(!center->isChecked());center->setChecked(true);
             dialog->findChild<QCheckBox*>("native-form-option-key-preview")->setChecked(true);
             dialog->findChild<QComboBox*>("native-form-option-cycle")->setCurrentIndex(1);
             dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
@@ -338,7 +342,7 @@ End Sub
     });create->trigger();
     const auto stored=loadNativeStoredForm(db,"Native key delete probe");assert(stored);
     const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored->layout));
-    assert(parsed.keyPreview && parsed.cycle==1 && parsed.events.value("ondelete")=="[Event Procedure]" && parsed.events.value("beforedelconfirm")=="[Event Procedure]" && parsed.events.value("afterdelconfirm")=="[Event Procedure]");
+    assert(parsed.keyPreview && parsed.cycle==1 && parsed.autoCenter && parsed.events.value("ondelete")=="[Event Procedure]" && parsed.events.value("beforedelconfirm")=="[Event Procedure]" && parsed.events.value("afterdelconfirm")=="[Event Procedure]");
     // Reject macro bindings before any record command is allowed.
     int error=0;try {(void)nativeStoredForm("Wrong Binding",{{"table","native_key_delete_probe"},{"events",QJsonObject{{"OnDelete","SomeMacro"}}}},db);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
     {
@@ -349,7 +353,7 @@ End Sub
     for(int reopen=0;reopen<2;++reopen) {
         QPointer<AccessFormPreview> form=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db);assert(form && form->hasDataSource());
         auto root=makePreviewFormObject(*form);auto* field=form->findChild<QLineEdit*>("access-control-v");auto* selector=form->findChild<QComboBox*>("access-record-selector");
-        assert(field && selector && root->member("KeyPreview",{}).truthy() && root->member("Cycle",{}).asNumber()==1);
+        assert(field && selector && root->member("KeyPreview",{}).truthy() && root->member("Cycle",{}).asNumber()==1 && root->member("AutoCenter",{}).truthy());
         assert(sql.exec("DELETE FROM native_key_delete_trace"));
         QApplication::setActiveWindow(form);field->setFocus();QApplication::processEvents();field->selectAll();QTest::keyClicks(field,"a");assert(field->text()=="B");
         assert(sql.exec("SELECT event FROM native_key_delete_trace ORDER BY rowid"));QStringList trace;while(sql.next())trace.append(sql.value(0).toString());sql.finish();assert(trace==QStringList({"FD","CD","FP","CP","FU","CU"}));
