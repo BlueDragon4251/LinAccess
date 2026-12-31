@@ -918,6 +918,15 @@ End Sub
     control->assign("InputMask",VbaValue::string("000"));assert(editor->validator()&&!editor->isReadOnly());
     editor->setFocus();QTest::keyClicks(editor,"9876");
     assert(editor->text()=="987");root->assign("Dirty",VbaValue::logical(false));stored(3,"987");
+    control->assign("InputMask",VbaValue::string("00099"));
+    editor->selectAll();QTest::keyClicks(editor,"12");
+    error=0;try{root->assign("Dirty",VbaValue::logical(false));}catch(const VbaRuntimeError& failure){error=failure.number;}
+    assert(error==2501&&editor->text()=="12");stored(3,"987");
+    QTest::keyClicks(editor,"3456");assert(editor->text()=="12345");
+    root->assign("Dirty",VbaValue::logical(false));stored(3,"12345");
+    editor->selectAll();QTest::keyClicks(editor,"987");root->assign("Dirty",VbaValue::logical(false));stored(3,"987");
+    error=0;try{control->assign("InputMask",VbaValue::string("090"));}catch(const VbaRuntimeError& failure){error=failure.number;}
+    assert(error==3251&&control->member("InputMask",{}).asText()=="00099"&&editor->text()=="987");
     control->assign("InputMask",VbaValue::string(""));
     assert(!editor->validator()&&!editor->isReadOnly()&&editor->text()=="987");
     editor->setFocus();editor->selectAll();QTest::keyClicks(editor,"free");root->assign("Dirty",VbaValue::logical(false));stored(3,"free");

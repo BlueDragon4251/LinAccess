@@ -412,7 +412,7 @@ void exerciseAuthoredCalendarDefaults(MainWindow& window,QSqlDatabase db) {
             grid->item(8,16)->setText("00/00");
             editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
             assert(editor->isVisible()&&editor->findChild<QLabel*>("native-form-controls-status")->text().contains("(3251)"));
-            grid->item(8,16)->setText("0000");
+            grid->item(8,16)->setText("00009");
             grid->item(8,15)->setText("@");
             editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
             assert(editor->isVisible()&&editor->findChild<QLabel*>("native-form-controls-status")->text().contains("(3251)"));
@@ -427,7 +427,7 @@ void exerciseAuthoredCalendarDefaults(MainWindow& window,QSqlDatabase db) {
     QMap<QString,QString> expressions;for(const auto& control:layout.controls)expressions.insert(control.name,control.defaultValue);
     assert(expressions.value("FixedDate")=="=DateAdd(\"m\",1,DateSerial(2024,1,31))"&&expressions.value("StampDate")=="Now()"&&expressions.value("ClockTime")=="Time()"&&expressions.value("PureNumber")=="=(2+3)*4"&&expressions.value("PureText")=="=\"A\" & \"B\"");
     assert(expressions.value("RefNumber")=="=Forms![Native Calendar Defaults]![PureNumber]+3"&&expressions.value("RefText")=="=UCase([PureText]) & \"!\"");
-    assert(std::any_of(layout.controls.cbegin(),layout.controls.cend(),[](const auto& control){return control.name=="DigitCode"&&control.inputMask=="0000";}));
+    assert(std::any_of(layout.controls.cbegin(),layout.controls.cend(),[](const auto& control){return control.name=="DigitCode"&&control.inputMask=="00009";}));
     const auto asDate=[](const QString& value){return vbaDateValue(VbaValue::string(value.toStdString())).asNumber();};
     double savedStamp=0;
     for(int reopen=0;reopen<2;++reopen){
@@ -444,7 +444,7 @@ void exerciseAuthoredCalendarDefaults(MainWindow& window,QSqlDatabase db) {
         assert(digits&&digits->validator()&&!digits->isReadOnly()&&digits->text()=="1234");
         QApplication::setActiveWindow(form);digits->setFocus();QApplication::processEvents();digits->selectAll();QTest::keyClicks(digits,"x");
         assert(digits->text()=="1234");
-        digits->selectAll();QTest::keyClicks(digits,"6789");assert(digits->text()=="6789");
+        digits->selectAll();QTest::keyClicks(digits,"678901");assert(digits->text()=="67890");
         root->objectMember("DigitCode",{}).object->assign("Value",VbaValue::string("1234"));
         assert(digits->text()=="1234"&&!form->hasUnsavedChanges());
         if(!reopen){

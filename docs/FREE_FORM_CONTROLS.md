@@ -75,7 +75,7 @@ contract (CONTROL_DEFAULT_RUNTIME.md).
 
 Format and InputMask apply only to TextBox. Format metadata has the existing
 1024-unit limit; full mask semantics are checked when an actual value is formatted,
-not by inventing a validation value. InputMask accepts blank, Password or pure required-digit validation (0 tokens); other
+not by inventing a validation value. InputMask accepts blank, Password or required-digit validation (0 tokens, optional trailing 9); other
 patterns remain an explicit boundary. Echo and user-entry validation do not
 change the raw Value written by VBA. The existing CONTROL_FORMAT_RUNTIME.md and
 PASSWORD_INPUT_MASK.md limits still apply.

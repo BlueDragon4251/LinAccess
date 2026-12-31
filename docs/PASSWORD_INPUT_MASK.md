@@ -57,3 +57,11 @@ separator masks, calculated controls and combinations with Format before save.
 An actual authored unbound field is saved, reopened twice, and typed into
 under its recovered digit validator; the other default-value and database
 checks remain. No new input-mask encoding is introduced.
+
+The digit-validation subset also supports optional trailing `9` tokens after
+at least one required `0` (for example 00099). Omitted trailing digits are
+represented by absence, not by stored blanks; the validator accepts the
+appropriate minimum and maximum digit counts. It still refuses interleaved
+optional/required positions, literal separators, typed spaces and other
+unvalidated rendering/storage semantics. Native runtime and designer tests
+verify the minimum, maximum, invalid pattern preservation and reopened input.

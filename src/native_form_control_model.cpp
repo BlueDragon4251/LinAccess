@@ -160,7 +160,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         }
         if((!format.isEmpty() || !inputMask.isEmpty()) && type!="TextBox") throw VbaRuntimeError(5,"Format and InputMask require a TextBox");
         if(!inputMask.isEmpty()&&inputMask.compare("Password",Qt::CaseInsensitive)!=0&&!nativeRequiredDigitMask(inputMask))
-            throw VbaRuntimeError(3251,"Only native Password and pure required-digit input validation are implemented");
+            throw VbaRuntimeError(3251,"Only native Password and required-digit input validation with optional trailing digits are implemented");
         if(nativeRequiredDigitMask(inputMask)&&(!format.isEmpty()||source.startsWith('=')))
             throw VbaRuntimeError(3251,"Required-digit input validation needs an unformatted editable TextBox");
         const auto integer=[&](const QString& key,int fallback,int minimum) {
