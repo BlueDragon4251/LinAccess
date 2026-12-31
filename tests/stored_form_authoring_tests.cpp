@@ -697,6 +697,32 @@ End
             assert(input->comboBoxItems().contains("Note"));input->setTextValue("Note");input->accept();
         });unhideAction->trigger();
         assert(!note->member("ColumnHidden",{}).truthy()&&note->member("ColumnWidth",{}).asNumber()==1600&&grid->model()->columnCount()==3&&root->member("CurrentRecord",{}).asNumber()==2);
+        // A genuine horizontal header gesture follows the same checked
+        // width/reordering property path once the mouse is released.
+        auto* header=grid->horizontalHeader();assert(header->sectionsMovable()&&header->sectionResizeMode(1)==QHeaderView::Interactive);
+        grid->scrollTo(grid->model()->index(1,1),QAbstractItemView::EnsureVisible);QApplication::processEvents();
+        const int before=grid->columnWidth(1),top=header->viewport()->height()/2;
+        const QPoint grip(header->sectionViewportPosition(1)+before-1,top);const QPoint wider=grip+QPoint(36,0);
+        assert(header->viewport()->rect().contains(grip)&&header->viewport()->rect().contains(wider));
+        QTest::mousePress(header->viewport(),Qt::LeftButton,Qt::NoModifier,grip);
+        QTest::mouseMove(header->viewport(),wider,10);
+        QTest::mouseRelease(header->viewport(),Qt::LeftButton,Qt::NoModifier,wider);
+        QApplication::processEvents();
+        assert(grid->columnWidth(1)>before&&note->member("ColumnWidth",{}).asNumber()==grid->columnWidth(1)*15);
+        const QPoint fitGrip(header->sectionViewportPosition(1)+grid->columnWidth(1)-1,top);
+        QTest::mouseDClick(header->viewport(),Qt::LeftButton,Qt::NoModifier,fitGrip);QApplication::processEvents();
+        const int fittedWidth=note->member("ColumnWidth",{}).asNumber();assert(fittedWidth>0&&grid->columnWidth(1)==fittedWidth/15);
+        const QPoint from(header->sectionViewportPosition(1)+grid->columnWidth(1)/2,top);
+        const QPoint to(header->sectionViewportPosition(0)+qMax(3,grid->columnWidth(0)/4),top);
+        assert(header->viewport()->rect().contains(from)&&header->viewport()->rect().contains(to));
+        QTest::mousePress(header->viewport(),Qt::LeftButton,Qt::NoModifier,from);
+        QTest::mouseMove(header->viewport(),from-QPoint(16,0),10);
+        QTest::mouseMove(header->viewport(),to,10);
+        QTest::mouseRelease(header->viewport(),Qt::LeftButton,Qt::NoModifier,to);
+        QApplication::processEvents();
+        assert(note->member("ColumnOrder",{}).asNumber()==1&&grid->model()->headerData(0,Qt::Horizontal).toString()=="Custom note"&&root->member("CurrentRecord",{}).asNumber()==2);
+        note->assign("ColumnOrder",VbaValue::integer(2));
+        assert(grid->model()->headerData(1,Qt::Horizontal).toString()=="Custom note"&&!form->hasUnsavedChanges());
         updateMenu();normal->trigger();QApplication::processEvents();
         assert(current()==form&&root->member("CurrentView",{}).asNumber()==1&&root->member("CurrentRecord",{}).asNumber()==2);
     }

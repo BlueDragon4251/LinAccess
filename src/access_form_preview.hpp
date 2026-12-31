@@ -31,6 +31,7 @@ class QLineEdit;
 class QCheckBox;
 class QKeyEvent;
 class QHBoxLayout;
+class QTableView;
 
 namespace linaccess {
 struct NativeDocumentParameters {QString source;QMap<QString,QVariant> values;};
@@ -124,6 +125,8 @@ private:
     void buildControls(QWidget* canvas);
     void loadRecords();
     void buildFormDatasheet(QHBoxLayout* body);
+    void finishFormDatasheetHeaderGesture(QTableView* grid,const QVariantMap& gesture);
+    void updateFormDatasheetHeaderInteraction();
     bool formDatasheetEditableCurrent() const;
     int formDatasheetControlIndex(const QString& name) const;
     linaccess::VbaValue formDatasheetColumnProperty(const QString& name,const QString& property) const;

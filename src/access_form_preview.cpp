@@ -4019,14 +4019,17 @@ void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
     grid->setSelectionMode(QAbstractItemView::SingleSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);
     grid->setSortingEnabled(false);grid->horizontalHeader()->setSectionsMovable(false);
     grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    grid->horizontalHeader()->setMinimumSectionSize(0);
     grid->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
     grid->verticalHeader()->setSectionsClickable(true);
     // Capture row-selector clicks before Qt's default row selection.
     // The form, not the table widget, owns the active record.
     grid->viewport()->setObjectName("access-form-datasheet-viewport");
     grid->verticalHeader()->viewport()->setObjectName("access-form-datasheet-row-selector");
+    grid->horizontalHeader()->viewport()->setObjectName("access-form-datasheet-column-header");
     grid->installEventFilter(this);grid->viewport()->installEventFilter(this);
     grid->verticalHeader()->viewport()->installEventFilter(this);
+    grid->horizontalHeader()->viewport()->installEventFilter(this);
     grid->hide();body->addWidget(grid,1);
     connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this,datasheetModel](const QModelIndex& current,const QModelIndex&) {
         if(!property("la_form_datasheet_active").toBool()||!current.isValid()||loading_||navigating_||closed_||openCancelled_)return;
@@ -4073,6 +4076,8 @@ void AccessFormPreview::refreshFormDatasheet() {
     auto* scroll=findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
     const QSignalBlocker selection(grid->selectionModel());
     const auto fallback=[&] {
+        grid->setProperty("la_form_header_serial",grid->property("la_form_header_serial").toULongLong()+1);grid->setProperty("la_form_pending_gesture",QVariant{});grid->horizontalHeader()->viewport()->setProperty("la_form_header_gesture",QVariant{});
+        grid->horizontalHeader()->setSectionsMovable(false);grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         setProperty("la_form_datasheet_active",false);setProperty("la_form_datasheet_editable",false);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->hide();model->replace({},{});
         if(scroll)scroll->show();updateRecordMarker();
     };
@@ -4133,11 +4138,72 @@ void AccessFormPreview::refreshFormDatasheet() {
     model->setDraft(draftRow,draft,rawFields);
     grid->setEditTriggers(editableTable?QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed:QAbstractItemView::NoEditTriggers);
     setProperty("la_form_datasheet_editable",editableTable);
-    if(changed)for(int i=0;i<columns.size();++i)
-        grid->setColumnWidth(i,columns[i].width>0?pixels(columns[i].width):grid->horizontalHeader()->defaultSectionSize());
+    if(changed) {
+        grid->setProperty("la_form_header_serial",grid->property("la_form_header_serial").toULongLong()+1);
+        grid->setProperty("la_form_pending_gesture",QVariant{});grid->horizontalHeader()->viewport()->setProperty("la_form_header_gesture",QVariant{});
+        auto* header=grid->horizontalHeader();
+        // Runtime model order is canonical; a new model generation
+        // invalidates any unfinished visual-only drag.
+        for(int i=0;i<header->count();++i)if(header->visualIndex(i)!=i)header->moveSection(header->visualIndex(i),i);
+        for(int i=0;i<columns.size();++i)grid->setColumnWidth(i,columns[i].width>0?pixels(columns[i].width):header->defaultSectionSize());
+    }
     grid->verticalHeader()->setVisible(layout_.recordSelectors);
     setProperty("la_form_datasheet_active",true);
-    if(scroll)scroll->hide();grid->show();updateRecordMarker();syncFormDatasheetSelection();
+    if(scroll)scroll->hide();grid->show();updateRecordMarker();syncFormDatasheetSelection();updateFormDatasheetHeaderInteraction();
+}
+
+void AccessFormPreview::updateFormDatasheetHeaderInteraction() {
+    auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);if(!grid)return;
+    const bool clean=canChangeFormDatasheetPresentation();
+    bool allVisible=true;
+    for(const auto& field:layout_.controls)
+        if((field.type=="TextBox"||field.type=="CheckBox")&&!field.controlSource.trimmed().isEmpty()&&
+           (field.datasheetColumnHidden.value_or(false)||field.datasheetColumnWidth.value_or(-1)==0))allVisible=false;
+    grid->horizontalHeader()->setSectionResizeMode(clean?QHeaderView::Interactive:QHeaderView::Fixed);
+    grid->horizontalHeader()->setSectionsMovable(clean&&allVisible);
+}
+
+void AccessFormPreview::finishFormDatasheetHeaderGesture(QTableView* grid,const QVariantMap& gesture) {
+    if(!grid||grid!=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)||
+       grid->property("la_form_header_serial").toULongLong()!=gesture.value("serial").toULongLong()||
+       grid->property("la_form_pending_gesture").toMap()!=gesture)return;
+    grid->setProperty("la_form_pending_gesture",QVariant{});
+    auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());auto* header=grid->horizontalHeader();
+    const auto names=gesture.value("names").toStringList(),oldOrder=gesture.value("order").toStringList();
+    const auto oldWidths=gesture.value("widths").toList();
+    if(!model||names!=model->columnNames()||oldWidths.size()!=names.size()||oldOrder.size()!=names.size()||header->count()!=names.size())return;
+    QStringList newOrder;QVariantList newWidths;int changedWidth=-1,changes=0;
+    for(int i=0;i<names.size();++i) {
+        const int logical=header->logicalIndex(i);if(logical<0||logical>=names.size())return;
+        newOrder.append(names[logical]);newWidths.append(grid->columnWidth(i));
+        if(newWidths.back()!=oldWidths[i]) {changedWidth=i;++changes;}
+    }
+    if(newOrder==oldOrder&&changes==0)return;
+    // QHeaderView moves visual sections during a drag. Restore the exact
+    // prior visual state first; the existing native property command then
+    // validates and commits the requested change to the actual model.
+    for(int visual=0;visual<oldOrder.size();++visual) {
+        const int logical=names.indexOf(oldOrder[visual]);
+        if(logical>=0&&header->visualIndex(logical)!=visual)header->moveSection(header->visualIndex(logical),visual);
+    }
+    for(int i=0;i<oldWidths.size();++i)if(grid->columnWidth(i)!=oldWidths[i].toInt())grid->setColumnWidth(i,oldWidths[i].toInt());
+    if(!canChangeFormDatasheetPresentation()||currentRecordIndex_!=gesture.value("record").toInt()||oldOrder!=names)return;
+    try {
+        if(changes==1&&newOrder==oldOrder) {
+            const int size=newWidths[changedWidth].toInt();
+            if(size<0||size>32767/15)throw linaccess::VbaRuntimeError(6,"Dragged column width exceeds Integer twips");
+            setFormDatasheetColumnProperty(names[changedWidth],"columnwidth",linaccess::VbaValue::integer(static_cast<std::int16_t>(size*15)));
+        } else if(changes==0&&newOrder!=oldOrder) {
+            const int from=gesture.value("pressed").toInt(),target=from>=0&&from<names.size()?newOrder.indexOf(names[from]):-1;
+            if(from<0||target<0)throw linaccess::VbaRuntimeError(3251,"Dragged column is unavailable");
+            auto expected=oldOrder;expected.move(from,target);
+            if(expected!=newOrder)throw linaccess::VbaRuntimeError(3251,"Ambiguous column gesture");
+            setFormDatasheetColumnProperty(names[from],"columnorder",linaccess::VbaValue::integer(static_cast<std::int16_t>(target+1)));
+        } else throw linaccess::VbaRuntimeError(3251,"Ambiguous combined column adjustment");
+    } catch(const linaccess::VbaRuntimeError& error) {
+        if(status_)status_->setText("Spaltenansicht nicht geändert ("+QString::number(error.number)+").");
+    }
+    updateFormDatasheetHeaderInteraction();
 }
 
 bool AccessFormPreview::canChangeFormDatasheetPresentation() const {
@@ -7588,6 +7654,50 @@ void AccessFormPreview::keyReleaseEvent(QKeyEvent* event) {
 }
 bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     const auto surface=watched->objectName();
+    if(surface=="access-form-datasheet-column-header") {
+        auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        if(!grid||watched!=grid->horizontalHeader()->viewport())return QDialog::eventFilter(watched,event);
+        auto* header=grid->horizontalHeader();auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
+        if(event->type()==QEvent::MouseButtonPress||event->type()==QEvent::MouseButtonDblClick) {
+            const auto* mouse=static_cast<QMouseEvent*>(event);
+            if(mouse->button()!=Qt::LeftButton)return QDialog::eventFilter(watched,event);
+            const auto pending=grid->property("la_form_pending_gesture").toMap();
+            if(!pending.isEmpty())finishFormDatasheetHeaderGesture(grid,pending);
+            if(!model||!canChangeFormDatasheetPresentation()){event->accept();return true;}
+            const auto serial=grid->property("la_form_header_serial").toULongLong()+1;grid->setProperty("la_form_header_serial",serial);
+            const auto names=model->columnNames();const int logical=header->logicalIndexAt(mouse->position().toPoint());
+            if(logical<0||logical>=names.size())return QDialog::eventFilter(watched,event);
+            if(event->type()==QEvent::MouseButtonDblClick) {
+                // A double-click at the drag handle is the Access Best Fit
+                // path, using the same proven native visible-text command.
+                const int x=mouse->position().toPoint().x(),left=header->sectionViewportPosition(logical);
+                const int right=left+header->sectionSize(logical),margin=header->style()->pixelMetric(QStyle::PM_HeaderGripMargin,nullptr,header);
+                int target=-1;
+                if(std::abs(x-right)<=qMax(2,margin))target=logical;
+                else if(std::abs(x-left)<=qMax(2,margin)&&header->visualIndex(logical)>0)target=header->logicalIndex(header->visualIndex(logical)-1);
+                if(target>=0&&target<names.size()) {
+                    watched->setProperty("la_form_header_gesture",QVariant{});
+                    try{setFormDatasheetColumnProperty(names[target],"columnwidth",linaccess::VbaValue::integer(-2));}
+                    catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Spaltenbreite nicht geändert ("+QString::number(error.number)+").");}
+                    event->accept();return true;
+                }
+            }
+            QStringList order;QVariantList widths;
+            for(int i=0;i<names.size();++i){order.append(names.value(header->logicalIndex(i)));widths.append(grid->columnWidth(i));}
+            watched->setProperty("la_form_header_gesture",QVariantMap{{"names",names},{"order",order},{"widths",widths},{"pressed",logical},{"record",currentRecordIndex_},{"serial",serial}});
+        } else if(event->type()==QEvent::MouseButtonRelease) {
+            const auto* mouse=static_cast<QMouseEvent*>(event);
+            if(mouse->button()==Qt::LeftButton) {
+                const auto gesture=watched->property("la_form_header_gesture").toMap();watched->setProperty("la_form_header_gesture",QVariant{});
+                if(!gesture.isEmpty()) {
+                    grid->setProperty("la_form_pending_gesture",gesture);
+                    const QPointer<AccessFormPreview> self=this;const QPointer<QTableView> sheet=grid;
+                    QTimer::singleShot(0,this,[self,sheet,gesture]{if(self&&sheet)self->finishFormDatasheetHeaderGesture(sheet,gesture);});
+                }
+            }
+        } else if(event->type()==QEvent::Hide)watched->setProperty("la_form_header_gesture",QVariant{});
+        return QDialog::eventFilter(watched,event);
+    }
     if(surface=="access-form-datasheet"||surface=="access-form-datasheet-viewport"||surface=="access-form-datasheet-row-selector") {
         auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
         if(!grid||(watched!=grid&&watched!=grid->viewport()&&watched!=grid->verticalHeader()->viewport()))return QDialog::eventFilter(watched,event);

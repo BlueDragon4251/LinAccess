@@ -518,3 +518,24 @@ VBA row height and default, hide/restore menu actions, selected row and
 unchanged saved form definition. The exact Windows default font
 metrics, persistent runtime form design edits, multi-column formatting
 and direct header drag/resize remain outside this lane.
+
+## Direct column header gestures
+
+The supported active form datasheet also permits a native horizontal
+header resize and column drag where its current projection is proven.
+A mouse gesture retains the original visual section sizes and order;
+on release the existing ColumnWidth or ColumnOrder operation validates
+the actual change. The grid restores the pre-gesture visual state
+before committing the model change, discards stale queued gestures
+when the model generation changes, and does not change the selected
+record or save a draft. A double-click at the column resize handle
+uses the same visible-text fit path as the width command. Dirty
+records disable the presentation gesture; hidden columns still
+prevent unproven relative reordering. The underlying document
+definition is not changed.
+
+The native GUI test exercises actual mouse drag, auto-fit and column
+reorder against the form's current data grid. Direct row-selector
+height dragging, Windows visual measurement equivalence, arbitrary
+datasheet controls and persistence of these runtime format changes
+remain separate acceptance work.
