@@ -225,3 +225,33 @@ fractional) are rejected by the existing query engine with errors 6 and
 13 respectively; the previous datasheet is no longer visible. Correcting
 the test values and requerying restores the one-cell grid, while replacing
 the saved query with an ordinary SELECT removes the totals proof.
+
+## Editable existing-record text cells
+
+A separate bounded native datasheet lane uses the existing form's direct
+physical table, complete loaded membership and ordinary Dynaset. It is
+available for simple event-free bound forms with editing enabled and
+additions/deletions disabled. Plain visible bound text boxes can be
+edited; explicitly locked controls and generated fields remain read-only.
+Unsupported writable field types, input masks, formats, complex controls
+or policies retain the established Form View rather than silently
+presenting an incomplete edit capability. The full Access datasheet
+new-record, deletion, focus and control-event model is still open.
+
+The native cell editor sends its committed text through the existing
+bound-control draft, dirty and validation paths. The current record's
+uncommitted values are shown over the shared rowset without replacing it
+or issuing a second SQL update. Record navigation and Save Record use the
+existing physical form transaction; Undo restores the original values.
+The row remains dirty if a table constraint cancels navigation, and the
+failed selection is returned to the unsaved record. Locked bound values
+changed programmatically remain visible in the shared draft, without
+allowing a user cell edit. Selection alone or an untouched empty Null
+cell does not turn it into zero-length text.
+
+Access 2003 references: [Dirty](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195847(v=office.11)),
+[OldValue](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa172955(v=office.11)),
+[Undo](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221630(v=office.11)),
+[Dirty event and record save](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211370(v=office.11)).
+The native Qt delegate commits a cell before the shared form record is
+saved; exact per-keystroke Access Dirty/Change/focus timing is not claimed.

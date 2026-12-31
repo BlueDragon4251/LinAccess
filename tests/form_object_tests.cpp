@@ -803,6 +803,84 @@ End
 
 }
 
+void testNativeEditableFormDatasheet() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-editable-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE EditRows(ID INTEGER PRIMARY KEY AUTOINCREMENT,Note TEXT CHECK(length(Note)<=8),LockedText TEXT,Secret TEXT)"));
+    assert(q.exec("INSERT INTO EditRows VALUES(1,'first','locked1','hidden1'),(2,'second','locked2','hidden2'),(3,NULL,'locked3','hidden3')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="EditRows"
+AllowAdditions =NotDefault
+AllowDeletions =NotDefault
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =2
+ColumnWidth =1800
+End
+Begin TextBox
+Name ="LockedText"
+ControlSource ="LockedText"
+Locked =NotDefault
+ColumnOrder =3
+ColumnWidth =1500
+End
+Begin TextBox
+Name ="Secret"
+ControlSource ="Secret"
+ColumnOrder =4
+ColumnHidden =NotDefault
+ColumnWidth =0
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Native existing record datasheet",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    const auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");auto* canvas=preview.findChild<QScrollArea*>("access-form-scroll-area");
+    assert(grid&&grid->isVisible()&&canvas&&canvas->isHidden()&&root->member("CurrentView",{}).asNumber()==2);
+    auto* model=grid->model();assert(model->rowCount()==3&&model->columnCount()==3);
+    assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable)&&(model->flags(model->index(0,1))&Qt::ItemIsEditable)&&!(model->flags(model->index(0,2))&Qt::ItemIsEditable));
+    assert(!model->setData(model->index(0,0),"999",Qt::EditRole));
+    assert(!model->setData(model->index(1,1),"wrong row",Qt::EditRole));
+    const auto physical=[&](int id){q.prepare("SELECT Note FROM EditRows WHERE ID=?");q.addBindValue(id);assert(q.exec()&&q.next());const auto value=q.value(0);q.finish();return value;};
+    const auto edit=[&](int row,const QString& text) {
+        grid->setCurrentIndex(model->index(row,1));grid->setFocus();QApplication::processEvents();
+        QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+        auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+        editor->selectAll();QTest::keyClicks(editor,text);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
+    };
+    edit(0,"draft");assert(preview.hasUnsavedChanges()&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+    assert(root->item("Note").asText()=="draft"&&model->data(model->index(0,1)).toString()=="draft"&&physical(1).toString()=="first");
+    assert(root->member("Dirty",{}).truthy()&&root->objectMember("Note",{}).object->member("OldValue",{}).asText()=="first");
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&grid->isVisible()&&model->data(model->index(0,1)).toString()=="first"&&physical(1).toString()=="first");
+    edit(0,"saved");assert(preview.hasUnsavedChanges()&&physical(1).toString()=="first");
+    grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&physical(1).toString()=="saved"&&root->member("CurrentRecord",{}).asNumber()==2&&root->item("Secret").asText()=="hidden2");
+    edit(1,"too-long!" );assert(preview.hasUnsavedChanges());
+    grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&grid->isVisible()&&root->member("CurrentRecord",{}).asNumber()==2&&grid->currentIndex().row()==1);
+    assert(physical(2).toString()=="second"&&model->data(model->index(1,1)).toString()=="too-long!");
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&model->data(model->index(1,1)).toString()=="second");
+    edit(1,"manual");assert(preview.hasUnsavedChanges()&&physical(2).toString()=="second");
+    auto* save=preview.findChild<QPushButton*>("access-save-record");assert(save&&save->isEnabled());QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&physical(2).toString()=="manual"&&root->member("CurrentRecord",{}).asNumber()==2);
+    root->assignItem("LockedText",VbaValue::string("program"));assert(preview.hasUnsavedChanges()&&grid->isVisible()&&model->data(model->index(1,2)).toString()=="program");
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&model->data(model->index(1,2)).toString()=="locked2");
+    grid->setCurrentIndex(model->index(2,1));QApplication::processEvents();
+    assert(model->setData(model->index(2,1),QString(),Qt::EditRole)&&physical(3).isNull()&&!preview.hasUnsavedChanges()&&root->item("Note").kind==VbaValue::Kind::Null);
+    root->assign("AllowEdits",VbaValue::logical(false));assert(grid->isVisible()&&!(model->flags(model->index(2,1))&Qt::ItemIsEditable));
+    root->assign("AllowEdits",VbaValue::logical(true));assert(grid->isVisible()&&(model->flags(model->index(2,1))&Qt::ItemIsEditable));
+    assert(!preview.hasUnsavedChanges()&&preview.close());
+}
+
 void testNativeGroupedFormDatasheet() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-grouped-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
@@ -1439,6 +1517,7 @@ void testFormObjects() {
     testNativeFormDatasheetMetadata();
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
+    testNativeEditableFormDatasheet();
     testNativeGroupedFormDatasheet();
     testNativeLongAggregateFormDatasheet();
     testNativeSavedWindowSize();
