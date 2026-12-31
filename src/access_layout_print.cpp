@@ -25,6 +25,7 @@
 #include <QPrintDialog>
 #include "native_report_page_setup.hpp"
 #include "native_report_page_store.hpp"
+#include "native_imported_report_page_store.hpp"
 #include <QPageLayout>
 #include <QPrinter>
 #include <QPrinterInfo>
@@ -618,9 +619,10 @@ public:
     QPageLayout pageLayout() const { return printer_.pageLayout(); }
     bool setPageLayout(const QPageLayout& layout) { return printer_.setPageLayout(layout); }
     bool setupPage(bool canSave,const std::function<void(const QPageLayout&,std::optional<linaccess::AccessReportPrinterSelection>)>& save,
-                   std::optional<linaccess::AccessReportPrinterSelection> selection={},QStringList available={}) {
+                   std::optional<linaccess::AccessReportPrinterSelection> selection={},QStringList available={},bool imported=false,
+                   bool requirePaper=false,std::optional<QMarginsF> importedMargins={},std::optional<int> importedOrientation={}) {
         const auto previous=printer_.pageLayout();
-        NativeReportPageSetupDialog dialog(previous,this,canSave,selection,available);
+        NativeReportPageSetupDialog dialog(previous,this,canSave,selection,available,requirePaper,importedMargins,importedOrientation);
         if(dialog.exec()!=QDialog::Accepted) return false;
         if(!printer_.setPageLayout(dialog.pageLayout())) {
             printer_.setPageLayout(previous);
@@ -629,7 +631,7 @@ public:
         try { if(dialog.saveToDesign()) save(dialog.pageLayout(),dialog.printerSelection()); }
         catch(...) { printer_.setPageLayout(previous); throw; }
         setProperty("la_page_setup_error",QString());
-        setProperty("la_page_setup_origin",dialog.saveToDesign()?"native_design":"manual");
+        setProperty("la_page_setup_origin",dialog.saveToDesign()?(imported?"imported_local_design":"native_design"):"manual");
         refreshPages(); return true;
     }
     bool refreshPages() {
@@ -689,7 +691,12 @@ void AccessFormPreview::buildReportPageView(QVBoxLayout* layout,QWidget* layoutV
     reportPageView_=pages;
     pages->setProperty("la_grouping_error",missingReportGroupSettings(layout_));
     try {
-        if(const auto saved=linaccess::report_page_store::load(db_,formName_);saved) {
+        if(property("la_imported_report_page_error").toBool()) {
+            pages->setProperty("la_page_setup_error","Die lokale Seiteneinrichtung des importierten Berichts ist ungültig.");
+        } else if(const auto chosen=property("la_imported_report_chosen_layout");chosen.isValid()) {
+            if(!pages->setPageLayout(chosen.value<QPageLayout>()))pages->setProperty("la_page_setup_error","Die gespeicherte Seiteneinrichtung kann nicht übernommen werden.");
+            else pages->setProperty("la_page_setup_origin","imported_local_design");
+        } else if(const auto saved=linaccess::report_page_store::load(db_,formName_);saved) {
             if(!pages->setPageLayout(*saved))pages->setProperty("la_page_setup_error","Die gespeicherte Seiteneinrichtung kann nicht übernommen werden.");
             else pages->setProperty("la_page_setup_origin","native_design");
         } else if(const auto imported=property("la_access_imported_page_layout");imported.isValid()) {
@@ -756,23 +763,50 @@ void AccessFormPreview::buildPrintToolbar(QVBoxLayout* layout) {
         if(reportAggregateCaching_) return;
         auto* pages=dynamic_cast<NativeReportPageView*>(reportPageView_.data());
         try {
-            const bool canSave=linaccess::report_page_store::definition(db_,formName_).has_value();
-            const auto revision=property("la_native_report_printer_revision");
+            namespace store=linaccess::imported_report_page_store;
+            const auto importedIdentity=property("la_imported_report_identity");
+            const bool imported=importedIdentity.metaType()==QMetaType::fromType<store::Identity>();
+            const auto nativeRevision=property("la_native_report_printer_revision");
+            const auto revision=imported?property("la_imported_report_page_revision"):nativeRevision;
+            const bool canSave=imported?!property("la_imported_report_page_error").toBool():
+                linaccess::report_page_store::definition(db_,formName_).has_value();
             const auto opened=property("la_access_opened_report_printer");
             std::optional<linaccess::AccessReportPrinterSelection> selection;
-            if(canSave&&revision.isValid()&&opened.metaType()==QMetaType::fromType<linaccess::AccessReportPrinterSelection>())
+            if(canSave&&(imported||revision.isValid())&&opened.metaType()==QMetaType::fromType<linaccess::AccessReportPrinterSelection>())
                 selection=opened.value<linaccess::AccessReportPrinterSelection>();
+            const bool requiresPaper=imported&&!revision.isValid()&&!property("la_access_imported_page_layout").isValid();
+            std::optional<QMarginsF> importedMargins;std::optional<int> importedOrientation;
+            if(requiresPaper) {
+                const auto source=property("la_access_source_report_printer").value<linaccess::AccessReportPrinterSelection>();
+                if(source.prtMip&&source.publicDevMode) {
+                    const auto& mip=*source.prtMip;const auto mm=[](int twips){return double(twips)*25.4/1440.0;};
+                    importedMargins=QMarginsF(mm(mip.left),mm(mip.top),mm(mip.right),mm(mip.bottom));
+                    importedOrientation=source.publicDevMode->orientation==2?1:0;
+                }
+            }
             const auto* backend=linaccess::nativeReportOutputTestBackend;
             const auto queues=backend?backend->availablePrinters:QPrinterInfo::availablePrinterNames();
-            if(pages && pages->setupPage(canSave,[this,revision](const QPageLayout& layout,std::optional<linaccess::AccessReportPrinterSelection> printer) {
-                linaccess::report_page_store::save(db_,formName_,layout,printer,printer?std::optional<QString>(revision.toString()):std::nullopt);
+            if(pages && pages->setupPage(canSave,[this,revision,imported,importedIdentity](const QPageLayout& layout,std::optional<linaccess::AccessReportPrinterSelection> printer) {
+                if(imported) {
+                    if(!printer)throw linaccess::VbaRuntimeError(3251,"Explicit imported report printer selection required");
+                    const auto identity=importedIdentity.value<store::Identity>();
+                    store::save(db_,identity,property("la_imported_report_layout_source").toByteArray(),
+                        property("la_imported_report_code_source").toByteArray(),layout,*printer,
+                        revision.isValid()?std::optional<QString>(revision.toString()):std::nullopt);
+                    const auto setting=store::load(db_,identity);
+                    if(!setting)throw linaccess::VbaRuntimeError(3251,"Imported report page setup unavailable after save");
+                    setProperty("la_imported_report_page_revision",setting->raw);
+                    setProperty("la_imported_report_chosen_layout",QVariant::fromValue(setting->layout));
+                } else {
+                    linaccess::report_page_store::save(db_,formName_,layout,printer,printer?std::optional<QString>(revision.toString()):std::nullopt);
+                    const auto saved=linaccess::report_page_store::definition(db_,formName_);
+                    if(saved&&printer)setProperty("la_native_report_printer_revision",saved->raw);
+                }
                 if(printer) {
                     setProperty("la_access_opened_report_printer",QVariant::fromValue(*printer));
                     setProperty("la_native_report_printer_configured",true);
-                    const auto saved=linaccess::report_page_store::definition(db_,formName_);
-                    if(saved)setProperty("la_native_report_printer_revision",saved->raw);
                 }
-            },selection,queues)) {
+            },selection,queues,imported,requiresPaper,importedMargins,importedOrientation)) {
                 synchronizeReportView(this,pages); refreshCalculatedControls();
             }
         } catch(const std::exception&) {
@@ -878,6 +912,12 @@ void AccessFormPreview::printReportDirect(const linaccess::NativePrintOutArgumen
     // paper roll. Do not silently use generic media and send a job.
     if(selection.legacyDriverSettings||selection.legacyPageSettings)
         throw VbaRuntimeError(3251,"Saved Access printer driver or page settings are not yet supported for direct output");
+
+    if(const auto chosen=property("la_imported_report_chosen_layout");chosen.isValid()) {
+        const auto* view=dynamic_cast<const NativeReportPageView*>(reportPageView_.data());
+        if(!view||!view->pageLayout().isEquivalentTo(chosen.value<QPageLayout>()))
+            throw VbaRuntimeError(3251,"Opened imported report page settings differ from the selected printer design");
+    }
 
     if(options) {
         const auto* pages=findChild<QPrintPreviewWidget*>("access-report-pages");

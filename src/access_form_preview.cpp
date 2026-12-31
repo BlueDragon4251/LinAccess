@@ -22,6 +22,7 @@
 #include "native_control_default.hpp"
 #include "native_stored_report.hpp"
 #include "native_report_page_store.hpp"
+#include "native_imported_report_page_store.hpp"
 #include "native_report_metadata.hpp"
 #include "native_report_imported_page_layout.hpp"
 #include "native_report_control_geometry.hpp"
@@ -2783,11 +2784,33 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         } catch(const std::exception&) {
             if(property("la_native_report_printer_revision").isValid())selection={};
         }
+        // A portable source layout can be shown without replacing its
+        // old printer settings. Only an explicit saved native selection for
+        // this exact source revision can enable the imported direct route.
+        const auto sourcePage=linaccess::nativeImportedReportPageLayout(selection);
+        if(sourcePage)setProperty("la_access_imported_page_layout",QVariant::fromValue(*sourcePage));
+        if(!property("la_native_report_printer_revision").isValid()&&linaccess::importedReportPageReplacementEligible(layout_,selection)) {
+            try {
+                namespace store=linaccess::imported_report_page_store;
+                if(const auto identity=store::identify(db_,formName_,source,vbaSource)) {
+                    setProperty("la_imported_report_identity",QVariant::fromValue(*identity));
+                    setProperty("la_imported_report_layout_source",source);
+                    setProperty("la_imported_report_code_source",vbaSource);
+                    if(const auto setting=store::load(db_,*identity)) {
+                        setProperty("la_imported_report_page_revision",setting->raw);
+                        setProperty("la_imported_report_chosen_layout",QVariant::fromValue(setting->layout));
+                        selection=setting->printer;
+                        setProperty("la_native_report_printer_configured",true);
+                    }
+                }
+            } catch(const std::exception&) {
+                setProperty("la_imported_report_page_error",true);
+                selection={};
+            }
+        }
         // Retain the selected printer state of the opened report. Later
         // PrintOut must not re-read a changed same-named source definition.
         setProperty("la_access_opened_report_printer",QVariant::fromValue(selection));
-        if(const auto page=linaccess::nativeImportedReportPageLayout(selection))
-            setProperty("la_access_imported_page_layout",QVariant::fromValue(*page));
     }
     if(requestedFormView!=-1&&(layout_.kind!=linaccess::AccessDocumentKind::Form||embedded||(requestedFormView!=0&&requestedFormView!=3)))
         throw linaccess::VbaRuntimeError(3251,"Unsupported runtime form opening view");

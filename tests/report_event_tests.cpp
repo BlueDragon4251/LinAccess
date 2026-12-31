@@ -1,3 +1,4 @@
+#include "native_imported_report_page_store.hpp"
 #include "native_report_imported_page_layout.hpp"
 #include "native_report_direct_output.hpp"
 #include <QLocale>
@@ -3353,6 +3354,65 @@ void testImportedReportPageGeometry() {
 }
 
 
+
+void testImportedReportPageStore() {
+    using namespace linaccess;
+    namespace store=linaccess::imported_report_page_store;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","imported-printer-design-store");
+    db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB,source_sha256 TEXT)"));
+    const QString name="Gerätebericht",origin(64,'a'),otherOrigin(64,'b');
+    const QByteArray source="Begin Report\nWidth =4000\nEnd\n",code="Option Compare Database\n";
+    const auto add=[&](QString kind,QString name,QString status,QString format,QByteArray bytes,QString origin){
+        assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES(?,?,?,?,?,?)"));
+        q.addBindValue(kind);q.addBindValue(name);q.addBindValue(status);q.addBindValue(format);q.addBindValue(bytes);q.addBindValue(origin);
+        assert(q.exec());q.finish();
+    };
+    add("report",name,"source_only","access-saveastext",source,origin);
+    add("vba","Report_"+name,"source_only","vbide-export",code,origin);
+    const auto identity=store::identify(db,name,source,code);assert(identity&&identity->origin==origin&&identity->layoutHash==store::hash(source)&&identity->codeHash==store::hash(code));
+    assert(!store::identify(db,name.toUpper(),source,code));
+    assert(!store::identify(db,name,source+" ",code)&&!store::identify(db,name,source,code+" "));
+    assert(!store::load(db,*identity)&&!store::tableExists(db,"_la_imported_report_page_setup"));
+    const QPageLayout paper(QPageSize(QSizeF(85,250),QPageSize::Millimeter,{},QPageSize::ExactMatch),QPageLayout::Portrait,QMarginsF(3,5,3,5),QPageLayout::Millimeter);
+    const AccessReportPrinterSelection selected{AccessReportPrinterKind::Named,"Exact_Queue"};
+    const auto refused=[&](auto action,int expected){int error=0;try{action();}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==expected);};
+    store::save(db,*identity,source,code,paper,selected,std::nullopt);
+    const auto saved=store::load(db,*identity);
+    assert(saved&&saved->printer.kind==AccessReportPrinterKind::Named&&saved->printer.device=="Exact_Queue"&&saved->layout.isEquivalentTo(paper));
+    refused([&]{store::save(db,*identity,source,code,paper,selected,std::nullopt);},3420);
+    refused([&]{store::save(db,*identity,source,code,paper,{},saved->raw);},3251);
+    assert(store::load(db,*identity)->raw==saved->raw);
+    // Exact bytes are unchanged, and an ambiguous source/name cannot reuse the overlay.
+    assert(q.exec("SELECT source_bytes,source_sha256 FROM _la_access_artifacts ORDER BY id")&&q.next()&&q.value(0).toByteArray()==source&&q.value(1).toString()==origin&&q.next()&&q.value(0).toByteArray()==code&&q.value(1).toString()==origin&&!q.next());q.finish();
+    add("report",name,"source_only","access-saveastext",source,otherOrigin);
+    assert(!store::identify(db,name,source,code));
+    refused([&]{store::save(db,*identity,source,code,paper,selected,saved->raw);},3420);
+    assert(q.exec("DELETE FROM _la_access_artifacts WHERE id=3"));q.finish();
+    assert(q.prepare("UPDATE _la_access_artifacts SET source_bytes=? WHERE kind='report'"));q.addBindValue(source+" ");assert(q.exec());q.finish();
+    assert(!store::identify(db,name,source,code));
+    const auto changed=store::identify(db,name,source+" ",code);assert(changed&&*changed!=*identity&&!store::load(db,*changed));
+    refused([&]{store::save(db,*identity,source,code,paper,selected,saved->raw);},3420);
+    add("report",name.toUpper(),"source_only","access-saveastext",source+" ",origin);assert(!store::identify(db,name,source+" ",code));
+    assert(q.exec("DELETE FROM _la_access_artifacts WHERE id=3"));q.finish();
+    assert(q.prepare("INSERT INTO _la_objects VALUES('report',?,'{}')"));q.addBindValue(name);assert(q.exec());q.finish();
+    assert(!store::identify(db,name,source+" ",code));
+    assert(q.exec("DELETE FROM _la_objects"));q.finish();
+    assert(q.prepare("UPDATE _la_access_artifacts SET source_sha256=? WHERE kind='vba'"));q.addBindValue(otherOrigin);assert(q.exec());q.finish();
+    assert(!store::identify(db,name,source+" ",code));
+    assert(q.exec("DELETE FROM _la_access_artifacts WHERE kind='vba'"));q.finish();
+    assert(!store::identify(db,name,source+" ",code));
+    const auto noCode=store::identify(db,name,source+" ",{});assert(noCode&&!store::load(db,*noCode));
+    store::save(db,*noCode,source+" ",{},paper,{AccessReportPrinterKind::Default,{}},std::nullopt);
+    assert(store::load(db,*noCode)->printer.kind==AccessReportPrinterKind::Default);
+    // A corrupted exact row fails rather than falling back to default.
+    assert(q.exec("UPDATE _la_imported_report_page_setup SET settings='{}'"));q.finish();
+    refused([&]{(void)store::load(db,*noCode);},3251);
+    refused([&]{store::save(db,*noCode,source+" ",{},paper,selected,std::nullopt);},3251);
+    assert(q.exec("SELECT count(*) FROM _la_imported_report_page_setup")&&q.next()&&q.value(0).toInt()==2);q.finish();
+}
+
 void testNativeReportPrinterDesign() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-printer-design");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
@@ -3409,6 +3469,88 @@ void testNativeReportPrinterDesign() {
     assert(report.close());
 }
 
+
+void testImportedReportPrinterDesign() {
+    using namespace linaccess;
+    namespace store=linaccess::imported_report_page_store;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","imported-printer-design");
+    db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE ReceiptRows(ID INTEGER PRIMARY KEY, Note TEXT)"));
+    assert(q.exec("INSERT INTO ReceiptRows VALUES(1,'IMPORTED_QUEUE_FIRST'),(2,'IMPORTED_QUEUE_SECOND')"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,status TEXT,format TEXT,source_bytes BLOB,source_sha256 TEXT)"));q.finish();
+    const QString name="Imported receipt",origin(64,'c');
+    QByteArray mip(56,'\0'),mode(156,'\0');
+    const auto put32=[](QByteArray& bytes,int at,quint32 value){for(int j=0;j<4;++j)bytes[at+j]=static_cast<char>((value>>(8*j))&255);};
+    const auto put16=[](QByteArray& bytes,int at,unsigned value){bytes[at]=static_cast<char>(value&255);bytes[at+1]=static_cast<char>((value>>8)&255);};
+    const int fields[]{170,170,170,170,0,4000,800,0,1,0,0,1953,1,1};
+    for(int i=0;i<14;++i)put32(mip,i*4,fields[i]);put16(mode,36,156);put32(mode,40,0x1|0x2);put16(mode,44,1);put16(mode,46,141);
+    const QByteArray source=QByteArray("Begin Report\nRecordSource =\"SELECT ID,Note FROM ReceiptRows ORDER BY ID\"\nWidth =4000\nPrtMip = Begin\n0x")+
+        mip.toHex()+"\nEnd\nPrtDevMode = Begin\n0x"+mode.toHex()+"\nEnd\nBegin Section\nHeight =600\nBegin TextBox\nName =\"Note\"\nControlSource =\"Note\"\nLeft =100\nTop =100\nWidth =3700\nHeight =300\nEnd\nEnd\nEnd\n";
+    assert(q.prepare("INSERT INTO _la_access_artifacts(kind,name,status,format,source_bytes,source_sha256) VALUES('report',?,'source_only','access-saveastext',?,?)"));
+    q.addBindValue(name);q.addBindValue(source);q.addBindValue(origin);assert(q.exec());q.finish();
+    const auto identity=store::identify(db,name,source,{});assert(identity);
+    const auto original=parseAccessReportPrinterSelection(QString::fromUtf8(source));
+    assert(original.prtMip&&original.publicDevMode&&original.publicDevMode->paperSize==141&&!nativeImportedReportPageLayout(original));
+    assert(importedReportPageReplacementEligible(parseAccessFormLayout(QString::fromUtf8(source)),original));
+    auto invalid=original;invalid.prtMip->itemWidth=3900;assert(!importedReportPageReplacementEligible(parseAccessFormLayout(QString::fromUtf8(source)),invalid));
+    invalid=original;invalid.prtMip->itemHeight=200;assert(!importedReportPageReplacementEligible(parseAccessFormLayout(QString::fromUtf8(source)),invalid));
+    invalid=original;invalid.publicDevMode->scale=90;assert(!importedReportPageReplacementEligible(parseAccessFormLayout(QString::fromUtf8(source)),invalid));
+    QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("imported-queue.pdf");
+    int calls=0;
+    QMainWindow parent;parent.show();
+    const auto refused=[&](AccessFormPreview& report){int error=0;try{makePreviewApplicationObject(report)->member("DoCmd",{}).object->member("PrintOut",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);};
+    {
+        ScopedNativeReportOutputTestBackend backend({"System_Default",{"System_Default","Explicit_Receipt"},[&](const QString&,QPrinter&){++calls;assert(false);}});
+        AccessFormPreview report(name,source,{},db,&parent);report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+        refused(report);assert(calls==0&&!store::load(db,*identity));
+        const auto configure=[&](bool accept){
+            QTimer::singleShot(0,[&]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-report-page-setup-dialog");
+                auto* save=dialog->findChild<QCheckBox*>("report-page-save");auto* printer=dialog->findChild<QComboBox*>("report-page-printer");auto* paper=dialog->findChild<QComboBox*>("report-page-paper");
+                assert(save&&save->isEnabled()&&printer&&!printer->isEnabled()&&paper&&paper->currentData().toInt()==-1);save->setChecked(true);assert(printer->isEnabled());
+                printer->setCurrentIndex(printer->findData(QStringLiteral("Explicit_Receipt")));assert(printer->currentData().toString()=="Explicit_Receipt");
+                paper->setCurrentIndex(paper->findData(QPageSize::Custom));
+                dialog->findChild<QDoubleSpinBox*>("report-page-width")->setValue(85);
+                dialog->findChild<QDoubleSpinBox*>("report-page-height")->setValue(150);
+                for(const auto* edge:{"left","right","top","bottom"})dialog->findChild<QDoubleSpinBox*>(QString("report-page-")+edge)->setValue(3);
+                dialog->findChild<QDialogButtonBox*>("report-page-buttons")->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+            });
+            report.findChild<QAction*>("access-report-page-setup")->trigger();
+        };
+        configure(false);assert(!store::load(db,*identity)&&calls==0);refused(report);
+        configure(true);const auto saved=store::load(db,*identity);assert(saved&&saved->printer.device=="Explicit_Receipt"&&calls==0);
+        auto* view=report.findChild<QWidget*>("access-report-page-view");assert(view&&view->property("la_page_setup_origin").toString()=="imported_local_design");
+        assert(report.close());
+    }
+    {
+        AccessFormPreview report(name,source,{},db,&parent);report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+        assert(report.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==1);
+        {
+            ScopedNativeReportOutputTestBackend absent({"System_Default",{"System_Default","explicit_receipt"},[&](const QString&,QPrinter&){++calls;assert(false);}});
+            refused(report);assert(calls==0);
+        }
+        {
+            ScopedNativeReportOutputTestBackend available({"System_Default",{"System_Default","Explicit_Receipt"},[&](const QString& queue,QPrinter& printer){assert(queue=="Explicit_Receipt"&&!QApplication::activeModalWidget());++calls;printer.setOutputFormat(QPrinter::PdfFormat);printer.setOutputFileName(pdf);}});
+            makePreviewApplicationObject(report)->member("DoCmd",{}).object->member("PrintOut",{});
+        }
+        assert(report.close());
+    }
+    QFile file(pdf);assert(calls==1&&file.open(QIODevice::ReadOnly)&&file.read(5)=="%PDF-");file.close();
+    const auto reader=QStandardPaths::findExecutable("pdftotext");
+    if(!reader.isEmpty()) {QProcess tool;tool.start(reader,{pdf,"-"});assert(tool.waitForFinished(10000)&&tool.exitCode()==0);const auto text=tool.readAllStandardOutput();assert(text.contains("IMPORTED_QUEUE_FIRST")&&text.contains("IMPORTED_QUEUE_SECOND"));}
+    const auto info=QStandardPaths::findExecutable("pdfinfo");
+    if(!info.isEmpty()) {QProcess tool;tool.start(info,{pdf});assert(tool.waitForFinished(10000)&&tool.exitCode()==0);QRegularExpression dimensions(R"((?mi)^Page size:\s+([0-9.]+)\s*x\s*([0-9.]+)\s*pts)");const auto size=dimensions.match(QString::fromUtf8(tool.readAllStandardOutput()));assert(size.hasMatch()&&std::abs(size.captured(1).toDouble()-240.94)<1.2&&std::abs(size.captured(2).toDouble()-425.2)<1.2);}
+    assert(q.exec("SELECT source_bytes,source_sha256 FROM _la_access_artifacts")&&q.next()&&q.value(0).toByteArray()==source&&q.value(1).toString()==origin&&!q.next());q.finish();
+    const auto revised=source+"\n";
+    assert(q.prepare("UPDATE _la_access_artifacts SET source_bytes=?"));q.addBindValue(revised);assert(q.exec());q.finish();
+    const auto newIdentity=store::identify(db,name,revised,{});assert(newIdentity&&*newIdentity!=*identity&&!store::load(db,*newIdentity));
+    {
+        ScopedNativeReportOutputTestBackend backend({"System_Default",{"System_Default","Explicit_Receipt"},[&](const QString&,QPrinter&){++calls;assert(false);}});
+        AccessFormPreview changed(name,revised,{},db,&parent);changed.show();QApplication::setActiveWindow(&changed);QApplication::processEvents();
+        refused(changed);assert(calls==1&&changed.close());
+    }
+}
+
 void testImportedReportFixedItemSize() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","fixed-imported-report-items");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
@@ -3455,6 +3597,8 @@ void testImportedReportFixedItemSize() {
 }
 
 void testOpenReport() {
+    testImportedReportPageStore();
+    testImportedReportPrinterDesign();
     testImportedReportFixedItemSize();
     testNativeReportPrinterDesign();
     using linaccess::VbaValue;

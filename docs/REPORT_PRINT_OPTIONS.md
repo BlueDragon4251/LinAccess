@@ -89,3 +89,33 @@ visible control or an unproven different item width. Dynamic detail
 events, growth/shrink and multi-column layouts are outside this scope.
 No direct legacy output is enabled by this change. Original BON
 paper/driver settings and missing report source data remain separate.
+
+### Explicit local page setup for an imported report
+
+A portable imported layout and its original printer metadata are retained
+separately. When the report's physical item geometry is supported, the
+ordinary Page Setup dialog can save an explicitly selected native default
+or named printer and paper geometry for that imported design. An unknown
+legacy media code starts with no selected paper format; it does not become
+A4 or an inferred receipt roll. The original source remains unchanged.
+
+The local preference is scoped to the exact report name, original MDB
+SHA-256, layout SHA-256 and code SHA-256. A changed or ambiguous source,
+missing provenance or a same-named native design cannot inherit it.
+Saving also checks the previous preference revision. Only a fixed
+single-column, non-data-only layout at its original scale qualifies;
+explicit detail dimensions must meet the existing item bounds. Grouping,
+binding, event, pagination and other output checks are independent and
+are not bypassed by selecting a printer.
+
+A synthetic unknown-media report was configured with a real Page Setup
+dialog and custom 85 x 150 mm paper. Cancel left the design unchanged.
+After reopen, the exact chosen named queue emitted a one-page test PDF
+with both source markers, while a differently cased queue and a changed
+source revision refused direct output. No actual paper was printed.
+A read-only check of the exact nine original Kassa report artifacts
+established eight eligible source geometries, including
+`Druck ltzte Re Bon`; the other BON has visible controls outside its saved
+item height and remains guarded. No actual original receipt output has
+been established. Missing lookup tables and incomplete group evidence
+remain separate original-source dependencies.
