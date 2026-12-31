@@ -1253,3 +1253,23 @@ Independent SQL checks prove the intended record is written and other
 records remain unchanged. The new-record insertion uses its existing
 native record machinery, not a second SQL writer. Full Access 2003
 new-record focus and reentrant event equivalence remain open.
+
+
+### Ctrl+apostrophe repeats the previous record's field
+
+The archived Access 2003 keyboard reference lists Ctrl+apostrophe for
+copying the same field of the preceding record. Native form datasheet
+navigation now follows the existing form control draft path for the
+selected editable bound text field and its actual preceding record.
+The field is validated through the normal control commit; the record
+is not saved by this shortcut. Existing record order and new-record
+identity remain authoritative. There is no predecessor on the first
+record, and non-editable cells are not copied.
+
+Native tests exercise a text value exceeding 40,000 UTF-16 units with
+CRLF and Unicode, integer input, distinct Null and zero-length string
+values, the first record, and an actual new row. Independent SQL checks
+verify that the previous record is unchanged, the destination is not
+written before a normal save, and AutoNumber insertion happens only
+through that save. Active transient editor and other control types
+remain outside this specific keyboard path.

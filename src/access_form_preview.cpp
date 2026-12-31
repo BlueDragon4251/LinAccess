@@ -8756,8 +8756,22 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
         }
         if (event->key()==Qt::Key_Apostrophe && modifiers==Qt::ControlModifier) {
             ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
-            auto* line=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+            auto* focus=QApplication::focusWidget();
+            auto* line=qobject_cast<QLineEdit*>(focus);
             const linaccess::AccessVisualControl* selected=nullptr;
+            bool sheetCell=false;
+            if(property("la_form_datasheet_active").toBool()&&!recordSelected_) {
+                auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+                if(grid&&grid->isVisible()&&(focus==grid||focus==grid->viewport())&&!formDatasheetHasTransientEditor(*grid)) {
+                    const auto cell=grid->currentIndex();auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
+                    if(!model||!cell.isValid()||!(model->flags(cell)&Qt::ItemIsEditable)||
+                       (model->isNewRow(cell.row())?0:cell.row()+1)!=currentRecordIndex_)
+                        throw linaccess::VbaRuntimeError(2046,"Copying the previous datasheet field is unavailable");
+                    const auto name=model->columnNames().value(cell.column());
+                    line=qobject_cast<QLineEdit*>(controls_.value(name.toCaseFolded()).data());
+                    sheetCell=true;
+                }
+            }
             for(const auto& control:layout_.controls)
                 if(line && controls_.value(control.name.toCaseFolded())==line) { selected=&control; break; }
             if(!selected || selected->type!="TextBox" || layout_.kind!=linaccess::AccessDocumentKind::Form
@@ -8772,7 +8786,13 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
             if(value.metaType().id()==QMetaType::QByteArray) throw linaccess::VbaRuntimeError(3251,"Copying binary fields is not implemented");
             const auto text=linaccess::qtFieldText(value,dataTypes_.value(dataColumns_[column].toCaseFolded())); const bool null=value.isNull();
             if(text.size()>line->maxLength()) throw linaccess::VbaRuntimeError(3251,"Previous field exceeds the native editor capacity");
-            if(line->text()==text && line->property("la_null").toBool()==null) return true;
+            if(line->text()==text && line->property("la_null").toBool()==null) {
+                if(sheetCell&&pendingControls_.contains(selected->name)) {
+                    if(commitControl(selected->name))updateDirtyFromRecord();
+                    refreshFormDatasheet();
+                }
+                return true;
+            }
             const auto name=selected->name,binding=selected->onChange;
             rememberControlEdit(line);
             if(!editOriginals_.contains(name)) throw linaccess::VbaRuntimeError(3251,"Current field value cannot be buffered safely");
@@ -8787,6 +8807,13 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
             if(closed_ || openCancelled_ || line->property("la_insert_rejected").toBool() || !dispatchBufferedTextDirty(name,line)) return true;
             refreshCalculatedControls();
             if(!binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
+            // The datasheet is in navigation mode rather than a live text
+            // editor. Its ordinary cell action validates the copied bound
+            // draft now, while record saving remains separate.
+            if(sheetCell&&!closed_&&!openCancelled_) {
+                if(commitControl(name))updateDirtyFromRecord();
+                refreshFormDatasheet();
+            }
             return true;
         }
         if (event->key()==Qt::Key_Delete && modifiers==Qt::NoModifier && recordSelected_) {
@@ -9232,6 +9259,10 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     if(handleDocumentKey(key)){key->accept();return true;}
                 }
                 if((key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&modifiers==Qt::ShiftModifier&&
+                   property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {
+                    (void)handleDocumentKey(key);key->accept();return true;
+                }
+                if(key->key()==Qt::Key_Apostrophe&&modifiers==Qt::ControlModifier&&
                    property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {
                     (void)handleDocumentKey(key);key->accept();return true;
                 }

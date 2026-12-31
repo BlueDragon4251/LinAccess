@@ -1028,6 +1028,45 @@ void testNativeFormDatasheetShiftEnter(QSqlDatabase db) {
 }
 
 
+void testNativeFormDatasheetRepeatPrevious(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_sheet_repeat_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Qty INTEGER4)"));
+    const QString first=QString("head\r\n")+QString(40000,'x')+QString::fromUtf8("ö😀-tail");
+    assert(q.prepare("INSERT INTO native_sheet_repeat_rows VALUES(1,?,7)"));q.addBindValue(first);assert(q.exec());q.finish();
+    assert(q.exec("INSERT INTO native_sheet_repeat_rows VALUES(2,'second',2),(3,NULL,3),(4,'fourth',4),(5,'',5),(6,'sixth',6)"));q.finish();
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const QString name="Native repeat field datasheet";
+    const QJsonObject def{{"table","native_sheet_repeat_rows"},{"fields",QJsonArray{"ID","Note","Qty"}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),note=root->objectMember("Note",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        const auto column=[&](QString field){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()==field)return i;return -1;};
+        const int col=column("Note"),qtyCol=column("Qty");assert(col>=0&&qtyCol>=0);
+        const auto select=[&](int row,int field){grid->setFocus();grid->setCurrentIndex(grid->model()->index(row,field));QApplication::processEvents();assert(grid->hasFocus());};
+        const auto repeat=[&]{QTest::keyClick(grid,Qt::Key_Apostrophe,Qt::ControlModifier);QApplication::processEvents();assert(grid->hasFocus());};
+        const auto save=[&]{QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges());};
+        const auto storedNote=[&](int id){assert(q.prepare("SELECT Note FROM native_sheet_repeat_rows WHERE ID=?"));q.addBindValue(id);assert(q.exec()&&q.next());const auto value=q.value(0);assert(!q.next());q.finish();return value;};
+        select(0,col);repeat();assert(!form.hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==1&&note->member("Value",{}).asText()==first.toStdString());
+        select(1,col);repeat();assert(note->member("Value",{}).asText()==first.toStdString()&&form.hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==2);assert(storedNote(2).toString()=="second");
+        select(1,qtyCol);repeat();assert(root->item("Qty").asNumber()==7&&note->member("Value",{}).asText()==first.toStdString());save();assert(storedNote(2).toString()==first);
+        select(3,col);repeat();assert(note->member("Value",{}).kind==VbaValue::Kind::Null&&form.hasUnsavedChanges()&&storedNote(4).toString()=="fourth");save();assert(storedNote(4).isNull());
+        select(5,col);repeat();assert(note->member("Value",{}).kind==VbaValue::Kind::Text&&note->member("Value",{}).asText().empty()&&form.hasUnsavedChanges());save();assert(!storedNote(6).isNull()&&storedNote(6).toString().isEmpty());
+        select(6,col);assert(root->member("NewRecord",{}).truthy());repeat();assert(note->member("Value",{}).kind==VbaValue::Kind::Text&&note->member("Value",{}).asText().empty());save();assert(!storedNote(7).isNull()&&storedNote(7).toString().isEmpty());
+        assert(q.exec("SELECT ID,Note,Qty FROM native_sheet_repeat_rows ORDER BY ID"));for(int id=1;id<=7;++id){
+            assert(q.next()&&q.value(0).toInt()==id);
+            if(id==1||id==2)assert(q.value(1).toString()==first&&q.value(2).toInt()==7);
+            else if(id==3||id==4)assert(q.value(1).isNull()&&q.value(2).toInt()==id);
+            else {assert(!q.value(1).isNull()&&q.value(1).toString().isEmpty());if(id==7)assert(q.value(2).isNull());else assert(q.value(2).toInt()==id);}
+        }assert(!q.next());q.finish();
+        assert(form.close());
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native repeat field datasheet'"));assert(q.exec("DROP TABLE native_sheet_repeat_rows"));q.finish();
+}
+
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2236,6 +2275,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormDatasheetF2(db);
     testNativeFormDatasheetEscape(db);
     testNativeFormDatasheetShiftEnter(db);
+    testNativeFormDatasheetRepeatPrevious(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));
