@@ -5,6 +5,7 @@
 #include "native_column_widths.hpp"
 #include "native_row_source_callback.hpp"
 #include "native_control_default.hpp"
+#include "native_required_digit_mask.hpp"
 #include "access_form_import.hpp"
 #include "vba_source_codec.hpp"
 #include <QSqlQuery>
@@ -158,7 +159,10 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
             if(type=="Label" || type=="CommandButton" || tab || page || subform || source.startsWith('=')) throw VbaRuntimeError(5,"This control has no editable default value");
         }
         if((!format.isEmpty() || !inputMask.isEmpty()) && type!="TextBox") throw VbaRuntimeError(5,"Format and InputMask require a TextBox");
-        if(!inputMask.isEmpty() && inputMask.compare("Password",Qt::CaseInsensitive)!=0) throw VbaRuntimeError(3251,"Only native Password input masks are implemented");
+        if(!inputMask.isEmpty()&&inputMask.compare("Password",Qt::CaseInsensitive)!=0&&!nativeRequiredDigitMask(inputMask))
+            throw VbaRuntimeError(3251,"Only native Password and pure required-digit input validation are implemented");
+        if(nativeRequiredDigitMask(inputMask)&&(!format.isEmpty()||source.startsWith('=')))
+            throw VbaRuntimeError(3251,"Required-digit input validation needs an unformatted editable TextBox");
         const auto integer=[&](const QString& key,int fallback,int minimum) {
             const auto value=object.value(key);if(value.isUndefined()) return fallback;const auto number=value.toDouble(-1);
             if(!value.isDouble() || !std::isfinite(number) || number!=std::floor(number) || number<minimum || number>((key=="tab_index"||key=="list_width_twips") ? 32767 : 30000)) throw VbaRuntimeError(5,"Invalid native control integer property");return static_cast<int>(number);

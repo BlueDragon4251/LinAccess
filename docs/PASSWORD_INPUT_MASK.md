@@ -50,3 +50,10 @@ tokens, overtype/prompt rendering, regional digits and combined Format masks
 remain unsupported. This is input validation for a narrow supported mask,
 not full visual Access mask emulation.
 Reference: https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196136(v=office.11).
+
+Native custom-control design now stores the same pure required-digit mask on
+a TextBox. The editor advertises the supported syntax and rejects unsupported
+separator masks, calculated controls and combinations with Format before save.
+An actual authored unbound field is saved, reopened twice, and typed into
+under its recovered digit validator; the other default-value and database
+checks remain. No new input-mask encoding is introduced.
