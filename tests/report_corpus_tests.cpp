@@ -2921,6 +2921,21 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
         assert(layout.navigationButtons==expectedNav&&layout.recordSelectors==expectedSelectors&&layout.scrollBars==mode);
         ++count;hidden+=!expectedNav;noSelectors+=!expectedSelectors;none+=mode==0;vertical+=mode==2;both+=mode==3;
         const auto name=artifact["name"].toString();
+        if(name=="ufrmMaxArtNr") {
+            assert(artifact["sha256"].toString()=="02ae9015cb22ef8b3463d56eeabfb4c4c8ea52570fd70de868bf95611b746f20");
+            const auto inner=accessQuerySource(db,"qryArtikelMaxArtNr");
+            assert(QCryptographicHash::hash(inner.toUtf8(),QCryptographicHash::Sha256).toHex()=="e23717cac6a6eebb4bad183c8b30e16f260ac61c828c5f95de2d9fc52224b2d3");
+            AccessFormPreview preview(name,bytes,{},db);preview.show();QApplication::processEvents();
+            auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+            QSqlQuery independent(db);assert(independent.exec("SELECT MAX(ArtikelNr) FROM tblArtikel WHERE ArtikelNr<500000")&&independent.next()&&!independent.value(0).isNull());
+            const auto maximum=independent.value(0).toLongLong();independent.finish();
+            assert(preview.hasDataSource()&&grid&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+            assert(root->member("AllowEdits",{}).truthy()&&root->member("AllowAdditions",{}).truthy()&&root->member("AllowDeletions",{}).truthy());
+            auto* model=grid->model();assert(model->columnCount()==1&&model->rowCount()==1&&grid->columnWidth(0)==60);
+            assert(model->data(model->index(0,0)).toString().toLongLong()==maximum&&root->item("ArtikelNr").asNumber()==maximum);
+            assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable)&&!preview.hasUnsavedChanges()&&preview.close());
+            std::cout<<"Original grouped TOP 1 article-number form: exact one-row readonly datasheet, independent maximum verified\n";
+        }
         if(name=="ufrmJournal") {
             AccessFormPreview preview(name,bytes,{},db);
             preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();

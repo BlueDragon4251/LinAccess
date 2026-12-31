@@ -168,3 +168,29 @@ through the existing runtime RecordsetType path. This does not equate
 an unsupported native writable query with an Access Snapshot.
 
 [Access 2003 RecordsetType](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173230(v=office.11)).
+
+## Grouped record-source read-only mode
+
+Microsoft's Access 2000/2002/2003 MDB [KB 209571](https://ftp.zx.net.nz/pub/mirror/ftp.microsoft.com/MISC/KB/en-us/209/571.HTM)
+explains that a form over a non-updateable grouped query remains
+non-updateable even with AllowEdits enabled. The grid recognizes a bounded
+single-table qualified field projection with a matching GROUP BY list,
+including numeric TOP/HAVING/ORDER BY, and a direct
+qualified projection of one such installed saved query. It checks the
+actual physical table without temporary shadows, the unambiguous original
+query identity, and the current installed view schema. The form retains
+its actual record-source result and all Allow* property values.
+
+The proof is established for the loaded query and discarded on every
+reload; replacement by an ordinary SELECT or TOP without GROUP BY does
+not inherit it. No arbitrary foreign view, join, nested query, computed
+field type, or missing native write adapter is considered evidence. This
+is not a general writable-query or datasheet-editing implementation.
+
+The original Kassa `ufrmMaxArtNr` form uses the direct saved
+`qryArtikelMaxArtNr` projection with `TOP 1`, `GROUP BY`, `HAVING` and a
+descending sort. Its single visible number is compared with an independent
+physical maximum below 500000; all original Allow* settings remain True.
+The ordinary INTEGER4 display kind is proved by the result's physical
+field metadata. The separate `Max(...)` receipt-number helper has an
+unproved computed output type and is not included in this milestone.

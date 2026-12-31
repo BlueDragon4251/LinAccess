@@ -336,6 +336,7 @@ private:
     std::weak_ptr<linaccess::VbaObject> formRecordsetNoMatch_;
     int renderedControls_{};
     bool dataSourceAvailable_{};
+    bool loadedGroupedSource_{};
     bool directTable_{};
     QString recordIdentity_,physicalFormTable_,queryWriteSql_,queryWritePredicate_,queryWriteOrdering_;
     QStringList queryWritePhysicalFields_,queryWriteVisibleFields_;

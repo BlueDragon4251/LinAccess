@@ -803,6 +803,54 @@ End
 
 }
 
+void testNativeGroupedFormDatasheet() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-grouped-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE GroupRows(ID INTEGER4 PRIMARY KEY,Category INTEGER4)"));
+    assert(q.exec("INSERT INTO GroupRows VALUES(1,9),(2,9),(3,7),(4,5)"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    const QString grouped="SELECT TOP 1 GroupRows.Category FROM GroupRows GROUP BY GroupRows.Category HAVING GroupRows.Category<9 ORDER BY GroupRows.Category DESC";
+    const auto put=[&](const QString& sql){
+        q.prepare("INSERT OR REPLACE INTO _la_objects VALUES('query','Grouped',?)");
+        q.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql",sql}}).toJson(QJsonDocument::Compact)));
+        assert(q.exec());q.finish();
+    };
+    put(grouped);assert(installAccessQueryViews(db)>=1);
+    const QString outer="SELECT [Grouped].[Category] FROM [Grouped]";
+    assert(isReadOnlyGroupedFormSource(db,grouped)&&isReadOnlyGroupedFormSource(db,outer));
+    assert(!isReadOnlyGroupedFormSource(db,"SELECT TOP 1 GroupRows.Category FROM GroupRows ORDER BY GroupRows.Category DESC"));
+    assert(!isReadOnlyGroupedFormSource(db,"SELECT 'GROUP BY' AS Category FROM GroupRows"));
+    assert(!isReadOnlyGroupedFormSource(db,"SELECT GroupRows.ID FROM GroupRows GROUP BY GroupRows.Category"));
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="SELECT [Grouped].[Category] FROM [Grouped]"
+Begin Section
+Begin TextBox
+Name ="Category"
+ControlSource ="Category"
+ColumnWidth =900
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Grouped datasheet",source,{},db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");
+    assert(grid&&grid->isVisible()&&grid->model()->rowCount()==1&&grid->model()->columnCount()==1&&root->member("CurrentView",{}).asNumber()==2);
+    assert(grid->model()->data(grid->model()->index(0,0)).toString()=="7"&&root->item("Category").asNumber()==7);
+    assert(root->member("AllowEdits",{}).truthy()&&root->member("AllowAdditions",{}).truthy()&&root->member("AllowDeletions",{}).truthy());
+    assert(!(grid->model()->flags(grid->model()->index(0,0))&Qt::ItemIsEditable));
+    // Requery under a different, non-grouped definition must not keep
+    // the old proof. TOP by itself never makes the form read-only.
+    put("SELECT TOP 1 GroupRows.Category FROM GroupRows ORDER BY GroupRows.Category DESC");
+    root->member("Requery",{});assert(root->member("CurrentView",{}).asNumber()==1&&grid->isHidden()&&root->item("Category").asNumber()==9);
+    put(grouped);root->member("Requery",{});assert(root->member("CurrentView",{}).asNumber()==2&&grid->isVisible()&&root->item("Category").asNumber()==7);
+    assert(!preview.hasUnsavedChanges()&&preview.close());
+    assert(q.exec("CREATE TABLE main.Grouped(Category INTEGER4)"));q.finish();
+    assert(installAccessQueryViews(db)>=0&&!isReadOnlyGroupedFormSource(db,outer));
+    assert(q.exec("DROP TABLE main.Grouped"));assert(q.exec("CREATE TEMP TABLE GroupRows(Category INTEGER4)"));q.finish();
+    assert(!isReadOnlyGroupedFormSource(db,grouped));
+}
+
 void testNativeReadOnlyComputedDatasheet() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-readonly-computed-datasheet");db.setDatabaseName(":memory:");assert(db.open());
@@ -1339,6 +1387,7 @@ void testFormObjects() {
     testNativeFormDatasheetMetadata();
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
+    testNativeGroupedFormDatasheet();
     testNativeSavedWindowSize();
     testNativeDocumentAutoCenter();
     testNativeFormNavigationChrome();
