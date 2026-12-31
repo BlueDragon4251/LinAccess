@@ -1103,6 +1103,38 @@ void testNativeFormDatasheetClockKeys(QSqlDatabase db) {
     assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native clock keys datasheet'"));assert(q.exec("DROP TABLE native_sheet_clock_rows"));q.finish();
 }
 
+void testNativeFormDatasheetNewlineKey(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_sheet_refresh_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Qty INTEGER4)"));
+    assert(q.exec("INSERT INTO native_sheet_refresh_rows VALUES(1,'first',1),(2,'second',2)"));q.finish();
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const QString name="Native refresh keys datasheet";
+    const QJsonObject def{{"table","native_sheet_refresh_rows"},{"fields",QJsonArray{"ID","Note","Qty"}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form);auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        int col=-1;for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()=="Note")col=i;assert(col>=0);
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,col));QApplication::processEvents();assert(grid->hasFocus()&&grid->model()->rowCount()==3);
+        assert(q.exec("UPDATE native_sheet_refresh_rows SET Note='external' WHERE ID=1"));assert(q.exec("INSERT INTO native_sheet_refresh_rows VALUES(3,'third',3)"));q.finish();
+        QTest::keyClick(grid,Qt::Key_F9,Qt::ShiftModifier);QApplication::processEvents();
+        const auto initial=grid->model()->index(0,col).data().toString();assert(grid->model()->rowCount()==4&&initial=="external"&&!form.hasUnsavedChanges());
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,col));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+        const auto physical=[&](const QString& wanted){assert(q.exec("SELECT ID,Note,Qty FROM native_sheet_refresh_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()==wanted&&q.value(2).toInt()==1&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toInt()==2&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="third"&&q.value(2).toInt()==3&&!q.next());q.finish();};
+        QPointer<QLineEdit> guarded(editor);QTest::keyClick(editor,Qt::Key_Return,Qt::ControlModifier);QApplication::processEvents();assert(guarded&&guarded->hasFocus()&&guarded->text()==initial+"\r\n"&&!form.hasUnsavedChanges());physical(initial);
+        QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical(initial);
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,col));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+        editor->setSelection(2,3);QTest::keyClick(editor,Qt::Key_Enter,Qt::ControlModifier);const auto wanted=initial.left(2)+"\r\n"+initial.mid(5);assert(editor->hasFocus()&&editor->text()==wanted&&!form.hasUnsavedChanges());physical(initial);
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==1);physical(wanted);
+        int qty=-1;for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()=="Qty")qty=i;assert(qty>=0);
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,qty));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&editor->text()=="1");
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ControlModifier);QApplication::processEvents();assert(editor->hasFocus()&&editor->text()=="1"&&!form.hasUnsavedChanges());QTest::keyClick(editor,Qt::Key_Escape);physical(wanted);
+        assert(form.close());
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native refresh keys datasheet'"));assert(q.exec("DROP TABLE native_sheet_refresh_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2313,6 +2345,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormDatasheetShiftEnter(db);
     testNativeFormDatasheetRepeatPrevious(db);
     testNativeFormDatasheetClockKeys(db);
+    testNativeFormDatasheetNewlineKey(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

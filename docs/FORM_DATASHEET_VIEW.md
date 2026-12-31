@@ -1293,3 +1293,23 @@ is updated only after save, and its preceding record is unchanged.
 Native shortcut text uses the same ISO date and clock text as the
 existing paths; exact localized Access 2003 text and event behavior
 are not established by this native test.
+
+
+### Ctrl+Enter in the native datasheet text editor
+
+The [Access 2003 EnterKeyBehavior reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195864(v=office.11))
+describes Ctrl+Enter for inserting a new line in a text box. The actual
+editable native form datasheet plain text editor now inserts a CRLF at
+the caret or in place of selected text. This follows the documented
+Windows [VBA newline convention](https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/miscellaneous-constants)
+without normalizing existing source line endings. Exact Access 11.0
+keyboard byte encoding and trailing-newline treatment are not separately
+reference-tested. Numeric editors do not receive a newline. This bounded
+path does not change navigation mode or EnterKeyBehavior itself.
+
+Native tests exercise an actual preceding Shift+F9 requery after direct
+SQL update/insertion (the prior requery behavior already passed), then
+Ctrl+Enter append and Escape, selected-substring replacement with CRLF,
+and normal Shift+Enter save. Independent SQL checks verify no source
+write occurs before save, all neighboring records remain intact, and
+Ctrl+Enter on a numeric editor neither edits nor advances that cell.

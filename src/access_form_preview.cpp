@@ -385,6 +385,22 @@ public:
             return false; // The scoped modal or explicit F2 path owns this edit validation.
         if(line&&event->type()==QEvent::KeyPress) {
             auto* key=static_cast<QKeyEvent*>(event);
+            if((key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&
+               (key->modifiers()&~Qt::KeypadModifier)==Qt::ControlModifier) {
+                for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())
+                    if(auto* grid=qobject_cast<QTableView*>(parent)) {
+                        auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
+                        const auto target=line->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+                        if(model&&grid->isVisible()&&line->isVisible()&&line->isEnabled()&&!line->isReadOnly()&&
+                           target.isValid()&&target.model()==model&&target==grid->currentIndex()&&model->plainTextColumn(target)&&
+                           (target.flags()&Qt::ItemIsEditable)&&
+                           !line->property("la_form_datasheet_zoom_open").toBool()&&
+                           !line->property("la_form_datasheet_f2_commit").toBool()&&
+                           line->text().size()-line->selectedText().size()+2<=line->maxLength())
+                            line->insert(QStringLiteral("\r\n"));
+                        return true;
+                    }
+            }
             if(const auto text=linaccess::nativeClockKeyText(*key)) {
                 for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())
                     if(auto* grid=qobject_cast<QTableView*>(parent)) {
