@@ -27,6 +27,7 @@
 #include "native_column_widths.hpp"
 #include <QHeaderView>
 #include <QTableView>
+#include "access_table_model.hpp"
 #include "jet_sql_functions.hpp"
 #include "dao_database.hpp"
 #include "native_output_to.hpp"
@@ -182,6 +183,46 @@ static QString focusedNativeFormDatasheetControl(AccessFormPreview& form,QWidget
        (focus!=grid&&focus!=grid->viewport()&&!grid->viewport()->isAncestorOf(focus)))return {};
     return grid->model()->headerData(grid->currentIndex().column(),Qt::Horizontal,Qt::UserRole).toString();
 }
+
+struct NativeSheetRectangle {int top{},left{},height{},width{};};
+static QVector<int> nativeVisibleSheetColumns(const QTableView& grid) {
+    QVector<int> visible;if(!grid.model())return visible;
+    for(int visual=0;visual<grid.horizontalHeader()->count();++visual) {
+        const int col=grid.horizontalHeader()->logicalIndex(visual);if(col>=0&&col<grid.model()->columnCount()&&!grid.isColumnHidden(col))visible.append(col);
+    }
+    return visible;
+}
+static NativeSheetRectangle nativeSheetRectangle(const QTableView& grid,std::optional<bool> formRecordSelection={}) {
+    using linaccess::VbaRuntimeError;
+    const auto visible=nativeVisibleSheetColumns(grid);const auto current=grid.currentIndex();const int visual=visible.indexOf(current.column());
+    if(!current.isValid()||visual<0||!grid.selectionModel())throw VbaRuntimeError(2105,"Datasheet has no current visible cell");
+    NativeSheetRectangle result{current.row()+1,visual+1,0,0};
+    if(formRecordSelection) {
+        if(*formRecordSelection){result.left=1;result.height=1;result.width=visible.size();}
+        return result;
+    }
+    // The native table selection can contain hidden cells when a row is
+    // selected. Count only the actual visible rectangle, reject gaps.
+    QSet<quint64> selected;int minRow=std::numeric_limits<int>::max(),maxRow=-1,minCol=std::numeric_limits<int>::max(),maxCol=-1;
+    for(const auto& range:grid.selectionModel()->selection()) {
+        if(!range.isValid()||range.model()!=grid.model())throw VbaRuntimeError(3251,"Unproven datasheet selection");
+        QVector<int> columns;for(int col=0;col<visible.size();++col)if(visible[col]>=range.left()&&visible[col]<=range.right())columns.append(col);
+        if(qint64(range.height())*columns.size()>1000000||selected.size()+qint64(range.height())*columns.size()>1000000)throw VbaRuntimeError(3251,"Datasheet selection exceeds supported size");
+        for(int row=range.top();row<=range.bottom();++row)for(int col:columns) {
+            selected.insert(quint64(row)*quint64(visible.size())+quint64(col));minRow=qMin(minRow,row);maxRow=qMax(maxRow,row);minCol=qMin(minCol,col);maxCol=qMax(maxCol,col);
+        }
+    }
+    // A single focused cell is not an explicit selection rectangle in
+    // Access. Qt's ordinary current-cell highlighting is not a range.
+    if(selected.isEmpty()||(selected.size()==1&&minRow==current.row()&&minCol==visual))return result;
+    if(qint64(maxRow-minRow+1)*(maxCol-minCol+1)!=selected.size())throw VbaRuntimeError(3251,"Nonrectangular datasheet selection unsupported");
+    return {minRow+1,minCol+1,maxRow-minRow+1,maxCol-minCol+1};
+}
+static linaccess::VbaValue nativeRectangleProperty(const NativeSheetRectangle& rectangle,const QString& key) {
+    using linaccess::VbaValue;
+    return VbaValue::longInteger(key=="seltop"?rectangle.top:key=="selleft"?rectangle.left:key=="selheight"?rectangle.height:rectangle.width);
+}
+static bool nativeRectanglePropertyName(const QString& key) {return key=="seltop"||key=="selleft"||key=="selheight"||key=="selwidth";}
 
 class PreviewControlObject final : public linaccess::VbaObject, private PreviewObjectBase {
 public:
@@ -2424,6 +2465,13 @@ public:
         if(key=="visible") {
             return linaccess::VbaValue::logical(!preview.isHidden());
         }
+        if(!report_&&nativeRectanglePropertyName(key)&&preview.property("la_form_datasheet_active").toBool()) {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"Selection property takes no arguments");
+            auto* grid=preview.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+            if(!grid||!preview.dataSourceAvailable_)throw linaccess::VbaRuntimeError(3251,"Form datasheet unavailable");
+            return nativeRectangleProperty(nativeSheetRectangle(*grid,preview.recordSelected_),key);
+        }
+        if(nativeRectanglePropertyName(key)&&key!="selheight")throw linaccess::VbaRuntimeError(3251,"Selection property requires supported native datasheet context");
         if (key=="allowdeletions" || key=="allowadditions" || key=="allowedits" || key=="dataentry" || key=="allowfilters" || key=="selheight") {
             if (preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"Record selection/deletion properties require a form");
             if (key=="dataentry") return linaccess::VbaValue::logical(preview.layout_.dataEntry);
@@ -2575,7 +2623,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -2681,6 +2729,12 @@ public:
             if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null Visible");
             const auto visible=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
             checked().setDocumentVisible(visible); return;
+        }
+        if(!report_&&nativeRectanglePropertyName(key)&&preview.property("la_form_datasheet_active").toBool()) {
+            const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null selection property");
+            const auto number=linaccess::coerceVbaModuleValue(scalar,"long").asNumber();
+            if((key=="selheight"||key=="selwidth")&&number==0){preview.clearRecordSelection();return;}
+            throw linaccess::VbaRuntimeError(3251,"Changing arbitrary datasheet selection rectangles is unsupported");
         }
         if (key=="selheight") throw linaccess::VbaRuntimeError(438,"Changing record selection height unsupported");
         if (key=="recordsetclone") throw linaccess::VbaRuntimeError(383,"RecordsetClone is read-only");
@@ -3010,6 +3064,47 @@ private:
         return bars;
     }
 };
+// An actual native table/query page, with its own lifetime and selection.
+// A saved reference never retargets to a different active tab or project.
+class NativeDataSheetObject final : public linaccess::VbaObject {
+public:
+    NativeDataSheetObject(QSqlDatabase db,QWidget* page,QTabWidget* tabs,QMainWindow* owner)
+        :db_(std::move(db)),page_(page),tabs_(tabs),owner_(owner),generation_(owner->property("la_project_generation")),name_(page->property("la_project_object_name").toString()),kind_(page->property("la_project_object_kind").toString()){}
+    bool matches(QWidget* page) const {return page_&&page_==page;}
+    bool isNativeType(std::string_view type) const override {return type=="access.form";}
+    linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
+        using linaccess::VbaRuntimeError;using linaccess::VbaValue;
+        if(!args.empty())throw VbaRuntimeError(450,"Unexpected datasheet property arguments");
+        auto* grid=checkedGrid();const auto key=text(name).toCaseFolded();
+        if(key=="name")return VbaValue::string(bytes(name_));
+        if(key=="currentview")return VbaValue::longInteger(2);
+        if(key=="currentrecord") {if(!grid->currentIndex().isValid())throw VbaRuntimeError(2105,"Datasheet has no current record");return VbaValue::longInteger(grid->currentIndex().row()+1);}
+        if(nativeRectanglePropertyName(key))return nativeRectangleProperty(nativeSheetRectangle(*grid),key);
+        throw VbaRuntimeError(438,"Native table/query datasheet property unsupported");
+    }
+    void assign(std::string_view name,const linaccess::VbaValue& value) override {
+        using linaccess::VbaRuntimeError;auto* grid=checkedGrid();const auto key=text(name).toCaseFolded();
+        if(key=="selheight"||key=="selwidth") {
+            const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null selection property");
+            if(linaccess::coerceVbaModuleValue(scalar,"long").asNumber()==0&&grid->selectionModel()){grid->selectionModel()->clearSelection();return;}
+        }
+        throw VbaRuntimeError(3251,"Arbitrary native datasheet property changes unsupported");
+    }
+private:
+    QSqlDatabase db_;QPointer<QWidget> page_;QPointer<QTabWidget> tabs_;QPointer<QMainWindow> owner_;QVariant generation_;QString name_,kind_;
+    QTableView* checkedGrid() const {
+        using linaccess::VbaRuntimeError;
+        if(!page_||!tabs_||!owner_||!db_.isOpen()||tabs_->indexOf(page_)<0||owner_->property("la_project_generation")!=generation_||
+            page_->property("la_project_object_generation")!=generation_||page_->property("la_project_object_connection").toString()!=db_.connectionName()||
+            page_->property("la_project_object_database").toString()!=db_.databaseName()||page_->property("la_project_object_name").toString()!=name_||page_->property("la_project_object_kind").toString()!=kind_)
+            throw VbaRuntimeError(3420,"Native datasheet reference is closed or changed");
+        QTableView* found=nullptr;
+        for(auto* grid:page_->findChildren<QTableView*>())if(qobject_cast<linaccess::AccessTableModel*>(grid->model())||dynamic_cast<linaccess::AccessQueryModel*>(grid->model())) {
+            if(found)throw VbaRuntimeError(5,"Native datasheet grid ambiguous");found=grid;
+        }
+        if(!found)throw VbaRuntimeError(2474,"Native datasheet grid unavailable");return found;
+    }
+};
 class PreviewScreenObject final : public linaccess::VbaObject, private PreviewObjectBase {
 public:
     explicit PreviewScreenObject(AccessFormPreview& preview):PreviewObjectBase(preview) {}
@@ -3044,7 +3139,24 @@ public:
                    form->layout_.kind==linaccess::AccessDocumentKind::Form&&focusedNativeFormDatasheet(*form,focus))
                     return linaccess::VbaValue::reference(makePreviewFormObject(*form));
             }
-            throw linaccess::VbaRuntimeError(2474,"Active form datasheet unavailable");
+            if(!activePreviewDocument()&&AccessFormPreview::databaseWindowActive()) {
+                auto* focus=QApplication::focusWidget();QWidget* page=nullptr;QTabWidget* tabs=nullptr;QMainWindow* owner=nullptr;QTableView* grid=nullptr;
+                for(auto* ancestor=focus;ancestor;ancestor=ancestor->parentWidget()) {
+                    if(!grid)grid=qobject_cast<QTableView*>(ancestor);
+                    const auto kind=ancestor->property("la_project_object_kind").toString();
+                    if(!page&&ancestor->property("la_project_object_scope").toString()=="tab"&&(kind=="table"||kind=="query"))page=ancestor;
+                    if(page&&!tabs)tabs=qobject_cast<QTabWidget*>(ancestor);
+                    if(tabs&&!owner)owner=qobject_cast<QMainWindow*>(ancestor);
+                }
+                if(grid&&page&&tabs&&owner&&tabs->currentWidget()==page&&page->isVisible()&&AccessFormPreview::databaseWindowActive(owner)&&
+                   (qobject_cast<linaccess::AccessTableModel*>(grid->model())||dynamic_cast<linaccess::AccessQueryModel*>(grid->model()))&&
+                   page->property("la_project_object_connection").toString()==database.connectionName()&&page->property("la_project_object_database").toString()==database.databaseName()&&
+                   page->property("la_project_object_generation")==owner->property("la_project_generation")) {
+                    if(auto existing=dataSheets_.value(page).lock();existing&&existing->matches(page))return linaccess::VbaValue::reference(existing);
+                    auto actual=std::make_shared<NativeDataSheetObject>(database,page,tabs,owner);dataSheets_.insert(page,actual);return linaccess::VbaValue::reference(actual);
+                }
+            }
+            throw linaccess::VbaRuntimeError(2474,"Active datasheet unavailable");
         }
         if (key=="activecontrol") {
             if(AccessFormPreview::databaseWindowActive()) throw linaccess::VbaRuntimeError(2474,"Active control unavailable in database window");
@@ -3076,7 +3188,7 @@ public:
         (void)contextDatabase();linaccess::nativeHourglass(pointer==11);
     }
 private:
-    QSqlDatabase database_;std::function<void()> projectGuard_;
+    QSqlDatabase database_;std::function<void()> projectGuard_;QMap<QWidget*,std::weak_ptr<NativeDataSheetObject>> dataSheets_;
     QSqlDatabase contextDatabase() const {if(projectGuard_) {projectGuard_();return database_;}return checked().db_;}
 };
 class PreviewDoCmdObject final : public linaccess::VbaObject, private PreviewObjectBase {

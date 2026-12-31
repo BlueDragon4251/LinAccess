@@ -46,7 +46,7 @@ modal guards. A closed/missing table in SelectObject remains an explicit 3251
 boundary; exact closed-object errors are not inferred from OpenTable behavior.
 The caller's Me stays bound to its own live form, and closing that caller does
 not close the table page owned by MainWindow. Table activation clears the old
-active form context. Other unimplemented table DoCmd commands, Screen.ActiveDatasheet,
+active form context. Other unimplemented table DoCmd commands, full Screen.ActiveDatasheet object parity,
 query/editor-window execution and full Access window/format/error parity remain
 open; commands must not silently operate on the old form caller.
 
@@ -138,7 +138,7 @@ normal Save. Read-only cells display in the same dialog with a Close button.
 Cancel and readonly Close are normal completed commands with no mutation.
 Invalid typed input still returns the model error; unsupported binary values
 remain explicitly refused. Dialog-owner/model/index lifetime is checked before
-applying any result. This does not add Screen.ActiveDatasheet or Access OLE Zoom.
+applying any result. This Zoom route does not depend on Screen.ActiveDatasheet or provide Access OLE Zoom.
 
 SelectRecord preserves the previously active column while selecting the whole
 row. Qt's ordinary selectRow moves the current cell to column zero; the native
@@ -370,3 +370,29 @@ one real editor entry, same physical current record, unchanged stored
 rows, a separate VBA caller, read-only query and writable projected query
 aliases, and rejection of their hidden or missing fields. Exact Windows
 Access error precedence for all exceptional contexts remains open.
+
+
+## Active native table/query selection properties
+
+The archived Access 2003 references for [Screen.ActiveDatasheet](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223196(v=office.11)),
+[SelTop](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196580(v=office.11)),
+[SelLeft](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196576(v=office.11)),
+[SelHeight](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196575(v=office.11)),
+and [SelWidth](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196581(v=office.11))
+describe one-based cell/rectangle positions and zero dimensions without
+a selection. The supported native table/query object is connected to its
+actual open page, project generation and grid. The current cell supplies
+SelTop/SelLeft when there is no explicit rectangular selection; visible
+column order comes from the actual header, not storage order. A contiguous
+multiple-cell selection reports its real dimensions, and zero SelHeight or
+SelWidth clears the selection without changing the current cell. Hidden
+columns do not count toward the rectangle. Nonrectangular and excessive
+selections refuse instead of inventing a rectangle.
+
+An object reference retained while another page is active does not retarget
+to that page, and closing its page invalidates the reference. Name,
+CurrentView and CurrentRecord are supported in this bounded object; it is
+not an implementation of the entire Access Form surface for tables and
+queries. Arbitrary selection setters, one-cell explicit selection versus
+ordinary Qt current-cell presentation, and exact Access 11 hidden-column
+edge semantics are not yet independently verified.

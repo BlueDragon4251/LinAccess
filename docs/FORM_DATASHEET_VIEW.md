@@ -1089,6 +1089,18 @@ current last-record ID checked independently, and hidden ID focus
 refused without changing the current record or dirty state. Native
 synthetic tests verify a distinct attached caption, active ComboBox,
 view switching, hidden column refusal, and physical rows unchanged.
-Table/query ActiveDatasheet objects, arbitrary focus/event reentrancy
-and the exact Windows error oracle for all exceptional cases remain
-outside this scope.
+Arbitrary focus/event reentrancy and the exact Windows error oracle for
+all exceptional cases remain outside this scope.
+
+
+### VBA selection properties on the actual native form datasheet
+
+SelTop and SelLeft report the current visible cell (Access 2003 one-based
+coordinates); without a record selection, SelHeight/SelWidth are zero.
+The existing actual whole-record selection reports one row and all visible
+fields; assigning zero to either dimension clears that selection through the
+existing form path. These operations do not implement arbitrary rectangular
+selection setters or multiple-record selection on a form datasheet.
+The older normal Form View record-selector behavior is unchanged.
+See [native table/query selection properties](TABLE_DOCUMENT_RUNTIME.md#active-native-tablequery-selection-properties)
+for the Access 2003 property references and remaining limitations.

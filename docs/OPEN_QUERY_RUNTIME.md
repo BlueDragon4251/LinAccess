@@ -261,3 +261,11 @@ the actual current row and visible grid column. Hidden projected-out
 fields refuse, and changing a field does not save unrelated drafts. See
 [TABLE_DOCUMENT_RUNTIME.md](TABLE_DOCUMENT_RUNTIME.md#active-native-data-field-focus)
 for the checked field-focus boundary and tests.
+
+
+The supported Screen.ActiveDatasheet object also reads the actual
+selection and current record from read-only and editable query grids.
+Projected-out columns are excluded, result field order follows the
+visible header, and a retained object cannot silently become another
+query. See [native selection properties](TABLE_DOCUMENT_RUNTIME.md#active-native-tablequery-selection-properties).
+The one-writer rule and existing query editing boundaries are unchanged.

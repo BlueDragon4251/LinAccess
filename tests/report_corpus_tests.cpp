@@ -3291,6 +3291,9 @@ void verifyOriginalJournalFocus(QSqlDatabase db,const QDir& directory,const QJso
     const QByteArray code=R"VBA(Sub FocusJournal(controlName As String)
 DoCmd.GoToControl controlName
 Me.Tag=Screen.ActiveControl.Name
+If Screen.ActiveDatasheet.SelTop <> 59960 Then Err.Raise 5
+If Screen.ActiveDatasheet.SelHeight <> 0 Then Err.Raise 5
+If Screen.ActiveDatasheet.SelWidth <> 0 Then Err.Raise 5
 End Sub
 )VBA";
     AccessFormPreview caller("original journal focus caller","Begin Form\nEnd\n",code,db);
@@ -3300,6 +3303,7 @@ End Sub
         assert(makePreviewFormObject(caller)->member("Tag",{}).asText()==expected.toStdString());
         assert(model->headerData(grid->currentIndex().column(),Qt::Horizontal,Qt::UserRole).toString()==expected&&grid->currentIndex().row()==59959);
         assert(root->member("CurrentRecord",{}).asNumber()==59960&&root->item("ID").asNumber()==id&&!preview.hasUnsavedChanges());
+        assert(root->member("SelTop",{}).asNumber()==59960&&root->member("SelLeft",{}).asNumber()==(expected=="Bezeichnung"?1:2)&&root->member("SelHeight",{}).asNumber()==0&&root->member("SelWidth",{}).asNumber()==0);
     }
     std::vector<VbaValue> rejected{VbaValue::string("ID")};const auto result=caller.executeProcedure("FocusJournal",rejected);
     assert(result.status==VbaExecutionStatus::Error&&result.errorNumber==2110&&grid->currentIndex().column()==1&&root->item("ID").asNumber()==id&&!preview.hasUnsavedChanges());

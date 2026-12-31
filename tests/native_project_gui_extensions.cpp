@@ -11,6 +11,7 @@
 #include "dao_database.hpp"
 #include "access_query.hpp"
 #include <QComboBox>
+#include <QItemSelectionModel>
 #include <QInputDialog>
 #include <QPointer>
 #include <QAction>
@@ -714,9 +715,63 @@ End Sub
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name IN ('DataFieldFocusReadonly','DataFieldFocusEditable')"));sql.finish();
 }
 
+void testActiveNativeDataSheetSelection(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    auto database=makeDaoDatabase(db),definition=database->member("CreateTableDef",{VbaValue::string("active_sheet_selection_rows")}).object;
+    auto fields=definition->member("Fields",{}).object;
+    fields->member("Append",{definition->member("CreateField",{VbaValue::string("id"),VbaValue::integer(4)})});
+    for(const auto* name:{"label","hidden"})fields->member("Append",{definition->member("CreateField",{VbaValue::string(name),VbaValue::integer(10),VbaValue::integer(100)})});
+    auto primary=definition->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;primary->assign("Primary",VbaValue::logical(true));
+    primary->member("Fields",{}).object->member("Append",{primary->member("CreateField",{VbaValue::string("id")})});definition->member("Indexes",{}).object->member("Append",{VbaValue::reference(primary)});
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(definition)});
+
+    assert(sql.exec("INSERT INTO active_sheet_selection_rows VALUES(1,'one','first'),(2,'two','second'),(3,'three','third')"));sql.finish();
+    sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('query',?,?)");sql.addBindValue("ActiveSheetSelectionQuery");sql.addBindValue(QJsonDocument(QJsonObject{{"sql","SELECT label AS [Shown first], id FROM active_sheet_selection_rows ORDER BY id"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
+    NativeStandardModuleHost host(&window,db,[] {});auto app=host.applicationObject(),commands=app->member("DoCmd",{}).object,screen=app->member("Screen",{}).object;auto* tabs=window.findChild<QTabWidget*>();assert(tabs);
+    commands->member("OpenTable",{VbaValue::string("active_sheet_selection_rows")});
+    auto* table=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>());auto* model=table?qobject_cast<AccessTableModel*>(table->model()):nullptr;assert(model&&model->rowCount()==3);
+    QApplication::setActiveWindow(&window);table->setCurrentIndex(model->index(1,model->fieldIndex("label")));table->setFocus();QApplication::processEvents();assert(table->hasFocus());
+    auto saved=screen->member("ActiveDatasheet",{}).object;assert(saved&&saved->isNativeType("access.form")&&screen->member("ActiveDatasheet",{}).object==saved&&saved->member("Name",{}).asText()=="active_sheet_selection_rows");
+    const auto read=[&](const char* property){return saved->member(property,{}).asNumber();};
+    assert(read("CurrentView")==2&&read("CurrentRecord")==2&&read("SelTop")==2&&read("SelLeft")==2&&read("SelHeight")==0&&read("SelWidth")==0);
+    auto* selection=table->selectionModel();selection->select(QItemSelection(model->index(0,0),model->index(1,1)),QItemSelectionModel::ClearAndSelect);
+    assert(read("SelTop")==1&&read("SelLeft")==1&&read("SelHeight")==2&&read("SelWidth")==2);
+    saved->assign("SelWidth",VbaValue::longInteger(0));assert(selection->selectedIndexes().isEmpty()&&read("SelTop")==2&&read("SelLeft")==2&&read("SelWidth")==0&&read("SelHeight")==0);
+    selection->select(model->index(0,0),QItemSelectionModel::ClearAndSelect);selection->select(model->index(2,2),QItemSelectionModel::Select);
+    int error=0;try{saved->member("SelWidth",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    saved->assign("SelHeight",VbaValue::longInteger(0));
+    // The existing one-writer rule prevents an editable query over an open
+    // writable table. A read-only query can coexist with that table.
+    commands->member("OpenQuery",{VbaValue::string("ActiveSheetSelectionQuery"),VbaValue::integer(0),VbaValue::integer(2)});
+    auto* readonly=tabs->currentWidget()->findChild<QTableView*>("native-query-view");assert(readonly&&readonly->model()->columnCount()==2&&readonly->model()->rowCount()==3);
+    QApplication::setActiveWindow(&window);readonly->setCurrentIndex(readonly->model()->index(2,0));readonly->setFocus();QApplication::processEvents();assert(readonly->hasFocus());
+    auto querySheet=screen->member("ActiveDatasheet",{}).object;assert(querySheet!=saved&&querySheet->isNativeType("access.form")&&querySheet->member("Name",{}).asText()=="ActiveSheetSelectionQuery");
+    assert(querySheet->member("SelTop",{}).asNumber()==3&&querySheet->member("SelLeft",{}).asNumber()==1&&querySheet->member("SelWidth",{}).asNumber()==0);
+    commands->member("GoToControl",{VbaValue::string("id")});assert(querySheet->member("SelLeft",{}).asNumber()==2&&querySheet->member("CurrentRecord",{}).asNumber()==3);
+    assert(saved->member("Name",{}).asText()=="active_sheet_selection_rows"&&read("SelTop")==2);
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("ActiveSheetSelectionQuery"),VbaValue::integer(2)});
+    error=0;try{querySheet->member("Name",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3420);
+    commands->member("Close",{VbaValue::integer(0),VbaValue::string("active_sheet_selection_rows"),VbaValue::integer(2)});
+    error=0;try{saved->member("SelTop",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3420);
+    commands->member("OpenQuery",{VbaValue::string("ActiveSheetSelectionQuery"),VbaValue::integer(0),VbaValue::integer(1)});
+    auto* view=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>("native-editable-query-view"));auto* queryModel=view?qobject_cast<AccessTableModel*>(view->model()):nullptr;assert(queryModel&&view->isColumnHidden(queryModel->fieldIndex("hidden")));
+    QApplication::setActiveWindow(&window);view->setCurrentIndex(queryModel->index(2,queryModel->fieldIndex("label")));view->setFocus();QApplication::processEvents();assert(view->hasFocus());
+    auto editable=screen->member("ActiveDatasheet",{}).object;assert(editable!=saved&&editable!=querySheet&&editable->member("SelTop",{}).asNumber()==3&&editable->member("SelLeft",{}).asNumber()==1);
+    commands->member("GoToControl",{VbaValue::string("id")});assert(editable->member("SelLeft",{}).asNumber()==2&&editable->member("CurrentRecord",{}).asNumber()==3&&!queryModel->isDirty());
+    view->selectionModel()->select(QItemSelection(queryModel->index(0,0),queryModel->index(2,2)),QItemSelectionModel::ClearAndSelect);
+    assert(editable->member("SelWidth",{}).asNumber()==2&&editable->member("SelHeight",{}).asNumber()==3&&editable->member("SelLeft",{}).asNumber()==1);
+    editable->assign("SelHeight",VbaValue::longInteger(0));
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("ActiveSheetSelectionQuery"),VbaValue::integer(2)});
+    error=0;try{editable->member("Name",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3420);
+    assert(sql.exec("SELECT COUNT(*),SUM(id) FROM active_sheet_selection_rows")&&sql.next()&&sql.value(0).toInt()==3&&sql.value(1).toInt()==6);sql.finish();
+    assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='ActiveSheetSelectionQuery'"));sql.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
+    testActiveNativeDataSheetSelection(window,db);
     testNativeRepaintObject(window,db);
     testNativeSetValueDoubleEvaluation(window,db);
     testNativeFormRecordFields(window,db);

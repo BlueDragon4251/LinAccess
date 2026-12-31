@@ -658,6 +658,39 @@ void testDatasheetControlFocus(QSqlDatabase db) {
     assert(q.exec("DROP TABLE native_sheet_focus_choices")&&q.exec("DROP TABLE native_sheet_focus_rows"));q.finish();
 }
 
+void testDatasheetSelectionProperties(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_sheet_rectangle_rows(ID INTEGER PRIMARY KEY, Note TEXT, Hidden TEXT)"));
+    assert(q.exec("INSERT INTO native_sheet_rectangle_rows VALUES(1,'first','one'),(2,'second','two')"));q.finish();
+    NativeFormOptions options;options.defaultView=2;options.recordsetType=2;
+    const QString name="Native selection rectangle form";
+    const QJsonObject def{{"table","native_sheet_rectangle_rows"},{"fields",QJsonArray{"ID","Note","Hidden"}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),screen=makePreviewApplicationObject(form)->member("Screen",{}).object,hidden=root->objectMember("Hidden",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->columnCount()==3&&grid->model()->rowCount()==2);
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
+        const auto read=[&](const char* property){return root->member(property,{}).asNumber();};
+        assert(read("SelTop")==2&&read("SelLeft")==2&&read("SelHeight")==0&&read("SelWidth")==0);
+        auto sheet=screen->member("ActiveDatasheet",{}).object;assert(sheet->member("SelTop",{}).asNumber()==2&&sheet->member("SelLeft",{}).asNumber()==2);
+        auto* header=grid->verticalHeader();assert(header->isVisible());const auto pos=header->sectionViewportPosition(1)+header->sectionSize(1)/2;
+        QTest::mouseClick(header->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(header->viewport()->width()/2,pos));QApplication::processEvents();
+        assert(read("SelHeight")==1&&read("SelWidth")==3&&read("SelTop")==2&&read("SelLeft")==1);
+        root->assign("SelHeight",VbaValue::longInteger(0));QApplication::processEvents();assert(read("SelHeight")==0&&read("SelWidth")==0&&read("SelTop")==2);
+        hidden->assign("ColumnHidden",VbaValue::logical(true));QApplication::processEvents();assert(grid->model()->columnCount()==2);
+        grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();assert(read("SelTop")==2&&read("SelLeft")==2&&read("SelWidth")==0);
+        hidden->assign("ColumnHidden",VbaValue::logical(false));QApplication::processEvents();assert(grid->model()->columnCount()==3);
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&!form.hasUnsavedChanges());
+        bool layoutPrompt=false;QTimer dismiss;dismiss.setSingleShot(true);
+        QObject::connect(&dismiss,&QTimer::timeout,&form,[&] {auto* prompt=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(prompt&&prompt->objectName()=="native-form-layout-save-prompt"&&prompt->button(QMessageBox::No));layoutPrompt=true;prompt->button(QMessageBox::No)->click();});
+        dismiss.start(0);assert(form.close());dismiss.stop();
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native selection rectangle form'"));
+    assert(q.exec("DROP TABLE native_sheet_rectangle_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -1859,6 +1892,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testEditableDatasheetLookup(db);
     testDatasheetLookupKeyboard(db);
     testDatasheetControlFocus(db);
+    testDatasheetSelectionProperties(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

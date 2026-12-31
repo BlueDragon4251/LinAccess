@@ -7,7 +7,7 @@ omitted positional arguments; other menu contexts/versions/actions fail explicit
 The default historical menu version is not silently interpreted as version 70.
 
 Selection saves/validates the current record, focuses and highlights its native
-record selector, and exposes bounded read-only `Form.SelHeight` (0 or 1). Editing
+record selector, and exposes bounded `Form.SelHeight` (0 or 1). In native datasheet view, zero clears the selection; normal Form View remains read-only. Editing
 a control or loading another record clears selection. Delete on a selected native
 record routes through the same command path as VBA. Text-editor Delete retains
 its normal behavior when no record is selected.
