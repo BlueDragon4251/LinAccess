@@ -613,7 +613,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
             if(procedures.contains((eventPrefix+"_"+event).toCaseFolded())) lines<<"            On"+QString::fromLatin1(event)+" = \"[Event Procedure]\"";
         lines<<"        End";
     };
-    if(writableTable && options.recordsetType!=2) {
+    if(writableTable && options.recordsetType!=2 && options.defaultView!=1) {
         button("btnNeu","Neu",240,"DoCmd.GoToRecord , , acNewRec");
         button("btnSpeichern","Speichern",1940,"DoCmd.RunCommand acCmdSaveRecord");
     } else if(queryUpdates && options.recordsetType!=2) {

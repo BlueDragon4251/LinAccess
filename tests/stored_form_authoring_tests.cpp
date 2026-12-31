@@ -58,6 +58,7 @@
 #include <QFileInfo>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QListView>
 #include <QSpinBox>
 #include <QSettings>
 #include "native_classic_style.hpp"
@@ -1008,7 +1009,23 @@ End Sub
     {
         auto form=current();const auto root=makePreviewFormObject(*form);auto* grid=form->findChild<QTableView*>("access-form-datasheet");
         assert(root->member("Caption",{}).asText()=="Saved layout with new caption"&&grid&&grid->rowHeight(0)==46&&grid->columnWidth(0)==100&&read().first=="layout discard keeps record");
-        assert(form->close());disposeStoredFormEvents();
+        // Access's two actual keyboard shortcuts save different things.
+        // Ctrl+S keeps a pending record draft; Shift+Enter commits only
+        // the record while a separate pending layout is still unsaved.
+        const auto persistedHeight=[&] {
+            sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next());
+            const auto v=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();return v.value("datasheet_layout").toObject().value("row_height").toInt();
+        };
+        root->assign("RowHeight",VbaValue::integer(600));
+        assert(grid->model()->setData(grid->model()->index(0,0),QString("draft object keyboard"),Qt::EditRole)&&form->hasUnsavedChanges());
+        QApplication::setActiveWindow(form);grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_S,Qt::ControlModifier);QApplication::processEvents();
+        assert(persistedHeight()==600&&form->hasUnsavedChanges()&&read().first=="layout discard keeps record");
+        root->member("Undo",{});assert(!form->hasUnsavedChanges()&&root->member("RowHeight",{}).asNumber()==600);
+        root->assign("RowHeight",VbaValue::integer(750));
+        assert(grid->model()->setData(grid->model()->index(0,0),QString("keyboard record commit"),Qt::EditRole)&&form->hasUnsavedChanges());
+        grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+        assert(persistedHeight()==600&&!form->hasUnsavedChanges()&&read().first=="keyboard record commit"&&root->member("RowHeight",{}).asNumber()==750);
+        close();assert(persistedHeight()==600&&read().first=="keyboard record commit");
     }
     // Independently stored ViewsAllowed applies to the destination view,
     // including the two asymmetric opening-view combinations.
@@ -1149,6 +1166,65 @@ End Sub
         assert(window.deleteDatabaseObject(2,oldName).value("error").toInt()==0);
     }
     assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="restricted saved"&&sql.value(1).toLongLong()==98765);sql.finish();
+    // A real native authored read-only continuous form repeats the
+    // designed detail section over the same physical records, not a
+    // single form that merely reports a different DefaultView.
+    const QString continuousName="Native authored continuous form";
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText(continuousName);
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("native_sheet_author");
+        auto* fields=designer->findChild<QListWidget*>("native-form-fields");assert(fields&&fields->count()==3);
+        int idRow=-1;
+        for(int i=0;i<fields->count();++i){auto* item=fields->item(i);const auto field=item->data(Qt::UserRole).toString();if(field=="ID")idRow=i;if(field=="Note")item->setText("Continuous note");item->setCheckState(Qt::Checked);}
+        assert(idRow>=0);auto* idItem=fields->takeItem(idRow);fields->insertItem(0,idItem);
+        QTimer::singleShot(0,designer,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-options-dialog");
+            auto* opening=dialog->findChild<QComboBox*>("native-form-option-default-view");assert(opening&&opening->findData(1)>=0);
+            opening->setCurrentIndex(opening->findData(1));
+            dialog->findChild<QCheckBox*>("native-form-option-snapshot")->setChecked(true);
+            dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();designer->findChild<QPushButton*>("native-form-save")->click();designer->reject();
+    });create->trigger();
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(continuousName);assert(sql.exec()&&sql.next());
+    const auto continuousDefinition=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
+    const auto continuousOptions=nativeFormOptions(continuousDefinition.value("form_options"),true);
+    assert(continuousOptions.defaultView==1&&continuousOptions.recordsetType==2&&continuousOptions.definition().value("version").toInt()==9);
+    auto writableContinuous=continuousOptions;writableContinuous.recordsetType=0;
+    int unsupportedContinuous=0;try{validateNativeFormOptions(writableContinuous,true,NativeSourceView{});}catch(const VbaRuntimeError& failure){unsupportedContinuous=failure.number;}
+    assert(unsupportedContinuous==3251);
+    const auto savedContinuous=loadNativeStoredForm(db,continuousName);assert(savedContinuous);
+    QPointer<AccessFormPreview> continuousForm=AccessFormPreview::showDocument(AccessDocumentKind::Form,savedContinuous->name,savedContinuous->layout,savedContinuous->code,db,&window);
+    assert(continuousForm);continuousForm->resize(900,650);QApplication::processEvents();
+    {
+        const auto root=makePreviewFormObject(*continuousForm);
+        auto* list=continuousForm->findChild<QListView*>("access-form-continuous");assert(list&&list->isVisible());
+        assert(root->member("DefaultView",{}).asNumber()==1&&root->member("CurrentView",{}).asNumber()==1&&list->model()->rowCount()==2&&list->model()->columnCount()==3);
+        assert(list->model()->data(list->model()->index(0,1)).toString()=="keyboard record commit"&&list->model()->data(list->model()->index(1,1)).toString()=="restricted saved");
+        const auto first=list->visualRect(list->model()->index(0,0)),second=list->visualRect(list->model()->index(1,0));
+        assert(first.isValid()&&second.isValid()&&second.top()>first.top()&&list->viewport()->rect().contains(first.center())&&list->viewport()->rect().contains(second.center()));
+        assert(!(list->model()->flags(list->model()->index(1,1))&Qt::ItemIsEditable));
+        QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,second.center());QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&root->item("Note").asText()=="restricted saved"&&!continuousForm->hasUnsavedChanges());
+        list->setFocus();QTest::keyClick(list,Qt::Key_Up);QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==1&&root->item("Note").asText()=="keyboard record commit");
+        QTest::keyClick(list,Qt::Key_Down);QApplication::processEvents();assert(root->member("CurrentRecord",{}).asNumber()==2);
+        const auto markedWidth=list->sizeHintForIndex(list->model()->index(1,0)).width();root->assign("RecordSelectors",VbaValue::logical(false));
+        assert(list->sizeHintForIndex(list->model()->index(1,0)).width()==markedWidth-20&&root->member("CurrentRecord",{}).asNumber()==2);
+        root->assign("RecordSelectors",VbaValue::logical(true));assert(list->sizeHintForIndex(list->model()->index(1,0)).width()==markedWidth);
+        assert(continuousForm->canSwitchFormView(2));continuousForm->switchFormView(2);
+        auto* sheet=continuousForm->findChild<QTableView*>("access-form-datasheet");assert(sheet&&sheet->isVisible()&&list->isHidden()&&root->member("CurrentView",{}).asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==2);
+        assert(continuousForm->canSwitchFormView(0));continuousForm->switchFormView(0);
+        assert(list->isVisible()&&sheet->isHidden()&&root->member("CurrentView",{}).asNumber()==1&&root->member("CurrentRecord",{}).asNumber()==2);
+        assert(!continuousForm->hasUnsavedChanges()&&continuousForm->close());disposeStoredFormEvents();
+    }
+    commands->member("OpenForm",{VbaValue::string(continuousName.toStdString())});
+    for(const auto& form:AccessFormPreview::projectDocuments(db))if(form&&form->documentName()==continuousName)continuousForm=form;
+    assert(continuousForm&&continuousForm->findChild<QListView*>("access-form-continuous")->isVisible());
+    assert(continuousForm->close());disposeStoredFormEvents();
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(continuousName);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==continuousDefinition);sql.finish();
+    assert(window.deleteDatabaseObject(2,continuousName).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,restrictedName).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,queryName).value("error").toInt()==0);

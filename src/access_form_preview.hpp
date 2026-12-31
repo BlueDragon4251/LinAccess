@@ -130,6 +130,10 @@ private:
     void buildControls(QWidget* canvas);
     void loadRecords();
     void buildFormDatasheet(QHBoxLayout* body);
+    void buildContinuousForm(QHBoxLayout* body);
+    bool canRenderContinuousForm() const;
+    void refreshContinuousForm();
+    void syncContinuousFormSelection();
     void finishFormDatasheetHeaderGesture(QTableView* grid,const QVariantMap& gesture);
     void updateFormDatasheetHeaderInteraction();
     bool formDatasheetEditableCurrent() const;

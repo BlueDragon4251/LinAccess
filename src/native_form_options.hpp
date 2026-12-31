@@ -18,7 +18,7 @@ struct NativeFormOptions {
     int defaultView{};
     int viewsAllowed{};
     QJsonObject definition() const {
-        const bool datasheet=defaultView==2,restricted=viewsAllowed!=0;
+        const bool datasheet=defaultView!=0,restricted=viewsAllowed!=0;
         const bool customWindow=!controlBox||!closeButton||minMaxButtons!=3||!allowFilters||datasheet||restricted;
         const bool customChrome=!navigationButtons||scrollBars!=3||!recordSelectors||autoCenter||customWindow;
         QJsonObject result{{"version",restricted?10:datasheet?9:!allowFilters?8:customWindow?7:autoCenter?6:!recordSelectors?5:customChrome?4:recordsetType==0?2:3},{"allow_edits",edits},{"allow_additions",additions},
@@ -54,17 +54,19 @@ inline NativeFormOptions nativeFormOptions(const QJsonValue& value,bool writable
             || (minMax!=QJsonValue(0)&&minMax!=QJsonValue(1)&&minMax!=QJsonValue(2)&&minMax!=QJsonValue(3))
             || (!filterPolicy&&!datasheet&&!restricted&&body.value("control_box")==QJsonValue(true)&&body.value("close_button")==QJsonValue(true)&&minMax==QJsonValue(3))))
         || (filterPolicy&&body.value("allow_filters")!=QJsonValue(false))
-        || (datasheet&&(!body.value("allow_filters").isBool()||body.value("default_view")!=QJsonValue(2)))
-        || (restricted&&(!body.value("allow_filters").isBool()||(body.value("default_view")!=QJsonValue(0)&&body.value("default_view")!=QJsonValue(2))
+        || (datasheet&&(!body.value("allow_filters").isBool()||(body.value("default_view")!=QJsonValue(1)&&body.value("default_view")!=QJsonValue(2))))
+        || (restricted&&(!body.value("allow_filters").isBool()||(body.value("default_view")!=QJsonValue(0)&&body.value("default_view")!=QJsonValue(1)&&body.value("default_view")!=QJsonValue(2))
             ||(body.value("views_allowed")!=QJsonValue(1)&&body.value("views_allowed")!=QJsonValue(2)))))
         throw VbaRuntimeError(5,"Ungültige gespeicherte Formular-Eingabeeinstellungen.");
     return {body.value("allow_edits").toBool(),body.value("allow_additions").toBool(),
             body.value("allow_deletions").toBool(),body.value("data_entry").toBool(),body.value("key_preview").toBool(),body.value("cycle").toInt(),snapshot?2:chrome?body.value("recordset_type").toInt():0,
             chrome?body.value("navigation_buttons").toBool():true,chrome?scroll.toInt():3,marker?body.value("record_selectors").toBool():true,center?body.value("auto_center").toBool():false,
-            window?body.value("control_box").toBool():true,window?body.value("close_button").toBool():true,window?minMax.toInt():3,(datasheet||restricted)?body.value("allow_filters").toBool():!filterPolicy,restricted?body.value("default_view").toInt():datasheet?2:0,restricted?body.value("views_allowed").toInt():0};
+            window?body.value("control_box").toBool():true,window?body.value("close_button").toBool():true,window?minMax.toInt():3,(datasheet||restricted)?body.value("allow_filters").toBool():!filterPolicy,(restricted||datasheet)?body.value("default_view").toInt():0,restricted?body.value("views_allowed").toInt():0};
 }
 inline void validateNativeFormOptions(const NativeFormOptions& options,bool writableTable,const NativeSourceView& view,bool writableQuery=false,bool fullQueryWrites=false,bool completeProjection=false,bool entryStartViewProven=false) {
-    if(options.defaultView!=0&&options.defaultView!=2)throw VbaRuntimeError(5,"Ungültige Formular-Standardansicht.");
+    if(options.defaultView<0||options.defaultView>2)throw VbaRuntimeError(5,"Ungültige Formular-Standardansicht.");
+    if(options.defaultView==1&&(options.dataEntry||(options.recordsetType!=2&&(options.edits||options.additions||options.deletions))))
+        throw VbaRuntimeError(3251,"Endlosformulare benötigen derzeit eine schreibgeschützte Datenansicht.");
     if(options.viewsAllowed<0||options.viewsAllowed>2)throw VbaRuntimeError(5,"Ungültige erlaubte Formularansichten.");
     if(options.scrollBars<0||options.scrollBars>3)throw VbaRuntimeError(5,"Ungültige Formular-Scrollleisten.");
     if(options.minMaxButtons<0||options.minMaxButtons>3)throw VbaRuntimeError(5,"Ungültige Formular-Fensterschaltflächen.");
@@ -92,7 +94,7 @@ inline QStringList nativeFormOptionProperties(const NativeFormOptions& options) 
             "    CloseButton ="+QString::number(options.closeButton?-1:0),
             "    MinMaxButtons ="+QString::number(options.minMaxButtons)};
     if(!options.allowFilters)result.append("    AllowFilters =0");
-    if(options.defaultView==2)result<<"    DefaultView =2";
+    if(options.defaultView!=0)result<<"    DefaultView ="+QString::number(options.defaultView);
     if(options.viewsAllowed!=0)result<<"    ViewsAllowed ="+QString::number(options.viewsAllowed);
     return result;
 }

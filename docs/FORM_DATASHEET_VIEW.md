@@ -605,3 +605,22 @@ The current record and data are not saved or changed by these operations.
 Historical hidden widths without a proven restoration and unsupported
 columns are not guessed; last-column removal remains refused. Adjacent
 header range selection and exact Windows dialog rendering remain separate.
+
+## Continuous Forms (read-only detail scope)
+
+Access 2003 [DefaultView](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195838(v=office.11))
+value 1 repeats the detail section over multiple records. The native
+continuous renderer draws actual bound read-only record values in the
+designed repeated detail geometry, with record selection and keyboard
+navigation sharing the existing form record state. It is not a screenshot
+or a datasheet substituted for a continuous form. The first lane covers
+flat standalone non-eventful read-only forms with simple bound text fields
+and labels, no header/footer, no incomplete rowset, and supported types.
+DividingLines and record selectors apply to the repeated section. Native
+authoring supports the continuous default in this read-only scope; explicit
+normal opening and switching back from the supported datasheet keep the
+continuous Form View identity and the same record. Unsupported imported
+continuous layouts retain the clearly labeled existing single-form fallback;
+a native authored continuous form that cannot prove the renderer is refused.
+Per-control editing/focus, event-rich or linked/embedded continuous forms,
+header/footer behavior and exact Windows visual comparison remain open.

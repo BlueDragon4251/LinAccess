@@ -151,6 +151,7 @@ struct AccessFormLayout {
     bool keyPreview{};
     bool navigationButtons{true};
     bool recordSelectors{true};
+    bool dividingLines{true};
     int scrollBars{3};
     int timerInterval{};
     int cycle{};

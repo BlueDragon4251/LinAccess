@@ -94,6 +94,8 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QListWidget>
+#include <QListView>
+#include <QStyledItemDelegate>
 #include <QGroupBox>
 #include <QTabWidget>
 #include <QButtonGroup>
@@ -238,6 +240,64 @@ private:
     QVector<QVariantList> rows_;
     QVector<Column> columns_;
     int draftRow_{-1};QVariantList draft_;QSet<int> draftRaw_;bool editExisting_{},newSlot_{};
+};
+// A native continuous form repeats the detail section geometry once per
+// real record. The delegate draws field values from the same checked
+// bound read-only model used for native datasheets, not a second query.
+struct ContinuousFormPart {
+    QRect rectangle;
+    QString caption;
+    int column{-1};
+    QFont font;
+    QColor foreground,background;
+    Qt::Alignment alignment{Qt::AlignLeft|Qt::AlignVCenter};
+    bool fill{};
+};
+struct ContinuousFormPresentation {
+    QVector<ContinuousFormPart> parts;
+    QVector<FormDatasheetModel::Column> columns;
+    QSize rowSize;
+    QColor background;
+    int markerWidth{};
+    bool dividingLines{};
+};
+class ContinuousFormDelegate final : public QStyledItemDelegate {
+public:
+    explicit ContinuousFormDelegate(QObject* parent):QStyledItemDelegate(parent){}
+    ContinuousFormPresentation presentation;
+    QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex&) const override {return presentation.rowSize;}
+    void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
+        painter->save();painter->setClipRect(option.rect);painter->translate(option.rect.topLeft());
+        const QRect band(QPoint(),presentation.rowSize);painter->fillRect(band,presentation.background);
+        const bool current=option.state.testFlag(QStyle::State_Selected);
+        if(presentation.markerWidth>0) {
+            const QRect marker(0,0,presentation.markerWidth,band.height());
+            painter->fillRect(marker,option.palette.color(QPalette::Button));
+            if(current) {
+                painter->setPen(option.palette.color(QPalette::ButtonText));
+                painter->drawText(marker,Qt::AlignHCenter|Qt::AlignVCenter,QStringLiteral("▶"));
+            }
+        }
+        for(const auto& part:presentation.parts) {
+            const auto rect=part.rectangle.translated(presentation.markerWidth,0);
+            painter->save();painter->setClipRect(rect,Qt::IntersectClip);
+            if(part.fill)painter->fillRect(rect,part.background);
+            if(part.column>=0) {
+                painter->setPen(option.palette.color(QPalette::Mid));painter->drawRect(rect.adjusted(0,0,-1,-1));
+            }
+            painter->setFont(part.font);painter->setPen(part.foreground);
+            const auto text=part.column>=0?index.sibling(index.row(),part.column).data(Qt::DisplayRole).toString():part.caption;
+            painter->drawText(rect.adjusted(3,0,-3,0),static_cast<int>(part.alignment)|Qt::TextSingleLine,text);
+            painter->restore();
+        }
+        if(presentation.dividingLines) {
+            painter->setPen(option.palette.color(QPalette::Mid));painter->drawLine(0,band.height()-1,band.width()-1,band.height()-1);
+        }
+        if(current&&presentation.markerWidth==0) {
+            painter->setPen(option.palette.color(QPalette::Highlight));painter->drawRect(band.adjusted(0,0,-1,-1));
+        }
+        painter->restore();
+    }
 };
 class AccessSectionCanvas final : public QWidget {
 public:
@@ -851,6 +911,68 @@ bool formDatasheetValuesSupported(const QVector<FormDatasheetModel::Column>& col
         }
     }
     return true;
+}
+std::optional<ContinuousFormPresentation> continuousFormPresentation(
+        const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,const QMap<QString,QString>& dataTypes,
+        const QVector<QString>& columnTypes,const QVector<QVariantList>& rows,const QMap<QString,QPointer<QWidget>>& widgets,
+        const std::function<QColor(qint32)>& resolve) {
+    // First lane: real read-only, flat detail sections, no per-record
+    // interactive controls or unproven calculated field types.
+    const bool readOnly=layout.recordsetType==2||(!layout.allowEdits&&!layout.allowAdditions&&!layout.allowDeletions);
+    if(layout.kind!=linaccess::AccessDocumentKind::Form||layout.defaultView!=1||!readOnly||layout.dataEntry||
+       layout.popup||layout.modal||layout.timerInterval>0||!layout.events.isEmpty()||layout.recordSource.trimmed().isEmpty()||
+       rows.size()>10000||layout.width<=0||layout.width>30000)return {};
+    const int detail=layout.sectionHeights.value("Section",0);
+    if(detail<=0||detail>30000||!layout.sectionVisible.value("Section",true))return {};
+    for(auto it=layout.sectionHeights.constBegin();it!=layout.sectionHeights.constEnd();++it)
+        if(it.key()!="Section"&&it.value()>0)return {};
+    const int sectionTop=layout.sectionOffsets.value("Section",0);
+    ContinuousFormPresentation result;
+    result.markerWidth=layout.recordSelectors?20:0;
+    result.rowSize={pixels(layout.width)+result.markerWidth,pixels(detail)};
+    result.background=layout.sectionBackColors.contains("Section")?resolve(layout.sectionBackColors.value("Section")):QApplication::palette().color(QPalette::Window);
+    result.dividingLines=layout.dividingLines;
+    QSet<int> fields;
+    for(const auto& control:layout.controls) {
+        if(control.type!="Label"&&control.type!="TextBox")return {};
+        if(control.section!="Section"||control.optionGroupIndex>=0||control.tabPageIndex>=0||!control.onClick.isEmpty()||!control.onDblClick.isEmpty()||
+           !control.onChange.isEmpty()||!control.onUndo.isEmpty()||!control.onDirty.isEmpty()||!control.onGotFocus.isEmpty()||!control.onLostFocus.isEmpty()||
+           !control.onExit.isEmpty()||!control.onEnter.isEmpty()||!control.beforeUpdate.isEmpty()||!control.afterUpdate.isEmpty()||
+           !control.onKeyDown.isEmpty()||!control.onKeyPress.isEmpty()||!control.onKeyUp.isEmpty()||!control.onMouseDown.isEmpty()||
+           !control.onMouseMove.isEmpty()||!control.onMouseUp.isEmpty()||!control.inputMask.isEmpty())return {};
+        if(!control.visible)continue;
+        if(!control.enabled||control.left<0||control.top<sectionTop||control.width<180||control.height<210||
+           qint64(control.left)+control.width>layout.width||qint64(control.top)-sectionTop+control.height>detail)return {};
+        const auto* widget=widgets.value(control.name.toCaseFolded()).data();if(!widget)return {};
+        ContinuousFormPart part;part.rectangle=QRect(qRound(control.left/15.0),qRound((control.top-sectionTop)/15.0),pixels(control.width),pixels(control.height));
+        part.font=widget->font();part.fill=control.backStyle!=0;part.caption=control.caption;
+        const auto horizontal=control.textAlign==2?Qt::AlignHCenter:control.textAlign==3?Qt::AlignRight:Qt::AlignLeft;
+        part.alignment=horizontal|Qt::AlignVCenter;
+        if(control.type=="Label") {
+            if(!control.controlSource.trimmed().isEmpty())return {};
+            part.foreground=control.foreColor?resolve(*control.foreColor):widget->palette().color(QPalette::WindowText);
+            part.background=control.backColor?resolve(*control.backColor):widget->palette().color(QPalette::Window);
+        } else {
+            if(control.controlSource.trimmed().isEmpty()||control.controlSource.startsWith('=')||control.textAlign==4)return {};
+            const int field=columnIndex(control.controlSource,dataColumns);
+            if(field<0||fields.contains(field))return {};
+            int matches=0;for(const auto& name:dataColumns)matches+=name.compare(dataColumns[field],Qt::CaseInsensitive)==0;
+            if(matches!=1)return {};fields.insert(field);
+            const auto type=dataTypes.value(dataColumns[field].toCaseFolded(),columnTypes.value(field));
+            if(type.isEmpty()||type.contains("BLOB",Qt::CaseInsensitive)||type.contains("BINARY",Qt::CaseInsensitive)||type.contains("OBJECT",Qt::CaseInsensitive))return {};
+            part.column=result.columns.size();part.foreground=control.foreColor?resolve(*control.foreColor):widget->palette().color(QPalette::Text);
+            part.background=control.backColor?resolve(*control.backColor):widget->palette().color(QPalette::Base);
+            result.columns.append({field,control.name,dataColumns[field],type,control.format,control.decimalPlaces,-1,control.textAlign,false});
+            if(control.textAlign==0) {
+                const auto t=type.toUpper();
+                if(t.contains("INT")||t.contains("REAL")||t.contains("FLOA")||t.contains("DOUB")||t.contains("NUM")||t.contains("DEC")||t.contains("DATE")||t.contains("CURRENCY"))
+                    part.alignment=Qt::AlignRight|Qt::AlignVCenter;
+            }
+        }
+        result.parts.append(std::move(part));
+    }
+    if(result.columns.isEmpty()||!formDatasheetValuesSupported(result.columns,rows))return {};
+    return result;
 }
 // Keep the Jet source in the plan so field types and dependencies survive
 // requery. This also handles names containing spaces or a closing bracket.
@@ -2509,7 +2631,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     linaccess::VbaExecutionScope executionScope;
     if(requestedFormView!=-1&&(layout_.kind!=linaccess::AccessDocumentKind::Form||embedded||(requestedFormView!=0&&requestedFormView!=3)))
         throw linaccess::VbaRuntimeError(3251,"Unsupported runtime form opening view");
-    openingFormView_=requestedFormView<0?layout_.defaultView:requestedFormView==3?2:0;
+    openingFormView_=requestedFormView<0?layout_.defaultView:requestedFormView==3?2:layout_.defaultView==1?1:0;
     explicitDatasheetView_=requestedFormView==3;
     // A runtime layout may be saved only back to the exact native design
     // used to open this standalone, non-eventful, physical-table form.
@@ -2740,6 +2862,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         marker->setFocusPolicy(Qt::ClickFocus);marker->installEventFilter(this);
         body->addWidget(marker,0,Qt::AlignTop);body->addWidget(scroll,1);
         if(openingFormView_==2) buildFormDatasheet(body);
+        if(openingFormView_==1) buildContinuousForm(body);
         outer->addLayout(body,1);
         connect(marker,&QToolButton::clicked,this,[this] {
             ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
@@ -2790,6 +2913,8 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         // open a normal form or execute its Open event in the wrong view.
         if(explicitDatasheetView_&&!property("la_form_datasheet_active").toBool())
             throw linaccess::VbaRuntimeError(dataSourceAvailable_?3251:(dataSourceErrorNumber_?dataSourceErrorNumber_:3251),"Requested Datasheet view is unavailable");
+        if(openingFormView_==1&&!property("la_form_continuous_active").toBool()&&layout_.nativeAuthoredDatasheet)
+            throw linaccess::VbaRuntimeError(dataSourceAvailable_?3251:(dataSourceErrorNumber_?dataSourceErrorNumber_:3251),"Requested native Continuous Forms view is unavailable");
         if((pendingNamedFilter_ || recordParameters_) && !dataSourceAvailable_)
             throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Opening form source unavailable");
         verifyPendingNamedFilter();
@@ -4043,6 +4168,64 @@ void AccessFormPreview::applyControlStates() {
         QWidget::setTabOrder(controls_.value(layout_.controls[tabOrder[index-1]].name.toCaseFolded()).data(),controls_.value(layout_.controls[tabOrder[index]].name.toCaseFolded()).data());
     updateRecordMarker();
     refreshFormDatasheet();
+    refreshContinuousForm();
+}
+
+bool AccessFormPreview::canRenderContinuousForm() const {
+    if(!dataSourceAvailable_||dataTruncated_||linkedSubform_||!subforms_.isEmpty()||closed_||openCancelled_||
+       dirty_||insertionStarted_||formRecordsetEditor_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty())return false;
+    try{return continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);}).has_value();}
+    catch(const std::exception&){return false;}
+}
+
+void AccessFormPreview::buildContinuousForm(QHBoxLayout* body) {
+    if(!body||findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly))return;
+    auto* list=new QListView(this);list->setObjectName("access-form-continuous");list->setAccessibleName("Endlosformular");
+    auto* model=new FormDatasheetModel(list);list->setModel(model);list->setModelColumn(0);
+    list->setItemDelegate(new ContinuousFormDelegate(list));list->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    list->setSelectionMode(QAbstractItemView::SingleSelection);list->setUniformItemSizes(true);
+    list->setMovement(QListView::Static);list->setResizeMode(QListView::Adjust);list->setWrapping(false);
+    list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);list->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list->hide();body->addWidget(list,1);
+    connect(list->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex& now,const QModelIndex&) {
+        if(!property("la_form_continuous_active").toBool()||!now.isValid()||loading_||navigating_||closed_||openCancelled_)return;
+        if(now.row()+1!=currentRecordIndex_)selectRecord(now.row()+1);
+        syncContinuousFormSelection();
+    });
+}
+
+void AccessFormPreview::syncContinuousFormSelection() {
+    if(!property("la_form_continuous_active").toBool())return;
+    auto* list=findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);if(!list||!list->model()||!list->selectionModel())return;
+    const QSignalBlocker blocked(list->selectionModel());
+    const int row=currentRecordIndex_-1;
+    if(row<0||row>=list->model()->rowCount()){list->selectionModel()->clear();return;}
+    const auto index=list->model()->index(row,0);
+    if(list->currentIndex()!=index){list->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect);list->scrollTo(index,QAbstractItemView::EnsureVisible);}
+}
+
+void AccessFormPreview::refreshContinuousForm() {
+    auto* list=findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);if(!list)return;
+    auto* model=dynamic_cast<FormDatasheetModel*>(list->model());
+    auto* delegate=dynamic_cast<ContinuousFormDelegate*>(list->itemDelegate());if(!model||!delegate)return;
+    auto* scroll=findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
+    const QSignalBlocker blocked(list->selectionModel());
+    const auto fallback=[&] {
+        setProperty("la_form_continuous_active",false);list->hide();model->replace({},{});
+        if(scroll&&!property("la_form_datasheet_active").toBool())scroll->show();
+        updateRecordMarker();
+    };
+    if(openingFormView_!=1||!canRenderContinuousForm()){fallback();return;}
+    const auto projection=continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);});
+    if(!projection){fallback();return;}
+    const bool sizeChanged=delegate->presentation.rowSize!=projection->rowSize;
+    delegate->presentation=*projection;
+    const bool changed=model->replace(recordRows_,projection->columns);
+    if(changed||sizeChanged)list->doItemsLayout();
+    list->setHorizontalScrollBarPolicy(layout_.scrollBars&1?Qt::ScrollBarAsNeeded:Qt::ScrollBarAlwaysOff);
+    list->setVerticalScrollBarPolicy(layout_.scrollBars&2?Qt::ScrollBarAsNeeded:Qt::ScrollBarAlwaysOff);
+    setProperty("la_form_continuous_active",true);if(scroll)scroll->hide();list->show();
+    syncContinuousFormSelection();updateRecordMarker();list->viewport()->update();
 }
 
 void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
@@ -4603,10 +4786,10 @@ void AccessFormPreview::commitFormDatasheetColumns(linaccess::AccessFormLayout c
 
 bool AccessFormPreview::canSwitchFormView(int view) const {
     // ViewsAllowed controls the target user view, independently of saved
-    // DefaultView. This intentionally supports the two simple native views
-    // only: no continuous, Pivot or Design view substitution.
+    // DefaultView. The bounded read-only continuous detail renderer
+    // retains Form View identity; Pivot and Design remain separate.
     if((view!=0&&view!=2)||layout_.kind!=linaccess::AccessDocumentKind::Form||
-       (layout_.defaultView!=0&&layout_.defaultView!=2)||!opened_||!isWindow()||isHidden()||isMinimized()||
+       (layout_.defaultView<0||layout_.defaultView>2)||!opened_||!isWindow()||isHidden()||isMinimized()||
        closed_||closing_||openCancelled_||loading_||navigating_||recordCommandRunning_||!dataSourceAvailable_||
        layout_.popup||layout_.dataEntry||layout_.timerInterval>0||!layout_.events.isEmpty()||!subforms_.isEmpty()||linkedSubform_||
        (QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this)||
@@ -4616,6 +4799,7 @@ bool AccessFormPreview::canSwitchFormView(int view) const {
     if(datasheet==(view==2)||(view==0&&layout_.viewsAllowed==2)||(view==2&&layout_.viewsAllowed==1))return false;
     if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))
         for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())return false;
+    if(view==0&&layout_.defaultView==1&&!canRenderContinuousForm())return false;
     // The form's existing field controls and loaded result must independently
     // prove the supported datasheet projection. This also ensures that a
     // switch back does not conceal event-bearing or unsupported controls.
@@ -4633,12 +4817,14 @@ void AccessFormPreview::switchFormView(int view) {
     using linaccess::VbaRuntimeError;
     if(!canSwitchFormView(view))throw VbaRuntimeError(2046,"Requested form view is unavailable");
     auto* body=findChild<QHBoxLayout*>("access-form-body");if(!body)throw VbaRuntimeError(2046,"Form view container is unavailable");
-    if(view==2)buildFormDatasheet(body);
+    const int target=view==0&&layout_.defaultView==1?1:view;
+    if(target==2)buildFormDatasheet(body);
+    if(target==1)buildContinuousForm(body);
     const int priorView=openingFormView_;const bool priorExplicit=explicitDatasheetView_;
-    openingFormView_=view;explicitDatasheetView_=view==2;
-    refreshFormDatasheet();
-    if(property("la_form_datasheet_active").toBool()!=(view==2)) {
-        openingFormView_=priorView;explicitDatasheetView_=priorExplicit;refreshFormDatasheet();
+    openingFormView_=target;explicitDatasheetView_=target==2;
+    refreshFormDatasheet();refreshContinuousForm();
+    if(property("la_form_datasheet_active").toBool()!=(target==2)||property("la_form_continuous_active").toBool()!=(target==1)) {
+        openingFormView_=priorView;explicitDatasheetView_=priorExplicit;refreshFormDatasheet();refreshContinuousForm();
         throw VbaRuntimeError(2046,"Requested form view is unavailable");
     }
     // Same live document, same loaded rows, same native record buffer.
@@ -4646,6 +4832,8 @@ void AccessFormPreview::switchFormView(int view) {
     applyFormNavigationChrome();
     if(view==2) {
         if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))grid->setFocus(Qt::OtherFocusReason);
+    } else if(target==1) {
+        if(auto* list=findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly))list->setFocus(Qt::OtherFocusReason);
     } else if(auto* area=findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly)) {
         area->setFocus(Qt::OtherFocusReason);
     }
@@ -4664,13 +4852,14 @@ void AccessFormPreview::applyFormNavigationChrome() {
     }
     if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))
         grid->verticalHeader()->setVisible(layout_.recordSelectors);
+    if(auto* list=findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);list&&property("la_form_continuous_active").toBool())refreshContinuousForm();
     updateRecordMarker();
 }
 
 void AccessFormPreview::updateRecordMarker() {
     auto* marker=findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
     if(!marker)return;
-    const bool present=layout_.recordSelectors&&!layout_.recordSource.trimmed().isEmpty()&&!property("la_form_datasheet_active").toBool();
+    const bool present=layout_.recordSelectors&&!layout_.recordSource.trimmed().isEmpty()&&!property("la_form_datasheet_active").toBool()&&!property("la_form_continuous_active").toBool();
     const bool selectable=dataSourceAvailable_&&currentRecordIndex_>0&&!closed_&&!openCancelled_;
     const bool fresh=dataSourceAvailable_&&currentRecordIndex_==0&&directTable_&&layout_.allowAdditions;
     marker->setVisible(present);marker->setEnabled(selectable);
@@ -4996,6 +5185,8 @@ void AccessFormPreview::loadRecords() {
         ? "Access-Layout: " + QString::number(renderedControls_) + " Elemente, "
             + QString::number(recordRows_.size()) + " Datensätze." + (!directTable_ ? " Datenquelle schreibgeschützt." : "") + (dataTruncated_ ? " Anzeige auf die ersten 10000 begrenzt." : "")
         : "Die Datenquelle ist nicht verfügbar oder ihre Ausführung wurde abgebrochen: " + source);
+    if(status_&&openingFormView_==1&&!property("la_form_continuous_active").toBool()&&dataSourceAvailable_)
+        status_->setText(status_->text()+" Endlosformular außerhalb des unterstützten Bereichs; Einzelansicht.");
     refreshReportPageView();
 }
 
