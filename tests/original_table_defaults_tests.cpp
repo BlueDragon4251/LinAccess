@@ -389,8 +389,51 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
         assert(!model.setData(index,"29.2.23",Qt::EditRole)&&index.data(Qt::EditRole).toString()=="2024-02-29 00:00:00");
         assert(check.exec("SELECT count(*) FROM tblPersonal WHERE Geburtsdatum='2024-02-29 00:00:00'")&&check.next()&&check.value(0)==before);check.finish();
         model.revertRow(0);assert(index.data(Qt::EditRole)==original);
+        assert(model.hasOriginalShortDateMask(index));
+        QTableView view;view.setModel(&model);AccessTableDelegate delegate(&view);view.setItemDelegate(&delegate);
+        QStyleOptionViewItem option;
+        const auto makeEditor=[&]{
+            auto* editor=dynamic_cast<NativeShortDateMaskEditor*>(delegate.createEditor(&view,option,index));
+            assert(editor);delegate.setEditorData(editor,index);return editor;
+        };
+        // Open a pending date outside the two-digit pivot, with nonzero time.
+        // Simply displaying its two-digit date must not rewrite either part.
+        assert(model.setData(index,"1901-01-02 12:34:56",Qt::EditRole));
+        auto* editor=makeEditor();
+        assert(editor->text()=="02.01.01"&&!nativeCellEditorChanged(editor,index));
+        assert(commitNativeCellEditor(editor,index)&&index.data(Qt::EditRole).toString()=="1901-01-02 12:34:56");
+        const auto type=[&](const QString& text){editor->selectAll();QTest::keyClicks(editor,text);};
+        type("29.2.24");assert(editor->text()=="29.2.24"&&editor->hasAcceptableInput());
+        assert(commitNativeCellEditor(editor,index)&&index.data(Qt::EditRole).toString()=="2024-02-29 00:00:00");
+        const auto initial=editor->text();
+        editor->selectAll();editor->insert("29.2.2024");assert(editor->text()==initial&&!nativeCellEditorChanged(editor,index));
+        type("29.2.23");assert(editor->text()=="29.2.23"&&!commitNativeCellEditor(editor,index));
+        assert(index.data(Qt::EditRole).toString()=="2024-02-29 00:00:00");
+        type("1.2.2");assert(!editor->hasAcceptableInput()&&!commitNativeCellEditor(editor,index));
+        assert(index.data(Qt::EditRole).toString()=="2024-02-29 00:00:00");
+        editor->selectAll();QTest::keyClick(editor,Qt::Key_Backspace);
+        assert(editor->text().isEmpty()&&editor->hasAcceptableInput()&&commitNativeCellEditor(editor,index)&&index.data(Qt::EditRole).isNull());
+        delete editor;
+        // The same declared mask uses the active numeric regional order.
+        QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+        editor=makeEditor();type("2/29/24");assert(editor->text()=="2/29/24"&&commitNativeCellEditor(editor,index));
+        assert(index.data(Qt::EditRole).toString()=="2024-02-29 00:00:00");
+        type("29/2/24");assert(!commitNativeCellEditor(editor,index));
+        // A metadata/row transition while the editor is open cannot
+        // silently apply its old draft to a different edit value.
+        type("1/1/30");assert(model.setData(index,"2000-01-01",Qt::EditRole));
+        assert(!commitNativeCellEditor(editor,index)&&index.data(Qt::EditRole).toString()=="2000-01-01 00:00:00");
+        delete editor;editor=makeEditor();
+        const auto todayBefore=QDate::currentDate().toString(Qt::ISODate)+" 00:00:00";
+        QKeyEvent dateKey(QEvent::KeyPress,Qt::Key_Semicolon,Qt::ControlModifier);
+        assert(delegate.eventFilter(editor,&dateKey));
+        const auto todayAfter=QDate::currentDate().toString(Qt::ISODate)+" 00:00:00";
+        assert(index.data(Qt::EditRole).toString()==todayBefore||index.data(Qt::EditRole).toString()==todayAfter);
+        assert(!nativeCellEditorChanged(editor,index));
+        delete editor;model.revertRow(0);assert(index.data(Qt::EditRole)==original);
+        assert(check.exec("SELECT count(*) FROM tblPersonal WHERE Geburtsdatum='2024-02-29 00:00:00'")&&check.next()&&check.value(0)==before);check.finish();
         QLocale::setDefault(previousLocale);
-        std::cout<<"Original DateTime field numeric Short Date entry and cancelled edit verified\n";
+        std::cout<<"Original DateTime field numeric Short Date and bounded mask editor: unchanged time/century, keyboard input, partial/invalid and paste refusal, Null and cancelled edit verified\n";
     }
     assert(presentationCounts.value("displaycontrol")==(kassa?189:7)&&presentationCounts.value("decimalplaces")==(kassa?161:4));
     for(const auto& key:{QString("rowsourcetype"),QString("rowsource"),QString("boundcolumn"),QString("columncount"),QString("columnheads"),QString("limittolist")})

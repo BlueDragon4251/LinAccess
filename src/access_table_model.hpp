@@ -1,4 +1,5 @@
 #pragma once
+#include <QLocale>
 #include <QSqlTableModel>
 #include <QMap>
 #include <QSet>
@@ -38,6 +39,8 @@ public:
     std::optional<NativeTableLookup> lookupChoices(const QModelIndex& index) const;
     bool commitLookupChoice(const QModelIndex& index,const QVariant& key,const QStringList& witness);
     bool commitLookupText(const QModelIndex& index,const QString& text);
+    bool hasOriginalShortDateMask(const QModelIndex& index) const;
+    bool commitOriginalShortDateMask(const QModelIndex& index,const QString& text,const QLocale& locale,const QVariant& original);
     bool isReadOnly() const { return readOnly_ || snapshotReadOnly_; }
     bool setQueryColumnAliases(const QMap<int,QString>& aliases);
     bool setSourceSort(const QVector<QPair<int,Qt::SortOrder>>& ordering);

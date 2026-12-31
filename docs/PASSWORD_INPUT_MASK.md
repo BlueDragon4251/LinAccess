@@ -94,8 +94,9 @@ literal separators and storage/placeholder sections) independently of form
 control masks. Named DAO Field.Properties("InputMask") exposes the read-only
 original Name and Value; a proven absent property and a historical import
 without InputMask evidence remain distinct. Property.Type and Inherited are
-not inferred. This does not yet apply field masks to datasheet editors, newly
-created controls, or programmatic data assignments. ACE imports are unchanged.
+not inferred. One bounded datasheet mask is supported below; field masks are
+not automatically inherited by newly created controls or applied to programmatic
+data assignments. ACE imports are unchanged.
 The pinned original Jet4 tables are checked directly against the physical
 field property; this is not an Access 2003 executable behavior reference.
 
@@ -109,5 +110,22 @@ Access 2003 documented two-digit Short Date boundary is used: 00–29 maps to
 2000–2029, 30–99 to 1930–1999. Invalid calendar dates remain rejected. ISO input
 and the canonical physical date/time representation are unchanged; SQL/DAO
 physical reads and import do not accept new localized representations. This
-is a prerequisite for the original DateTime InputMask, not its enforcement.
+is also the conversion used by the bounded original DateTime mask editor.
 [Access 2003 Date/Time Format reference](https://learn.microsoft.com/en-us/previous-versions/office/aa195898(v=office.11)).
+
+### Original numeric DateTime field mask
+
+For the physically observed Jet4 field mask `99/99/00;0`, a native
+datasheet editor accepts explicit regional separators and one or two
+day/month digits followed by exactly two year digits in day-first or
+month-first, year-last locales. Calendar validity and the documented
+two-digit-year boundary are checked before accepting an edit. A four-digit
+paste is rejected rather than silently truncated. Entering nothing clears to
+Null; opening or cancelling an unchanged editor preserves the original
+century and time. The existing current-date shortcut retains the exact
+current date as a pending edit instead of converting its century through a
+two-digit year. Query/DAO writes and physical values remain independent of
+the UI mask. The source property and current edit value are rechecked
+on commit. Other field masks, automatic literal insertion, placeholder
+overtype and exact Windows selection behavior are not implemented here.
+[Access 2003 InputMask reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196136(v=office.11)).

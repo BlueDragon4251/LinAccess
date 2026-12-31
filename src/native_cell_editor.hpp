@@ -1,5 +1,7 @@
 #pragma once
 #include <QLineEdit>
+#include <QRegularExpressionValidator>
+#include "access_date_entry.hpp"
 #include <QComboBox>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
@@ -73,9 +75,59 @@ public:
     }
 private:int initial_{-1};bool freeText_{},typed_{};QVariant original_;QString typedText_;
 };
+// Preserve the original storage value even when the editor displays only
+// a two-digit date (an old century or a non-midnight time may be present).
+// A validator, rather than truncating QLineEdit::setInputMask, prevents a
+// pasted four-digit year from silently becoming a different two-digit date.
+class NativeShortDateMaskEditor final : public QLineEdit {
+public:
+    explicit NativeShortDateMaskEditor(QWidget* parent):QLineEdit(parent),locale_(QLocale()) {
+        setObjectName("native-short-date-mask-editor");
+        const auto layout=numericShortDateLayout(locale_);
+        if(!layout||!layout->yearLast()){setReadOnly(true);return;}
+        const auto separator=QRegularExpression::escape(layout->separator);
+        setValidator(new QRegularExpressionValidator(QRegularExpression(
+            "(?:[0-9]{1,2}"+separator+"[0-9]{1,2}"+separator+"[0-9]{2})?"),this));
+    }
+    void initialize(const QVariant& value) {
+        const QSignalBlocker blocked(this);
+        original_=value;
+        const auto layout=numericShortDateLayout(locale_);
+        const auto date=QDate::fromString(value.toString().left(10),Qt::ISODate);
+        if(!layout||!layout->yearLast()||(!value.isNull()&&!date.isValid())) {
+            setReadOnly(true);setText(value.toString());
+        } else {
+            setReadOnly(false);setText(value.isNull()?QString{}:layout->display(date));
+        }
+        initial_=text();setModified(false);
+    }
+    bool changed() const {return text()!=initial_;}
+    // The existing current-date keyboard shortcut supplies an actual ISO
+    // date, not a manually entered two-digit year. Keep it as a pending
+    // model edit so it remains exact even outside the 1930–2029 window.
+    bool insertClockDate(const QModelIndex& target,const QString& iso) {
+        const auto date=QDate::fromString(iso,Qt::ISODate);
+        auto* model=qobject_cast<AccessTableModel*>(const_cast<QAbstractItemModel*>(target.model()));
+        if(!model||isReadOnly()||!date.isValid()||date.toString(Qt::ISODate)!=iso)return false;
+        if(!model->hasOriginalShortDateMask(target)||locale_!=QLocale()||target.data(Qt::EditRole)!=original_)
+            return model->rejectEdit(3197,"Das Feld wurde inzwischen geändert.");
+        if(!model->setData(target,iso,Qt::EditRole))return false;
+        initialize(target.data(Qt::EditRole));return true;
+    }
+    bool commit(const QModelIndex& target) {
+        if(!changed())return true;
+        if(isReadOnly())return false;
+        auto* model=qobject_cast<AccessTableModel*>(const_cast<QAbstractItemModel*>(target.model()));
+        if(!model||!model->commitOriginalShortDateMask(target,text(),locale_,original_))return false;
+        initialize(target.data(Qt::EditRole));return true;
+    }
+private:
+    QLocale locale_;QVariant original_;QString initial_;
+};
 inline bool nativeCellEditorChanged(QWidget* editor,const QModelIndex& target) {
     if(!editor || !target.isValid()) return true;
     if(const auto* lookup=dynamic_cast<NativeLookupCellEditor*>(editor))return lookup->changed();
+    if(const auto* date=dynamic_cast<NativeShortDateMaskEditor*>(editor))return date->changed();
     const auto property=editor->metaObject()->userProperty();
     if(!property.isValid()) return true;
     const auto value=property.read(editor),original=target.data(Qt::EditRole);
@@ -87,6 +139,7 @@ inline bool nativeCellEditorChanged(QWidget* editor,const QModelIndex& target) {
 inline bool commitNativeCellEditor(QWidget* editor,const QModelIndex& target) {
     if(!editor || !target.isValid()) return false;
     if(auto* lookup=dynamic_cast<NativeLookupCellEditor*>(editor))return lookup->commit(target);
+    if(auto* date=dynamic_cast<NativeShortDateMaskEditor*>(editor))return date->commit(target);
     const auto property=editor->metaObject()->userProperty();
     if(!property.isValid()) return false;
     return !nativeCellEditorChanged(editor,target)

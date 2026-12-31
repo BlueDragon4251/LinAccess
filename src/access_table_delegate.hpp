@@ -74,24 +74,29 @@ public:
         if(event->type()==QEvent::KeyPress) if(const auto text=nativeClockKeyText(*static_cast<QKeyEvent*>(event))) {
             auto* editor=qobject_cast<QLineEdit*>(watched);
             const auto index=watched->property("la_cell_index").value<QPersistentModelIndex>();
-            if(editor && editor->isEnabled() && !editor->isReadOnly() && index.isValid() && index.flags().testFlag(Qt::ItemIsEditable)
-                && editor->text().size()-editor->selectedText().size()+text->size()<=editor->maxLength()) editor->insert(*text);
+            if(editor && editor->isEnabled() && !editor->isReadOnly() && index.isValid() && index.flags().testFlag(Qt::ItemIsEditable)) {
+                if(auto* date=dynamic_cast<NativeShortDateMaskEditor*>(editor))(void)date->insertClockDate(index,*text);
+                else if(editor->text().size()-editor->selectedText().size()+text->size()<=editor->maxLength())editor->insert(*text);
+            }
             return true;
         }
         return QStyledItemDelegate::eventFilter(watched,event);
     }
     void setEditorData(QWidget* editor,const QModelIndex& index) const override {
         if(auto* lookup=dynamic_cast<NativeLookupCellEditor*>(editor)){lookup->initialize(index.data(Qt::EditRole));return;}
+        if(auto* date=dynamic_cast<NativeShortDateMaskEditor*>(editor)){date->initialize(index.data(Qt::EditRole));return;}
         QStyledItemDelegate::setEditorData(editor,index);
     }
     void setModelData(QWidget* editor,QAbstractItemModel* model,const QModelIndex& index) const override {
         if(auto* lookup=dynamic_cast<NativeLookupCellEditor*>(editor)){(void)lookup->commit(index);return;}
+        if(auto* date=dynamic_cast<NativeShortDateMaskEditor*>(editor)){(void)date->commit(index);return;}
         if(nativeCellEditorChanged(editor,index)) QStyledItemDelegate::setModelData(editor,model,index);
     }
     QWidget* createEditor(QWidget* parent,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
         QWidget* editor=nullptr;
         if(const auto* model=qobject_cast<const AccessTableModel*>(index.model())) {
             if(const auto lookup=model->lookupChoices(index))editor=new NativeLookupCellEditor(parent,*lookup);
+            else if(model->hasOriginalShortDateMask(index))editor=new NativeShortDateMaskEditor(parent);
         }
         if(!editor)editor=QStyledItemDelegate::createEditor(parent,option,index);
         if(editor) {
