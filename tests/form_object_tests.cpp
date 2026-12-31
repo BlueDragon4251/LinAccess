@@ -29,6 +29,8 @@
 #include <QSqlQuery>
 #include <QApplication>
 #include <QTableView>
+#include <QListView>
+#include <QScrollBar>
 #include <QHeaderView>
 #include <QFileDialog>
 #include <QFile>
@@ -664,6 +666,115 @@ End
     assert(root->objectMember("DefaultView",{}).asNumber()==2&&root->member("ViewsAllowed",{}).asNumber()==2);
     int error=0;try{root->assign("DefaultView",VbaValue::integer(0));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
     assert(root->member("DefaultView",{}).asNumber()==2&&preview.close());
+}
+
+void testNativeContinuousStaticBands() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","continuous-static-bands");
+    db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE BandRows(ID INTEGER PRIMARY KEY, Note TEXT)"));
+    for(int i=1;i<=20;++i) {
+        assert(query.prepare("INSERT INTO BandRows VALUES(?,?)"));
+        query.addBindValue(i);query.addBindValue(QString("row %1").arg(i));assert(query.exec());
+    }
+    query.finish();
+    const QByteArray shape=R"FORM(Begin Form
+DefaultView =1
+RecordsetType =2
+RecordSource ="BandRows"
+Width =18000
+Begin FormHeader
+Name ="Header"
+Height =600
+BackColor =255
+Begin Label
+Name ="HeaderLabel"
+Caption ="Head"
+Left =1800
+Top =60
+Width =600
+Height =300
+BackStyle =1
+BackColor =16711680
+End
+Begin Label
+Name ="PrintLabel"
+Caption ="Print"
+Left =300
+Top =60
+Width =600
+Height =300
+BackStyle =1
+BackColor =16711680
+DisplayWhen =1
+End
+End
+Begin Section
+Name ="Detail"
+Height =900
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Left =1800
+Top =60
+Width =3000
+Height =300
+End
+End
+Begin FormFooter
+Name ="Footer"
+Height =450
+BackColor =65280
+Begin Label
+Name ="FooterLabel"
+Caption ="Foot"
+Left =1800
+Top =60
+Width =600
+Height =300
+BackStyle =1
+BackColor =16711680
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Continuous fixed bands",shape,{},db);
+    preview.resize(600,380);preview.show();QApplication::processEvents();
+    auto* list=preview.findChild<QListView*>("access-form-continuous");
+    auto* header=preview.findChild<QWidget*>("access-form-continuous-header");
+    auto* footer=preview.findChild<QWidget*>("access-form-continuous-footer");
+    assert(list&&header&&footer&&list->isVisible()&&header->isVisible()&&footer->isVisible());
+    assert(header->height()==40&&footer->height()==30&&header->geometry().bottom()<list->geometry().top()&&list->geometry().bottom()<footer->geometry().top());
+    assert(list->model()->rowCount()==20&&list->model()->columnCount()==1&&list->model()->data(list->model()->index(0,0)).toString()=="row 1");
+    assert(list->horizontalScrollBar()->maximum()>=60&&list->verticalScrollBar()->maximum()>0);
+    const int left=list->viewport()->geometry().left(),partX=left+20+120+2;
+    const auto pixel=[](QWidget* w,int x,int y){return w->grab().toImage().pixelColor(x,y);};
+    assert(pixel(header,left+20+20+2,6)==QColor(Qt::red)); // Print-only label is not rendered.
+    assert(pixel(header,partX,6)==QColor(Qt::blue)&&pixel(footer,partX,6)==QColor(Qt::blue));
+    const auto headerRect=header->geometry(),footerRect=footer->geometry();
+    list->horizontalScrollBar()->setValue(60);list->verticalScrollBar()->setValue(list->verticalScrollBar()->maximum());QApplication::processEvents();
+    assert(header->geometry()==headerRect&&footer->geometry()==footerRect);
+    assert(pixel(header,partX-60,6)==QColor(Qt::blue)&&pixel(header,partX,6)==QColor(Qt::red));
+    assert(pixel(footer,partX-60,6)==QColor(Qt::blue)&&pixel(footer,partX,6)==QColor(Qt::green));
+    list->horizontalScrollBar()->setValue(0);list->verticalScrollBar()->setValue(0);QApplication::processEvents();
+    const auto second=list->visualRect(list->model()->index(1,0));assert(second.isValid());
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(35,second.center().y()));QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    assert(root->member("CurrentRecord",{}).asNumber()==2&&root->item("Note").asText()=="row 2"&&!preview.hasUnsavedChanges());
+    assert(preview.canSwitchFormView(2));preview.switchFormView(2);
+    assert(header->isHidden()&&footer->isHidden()&&list->isHidden()&&root->member("CurrentView",{}).asNumber()==2);
+    assert(preview.canSwitchFormView(0));preview.switchFormView(0);
+    assert(header->isVisible()&&footer->isVisible()&&list->isVisible()&&root->member("CurrentRecord",{}).asNumber()==2);
+    assert(preview.close());
+    auto printOnly=shape;printOnly.replace("Begin FormFooter\n","Begin FormFooter\nDisplayWhen =1\n");
+    AccessFormPreview noFooter("Print-only footer",printOnly,{},db);noFooter.show();QApplication::processEvents();
+    assert(noFooter.findChild<QListView*>("access-form-continuous")->isVisible()&&noFooter.findChild<QWidget*>("access-form-continuous-header")->isVisible()&&noFooter.findChild<QWidget*>("access-form-continuous-footer")->isHidden());
+    assert(noFooter.close());
+    auto unsupported=shape;unsupported.replace("Begin Label\nName =\"HeaderLabel\"","Begin TextBox\nName =\"HeaderLabel\"");
+    AccessFormPreview fallback("Unsupported bound band",unsupported,{},db);fallback.show();QApplication::processEvents();
+    assert(fallback.findChild<QListView*>("access-form-continuous")->isHidden()&&fallback.findChild<QLabel*>("access-record-status")->text().contains("Endlosformular"));
+    assert(fallback.close());
+    assert(query.exec("SELECT ID,Note FROM BandRows ORDER BY ID"));for(int i=1;i<=20;++i){assert(query.next()&&query.value(0).toInt()==i&&query.value(1).toString()==QString("row %1").arg(i));}assert(!query.next());
 }
 
 void testNativeReadOnlyFormDatasheet() {
@@ -1922,6 +2033,7 @@ void testFormObjects() {
     testNativeWindowChrome();
     testNativeNullControlFormat();
     testNativeFormDatasheetMetadata();
+    testNativeContinuousStaticBands();
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
     testNativeEditableFormDatasheet();

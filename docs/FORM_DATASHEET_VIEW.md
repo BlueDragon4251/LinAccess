@@ -624,3 +624,21 @@ continuous layouts retain the clearly labeled existing single-form fallback;
 a native authored continuous form that cannot prove the renderer is refused.
 Per-control editing/focus, event-rich or linked/embedded continuous forms,
 header/footer behavior and exact Windows visual comparison remain open.
+
+## Continuous form header and footer
+
+The bounded read-only continuous detail view can additionally display a
+saved FormHeader and FormFooter containing static, non-eventful labels.
+Each band is rendered once, outside the vertically scrolling detail list;
+its horizontal position follows the detail viewport, including the
+record-selector offset. The saved section height, background color and
+label geometry are retained. The renderer excludes print-only sections
+and labels from the on-screen continuous layout; a print-only or hidden
+detail section does not qualify for the renderer. Switching to Datasheet
+view hides the bands; returning to Form View restores the same record.
+Bound or interactive header/footer controls and other complex form
+sections remain outside this lane. No form-printing or editable
+continuous-control parity is implied.
+
+References: [Access 2003 Section object](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223139(v=office.11)),
+[DisplayWhen](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195851(v=office.11)).

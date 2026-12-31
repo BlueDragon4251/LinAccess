@@ -95,6 +95,7 @@
 #include <QDoubleSpinBox>
 #include <QListWidget>
 #include <QListView>
+#include <QScrollBar>
 #include <QStyledItemDelegate>
 #include <QGroupBox>
 #include <QTabWidget>
@@ -253,8 +254,14 @@ struct ContinuousFormPart {
     Qt::Alignment alignment{Qt::AlignLeft|Qt::AlignVCenter};
     bool fill{};
 };
+struct ContinuousStaticBand {
+    QVector<ContinuousFormPart> parts;
+    int height{};
+    QColor background;
+};
 struct ContinuousFormPresentation {
     QVector<ContinuousFormPart> parts;
+    ContinuousStaticBand header,footer;
     QVector<FormDatasheetModel::Column> columns;
     QSize rowSize;
     QColor background;
@@ -298,6 +305,45 @@ public:
         }
         painter->restore();
     }
+};
+// The form header/footer remain fixed above and below the scrolling
+// detail viewport. They are not another record, and static labels do
+// not introduce a second copy of any bound control.
+class ContinuousFormBand final : public QWidget {
+public:
+    explicit ContinuousFormBand(QListView* list,QWidget* parent):QWidget(parent),list_(list) {
+        setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+        setFocusPolicy(Qt::NoFocus);
+        setFixedHeight(0);
+        connect(list->horizontalScrollBar(),&QScrollBar::valueChanged,this,[this]{update();});
+    }
+    void apply(const ContinuousStaticBand& band,int markerWidth,int width) {
+        band_=band;markerWidth_=markerWidth;width_=width;
+        setFixedHeight(band_.height);setVisible(band_.height>0);update();
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if(!list_||band_.height<=0)return;
+        QPainter painter(this);
+        painter.fillRect(rect(),palette().color(QPalette::Window));
+        const int left=list_->viewport()->geometry().left();
+        const int offset=list_->horizontalScrollBar()->value();
+        painter.setClipRect(QRect(left,0,list_->viewport()->width(),height()));
+        painter.translate(left-offset,0);
+        painter.fillRect(QRect(0,0,width_,height()),band_.background);
+        for(const auto& part:band_.parts) {
+            const auto target=part.rectangle.translated(markerWidth_,0);
+            painter.save();painter.setClipRect(target,Qt::IntersectClip);
+            if(part.fill)painter.fillRect(target,part.background);
+            painter.setFont(part.font);painter.setPen(part.foreground);
+            painter.drawText(target.adjusted(3,0,-3,0),static_cast<int>(part.alignment)|Qt::TextSingleLine,part.caption);
+            painter.restore();
+        }
+    }
+private:
+    QPointer<QListView> list_;
+    ContinuousStaticBand band_;
+    int markerWidth_{},width_{};
 };
 class AccessSectionCanvas final : public QWidget {
 public:
@@ -923,26 +969,35 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
        layout.popup||layout.modal||layout.timerInterval>0||!layout.events.isEmpty()||layout.recordSource.trimmed().isEmpty()||
        rows.size()>10000||layout.width<=0||layout.width>30000)return {};
     const int detail=layout.sectionHeights.value("Section",0);
-    if(detail<=0||detail>30000||!layout.sectionVisible.value("Section",true))return {};
+    if(detail<=0||detail>30000||!layout.sectionVisible.value("Section",true)||layout.sectionDisplayWhen.value("Section")==1)return {};
     for(auto it=layout.sectionHeights.constBegin();it!=layout.sectionHeights.constEnd();++it)
-        if(it.key()!="Section"&&it.value()>0)return {};
-    const int sectionTop=layout.sectionOffsets.value("Section",0);
+        if(it.value()>0&&(it.value()>30000||(it.key()!="Section"&&it.key()!="FormHeader"&&it.key()!="FormFooter")))return {};
     ContinuousFormPresentation result;
     result.markerWidth=layout.recordSelectors?20:0;
     result.rowSize={pixels(layout.width)+result.markerWidth,pixels(detail)};
     result.background=layout.sectionBackColors.contains("Section")?resolve(layout.sectionBackColors.value("Section")):QApplication::palette().color(QPalette::Window);
     result.dividingLines=layout.dividingLines;
+    const auto staticBand=[&](const QString& name,ContinuousStaticBand& band) {
+        const int height=layout.sectionHeights.value(name,0);
+        if(height>0&&layout.sectionVisible.value(name,true)&&layout.sectionDisplayWhen.value(name)!=1)band.height=pixels(height);
+        band.background=layout.sectionBackColors.contains(name)?resolve(layout.sectionBackColors.value(name)):QApplication::palette().color(QPalette::Window);
+    };
+    staticBand("FormHeader",result.header);staticBand("FormFooter",result.footer);
     QSet<int> fields;
     for(const auto& control:layout.controls) {
         if(control.type!="Label"&&control.type!="TextBox")return {};
-        if(control.section!="Section"||control.optionGroupIndex>=0||control.tabPageIndex>=0||!control.onClick.isEmpty()||!control.onDblClick.isEmpty()||
+        const bool detailControl=control.section=="Section";
+        auto* band=control.section=="FormHeader"?&result.header:control.section=="FormFooter"?&result.footer:nullptr;
+        if((!detailControl&&(!band||control.type!="Label"))||control.optionGroupIndex>=0||control.tabPageIndex>=0||!control.onClick.isEmpty()||!control.onDblClick.isEmpty()||
            !control.onChange.isEmpty()||!control.onUndo.isEmpty()||!control.onDirty.isEmpty()||!control.onGotFocus.isEmpty()||!control.onLostFocus.isEmpty()||
            !control.onExit.isEmpty()||!control.onEnter.isEmpty()||!control.beforeUpdate.isEmpty()||!control.afterUpdate.isEmpty()||
            !control.onKeyDown.isEmpty()||!control.onKeyPress.isEmpty()||!control.onKeyUp.isEmpty()||!control.onMouseDown.isEmpty()||
            !control.onMouseMove.isEmpty()||!control.onMouseUp.isEmpty()||!control.inputMask.isEmpty())return {};
-        if(!control.visible)continue;
+        if(!control.visible||control.displayWhen==1||(band&&band->height==0))continue;
+        const int sectionTop=layout.sectionOffsets.value(control.section,0);
+        const int sectionHeight=layout.sectionHeights.value(control.section,0);
         if(!control.enabled||control.left<0||control.top<sectionTop||control.width<180||control.height<210||
-           qint64(control.left)+control.width>layout.width||qint64(control.top)-sectionTop+control.height>detail)return {};
+           qint64(control.left)+control.width>layout.width||qint64(control.top)-sectionTop+control.height>sectionHeight)return {};
         const auto* widget=widgets.value(control.name.toCaseFolded()).data();if(!widget)return {};
         ContinuousFormPart part;part.rectangle=QRect(qRound(control.left/15.0),qRound((control.top-sectionTop)/15.0),pixels(control.width),pixels(control.height));
         part.font=widget->font();part.fill=control.backStyle!=0;part.caption=control.caption;
@@ -969,7 +1024,7 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
                     part.alignment=Qt::AlignRight|Qt::AlignVCenter;
             }
         }
-        result.parts.append(std::move(part));
+        if(band)band->parts.append(std::move(part));else result.parts.append(std::move(part));
     }
     if(result.columns.isEmpty()||!formDatasheetValuesSupported(result.columns,rows))return {};
     return result;
@@ -4186,7 +4241,11 @@ void AccessFormPreview::buildContinuousForm(QHBoxLayout* body) {
     list->setSelectionMode(QAbstractItemView::SingleSelection);list->setUniformItemSizes(true);
     list->setMovement(QListView::Static);list->setResizeMode(QListView::Adjust);list->setWrapping(false);
     list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);list->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-    list->hide();body->addWidget(list,1);
+    auto* column=new QVBoxLayout;column->setSpacing(0);
+    auto* header=new ContinuousFormBand(list,this);header->setObjectName("access-form-continuous-header");
+    auto* footer=new ContinuousFormBand(list,this);footer->setObjectName("access-form-continuous-footer");
+    header->hide();footer->hide();list->hide();
+    column->addWidget(header);column->addWidget(list,1);column->addWidget(footer);body->addLayout(column,1);
     connect(list->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex& now,const QModelIndex&) {
         if(!property("la_form_continuous_active").toBool()||!now.isValid()||loading_||navigating_||closed_||openCancelled_)return;
         if(now.row()+1!=currentRecordIndex_)selectRecord(now.row()+1);
@@ -4209,9 +4268,12 @@ void AccessFormPreview::refreshContinuousForm() {
     auto* model=dynamic_cast<FormDatasheetModel*>(list->model());
     auto* delegate=dynamic_cast<ContinuousFormDelegate*>(list->itemDelegate());if(!model||!delegate)return;
     auto* scroll=findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
+    auto* header=dynamic_cast<ContinuousFormBand*>(findChild<QWidget*>("access-form-continuous-header",Qt::FindDirectChildrenOnly));
+    auto* footer=dynamic_cast<ContinuousFormBand*>(findChild<QWidget*>("access-form-continuous-footer",Qt::FindDirectChildrenOnly));
     const QSignalBlocker blocked(list->selectionModel());
     const auto fallback=[&] {
         setProperty("la_form_continuous_active",false);list->hide();model->replace({},{});
+        if(header)header->hide();if(footer)footer->hide();
         if(scroll&&!property("la_form_datasheet_active").toBool())scroll->show();
         updateRecordMarker();
     };
@@ -4225,6 +4287,8 @@ void AccessFormPreview::refreshContinuousForm() {
     list->setHorizontalScrollBarPolicy(layout_.scrollBars&1?Qt::ScrollBarAsNeeded:Qt::ScrollBarAlwaysOff);
     list->setVerticalScrollBarPolicy(layout_.scrollBars&2?Qt::ScrollBarAsNeeded:Qt::ScrollBarAlwaysOff);
     setProperty("la_form_continuous_active",true);if(scroll)scroll->hide();list->show();
+    if(header)header->apply(projection->header,projection->markerWidth,projection->rowSize.width());
+    if(footer)footer->apply(projection->footer,projection->markerWidth,projection->rowSize.width());
     syncContinuousFormSelection();updateRecordMarker();list->viewport()->update();
 }
 
