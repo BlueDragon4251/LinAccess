@@ -26,6 +26,7 @@
 #include "native_report_metadata.hpp"
 #include "native_report_imported_page_layout.hpp"
 #include "native_report_control_geometry.hpp"
+#include "native_report_combo_lookup.hpp"
 #include "native_report_embedded_raster.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_report_aggregate.hpp"
@@ -170,6 +171,9 @@ public:
         QString name,caption,type,format;
         int decimals{255},width{-1},alignment{};
         bool editable{};
+        // Only a proved read-only continuous combo supplies this map.
+        // The physical record value remains available through rawValue().
+        std::optional<QHash<QString,QString>> lookupCaptions;
         bool operator==(const Column&) const=default;
     };
     explicit FormDatasheetModel(QObject* parent):QAbstractTableModel(parent){}
@@ -224,6 +228,11 @@ public:
             catch(const std::exception&){return {};}
         }
         if(index.row()==draftRow_&&draftRaw_.contains(column.field))return value.toString();
+        if(column.lookupCaptions) {
+            if(value.isNull())return QString{};
+            const auto key=linaccess::nativeReportLookupKey(value);
+            return key&&column.lookupCaptions->contains(*key)?column.lookupCaptions->value(*key):QStringLiteral("#Fehler");
+        }
         try {
             if(column.format.isEmpty())return linaccess::qtFieldText(value,displayType);
             if(value.isNull()) {
@@ -1004,10 +1013,35 @@ bool formDatasheetValuesSupported(const QVector<FormDatasheetModel::Column>& col
     }
     return true;
 }
+// The same closed physical lookup proof used for report captions also
+// bounds this first read-only continuous ComboBox lane. Compare the
+// existing loaded control's typed row model to the proof; do not make a
+// separate conversion from raw IDs to arbitrary display text.
+linaccess::NativeReportLookup continuousComboProof(QSqlDatabase db,const linaccess::AccessVisualControl& control,
+        const QStringList& dataColumns,const QMap<QString,QString>& dataTypes,const QVector<QString>& columnTypes,
+        const QVector<QVariantList>& rows) {
+    QVector<QString> types;for(int i=0;i<dataColumns.size();++i)
+        types.append(dataTypes.value(dataColumns[i].toCaseFolded(),columnTypes.value(i)));
+    return linaccess::nativeReportComboLookup(db,control,dataColumns,types,rows);
+}
+std::optional<QHash<QString,QString>> continuousComboCaptions(const QComboBox& combo,const linaccess::NativeReportLookup& proof) {
+    if(!combo.property("la_rows_loaded").toBool()||combo.property("la_rows_error").toInt()||combo.count()>10000)return {};
+    QHash<QString,QString> result;
+    for(int row=0;row<combo.count();++row) {
+        const auto bound=combo.itemData(row,Qt::UserRole);if(bound.isNull())continue;
+        const auto key=linaccess::nativeReportLookupKey(bound);
+        if(!key||result.contains(*key)||!proof.captions.contains(*key))return {};
+        const auto text=combo.itemText(row);
+        if(text!=proof.captions.value(*key).text)return {};
+        result.insert(*key,text);
+    }
+    if(result.size()!=proof.captions.size())return {};
+    return result;
+}
 std::optional<ContinuousFormPresentation> continuousFormPresentation(
         const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,const QMap<QString,QString>& dataTypes,
         const QVector<QString>& columnTypes,const QVector<QVariantList>& rows,const QMap<QString,QPointer<QWidget>>& widgets,
-        const std::function<QColor(qint32)>& resolve,bool editableProof=false,const QSet<QString>& protectedFields={}) {
+        const std::function<QColor(qint32)>& resolve,bool editableProof=false,const QSet<QString>& protectedFields={},QSqlDatabase database={}) {
     // Flat read-only presentation or a proven existing physical-table
     // record with actual TextBox widgets. No calculated/write aliases.
     // Access 11 disables Delete Record for existing rows if AllowEdits
@@ -1034,7 +1068,7 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
     staticBand("FormHeader",result.header);staticBand("FormFooter",result.footer);
     QSet<int> fields;
     for(const auto& control:layout.controls) {
-        if(control.type!="Label"&&control.type!="TextBox"&&control.type!="CheckBox")return {};
+        if(control.type!="Label"&&control.type!="TextBox"&&control.type!="CheckBox"&&control.type!="ComboBox")return {};
         const bool detailControl=control.section=="Section";
         auto* band=control.section=="FormHeader"?&result.header:control.section=="FormFooter"?&result.footer:nullptr;
         if((!detailControl&&(!band||control.type!="Label"))||control.optionGroupIndex>=0||control.tabPageIndex>=0||!control.onClick.isEmpty()||!control.onDblClick.isEmpty()||
@@ -1083,6 +1117,16 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
                 }
                 part.checkbox=true;part.tripleState=control.tripleState;part.caption=box->text();
             }
+            std::optional<QHash<QString,QString>> lookupCaptions;
+            bool lookupNumeric=false;
+            if(control.type=="ComboBox") {
+                if(result.editable||!database.isOpen())return {};
+                const auto* combo=qobject_cast<const QComboBox*>(widget);if(!combo)return {};
+                const auto proof=continuousComboProof(database,control,dataColumns,dataTypes,columnTypes,rows);
+                if(proof.recordColumn!=field)return {};
+                lookupCaptions=continuousComboCaptions(*combo,proof);if(!lookupCaptions)return {};
+                for(auto it=proof.captions.cbegin();it!=proof.captions.cend();++it)lookupNumeric|=it->numeric;
+            }
             if(result.editable) {
                 if(!part.checkbox&&!qobject_cast<const QLineEdit*>(widget))return {};
                 // Writable fields use the same checked typed TextBox
@@ -1094,10 +1138,10 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
             }
             part.column=result.columns.size();part.foreground=control.foreColor?resolve(*control.foreColor):widget->palette().color(QPalette::Text);
             part.background=control.backColor?resolve(*control.backColor):widget->palette().color(QPalette::Base);
-            result.columns.append({field,control.name,dataColumns[field],type,part.checkbox?QString{}:control.format,control.decimalPlaces,-1,control.textAlign,false});
+            result.columns.append({field,control.name,dataColumns[field],type,part.checkbox?QString{}:control.format,control.decimalPlaces,-1,control.textAlign,false,lookupCaptions});
             if(control.textAlign==0) {
                 const auto t=type.toUpper();
-                if(t.contains("INT")||t.contains("REAL")||t.contains("FLOA")||t.contains("DOUB")||t.contains("NUM")||t.contains("DEC")||t.contains("DATE")||t.contains("CURRENCY"))
+                if(lookupCaptions?lookupNumeric:(t.contains("INT")||t.contains("REAL")||t.contains("FLOA")||t.contains("DOUB")||t.contains("NUM")||t.contains("DEC")||t.contains("DATE")||t.contains("CURRENCY")))
                     part.alignment=Qt::AlignRight|Qt::AlignVCenter;
             }
         }
@@ -4410,7 +4454,7 @@ bool AccessFormPreview::canRenderContinuousForm() const {
     if(!editable&&(dirty_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()))return false;
     try {
         const auto generated=editable?protectedFormFields():QSet<QString>{};
-        return continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);},editable,generated).has_value();
+        return continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);},editable,generated,db_).has_value();
     }catch(const std::exception&){return false;}
 }
 
@@ -4538,10 +4582,25 @@ void AccessFormPreview::refreshContinuousForm() {
         if(scroll&&!property("la_form_datasheet_active").toBool())scroll->show();
         updateRecordMarker();
     };
+    // Combo choices normally load on dropdown. A read-only continuous
+    // form has no interactive dropdown, so load just the verified static
+    // lookups into the actual hidden controls before projection.
+    if(openingFormView_==1&&layout_.defaultView==1&&dataSourceAvailable_&&
+       (layout_.recordsetType==2||(!layout_.allowEdits&&!layout_.allowAdditions))&&layout_.events.isEmpty()&&!closed_&&!openCancelled_) {
+        for(const auto& control:layout_.controls)if(control.type=="ComboBox"&&control.visible&&control.displayWhen!=1) {
+            auto* combo=qobject_cast<QComboBox*>(controls_.value(control.name.toCaseFolded()).data());
+            if(combo&&!combo->property("la_rows_loaded").toBool()) {
+                try {
+                    (void)continuousComboProof(db_,control,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);
+                    requeryControl(control.name.toStdString());
+                }catch(const std::exception&){fallback();return;}
+            }
+        }
+    }
     if(openingFormView_!=1||!canRenderContinuousForm()){fallback();return;}
     const bool editable=continuousFormEditableCurrent();
     const auto generated=editable?protectedFormFields():QSet<QString>{};
-    auto projection=continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);},editable,generated);
+    auto projection=continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);},editable,generated,db_);
     if(!projection){fallback();return;}
     const bool sizeChanged=delegate->presentation.rowSize!=projection->rowSize;
     projection->dirty=dirty_;projection->recordSelected=recordSelected_;
@@ -7617,6 +7676,8 @@ void AccessFormPreview::requeryControl(std::string_view name,std::optional<Value
             if(initialized_&&!loading_&&calculatingControls_.isEmpty()&&!closed_&&!openCancelled_&&layout_.kind==linaccess::AccessDocumentKind::Form)
                 refreshCalculatedControls();
         }
+        if(combo&&openingFormView_==1&&property("la_form_continuous_active").toBool()&&!loading_)
+            refreshContinuousForm();
         return;
     }
 }

@@ -13,6 +13,7 @@
 #include "vba_module_context.hpp"
 #include "vba_calendar.hpp"
 #include "native_stored_form.hpp"
+#include "native_document_catalog.hpp"
 #include "native_stored_report.hpp"
 #include <QDateTime>
 #include <QLocale>
@@ -157,6 +158,62 @@ End Function
     AccessFormPreview expressionForm(expression.name,expression.layout,expression.code,db);
     assert(expressionForm.property("la_access_tag").toString()=="open|load|expression");
     assert(expressionForm.close());
+}
+
+
+void testReadOnlyContinuousLookup(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE native_continuous_lookup_rows(id INTEGER PRIMARY KEY,choice INTEGER4)"));
+    assert(q.exec("INSERT INTO native_continuous_lookup_rows VALUES(1,10),(2,20),(3,NULL)"));
+    assert(q.exec("CREATE TABLE native_continuous_lookup_choices(id INTEGER4,label TEXT)"));
+    assert(q.exec("INSERT INTO native_continuous_lookup_choices VALUES(10,'First caption'),(20,'Second caption')"));q.finish();
+    const QString name="Native continuous lookup";
+    const QJsonObject control{{"type","ComboBox"},{"name","ChosenCaption"},{"control_source","choice"},
+        {"row_source_type","Table/Query"},{"row_source","SELECT id,label FROM native_continuous_lookup_choices ORDER BY id"},
+        {"column_count",2},{"bound_column",1},{"column_widths","0;1800"},{"left",4200},{"top",240},{"width",3300},{"height",420}};
+    NativeFormOptions options;options.recordsetType=2;options.defaultView=1;
+    const QJsonObject definition{{"table","native_continuous_lookup_rows"},{"title","Lookup rows"},{"fields",QJsonArray{"id"}},
+        {"controls",QJsonArray{control}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,definition,db);(void)storeNativeDesign(db,"form",name,definition,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),pick=root->objectMember("ChosenCaption",{}).object;
+        auto* list=form.findChild<QListView*>("access-form-continuous");auto* combo=form.findChild<QComboBox*>("access-control-ChosenCaption");
+        assert(list&&list->isVisible()&&combo&&combo->property("la_rows_loaded").toBool()&&list->model()->rowCount()==3);
+        assert(form.property("la_form_continuous_active").toBool()&&!form.property("la_form_continuous_editable").toBool());
+        int projected=-1;for(int col=0;col<list->model()->columnCount();++col)if(list->model()->headerData(col,Qt::Horizontal).toString()=="choice")projected=col;
+        assert(projected>=0);
+        const auto caption=[&](int row){return list->model()->data(list->model()->index(row,projected),Qt::DisplayRole).toString();};
+        assert(caption(0)=="First caption"&&caption(1)=="Second caption"&&caption(2).isEmpty());
+        assert(!(list->model()->flags(list->model()->index(1,projected))&Qt::ItemIsEditable));
+        const auto first=list->visualRect(list->model()->index(0,0));const auto second=list->visualRect(list->model()->index(1,0));
+        assert(first.isValid()&&second.isValid()&&second.top()>first.top()&&list->viewport()->rect().contains(second.center()));
+        assert(pick->member("Value",{}).asNumber()==10&&pick->member("Column",{VbaValue::integer(1)}).asText()=="First caption"&&combo->currentText()=="First caption");
+        QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,second.center());QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&pick->member("Value",{}).asNumber()==20&&pick->member("Column",{VbaValue::integer(1)}).asText()=="Second caption");
+        assert(combo->currentText()=="Second caption"&&!form.hasUnsavedChanges());
+        // Ordinary control Requery updates the real lookup model; the
+        // repeated records now show the same caption without editing IDs.
+        assert(q.exec("UPDATE native_continuous_lookup_choices SET label='Updated second' WHERE id=20"));q.finish();
+        pick->member("Requery",{});QApplication::processEvents();
+        assert(list->isVisible()&&caption(1)=="Updated second"&&combo->currentText()=="Updated second"&&pick->member("Value",{}).asNumber()==20);
+        list->setFocus();QTest::keyClick(list,Qt::Key_Down);QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==3&&pick->member("Value",{}).kind==VbaValue::Kind::Null&&caption(2).isEmpty()&&!form.hasUnsavedChanges());
+        assert(form.close());
+    }
+    const auto refused=[&]{
+        int error=0;try {AccessFormPreview form(stored->name,stored->layout,stored->code,db);}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==3251);
+    };
+    assert(q.exec("INSERT INTO native_continuous_lookup_choices VALUES(20,'Ambiguous caption')"));q.finish();refused();
+    assert(q.exec("DELETE FROM native_continuous_lookup_choices WHERE label='Ambiguous caption'"));q.finish();
+    assert(q.exec("UPDATE native_continuous_lookup_rows SET choice=999 WHERE id=3"));q.finish();refused();
+    assert(q.exec("UPDATE native_continuous_lookup_rows SET choice=NULL WHERE id=3"));q.finish();
+    assert(q.exec("SELECT id,choice FROM native_continuous_lookup_rows ORDER BY id")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toInt()==10&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==20&&q.next()&&q.value(0).toInt()==3&&q.value(1).isNull()&&!q.next());q.finish();
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native continuous lookup'"));
+    assert(q.exec("DROP TABLE native_continuous_lookup_choices")&&q.exec("DROP TABLE native_continuous_lookup_rows"));q.finish();
 }
 
 void testNativeBoundPrefixes(QSqlDatabase db) {
@@ -1238,6 +1295,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     exerciseAuthoredKeysAndDeletion(window,db);
     exerciseAuthoredCalendarDefaults(window,db);
     testNativeBoundPrefixes(db);
+    testReadOnlyContinuousLookup(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

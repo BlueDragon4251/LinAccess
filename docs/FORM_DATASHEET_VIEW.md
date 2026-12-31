@@ -864,3 +864,24 @@ a new record with its correct AutoNumber and hidden defaults.
 The other rows retain their values. Calculated controls, grouped
 choices, other additional control types and active layout events
 remain outside this lane.
+
+### Read-only continuous lookup captions
+
+A read-only continuous detail can repeat an ordinary bound ComboBox
+with a verified static physical-table lookup or direct table projection.
+The same typed text/integer key proof used for report lookups establishes
+the first visible column, the unique bound keys and their captions.
+The existing hidden ComboBox's actual loaded row model must agree with
+that proof. The repeated model and delegate display the caption, while
+the record's original bound key remains unchanged and accessible through
+Value and Column on the actual current record.
+
+The regression saves and reopens a native snapshot form with two
+different lookup captions and a Null choice, selects and navigates its
+actual repeated records and re-queries the real lookup model after a
+caption change. The displayed caption changes while the bound row IDs
+and physical values remain intact. Duplicate lookup keys and an absent
+bound key refuse the continuous presentation instead of silently
+displaying an unrelated caption. Editable continuous ComboBox input,
+Value List, dynamic or parameterized row sources and eventful layouts
+are not enabled by this lane.
