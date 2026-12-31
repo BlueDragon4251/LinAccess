@@ -310,6 +310,42 @@ public:
         }
         return editor;
     }
+    bool zoomCellEditor(QLineEdit* editor,QTableView* grid) const {
+        if(!editor||!grid||!grid->isVisible()||!editor->isVisible()||!editor->isEnabled()||
+           !grid->viewport()->isAncestorOf(editor)||editor->property("la_form_datasheet_zoom_open").toBool())return false;
+        if(auto* modal=QApplication::activeModalWidget();modal&&!modal->isAncestorOf(editor)&&modal!=grid->window())return false;
+        auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
+        const auto target=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+        if(!model||!target.isValid()||target.model()!=model||target!=grid->currentIndex()||
+           !model->plainTextColumn(target)||model->isNewRow(target.row())||!(model->flags(target)&Qt::ItemIsEditable))return false;
+        const QPointer<QLineEdit> line(editor);const QPointer<QTableView> sheet(grid);
+        const auto original=editor->text();const auto previous=editor->property("la_form_datasheet_zoom_open");
+        editor->setProperty("la_form_datasheet_zoom_open",true);
+        const auto opening=qScopeGuard([line,previous]{if(line)line->setProperty("la_form_datasheet_zoom_open",previous);});
+        const auto result=linaccess::nativeCellZoom(editor,original,editor->isReadOnly());
+        if(!result||(!result->modified&&result->text==original))return true;
+        if(!line||!sheet||!target.isValid()||target.model()!=sheet->model()||sheet->currentIndex()!=target||
+           !sheet->isVisible()||!sheet->viewport()->isAncestorOf(line)||!line->isVisible()||!line->isEnabled()||line->isReadOnly()||
+           line->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>()!=target||line->text()!=original||
+           !(target.flags()&Qt::ItemIsEditable))
+            throw linaccess::VbaRuntimeError(2501,"Datasheet Zoom editor changed");
+        if(result->text.size()>line->maxLength())throw linaccess::VbaRuntimeError(3251,"Zoom text exceeds the native editor capacity");
+        // Preserve the actual transient editor and its draft. The delegate
+        // normally validates the cell on a later edit commit, not Zoom.
+        line->setText(result->text);line->setModified(true);return true;
+    }
+    std::function<bool(QKeyEvent*)> zoomRequested;
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        auto* line=qobject_cast<QLineEdit*>(watched);
+        if(line&&line->property("la_form_datasheet_zoom_open").toBool()&&event->type()==QEvent::FocusOut)
+            return false; // Do not let the generic delegate commit on our modal focus change.
+        if(line&&event->type()==QEvent::KeyPress) {
+            auto* key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_F2&&(key->modifiers()&~Qt::KeypadModifier)==Qt::ShiftModifier&&zoomRequested)
+                if(zoomRequested(key))return true; // use ordinary form command/error handling
+        }
+        return QStyledItemDelegate::eventFilter(watched,event);
+    }
     QRect checkboxIndicator(const QTableView& grid,const QModelIndex& index) const {
         if(!index.isValid()||!index.data(Qt::CheckStateRole).isValid())return {};
         QStyleOptionViewItem option;option.initFrom(&grid);option.rect=grid.visualRect(index);option.widget=&grid;
@@ -4782,7 +4818,9 @@ void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
     if(!body||findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))return;
     auto* grid=new FormDatasheetView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
     auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);
-    grid->setItemDelegate(new FormDatasheetDelegate(grid));grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    auto* datasheetDelegate=new FormDatasheetDelegate(grid);
+    datasheetDelegate->zoomRequested=[this](QKeyEvent* event){return handleDocumentKey(event);};
+    grid->setItemDelegate(datasheetDelegate);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
     datasheetModel->editCell=[this](int row,const FormDatasheetModel::Column& column,const QVariant& value) {
         const bool newCell=layout_.allowAdditions&&currentRecordIndex_==0&&row==recordRows_.size();
         const bool existingCell=layout_.allowEdits&&row>=0&&row<rowIds_.size()&&row==currentRecordIndex_-1;
@@ -8465,6 +8503,12 @@ bool AccessFormPreview::zoomFocusedText() {
     if(property("la_form_datasheet_active").toBool()&&!recordSelected_&&!closed_&&!closing_&&!openCancelled_&&!loading_&&!navigating_) {
         auto* focus=QApplication::focusWidget();
         QPointer<QTableView> grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        if(grid&&grid->isVisible())if(auto* editor=qobject_cast<QLineEdit*>(focus);editor&&grid->viewport()->isAncestorOf(editor)) {
+            const auto target=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+            auto* delegate=dynamic_cast<FormDatasheetDelegate*>(grid->itemDelegate());
+            if(delegate&&target.isValid()&&currentRecordIndex_>0&&target.row()==currentRecordIndex_-1)
+                return delegate->zoomCellEditor(editor,grid);
+        }
         if(grid&&grid->isVisible()&&(focus==grid||focus==grid->viewport())&&!formDatasheetHasTransientEditor(*grid)) {
             QPointer<FormDatasheetModel> model=dynamic_cast<FormDatasheetModel*>(grid->model());
             const QPersistentModelIndex target(grid->currentIndex());

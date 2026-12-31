@@ -1159,6 +1159,25 @@ while the dialog is open cannot apply the text to a different cell.
 Native tests open a long Unicode Memo, cancel an edited dialog, accept an
 unchanged dialog, append to a second record, save, and exercise an actual
 read-only snapshot and an intervening record change. Modified mixed
-line-ending normalization, transient editor/new-record Zoom, formatted
-non-text fields and full Windows event equivalence remain outside this
-scope. Ordinary Form View and native table/query Zoom are unchanged.
+line-ending normalization, new-record Zoom, formatted non-text fields
+and full Windows event equivalence remain outside this scope. Ordinary
+Form View and native table/query Zoom are unchanged.
+
+The same Shift+F2/RunCommand route also operates on a real transient
+TextBox editor for an existing native form datasheet record. Opening
+the dialog must not cause the generic editor focus-out handler to
+commit the old draft. The delegate suppresses its own focus-out commit
+only for the lifetime of that specific Zoom dialog; afterwards the usual
+editor path remains. Cancel retains the earlier in-editor draft. Accepted
+content is placed back into the same actual persistent cell editor, not
+written to the form buffer or database. Text reads the new draft while
+Value remains the previous bound value until normal cell commit.
+Escape can still cancel the editor, and Enter followed by normal record
+save stores the validated change. A changed record/editor while the
+modal is open rejects the result before touching another field.
+
+Actual long Memo editor tests exercise keyboard and VBA Zoom, cancel
+and accept with an existing uncommitted draft, independent SQL checks
+inside and after the modal, ordinary editor Escape and Enter, subsequent
+record save, and rejection of an intervening record change. No separate
+record writer or additional confirmation dialog is introduced.
