@@ -709,12 +709,27 @@ End Sub
         assert(formatMenu&&widthAction&&heightAction&&hideAction&&unhideAction);
         grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
         const auto updateFormat=[&]{assert(QMetaObject::invokeMethod(formatMenu,"aboutToShow",Qt::DirectConnection));};
-        updateFormat();assert(widthAction->isEnabled()&&heightAction->isEnabled()&&hideAction->isEnabled()&&!unhideAction->isEnabled());
+        updateFormat();assert(widthAction->isEnabled()&&heightAction->isEnabled()&&hideAction->isEnabled()&&unhideAction->isEnabled());
         QTimer::singleShot(0,&window,[]{
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-column-width-dialog");
             auto* points=dialog->findChild<QDoubleSpinBox*>("native-form-format-points");assert(points);points->setValue(80.0);
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });widthAction->trigger();
+        assert(note->member("ColumnWidth",{}).asNumber()==1600&&grid->columnWidth(1)==107);
+        // Access's actual RunCommand uses that same native format dialog.
+        QTimer::singleShot(0,&window,[]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-column-width-dialog");
+            dialog->findChild<QDoubleSpinBox*>("native-form-format-points")->setValue(90.0);
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        assert(executeVbaProcedure("Sub ChangeWidth()\nDoCmd.RunCommand acCmdColumnWidth\nEnd Sub","ChangeWidth",host).status==VbaExecutionStatus::Completed);
+        assert(note->member("ColumnWidth",{}).asNumber()==1800&&grid->columnWidth(1)==120);
+        note->assign("ColumnWidth",VbaValue::integer(1600));
+        QTimer::singleShot(0,&window,[]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-column-width-dialog");
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel)->click();
+        });
+        assert(executeVbaProcedure("Sub CancelWidth()\nDoCmd.RunCommand acCmdColumnWidth\nEnd Sub","CancelWidth",host).status==VbaExecutionStatus::Completed);
         assert(note->member("ColumnWidth",{}).asNumber()==1600&&grid->columnWidth(1)==107);
         const int standardRowHeight=grid->verticalHeader()->defaultSectionSize();
         assert(root->member("RowHeight",{}).asNumber()==-1);root->assign("RowHeight",VbaValue::integer(450));
@@ -726,6 +741,14 @@ End Sub
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });heightAction->trigger();
         assert(root->member("RowHeight",{}).asNumber()==720&&grid->verticalHeader()->defaultSectionSize()==48);
+        QTimer::singleShot(0,&window,[]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-row-height-dialog");
+            dialog->findChild<QDoubleSpinBox*>("native-form-format-points")->setValue(30.0);
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        assert(executeVbaProcedure("Sub ChangeHeight()\nApplication.RunCommand acCmdRowHeight\nEnd Sub","ChangeHeight",host).status==VbaExecutionStatus::Completed);
+        assert(root->member("RowHeight",{}).asNumber()==600&&grid->verticalHeader()->defaultSectionSize()==40);
+        root->assign("RowHeight",VbaValue::integer(720));
         // Drag the lower edge of a different record selector. RowHeight
         // changes all rows, including the new-record row, without selecting
         // that record or leaving a per-row Qt override.
@@ -770,10 +793,30 @@ End Sub
         root->member("Undo",{});assert(!form->hasUnsavedChanges());
         updateFormat();hideAction->trigger();assert(note->member("ColumnHidden",{}).truthy()&&grid->model()->columnCount()==2);
         updateFormat();assert(unhideAction->isEnabled());
-        QTimer::singleShot(0,&window,[]{
-            auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input&&input->objectName()=="native-form-column-unhide-dialog");
-            assert(input->comboBoxItems().contains("Note"));input->setTextValue("Note");input->accept();
-        });unhideAction->trigger();
+        auto setVisibility=[](QString show,QString hide) {
+            auto* input=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(input&&input->objectName()=="native-form-column-unhide-dialog");
+            auto* fields=input->findChild<QListWidget*>("native-form-column-visibility-list");assert(fields);
+            auto* close=input->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Close);assert(close);
+            QVector<Qt::CheckState> initial;for(int i=0;i<fields->count();++i){initial.append(fields->item(i)->checkState());fields->item(i)->setCheckState(Qt::Unchecked);}
+            assert(!close->isEnabled());
+            for(int i=0;i<fields->count();++i)fields->item(i)->setCheckState(initial[i]);
+            bool shown=show.isEmpty(),hidden=hide.isEmpty();
+            for(int i=0;i<fields->count();++i) {
+                auto* item=fields->item(i);const auto name=item->data(Qt::UserRole).toString();
+                if(name==show){assert(item->checkState()==Qt::Unchecked);item->setCheckState(Qt::Checked);shown=true;}
+                if(name==hide){assert(item->checkState()==Qt::Checked);item->setCheckState(Qt::Unchecked);hidden=true;}
+            }
+            assert(shown&&hidden&&close->isEnabled());close->click();
+        };
+        QTimer::singleShot(0,&window,[&]{setVisibility("Note","Amount");});unhideAction->trigger();
+        assert(!note->member("ColumnHidden",{}).truthy()&&amount->member("ColumnHidden",{}).truthy()&&grid->model()->columnCount()==2);
+        QTimer::singleShot(0,&window,[&]{setVisibility("Amount",{});});
+        assert(executeVbaProcedure("Sub RestoreAmount()\nDoCmd.RunCommand acCmdUnhideColumns\nEnd Sub","RestoreAmount",host).status==VbaExecutionStatus::Completed);
+        assert(!amount->member("ColumnHidden",{}).truthy()&&grid->model()->columnCount()==3);
+        grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
+        assert(executeVbaProcedure("Sub HideNote()\nDoCmd.RunCommand acCmdHideColumns\nEnd Sub","HideNote",host).status==VbaExecutionStatus::Completed);
+        assert(note->member("ColumnHidden",{}).truthy()&&grid->model()->columnCount()==2);
+        QTimer::singleShot(0,&window,[&]{setVisibility("Note",{});});unhideAction->trigger();
         assert(!note->member("ColumnHidden",{}).truthy()&&note->member("ColumnWidth",{}).asNumber()==1600&&grid->model()->columnCount()==3&&root->member("CurrentRecord",{}).asNumber()==2);
         // A genuine horizontal header gesture follows the same checked
         // width/reordering property path once the mouse is released.

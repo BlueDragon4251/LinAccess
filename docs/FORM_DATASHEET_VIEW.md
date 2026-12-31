@@ -590,3 +590,18 @@ commit as close. Saving the layout never saves a pending record. Normal
 record Undo retains the independently saved layout. A named active
 object cannot be saved under a new name. Other object types and unproven
 form sources remain outside this lane.
+
+## Built-in Format commands and column visibility
+
+Access 2003 [RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11))
+includes the ColumnWidth, RowHeight, HideColumns and UnhideColumns
+commands. Native menu actions and the actual DoCmd/Application.RunCommand
+now share the same active-form checks and real format dialogs. Dismissing
+a measurement dialog makes no layout change; exact Access 11 cancellation
+error propagation is not asserted. The Unhide Columns dialog supports
+checking or clearing multiple independently proven columns, and validates
+the entire proposed visible projection before applying any of it on Close.
+The current record and data are not saved or changed by these operations.
+Historical hidden widths without a proven restoration and unsupported
+columns are not guessed; last-column removal remains refused. Adjacent
+header range selection and exact Windows dialog rendering remain separate.

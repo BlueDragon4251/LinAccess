@@ -92,6 +92,8 @@
 #include <QSignalBlocker>
 #include <QCheckBox>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QListWidget>
 #include <QGroupBox>
 #include <QTabWidget>
 #include <QButtonGroup>
@@ -2037,6 +2039,7 @@ public:
     }
     void refreshRecords() { commandDocument().refreshExistingRecords(); }
     void switchFormView(int view) { commandDocument().switchFormView(view); }
+    void formatFormDatasheet(int code) { commandDocument().runFormDatasheetFormatCommand(code); }
     void saveFormLayout(const linaccess::NativeFormSaveArguments& request) {
         QPointer<AccessFormPreview> document;
         if(request.namedForm) {
@@ -2459,6 +2462,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         const auto code=number(args[0]);
         if(host.tableCommand(code)) return {};
         if(code==20)host.saveFormLayout({});
+        else if(code==79||code==80||code==116||code==117)host.formatFormDatasheet(code);
         else if (code==281 || code==282) host.switchFormView(code==282?2:0);
         else if (code==18) host.refreshRecords();
         else if (code==28) host.gotoRecord(5);
@@ -4295,6 +4299,105 @@ bool AccessFormPreview::canChangeFormDatasheetPresentation() const {
     return true;
 }
 
+bool AccessFormPreview::canRunFormDatasheetFormatCommand(int command) const {
+    if(!canChangeFormDatasheetPresentation())return false;
+    const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const bool column=!selectedFormDatasheetColumn().isEmpty();
+    if(command==117)return column;
+    if(command==116)return true;
+    if(command==79)return column&&grid&&grid->model()&&grid->model()->columnCount()>1;
+    // The Access Unhide Columns dialog also hides visible fields by
+    // clearing their checkboxes, even if none are currently hidden.
+    return command==80&&grid&&grid->model()&&grid->model()->columnCount()>0;
+}
+
+void AccessFormPreview::setFormDatasheetColumnVisibility(const QMap<QString,bool>& visible) {
+    using namespace linaccess;
+    if(!canChangeFormDatasheetPresentation())throw VbaRuntimeError(2046,"Datasheet column visibility is unavailable");
+    const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
+    if(!model)throw VbaRuntimeError(3251,"Active datasheet column model unavailable");
+    const auto oldVisible=model->columnNames(),restorable=restorableFormDatasheetColumns();
+    const auto selected=selectedFormDatasheetColumn();
+    auto candidate=layout_;bool changed=false;
+    for(auto it=visible.constBegin();it!=visible.constEnd();++it) {
+        const auto index=formDatasheetControlIndex(it.key());
+        auto& control=candidate.controls[index];
+        const bool wasVisible=oldVisible.contains(it.key());
+        if(!wasVisible&&!restorable.contains(it.key()))throw VbaRuntimeError(3251,"Unproven hidden column restoration");
+        if(it.value()==wasVisible)continue;
+        if(it.value()&&control.datasheetColumnWidth.value_or(-1)==0)throw VbaRuntimeError(3251,"Previous hidden column width is unavailable");
+        control.datasheetColumnHidden=!it.value();changed=true;
+    }
+    // Validate the complete combined physical projection before making
+    // any visibility change, not one checkbox at a time.
+    if(changed)commitFormDatasheetColumns(std::move(candidate),selected);
+}
+
+void AccessFormPreview::runFormDatasheetFormatCommand(int command) {
+    using namespace linaccess;
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([] {--nativeExecutionDepth();disposeClosedForms();});
+    if(!canRunFormDatasheetFormatCommand(command))throw VbaRuntimeError(2046,"Datenblatt-Formatierung ist nicht verfügbar.");
+    const QPointer<AccessFormPreview> guard=this;
+    auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
+    if(!model)throw VbaRuntimeError(3251,"Active datasheet column model unavailable");
+    const QString selected=selectedFormDatasheetColumn();
+    const auto names=model->columnNames();
+    const auto serial=grid->property("la_form_header_serial").toULongLong();
+    const int record=currentRecordIndex_,height=layout_.datasheetRowHeight.value_or(-1);
+    const QPointer<QTableView> gridGuard=grid;
+    const QPointer<QAbstractItemModel> modelGuard=grid->model();
+    const auto stillCurrent=[&] {
+        return guard&&gridGuard&&modelGuard&&gridGuard->model()==modelGuard.data()&&
+            gridGuard==findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)&&
+            canChangeFormDatasheetPresentation()&&(!activePreviewDocument()||activePreviewDocument()==this)&&
+            currentRecordIndex_==record&&grid->property("la_form_header_serial").toULongLong()==serial&&
+            model->columnNames()==names&&layout_.datasheetRowHeight.value_or(-1)==height&&
+            (command!=117||selectedFormDatasheetColumn()==selected);
+    };
+    if(command==79) {
+        setFormDatasheetColumnProperty(selected,"columnhidden",VbaValue::logical(true));return;
+    }
+    if(command==80) {
+        const auto restorable=restorableFormDatasheetColumns();
+        QDialog dialog(this);dialog.setObjectName("native-form-column-unhide-dialog");dialog.setWindowTitle("Spalten einblenden");
+        auto* layout=new QVBoxLayout(&dialog);layout->addWidget(new QLabel("Spalten:",&dialog));
+        auto* items=new QListWidget(&dialog);items->setObjectName("native-form-column-visibility-list");layout->addWidget(items);
+        for(const auto& control:layout_.controls)if(names.contains(control.name)||restorable.contains(control.name)) {
+            auto* item=new QListWidgetItem(control.name,items);item->setData(Qt::UserRole,control.name);
+            item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(names.contains(control.name)?Qt::Checked:Qt::Unchecked);
+        }
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);layout->addWidget(buttons);
+        auto* close=buttons->button(QDialogButtonBox::Close);
+        const auto check=[&] {bool any=false;for(int row=0;row<items->count();++row)any|=items->item(row)->checkState()==Qt::Checked;close->setEnabled(any);};
+        connect(items,&QListWidget::itemChanged,&dialog,[&]{check();});connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);check();
+        if(dialog.exec()!=QDialog::Accepted)return; // No layout write on dismissal.
+        if(!stillCurrent()||restorableFormDatasheetColumns()!=restorable)throw VbaRuntimeError(2501,"Datenblatt wurde während der Spaltenauswahl geändert.");
+        QMap<QString,bool> visible;
+        for(int row=0;row<items->count();++row) {
+            const auto* item=items->item(row);visible.insert(item->data(Qt::UserRole).toString(),item->checkState()==Qt::Checked);
+        }
+        setFormDatasheetColumnVisibility(visible);return;
+    }
+    const bool row=command==116;
+    const int initial=row?grid->verticalHeader()->defaultSectionSize():grid->columnWidth(grid->currentIndex().column());
+    QDialog dialog(this);dialog.setObjectName(row?"native-form-row-height-dialog":"native-form-column-width-dialog");
+    dialog.setWindowTitle(row?"Zeilenhöhe":"Spaltenbreite");auto* layout=new QVBoxLayout(&dialog);
+    auto* mode=new QComboBox(&dialog);mode->setObjectName("native-form-format-mode");
+    mode->addItem("Größe in Punkten",0);mode->addItem("Standardgröße",-1);if(!row)mode->addItem("Optimale Breite",-2);layout->addWidget(mode);
+    auto* points=new QDoubleSpinBox(&dialog);points->setObjectName("native-form-format-points");points->setDecimals(2);
+    points->setRange(0.05,1638.35);points->setValue(qBound(0.05,initial*0.75,1638.35));points->setSuffix(" pt");layout->addWidget(points);
+    connect(mode,&QComboBox::currentIndexChanged,&dialog,[mode,points]{points->setEnabled(mode->currentData().toInt()==0);});
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);layout->addWidget(buttons);
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    if(dialog.exec()!=QDialog::Accepted)return;
+    if(!stillCurrent())throw VbaRuntimeError(2501,"Datenblatt wurde während der Formatierung geändert.");
+    const int chosen=mode->currentData().toInt();
+    const auto setting=VbaValue::integer(static_cast<std::int16_t>(chosen==0?qRound(points->value()*20.0):chosen));
+    if(row)setFormDatasheetRowHeight(setting);else setFormDatasheetColumnProperty(selected,"columnwidth",setting);
+}
+
 bool AccessFormPreview::canSaveFormDatasheetLayout() const {
     // Saving object layout must not commit, validate or undo a record
     // draft. Only the exact owned standalone native design is eligible.
@@ -4467,6 +4570,15 @@ void AccessFormPreview::setFormDatasheetColumnProperty(const QString& name,const
             field->datasheetColumnOrder=i+1;
         }
     } else throw VbaRuntimeError(438,"Unsupported datasheet column property");
+    commitFormDatasheetColumns(std::move(candidate),selected);
+}
+
+void AccessFormPreview::commitFormDatasheetColumns(linaccess::AccessFormLayout candidate,const QString& selected) {
+    using namespace linaccess;
+    if(!canChangeFormDatasheetPresentation())throw VbaRuntimeError(3251,"Datasheet presentation change requires a stable record buffer");
+    auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+    if(!model)throw VbaRuntimeError(3251,"Active datasheet column model unavailable");
     // All proposed visible columns must pass the same original physical
     // projection proof before changing a live view. A newly unhidden
     // unsupported field or a last-column hide is not silently accepted.

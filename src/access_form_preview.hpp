@@ -72,6 +72,8 @@ public:
     bool hasUnsavedChanges() const { return dirty_; }
     bool canSwitchFormView(int view) const;
     bool canChangeFormDatasheetPresentation() const;
+    bool canRunFormDatasheetFormatCommand(int command) const;
+    void runFormDatasheetFormatCommand(int command);
     bool canSaveFormDatasheetLayout() const;
     void saveFormDatasheetLayout();
     QString selectedFormDatasheetColumn() const;
@@ -137,6 +139,8 @@ private:
     void setFormDatasheetRowHeight(const linaccess::VbaValue& value);
     void commitOwnedFormDatasheetLayout(const QString& revision,const QJsonObject& proposal);
     void setFormDatasheetColumnProperty(const QString& name,const QString& property,const linaccess::VbaValue& value);
+    void commitFormDatasheetColumns(linaccess::AccessFormLayout candidate,const QString& selected);
+    void setFormDatasheetColumnVisibility(const QMap<QString,bool>& visible);
     void refreshFormDatasheet();
     void syncFormDatasheetSelection();
     void refreshExistingRecords(bool currentOnly=false);
