@@ -1075,6 +1075,70 @@ End
     assert(preview.close());QLocale::setDefault(previousLocale);
 }
 
+void testNativePartialQueryDatasheet() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-partial-query-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE PartialRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, HiddenNote TEXT DEFAULT 'default', Note TEXT, Stamp DATETIME)"));
+    assert(q.exec("INSERT INTO PartialRows(ID,HiddenNote,Note,Stamp) VALUES(1,'untouched','first','2026-12-31 13:15:00')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="SELECT [PartialRows].[ID], [PartialRows].[Note], [PartialRows].[Stamp] FROM [PartialRows]"
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnWidth =1800
+End
+Begin TextBox
+Name ="Stamp"
+ControlSource ="Stamp"
+Format ="General Date"
+ColumnWidth =2400
+End
+End
+End
+)FORM";
+    {
+        AccessFormPreview preview("Native partial query",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+        const auto root=makePreviewFormObject(preview);
+        auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        auto* model=grid->model();assert(model->rowCount()==2&&model->columnCount()==3);
+        assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable)&&(model->flags(model->index(0,1))&Qt::ItemIsEditable));
+        const auto value=[&](int id,int col){q.prepare("SELECT HiddenNote,Note,Stamp FROM PartialRows WHERE ID=?");q.addBindValue(id);assert(q.exec()&&q.next());const auto v=q.value(col);q.finish();return v;};
+        assert(model->setData(model->index(0,1),QString("edited"),Qt::EditRole)&&preview.hasUnsavedChanges()&&value(1,1).toString()=="first");
+        auto* save=preview.findChild<QPushButton*>("access-save-record");
+        QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+        assert(!preview.hasUnsavedChanges()&&value(1,0).toString()=="untouched"&&value(1,1).toString()=="edited");
+        grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();assert(root->member("NewRecord",{}).truthy());
+        assert(model->setData(model->index(1,1),QString("new"),Qt::EditRole));
+        QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+        assert(!preview.hasUnsavedChanges()&&value(2,0).toString()=="default"&&value(2,1).toString()=="new");
+        root->assign("AllowAdditions",VbaValue::logical(false));assert(model->rowCount()==2);
+        root->assign("AllowAdditions",VbaValue::logical(true));assert(model->rowCount()==3);
+        root->assign("AllowEdits",VbaValue::logical(false));assert(!(model->flags(model->index(0,1))&Qt::ItemIsEditable));
+        root->assign("AllowEdits",VbaValue::logical(true));assert(model->flags(model->index(0,1))&Qt::ItemIsEditable);
+        root->assign("RecordsetType",VbaValue::integer(2));assert(grid->isVisible()&&model->rowCount()==2&&!(model->flags(model->index(0,1))&Qt::ItemIsEditable));
+        root->assign("RecordsetType",VbaValue::integer(0));assert(grid->isVisible()&&model->rowCount()==3&&(model->flags(model->index(0,1))&Qt::ItemIsEditable));
+        assert(preview.close());
+    }
+    const auto refuse=[&](QByteArray candidate){
+        AccessFormPreview preview("Unproven partial query",candidate,{},db);preview.show();QApplication::processEvents();
+        assert(!preview.property("la_form_datasheet_editable").toBool());assert(preview.close());
+    };
+    auto filtered=source;filtered.replace("FROM [PartialRows]\"","FROM [PartialRows] WHERE [PartialRows].[ID]>0\"");refuse(filtered);
+    auto aliased=source;aliased.replace("[PartialRows].[Note],","[PartialRows].[Note] AS OtherNote,");aliased.replace("ControlSource =\"Note\"","ControlSource =\"OtherNote\"");refuse(aliased);
+    assert(q.exec("CREATE TABLE RequiredRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, HiddenNote TEXT NOT NULL, Note TEXT, Stamp DATETIME)"));q.finish();
+    auto required=source;required.replace("PartialRows","RequiredRows");refuse(required);
+    assert(q.exec("CREATE TABLE NoRowidRows(ID INTEGER PRIMARY KEY, HiddenNote TEXT, Note TEXT, Stamp DATETIME) WITHOUT ROWID"));q.finish();
+    auto withoutRowid=source;withoutRowid.replace("PartialRows","NoRowidRows");refuse(withoutRowid);
+    assert(q.exec("CREATE TEMP TABLE PartialRows(ID INTEGER PRIMARY KEY, HiddenNote TEXT, Note TEXT, Stamp DATETIME)"));q.finish();
+    refuse(source);
+}
 void testNativeGroupedFormDatasheet() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-grouped-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
@@ -1715,6 +1779,7 @@ void testFormObjects() {
     testNativeAddableFormDatasheet();
     testNativeDeletableFormDatasheet();
     testNativeDateFormDatasheet();
+    testNativePartialQueryDatasheet();
     testNativeGroupedFormDatasheet();
     testNativeLongAggregateFormDatasheet();
     testNativeSavedWindowSize();

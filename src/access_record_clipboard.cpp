@@ -77,6 +77,7 @@ void AccessFormPreview::copyCurrentRecord() {
 }
 
 void AccessFormPreview::pasteAppendRecord() {
+    if(partialDatasheetQuery_)throw linaccess::VbaRuntimeError(3251,"Partial datasheet bulk append requires a separate checked insertion path");
     if(linkedSubform_)throw linaccess::VbaRuntimeError(3251,"Linked form bulk append requires a separate checked insertion path");
     using linaccess::VbaValue;
     if (recordCommandRunning_ || layout_.kind!=linaccess::AccessDocumentKind::Form || !layout_.allowAdditions || !directTable_ || !dataSourceAvailable_)

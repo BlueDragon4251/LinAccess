@@ -338,6 +338,8 @@ private:
     bool dataSourceAvailable_{};
     bool loadedTotalsSource_{};
     bool directTable_{};
+    // Runtime-only lane for a checked flat partial datasheet query.
+    bool partialDatasheetQuery_{};
     QString recordIdentity_,physicalFormTable_,queryWriteSql_,queryWritePredicate_,queryWriteOrdering_;
     QStringList queryWritePhysicalFields_,queryWriteVisibleFields_;
     QString queryWriteVisibleSql_,queryWriteIdentityAlias_;

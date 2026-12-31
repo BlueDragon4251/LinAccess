@@ -23,6 +23,7 @@
 #include "native_send_keys.hpp"
 #include "native_report_metadata.hpp"
 #include "native_document_catalog.hpp"
+#include "native_access_warnings.hpp"
 #include <QAction>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -2948,6 +2949,79 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
             assert(model->data(model->index(0,0)).toString().toLongLong()==maximum&&root->item("MaxvonReNr").asNumber()==maximum);
             assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable)&&!preview.hasUnsavedChanges()&&preview.close());
             std::cout<<"Original receipt-number MAX form: Access 11 DAO Long metadata and native readonly display independently verified\n";
+        }
+        if(name==QString::fromUtf8("ufrmAnmeldeJournalfürAbmeldung")) {
+            assert(artifact["sha256"].toString()=="e8b24268635c983eff5f07729a060bbed54334cec7b19c3c81be96166f9880d3");
+            QSqlQuery q(db);
+            const auto journalDigest=[&] {
+                assert(q.exec("SELECT * FROM tblAnmeldeJournal ORDER BY JournalID"));
+                QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);
+                while(q.next())for(int i=0;i<q.record().count();++i)stream<<q.value(i);
+                q.finish();return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);
+            };
+            const auto counterState=[&] {
+                QVariantList result;
+                for(const auto* table:{"_la_counter_sequences","_la_counter32_sequences"}) {
+                    assert(q.exec("SELECT value FROM "+QString(table)+" WHERE table_name='tblAnmeldeJournal' AND column_name='JournalID'")&&q.next());
+                    result.append(q.value(0));assert(!q.next());q.finish();
+                }
+                return result;
+            };
+            const auto original=journalDigest();const auto counters=counterState();
+            assert(q.exec("SAVEPOINT partial_journal_test"));q.finish();
+            const auto previousWarnings=nativeWarningsEnabled();setNativeWarningsEnabled(true);
+            {
+                AccessFormPreview preview(name,bytes,{},db);
+                preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+                const auto root=makePreviewFormObject(preview);
+                auto* grid=preview.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+                assert(preview.hasDataSource()&&grid&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+                assert(root->member("AllowEdits",{}).truthy()&&root->member("AllowAdditions",{}).truthy()&&root->member("AllowDeletions",{}).truthy());
+                auto* model=grid->model();assert(model->columnCount()==3&&model->rowCount()==158);
+                assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable)&&(model->flags(model->index(0,1))&Qt::ItemIsEditable)&&(model->flags(model->index(0,2))&Qt::ItemIsEditable));
+                const auto row=[&](qlonglong id){
+                    q.prepare("SELECT JournalID,PersonalNr,Bediener,Zeitpunkt,Zeit,Status FROM tblAnmeldeJournal WHERE JournalID=?");
+                    q.addBindValue(id);assert(q.exec());QVariantList v;
+                    if(q.next())for(int i=0;i<6;++i)v.append(q.value(i));assert(!q.next());q.finish();return v;
+                };
+                grid->setCurrentIndex(model->index(0,2));QApplication::processEvents();
+                const auto id=static_cast<qlonglong>(root->item("JournalID").asNumber());
+                const auto before=row(id);assert(before.size()==6);
+                const auto edit=[&](int r,int c,const QString& text){
+                    grid->setCurrentIndex(model->index(r,c));grid->setFocus();QApplication::processEvents();
+                    QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+                    auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+                    editor->selectAll();QTest::keyClicks(editor,text);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
+                };
+                auto* save=preview.findChild<QPushButton*>("access-save-record");assert(save);
+                edit(0,2,"LinAccess test");assert(preview.hasUnsavedChanges()&&row(id)==before);
+                edit(0,1,"2027-01-02 07:30:05");assert(preview.hasUnsavedChanges()&&row(id)==before);
+                QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+                auto expected=before;expected[3]="2027-01-02 07:30:05";expected[5]="LinAccess test";
+                assert(!preview.hasUnsavedChanges()&&row(id)==expected);
+                edit(model->rowCount()-1,1,"2027-01-03 14:15:16");
+                assert(root->member("NewRecord",{}).truthy()&&preview.hasUnsavedChanges());
+                edit(model->rowCount()-1,2,"New test row");
+                QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+                assert(!preview.hasUnsavedChanges()&&model->rowCount()==159);
+                const auto addedId=static_cast<qlonglong>(root->item("JournalID").asNumber());assert(addedId!=id);
+                const auto added=row(addedId);
+                assert(added.size()==6&&added[1].isNull()&&added[2].isNull()&&added[4].isNull()&&added[3].toString()=="2027-01-03 14:15:16"&&added[5].toString()=="New test row");
+                const int addedRow=grid->currentIndex().row();assert(addedRow>=0&&addedRow<model->rowCount()-1);
+                assert(grid->verticalHeader()->isVisible());grid->scrollTo(model->index(addedRow,0));QApplication::processEvents();
+                auto* header=grid->verticalHeader();QTest::mouseClick(header->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(header->width()/2,header->sectionViewportPosition(addedRow)+header->sectionSize(addedRow)/2));QApplication::processEvents();
+                assert(grid->selectionModel()->isRowSelected(addedRow,QModelIndex()));
+                bool seen=false;QTimer reply;QObject::connect(&reply,&QTimer::timeout,[&]{
+                    auto* message=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                    if(!message)return;assert(message->objectName()=="access-delete-confirm");seen=true;message->button(QMessageBox::Yes)->click();
+                });
+                reply.start(1);grid->setFocus();QTest::keyClick(grid,Qt::Key_Delete);reply.stop();QApplication::processEvents();
+                assert(seen&&row(addedId).isEmpty()&&row(id)==expected&&model->rowCount()==158&&preview.close());
+            }
+            setNativeWarningsEnabled(previousWarnings);
+            assert(q.exec("ROLLBACK TO partial_journal_test")&&q.exec("RELEASE partial_journal_test"));q.finish();
+            assert(journalDigest()==original&&counterState()==counters);
+            std::cout<<"Original partial logon journal: 157 rows; actual edit, insertion, deletion and omitted-field preservation verified\n";
         }
         if(name=="ufrmMaxArtNr") {
             assert(artifact["sha256"].toString()=="02ae9015cb22ef8b3463d56eeabfb4c4c8ea52570fd70de868bf95611b746f20");

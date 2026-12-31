@@ -664,7 +664,7 @@ int columnIndex(QString source,const QStringList& columns);
 // membership. A form that does not qualify keeps the original row cap.
 std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,
-    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool totalsSource,bool editableExisting=false,const QSet<QString>& generatedFields={}) {
+    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool totalsSource,bool editableExisting=false,const QSet<QString>& generatedFields={},bool allowNaturalOrder=false) {
     // Access Snapshot is inherently read-only, even when the form's
     // individual Allow* properties remain True. Do not equate lack of a
     // native writable-query adapter with an Access Snapshot.
@@ -723,7 +723,13 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     // at most one visible unpositioned column; do not invent mixed order.
     for(int i=1;i<=explicitPositions.size();++i)if(!explicitPositions.contains(i))return {};
     int unpositionedVisible=0;for(const auto& item:ordered)unpositionedVisible+=!item.hidden&&item.order==0;
-    if(unpositionedVisible>1)return {};
+    if(unpositionedVisible>1) {
+        // With no saved positions, accept the unchanged source order only
+        // when every bound column is visible and the control order and
+        // complete result projection independently agree.
+        if(!allowNaturalOrder||!explicitPositions.isEmpty()||ordered.size()!=dataColumns.size())return {};
+        for(int i=0;i<ordered.size();++i)if(ordered[i].hidden||ordered[i].column.field!=i)return {};
+    }
     std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
         return (a.order?a.order:std::numeric_limits<int>::max())<(b.order?b.order:std::numeric_limits<int>::max());
     });
@@ -731,6 +737,46 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     for(const auto& item:ordered)if(!item.hidden)columns.append(item.column);
     if(columns.isEmpty())return {};
     return columns;
+}
+// A flat saved datasheet over an unfiltered one-table partial projection
+// has a real writable source, not a joined or computed result. Keep this
+// proof separate from native authoring's complete projection/DAO contract.
+bool partialDatasheetProjection(QSqlDatabase db,const linaccess::NativeFormQueryWriteProof& proof) {
+    if(proof.completeUnaliased||proof.parameterized||!proof.predicate.isEmpty()||!proof.ordering.isEmpty()||
+       proof.physicalFields!=proof.visibleFields||proof.physicalFields.isEmpty()||
+       !linaccess::nativeFormWritableTable(db,proof.table))return false;
+    const auto physical=db.record(proof.table);
+    if(proof.physicalFields.size()>=physical.count())return false;
+    // Insertion may omit only ordinary nullable physical columns. Do not
+    // manufacture unavailable Required values or hidden/generated fields.
+    const auto quotedTable='"'+QString(proof.table).replace('"',"\"\"")+'"';
+    QSqlQuery q(db);
+    if(!q.exec("PRAGMA main.table_xinfo("+quotedTable+")"))return false;
+    int seen=0;
+    while(q.next()) {
+        ++seen;
+        const auto field=q.value(1).toString();
+        if(!proof.physicalFields.contains(field,Qt::CaseInsensitive)&&
+           (q.value(3).toBool()||q.value(5).toInt()!=0||q.value(6).toInt()!=0))return false;
+    }
+    if(q.lastError().isValid()||seen!=physical.count())return false;
+    q.finish();
+    // The form buffer is keyed by a physical row identity, not merely a
+    // displayed primary key. Do not select this lane on WITHOUT ROWID
+    // tables or when every rowid alias is obscured by a real column.
+    bool rowIdentity=false;
+    for(const auto* name:{"rowid","_rowid_","oid"}) {
+        bool shadowed=false;
+        for(int i=0;i<physical.count();++i)shadowed|=physical.fieldName(i).compare(name,Qt::CaseInsensitive)==0;
+        if(!shadowed&&q.prepare("SELECT "+quotedTable+".\""+QString(name)+"\" FROM main."+quotedTable+" LIMIT 0")){rowIdentity=true;break;}
+    }
+    if(!rowIdentity)return false;
+    q.finish();
+    // Existing native mutation paths require a complete bounded rowset.
+    // Avoid turning a large previously readable source into a partially
+    // loaded editable grid.
+    if(!q.exec("SELECT count(*) FROM (SELECT 1 FROM main."+quotedTable+" LIMIT 10001)")||!q.next())return false;
+    return q.value(0).toLongLong()<=10000;
 }
 // Match the existing control-value display boundary for computed
 // numeric results whose compiler type is not known. No integer/tick,
@@ -2378,8 +2424,26 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         layout_.allowEdits=dataMode==1; layout_.allowAdditions=dataMode==1; layout_.allowDeletions=dataMode==1;
     }
     if(linkedSubform_) {layout_.allowEdits=linkedSubform_->editExisting;layout_.allowAdditions=false;layout_.allowDeletions=false;layout_.dataEntry=false;}
+    if(!linkedSubform_&&!recordSourceOverride&&!recordParameters_&&whereCondition.trimmed().isEmpty()&&
+       namedDocumentFilter.trimmed().isEmpty()&&dataMode!=0&&!layout_.nativeQueryUpdateOnly&&
+       layout_.kind==linaccess::AccessDocumentKind::Form&&layout_.defaultView==2&&layout_.recordsetType==0&&
+       (layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)&&
+       !layout_.dataEntry&&!layout_.filterOnLoad&&!layout_.orderByOnLoad&&vbaSource.trimmed().isEmpty()&&
+       layout_.recordSource.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) {
+        try {
+            const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed());
+            if(partialDatasheetProjection(db_,proof)) {
+                const auto types=linaccess::sqliteColumnTypes(db_,proof.table);
+                const auto generated=linaccess::generatedAccessColumns(db_,proof.table);
+                if(formDatasheetColumns(layout_,proof.visibleFields,types,{},false,false,true,generated,true)) {
+                    partialDatasheetQuery_=true;
+                    layout_.nativeQueryUpdateOnly=true;
+                }
+            }
+        } catch(const std::exception&) {} // retain the established non-writing path
+    }
     if(layout_.nativeQueryFullWrites && !layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3251,"Missing native query edit proof");
-    if(layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites && (layout_.allowAdditions || layout_.allowDeletions || layout_.dataEntry))
+    if(layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites && !partialDatasheetQuery_ && (layout_.allowAdditions || layout_.allowDeletions || layout_.dataEntry))
         throw linaccess::VbaRuntimeError(3251,"Native query form supports existing-row updates only");
     if(layout_.dataEntry && layout_.recordsetType==2) throw linaccess::VbaRuntimeError(3251,"Snapshot does not support DataEntry");
     if(layout_.dataEntry && layout_.allowAdditions && !layout_.recordSource.trimmed().isEmpty()
@@ -3924,7 +3988,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     // normal-form draft by switching back to this read-only presentation.
     if(!dataSourceAvailable_||formRecordsetEditor_){fallback();return;}
     const bool newSelected=currentRecordIndex_==0&&layout_.allowAdditions;
-    const bool editableTable=directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!dataTruncated_&&
+    const bool editableTable=directTable_&&(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_)&&!linkedSubform_&&!dataTruncated_&&
         layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)&&
         (newSelected||(currentRecordIndex_==0&&recordRows_.isEmpty())||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()))&&rowIds_.size()==recordRows_.size()&&
         !formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty();
@@ -3932,7 +3996,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     if((!editableTable&&draftPending)||(editableTable&&!newSelected&&!layout_.allowEdits&&draftPending)){fallback();return;}
     QSet<QString> generated;
     if(editableTable)try {generated=protectedFormFields();}catch(const linaccess::VbaRuntimeError&){fallback();return;}
-    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated);
+    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated,partialDatasheetQuery_);
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_)){fallback();return;}
     const auto& columns=*projection;
     int draftRow=-1;QVariantList draft;QSet<int> rawFields;
@@ -4112,6 +4176,8 @@ void AccessFormPreview::loadRecords() {
                 if(!subforms_.isEmpty())
                     throw linaccess::VbaRuntimeError(3251,"Native query update form requires its original flat query");
                 const auto proof=linaccess::nativeFormQueryWriteProof(db_,source,recordParameters_?&recordParameters_->values:nullptr);
+                if(partialDatasheetQuery_&&!partialDatasheetProjection(db_,proof))
+                    throw linaccess::VbaRuntimeError(3251,"Partial datasheet query write proof changed");
                 if(layout_.dataEntry&&(!layout_.nativeQueryFullWrites||proof.parameterized))
                     throw linaccess::VbaRuntimeError(3251,"Query DataEntry requires the complete unparameterized original source");
                 // A saved QueryDef can be replaced while a form remains
@@ -4292,7 +4358,7 @@ void AccessFormPreview::loadRecords() {
                 if (query.lastError().isValid()) throw std::runtime_error("Record source read interrupted");
                 query.finish();
                 if(layout_.nativeQueryUpdateOnly && dataTruncated_) throw linaccess::VbaRuntimeError(3035,"Incomplete editable form query");
-                if(directTable_ && (!layout_.nativeQueryUpdateOnly || layout_.nativeQueryFullWrites || (linkedSubform_ && linkedSubform_->addNew))) tableLiteralDefaults_=linaccess::nativeTableLiteralDefaults(db_,physicalFormTable_);
+                if(directTable_ && (!layout_.nativeQueryUpdateOnly || layout_.nativeQueryFullWrites || partialDatasheetQuery_ || (linkedSubform_ && linkedSubform_->addNew))) tableLiteralDefaults_=linaccess::nativeTableLiteralDefaults(db_,physicalFormTable_);
                 if(linkedSubform_ && layout_.allowAdditions && linkedValue_)for(int i=0;i<linkedSubform_->pairs.size();++i)tableLiteralDefaults_.insert(linkedSubform_->pairs[i].child.toCaseFolded(),linkedValue_->at(i));
                 if(layout_.nativeQueryUpdateOnly&&layout_.dataEntry&&layout_.allowAdditions&&dataEntryRows_.isEmpty()){
                     dataEntryQuerySql_=queryWriteSql_;dataEntryQueryTable_=physicalFormTable_;
@@ -4574,7 +4640,7 @@ void AccessFormPreview::setAdditionPolicy(bool enabled) {
     if(linkedSubform_) {if(enabled!=layout_.allowAdditions)throw linaccess::VbaRuntimeError(3251,"Linked subform insertion policy is set in the design");return;}
     if(layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"AllowAdditions requires a form");
     if(recordCommandRunning_ || changingDataEntry_) throw linaccess::VbaRuntimeError(3251,"Changing addition policy during record command unsupported");
-    if(enabled && layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites) throw linaccess::VbaRuntimeError(3251,"Limited query update form does not support new records");
+    if(enabled && layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites && !partialDatasheetQuery_) throw linaccess::VbaRuntimeError(3251,"Limited query update form does not support new records");
     if(layout_.allowAdditions==enabled) return;
     if(layout_.dataEntry && !layout_.recordSource.trimmed().isEmpty()) {
         if(enabled && !directTable_) throw linaccess::VbaRuntimeError(3251,"Native DataEntry requires a direct table source");
@@ -5165,6 +5231,8 @@ void AccessFormPreview::checkPhysicalRecordSource(bool forceLinkedDaoProof) cons
     }
     if(layout_.nativeQueryUpdateOnly){
         const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed(),recordParameters_?&recordParameters_->values:nullptr);
+        if(partialDatasheetQuery_&&!partialDatasheetProjection(db_,proof))
+            throw linaccess::VbaRuntimeError(3251,"Partial datasheet query write proof changed");
         if(proof.parameterized && !recordParameters_) throw linaccess::VbaRuntimeError(3061,"Editable query form requires manual parameters");
         if(recordParameters_ && (!proof.parameterized || proof.parameterSource!=recordParameters_->source)) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
         if(proof.table!=source || proof.sql!=queryWriteSql_ || proof.predicate!=queryWritePredicate_ || proof.ordering!=queryWriteOrdering_ || proof.physicalFields!=queryWritePhysicalFields_ || proof.visibleFields!=queryWriteVisibleFields_ || proof.schemaVersion!=queryWriteSchemaVersion_)
@@ -5424,7 +5492,7 @@ bool AccessFormPreview::saveOwnRecord() {
         if(!query.prepare("UPDATE main."+sqlIdentifier(table)+" SET "+assignments.join(',')+" WHERE "+criteria+" RETURNING "+sqlIdentifier(recordIdentity_))) {
             status_->setText("SQL: "+query.lastError().text());return false;
         }
-    } else if(layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites && !(linkedSubform_ && linkedSubform_->addNew && linkedValue_)) {status_->setText("Gefiltertes Abfrageformular unterstützt keine neuen Datensätze.");return false;}
+    } else if(layout_.nativeQueryUpdateOnly && !layout_.nativeQueryFullWrites && !partialDatasheetQuery_ && !(linkedSubform_ && linkedSubform_->addNew && linkedValue_)) {status_->setText("Gefiltertes Abfrageformular unterstützt keine neuen Datensätze.");return false;}
     else if (columns.empty()) query.prepare("INSERT INTO main."+sqlIdentifier(table)+" DEFAULT VALUES RETURNING "+sqlIdentifier(recordIdentity_));
     else query.prepare("INSERT INTO main." + sqlIdentifier(table) + " (" + columns.join(',') + ") VALUES (" + placeholders.join(',') + ") RETURNING "+sqlIdentifier(recordIdentity_));
     for (const auto& value : values) query.addBindValue(value);

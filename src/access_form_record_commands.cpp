@@ -158,7 +158,7 @@ void AccessFormPreview::deleteCurrentRecord() {
         if (displayed) restore();
     });
     const bool linkedDeletion=linkedSubform_ && linkedSubform_->deleteExisting && linkedValue_.has_value();
-    const bool checkedDeletion=layout_.nativeQueryFullWrites || linkedDeletion;
+    const bool checkedDeletion=layout_.nativeQueryFullWrites || partialDatasheetQuery_ || linkedDeletion;
     if(layout_.nativeQueryUpdateOnly) {
         if(!checkedDeletion) throw VbaRuntimeError(2046,"Filtered query deletion unavailable");
         checkPhysicalRecordSource();checkQueryVisibleRow(oldId);

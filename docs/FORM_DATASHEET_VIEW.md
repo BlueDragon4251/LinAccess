@@ -336,3 +336,32 @@ Null, and a new DateTime record. The original Kassa `Zeitpunkt` format is
 General Date, but the original imported partial query form still needs
 its own writable-source proof; this is a native-table test, not yet that
 original form's writable behavior.
+
+## Checked partial single-table query forms
+
+An imported flat, event-free Dynaset datasheet may use the same record
+buffer when its inline selection is an unfiltered, unaliased partial
+projection of one physical writable table. The projection must contain
+the entire primary key, all omitted columns must be ordinary nullable
+columns, and the complete rowset must fit the existing 10,000-row
+bounded writable form path with a real unshadowed row identity. Neither
+a joined result nor a TEMP shadow is a writable table. The existing physical query proof is revalidated
+before mutations; the saved query SQL and Allow* properties are retained.
+Where saved column positions are absent, this lane accepts source order
+only when every visible control and the complete query result agree in
+order.
+
+Existing changes use the same bound field validation and query savepoint,
+new rows use the existing generated-key and table-default path, and
+record deletion uses the existing record commands and confirmation.
+Omitted fields are not written during an edit; new rows let the database
+supply defaults or Null. The projection-specific path does not expand the
+native full-query DAO AddNew/Delete, DataEntry, bulk append or arbitrary
+filtered/aliased query support.
+
+The exact original Anmeldejournal form (157 physical records, three
+columns including the generated key and General Date timestamp) is
+exercised with real cell editing and a new/deleted row on a disposable
+transaction. The separately queried omitted columns and restored source
+digest are checked. Synthetic tests include source/default preservation
+and rejection of filtered, aliased, required-omission, no-rowid and shadow sources.
