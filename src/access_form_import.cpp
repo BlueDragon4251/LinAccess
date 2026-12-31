@@ -138,7 +138,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     QHash<QString,int> templateRunningSum;
     QHash<QString,int> templateDisplayWhen;
     QHash<QString,int> templateMultiSelect;
-    QHash<QString,bool> templateColumnHeads,templateLimitToList,templateAutoExpand,templateLocked;
+    QHash<QString,bool> templateColumnHeads,templateLimitToList,templateAutoExpand,templateLocked,templateTripleState;
     QHash<QString,int> templateListRows,templateListWidths;
     QHash<QString,bool> templateDefaultButtons;
     QHash<QString,bool> templateCancelButtons;
@@ -209,6 +209,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 item.columnHeads = templateColumnHeads.value(type);
                 item.limitToList = templateLimitToList.value(type);
                 item.autoExpand = templateAutoExpand.value(type,true);
+                item.tripleState = templateTripleState.value(type,false);
                 item.listRows = templateListRows.value(type,16);
                 item.listWidthTwips = templateListWidths.value(type);
                 if (templateForeColors.contains(type)) item.foreColor=templateForeColors.value(type);
@@ -396,6 +397,12 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             const auto setting=accessBoolean(value,true);
             if(current.controlTemplate)templateAutoExpand[current.type]=setting;
             else form.controls[current.control].autoExpand=setting;
+            continue;
+        }
+        if(key=="TripleState" && current.type=="CheckBox" && (current.controlTemplate || current.control>=0)) {
+            const auto setting=accessBoolean(value,false);
+            if(current.controlTemplate)templateTripleState[current.type]=setting;
+            else form.controls[current.control].tripleState=setting;
             continue;
         }
         if(key=="Locked" && current.controlTemplate && form.kind==AccessDocumentKind::Form && (nativeFormLockableType(current.type) || current.type=="Subform")) {

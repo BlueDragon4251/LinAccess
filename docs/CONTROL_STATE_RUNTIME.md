@@ -149,3 +149,23 @@ supplied archive and is not certified as working. Direct independent database
 VBA/SQL operations are not sandboxed by a control property. Unlinked locked
 subforms, live toggle/reentrant recordset replacement and complete Windows
 Access 11 event behavior remain outside this scope.
+
+## Standalone CheckBox TripleState
+
+Access 2003's [TripleState property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173460(v=office.11))
+distinguishes the control's Null presentation from a False value.
+Imported form checkboxes honor the saved control template and explicit
+per-control override. A three-state standalone checkbox displays Null
+as its partial state; a two-state checkbox displays the same underlying
+Null as unchecked. Changing the live Boolean TripleState property
+changes the presentation without changing the value or marking the
+record dirty.
+
+Actual user state changes pass through the existing control dirty,
+validation and save path, including a partial-to-checked transition.
+The regression verifies real mouse input, saved True/False/Null in
+a nullable integer source, Undo, and property-only changes against
+independent physical reads. It does not assert that a Jet Yes/No
+column accepts Null. Grouped options, standalone option/toggle buttons,
+report rendering and native designer property editing remain outside
+this lane.

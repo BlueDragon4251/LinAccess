@@ -1257,8 +1257,10 @@ void setText(QWidget* editor, const QString& text,bool isNull=false) {
         const auto date=QDate::fromString(text.left(10),Qt::ISODate); if (date.isValid()) calendar->setSelectedDate(date);
     }
     else if (auto* line = qobject_cast<QLineEdit*>(editor)) line->setText(text);
-    else if (auto* checkbox = qobject_cast<QCheckBox*>(editor))
-        checkbox->setChecked(text == "-1" || text == "1" || text.compare("true", Qt::CaseInsensitive) == 0);
+    else if (auto* checkbox = qobject_cast<QCheckBox*>(editor)) {
+        const bool checked=text == "-1" || text == "1" || text.compare("true", Qt::CaseInsensitive) == 0;
+        checkbox->setCheckState(isNull&&checkbox->isTristate()?Qt::PartiallyChecked:checked&&!isNull?Qt::Checked:Qt::Unchecked);
+    }
     else if (auto* combo = qobject_cast<QComboBox*>(editor)) {
         if(isNull) { combo->setCurrentIndex(-1); combo->setEditText({}); return; }
         if (combo->property("la_rows_loaded").toBool()) {
@@ -3568,7 +3570,9 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         } else if (control.type=="OptionButton" && control.optionGroupIndex>=0) {
             widget=new AccessRadioButton(control.caption,canvas);
         } else if (control.type == "CheckBox" || control.type == "OptionButton") {
-            widget = new AccessCheckBox(control.caption, canvas);
+            auto* box=new AccessCheckBox(control.caption,canvas);
+            box->setTristate(control.type=="CheckBox"&&control.tripleState&&control.optionGroupIndex<0);
+            widget=box;
         } else if (control.type == "CommandButton" || control.type == "ToggleButton") {
             auto* button = new AccessPushButton(control.caption.isEmpty() ? control.name : control.caption, canvas);
             widget = button;
@@ -3881,10 +3885,14 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if (!closed_ && !openCancelled_) (void)runControlBinding(name,"Click",binding);
             });
         } else if (auto* box = qobject_cast<QCheckBox*>(widget);box && control.optionGroupIndex<0) {
-            connect(box,&QCheckBox::toggled,this,[this,name,widget] {
+            connect(box,&QCheckBox::stateChanged,this,[this,name,widget](int state) {
                 if (closed_ || openCancelled_ || loading_) return;
                 ++nativeExecutionDepth(); const auto executing=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
-                clearDefaultError(widget); widget->setProperty("la_null",false); markDirty(name,true);
+                // A partially checked box is a genuine Null, not Yes.
+                // This signal covers the partial-to-checked transition as
+                // well, even when Qt's Boolean toggled signal does not.
+                clearDefaultError(widget); widget->setProperty("la_null",state==Qt::PartiallyChecked);
+                markDirty(name,true);
                 if (!closed_ && !openCancelled_) refreshCalculatedControls();
             });
             connect(box,&QCheckBox::clicked,this,[this,name,widget,binding=control.onClick] {

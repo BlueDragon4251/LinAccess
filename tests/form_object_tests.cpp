@@ -30,6 +30,7 @@
 #include <QApplication>
 #include <QTableView>
 #include <QListView>
+#include <QCheckBox>
 #include <QScrollBar>
 #include <QHeaderView>
 #include <QFileDialog>
@@ -2521,7 +2522,69 @@ End
     assert(reopened.close());
 }
 
+void testStandaloneCheckboxTripleState() {
+    using namespace linaccess;
+    // Use nullable integer fields, not an assertion that Jet Boolean storage
+    // itself accepts Null. The Access 11 property governs the control.
+    auto db=QSqlDatabase::addDatabase("QSQLITE","standalone-triplestate");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE TripleRows(ID INTEGER PRIMARY KEY, Flag INTEGER4, OtherFlag INTEGER4)"));
+    assert(q.exec("INSERT INTO TripleRows VALUES(1,NULL,NULL),(2,-1,0),(3,0,-1)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="TripleRows"
+Width =6000
+AllowAdditions =0
+Begin CheckBox
+TripleState =NotDefault
+End
+Begin Section
+Height =2400
+Begin CheckBox
+Name ="Flag"
+ControlSource ="Flag"
+Left =300
+Top =300
+Width =1800
+Height =450
+End
+Begin CheckBox
+Name ="OtherFlag"
+ControlSource ="OtherFlag"
+TripleState =0
+Left =300
+Top =1000
+Width =1800
+Height =450
+End
+End
+End)FORM";
+    AccessFormPreview preview("Triple state",source,{},db);
+    preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* box=preview.findChild<QCheckBox*>("access-control-Flag");
+    auto* other=preview.findChild<QCheckBox*>("access-control-OtherFlag");
+    assert(box&&other&&box->isTristate()&&!other->isTristate()&&box->checkState()==Qt::PartiallyChecked&&other->checkState()==Qt::Unchecked);
+    auto flag=root->objectMember("Flag",{}).object,otherObject=root->objectMember("OtherFlag",{}).object;
+    assert(flag&&otherObject&&flag->member("TripleState",{}).truthy()&&!otherObject->member("TripleState",{}).truthy()&&root->item("Flag").kind==VbaValue::Kind::Null&&root->item("OtherFlag").kind==VbaValue::Kind::Null);
+    const auto physical=[&](const QVariant& expected) {
+        assert(q.exec("SELECT ID,Flag,OtherFlag FROM TripleRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&(expected.isNull()?q.value(1).isNull():q.value(1).toInt()==expected.toInt())&&q.value(2).isNull()&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==-1&&q.value(2).toInt()==0&&q.next()&&q.value(0).toInt()==3&&q.value(1).toInt()==0&&q.value(2).toInt()==-1&&!q.next());q.finish();
+    };
+    flag->assign("TripleState",VbaValue::logical(false));assert(!box->isTristate()&&box->checkState()==Qt::Unchecked&&root->item("Flag").kind==VbaValue::Kind::Null&&!preview.hasUnsavedChanges());physical({});
+    flag->assign("TripleState",VbaValue::logical(true));assert(box->isTristate()&&box->checkState()==Qt::PartiallyChecked&&root->item("Flag").kind==VbaValue::Kind::Null&&!preview.hasUnsavedChanges());
+    const auto click=[&]{QTest::mouseClick(box,Qt::LeftButton,Qt::NoModifier,QPoint(9,box->height()/2));QApplication::processEvents();};
+    click();assert(box->checkState()==Qt::Checked&&root->item("Flag").asNumber()==-1&&preview.hasUnsavedChanges());physical({});
+    root->assign("Dirty",VbaValue::logical(false));physical(-1);
+    click();assert(box->checkState()==Qt::Unchecked&&root->item("Flag").asNumber()==0&&preview.hasUnsavedChanges());
+    root->assign("Dirty",VbaValue::logical(false));physical(0);
+    click();assert(box->checkState()==Qt::PartiallyChecked&&root->item("Flag").kind==VbaValue::Kind::Null&&preview.hasUnsavedChanges());
+    root->assign("Dirty",VbaValue::logical(false));physical({});
+    click();root->member("Undo",{});assert(box->checkState()==Qt::PartiallyChecked&&root->item("Flag").kind==VbaValue::Kind::Null&&!preview.hasUnsavedChanges());physical({});
+    root->assignItem("OtherFlag",VbaValue{});assert(other->checkState()==Qt::Unchecked&&root->item("OtherFlag").kind==VbaValue::Kind::Null);
+    root->assign("Dirty",VbaValue::logical(false));physical({});
+    assert(preview.close());
+}
+
 void testFormObjects() {
+    testStandaloneCheckboxTripleState();
     testNativeBoundControlTips();
     testNativeControlTipAuthoring();
     testNativeDigitAutoTab();

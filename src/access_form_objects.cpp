@@ -46,6 +46,7 @@
 #include "native_access_warnings.hpp"
 #include <QApplication>
 #include <QAbstractButton>
+#include <QCheckBox>
 #include <QGroupBox>
 #include <QPushButton>
 #include <QAction>
@@ -599,6 +600,14 @@ public:
             if(!args.empty()) throw linaccess::VbaRuntimeError(450,"Format takes no arguments");
             if(!qobject_cast<QLineEdit*>(widget)) throw linaccess::VbaRuntimeError(3251,"Format adapter requires a TextBox");
             for(const auto& definition:preview.layout_.controls) if(definition.name.compare(name_,Qt::CaseInsensitive)==0) return linaccess::VbaValue::string(bytes(definition.format));
+        }
+        if(key=="triplestate") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"TripleState takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||!qobject_cast<QCheckBox*>(widget))throw linaccess::VbaRuntimeError(438,"Standalone checkbox required");
+            for(const auto& definition:preview.layout_.controls)
+                if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.type=="CheckBox"&&definition.optionGroupIndex<0)
+                    return linaccess::VbaValue::logical(definition.tripleState);
+            throw linaccess::VbaRuntimeError(438,"Standalone checkbox required");
         }
         if(key=="autotab") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"AutoTab takes no arguments");
@@ -1244,6 +1253,24 @@ public:
                 if(preview.reportPageView_) preview.reportPageView_->setProperty("la_report_pages_valid",false);
                 preview.refreshReportPageView();return;
             }
+        }
+        if(key=="triplestate") {
+            const QPointer<QWidget> initial(widget);const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null TripleState");
+            (void)checked();widget=control();
+            auto* box=qobject_cast<QCheckBox*>(widget);
+            if(widget!=initial.data()||!box||preview.layout_.kind!=linaccess::AccessDocumentKind::Form)throw linaccess::VbaRuntimeError(438,"Standalone checkbox required");
+            for(auto& definition:preview.layout_.controls)
+                if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.type=="CheckBox"&&definition.optionGroupIndex<0) {
+                    const bool state=scalar.truthy();
+                    if(definition.tripleState==state)return;
+                    const bool isNull=widget->property("la_null").toBool(),checkedValue=box->isChecked();
+                    const QSignalBlocker blocked(box);
+                    definition.tripleState=state;box->setTristate(state);
+                    box->setCheckState(isNull?(state?Qt::PartiallyChecked:Qt::Unchecked):checkedValue?Qt::Checked:Qt::Unchecked);
+                    return;
+                }
+            throw linaccess::VbaRuntimeError(438,"Standalone checkbox required");
         }
         if(key=="autotab") {
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||!qobject_cast<QLineEdit*>(widget))throw linaccess::VbaRuntimeError(3251,"AutoTab adapter requires a form TextBox");
