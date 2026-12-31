@@ -85,3 +85,16 @@ only when enabled, so unchanged legacy controls retain their original metadata.
 Older builds may not recognize the newly authored property. The GUI rejects
 AutoTab without a supported mask and genuinely reopens the authored form with
 its next field receiving focus at full user entry.
+
+
+## Original Jet4 table fields
+
+New imports preserve physically observed field InputMask metadata (including
+literal separators and storage/placeholder sections) independently of form
+control masks. Named DAO Field.Properties("InputMask") exposes the read-only
+original Name and Value; a proven absent property and a historical import
+without InputMask evidence remain distinct. Property.Type and Inherited are
+not inferred. This does not yet apply field masks to datasheet editors, newly
+created controls, or programmatic data assignments. ACE imports are unchanged.
+The pinned original Jet4 tables are checked directly against the physical
+field property; this is not an Access 2003 executable behavior reference.

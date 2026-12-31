@@ -584,7 +584,7 @@ QString closedNativeTableDefault(const QString& source,int fieldType) {
     if(stored.metaType().id()==QMetaType::Double||stored.metaType().id()==QMetaType::Float)return QString::number(stored.toDouble(),'g',17);
     return QString::number(stored.toLongLong());
 }
-struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{},sourceDefaultAbsent{},sourceDefaultAbsentCounter{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType;std::optional<int> provenQuerySize;bool provenQueryOrigin{};std::optional<QJsonObject> sourcePresentation;QString presentationIdentity;std::optional<int> nativeDecimalPlaces; };
+struct TableSchemaColumn { QString name,type; int sourceType{},sourceSize{}; QString literalDefault; bool hasDefault{}; QString foreignName; int indexAttributes{-1},generatorAttributes{-1}; std::optional<bool> required;std::optional<int> nativeAttributes;std::optional<bool> allowZeroLength;QString storedDefault;std::optional<bool> canonicalDate;std::optional<QString> dateDefaultSource;QString validationRule,validationText;bool validationStrictNull{};std::optional<QString> caption,description,format;QString captionIdentity,descriptionIdentity,formatIdentity;bool sourceDisplayProven{},sourceFormatProven{},sourceInputMaskProven{},sourceDefaultAbsent{},sourceDefaultAbsentCounter{};QPair<QString,QString> fieldOrigin;int decimalPrecision{},decimalScale{};std::optional<QString> scalarDefaultSource;QString physicalType;std::optional<int> provenQuerySize;bool provenQueryOrigin{};std::optional<QJsonObject> sourcePresentation;QString presentationIdentity;std::optional<int> nativeDecimalPlaces; };
 bool nativeNumericPresentationAllowed(int type,int attributes) {return !(attributes&16)&&((type>=2&&type<=7)||type==20);}
 int checkedNativeDecimalPlaces(const VbaValue& raw) {
     const auto value=scalarVbaValue(raw);
@@ -755,6 +755,15 @@ QVector<TableSchemaColumn> readTableSchemaColumns(QSqlDatabase db,const QString&
                         try {column.sourcePresentation=checkedAccessFieldPresentation(object.value("source_presentation"));}
                         catch(const std::exception&) {throw VbaRuntimeError(3251,"DAO: Source presentation property definition invalid");}
                     }
+                    if(object.contains("source_input_mask_proven")) {
+                        const auto proof=object.value("source_input_mask_proven");
+                        if(!proof.isBool() || !proof.toBool() || !column.sourcePresentation ||
+                           !column.sourceDisplayProven || (origin!="MDBTOOLS_MYSQL" && origin!="MDBTOOLS_ACCESS"))
+                            throw VbaRuntimeError(3251,"DAO: Original field InputMask provenance invalid");
+                        column.sourceInputMaskProven=true;
+                    }
+                    if(column.sourcePresentation && column.sourcePresentation->contains("inputmask") && !column.sourceInputMaskProven)
+                        throw VbaRuntimeError(3251,"DAO: Original field InputMask provenance unavailable");
                     if(object.contains("native_lookup") || object.contains("native_lookup_id")) {
                         const auto identity=object.value("native_lookup_id");
                         if(origin!="DAO_NATIVE" || column.sourcePresentation || !column.nativeAttributes ||
@@ -3524,6 +3533,8 @@ public:
                 if(key=="delete")throw VbaRuntimeError(383,"DAO: Built-in field property cannot be deleted");
                 return VbaValue::reference(std::make_shared<NativeDecimalPlacesProperty>(state_));
             }
+            if(requested=="inputmask" && !field.sourceInputMaskProven)
+                throw VbaRuntimeError(field.nativeAttributes?3270:3251,"DAO: InputMask provenance unavailable");
             if(!field.sourcePresentation)throw VbaRuntimeError(field.nativeAttributes?3270:3251,"DAO: Presentation property unavailable");
             if(!field.sourcePresentation->contains(requested))throw VbaRuntimeError(3270,"DAO: Property not found");
             if(key=="delete")throw VbaRuntimeError(383,"DAO: Original presentation property is readonly");

@@ -16,7 +16,7 @@ struct AccessSourceIndex {
 struct AccessSourceFieldDisplay {
     std::optional<QString> caption,description,format;
     std::optional<bool> required,allowZeroLength;
-    bool formatProven{},defaultAbsent{},requiredAbsent{},allowZeroLengthAbsent{};
+    bool formatProven{},inputMaskProven{},defaultAbsent{},requiredAbsent{},allowZeroLengthAbsent{};
     std::optional<QJsonObject> presentation;
     bool operator==(const AccessSourceFieldDisplay&) const = default;
 };

@@ -408,7 +408,12 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                 if((property->requiredAbsent && !actual.requiredAbsent) ||
                    (property->allowZeroLengthAbsent && !actual.allowZeroLengthAbsent))
                     throw fail("Jet4-Feldeigenschaft-Quellnachweis widerspricht der Originaldatei");
-                if(property->presentation && property->presentation!=actual.presentation)
+                if(property->inputMaskProven && !actual.inputMaskProven)
+                    throw fail("Jet4-Eingabemasken-Quellnachweis widerspricht der Originaldatei");
+                auto comparable=actual.presentation;
+                // Earlier catalogs did not observe InputMask at all.
+                if(comparable && !property->inputMaskProven)comparable->remove("inputmask");
+                if(property->presentation && property->presentation!=comparable)
                     throw fail("Jet4-Feldanzeige-Quellnachweis widerspricht der Originaldatei");
             }
             directPropertyDigest=hash;
@@ -751,6 +756,7 @@ static void importAccessTablePhase(QSqlDatabase db, const QString& sourceFile,
                     (!col.hasDefault || ((col.sourceType=="BOOLEAN" || col.sourceType=="BIT") && col.sqlDefault=="0")))
                     entry.insert("source_default_absent",true);
                 if(verifiedAbsentProperties && properties.presentation) entry.insert("source_presentation",*properties.presentation);
+                if(verifiedAbsentProperties && properties.inputMaskProven) entry.insert("source_input_mask_proven",true);
                 if(properties.required) entry.insert("source_required",*properties.required);else if(verifiedAbsentProperties && properties.requiredAbsent) entry.insert("source_required",false);if(properties.allowZeroLength) entry.insert("source_allow_zero_length",*properties.allowZeroLength);else if(verifiedAbsentProperties && properties.allowZeroLengthAbsent) entry.insert("source_allow_zero_length",false);if(properties.caption) {entry.insert("source_caption",*properties.caption);entry.insert("source_caption_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}if(properties.description) {entry.insert("source_description",*properties.description);entry.insert("source_description_id",QUuid::createUuid().toString(QUuid::WithoutBraces));}}metadata.append(entry);}
 
             query.prepare("INSERT INTO _la_table_schema VALUES (?,?)");

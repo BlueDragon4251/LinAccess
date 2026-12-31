@@ -13,11 +13,11 @@ inline const QMap<QString,QString>& accessFieldPresentationNames() {
         {"displaycontrol","DisplayControl"},{"decimalplaces","DecimalPlaces"},
         {"rowsourcetype","RowSourceType"},{"rowsource","RowSource"},
         {"boundcolumn","BoundColumn"},{"columncount","ColumnCount"},
-        {"columnheads","ColumnHeads"},{"columnwidths","ColumnWidths"},{"limittolist","LimitToList"}};
+        {"columnheads","ColumnHeads"},{"columnwidths","ColumnWidths"},{"limittolist","LimitToList"},{"inputmask","InputMask"}};
     return names;
 }
 inline bool accessFieldPresentationText(const QString& key) {
-    return key=="rowsourcetype" || key=="rowsource" || key=="columnwidths";
+    return key=="rowsourcetype" || key=="rowsource" || key=="columnwidths" || key=="inputmask";
 }
 inline bool accessFieldPresentationBoolean(const QString& key) {
     return key=="columnheads" || key=="limittolist";

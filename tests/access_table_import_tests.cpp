@@ -432,6 +432,23 @@ void verifyJetFieldFormatReference(const QString& path) {
     root=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();fields=root.value("field_properties").toArray();
     for(int index=0;index<fields.size();++index) {auto field=fields[index].toObject();field.remove("format");field.remove("format_proven");fields[index]=field;}
     root.insert("field_properties",fields);const auto legacy=checkedAccessSourceFieldDisplayProperties(QJsonDocument(root).toJson(),names);assert(legacy && !legacy->value("amount").formatProven && !legacy->value("amount").format);
+    // The InputMask proof is independently versioned: a historical
+    // catalog without it must not be interpreted as a known absence.
+    root=QJsonDocument::fromJson(schema.sourceIndexMetadata).object();fields=root.value("field_properties").toArray();
+    const auto proven=checkedAccessSourceFieldDisplayProperties(QJsonDocument(root).toJson(),names);
+    assert(proven && proven->value("plain").inputMaskProven && !proven->value("plain").presentation->contains("inputmask"));
+    auto first=fields[0].toObject();first.remove("input_mask_proven");fields[0]=first;root.insert("field_properties",fields);
+    const auto old=checkedAccessSourceFieldDisplayProperties(QJsonDocument(root).toJson(),names);
+    assert(old && !old->value("amount").inputMaskProven);
+    auto presentation=first.value("presentation").toObject();presentation.insert("inputmask","000;0;_");first.insert("presentation",presentation);
+    for(const QJsonValue invalidProof:{QJsonValue(),QJsonValue(false),QJsonValue("yes")}) {
+        if(invalidProof.isNull())first.remove("input_mask_proven");else first.insert("input_mask_proven",invalidProof);
+        fields[0]=first;root.insert("field_properties",fields);bool rejected=false;
+        try{(void)checkedAccessSourceFieldDisplayProperties(QJsonDocument(root).toJson(),names);}catch(const std::exception&){rejected=true;}assert(rejected);
+    }
+    first.insert("input_mask_proven",true);fields[0]=first;root.insert("field_properties",fields);
+    const auto observed=checkedAccessSourceFieldDisplayProperties(QJsonDocument(root).toJson(),names);
+    assert(observed && observed->value("amount").inputMaskProven && observed->value("amount").presentation->value("inputmask")=="000;0;_");
     assert(digest()==before);
 }
 

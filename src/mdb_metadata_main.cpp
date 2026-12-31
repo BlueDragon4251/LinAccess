@@ -89,6 +89,7 @@ QJsonObject displayProperties(MdbColumn* column,const QString& name,bool jet4,bo
         }
     }
     properties.insert("presentation",linaccess::checkedAccessFieldPresentation(presentation));
+    properties.insert("input_mask_proven",true);
     return properties;
 }
 }

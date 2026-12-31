@@ -119,6 +119,12 @@ std::optional<QMap<QString,AccessSourceFieldDisplay>> checkedAccessSourceFieldDi
             if(aceNumeric)fail();
             properties.presentation=checkedAccessFieldPresentation(object.value("presentation"));
         }
+        if(object.contains("input_mask_proven")) {
+            if(aceNumeric || !object.value("input_mask_proven").isBool() ||
+               !object.value("input_mask_proven").toBool() || !properties.presentation)fail();
+            properties.inputMaskProven=true;
+        }
+        if(properties.presentation && properties.presentation->contains("inputmask") && !properties.inputMaskProven)fail();
         result.insert(name,properties);
     }
     return result;

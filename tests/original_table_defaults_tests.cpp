@@ -20,6 +20,8 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <iostream>
+#include <memory>
+#include <mdbtools.h>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -267,10 +269,30 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     }
 
     assert(root.value("access_version").toString().startsWith("11")&&root.value("format")=="linaccess-access11-inventory-v1"&&root.value("source_sha256").toString().toLatin1()==sha);
+    // Access11 inventory does not include InputMask. Independently read the
+    // physical Jet4 field property on the exact same pinned MDB, without
+    // claiming a Windows DAO reference for its Type/Inherited semantics.
+    const auto path=QFile::encodeName(mdb);
+    std::unique_ptr<MdbHandle,decltype(&mdb_close)> raw(mdb_open(path.constData(),MDB_NOFLAGS),&mdb_close);
+    assert(raw&&raw->f->jet_version==MDB_VER_JET4);
+    int observedMasks=0,absentMasks=0;
     auto dao=makeDaoDatabase(db);int tables=0,fields=0,explicitDefaults=0,empty=0,unavailableEmpty=0,implicitBoolean=0,requiredCount=0,zeroCount=0;QMap<QString,int> presentationCounts;
     for(const auto& item:root.value("tables").toArray()){
         const auto t=item.toObject();assert(!t.value("linked").toBool());++tables;const auto name=t.value("name").toString();
         auto table=dao->member("TableDefs",{VbaValue::string(name.toStdString())}).object;
+        auto rawName=name.toUtf8();
+        std::unique_ptr<MdbTableDef,decltype(&mdb_free_tabledef)> rawTable(
+            mdb_read_table_by_name(raw.get(),rawName.data(),MDB_TABLE),&mdb_free_tabledef);
+        assert(rawTable&&mdb_read_columns(rawTable.get())&&rawTable->columns);
+        QMap<QString,QString> originalMasks;QSet<QString> rawNames;
+        for(unsigned i=0;i<rawTable->columns->len;++i) {
+            const auto* column=static_cast<MdbColumn*>(g_ptr_array_index(rawTable->columns,i));
+            const auto rawField=QString::fromUtf8(column->name);
+            assert(!rawNames.contains(rawField));rawNames.insert(rawField);
+            if(const auto* mask=mdb_col_get_prop(column,"InputMask"))
+                originalMasks.insert(rawField,QString::fromUtf8(mask));
+        }
+        assert(rawNames.size()==t.value("fields").toArray().size());
         const auto types=sqliteColumnTypes(db,name);const auto defaults=nativeTableLiteralDefaults(db,name);
         QStringList columns;for(const auto& fitem:t.value("fields").toArray())columns.append(fitem.toObject().value("name").toString());
         // Capture the declared metadata independently of a current row,
@@ -299,6 +321,23 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
             };
             checkedBoolean("Required");++requiredCount;
             if(type==10||type==12){checkedBoolean("AllowZeroLength");++zeroCount;}
+            assert(rawNames.contains(fieldName));
+            const auto maskName=VbaValue::string("InputMask");
+            if(originalMasks.contains(fieldName)) {
+                ++observedMasks;
+                for(const auto& owner:{field,held,independent}) {
+                    auto mask=owner->member("Properties",{maskName}).object;
+                    assert(mask->member("Name",{}).asText()=="InputMask");
+                    assert(mask->scalarValue().asText()==originalMasks.value(fieldName).toStdString());
+                    int denied=0;try{mask->assign("Value",VbaValue::string("000"));}catch(const VbaRuntimeError& error){denied=error.number;}assert(denied==383);
+                    denied=0;try{(void)mask->member("Type",{});}catch(const VbaRuntimeError& error){denied=error.number;}assert(denied==3251);
+                }
+            } else {
+                ++absentMasks;
+                for(const auto& owner:{field,held,independent}) {
+                    int missing=0;try{(void)owner->member("Properties",{maskName});}catch(const VbaRuntimeError& error){missing=error.number;}assert(missing==3270);
+                }
+            }
             const auto inventoryFields=f.value("properties").toObject();
             for(auto it=accessFieldPresentationNames().cbegin();it!=accessFieldPresentationNames().cend();++it) {
                 const auto p=inventoryFields.value(it.value()).toObject();
@@ -334,6 +373,8 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     std::cout<<"Original table defaults: source="<<(kassa?"Kassa":"Keks")<<"; tables="<<tables<<"; fields="<<fields<<"; explicit="<<explicitDefaults<<"; empty="<<empty<<"; empty-unavailable="<<unavailableEmpty<<"; implicit-boolean="<<implicitBoolean<<"\n";
     std::cout<<"Original form snapshot field metadata: source="<<(kassa?"Kassa":"Keks")<<"; verified fields="<<fields<<"; unsupported validation refused\n";
     assert(requiredCount==fields&&zeroCount==(kassa?60:3));
+    assert(observedMasks==(kassa?1:0)&&absentMasks==fields-observedMasks);
+    std::cout<<"Original physical Jet4 InputMask: source="<<(kassa?"Kassa":"Keks")<<"; present="<<observedMasks<<"; absent="<<absentMasks<<"\n";
     assert(presentationCounts.value("displaycontrol")==(kassa?189:7)&&presentationCounts.value("decimalplaces")==(kassa?161:4));
     for(const auto& key:{QString("rowsourcetype"),QString("rowsource"),QString("boundcolumn"),QString("columncount"),QString("columnheads"),QString("limittolist")})
         assert(presentationCounts.value(key)==(kassa?14:2));
@@ -436,6 +477,50 @@ void testOriginalTableDefaultsOnly(const QString& mdb) {
         bool rejected=false;try{importAccessTable(db,mdb,"TamperedLookup",lookupSchema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);}
         catch(const std::exception& error){rejected=QString::fromUtf8(error.what()).contains("Jet4-Feldanzeige-Quellnachweis widerspricht");}
         assert(rejected&&!db.tables().contains("TamperedLookup"));
+        // Forging a physically absent InputMask on the real source must
+        // fail, even if the caller supplies the new proof flag.
+        auto maskSchema=parseMdbSchema(AccessCatalog(mdb).tableSchema(sourceTable));
+        auto maskRoot=QJsonDocument::fromJson(maskSchema.sourceIndexMetadata).object();
+        auto maskFields=maskRoot.value("field_properties").toArray();bool maskChanged=false;
+        for(int i=0;i<maskFields.size();++i) {
+            auto entry=maskFields[i].toObject();
+            if(entry.value("name")=="Einheit") {
+                auto p=entry.value("presentation").toObject();
+                assert(entry.value("input_mask_proven")==true&&!p.contains("inputmask"));
+                p.insert("inputmask","000");entry.insert("presentation",p);maskFields[i]=entry;maskChanged=true;
+            }
+        }
+        assert(maskChanged);maskRoot.insert("field_properties",maskFields);maskSchema.sourceIndexMetadata=QJsonDocument(maskRoot).toJson(QJsonDocument::Compact);
+        rejected=false;try{importAccessTable(db,mdb,"TamperedMask",maskSchema,rows,AccessBinaryEncoding::MdbToolsHex,AccessFloatingSource::NativeMdbBits);}
+        catch(const std::exception& error){rejected=QString::fromUtf8(error.what()).contains("Jet4-Feldanzeige-Quellnachweis widerspricht");}
+        assert(rejected&&!db.tables().contains("TamperedMask"));
+        // An older native file cannot prove that a mask was absent.
+        QSqlQuery metadata(db);
+        assert(metadata.prepare("SELECT definition FROM _la_table_schema WHERE table_name=?"));metadata.addBindValue(sourceTable);assert(metadata.exec()&&metadata.next());
+        const auto initial=QJsonDocument::fromJson(metadata.value(0).toByteArray()).array();assert(!metadata.next());metadata.finish();
+        for(bool forged:{false,true}) {
+            auto legacy=initial;bool edited=false;
+            for(int i=0;i<legacy.size();++i) {
+                auto entry=legacy[i].toObject();
+                if(entry.value("name")!="Einheit")continue;
+                assert(entry.value("source_input_mask_proven")==true);entry.remove("source_input_mask_proven");
+                if(forged) {
+                    auto p=entry.value("source_presentation").toObject();p.insert("inputmask","000");entry.insert("source_presentation",p);
+                }
+                legacy[i]=entry;edited=true;
+            }
+            assert(edited&&db.transaction());assert(metadata.prepare("UPDATE _la_table_schema SET definition=? WHERE table_name=?"));
+            metadata.addBindValue(QJsonDocument(legacy).toJson(QJsonDocument::Compact));metadata.addBindValue(sourceTable);
+            assert(metadata.exec()&&metadata.numRowsAffected()==1);metadata.finish();
+            int errorNumber=0;try {
+                auto dao=makeDaoDatabase(db);
+                auto field=dao->member("TableDefs",{VbaValue::string(sourceTable.toStdString())}).object->member("Fields",{VbaValue::string("Einheit")}).object;
+                // Other known properties remain available for an old file.
+                if(!forged)assert(field->member("Name",{}).asText()=="Einheit");
+                (void)field->member("Properties",{VbaValue::string("InputMask")});
+            }catch(const VbaRuntimeError& error){errorNumber=error.number;}
+            assert(errorNumber==3251&&db.rollback());
+        }
         verifyOriginalRecipeLookup(db);
 
     }
