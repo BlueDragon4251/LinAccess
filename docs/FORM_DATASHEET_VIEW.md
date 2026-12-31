@@ -678,9 +678,9 @@ The native designer refuses unsupported editable continuous definitions
 with writable non-Text fields, additional controls, bound lookups, input
 masks, or authored events/code instead of saving a form that cannot open
 in this lane. Read-only continuous layouts and existing other form modes
-remain distinct. Record insertion/deletion, eventful controls, linked subforms and exact
-Windows visual/keyboard parity remain outside this lane. The supported
-numeric/date editing extension is described below. Tests use actual typing,
+remain distinct. Record deletion, eventful controls, linked subforms and exact Windows
+visual/keyboard parity remain outside this lane. The supported typed
+editing and new-record extensions are described below. Tests use actual typing,
 Tab focus (without a record save), mouse record navigation, Escape,
 Shift+Enter, view switching and physical-table row comparisons.
 
@@ -700,4 +700,29 @@ navigation, Shift+Enter, Escape and independent physical reads. The
 plain-text regression also exercises a rejected record update and
 navigation attempt before correcting the same row. Writable Double,
 Single, exact Decimal, complex input masks in continuous detail,
-new records and multi-row edit operations are not part of this lane.
+and multi-row edit operations are not part of the existing-record lane.
+New records use the separate insertion path below.
+
+### New records and independent edit/add permissions
+
+A supported direct-table continuous form now includes a single new-record
+slot at the end when AllowAdditions is enabled. The record selector shows
+an asterisk for that position; selecting it uses the form's actual
+new-record state, bound controls, table defaults and AutoNumber handling.
+Leaving an untouched new slot or undoing its draft does not insert a
+physical row. Shift+Enter uses the existing checked record save, and the
+saved row becomes an ordinary record with a fresh new slot available.
+
+AllowEdits and AllowAdditions are separate: an add-only continuous form
+keeps all existing bound widgets read-only while allowing the new slot
+to be edited. After saving, the new physical row becomes read-only.
+Changing AllowAdditions on an existing row updates the new-slot
+membership without changing that record. Tests exercise mouse selection,
+actual typed input, default values (including an omitted field), generated
+identity, Undo, an initially empty table, and independent physical reads.
+DataEntry mode, deletion, eventful/linked forms and exact Windows
+rendering remain separate scopes.
+
+References: [Access 2003 AllowAdditions](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223265(v=office.11)),
+[NewRecord](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa172942(v=office.11)),
+[AllowEdits](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223291(v=office.11)).

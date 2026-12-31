@@ -890,7 +890,7 @@ void testNativeEditableContinuousExistingRows() {
     assert(query.exec("CREATE TABLE UnsupportedNumericRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Amount REAL)"));query.finish();
     const QJsonObject unsupported{{"table","UnsupportedNumericRows"},{"fields",QJsonArray{"ID","Amount"}},{"caption","Unsupported writable numeric"},{"form_options",options.definition()}};
     int rejected=0;try{(void)nativeStoredForm("Numeric continuous",unsupported,db);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
-    auto adding=options;adding.additions=true;rejected=0;try{validateNativeFormOptions(adding,true,NativeSourceView{});}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+    auto deleting=options;deleting.deletions=true;rejected=0;try{validateNativeFormOptions(deleting,true,NativeSourceView{});}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
     (void)nativeStoredForm(name,definition,db);
     (void)storeNativeDesign(db,"form",name,definition,std::nullopt);
     QMainWindow parent;parent.show();
@@ -1048,6 +1048,106 @@ void testNativeTypedContinuousExistingRows() {
     edit(stamp,QString());QTest::keyClick(stamp,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
     const auto nulled=physical(2);assert(!preview->hasUnsavedChanges()&&nulled[0]==second[0]&&nulled[1]==second[1]&&nulled[2]==second[2]&&nulled[3].isNull()&&nulled[4].isNull()&&nulled[5]==second[5]&&physical(1)==saved);
     assert(preview->close());QLocale::setDefault(oldLocale);
+}
+
+void testNativeAddableContinuousRows() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-addable-continuous");
+    db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE AddRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT NOT NULL DEFAULT 'default note', Qty INTEGER4 DEFAULT 5, HiddenNote TEXT DEFAULT 'hidden')"));
+    assert(query.exec("INSERT INTO AddRows(Note,Qty,HiddenNote) VALUES('one',2,'original')"));
+    assert(query.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));
+    query.finish();
+    NativeFormOptions options{true,true,false,false};options.defaultView=1;
+    const QString name="Addable continuous";
+    const QJsonObject definition{{"table","AddRows"},{"fields",QJsonArray{"ID","Note","Qty"}},{"caption","Add records"},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,definition,db);
+    (void)storeNativeDesign(db,"form",name,definition,std::nullopt);
+    QMainWindow parent;parent.show();
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    auto preview=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db,&parent);
+    assert(preview);preview->resize(900,650);QApplication::setActiveWindow(preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(*preview);
+    auto* list=preview->findChild<QListView*>("access-form-continuous");
+    auto* note=preview->findChild<QLineEdit*>("access-control-Note");
+    auto* qty=preview->findChild<QLineEdit*>("access-control-Qty");
+    auto* id=preview->findChild<QLineEdit*>("access-control-ID");
+    assert(list&&note&&qty&&id&&list->isVisible()&&list->model()->rowCount()==2&&list->model()->headerData(1,Qt::Vertical).toString()=="*");
+    const auto count=[&]{assert(query.exec("SELECT count(*) FROM AddRows")&&query.next());const auto value=query.value(0).toInt();query.finish();return value;};
+    assert(root->member("CurrentRecord",{}).asNumber()==1&&!root->member("NewRecord",{}).truthy()&&count()==1&&note->text()=="one");
+    root->assign("AllowAdditions",VbaValue::logical(false));QApplication::processEvents();
+    assert(list->isVisible()&&list->model()->rowCount()==1&&root->member("CurrentRecord",{}).asNumber()==1&&!note->isReadOnly());
+    root->assign("AllowAdditions",VbaValue::logical(true));QApplication::processEvents();
+    assert(list->model()->rowCount()==2&&list->model()->headerData(1,Qt::Vertical).toString()=="*");
+    const auto clickRow=[&](int row){
+        const auto current=list->visualRect(list->currentIndex()),target=list->visualRect(list->model()->index(row,0));
+        const auto point=note->geometry().center()+target.topLeft()-current.topLeft();
+        assert(target.isValid()&&list->viewport()->rect().contains(point));
+        QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point);QApplication::processEvents();
+    };
+    clickRow(1);
+    assert(root->member("CurrentRecord",{}).asNumber()==2&&root->member("NewRecord",{}).truthy()&&!preview->hasUnsavedChanges()&&count()==1);
+    assert(note->text()=="default note"&&root->item("Qty").asNumber()==5&&root->item("ID").kind==VbaValue::Kind::Null&&id->isReadOnly()&&note->parentWidget()==list->viewport());
+    clickRow(0);assert(root->member("CurrentRecord",{}).asNumber()==1&&!root->member("NewRecord",{}).truthy()&&count()==1&&note->text()=="one");
+    clickRow(1);assert(root->member("NewRecord",{}).truthy()&&QApplication::focusWidget()==note);
+    note->selectAll();QTest::keyClicks(note,"new record");QApplication::processEvents();
+    assert(preview->hasUnsavedChanges()&&count()==1&&root->member("NewRecord",{}).truthy());
+    QTest::keyClick(note,Qt::Key_Tab);QApplication::processEvents();assert(QApplication::focusWidget()==qty);
+    qty->selectAll();QTest::keyClicks(qty,"42");QApplication::processEvents();
+    QTest::keyClick(qty,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(!preview->hasUnsavedChanges()&&!root->member("NewRecord",{}).truthy()&&root->member("CurrentRecord",{}).asNumber()==2&&root->item("ID").asNumber()==2&&count()==2&&list->model()->rowCount()==3&&list->model()->headerData(2,Qt::Vertical).toString()=="*");
+    assert(query.exec("SELECT ID,Note,Qty,HiddenNote FROM AddRows ORDER BY ID")&&query.next()&&query.value(0).toInt()==1&&query.value(1).toString()=="one"&&query.value(2).toInt()==2&&query.value(3).toString()=="original"&&query.next()&&query.value(0).toInt()==2&&query.value(1).toString()=="new record"&&query.value(2).toInt()==42&&query.value(3).toString()=="hidden"&&!query.next());query.finish();
+    // A second new-row draft can be undone without manufacturing a row.
+    clickRow(2);
+    assert(root->member("NewRecord",{}).truthy()&&note->text()=="default note"&&root->item("Qty").asNumber()==5&&count()==2);
+    note->selectAll();QTest::keyClicks(note,"abandon");QApplication::processEvents();
+    assert(preview->hasUnsavedChanges()&&count()==2);
+    root->member("Undo",{});QApplication::processEvents();
+    assert(!preview->hasUnsavedChanges()&&root->member("NewRecord",{}).truthy()&&note->text()=="default note"&&root->item("Qty").asNumber()==5&&count()==2&&list->model()->rowCount()==3);
+    assert(preview->close()&&count()==2);
+    // AllowEdits and AllowAdditions are independent. In an add-only
+    // continuous form the existing row widgets are truly read-only.
+    auto addOnly=options;addOnly.edits=false;
+    const QString addOnlyName="Add-only continuous";
+    auto addOnlyDefinition=definition;addOnlyDefinition.insert("form_options",addOnly.definition());
+    (void)nativeStoredForm(addOnlyName,addOnlyDefinition,db);(void)storeNativeDesign(db,"form",addOnlyName,addOnlyDefinition,std::nullopt);
+    const auto addOnlyStored=loadNativeStoredForm(db,addOnlyName);assert(addOnlyStored);
+    auto addOnlyPreview=AccessFormPreview::showDocument(AccessDocumentKind::Form,addOnlyStored->name,addOnlyStored->layout,addOnlyStored->code,db,&parent);
+    assert(addOnlyPreview);addOnlyPreview->resize(900,690);QApplication::setActiveWindow(addOnlyPreview);QApplication::processEvents();
+    auto addOnlyRoot=makePreviewFormObject(*addOnlyPreview);
+    auto* addOnlyList=addOnlyPreview->findChild<QListView*>("access-form-continuous");
+    auto* addOnlyNote=addOnlyPreview->findChild<QLineEdit*>("access-control-Note");
+    assert(addOnlyList&&addOnlyNote&&addOnlyList->isVisible()&&addOnlyList->model()->rowCount()==3&&addOnlyNote->isReadOnly()&&addOnlyNote->text()=="one");
+    QTest::mouseClick(addOnlyNote,Qt::LeftButton);addOnlyNote->selectAll();QTest::keyClicks(addOnlyNote,"blocked");QApplication::processEvents();
+    assert(!addOnlyPreview->hasUnsavedChanges()&&addOnlyNote->text()=="one"&&count()==2);
+    const auto existing=addOnlyList->visualRect(addOnlyList->currentIndex()),fresh=addOnlyList->visualRect(addOnlyList->model()->index(2,0));
+    const auto point=addOnlyNote->geometry().center()+fresh.topLeft()-existing.topLeft();assert(addOnlyList->viewport()->rect().contains(point));
+    QTest::mouseClick(addOnlyList->viewport(),Qt::LeftButton,Qt::NoModifier,point);QApplication::processEvents();
+    assert(addOnlyRoot->member("NewRecord",{}).truthy()&&!addOnlyNote->isReadOnly()&&addOnlyNote->text()=="default note"&&count()==2);
+    addOnlyNote->selectAll();QTest::keyClicks(addOnlyNote,"add only");QApplication::processEvents();
+    QTest::keyClick(addOnlyNote,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(count()==3&&!addOnlyPreview->hasUnsavedChanges()&&!addOnlyRoot->member("NewRecord",{}).truthy()&&addOnlyNote->isReadOnly()&&addOnlyNote->text()=="add only");
+    assert(query.exec("SELECT Note,Qty,HiddenNote FROM AddRows WHERE ID=3")&&query.next()&&query.value(0).toString()=="add only"&&query.value(1).toInt()==5&&query.value(2).toString()=="hidden"&&!query.next());query.finish();
+    assert(addOnlyPreview->close());
+    assert(query.exec("CREATE TABLE EmptyAddRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT NOT NULL DEFAULT 'empty default', Qty INTEGER4 DEFAULT 8, HiddenNote TEXT DEFAULT 'empty hidden')"));query.finish();
+    const QString emptyName="Empty add-only continuous";
+    auto emptyDefinition=addOnlyDefinition;emptyDefinition.insert("table","EmptyAddRows");
+    (void)nativeStoredForm(emptyName,emptyDefinition,db);(void)storeNativeDesign(db,"form",emptyName,emptyDefinition,std::nullopt);
+    const auto emptyStored=loadNativeStoredForm(db,emptyName);assert(emptyStored);
+    auto emptyPreview=AccessFormPreview::showDocument(AccessDocumentKind::Form,emptyStored->name,emptyStored->layout,emptyStored->code,db,&parent);
+    assert(emptyPreview);emptyPreview->show();QApplication::setActiveWindow(emptyPreview);QApplication::processEvents();
+    auto emptyRoot=makePreviewFormObject(*emptyPreview);
+    auto* emptyList=emptyPreview->findChild<QListView*>("access-form-continuous");
+    auto* emptyNote=emptyPreview->findChild<QLineEdit*>("access-control-Note");
+    assert(emptyList&&emptyNote&&emptyList->isVisible()&&emptyList->model()->rowCount()==1&&emptyRoot->member("CurrentRecord",{}).asNumber()==1&&emptyRoot->member("NewRecord",{}).truthy()&&!emptyPreview->hasUnsavedChanges()&&!emptyNote->isReadOnly()&&emptyNote->text()=="empty default"&&emptyRoot->item("Qty").asNumber()==8);
+    assert(query.exec("SELECT count(*) FROM EmptyAddRows")&&query.next()&&query.value(0).toInt()==0);query.finish();
+    QTest::mouseClick(emptyNote,Qt::LeftButton);emptyNote->selectAll();QTest::keyClicks(emptyNote,"first actual row");QApplication::processEvents();
+    assert(emptyPreview->hasUnsavedChanges());QTest::keyClick(emptyNote,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(!emptyPreview->hasUnsavedChanges()&&!emptyRoot->member("NewRecord",{}).truthy()&&emptyList->model()->rowCount()==2&&emptyNote->isReadOnly());
+    assert(query.exec("SELECT ID,Note,Qty,HiddenNote FROM EmptyAddRows")&&query.next()&&query.value(0).toInt()==1&&query.value(1).toString()=="first actual row"&&query.value(2).toInt()==8&&query.value(3).toString()=="empty hidden"&&!query.next());query.finish();
+    assert(emptyPreview->close());
 }
 
 void testNativeReadOnlyFormDatasheet() {
@@ -2309,6 +2409,7 @@ void testFormObjects() {
     testNativeContinuousStaticBands();
     testNativeEditableContinuousExistingRows();
     testNativeTypedContinuousExistingRows();
+    testNativeAddableContinuousRows();
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
     testNativeEditableFormDatasheet();

@@ -535,12 +535,12 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto formats=definition.value("field_formats").toObject();
     const auto boundOptions=nativeBoundFieldOptions(definition.value("field_options"),names);
     const auto lookups=nativeBoundFieldLookups(definition.value("field_lookups"),names,database,table);
-    if(options.defaultView==1&&options.recordsetType==0&&options.edits) {
+    if(options.defaultView==1&&options.recordsetType==0&&(options.edits||options.additions)) {
         // Do not save an authored definition that the initial editable
         // continuous lane cannot actually represent. Imported designs
         // remain unmodified and have an explicit unsupported fallback.
         if(timerInterval>0||!code.trimmed().isEmpty()||!definition.value("controls").toArray().isEmpty()||!lookups.isEmpty())
-            throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare benötigen derzeit einfache gebundene Textfelder ohne zusätzliche Steuerelemente oder Ereignisse.");
+            throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare benötigen derzeit einfache gebundene Felder ohne zusätzliche Steuerelemente oder Ereignisse.");
         for(auto it=formEvents.cbegin();it!=formEvents.cend();++it)if(!it.value().isEmpty())
             throw VbaRuntimeError(3251,"Formularereignisse sind in bearbeitbaren Endlosformularen noch nicht unterstützt.");
         for(auto it=fieldEvents.cbegin();it!=fieldEvents.cend();++it)for(auto event=it.value().cbegin();event!=it.value().cend();++event)if(!event.value().isEmpty())

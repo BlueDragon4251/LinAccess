@@ -2626,7 +2626,7 @@ public:
             if(scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null form entry policy");
             const auto enabled=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
             if(key=="dataentry") preview.setDataEntryState(enabled); else preview.setAdditionPolicy(enabled);
-            preview.refreshFormDatasheet();return;
+            preview.refreshFormDatasheet();preview.refreshContinuousForm();return;
         }
         if (key=="allowdeletions") {
             if (preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"AllowDeletions requires a form");
