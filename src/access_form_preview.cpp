@@ -79,6 +79,7 @@
 #include <QCloseEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QRubberBand>
 #include <QTimer>
 #include <QEventLoop>
 #include <QScopedValueRollback>
@@ -4022,6 +4023,7 @@ void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
     grid->horizontalHeader()->setMinimumSectionSize(0);
     grid->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
     grid->verticalHeader()->setSectionsClickable(true);
+    grid->verticalHeader()->viewport()->setMouseTracking(true);
     // Capture row-selector clicks before Qt's default row selection.
     // The form, not the table widget, owns the active record.
     grid->viewport()->setObjectName("access-form-datasheet-viewport");
@@ -4075,7 +4077,14 @@ void AccessFormPreview::refreshFormDatasheet() {
     auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());if(!model)return;
     auto* scroll=findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
     const QSignalBlocker selection(grid->selectionModel());
+    const auto cancelRowGesture=[&] {
+        auto* selector=grid->verticalHeader()->viewport();
+        selector->setProperty("la_form_row_gesture",QVariant{});
+        selector->unsetCursor();
+        if(auto* guide=grid->viewport()->findChild<QRubberBand*>("access-form-row-height-guide",Qt::FindDirectChildrenOnly))guide->hide();
+    };
     const auto fallback=[&] {
+        cancelRowGesture();
         grid->setProperty("la_form_header_serial",grid->property("la_form_header_serial").toULongLong()+1);grid->setProperty("la_form_pending_gesture",QVariant{});grid->horizontalHeader()->viewport()->setProperty("la_form_header_gesture",QVariant{});
         grid->horizontalHeader()->setSectionsMovable(false);grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         setProperty("la_form_datasheet_active",false);setProperty("la_form_datasheet_editable",false);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->hide();model->replace({},{});
@@ -4139,6 +4148,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     grid->setEditTriggers(editableTable?QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed:QAbstractItemView::NoEditTriggers);
     setProperty("la_form_datasheet_editable",editableTable);
     if(changed) {
+        cancelRowGesture();
         grid->setProperty("la_form_header_serial",grid->property("la_form_header_serial").toULongLong()+1);
         grid->setProperty("la_form_pending_gesture",QVariant{});grid->horizontalHeader()->viewport()->setProperty("la_form_header_gesture",QVariant{});
         auto* header=grid->horizontalHeader();
@@ -7711,6 +7721,81 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
         // Grid focus isn't a bound control GotFocus. Handle only the
         // record-selector/record command path here; the delegate retains
         // its ordinary cell editing and keyboard behavior.
+        if(watched==grid->verticalHeader()->viewport()) {
+            auto* header=grid->verticalHeader();auto* selector=header->viewport();
+            const auto gesture=selector->property("la_form_row_gesture").toMap();
+            auto* guide=grid->viewport()->findChild<QRubberBand*>("access-form-row-height-guide",Qt::FindDirectChildrenOnly);
+            const auto cancel=[&] {selector->setProperty("la_form_row_gesture",QVariant{});selector->unsetCursor();if(guide)guide->hide();};
+            const auto handleAt=[&](const QPoint& point) {
+                const int y=point.y(),row=header->logicalIndexAt(point);
+                if(row<0)return -1;
+                const int top=header->sectionViewportPosition(row),bottom=top+header->sectionSize(row);
+                const int margin=qMax(2,header->style()->pixelMetric(QStyle::PM_HeaderGripMargin,nullptr,header));
+                if(std::abs(y-bottom)<=margin)return row;
+                if(row>0&&std::abs(y-top)<=margin)return row-1;
+                return -1;
+            };
+            const auto valid=[&] {
+                return !gesture.isEmpty()&&canChangeFormDatasheetPresentation()&&
+                    grid->property("la_form_header_serial").toULongLong()==gesture.value("serial").toULongLong()&&
+                    currentRecordIndex_==gesture.value("record").toInt()&&
+                    header->defaultSectionSize()==gesture.value("height").toInt()&&
+                    header->offset()==gesture.value("offset").toInt()&&
+                    layout_.datasheetRowHeight.value_or(-1)==gesture.value("property").toInt();
+            };
+            if(event->type()==QEvent::Hide||event->type()==QEvent::UngrabMouse)cancel();
+            else if(event->type()==QEvent::Leave&&gesture.isEmpty())selector->unsetCursor();
+            else if(event->type()==QEvent::MouseButtonPress||event->type()==QEvent::MouseButtonDblClick) {
+                const auto* mouse=static_cast<QMouseEvent*>(event);
+                if(mouse->button()==Qt::LeftButton) {
+                    const int row=handleAt(mouse->position().toPoint());
+                    if(!gesture.isEmpty())cancel();
+                    if(row>=0&&property("la_form_datasheet_active").toBool()) {
+                        // A resize grip is not a record-selector click.
+                        // Preserve the draft and active record even if the
+                        // resize operation cannot proceed.
+                        if(event->type()==QEvent::MouseButtonPress&&canChangeFormDatasheetPresentation()&&
+                           header->sectionSize(row)==header->defaultSectionSize()) {
+                            const int y=mouse->position().toPoint().y();
+                            selector->setProperty("la_form_row_gesture",QVariantMap{
+                                {"start",y},{"height",header->defaultSectionSize()},{"record",currentRecordIndex_},
+                                {"offset",header->offset()},{"property",layout_.datasheetRowHeight.value_or(-1)},
+                                {"serial",grid->property("la_form_header_serial")}});
+                            selector->setCursor(Qt::SizeVerCursor);
+                        }
+                        event->accept();return true;
+                    }
+                }
+            } else if(event->type()==QEvent::MouseMove) {
+                const auto* mouse=static_cast<QMouseEvent*>(event);
+                const int y=mouse->position().toPoint().y();
+                if(!gesture.isEmpty()) {
+                    if(!mouse->buttons().testFlag(Qt::LeftButton)||!valid()){cancel();event->accept();return true;}
+                    // Display a guide while dragging. No individual row
+                    // is resized: Access RowHeight affects every row.
+                    if(!guide){guide=new QRubberBand(QRubberBand::Line,grid->viewport());guide->setObjectName("access-form-row-height-guide");guide->setAttribute(Qt::WA_TransparentForMouseEvents);}
+                    const int mapped=grid->viewport()->mapFromGlobal(selector->mapToGlobal(QPoint(0,y))).y();
+                    guide->setGeometry(0,qBound(0,mapped,qMax(0,grid->viewport()->height()-2)),grid->viewport()->width(),2);
+                    guide->show();guide->raise();event->accept();return true;
+                }
+                if(handleAt(mouse->position().toPoint())>=0&&canChangeFormDatasheetPresentation())selector->setCursor(Qt::SizeVerCursor);
+                else selector->unsetCursor();
+            } else if(event->type()==QEvent::MouseButtonRelease&&!gesture.isEmpty()) {
+                const auto* mouse=static_cast<QMouseEvent*>(event);
+                if(mouse->button()==Qt::LeftButton) {
+                    const bool permitted=valid();cancel();
+                    if(permitted) {
+                        const int delta=mouse->position().toPoint().y()-gesture.value("start").toInt();
+                        const int size=gesture.value("height").toInt()+delta;
+                        if(delta!=0)try {
+                            if(size<1||size>32767/15)throw linaccess::VbaRuntimeError(6,"Dragged row height exceeds Integer twips");
+                            setFormDatasheetRowHeight(linaccess::VbaValue::integer(static_cast<std::int16_t>(size*15)));
+                        }catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Zeilenhöhe nicht geändert ("+QString::number(error.number)+").");}
+                    }
+                    event->accept();return true;
+                }
+            }
+        }
         if(property("la_form_datasheet_active").toBool()) {
             if(watched==grid->verticalHeader()->viewport()&&event->type()==QEvent::MouseButtonPress) {
                 const auto* mouse=static_cast<QMouseEvent*>(event);

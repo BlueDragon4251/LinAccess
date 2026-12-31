@@ -535,7 +535,20 @@ prevent unproven relative reordering. The underlying document
 definition is not changed.
 
 The native GUI test exercises actual mouse drag, auto-fit and column
-reorder against the form's current data grid. Direct row-selector
-height dragging, Windows visual measurement equivalence, arbitrary
-datasheet controls and persistence of these runtime format changes
-remain separate acceptance work.
+reorder against the form's current data grid. Windows visual measurement
+equivalence, arbitrary datasheet controls and persistence of runtime
+format changes remain separate acceptance work.
+
+## Direct row-selector height gesture
+
+The Access 2003 RowHeight reference above describes dragging the lower
+border of a record selector to adjust every row. The native form
+datasheet distinguishes that grip from ordinary record selection.
+A drag shows a temporary guide and commits the same checked uniform
+RowHeight operation as the Format menu, with no individual row override.
+It preserves the active record and clean record buffer; a dirty record
+cannot be saved or navigated by grabbing a resize grip. Model changes,
+scroll changes or an intervening height change invalidate the gesture.
+The native GUI test verifies all existing rows and the new-record row,
+default height restoration, regular selector navigation and the dirty
+record boundary.

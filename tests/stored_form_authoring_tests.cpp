@@ -690,6 +690,48 @@ End
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });heightAction->trigger();
         assert(root->member("RowHeight",{}).asNumber()==720&&grid->verticalHeader()->defaultSectionSize()==48);
+        // Drag the lower edge of a different record selector. RowHeight
+        // changes all rows, including the new-record row, without selecting
+        // that record or leaving a per-row Qt override.
+        auto* rowHeader=grid->verticalHeader();auto* rowSelector=rowHeader->viewport();
+        grid->scrollTo(grid->model()->index(0,0),QAbstractItemView::EnsureVisible);QApplication::processEvents();
+        const QPoint rowGrip(rowSelector->width()/2,rowHeader->sectionViewportPosition(0)+rowHeader->sectionSize(0)-1);
+        const QPoint taller=rowGrip+QPoint(0,20);
+        assert(rowSelector->rect().contains(rowGrip)&&rowSelector->rect().contains(taller));
+        QTest::mousePress(rowSelector,Qt::LeftButton,Qt::NoModifier,rowGrip);
+        QTest::mouseMove(rowSelector,taller,10);
+        auto* guide=grid->viewport()->findChild<QWidget*>("access-form-row-height-guide");assert(guide&&guide->isVisible());
+        QTest::mouseRelease(rowSelector,Qt::LeftButton,Qt::NoModifier,taller);QApplication::processEvents();
+        assert(guide->isHidden());
+        assert(root->member("RowHeight",{}).asNumber()==1020&&rowHeader->defaultSectionSize()==68);
+        for(int row=0;row<grid->model()->rowCount();++row)assert(grid->rowHeight(row)==68);
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&!form->hasUnsavedChanges());
+        // Ordinary selector clicks remain record selection, not formatting.
+        const QPoint selectorCenter(rowSelector->width()/2,rowHeader->sectionViewportPosition(0)+grid->rowHeight(0)/2);
+        QTest::mouseClick(rowSelector,Qt::LeftButton,Qt::NoModifier,selectorCenter);QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==1&&root->member("RowHeight",{}).asNumber()==1020);
+        grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==2);
+        root->assign("RowHeight",VbaValue::logical(true));
+        for(int row=0;row<grid->model()->rowCount();++row)assert(grid->rowHeight(row)==standardRowHeight);
+        assert(root->member("RowHeight",{}).asNumber()==-1);
+        // An intervening VBA height change invalidates an in-flight drag.
+        const QPoint staleGrip(rowSelector->width()/2,rowHeader->sectionViewportPosition(0)+rowHeader->sectionSize(0)-1);
+        QTest::mousePress(rowSelector,Qt::LeftButton,Qt::NoModifier,staleGrip);
+        root->assign("RowHeight",VbaValue::integer(600));
+        QTest::mouseRelease(rowSelector,Qt::LeftButton,Qt::NoModifier,staleGrip+QPoint(0,12));QApplication::processEvents();
+        assert(root->member("RowHeight",{}).asNumber()==600&&rowHeader->defaultSectionSize()==40);
+        root->assign("RowHeight",VbaValue::logical(true));
+        // A dirty record cannot be saved or navigated by grabbing the
+        // resize border of a different record.
+        assert(grid->model()->setData(grid->model()->index(1,1),QString("unsaved row drag"),Qt::EditRole)&&form->hasUnsavedChanges());
+        const QPoint dirtyGrip(rowSelector->width()/2,rowHeader->sectionViewportPosition(0)+rowHeader->sectionSize(0)-1);
+        QTest::mousePress(rowSelector,Qt::LeftButton,Qt::NoModifier,dirtyGrip);
+        QTest::mouseMove(rowSelector,dirtyGrip+QPoint(0,12),10);
+        QTest::mouseRelease(rowSelector,Qt::LeftButton,Qt::NoModifier,dirtyGrip+QPoint(0,12));QApplication::processEvents();
+        assert(form->hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==2&&root->member("RowHeight",{}).asNumber()==-1);
+        assert(sql.exec("SELECT Note FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="second");sql.finish();
+        root->member("Undo",{});assert(!form->hasUnsavedChanges());
         updateFormat();hideAction->trigger();assert(note->member("ColumnHidden",{}).truthy()&&grid->model()->columnCount()==2);
         updateFormat();assert(unhideAction->isEnabled());
         QTimer::singleShot(0,&window,[]{
