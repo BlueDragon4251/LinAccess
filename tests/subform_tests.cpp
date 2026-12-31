@@ -26,6 +26,8 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <QStyleOptionComboBox>
+#include "native_combo_popup_test.hpp"
 namespace {
 void testNativeDomainLookup() {
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-domain-lookup"); db.setDatabaseName(":memory:"); assert(db.open());
@@ -472,11 +474,70 @@ void testContinuousLinkedWriteChild() {
 }
 
 
+void testContinuousLinkedComboChild() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","continuous-linked-combo");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE ComboMasters(ID INTEGER PRIMARY KEY AUTOINCREMENT, Label TEXT)"));
+    assert(q.exec("CREATE TABLE ComboDetails(ID INTEGER PRIMARY KEY AUTOINCREMENT, OwnerID INTEGER4 NOT NULL, Choice INTEGER4, Category TEXT DEFAULT 'A', Note TEXT DEFAULT 'fresh', HiddenNote TEXT DEFAULT 'hidden')"));
+    assert(q.exec("CREATE TABLE ComboChoices(ID INTEGER4, Label TEXT)"));
+    assert(q.exec("INSERT INTO ComboMasters VALUES(1,'first'),(2,'second'),(3,'empty')"));
+    assert(q.exec("INSERT INTO ComboChoices VALUES(10,'First caption'),(20,'Second caption')"));
+    assert(q.exec("INSERT INTO ComboDetails(ID,OwnerID,Choice,Category,Note) VALUES(1,1,10,'A','A1'),(2,1,20,'B','A2'),(3,2,10,'A','B1')"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha256 TEXT NOT NULL,source_filename TEXT NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,format TEXT NOT NULL,detail TEXT NOT NULL,source_bytes BLOB,UNIQUE(source_sha256,kind,name,format))"));q.finish();
+    NativeFormOptions opt{true,true,true,false};opt.defaultView=1;
+    const QJsonObject control{{"type","ComboBox"},{"name","ChosenCaption"},{"control_source","Choice"},
+        {"row_source_type","Table/Query"},{"row_source","SELECT ID,Label FROM ComboChoices ORDER BY ID"},
+        {"column_count",2},{"bound_column",1},{"column_widths","0;1800"},{"limit_to_list",true},{"left",4200},{"top",240},{"width",3300},{"height",420}};
+    const QJsonObject valueList{{"type","ComboBox"},{"name","CategoryCaption"},{"control_source","Category"},
+        {"row_source_type","Value List"},{"row_source","A;Alpha;B;Beta"},{"column_count",2},{"bound_column",1},
+        {"column_widths","0;1800"},{"limit_to_list",false},{"left",4200},{"top",1000},{"width",3300},{"height",420}};
+    const QJsonObject def{{"table","ComboDetails"},{"fields",QJsonArray{"ID","OwnerID","Note"}},{"caption","Details"},{"controls",QJsonArray{control,valueList}},{"form_options",opt.definition()}};
+    (void)nativeStoredForm("Lookup child",def,db);(void)storeNativeDesign(db,"form","Lookup child",def,std::nullopt);
+    const QJsonArray controls{QJsonObject{{"type","Subform"},{"name","Details"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","Lookup child"},{"link_master_field","ID"},{"link_child_field","OwnerID"},{"link_edit_existing",true},{"link_add_new",true},{"link_delete_existing",true}}};
+    const auto stored=nativeStoredForm("Lookup master",QJsonObject{{"table","ComboMasters"},{"fields",QJsonArray{"ID","Label"}},{"controls",controls}},db);
+    AccessFormPreview parent(stored.name,stored.layout,stored.code,db);parent.resize(1200,900);parent.show();QApplication::setActiveWindow(&parent);QApplication::processEvents();
+    auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-Details"));assert(child&&child->hasDataSource());
+    auto root=makePreviewFormObject(parent),cr=makePreviewFormObject(*child),pick=cr->objectMember("ChosenCaption",{}).object,category=cr->objectMember("CategoryCaption",{}).object;
+    auto* list=child->findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);
+    auto* combo=child->findChild<QComboBox*>("access-control-ChosenCaption");
+    auto* categoryWidget=child->findChild<QComboBox*>("access-control-CategoryCaption");
+    auto* owner=child->findChild<QLineEdit*>("access-control-OwnerID");
+    auto* master=parent.findChild<QComboBox*>("access-record-selector",Qt::FindDirectChildrenOnly);
+    assert(list&&combo&&categoryWidget&&owner&&master&&list->isVisible()&&categoryWidget->isVisible()&&categoryWidget->parentWidget()==list->viewport()&&combo->isVisible()&&combo->parentWidget()==list->viewport()&&owner->isReadOnly()&&list->model()->rowCount()==3);
+    const auto physical=[&](int id,int owner,int key,const QString& note,const QString& categoryKey) {
+        assert(q.prepare("SELECT OwnerID,Choice,Note,HiddenNote,Category FROM ComboDetails WHERE ID=?"));q.addBindValue(id);
+        assert(q.exec()&&q.next()&&q.value(0).toInt()==owner&&q.value(1).toInt()==key&&q.value(2).toString()==note&&q.value(3).toString()=="hidden"&&q.value(4).toString()==categoryKey&&!q.next());q.finish();
+    };
+    const auto masters=[&]{assert(q.exec("SELECT ID,Label FROM ComboMasters ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="first"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="empty"&&!q.next());q.finish();};
+    const auto arrow=[&](QComboBox* widget){QStyleOptionComboBox option;option.initFrom(widget);option.rect=widget->rect();option.editable=true;
+        const auto rect=widget->style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,widget);assert(rect.isValid());return rect.center();};
+    const auto choose=[&](QComboBox* widget,int row){linaccess_test::clickContinuousComboChoice(widget,row);};
+    const auto activePopup=[&](QComboBox* widget){QTest::mouseClick(widget,Qt::LeftButton,Qt::NoModifier,arrow(widget));QApplication::processEvents();assert(widget->view()->isVisible());};
+    const auto rowRect=[&](int row){return list->visualRect(list->model()->index(row,0));};
+    const auto current=rowRect(0);const auto other=rowRect(1);const auto target=combo->mapTo(list->viewport(),arrow(combo))+other.topLeft()-current.topLeft();
+    assert(list->viewport()->rect().contains(target));QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,target);QApplication::processEvents();
+    assert(combo->view()->isVisible()&&cr->member("CurrentRecord",{}).asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==1);
+    choose(combo,0);assert(child->hasUnsavedChanges()&&pick->member("Value",{}).asNumber()==10);physical(2,1,20,"A2","B");
+    cr->member("Undo",{});QApplication::processEvents();assert(pick->member("Value",{}).asNumber()==20&&!child->hasUnsavedChanges());
+    activePopup(combo);choose(combo,0);activePopup(categoryWidget);choose(categoryWidget,0);assert(category->member("Value",{}).asText()=="A");
+    const auto selectFirst=[&]{const auto first=rowRect(0);const QPoint mark(first.left()+8,first.center().y());assert(list->viewport()->rect().contains(mark));QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,mark);QApplication::processEvents();};
+    selectFirst();assert(!child->hasUnsavedChanges()&&cr->member("CurrentRecord",{}).asNumber()==1);physical(1,1,10,"A1","A");physical(2,1,10,"A2","A");physical(3,2,10,"B1","A");masters();
+    int denied=0;try{cr->assignItem("OwnerID",VbaValue::integer(2));}catch(const VbaRuntimeError& error){denied=error.number;}assert(denied==2448);
+    master->setCurrentIndex(2);QApplication::processEvents();assert(root->member("CurrentRecord",{}).asNumber()==2&&list->model()->rowCount()==2&&combo->currentText()=="First caption"&&pick->member("Value",{}).asNumber()==10);
+    activePopup(combo);choose(combo,1);activePopup(categoryWidget);choose(categoryWidget,1);cr->assign("Dirty",VbaValue::logical(false));physical(3,2,20,"B1","B");masters();
+    master->setCurrentIndex(3);QApplication::processEvents();assert(root->member("CurrentRecord",{}).asNumber()==3&&list->model()->rowCount()==1&&cr->member("NewRecord",{}).truthy()&&cr->item("OwnerID").asNumber()==3&&pick->member("Value",{}).kind==VbaValue::Kind::Null&&category->member("Value",{}).asText()=="A");
+    activePopup(combo);choose(combo,1);activePopup(categoryWidget);choose(categoryWidget,1);cr->assign("Dirty",VbaValue::logical(false));assert(!child->hasUnsavedChanges()&&list->model()->rowCount()==2);physical(4,3,20,"fresh","B");masters();
+    physical(1,1,10,"A1","A");physical(2,1,10,"A2","A");physical(3,2,20,"B1","B");
+    assert(parent.close()&&!parent.hasUnsavedChanges());masters();
+}
+
 void testSubforms() {
     testNativeLockedLinkedSubform();
     testContinuousLinkedBrowseChild();
     testContinuousLinkedEditChild();
     testContinuousLinkedWriteChild();
+    testContinuousLinkedComboChild();
     testNativeDomainLookup();
     auto db=QSqlDatabase::addDatabase("QSQLITE","embedded-form-test"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db);

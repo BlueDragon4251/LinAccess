@@ -4461,7 +4461,6 @@ bool AccessFormPreview::canRenderContinuousForm() const {
     const bool editable=continuousFormEditableCurrent();
     // A linked child consumes its already verified rowset only: either a
     // read-only snapshot or the bounded existing-row edit path above.
-    if(linkedSubform_&&editable&&std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.type=="ComboBox";}))return false;
     if(linkedSubform_) {
         if(linkedSubform_->currentEvent)return false;
         if(linkedSubform_->editExisting) {if(!editable)return false;}
@@ -4608,7 +4607,7 @@ void AccessFormPreview::refreshContinuousForm() {
     // already need their captions. Load only proved static lookups into
     // the same actual controls used by the current record.
     if(openingFormView_==1&&layout_.defaultView==1&&dataSourceAvailable_&&
-       (layout_.recordsetType==2||(!layout_.allowEdits&&!layout_.allowAdditions)||(!linkedSubform_&&continuousFormEditableCurrent()))&&layout_.events.isEmpty()&&!closed_&&!openCancelled_) {
+       (layout_.recordsetType==2||(!layout_.allowEdits&&!layout_.allowAdditions)||continuousFormEditableCurrent())&&layout_.events.isEmpty()&&!closed_&&!openCancelled_) {
         for(const auto& control:layout_.controls)if(control.type=="ComboBox"&&control.visible&&control.displayWhen!=1) {
             auto* combo=qobject_cast<QComboBox*>(controls_.value(control.name.toCaseFolded()).data());
             if(combo&&!combo->property("la_rows_loaded").toBool()) {

@@ -36,7 +36,7 @@ if not p.is_file():
 locations = set()
 diagnostics = set()
 for line in p.read_text(errors="replace").splitlines():
-    m = re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b', line)
+    m = re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp|native_combo_popup_test[.]hpp):([0-9]+):.*(?:Assertion|assertion|assert)\b', line)
     if m:
         locations.add((m.group(1), int(m.group(2))))
     m = re.search(r"terminate called after throwing an instance of '([A-Za-z0-9_:]+)'", line)

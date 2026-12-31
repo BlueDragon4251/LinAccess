@@ -934,3 +934,23 @@ double-click timer expires or the pointer moves. Five independent
 combined runs passed with the real move/press/release sequence and
 unchanged selection, save and data assertions. The application does
 not disable or bypass this native popup guard.
+
+### Linked editable continuous lookup controls
+
+Both independently verified static physical Table/Query lookups and
+text Value Lists can now use their real ComboBox controls inside the
+existing checked editable linked continuous child. The underlying
+linked physical-table projection, parent membership, master-key field
+protection and user-selected insertion/deletion policies are unchanged.
+No lookup caption becomes a stored key, and there is no alternate child
+or parent write path.
+
+A native authored parent with three records (including an empty master)
+and a child containing both lookup types exercises actual popup choices,
+Undo, ordinary saving on child navigation, switching masters and a new
+child under the empty master. Independent reads verify the exact
+selected child keys, protected OwnerID, AutoNumber, hidden defaults and
+unchanged parent and unrelated child records. The regression retains the
+same real popup mouse sequence as the standalone form tests. No
+eventful, parameter-dependent lookup or arbitrary writable linked
+query is implied.

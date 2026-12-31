@@ -96,6 +96,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include "native_combo_popup_test.hpp"
 #include <cstdlib>
 #include <iostream>
 
@@ -218,24 +219,6 @@ void testReadOnlyContinuousLookup(QSqlDatabase db) {
 }
 
 
-// A real mouse choice moves into the popup before pressing a row.
-// Qt's QComboBox private popup deliberately suppresses opening-click
-// releases until its double-click timer expires or the pointer moves.
-// Test the actual move/press/release sequence, not an instantaneous
-// second click at a synthetic position (Qt 6.8.2 qcombobox.cpp).
-void clickContinuousComboChoice(QComboBox* combo,int row) {
-    auto* popup=qobject_cast<QTreeView*>(combo->view());assert(popup&&popup->isVisible());
-    const auto index=popup->model()->index(row,1);const auto cell=popup->visualRect(index);
-    assert(cell.isValid()&&popup->viewport()->rect().contains(cell.center())&&popup->indexAt(cell.center())==index);
-    QTest::mouseMove(popup->viewport(),QPoint(1,1));
-    QTest::mouseMove(popup->viewport(),cell.center());
-    QTest::qWait(QApplication::doubleClickInterval()+150);
-    QApplication::processEvents();
-    assert(popup->isVisible()&&popup->currentIndex().row()==row);
-    QTest::mouseClick(popup->viewport(),Qt::LeftButton,Qt::NoModifier,cell.center());
-    QApplication::processEvents();assert(!popup->isVisible());
-}
-
 void testEditableContinuousLookup(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -270,7 +253,7 @@ void testEditableContinuousLookup(QSqlDatabase db) {
             const auto rect=combo->style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,combo);
             assert(rect.isValid());return rect.center();
         };
-        const auto choose=[&](int row){clickContinuousComboChoice(combo,row);};
+        const auto choose=[&](int row){linaccess_test::clickContinuousComboChoice(combo,row);};
         const auto dropdownForRow=[&](int row){
             const int current=root->member("CurrentRecord",{}).asNumber()-1;
             const auto base=rowRect(current);const auto target=rowRect(row);assert(base.isValid()&&target.isValid());
@@ -346,7 +329,7 @@ void testContinuousValueList(QSqlDatabase db) {
             assert(arrow.isValid());QTest::mouseClick(combo,Qt::LeftButton,Qt::NoModifier,arrow.center());QApplication::processEvents();
             assert(combo->view()->isVisible());
         };
-        auto select=[&](int row){clickContinuousComboChoice(combo,row);};
+        auto select=[&](int row){linaccess_test::clickContinuousComboChoice(combo,row);};
         openPopup();select(2);
         assert(form.hasUnsavedChanges()&&pick->member("Value",{}).kind==VbaValue::Kind::Text&&pick->member("Value",{}).asText().empty()&&combo->currentText()=="Empty key");
         root->member("Undo",{});QApplication::processEvents();assert(pick->member("Value",{}).asText()=="A"&&!form.hasUnsavedChanges());
