@@ -742,6 +742,7 @@ public:
 class AccessCheckBox final:public AccessMouseButton<QCheckBox> {
 public:
     using AccessMouseButton<QCheckBox>::AccessMouseButton;
+    bool acceptsRepeatedClick(const QPoint& point) const {return hitButton(point);}
 };
 class AccessRadioButton final:public AccessMouseButton<QRadioButton> {
 public:
@@ -1070,7 +1071,9 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
                 // the formatted display string or the currently selected box.
                 const auto* box=qobject_cast<const QCheckBox*>(widget);
                 const auto storage=type.toUpper();
-                if(result.editable||!box||!QStringList{"BOOLEAN","INTEGER","INT","INTEGER1","INTEGER2","INTEGER4"}.contains(storage))return {};
+                if(!box||!QStringList{"BOOLEAN","INTEGER","INT","INTEGER1","INTEGER2","INTEGER4"}.contains(storage))return {};
+                if(result.editable&&!control.locked&&!protectedFields.contains(dataColumns[field].toCaseFolded())&&
+                   !QStringList{"BOOLEAN","INTEGER2","INTEGER4"}.contains(storage))return {};
                 for(const auto& row:rows) {
                     const auto value=row.value(field);if(value.isNull())continue;
                     bool valid=false;const auto state=value.toLongLong(&valid);
@@ -1079,12 +1082,12 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
                 part.checkbox=true;part.tripleState=control.tripleState;part.caption=box->text();
             }
             if(result.editable) {
-                if(!qobject_cast<const QLineEdit*>(widget))return {};
+                if(!part.checkbox&&!qobject_cast<const QLineEdit*>(widget))return {};
                 // Writable fields use the same checked typed TextBox
                 // conversion as the established datasheet lane. Locked
                 // and generated controls retain their native widgets.
                 const bool writable=!control.locked&&!protectedFields.contains(dataColumns[field].toCaseFolded());
-                if(writable&&!linaccess::nativeContinuousWritableField(type,control.format))return {};
+                if(writable&&!part.checkbox&&!linaccess::nativeContinuousWritableField(type,control.format))return {};
                 part.controlName=control.name;
             }
             part.column=result.columns.size();part.foreground=control.foreColor?resolve(*control.foreColor):widget->palette().color(QPalette::Text);
@@ -4384,8 +4387,8 @@ void AccessFormPreview::positionContinuousEditors() {
     if(active&&!rect.isValid())return; // Transient item layout is not a view switch.
     const QScopedValueRollback<bool> loading(loading_,true);
     for(const auto& control:layout_.controls) {
-        auto* widget=qobject_cast<QLineEdit*>(controls_.value(control.name.toCaseFolded()).data());
-        if(!widget)continue;
+        auto* widget=controls_.value(control.name.toCaseFolded()).data();
+        if(!widget||(!qobject_cast<QLineEdit*>(widget)&&!qobject_cast<QCheckBox*>(widget)))continue;
         const ContinuousFormPart* part=nullptr;
         if(active&&rect.isValid())for(const auto& item:delegate->presentation.parts)if(item.controlName==control.name){part=&item;break;}
         if(!part) {
@@ -4438,9 +4441,19 @@ void AccessFormPreview::buildContinuousForm(QHBoxLayout* body) {
         if(!property("la_form_continuous_editable").toBool())return;
         const auto origin=rowRect.topLeft()+QPoint(markerWidth,0);
         for(const auto& part:delegate->presentation.parts)if(!part.controlName.isEmpty()&&part.rectangle.translated(origin).contains(point)) {
-            auto* field=qobject_cast<QLineEdit*>(controls_.value(part.controlName.toCaseFolded()).data());
-            if(field&&field->isVisible()&&field->isEnabled()&&field->parentWidget()==list->viewport()) {
-                field->setFocus(Qt::MouseFocusReason);field->setCursorPosition(field->cursorPositionAt(field->mapFrom(list->viewport(),point)));
+            auto* widget=controls_.value(part.controlName.toCaseFolded()).data();
+            if(widget&&widget->isVisible()&&widget->isEnabled()&&widget->parentWidget()==list->viewport()) {
+                if(auto* field=qobject_cast<QLineEdit*>(widget)) {
+                    field->setFocus(Qt::MouseFocusReason);field->setCursorPosition(field->cursorPositionAt(field->mapFrom(list->viewport(),point)));
+                } else if(auto* box=dynamic_cast<AccessCheckBox*>(widget);box&&part.checkbox) {
+                    // A passive-row click first selects the actual record.
+                    // Only the real checkbox's hit area toggles its bound
+                    // control, through the ordinary signal/save pipeline.
+                    if(box->acceptsRepeatedClick(box->mapFrom(list->viewport(),point))) {
+                        box->setFocus(Qt::MouseFocusReason);
+                        if(!box->property("la_access_input_readonly").toBool())box->click();
+                    }
+                }
             }
             break;
         }

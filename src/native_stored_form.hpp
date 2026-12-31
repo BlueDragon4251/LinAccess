@@ -539,8 +539,25 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         // Do not save an authored definition that the initial editable
         // continuous lane cannot actually represent. Imported designs
         // remain unmodified and have an explicit unsupported fallback.
-        if(timerInterval>0||!code.trimmed().isEmpty()||!definition.value("controls").toArray().isEmpty()||!lookups.isEmpty())
-            throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare benötigen derzeit einfache gebundene Felder ohne zusätzliche Steuerelemente oder Ereignisse.");
+        if(timerInterval>0||!code.trimmed().isEmpty()||!lookups.isEmpty())
+            throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare benötigen einfache gebundene Felder ohne Ereignisse.");
+        const auto continuousPhysicalTypes=sqliteColumnTypes(database,table);
+        QSet<QString> projected;
+        for(const auto& field:names)projected.insert(field.toCaseFolded());
+        const auto controls=definition.value("controls").toArray();
+        for(const auto& item:controls) {
+            const auto control=item.toObject();const auto kind=control.value("type").toString();
+            if((kind!="CheckBox"&&kind!="Label")||!control.value("container").toString().isEmpty()||
+               !control.value("onclick").toString().trimmed().isEmpty()||control.value("enabled")==QJsonValue(false))
+                throw VbaRuntimeError(3251,"Nur einfache Checkboxen und Beschriftungen sind in diesem Endlosformular unterstützt.");
+            if(kind=="Label")continue;
+            auto field=control.value("control_source").toString().trimmed();
+            if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2).replace("]]","]");
+            const auto key=field.toCaseFolded();const auto type=continuousPhysicalTypes.value(key).toUpper();
+            if(key.isEmpty()||projected.contains(key)||!QStringList{"BOOLEAN","INTEGER2","INTEGER4"}.contains(type))
+                throw VbaRuntimeError(3251,"Endlosformular-Checkbox braucht ein eindeutiges gebundenes Ja/Nein- oder Ganzzahlfeld.");
+            projected.insert(key);
+        }
         for(auto it=formEvents.cbegin();it!=formEvents.cend();++it)if(!it.value().isEmpty())
             throw VbaRuntimeError(3251,"Formularereignisse sind in bearbeitbaren Endlosformularen noch nicht unterstützt.");
         for(auto it=fieldEvents.cbegin();it!=fieldEvents.cend();++it)for(auto event=it.value().cbegin();event!=it.value().cend();++event)if(!event.value().isEmpty())

@@ -846,3 +846,21 @@ and partial states, distinguishes only the correct Null display,
 navigates real records and changes TripleState without dirtying the
 form or changing physical data. Editable continuous CheckBox controls,
 grouped choices and eventful layouts are not enabled by this lane.
+
+### Editable continuous checkboxes
+
+An otherwise proven editable continuous physical-table form can now
+display its actual bound CheckBox widget in the current record. The
+passive rows retain the typed checkbox delegate. A click on a passive
+row must first complete normal record navigation; only the real
+checkbox's hit area invokes its checked-control input path. No second
+write adapter or independently writable row is created.
+
+Native authoring admits a simple, uniquely bound Boolean or supported
+Jet integer CheckBox and static label in this event-free scope.
+Actual mouse tests cover editing a current row, selecting and toggling
+a different row exactly once, ordinary save, Undo and insertion into
+a new record with its correct AutoNumber and hidden defaults.
+The other rows retain their values. Calculated controls, grouped
+choices, other additional control types and active layout events
+remain outside this lane.

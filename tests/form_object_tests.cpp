@@ -2684,7 +2684,47 @@ End)FORM";
     assert(preview.close());
 }
 
+void testEditableContinuousCheckbox() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","editable-continuous-checkbox");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE EditChecks(ID INTEGER PRIMARY KEY AUTOINCREMENT, Flag INTEGER4, Note TEXT DEFAULT 'keep')"));
+    assert(q.exec("INSERT INTO EditChecks(ID,Flag) VALUES(1,0),(2,-1),(3,NULL)"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));q.finish();
+    NativeFormOptions opt{true,true,false,false};opt.defaultView=1;
+    const QJsonArray controls{QJsonObject{{"type","CheckBox"},{"name","CheckFlag"},{"control_source","Flag"},{"left",300},{"top",1000},{"width",2200},{"height",450},{"triple_state",true}}};
+    const QJsonObject def{{"table","EditChecks"},{"fields",QJsonArray{"ID"}},{"controls",controls},{"form_options",opt.definition()}};
+    const auto stored=nativeStoredForm("Editable checks",def,db);(void)storeNativeDesign(db,"form","Editable checks",def,std::nullopt);
+    const auto reopened=loadNativeStoredForm(db,"Editable checks");assert(reopened&&reopened->layout==stored.layout);
+    AccessFormPreview preview(reopened->name,reopened->layout,reopened->code,db);preview.resize(1000,760);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* list=preview.findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);
+    auto* box=preview.findChild<QCheckBox*>("access-control-CheckFlag");
+    assert(list&&box&&list->isVisible()&&box->isVisible()&&box->parentWidget()==list->viewport()&&list->model()->rowCount()==4&&box->checkState()==Qt::Unchecked);
+    const auto value=[&](int id){assert(q.prepare("SELECT Flag,Note FROM EditChecks WHERE ID=?"));q.addBindValue(id);assert(q.exec()&&q.next());const auto result=q.value(0);assert(q.value(1).toString()=="keep"&&!q.next());q.finish();return result;};
+    const auto click=[&]{QTest::mouseClick(box,Qt::LeftButton,Qt::NoModifier,QPoint(9,box->height()/2));QApplication::processEvents();};
+    click();assert(root->item("CheckFlag").kind==VbaValue::Kind::Null&&preview.hasUnsavedChanges()&&value(1).toInt()==0);
+    // Actual passive row indicator: previous row saves, new row toggles
+    // once rather than editing the old row or opening a second editor.
+    list->scrollTo(list->model()->index(1,0));QApplication::processEvents();
+    const auto current=list->visualRect(list->currentIndex()),target=list->visualRect(list->model()->index(1,0));
+    const auto point=box->mapTo(list->viewport(),QPoint(9,box->height()/2))+target.topLeft()-current.topLeft();
+    assert(list->viewport()->rect().contains(point));
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point);QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==2&&box->checkState()==Qt::Unchecked&&preview.hasUnsavedChanges()&&value(1).isNull()&&value(2).toInt()==-1);
+    root->assign("Dirty",VbaValue::logical(false));assert(value(2).toInt()==0&&value(3).isNull());
+    click();root->member("Undo",{});assert(box->checkState()==Qt::Unchecked&&!preview.hasUnsavedChanges()&&value(2).toInt()==0);
+    const auto blank=list->visualRect(list->model()->index(3,0));list->scrollTo(list->model()->index(3,0));QApplication::processEvents();
+    const auto newRow=list->visualRect(list->model()->index(3,0));assert(blank.isValid()||newRow.isValid());
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(newRow.left()+8,newRow.center().y()));QApplication::processEvents();
+    assert(root->member("NewRecord",{}).truthy()&&!preview.hasUnsavedChanges()&&box->checkState()==Qt::PartiallyChecked);
+    click();assert(box->checkState()==Qt::Checked&&preview.hasUnsavedChanges());
+    root->assign("Dirty",VbaValue::logical(false));assert(value(4).toInt()==-1&&list->model()->rowCount()==5&&value(1).isNull()&&value(2).toInt()==0&&value(3).isNull());
+    assert(preview.close());
+}
+
 void testFormObjects() {
+    testEditableContinuousCheckbox();
     testReadOnlyContinuousCheckboxes();
     testNativeCheckboxTripleStateDesign();
     testStandaloneCheckboxTripleState();
