@@ -29,6 +29,20 @@ public:
                 for(auto* parent=qobject_cast<QWidget*>(watched);parent;parent=parent->parentWidget())
                     if(auto* view=dynamic_cast<AccessTableView*>(parent)) { (void)view->repeatFind(); return true; }
             }
+            if((key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&modifiers==Qt::ControlModifier) {
+                auto* line=qobject_cast<QLineEdit*>(watched);
+                const auto cell=watched->property("la_cell_index").value<QPersistentModelIndex>();
+                const auto* model=cell.isValid()?qobject_cast<const AccessTableModel*>(cell.model()):nullptr;
+                QTableView* view=nullptr;
+                for(auto* parent=line?line->parentWidget():nullptr;parent;parent=parent->parentWidget())
+                    if((view=qobject_cast<QTableView*>(parent)))break;
+                if(line&&line->isVisible()&&line->isEnabled()&&!line->isReadOnly()&&view&&view->isVisible()&&
+                   model&&cell==view->currentIndex()&&(cell.flags()&Qt::ItemIsEditable)&&model->isTextColumn(cell.column())&&
+                   !dynamic_cast<NativeLookupCellEditor*>(line)&&!dynamic_cast<NativeShortDateMaskEditor*>(line)&&
+                   line->text().size()-line->selectedText().size()+2<=line->maxLength())
+                    line->insert(QStringLiteral("\r\n"));
+                return true;
+            }
             const bool advance=(modifiers==Qt::NoModifier && (key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter))
                 || ((key->key()==Qt::Key_Tab || key->key()==Qt::Key_Backtab) && (modifiers==Qt::NoModifier || modifiers==Qt::ShiftModifier));
             if(advance) {

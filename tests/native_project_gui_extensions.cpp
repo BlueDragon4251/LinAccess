@@ -879,24 +879,24 @@ void testLongNativeTableAndQueryEditors(MainWindow& window,QSqlDatabase db) {
             QApplication::setActiveWindow(&window);grid.setCurrentIndex(cell);grid.setFocus();QApplication::processEvents();grid.edit(cell);QApplication::processEvents();
             auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid.isAncestorOf(editor)&&editor->text()==wanted&&editor->maxLength()>=wanted.size());return editor;
         };
-        auto* editor=open();editor->setCursorPosition(editor->text().size());QTest::keyClicks(editor,"cancel");assert(editor->text()==wanted+"cancel");
+        auto* editor=open();editor->setCursorPosition(editor->text().size());QTest::keyClick(editor,Qt::Key_Return,Qt::ControlModifier);QApplication::processEvents();assert(QApplication::focusWidget()==editor&&editor->text()==wanted+"\r\n"&&!model->isDirty());QTest::keyClicks(editor,"cancel");assert(editor->text()==wanted+"\r\ncancel");
         QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();assert(!model->isDirty());exact(wanted);
         editor=open();assert(grid.finishEditing()&&!model->isDirty());exact(wanted);
         if(suffix.isEmpty())return;
-        editor=open();editor->setCursorPosition(editor->text().size());QTest::keyClicks(editor,suffix);assert(editor->text()==wanted+suffix);
+        editor=open();editor->setCursorPosition(editor->text().size());QTest::keyClick(editor,Qt::Key_Enter,Qt::ControlModifier);QTest::keyClicks(editor,suffix.mid(2));assert(editor->text()==wanted+suffix);
         assert(grid.finishEditing()&&model->isDirty()&&model->record(row).value("memo").toString()==wanted+suffix);exact(wanted);
         grid.setFocus();commands->member("RunCommand",{VbaValue::integer(97)});assert(!model->isDirty());exact(wanted+suffix);
     };
-    for(const auto& step:QVector<QPair<bool,QString>>{{false,"T"},{false,{}},{true,"Q"},{true,{}}}) {
+    for(const auto& step:QVector<QPair<bool,QString>>{{false,"\r\nT"},{false,{}},{true,"\r\nQ"},{true,{}}}) {
         if(step.first)commands->member("OpenQuery",{VbaValue::string("NativeLongMemoProjection"),VbaValue::integer(0),VbaValue::integer(1)});
         else commands->member("OpenTable",{VbaValue::string("native_long_memo_rows")});
         auto* grid=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>());assert(grid);
         if(step.first){auto* model=qobject_cast<AccessTableModel*>(grid->model());assert(model&&grid->isColumnHidden(model->fieldIndex("hidden"))&&model->headerData(model->fieldIndex("memo"),Qt::Horizontal).toString()=="Long memo");}
-        QString wanted=original;if(step.first||step.second.isEmpty())wanted+="T";if(step.first&&step.second.isEmpty())wanted+="Q";
+        QString wanted=original;if(step.first||step.second.isEmpty())wanted+="\r\nT";if(step.first&&step.second.isEmpty())wanted+="\r\nQ";
         exercise(*grid,wanted,step.second);
         commands->member("Close",{VbaValue::integer(step.first?1:0),VbaValue::string(step.first?"NativeLongMemoProjection":"native_long_memo_rows"),VbaValue::integer(2)});
     }
-    exact(original+"TQ");assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='NativeLongMemoProjection'"));sql.finish();
+    exact(original+"\r\nT\r\nQ");assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='NativeLongMemoProjection'"));sql.finish();
 }
 
 

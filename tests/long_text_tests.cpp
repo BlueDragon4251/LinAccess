@@ -68,5 +68,15 @@ End Sub
     assert(sql.exec("SELECT memo FROM documents WHERE id=2") && sql.next() && sql.value(0).toString()=="short"); sql.finish();
     model->assign("Dirty",VbaValue::logical(false));
     assert(sql.exec("SELECT memo FROM documents WHERE id=2") && sql.next() && sql.value(0).toString()==appended); sql.finish();
+    // Keep the existing previous-record and long-text witnesses; then
+    // exercise actual keyboard insertion into the full accepted Memo.
+    editor->setFocus();QApplication::processEvents();editor->setCursorPosition(editor->text().size());
+    QTest::keyClick(editor,Qt::Key_Return,Qt::ControlModifier);QApplication::processEvents();
+    assert(editor->text()==appended+"\r\n"&&editor->hasFocus()&&form.hasUnsavedChanges());
+    assert(sql.exec("SELECT memo FROM documents WHERE id=2")&&sql.next()&&sql.value(0).toString()==appended);sql.finish();
+    QTest::keyClick(editor,Qt::Key_Escape);assert(editor->text()==appended&&!form.hasUnsavedChanges());
+    editor->setCursorPosition(editor->text().size());QTest::keyClick(editor,Qt::Key_Enter,Qt::ControlModifier);
+    QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);
+    assert(!form.hasUnsavedChanges()&&sql.exec("SELECT id,memo FROM documents ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()==appended&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()==appended+"\r\n"&&!sql.next());sql.finish();
     assert(form.close());
 }

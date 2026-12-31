@@ -8765,6 +8765,27 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
             (void)dispatchPreviewDocumentCommand(*this,"runcommand",{linaccess::VbaValue::numeric(223)}); return true;
         }
         if(event->key()==Qt::Key_F2 && modifiers==Qt::ShiftModifier) return zoomFocusedText();
+        if((event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter)&&modifiers==Qt::ControlModifier) {
+            ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
+            auto* line=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+            const linaccess::AccessVisualControl* selected=nullptr;
+            for(const auto& control:layout_.controls)
+                if(line && controls_.value(control.name.toCaseFolded())==line) { selected=&control; break; }
+            if(!selected||selected->type!="TextBox"||layout_.kind!=linaccess::AccessDocumentKind::Form||
+               line->isReadOnly()||!line->isEnabled()||!selected->inputMask.isEmpty()||!selected->format.isEmpty())return true;
+            if(auto* modal=QApplication::activeModalWidget();modal&&modal!=window()&&!modal->isAncestorOf(line))return true;
+            const auto column=columnIndex(selected->controlSource,dataColumns_);
+            if(column<0)return true;
+            const auto type=dataTypes_.value(dataColumns_[column].toCaseFolded()).toUpper();
+            if(type!="TEXT"&&!type.startsWith("VARCHAR")&&!type.startsWith("CHAR")&&type!="CLOB")return true;
+            ensureWritableControl(selected->name.toStdString());
+            if(line->text().size()-line->selectedText().size()+2>line->maxLength())
+                throw linaccess::VbaRuntimeError(3251,"Newline exceeds the native editor capacity");
+            rememberControlEdit(line);
+            if(!editOriginals_.contains(selected->name))throw linaccess::VbaRuntimeError(3251,"Newline cannot be buffered safely");
+            bufferedTextControls_.insert(selected->name);pendingControls_.insert(selected->name);
+            line->insert(QStringLiteral("\r\n"));return true;
+        }
         if(const auto clockText=linaccess::nativeClockKeyText(*event)) {
             ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
             auto* line=qobject_cast<QLineEdit*>(QApplication::focusWidget());

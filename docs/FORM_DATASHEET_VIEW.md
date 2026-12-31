@@ -1313,3 +1313,16 @@ Ctrl+Enter append and Escape, selected-substring replacement with CRLF,
 and normal Shift+Enter save. Independent SQL checks verify no source
 write occurs before save, all neighboring records remain intact, and
 Ctrl+Enter on a numeric editor neither edits nor advances that cell.
+
+
+The same keyboard newline is available in proven bound, unformatted and
+unmasked text controls in normal Form View, and the actual editable
+plain-text table and writable projected-query cell editor. These paths
+reuse their own ordinary draft/undo/save machinery; the native table
+path excludes lookup and short-date-mask editors. Tests preserve an
+existing long Memo (over 40,000 UTF-16 units with mixed line endings and
+Unicode), append CRLF, cancel without storing it, save it using normal
+record commands, and reopen table/query projections with unrelated
+physical fields and neighboring records unchanged. Existing source
+text is never globally converted. Other Enter-key behavior, control
+masks and full Access 11.0 event timing remain open.
