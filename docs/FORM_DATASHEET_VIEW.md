@@ -982,3 +982,29 @@ and unhide refuses an unsupported visible combo. This is not a
 claim that the original `ufrmOP` datasheet is complete; its visible
 unbound CheckBox and missing original `tblReKopf` lookup remain
 separate reference/source boundaries.
+
+### Read-only and locked datasheet lookup captions
+
+A visible bound ComboBox in a Snapshot or other supported read-only
+form, or a genuinely locked/protected lookup in an otherwise editable
+form, can now show the displayed caption rather than the stored key.
+The static physical Table/Query or exact text Value List must pass the
+same typed, unique-key proof as continuous forms. Each non-null bound
+record value must have a matching lookup row; the actual native
+ComboBox row model must agree with the proof. A textual caption uses
+text alignment even if its hidden key is numeric. Null and a permitted
+quoted empty text key remain distinct.
+
+Ordinary record navigation preserves the underlying Value and Column
+properties. Successful control Requery refreshes the projected captions.
+A supported hidden lookup can be restored; missing, ambiguous or orphaned
+sources cannot be used to establish a visible lookup projection. An
+explicitly requested unsupported datasheet refuses the request rather
+than opening a different view; the existing saved-design fallback remains
+unchanged. In an editable physical form, a locked ComboBox retains its
+bound key and default on new records while adjacent editable fields use
+the established form buffer and save path. A writable visible ComboBox
+is not silently locked: its datasheet dropdown input is a separate task.
+Native tests cover both static source kinds, hiding/restoring, Requery,
+physical reads, refused source configurations, and a neighboring edited
+field with new-record defaults.

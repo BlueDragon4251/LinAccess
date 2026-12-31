@@ -346,6 +346,149 @@ void testContinuousValueList(QSqlDatabase db) {
     assert(q.exec("DROP TABLE native_continuous_value_rows"));q.finish();
 }
 
+void testReadOnlyDatasheetLookup(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE native_sheet_lookup_rows(id INTEGER PRIMARY KEY,choice INTEGER4)"));
+    assert(q.exec("INSERT INTO native_sheet_lookup_rows VALUES(1,10),(2,20),(3,NULL)"));
+    assert(q.exec("CREATE TABLE native_sheet_lookup_choices(id INTEGER4,label TEXT)"));
+    assert(q.exec("INSERT INTO native_sheet_lookup_choices VALUES(10,'First caption'),(20,'Second caption')"));q.finish();
+    const QString name="Native datasheet lookup";
+    const QJsonObject control{{"type","ComboBox"},{"name","ChosenCaption"},{"control_source","choice"},
+        {"row_source_type","Table/Query"},{"row_source","SELECT id,label FROM native_sheet_lookup_choices ORDER BY id"},
+        {"column_count",2},{"bound_column",1},{"column_widths","0;1800"},{"left",4200},{"top",240},{"width",3300},{"height",420}};
+    NativeFormOptions options;options.recordsetType=2;options.defaultView=2;
+    const QJsonObject definition{{"table","native_sheet_lookup_rows"},{"title","Lookup rows"},{"fields",QJsonArray{"id"}},
+        {"controls",QJsonArray{control}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,definition,db);(void)storeNativeDesign(db,"form",name,definition,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),pick=root->objectMember("ChosenCaption",{}).object;
+        auto* list=form.findChild<QTableView*>("access-form-datasheet");auto* combo=form.findChild<QComboBox*>("access-control-ChosenCaption");
+        assert(list&&list->isVisible()&&combo&&combo->property("la_rows_loaded").toBool()&&list->model()->rowCount()==3);
+        assert(form.property("la_form_datasheet_active").toBool()&&!form.property("la_form_datasheet_editable").toBool());
+        int projected=-1;for(int col=0;col<list->model()->columnCount();++col)if(list->model()->headerData(col,Qt::Horizontal).toString()=="choice")projected=col;
+        assert(projected>=0);
+        const auto caption=[&](int row){return list->model()->data(list->model()->index(row,projected),Qt::DisplayRole).toString();};
+        assert(caption(0)=="First caption"&&caption(1)=="Second caption"&&caption(2).isEmpty());
+        assert(list->model()->data(list->model()->index(0,projected),Qt::TextAlignmentRole).toInt()&Qt::AlignLeft);
+        assert(!(list->model()->flags(list->model()->index(1,projected))&Qt::ItemIsEditable));
+        const auto first=list->visualRect(list->model()->index(0,projected));const auto second=list->visualRect(list->model()->index(1,projected));
+        assert(first.isValid()&&second.isValid()&&second.top()>first.top()&&list->viewport()->rect().contains(second.center()));
+        assert(pick->member("Value",{}).asNumber()==10&&pick->member("Column",{VbaValue::integer(1)}).asText()=="First caption"&&combo->currentText()=="First caption");
+        QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,second.center());QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&pick->member("Value",{}).asNumber()==20&&pick->member("Column",{VbaValue::integer(1)}).asText()=="Second caption");
+        assert(combo->currentText()=="Second caption"&&!form.hasUnsavedChanges());
+        pick->assign("ColumnHidden",VbaValue::logical(true));assert(list->model()->columnCount()==1&&form.restorableFormDatasheetColumns().contains("ChosenCaption"));
+        pick->assign("ColumnHidden",VbaValue::logical(false));assert(list->model()->columnCount()==2&&caption(1)=="Second caption");
+        // Ordinary control Requery updates the real lookup model; the
+        // repeated records now show the same caption without editing IDs.
+        assert(q.exec("UPDATE native_sheet_lookup_choices SET label='Updated second' WHERE id=20"));q.finish();
+        pick->member("Requery",{});QApplication::processEvents();
+        assert(list->isVisible()&&caption(1)=="Updated second"&&combo->currentText()=="Updated second"&&pick->member("Value",{}).asNumber()==20);
+        list->setFocus();QTest::keyClick(list,Qt::Key_Down);QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==3&&pick->member("Value",{}).kind==VbaValue::Kind::Null&&caption(2).isEmpty()&&!form.hasUnsavedChanges());
+        assert(form.close());
+    }
+    const auto refused=[&]{
+        {AccessFormPreview fallback(stored->name,stored->layout,stored->code,db);assert(!fallback.property("la_form_datasheet_active").toBool()&&fallback.close());}
+        int error=0;try {AccessFormPreview form(stored->name,stored->layout,stored->code,db,nullptr,false,{},{},0,-1,{},{},{},{},{},3);}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==3251);
+    };
+    assert(q.exec("INSERT INTO native_sheet_lookup_choices VALUES(20,'Ambiguous caption')"));q.finish();refused();
+    assert(q.exec("DELETE FROM native_sheet_lookup_choices WHERE label='Ambiguous caption'"));q.finish();
+    assert(q.exec("UPDATE native_sheet_lookup_rows SET choice=999 WHERE id=3"));q.finish();refused();
+    assert(q.exec("UPDATE native_sheet_lookup_rows SET choice=NULL WHERE id=3"));q.finish();
+    assert(q.exec("ALTER TABLE native_sheet_lookup_choices RENAME TO native_sheet_lookup_missing"));q.finish();refused();
+    assert(q.exec("ALTER TABLE native_sheet_lookup_missing RENAME TO native_sheet_lookup_choices"));q.finish();
+    assert(q.exec("SELECT id,choice FROM native_sheet_lookup_rows ORDER BY id")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toInt()==10&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==20&&q.next()&&q.value(0).toInt()==3&&q.value(1).isNull()&&!q.next());q.finish();
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native datasheet lookup'"));
+    assert(q.exec("DROP TABLE native_sheet_lookup_choices")&&q.exec("DROP TABLE native_sheet_lookup_rows"));q.finish();
+}
+
+
+void testDatasheetValueList(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE native_sheet_value_rows(id INTEGER PRIMARY KEY AUTOINCREMENT,choice TEXT,note TEXT DEFAULT 'kept')"));
+    assert(q.exec("INSERT INTO native_sheet_value_rows(choice) VALUES('A'),('B'),(NULL),('')"));q.finish();
+    const QJsonObject control{{"type","ComboBox"},{"name","ChosenCaption"},{"control_source","choice"},
+        {"row_source_type","Value List"},{"row_source","A;Alpha;B;Beta;\"\";Empty key"},{"column_count",2},{"bound_column",1},
+        {"column_widths","0;1800"},{"limit_to_list",false},{"left",4200},{"top",240},{"width",3300},{"height",420}};
+    const auto definition=[&](QJsonObject picked,bool readonly){
+        NativeFormOptions options;options.recordsetType=readonly?2:0;options.defaultView=2;
+        options.edits=!readonly;options.additions=!readonly;options.deletions=!readonly;
+        return QJsonObject{{"table","native_sheet_value_rows"},{"title","Value List rows"},{"fields",QJsonArray{"id"}},
+            {"controls",QJsonArray{picked}},{"form_options",options.definition()}};
+    };
+    auto headings=control;headings.insert("column_heads",true);headings.insert("row_source","Key;Caption;A;Alpha;B;Beta;\"\";Empty key");
+    const auto readOnly=nativeStoredForm("Datasheet Value List browse",definition(headings,true),db);
+    (void)storeNativeDesign(db,"form",readOnly.name,definition(headings,true),std::nullopt);
+    {
+        const auto opened=loadNativeStoredForm(db,readOnly.name);assert(opened);
+        AccessFormPreview form(opened->name,opened->layout,opened->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        const auto root=makePreviewFormObject(form),pick=root->objectMember("ChosenCaption",{}).object;
+        auto* list=form.findChild<QTableView*>("access-form-datasheet");assert(list&&list->isVisible()&&list->model()->rowCount()==4);
+        int column=-1;for(int i=0;i<list->model()->columnCount();++i)if(list->model()->headerData(i,Qt::Horizontal).toString()=="choice")column=i;assert(column>=0);
+        const auto caption=[&](int row){return list->model()->data(list->model()->index(row,column),Qt::DisplayRole).toString();};
+        assert(caption(0)=="Alpha"&&caption(1)=="Beta"&&caption(2).isEmpty()&&caption(3)=="Empty key");
+        list->setFocus();list->setCurrentIndex(list->model()->index(3,column));QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==4&&pick->member("Value",{}).kind==VbaValue::Kind::Text&&pick->member("Value",{}).asText().empty());
+        assert(pick->member("Column",{VbaValue::integer(1)}).asText()=="Empty key");
+        QTest::keyClick(list,Qt::Key_Up);QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==3&&pick->member("Value",{}).kind==VbaValue::Kind::Null&&!form.hasUnsavedChanges());
+        assert(form.close());
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Datasheet Value List browse'"));
+    assert(q.exec("DROP TABLE native_sheet_value_rows"));q.finish();
+}
+
+void testLockedDatasheetLookup(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE native_sheet_locked_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT DEFAULT 'new', Choice INTEGER4 DEFAULT 10)"));
+    assert(q.exec("INSERT INTO native_sheet_locked_rows(Note,Choice) VALUES('first',10),('second',20)"));
+    assert(q.exec("CREATE TABLE native_sheet_locked_choices(ID INTEGER4, Label TEXT)"));
+    assert(q.exec("INSERT INTO native_sheet_locked_choices VALUES(10,'First caption'),(20,'Second caption')"));q.finish();
+    const QJsonObject control{{"type","ComboBox"},{"name","ChosenCaption"},{"control_source","Choice"},{"locked",true},
+        {"row_source_type","Table/Query"},{"row_source","SELECT ID,Label FROM native_sheet_locked_choices ORDER BY ID"},
+        {"column_count",2},{"bound_column",1},{"column_widths","0;1800"},{"left",4200},{"top",240},{"width",3300},{"height",420}};
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const QString name="Native locked datasheet lookup";
+    const QJsonObject def{{"table","native_sheet_locked_rows"},{"fields",QJsonArray{"ID","Note"}},
+        {"controls",QJsonArray{control}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),pick=root->objectMember("ChosenCaption",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        int choice=-1,note=-1;for(int col=0;col<grid->model()->columnCount();++col){const auto name=grid->model()->headerData(col,Qt::Horizontal).toString();if(name=="Choice")choice=col;else if(name=="Note")note=col;}
+        assert(choice>=0&&note>=0&&grid->model()->rowCount()==3);
+        const auto caption=[&](int row){return grid->model()->data(grid->model()->index(row,choice),Qt::DisplayRole).toString();};
+        assert(caption(0)=="First caption"&&caption(1)=="Second caption"&&!(grid->model()->flags(grid->model()->index(0,choice))&Qt::ItemIsEditable));
+        assert(!grid->model()->setData(grid->model()->index(0,choice),QString("Second caption"),Qt::EditRole));
+        assert(grid->model()->setData(grid->model()->index(0,note),QString("edited note"),Qt::EditRole)&&form.hasUnsavedChanges());
+        assert(caption(0)=="First caption"&&pick->member("Value",{}).asNumber()==10);
+        grid->setCurrentIndex(grid->model()->index(1,choice));QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&caption(1)=="Second caption"&&pick->member("Value",{}).asNumber()==20&&!form.hasUnsavedChanges());
+        assert(q.exec("SELECT Note,Choice FROM native_sheet_locked_rows WHERE ID=1")&&q.next()&&q.value(0).toString()=="edited note"&&q.value(1).toInt()==10);q.finish();
+        grid->setCurrentIndex(grid->model()->index(2,note));QApplication::processEvents();
+        assert(root->member("NewRecord",{}).truthy()&&caption(2)=="First caption"&&pick->member("Value",{}).asNumber()==10);
+        assert(grid->model()->setData(grid->model()->index(2,note),QString("third"),Qt::EditRole)&&form.hasUnsavedChanges());
+        root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();
+        assert(q.exec("SELECT Note,Choice FROM native_sheet_locked_rows WHERE ID=3")&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toInt()==10);q.finish();
+        assert(form.close());
+    }
+    auto unlocked=control;unlocked.insert("locked",false);auto unsupported=def;unsupported.insert("controls",QJsonArray{unlocked});
+    const auto edit=nativeStoredForm("Unsupported editable datasheet combo",unsupported,db);
+    {AccessFormPreview fallback(edit.name,edit.layout,edit.code,db);assert(!fallback.property("la_form_datasheet_active").toBool()&&fallback.close());}
+    int error=0;try{AccessFormPreview form(edit.name,edit.layout,edit.code,db,nullptr,false,{},{},0,-1,{},{},{},{},{},3);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native locked datasheet lookup'"));
+    assert(q.exec("DROP TABLE native_sheet_locked_choices")&&q.exec("DROP TABLE native_sheet_locked_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -1541,6 +1684,9 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testEditableContinuousLookup(db);
     testContinuousValueList(db);
     testDatasheetCheckBoxes(db);
+    testReadOnlyDatasheetLookup(db);
+    testDatasheetValueList(db);
+    testLockedDatasheetLookup(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

@@ -172,10 +172,10 @@ public:
         QString name,caption,type,format;
         int decimals{255},width{-1},alignment{};
         bool editable{};
-        // Only a proved read-only continuous combo supplies this map.
+        // Only a proved lookup supplies this map.
         // The physical record value remains available through rawValue().
         std::optional<QHash<QString,QString>> lookupCaptions;
-        bool checkbox{},tripleState{};
+        bool checkbox{},tripleState{},lookup{},lookupNumeric{};
         bool operator==(const Column&) const=default;
     };
     explicit FormDatasheetModel(QObject* parent):QAbstractTableModel(parent){}
@@ -222,7 +222,7 @@ public:
             const auto type=displayType.toUpper();
             const bool numeric=type.contains("INT")||type.contains("REAL")||type.contains("FLOA")||type.contains("DOUB")||
                 type.contains("NUM")||type.contains("DEC")||type.contains("DATE")||type.contains("CURRENCY");
-            const auto horizontal=column.alignment==2?Qt::AlignHCenter:column.alignment==3||(column.alignment==0&&numeric)?Qt::AlignRight:Qt::AlignLeft;
+            const auto horizontal=column.alignment==2?Qt::AlignHCenter:column.alignment==3||(column.alignment==0&&(column.lookup?column.lookupNumeric:numeric))?Qt::AlignRight:Qt::AlignLeft;
             return static_cast<int>(horizontal|Qt::AlignVCenter|Qt::AlignAbsolute);
         }
         if(role!=Qt::DisplayRole&&role!=Qt::EditRole)return {};
@@ -926,8 +926,8 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
            (c.eventProcPrefix=="btnNeu"||c.eventProcPrefix=="btnSpeichern")&&
            c.onMouseDown.isEmpty()&&c.onMouseMove.isEmpty()&&c.onMouseUp.isEmpty())continue;
         const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
-        const bool checkBox=c.type=="CheckBox",hiddenCheckBox=checkBox&&hidden,hiddenCombo=c.type=="ComboBox"&&hidden;
-        if((c.type!="TextBox"&&!checkBox&&!hiddenCombo)||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
+        const bool checkBox=c.type=="CheckBox",hiddenCheckBox=checkBox&&hidden,combo=c.type=="ComboBox";
+        if((c.type!="TextBox"&&!checkBox&&!combo)||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
            c.controlSource.startsWith('=')||!c.onClick.isEmpty()||!c.onDblClick.isEmpty()||(!c.onChange.isEmpty()&&(c.type!="TextBox"||!c.locked))||!c.onUndo.isEmpty()||
            !c.onDirty.isEmpty()||!c.onGotFocus.isEmpty()||!c.onLostFocus.isEmpty()||!c.onExit.isEmpty()||!c.onEnter.isEmpty()||
            !c.beforeUpdate.isEmpty()||!c.afterUpdate.isEmpty()||!c.onKeyDown.isEmpty()||!c.onKeyPress.isEmpty()||!c.onKeyUp.isEmpty()||
@@ -945,7 +945,7 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
         if(hiddenCheckBox&&!type.contains("BOOL",Qt::CaseInsensitive)&&!type.contains("INT",Qt::CaseInsensitive))return {};
         if(checkBox&&!hidden&&(!QStringList{"BOOLEAN","INTEGER","INT","INTEGER1","INTEGER2","INTEGER4"}.contains(type.toUpper())||
                                !c.format.isEmpty()))return {};
-        if(hiddenCombo&&(c.boundColumn<=0||c.columnCount<=0||c.boundColumn>c.columnCount))return {};
+        if(combo&&(c.boundColumn<=0||c.columnCount<=0||c.boundColumn>c.columnCount||(!hidden&&!c.format.isEmpty())))return {};
         if(!hidden&&(!c.enabled||!c.inputMask.isEmpty()||c.textAlign==4||width==-2||
                      (type.isEmpty()&&(!c.locked||c.format.isEmpty())))) return {};
         bool editable=false;
@@ -983,7 +983,7 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
             if(labels!=1)return {};
         }
         if(labels>1)return {};
-        ordered.append({order,i,hidden,{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign,editable,std::nullopt,checkBox,c.tripleState}});
+        ordered.append({order,i,hidden,{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign,editable,std::nullopt,checkBox,c.tripleState,combo}});
     }
     // Access documents positive saved positions and uses zero for fields
     // to the right of them. Only accept a complete explicit prefix and
@@ -1095,6 +1095,19 @@ std::optional<QHash<QString,QString>> continuousComboCaptions(const QComboBox& c
     }
     if(result.size()!=proof.captions.size())return {};
     return result;
+}
+QMap<QString,linaccess::NativeReportLookup> datasheetComboProofs(QSqlDatabase db,const linaccess::AccessFormLayout& layout,
+        const QVector<FormDatasheetModel::Column>& columns,const QStringList& dataColumns,const QMap<QString,QString>& dataTypes,
+        const QVector<QString>& columnTypes,const QVector<QVariantList>& rows) {
+    QMap<QString,linaccess::NativeReportLookup> proofs;
+    for(const auto& column:columns)if(column.lookup) {
+        const auto control=std::find_if(layout.controls.cbegin(),layout.controls.cend(),[&](const auto& c){return c.name==column.name;});
+        if(control==layout.controls.cend()||!db.isOpen())throw linaccess::VbaRuntimeError(3251,"Datasheet lookup unavailable");
+        auto proof=continuousComboProof(db,*control,dataColumns,dataTypes,columnTypes,rows);
+        if(proof.recordColumn!=column.field)throw linaccess::VbaRuntimeError(3251,"Datasheet lookup binding unavailable");
+        proofs.insert(column.name,std::move(proof));
+    }
+    return proofs;
 }
 std::optional<ContinuousFormPresentation> continuousFormPresentation(
         const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,const QMap<QString,QString>& dataTypes,
@@ -4789,6 +4802,7 @@ bool AccessFormPreview::formDatasheetEditableCurrent() const {
 }
 
 void AccessFormPreview::refreshFormDatasheet() {
+    if(property("la_form_lookup_refresh").toBool())return;
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     if(!grid)return;
     auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());if(!model)return;
@@ -4816,9 +4830,23 @@ void AccessFormPreview::refreshFormDatasheet() {
     if((!editableTable&&draftPending)||(editableTable&&!newSelected&&!layout_.allowEdits&&draftPending)){fallback();return;}
     QSet<QString> generated;
     if(editableTable)try {generated=protectedFormFields();}catch(const linaccess::VbaRuntimeError&){fallback();return;}
-    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
+    auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_)){fallback();return;}
-    const auto& columns=*projection;
+    auto& columns=*projection;
+    try {
+        const auto proofs=datasheetComboProofs(db_,layout_,columns,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);
+        setProperty("la_form_lookup_refresh",true);
+        const auto guard=qScopeGuard([&]{setProperty("la_form_lookup_refresh",false);});
+        for(auto& column:columns)if(column.lookup) {
+            auto* combo=qobject_cast<QComboBox*>(controls_.value(column.name.toCaseFolded()).data());
+            if(!combo){fallback();return;}
+            if(!combo->property("la_rows_loaded").toBool())requeryControl(column.name.toStdString());
+            const auto& proof=proofs[column.name];
+            column.lookupCaptions=continuousComboCaptions(*combo,proof);
+            if(!column.lookupCaptions){fallback();return;}
+            for(auto it=proof.captions.cbegin();it!=proof.captions.cend();++it)column.lookupNumeric|=it->numeric;
+        }
+    } catch(const std::exception&) {fallback();return;}
     int draftRow=-1;QVariantList draft;QSet<int> rawFields;
     if(editableTable&&(newSelected||draftPending)) {
         draftRow=newSelected?static_cast<int>(recordRows_.size()):currentRecordIndex_-1;
@@ -5102,11 +5130,14 @@ QStringList AccessFormPreview::restorableFormDatasheetColumns() const {
         const auto generated=editable?protectedFormFields():QSet<QString>{};
         for(int i=0;i<layout_.controls.size();++i) {
             const auto& c=layout_.controls[i];
-            if((c.type!="TextBox"&&c.type!="CheckBox")||!c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0)continue;
+            if((c.type!="TextBox"&&c.type!="CheckBox"&&c.type!="ComboBox")||!c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0)continue;
             (void)formDatasheetControlIndex(c.name);
             auto candidate=layout_;candidate.controls[i].datasheetColumnHidden=false;
             const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
-            if(projection&&formDatasheetValuesSupported(*projection,recordRows_))names.append(c.name);
+            if(projection&&formDatasheetValuesSupported(*projection,recordRows_))try {
+                (void)datasheetComboProofs(db_,candidate,*projection,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);
+                names.append(c.name);
+            } catch(const std::exception&) {}
         }
     } catch(const std::exception&) { return {}; }
     return names;
@@ -5145,8 +5176,7 @@ int AccessFormPreview::formDatasheetControlIndex(const QString& name) const {
     }
     if(found<0)throw VbaRuntimeError(2465,"Datasheet control is unavailable");
     const auto& c=layout_.controls[found];
-    const bool hiddenCombo=c.type=="ComboBox"&&(c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0);
-    if((c.type!="TextBox"&&c.type!="CheckBox"&&!hiddenCombo)||c.controlSource.trimmed().isEmpty()||c.controlSource.startsWith('=')||columnIndex(c.controlSource,dataColumns_)<0)
+    if((c.type!="TextBox"&&c.type!="CheckBox"&&c.type!="ComboBox")||c.controlSource.trimmed().isEmpty()||c.controlSource.startsWith('=')||columnIndex(c.controlSource,dataColumns_)<0)
         throw VbaRuntimeError(438,"Control has no supported bound datasheet column");
     return found;
 }
@@ -5243,6 +5273,8 @@ void AccessFormPreview::commitFormDatasheetColumns(linaccess::AccessFormLayout c
     const auto generated=editable?protectedFormFields():QSet<QString>{};
     const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_))throw VbaRuntimeError(3251,"Requested datasheet column arrangement is unsupported");
+    try {(void)datasheetComboProofs(db_,candidate,*projection,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);}
+    catch(const std::exception&){throw VbaRuntimeError(3251,"Requested datasheet lookup is unsupported");}
     const auto prior=layout_.controls;layout_.controls=std::move(candidate.controls);
     try {
         refreshFormDatasheet();
@@ -5282,6 +5314,7 @@ bool AccessFormPreview::canSwitchFormView(int view) const {
         const auto generated=editable?protectedFormFields():QSet<QString>{};
         const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,false,loadedTotalsSource_,editable,generated,true,2);
         if(!projection||!formDatasheetValuesSupported(*projection,recordRows_))return false;
+        (void)datasheetComboProofs(db_,layout_,*projection,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);
         if(layout_.datasheetGridlinesColor)(void)resolveOleColor(*layout_.datasheetGridlinesColor);
         return true;
     } catch(const std::exception&) { return false; }
@@ -7764,6 +7797,8 @@ void AccessFormPreview::requeryControl(std::string_view name,std::optional<Value
         }
         if(combo&&openingFormView_==1&&property("la_form_continuous_active").toBool()&&!loading_)
             refreshContinuousForm();
+        if(combo&&openingFormView_==2&&property("la_form_datasheet_active").toBool()&&!loading_&&!property("la_form_lookup_refresh").toBool())
+            refreshFormDatasheet();
         return;
     }
 }
