@@ -578,5 +578,15 @@ source revision is compared before writing; imported forms cannot be
 rewritten by this command. Ordinary designer geometry/caption edits
 retain the layout for the same field set and source; structural source
 or field changes invalidate this bounded overlay. Exact Access 11
-close-event timing, embedded/linked and query layouts, and independently
-initiated Save Object remain separate tests.
+close-event timing and embedded/linked or query layouts remain separate tests.
+
+### Save Object while the form remains open
+
+Access 2003 [Save method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220726(v=office.11))
+saves an open object; the supported owned form-layout lane now routes
+explicit DoCmd.Save acForm/name, active DoCmd.Save, RunCommand acCmdSave,
+File/Save Form and Ctrl+S through the same revision-checked layout
+commit as close. Saving the layout never saves a pending record. Normal
+record Undo retains the independently saved layout. A named active
+object cannot be saved under a new name. Other object types and unproven
+form sources remain outside this lane.

@@ -586,6 +586,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         for(const auto& candidate:AccessFormPreview::projectDocuments(db_))if(candidate&&candidate==active&&candidate->documentKind()==linaccess::AccessDocumentKind::Form)return candidate;
         return {};
     };
+    auto* saveFormLayout=new QAction("Formular &speichern\tStrg+S",fileMenu);saveFormLayout->setObjectName("native-form-layout-save");fileMenu->insertAction(printData,saveFormLayout);
+    const auto updateSaveFormLayout=[activeForm,saveFormLayout] {const auto form=activeForm();saveFormLayout->setEnabled(form&&form->canSaveFormDatasheetLayout());};
+    updateSaveFormLayout();connect(fileMenu,&QMenu::aboutToShow,this,updateSaveFormLayout);
+    connect(saveFormLayout,&QAction::triggered,this,[this,activeForm,updateSaveFormLayout] {
+        if(const auto form=activeForm())try{form->saveFormDatasheetLayout();}
+        catch(const std::exception& error){statusBar()->showMessage(QString::fromUtf8(error.what()),10000);}
+        updateSaveFormLayout();
+    });
     const auto updateFormView=[activeForm,formView,datasheetView] {
         const auto form=activeForm();formView->setEnabled(form&&form->canSwitchFormView(0));datasheetView->setEnabled(form&&form->canSwitchFormView(2));
     };

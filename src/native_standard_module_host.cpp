@@ -27,6 +27,7 @@
 #include "native_macro_set_value.hpp"
 #include "native_find_record_arguments.hpp"
 #include "native_stored_form.hpp"
+#include "native_form_save_arguments.hpp"
 #include "native_stored_report.hpp"
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
@@ -111,6 +112,7 @@ public:
         if(key=="echo") return VbaArgumentSignature{{"EchoOn","StatusBarText"},1};
         if(key=="selectobject") return VbaArgumentSignature{{"ObjectType","ObjectName","InDatabaseWindow"},1};
         if(key=="close") return VbaArgumentSignature{{"ObjectType","ObjectName","Save"},0};
+        if(key=="save") return VbaArgumentSignature{{"ObjectType","ObjectName"},0};
         if(key=="rename") return VbaArgumentSignature{{"NewName","ObjectType","OldName"},1};
         if(key=="copyobject") return VbaArgumentSignature{{"DestinationDatabase","NewName","SourceObjectType","SourceObjectName"},0};
         if(key=="deleteobject") return VbaArgumentSignature{{"ObjectType","ObjectName"},0};
@@ -227,6 +229,19 @@ public:
             if(values.size()!=3 || values[0].kind==VbaValue::Kind::Missing || values[1].kind==VbaValue::Kind::Missing || values[2].kind==VbaValue::Kind::Missing) throw VbaRuntimeError(3251,"Rename requires explicit new name, type and old name");
             const auto newName=target(),oldName=QString::fromStdString(coerceVbaModuleValue(values[2],"string").asText());const int type=number(1,0);QVariantMap result;
             if(!QMetaObject::invokeMethod(owner_,"renameDatabaseObject",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QString,newName),Q_ARG(int,type),Q_ARG(QString,oldName))) throw VbaRuntimeError(3251,"Native object rename is unavailable");resultError(result);host.check();return VbaValue::empty();
+        }
+        if(key=="save") {
+            const auto request=nativeFormSaveArguments(values);
+            QPointer<AccessFormPreview> selected;
+            for(const auto& document:AccessFormPreview::projectDocuments(db_))if(document&&document->documentKind()==AccessDocumentKind::Form) {
+                if(request.namedForm) {
+                    if(document->documentName().compare(request.name,Qt::CaseInsensitive)!=0)continue;
+                    if(selected)throw VbaRuntimeError(5,"Save form target is ambiguous");
+                    selected=document;
+                }else if(document==activePreviewDocument())selected=document;
+            }
+            if(!selected)throw VbaRuntimeError(request.namedForm?2450:2046,"Save form target is unavailable");
+            auto result=invokeNativePreviewCommand(*selected,"Save",values);host.check();return result;
         }
         if(key=="close") {
             if(values.size()>3) throw VbaRuntimeError(450,"Close accepts at most three arguments");

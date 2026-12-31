@@ -2973,6 +2973,7 @@ public:
         if(key=="openform") return Signature{{"FormName","View","FilterName","WhereCondition","DataMode","WindowMode","OpenArgs"},1};
         if(key=="openreport") return Signature{{"ReportName","View","FilterName","WhereCondition","WindowMode","OpenArgs"},1};
         if(key=="close") return Signature{{"ObjectType","ObjectName","Save"},0};
+        if(key=="save") return Signature{{"ObjectType","ObjectName"},0};
         if(key=="repaintobject") return Signature{{"ObjectType","ObjectName"},0};
         if(key=="applyfilter") return Signature{{"FilterName","WhereCondition"},0};
         if(key=="showallrecords") return Signature{{},0};
@@ -2998,7 +2999,7 @@ public:
     linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         auto& preview=checked(); const auto key=text(name).toCaseFolded();
         if(key=="findnext"){if(!args.empty())throw linaccess::VbaRuntimeError(450,"FindNext takes no arguments");return dispatchPreviewDocumentCommand(preview,"findnext",{});}
-        if (key=="domenuitem" || key=="runcommand" || key=="sendkeys" || key=="findrecord" || key=="gotorecord" || key=="requery" || key=="maximize" || key=="minimize" || key=="restore" || key=="runsql" || key=="selectobject")
+        if (key=="save" || key=="domenuitem" || key=="runcommand" || key=="sendkeys" || key=="findrecord" || key=="gotorecord" || key=="requery" || key=="maximize" || key=="minimize" || key=="restore" || key=="runsql" || key=="selectobject")
             return dispatchPreviewDocumentCommand(preview,key.toStdString(),args);
         if(key=="cancelevent") {
             if(!args.empty()) throw linaccess::VbaRuntimeError(450,"CancelEvent requires no arguments");

@@ -14,6 +14,7 @@
 #include "native_macro_function.hpp"
 #include "native_field_defaults.hpp"
 #include "native_stored_form.hpp"
+#include "native_form_save_arguments.hpp"
 #include "native_document_catalog.hpp"
 #include "native_column_widths.hpp"
 #include "native_combo_policy.hpp"
@@ -2036,6 +2037,22 @@ public:
     }
     void refreshRecords() { commandDocument().refreshExistingRecords(); }
     void switchFormView(int view) { commandDocument().switchFormView(view); }
+    void saveFormLayout(const linaccess::NativeFormSaveArguments& request) {
+        QPointer<AccessFormPreview> document;
+        if(request.namedForm) {
+            for(const auto& candidate:AccessFormPreview::projectDocuments(preview_.db_))
+                if(candidate&&candidate->layout_.kind==linaccess::AccessDocumentKind::Form&&candidate->formName_.compare(request.name,Qt::CaseInsensitive)==0) {
+                    if(document)throw linaccess::VbaRuntimeError(5,"Save form target is ambiguous");
+                    document=candidate;
+                }
+            if(!document)throw linaccess::VbaRuntimeError(2450,"Save form target is not open");
+        } else {
+            document=&commandDocument();
+            if(!request.name.isEmpty()&&document->formName_.compare(request.name,Qt::CaseInsensitive)!=0)
+                throw linaccess::VbaRuntimeError(3251,"An open form cannot be saved under a new name");
+        }
+        document->saveFormDatasheetLayout();
+    }
     void selectCurrentRecord() { commandDocument().selectCurrentRecordForCommand(); }
     void deleteCurrentRecord() { commandDocument().deleteCurrentRecord(); }
     void copyCurrentRecord() { commandDocument().copyCurrentRecord(); }
@@ -2403,6 +2420,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         const bool wait=args.size()>1 && args[1].kind!=VbaValue::Kind::Missing ? linaccess::coerceVbaModuleValue(args[1],"boolean").boolean : false;
         host.sendKeys(args[0].asText(),wait); return {};
     }
+    if(command=="save"){host.saveFormLayout(linaccess::nativeFormSaveArguments(args));return {};}
     if(command=="findnext"){if(!args.empty())throw VbaRuntimeError(450,"FindNext takes no arguments");if(!host.findTableRequest({{"repeat",true}}))host.repeatFind(true);return {};}
     if(command=="findrecord") {
         const auto request=linaccess::nativeFindRecordArguments(args);
@@ -2440,7 +2458,8 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         if (args.size()!=1) throw VbaRuntimeError(450,"RunCommand requires one command");
         const auto code=number(args[0]);
         if(host.tableCommand(code)) return {};
-        if (code==281 || code==282) host.switchFormView(code==282?2:0);
+        if(code==20)host.saveFormLayout({});
+        else if (code==281 || code==282) host.switchFormView(code==282?2:0);
         else if (code==18) host.refreshRecords();
         else if (code==28) host.gotoRecord(5);
         else if (code==30) host.findRecords();
@@ -4274,6 +4293,39 @@ bool AccessFormPreview::canChangeFormDatasheetPresentation() const {
     if(!grid||!dynamic_cast<const FormDatasheetModel*>(grid->model()))return false;
     for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())return false;
     return true;
+}
+
+bool AccessFormPreview::canSaveFormDatasheetLayout() const {
+    // Saving object layout must not commit, validate or undo a record
+    // draft. Only the exact owned standalone native design is eligible.
+    return property("la_native_layout_revision").isValid()&&layout_.kind==linaccess::AccessDocumentKind::Form&&
+        isWindow()&&!closed_&&!closing_&&!openCancelled_&&!loading_&&!navigating_&&!saving_&&!recordCommandRunning_&&!formRecordsetEditor_&&
+        db_.isOpen()&&db_.databaseName()==property("la_native_layout_db").toString()&&
+        (!QApplication::activeModalWidget()||QApplication::activeModalWidget()==this);
+}
+
+void AccessFormPreview::commitOwnedFormDatasheetLayout(const QString& revision,const QJsonObject& proposal) {
+    using namespace linaccess;
+    if(!db_.isOpen()||db_.databaseName()!=property("la_native_layout_db").toString()||
+       property("la_native_layout_revision").toString()!=revision||layout_.recordSource!=proposal.value("table").toString()||!layout_.events.isEmpty())
+        throw VbaRuntimeError(3420,"Formularquelle oder Entwurfszustand wurde geändert.");
+    if(nativeFormLayoutSnapshot(layout_,proposal)!=proposal.value("datasheet_layout").toObject())
+        throw VbaRuntimeError(3420,"Formularlayout wurde während des Speicherns geändert.");
+    (void)nativeStoredForm(formName_,proposal,db_);
+    const auto saved=storeNativeDesign(db_,"form",formName_,proposal,NativeDocumentRevision{"form",formName_,revision});
+    setProperty("la_native_layout_revision",saved.definition);
+    setProperty("la_native_layout_baseline",QJsonDocument(proposal.value("datasheet_layout").toObject()).toJson(QJsonDocument::Compact));
+}
+
+void AccessFormPreview::saveFormDatasheetLayout() {
+    using namespace linaccess;
+    if(!canSaveFormDatasheetLayout())throw VbaRuntimeError(2046,"Speichern des Formularlayouts ist nicht verfügbar.");
+    const auto revision=property("la_native_layout_revision").toString();
+    auto proposal=QJsonDocument::fromJson(revision.toUtf8()).object();
+    const auto snapshot=nativeFormLayoutSnapshot(layout_,proposal,false);
+    if(QJsonDocument(snapshot).toJson(QJsonDocument::Compact)==property("la_native_layout_baseline").toByteArray())return;
+    proposal.insert("datasheet_layout",snapshot);commitOwnedFormDatasheetLayout(revision,proposal);
+    if(status_)status_->setText("Formularlayout gespeichert.");
 }
 
 QString AccessFormPreview::selectedFormDatasheetColumn() const {
@@ -6164,9 +6216,7 @@ bool AccessFormPreview::closeDocuments(const QVector<AccessFormPreview*>& roots,
         if(!request.document)return false;
         auto& document=*request.document;
         try {
-            const auto saved=linaccess::storeNativeDesign(document.db_,"form",request.revision.name,request.proposal,request.revision);
-            document.setProperty("la_native_layout_revision",saved.definition);
-            document.setProperty("la_native_layout_baseline",QJsonDocument(request.proposal.value("datasheet_layout").toObject()).toJson(QJsonDocument::Compact));
+            document.commitOwnedFormDatasheetLayout(request.revision.definition,request.proposal);
         }catch(const linaccess::VbaRuntimeError& failure){layoutError(&document,failure);return false;}
         catch(const std::exception& failure){layoutError(&document,linaccess::VbaRuntimeError(3251,failure.what()));return false;}
     }
@@ -7538,6 +7588,9 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
             (void)QMetaObject::invokeMethod(owner,projectCommand,Qt::DirectConnection);
             return true;
         }
+        if(event->key()==Qt::Key_S&&modifiers==Qt::ControlModifier&&property("la_native_layout_revision").isValid()) {
+            saveFormDatasheetLayout();return true;
+        }
         if(event->key()==Qt::Key_P && modifiers==Qt::ControlModifier && layout_.kind==linaccess::AccessDocumentKind::Form) {
             printCurrentDocument(); return true;
         }
@@ -7929,6 +7982,9 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             if(watched==grid&&event->type()==QEvent::KeyPress) {
                 auto* key=static_cast<QKeyEvent*>(event);
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+                if(key->key()==Qt::Key_S&&modifiers==Qt::ControlModifier&&property("la_native_layout_revision").isValid()) {
+                    (void)handleDocumentKey(key);key->accept();return true;
+                }
                 const bool recordShortcut=(key->key()==Qt::Key_Minus&&modifiers==Qt::ControlModifier)||
                     (key->key()==Qt::Key_Plus&&(modifiers==Qt::ControlModifier||modifiers==(Qt::ControlModifier|Qt::ShiftModifier)))||
                     (key->key()==Qt::Key_Equal&&modifiers==(Qt::ControlModifier|Qt::ShiftModifier));

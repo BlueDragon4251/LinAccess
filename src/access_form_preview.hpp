@@ -32,6 +32,7 @@ class QCheckBox;
 class QKeyEvent;
 class QHBoxLayout;
 class QTableView;
+class QJsonObject;
 
 namespace linaccess {
 struct NativeDocumentParameters {QString source;QMap<QString,QVariant> values;};
@@ -71,6 +72,8 @@ public:
     bool hasUnsavedChanges() const { return dirty_; }
     bool canSwitchFormView(int view) const;
     bool canChangeFormDatasheetPresentation() const;
+    bool canSaveFormDatasheetLayout() const;
+    void saveFormDatasheetLayout();
     QString selectedFormDatasheetColumn() const;
     QStringList restorableFormDatasheetColumns() const;
     void switchFormView(int view);
@@ -132,6 +135,7 @@ private:
     linaccess::VbaValue formDatasheetColumnProperty(const QString& name,const QString& property) const;
     linaccess::VbaValue formDatasheetRowHeight() const;
     void setFormDatasheetRowHeight(const linaccess::VbaValue& value);
+    void commitOwnedFormDatasheetLayout(const QString& revision,const QJsonObject& proposal);
     void setFormDatasheetColumnProperty(const QString& name,const QString& property,const linaccess::VbaValue& value);
     void refreshFormDatasheet();
     void syncFormDatasheetSelection();

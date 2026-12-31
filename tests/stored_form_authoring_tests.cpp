@@ -890,6 +890,83 @@ End Sub
         close();
         sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==concurrent);sql.finish();
     }
+    // Save Object without closing is not SaveRecord. A pending edit
+    // remains dirty, and ordinary record Undo cannot undo the layout.
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);
+        const auto note=root->member("Controls",{VbaValue::string("Note")}).object;
+        auto* grid=form->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        root->assign("RowHeight",VbaValue::integer(900));note->assign("ColumnWidth",VbaValue::integer(1500));
+        assert(grid->model()->setData(grid->model()->index(0,0),QString("draft object save"),Qt::EditRole)&&form->hasUnsavedChanges());
+        const auto saveResult=executeVbaProcedure("Sub SaveOpenForm()\nDoCmd.Save acForm, \"Native authored datasheet\"\nEnd Sub","SaveOpenForm",host);
+        assert(saveResult.status==VbaExecutionStatus::Completed&&current()==form&&form->hasUnsavedChanges()&&read().first=="layout discard keeps record");
+        const auto readSavedLayout=[&] {
+            sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next());
+            const auto value=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();return value.value("datasheet_layout").toObject();
+        };
+        assert(readSavedLayout().value("row_height").toInt()==900);
+        assert(readSavedLayout().value("columns").toObject().value("Note").toObject().value("width").toInt()==1500);
+        root->member("Undo",{});
+        assert(!form->hasUnsavedChanges()&&root->member("RowHeight",{}).asNumber()==900&&note->member("ColumnWidth",{}).asNumber()==1500&&read().first=="layout discard keeps record");
+        root->assign("RowHeight",VbaValue::integer(840));
+        assert(executeVbaProcedure("Sub SaveActiveForm()\nDoCmd.Save\nEnd Sub","SaveActiveForm",host).status==VbaExecutionStatus::Completed);
+        assert(readSavedLayout().value("row_height").toInt()==840);
+        root->assign("RowHeight",VbaValue::integer(780));
+        assert(executeVbaProcedure("Sub SaveCommand()\nDoCmd.RunCommand acCmdSave\nEnd Sub","SaveCommand",host).status==VbaExecutionStatus::Completed);
+        assert(readSavedLayout().value("row_height").toInt()==780);
+        root->assign("RowHeight",VbaValue::integer(720));
+        auto* fileMenu=window.findChild<QMenu*>("project-file-menu");auto* saveLayout=window.findChild<QAction*>("native-form-layout-save");
+        assert(fileMenu&&saveLayout&&QMetaObject::invokeMethod(fileMenu,"aboutToShow",Qt::DirectConnection)&&saveLayout->isEnabled());
+        saveLayout->trigger();assert(readSavedLayout().value("row_height").toInt()==720);
+        root->assign("RowHeight",VbaValue::integer(660));
+        QApplication::setActiveWindow(form);grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_S,Qt::ControlModifier);QApplication::processEvents();
+        assert(readSavedLayout().value("row_height").toInt()==660);
+        int invalid=0;try{commands->member("Save",{VbaValue::integer(-1),VbaValue::string("A different name")});}catch(const VbaRuntimeError& error){invalid=error.number;}
+        assert(invalid==3251&&current()==form&&readSavedLayout().value("row_height").toInt()==660);
+        // A named Save targets the specified open form even when another
+        // form was activated; it must not save that other form's layout.
+        root->assign("RowHeight",VbaValue::integer(690));
+        commands->member("OpenForm",{VbaValue::string(queryName.toStdString()),VbaValue::integer(3)});
+        assert(activePreviewDocument()&&activePreviewDocument()->documentName()==queryName);
+        commands->member("Save",{VbaValue::integer(2),VbaValue::string(name.toStdString())});
+        assert(current()==form&&readSavedLayout().value("row_height").toInt()==690);
+        commands->member("Close",{VbaValue::integer(2),VbaValue::string(queryName.toStdString()),VbaValue::integer(2)});disposeStoredFormEvents();
+        assert(form->close());disposeStoredFormEvents(); // Already saved: no close prompt.
+    }
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);
+        auto* grid=form->findChild<QTableView*>("access-form-datasheet");
+        assert(root->member("RowHeight",{}).asNumber()==690&&grid&&grid->rowHeight(0)==46&&grid->columnWidth(0)==100&&read().first=="layout discard keeps record");
+        assert(form->close());disposeStoredFormEvents();
+    }
+    // An ordinary native designer edit retains the independent layout
+    // when the source and selected field set are unchanged.
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next());
+    const auto beforeDesigner=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
+    {
+        auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);
+        QTreeWidgetItem* entry=nullptr;
+        for(auto* item:explorer->findItems(name,Qt::MatchExactly|Qt::MatchRecursive,0))if(item->data(0,Qt::UserRole).toString()=="form")entry=item;
+        assert(entry);explorer->setCurrentItem(entry);
+        auto* menu=window.findChild<QMenu*>("native-view-menu");auto* edit=window.findChild<QAction*>("native-form-edit");
+        assert(menu&&edit&&QMetaObject::invokeMethod(menu,"aboutToShow",Qt::DirectConnection)&&edit->isEnabled());
+        QTimer::singleShot(0,&window,[]{
+            auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+            designer->findChild<QLineEdit*>("native-form-caption")->setText("Saved layout with new caption");
+            designer->findChild<QPushButton*>("native-form-save")->click();designer->reject();
+        });edit->trigger();
+    }
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next());
+    const auto afterDesigner=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
+    assert(afterDesigner.value("caption")=="Saved layout with new caption"&&afterDesigner.value("datasheet_layout")==beforeDesigner.value("datasheet_layout"));
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);auto* grid=form->findChild<QTableView*>("access-form-datasheet");
+        assert(root->member("Caption",{}).asText()=="Saved layout with new caption"&&grid&&grid->rowHeight(0)==46&&grid->columnWidth(0)==100&&read().first=="layout discard keeps record");
+        assert(form->close());disposeStoredFormEvents();
+    }
     // Independently stored ViewsAllowed applies to the destination view,
     // including the two asymmetric opening-view combinations.
     for(const int defaultView:{0,2})for(const int allowed:{0,1,2}) {
