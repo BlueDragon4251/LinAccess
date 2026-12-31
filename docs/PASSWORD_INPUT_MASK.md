@@ -228,3 +228,19 @@ unchanged 1901 timestamp, and submits a valid 2024 leap date. Removing
 the mask does not change that persisted value. The pinned original
 Kassa metadata, one physically observed mask and 315 absent masks,
 remains independently verified.
+
+## Manual bound TextBox design
+
+The same explicit regional date mask can be authored for an individually
+placed TextBox, not just for automatically generated fields. The
+controls editor and visual layout validator receive the actual prepared
+field names and types. Saved form construction rechecks the source
+type and only accepts this mask for a bound DateTime TextBox; unbound,
+calculated and non-date bindings remain outside the supported subset.
+The existing separate display Format is retained. The change does not
+automatically copy a mask into an unrelated manually bound control,
+enable other date-mask patterns or extend AutoTab to date masks.
+The exact Kassa source check authors a separate TextBox bound to
+`tblPersonal.Geburtsdatum`, verifies its regional mask and Short Date
+Format in the generated layout, and refuses the neighboring Text
+field, unbound source and calculated date expression.

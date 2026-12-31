@@ -87,7 +87,7 @@ QString nativeSubformName(QString source) {
     if(source.isEmpty() || source.size()>255 || !source.isValidUtf16() || source.contains(QChar::Null) || source.contains('\n') || source.contains('\r'))throw VbaRuntimeError(5,"Invalid native subform source");
     return source;
 }
-NativeFormControls nativeFormControls(const QJsonValue& definition,const QStringList& fields,const QStringList& schema,const QSet<QString>& procedures,const QString& formName,QSqlDatabase database) {
+NativeFormControls nativeFormControls(const QJsonValue& definition,const QStringList& fields,const QStringList& schema,const QSet<QString>& procedures,const QString& formName,QSqlDatabase database,const QMap<QString,QString>& schemaTypes) {
     NativeFormControls result;
     if(fields.size()>255) throw VbaRuntimeError(5,"Native form accepts at most 255 bound fields");
     QSet<QString> used,prefixes;
@@ -159,8 +159,14 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
             if(type=="Label" || type=="CommandButton" || tab || page || subform || source.startsWith('=')) throw VbaRuntimeError(5,"This control has no editable default value");
         }
         if((!format.isEmpty() || !inputMask.isEmpty()) && type!="TextBox") throw VbaRuntimeError(5,"Format and InputMask require a TextBox");
-        if(!inputMask.isEmpty()&&inputMask.compare("Password",Qt::CaseInsensitive)!=0&&!nativeRequiredDigitMask(inputMask))
-            throw VbaRuntimeError(3251,"Only native Password and required-digit input validation with optional trailing digits are implemented");
+        if(inputMask=="99/99/00;0") {
+            auto field=source;
+            if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2).replace("]]","]");
+            const auto sqlType=schemaTypes.value(field.toCaseFolded()).toUpper();
+            if(source.isEmpty()||source.startsWith('=')||(sqlType!="DATE"&&sqlType!="DATETIME"))
+                throw VbaRuntimeError(3251,"The regional numeric date mask requires a proven bound DateTime TextBox");
+        }else if(!inputMask.isEmpty()&&inputMask.compare("Password",Qt::CaseInsensitive)!=0&&!nativeRequiredDigitMask(inputMask))
+            throw VbaRuntimeError(3251,"Unsupported native input mask");
         if(nativeRequiredDigitMask(inputMask)&&(!format.isEmpty()||source.startsWith('=')))
             throw VbaRuntimeError(3251,"Required-digit input validation needs an unformatted editable TextBox");
         const auto integer=[&](const QString& key,int fallback,int minimum) {

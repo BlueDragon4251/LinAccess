@@ -4886,7 +4886,49 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
         sourceMask(false);reopenDesigner("99/99/00;0",true);assert(savedMask().isEmpty());
         sourceMask(true);reopenDesigner("",false);assert(savedMask().isEmpty());
         assert(window.deleteDatabaseObject(2,"Native inherited date mask").value("error").toInt()==0);
-        assert(check.exec("DELETE FROM _la_table_schema WHERE table_name='author_date_mask'"));
+        assert(check.exec("DELETE FROM _la_table_schema WHERE table_name='author_date_mask'"));check.finish();
+        // Manual TextBox authoring must use the actual bound source type,
+        // not an assumed date because the user's mask looks date-like.
+        QTimer::singleShot(0,&window,[&]{
+            auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+            designer->findChild<QLineEdit*>("native-form-name")->setText("Native extra date mask");
+            designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_date_mask");
+            auto* fields=designer->findChild<QListWidget*>("native-form-fields");
+            for(int i=0;i<fields->count();++i)if(fields->item(i)->data(Qt::UserRole).toString()=="moment")fields->item(i)->setCheckState(Qt::Unchecked);
+            QTimer::singleShot(0,designer,[&]{
+                auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-form-controls-editor");
+                auto* grid=editor->findChild<QTableWidget*>("native-form-controls-grid");editor->findChild<QPushButton*>("native-form-controls-add")->click();
+                qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("TextBox");
+                grid->item(0,1)->setText("ExtraMoment");grid->item(0,2)->setText("");grid->item(0,3)->setText("note");
+                grid->item(0,4)->setText("2160");grid->item(0,5)->setText("2100");
+                grid->item(0,15)->setText("yyyy-mm-dd");grid->item(0,16)->setText("99/99/00;0");
+                auto* ok=editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+                ok->click();assert(editor->isVisible()&&!editor->findChild<QLabel*>("native-form-controls-status")->text().isEmpty());
+                grid->item(0,3)->setText("moment");ok->click();assert(!editor->isVisible());
+            });designer->findChild<QPushButton*>("native-form-controls")->click();
+            designer->findChild<QPushButton*>("native-form-save")->click();assert(!designer->isVisible());
+        });action(window,"+ Formular")->trigger();
+        const auto extraDefinition=QJsonDocument::fromJson(definition("form","Native extra date mask")).object();
+        const auto controls=extraDefinition.value("controls").toArray();
+        assert(controls.size()==1&&controls[0].toObject().value("control_source")=="moment"&&controls[0].toObject().value("input_mask")=="99/99/00;0");
+        auto invalidExtra=extraDefinition;auto changed=controls[0].toObject();changed.remove("control_source");
+        invalidExtra.insert("controls",QJsonArray{changed});int refusedExtra=0;
+        try{(void)linaccess::nativeStoredForm("Wrong extra mask",invalidExtra,db);}
+        catch(const linaccess::VbaRuntimeError& error){refusedExtra=error.number;}assert(refusedExtra==3251);
+        for(int reopen=0;reopen<2;++reopen) {
+            open("form","Native extra date mask");auto preview=locate("Native extra date mask");
+            auto root=makePreviewFormObject(*preview);auto control=root->member("Controls",{VbaValue::string("ExtraMoment")}).object;
+            auto* moment=preview->findChild<QLineEdit*>("access-control-ExtraMoment");auto* note=preview->findChild<QLineEdit*>("access-control-note");
+            assert(moment&&note&&moment->validator()&&!moment->isReadOnly()&&control->member("InputMask",{}).asText()=="99/99/00;0");
+            note->setFocus();QApplication::processEvents();assert(moment->text()==(reopen?"2024-03-01":"2024-02-29"));
+            moment->setFocus();QApplication::processEvents();assert(moment->text()==(reopen?"01.03.24":"29.02.24"));
+            if(!reopen) {
+                moment->selectAll();QTest::keyClicks(moment,"1.3.24");root->assign("Dirty",VbaValue::logical(false));
+                assert(check.exec("SELECT moment FROM author_date_mask WHERE id=1")&&check.next()&&check.value(0).toString()=="2024-03-01 00:00:00");check.finish();
+            }
+            assert(preview->close());dispose();
+        }
+        assert(window.deleteDatabaseObject(2,"Native extra date mask").value("error").toInt()==0);
         assert(check.exec("DROP TABLE author_date_mask"));check.finish();QLocale::setDefault(oldLocale);
     }
     phase("authored: regional bound DateTime mask");

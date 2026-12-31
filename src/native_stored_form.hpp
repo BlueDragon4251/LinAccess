@@ -417,6 +417,8 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto rawFieldOptions=definition.value("field_options").toObject();
     for(auto it=rawFieldOptions.constBegin();it!=rawFieldOptions.constEnd();++it)
         requiresDateMaskTypes|=it.value().toObject().value("input_mask").toString()=="99/99/00;0";
+    for(const auto& item:definition.value("controls").toArray())
+        requiresDateMaskTypes|=item.toObject().value("input_mask").toString()=="99/99/00;0";
     bool parameterized=false;QVector<QString> precisionTypes;
     const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table,&parameterized,
         definition.contains("field_decimal_places")||requiresDateMaskTypes?&precisionTypes:nullptr);
@@ -449,7 +451,9 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     auto code=definition.value("vba").toString(); QSet<QString> procedures;
     const auto utf8=code.toUtf8(); const auto analysis=analyzeVba(preprocessVbaConditional(std::string_view(utf8.constData(),static_cast<std::size_t>(utf8.size()))));
     for(const auto& procedure:analysis.procedures) procedures.insert(QString::fromStdString(procedure.name).toCaseFolded());
-    const auto extra=nativeFormControls(definition.value("controls"),names,schema,procedures,name,database);
+    QMap<QString,QString> sourceFieldTypes;
+    for(int i=0;i<schema.size()&&i<precisionTypes.size();++i)sourceFieldTypes.insert(schema[i].toCaseFolded(),precisionTypes[i]);
+    const auto extra=nativeFormControls(definition.value("controls"),names,schema,procedures,name,database,sourceFieldTypes);
     validateNativeSubformGraph(database,name,definition);
     for(const auto& name:extra.names) used.insert(name.toCaseFolded());
     const auto positions=definition.value("field_layout").toObject();
@@ -494,7 +498,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto formats=definition.value("field_formats").toObject();
     const auto boundOptions=nativeBoundFieldOptions(definition.value("field_options"),names);
     const auto lookups=nativeBoundFieldLookups(definition.value("field_lookups"),names,database,table);
-    QMap<QString,QString> precisionFieldTypes;for(int i=0;i<schema.size()&&i<precisionTypes.size();++i)precisionFieldTypes.insert(schema[i].toCaseFolded(),precisionTypes[i]);
+    const auto& precisionFieldTypes=sourceFieldTypes;
     const auto places=nativeDocumentPrecisionCatalog(definition.value("field_decimal_places"),names,precisionFieldTypes);
     for(int index=0;index<names.size();++index) {
         const auto& field=names[index]; const auto eventPrefix=nativeFormEventPrefix(field);
