@@ -201,3 +201,32 @@ binding proves those queries execute. Nine of the twelve recorded original Kassa
 three unresolved field/compound dependencies still refuse Value. Two actual
 button group sets and two actual open-item EAN sets passed the native
 comparisons. Neither source SQL is rewritten on disk.
+
+## Explicit unresolved qualified projection parameter
+
+A single original Text parameter that names a genuinely missing qualified
+column may now be explicitly assigned on a simple ungrouped SELECT from
+one physical imported table. The original Access 11 DAO field and
+parameter snapshot must match the saved SQL; every other field must agree
+with the actual imported source's identity, field name, type and size.
+The missing projected field must have no reported physical origin. The
+internal SELECT substitutes only the assigned parameter, with the original
+output label, in the same column order. It opens a read-only native cursor
+and never renames or fabricates a physical column. No default parameter,
+arbitrary unknown identifier, grouped query, query chain or writable
+projection is enabled. Changed schema or missing evidence refuses a
+previously assigned override.
+
+The exact Kassa handoff supplies `qryArtikel` and the Text parameter
+`tblArtikel.EANOP`, whereas the physical table has `OPEAN`, not `EANOP`.
+The native regression compared all 5,786 source records and ten physical
+columns, tested a synthetic Text (including Unicode and an apostrophe)
+and a Null bind, independent cursor results, and rejected stale
+parameter evidence when a physical EANOP column was added to the
+disposable copy and then rolled back. The original pre-execution
+QueryDef.Field Type 9, Size 115 and empty origins remain unchanged.
+There is no Access 11 execution receipt proving the executed field's
+type or updateability; this is a bounded native binding, not that claim.
+The metadata-only test without a physical table still binds nine of the
+twelve original parameters. The exact physical-table test demonstrates
+one further explicitly bindable parameter separately.

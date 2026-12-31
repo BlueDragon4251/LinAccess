@@ -34,3 +34,19 @@ remain unchanged. The entire disposable transaction rolls back. This is a
 narrow compatibility correction, not a successful OP settlement or proof of
 Access 11 calculation scheduling; the exact reference behavior still requires
 Windows verification.
+
+## Historical fixture calculation witness
+
+The older, separately preserved Kassa fixture starts with an empty `tblBon`
+and the same read-only `ufrmBon`. After the expression boundary correction,
+34 calculated controls are still present. Instead of the prior single
+`GegebenDisp` (native error 94), two nested eager comparisons now also
+produce native error 13: `NegBuchOpt` and `EKPTmp`. The real historical
+initializer reproduced these exact three errors. The test identifies each
+control and checks the empty read-only source, rather than allowing an
+arbitrary increase in the number of failures. Access 11 execution of these
+nested IIf expressions is not independently measured; the native errors
+remain unresolved compatibility cases, not a successful result.
+Microsoft's [Access IIf documentation](https://support.microsoft.com/en-gb/access/functions/iif-function)
+also documents evaluation of both branches; it does not establish an
+Access 11 numerical error code for these specific original controls.

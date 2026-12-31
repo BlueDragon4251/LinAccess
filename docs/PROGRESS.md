@@ -14,7 +14,7 @@ remains open. Counts below are measurements, not a percentage compatibility clai
 | Original simple Form_Load / verified property assignments | 1 / 6 |
 | Original complex Form_Load / independently verified dynamic Tags | 1 / 15 |
 | Available embedded sources in that original form | 7 |
-| Calculated controls / remaining error values in that form | 34 / 1 |
+| Historic fixture calculated controls / observed native error values (empty read-only basket) | 34 / 3 |
 | Original report sources classified / currently bound | 9 / 6 |
 | Original report non-NULL textbox values compared with prepared reader | 54 |
 | Original form layouts scanned | 47 |

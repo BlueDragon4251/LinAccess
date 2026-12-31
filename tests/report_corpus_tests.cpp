@@ -1457,6 +1457,77 @@ void testOriginalQueryTypeMetadataOnly(const QDir& directory,const QJsonArray& o
     db.close();
 }
 
+void verifyOriginalQualifiedMissingProjection(QSqlDatabase db) {
+    using namespace linaccess;
+    auto database=makeDaoDatabase(db);
+    auto def=database->member("QueryDefs",{VbaValue::string("qryArtikel")}).object;
+    const auto source=def->member("SQL",{}).asText();
+    const QStringList labels{"ArtikelNr","EAN","GebEAN","EANOP","Bezeichnung","STGNr","EinhVKGeb","Menge","EKP","VKP","NegBuch"};
+    auto param=def->member("Parameters",{VbaValue::string("tblArtikel.EANOP")}).object;
+    assert(param->member("Type",{}).asNumber()==10);
+    auto field=def->member("Fields",{VbaValue::string("EANOP")}).object;
+    const auto verifyMetadata=[&]{
+        assert(field->member("Type",{}).asNumber()==9&&field->member("Size",{}).asNumber()==115);
+        assert(field->member("SourceField",{}).asText().empty()&&field->member("SourceTable",{}).asText().empty());
+        assert(def->member("SQL",{}).asText()==source);
+    };
+    verifyMetadata();
+    int missing=0;try{(void)def->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError& error){missing=error.number;}
+    assert(missing==3061);
+    QSqlQuery check(db);
+    QMap<qlonglong,QVariantList> expected;
+    assert(check.exec("SELECT ArtikelNr,EAN,GebEAN,Bezeichnung,STGNr,EinhVKGeb,Menge,EKP,VKP,NegBuch FROM tblArtikel"));
+    while(check.next()) {
+        QVariantList row;for(int i=0;i<10;++i)row.append(check.value(i));
+        const auto key=row.front().toLongLong();assert(!expected.contains(key));expected.insert(key,row);
+    }
+    assert(!check.lastError().isValid()&&expected.size()==5786);check.finish();
+    const auto value=VbaValue::string("LA_Test 'ä'");
+    param->assign("Value",value);
+    assert(param->member("Value",{}).asText()==value.asText());
+    auto first=def->member("OpenRecordset",{VbaValue::integer(2)}).object;
+    assert(!first->member("Updatable",{}).truthy());
+    const auto fields=first->member("Fields",{}).object;
+    assert(fields->member("Count",{}).asNumber()==labels.size());
+    for(int i=0;i<labels.size();++i)
+        assert(fields->member("Item",{VbaValue::integer(i)}).object->member("Name",{}).asText()==labels[i].toStdString());
+    QSet<qlonglong> seen;
+    while(!first->member("EOF",{}).truthy()) {
+        const auto key=static_cast<qlonglong>(first->item("ArtikelNr").asNumber());
+        assert(expected.contains(key)&&!seen.contains(key));seen.insert(key);
+        const auto& row=expected[key];
+        for(int i=0;i<labels.size();++i) {
+            const auto v=first->item(labels[i].toStdString());
+            if(i==3){assert(v.kind==VbaValue::Kind::Text&&v.asText()==value.asText());continue;}
+            const auto& ref=row[i<3?i:i-1];
+            if(ref.isNull())assert(v.kind==VbaValue::Kind::Null);
+            else if(i==1||i==2||i==4)assert(v.asText()==ref.toString().toStdString());
+            else if(i==10)assert(v.truthy()==ref.toBool());
+            else assert(v.asNumber()==ref.toDouble());
+        }
+        first->member("MoveNext",{});
+    }
+    assert(seen.size()==expected.size());first->member("MoveFirst",{});
+    param->assign("Value",VbaValue{});
+    auto second=def->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(!second->member("EOF",{}).truthy()&&second->item("EANOP").kind==VbaValue::Kind::Null);
+    assert(first->item("EANOP").asText()==value.asText()); // independent open result
+    second->member("Close",{});first->member("Close",{});verifyMetadata();
+    assert(check.exec("PRAGMA main.table_info(tblArtikel)"));bool original=false;
+    while(check.next()){assert(check.value(1).toString()!="EANOP");original|=check.value(1).toString()=="OPEAN";}
+    assert(original);check.finish();
+    // Alter only the disposable native copy, then restore it. A new physical
+    // column with the former missing name invalidates the parameter evidence.
+    assert(check.exec("SAVEPOINT missing_projection_evidence"));
+    assert(check.exec("ALTER TABLE tblArtikel ADD COLUMN EANOP TEXT"));
+    int stale=0,staleExecution=0;
+    try{(void)param->member("Value",{});}catch(const VbaRuntimeError& error){stale=error.number;}
+    try{(void)def->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError& error){staleExecution=error.number;}
+    assert(stale==3420&&staleExecution==3251);
+    assert(check.exec("ROLLBACK TO missing_projection_evidence")&&check.exec("RELEASE missing_projection_evidence"));
+    verifyMetadata();
+    std::cout<<"Original qryArtikel: explicit Text parameter, all "<<seen.size()<<" physical rows, Null and independent read-only results; original DAO metadata retained, stale evidence refused\n";
+}
 void verifyOriginalDirectFormParameter(QSqlDatabase db,AccessFormPreview* liveForm=nullptr) {
     using namespace linaccess;
     // QueryDef uses the exact original SQL and exported parameter identity;
@@ -2800,7 +2871,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();
     }
     assert(!definition.isEmpty()&&!code.isEmpty()&&linaccess::installAccessQueryViews(db)>0);
-    const auto original=cashRowDigest(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
+    const auto original=cashRowDigest(db);verifyOriginalQualifiedMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
     {
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
@@ -3106,6 +3177,7 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             assert(toolbar->isEnabled());
             const auto tags=verifyOriginalTags(initialized,linaccess::decodeVbaSource(code),db);
             int subforms=0,calculated=0,calculationErrors=0;
+            QMap<QString,int> calculationErrorControls;
             QJsonArray calculations;
             const auto layout=linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(definition));
             for (qsizetype index=0;index<layout.controls.size();++index) {
@@ -3117,7 +3189,10 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
                 if (control.controlSource.trimmed().startsWith('=')) {
                     const auto value=makePreviewFormObject(initialized)->item(control.name.toUtf8().toStdString());
                     ++calculated; calculationErrors+=value.kind==linaccess::VbaValue::Kind::Error;
-                    if (value.kind==linaccess::VbaValue::Kind::Error) std::cerr<<"Calculated control position="<<index<<", error="<<value.errorNumber<<'\n';
+                    if (value.kind==linaccess::VbaValue::Kind::Error) {
+                        calculationErrorControls.insert(control.name,value.errorNumber);
+                        std::cerr<<"Calculated control position="<<index<<", error="<<value.errorNumber<<'\n';
+                    }
                     calculations.append(QJsonObject{{"module_sha256",module["sha256"]},{"control_index",index},
                         {"value_kind",static_cast<int>(value.kind)},{"error_number",value.errorNumber}});
                 }
@@ -3158,7 +3233,20 @@ void testReportCorpus(const QDir& directory,const QJsonArray& objects,const QStr
             assert(originalDomainSums==2);
             const auto current=initialized.eventResult("OnCurrent");
             assert(current && current->status==linaccess::VbaExecutionStatus::Completed);
-            assert(calculated==34 && calculationErrors==1);
+            // The documented Access 2002+ empty-read-only expression boundary
+            // changes two historical results. Preserve every individual error
+            // identity, not merely a relaxed aggregate count. These nested
+            // eager IIf comparisons are still native error 13; Access 11
+            // timing/result parity for them has not been measured.
+            auto* basket=dynamic_cast<AccessFormPreview*>(initialized.findChild<QWidget*>("access-control-ufrmBon"));
+            assert(basket&&basket->hasDataSource());
+            auto basketObject=makePreviewFormObject(*basket);
+            assert(basketObject->member("RecordSource",{}).asText()=="qryBon");
+            assert(!basketObject->member("AllowEdits",{}).truthy()&&!basketObject->member("AllowAdditions",{}).truthy()&&
+                   !basketObject->member("AllowDeletions",{}).truthy());
+            QSqlQuery basketRows(db);assert(basketRows.exec("SELECT COUNT(*) FROM tblBon")&&basketRows.next()&&basketRows.value(0).toInt()==0);basketRows.finish();
+            const QMap<QString,int> expectedErrors{{"NegBuchOpt",13},{"GegebenDisp",94},{"EKPTmp",13}};
+            assert(calculated==34&&calculationErrors==3&&calculationErrorControls==expectedErrors);
             int originalCurrencyChecks=0;
             const QRegularExpression currencyInput(R"currency(CCur\(\s*\[([^\]]+)\]\s*\))currency",QRegularExpression::CaseInsensitiveOption);
             for (const auto& control : layout.controls) {
