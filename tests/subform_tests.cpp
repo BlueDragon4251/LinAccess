@@ -12,6 +12,9 @@
 #include <QSqlQuery>
 #include <QLineEdit>
 #include <QListView>
+#include <QMessageBox>
+#include <QClipboard>
+#include <QMimeData>
 #include "native_document_catalog.hpp"
 #include <QComboBox>
 #include <QTabWidget>
@@ -425,10 +428,55 @@ void testContinuousLinkedEditChild() {
     assert(!child->hasUnsavedChanges()&&!parent.hasUnsavedChanges()&&parent.close());physical("edited A1","edited A2","edited B1");
 }
 
+void testContinuousLinkedWriteChild() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","continuous-linked-write");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE WriteMasters(ID INTEGER PRIMARY KEY AUTOINCREMENT, Label TEXT)"));
+    assert(q.exec("CREATE TABLE WriteDetails(ID INTEGER PRIMARY KEY AUTOINCREMENT, OwnerID INTEGER4 NOT NULL, Note TEXT NOT NULL DEFAULT 'fresh', HiddenNote TEXT DEFAULT 'hidden')"));
+    assert(q.exec("INSERT INTO WriteMasters VALUES(1,'first'),(2,'second'),(3,'empty')"));
+    assert(q.exec("INSERT INTO WriteDetails(ID,OwnerID,Note) VALUES(1,1,'A1'),(2,1,'A2'),(3,2,'B1')"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));q.finish();
+    NativeFormOptions opt{true,true,true,false};opt.defaultView=1;
+    const QJsonObject def{{"table","WriteDetails"},{"fields",QJsonArray{"ID","OwnerID","Note"}},{"caption","Details"},{"form_options",opt.definition()}};
+    (void)nativeStoredForm("Write child",def,db);(void)storeNativeDesign(db,"form","Write child",def,std::nullopt);
+    const QJsonArray controls{QJsonObject{{"type","Subform"},{"name","Details"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","Write child"},{"link_master_field","ID"},{"link_child_field","OwnerID"},{"link_edit_existing",true},{"link_add_new",true},{"link_delete_existing",true}}};
+    const auto stored=nativeStoredForm("Write master",QJsonObject{{"table","WriteMasters"},{"fields",QJsonArray{"ID","Label"}},{"controls",controls}},db);
+    AccessFormPreview parent(stored.name,stored.layout,stored.code,db);parent.resize(1200,900);parent.show();QApplication::setActiveWindow(&parent);QApplication::processEvents();
+    auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-Details"));assert(child&&child->hasDataSource());
+    auto root=makePreviewFormObject(parent),cr=makePreviewFormObject(*child);
+    auto* list=child->findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);
+    auto* note=child->findChild<QLineEdit*>("access-control-Note");
+    auto* owner=child->findChild<QLineEdit*>("access-control-OwnerID");
+    auto* master=parent.findChild<QComboBox*>("access-record-selector",Qt::FindDirectChildrenOnly);
+    assert(list&&note&&owner&&master&&list->isVisible()&&list->model()->rowCount()==3&&list->model()->headerData(2,Qt::Vertical).toString()=="*");
+    const auto count=[&]{assert(q.exec("SELECT count(*) FROM WriteDetails")&&q.next());const auto n=q.value(0).toInt();q.finish();return n;};
+    const auto mastersUnchanged=[&]{assert(q.exec("SELECT ID,Label FROM WriteMasters ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="first"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="empty"&&!q.next());q.finish();};
+    const auto verify=[&](int id,int owner,const QString& note) {assert(q.prepare("SELECT OwnerID,Note,HiddenNote FROM WriteDetails WHERE ID=?"));q.addBindValue(id);assert(q.exec()&&q.next()&&q.value(0).toInt()==owner&&q.value(1).toString()==note&&q.value(2).toString()=="hidden"&&!q.next());q.finish();};
+    const auto select=[&](int n){list->scrollTo(list->model()->index(n,0));QApplication::processEvents();const auto row=list->visualRect(list->model()->index(n,0));assert(row.isValid()&&list->viewport()->rect().contains(QPoint(row.left()+8,row.center().y())));QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(row.left()+8,row.center().y()));QApplication::processEvents();};
+    const auto edit=[&](const QString& text){note->setFocus();note->selectAll();QTest::keyClicks(note,text);assert(child->hasUnsavedChanges());};
+    select(2);assert(cr->member("NewRecord",{}).truthy()&&!child->hasUnsavedChanges()&&note->text()=="fresh"&&count()==3);
+    assert(cr->item("OwnerID").asNumber()==1&&owner->isReadOnly());edit("new A");
+    cr->assign("Dirty",VbaValue::logical(false));assert(count()==4&&list->model()->rowCount()==4&&!cr->member("NewRecord",{}).truthy());verify(4,1,"new A");
+    select(3);assert(cr->member("NewRecord",{}).truthy());edit("abandon");cr->member("Undo",{});assert(!child->hasUnsavedChanges()&&count()==4&&note->text()=="fresh");
+    master->setCurrentIndex(3);QApplication::processEvents();assert(root->member("CurrentRecord",{}).asNumber()==3&&list->isVisible()&&list->model()->rowCount()==1&&cr->member("NewRecord",{}).truthy()&&cr->item("OwnerID").asNumber()==3);
+    edit("new C");cr->assign("Dirty",VbaValue::logical(false));assert(count()==5&&list->model()->rowCount()==2);verify(5,3,"new C");
+    select(0);assert(cr->member("CurrentRecord",{}).asNumber()==1);
+    QTest::keyClick(list,Qt::Key_C,Qt::ControlModifier);assert(QApplication::clipboard()->mimeData()->hasFormat("application/x-linaccess-record-v1")&&QApplication::clipboard()->text().split('\n').value(1)=="5\t3\tnew C\thidden");mastersUnchanged();
+    const auto confirm=[&](QMessageBox::StandardButton button){QTimer::singleShot(0,[button]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box&&box->button(button));box->button(button)->click();});QTest::keyClick(list,Qt::Key_Delete);QApplication::processEvents();};
+    confirm(QMessageBox::No);assert(count()==5&&root->member("CurrentRecord",{}).asNumber()==3);mastersUnchanged();verify(5,3,"new C");
+    select(0);confirm(QMessageBox::Yes);assert(count()==4&&list->model()->rowCount()==1&&root->member("CurrentRecord",{}).asNumber()==3);mastersUnchanged();verify(1,1,"A1");verify(2,1,"A2");verify(3,2,"B1");verify(4,1,"new A");
+    master->setCurrentIndex(2);QApplication::processEvents();assert(list->model()->rowCount()==2&&note->text()=="B1");
+    select(0);QTest::keyClick(list,Qt::Key_Plus,Qt::ControlModifier);QApplication::processEvents();assert(cr->member("NewRecord",{}).truthy()&&root->member("CurrentRecord",{}).asNumber()==2&&count()==4);mastersUnchanged();
+    assert(!child->hasUnsavedChanges()&&!parent.hasUnsavedChanges()&&parent.close()&&count()==4);
+}
+
+
 void testSubforms() {
     testNativeLockedLinkedSubform();
     testContinuousLinkedBrowseChild();
     testContinuousLinkedEditChild();
+    testContinuousLinkedWriteChild();
     testNativeDomainLookup();
     auto db=QSqlDatabase::addDatabase("QSQLITE","embedded-form-test"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db);

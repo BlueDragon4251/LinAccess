@@ -4297,13 +4297,15 @@ bool AccessFormPreview::continuousFormEditableCurrent() const {
     // The existing linked-edit path has a checked parameterized physical
     // projection and uses its ordinary master-membership guards on save.
     // The continuous view does not create its own writable recordset.
-    const bool linkedEdit=linkedSubform_&&linkedSubform_->editExisting&&!linkedSubform_->addNew&&
-        !linkedSubform_->deleteExisting&&!linkedSubform_->currentEvent&&layout_.nativeQueryUpdateOnly&&
+    const bool linkedEdit=linkedSubform_&&linkedSubform_->editExisting&&
+        !linkedSubform_->currentEvent&&layout_.nativeQueryUpdateOnly&&
         !layout_.nativeQueryFullWrites&&recordParameters_&&
         layout_.recordSource==linkedSubform_->querySource&&physicalFormTable_==linkedSubform_->childTable&&
         !queryWritePredicate_.isEmpty()&&!recordIdentity_.isEmpty()&&
         queryWritePhysicalFields_==queryWriteVisibleFields_&&dataColumns_==queryWriteVisibleFields_&&
-        (linkedValue_.has_value()||recordRows_.isEmpty())&&!layout_.allowAdditions&&!layout_.allowDeletions;
+        (linkedValue_.has_value()||recordRows_.isEmpty())&&
+        layout_.allowAdditions==(linkedSubform_->addNew&&linkedValue_.has_value())&&
+        layout_.allowDeletions==(linkedSubform_->deleteExisting&&linkedValue_.has_value());
     const bool directSource=!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&
         layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0;
     return layout_.defaultView==1&&layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions)&&
@@ -4317,9 +4319,10 @@ bool AccessFormPreview::canRenderContinuousForm() const {
     // A linked child consumes its already verified rowset only: either a
     // read-only snapshot or the bounded existing-row edit path above.
     if(linkedSubform_) {
-        if(linkedSubform_->addNew||linkedSubform_->deleteExisting||linkedSubform_->currentEvent)return false;
+        if(linkedSubform_->currentEvent)return false;
         if(linkedSubform_->editExisting) {if(!editable)return false;}
-        else if(layout_.recordsetType!=2||layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)return false;
+        else if(linkedSubform_->addNew||linkedSubform_->deleteExisting||layout_.recordsetType!=2||
+                layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)return false;
     }
     if(insertionStarted_&&(!editable||!layout_.allowAdditions||currentRecordIndex_!=0))return false;
     if(!editable&&(dirty_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()))return false;
@@ -8377,7 +8380,23 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                 (key->key()==Qt::Key_Equal&&modifiers==(Qt::ControlModifier|Qt::ShiftModifier));
             if(recordShortcut||(recordSelected_&&((key->key()==Qt::Key_Delete&&modifiers==Qt::NoModifier)||
                (key->key()==Qt::Key_C&&modifiers==Qt::ControlModifier)))) {
-                (void)handleDocumentKey(key);event->accept();return true;
+                if(linkedSubform_) {
+                    // A keyboard event on the embedded continuous row list
+                    // belongs to that child, not the active top-level window.
+                    // Keep the existing checked record commands; never
+                    // dispatch the selected child's delete to its master.
+                    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                    try {
+                        if(key->key()==Qt::Key_C)copyCurrentRecord();
+                        else if(key->key()==Qt::Key_Delete||key->key()==Qt::Key_Minus)deleteCurrentRecord();
+                        else navigateFormRecord(5,1);
+                    } catch(const linaccess::VbaRuntimeError& error) {
+                        if(status_)status_->setText("Datensatzbefehl nicht durchgeführt ("+QString::number(error.number)+").");
+                    } catch(const std::exception&) {
+                        if(status_)status_->setText("Datensatzbefehl nicht durchgeführt.");
+                    }
+                } else (void)handleDocumentKey(key);
+                event->accept();return true;
             }
             if(recordSelected_&&key->key()==Qt::Key_Escape&&modifiers==Qt::NoModifier){clearRecordSelection();event->accept();return true;}
             if(recordSelected_&&key->key()!=Qt::Key_Control&&key->key()!=Qt::Key_Shift&&key->key()!=Qt::Key_Alt)clearRecordSelection();

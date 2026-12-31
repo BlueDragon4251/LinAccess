@@ -808,3 +808,24 @@ independent physical reads of both master and detail tables, tests
 protected link assignment, saves three different child rows, and verifies
 Undo and master changes. This lane does not enable linked additions,
 deletions, imported query editing, or linked event procedures.
+
+### Linked continuous additions, deletion and record shortcuts
+
+For a native linked continuous form with explicit insertion or deletion
+permissions, the existing checked physical link determines the effective
+write policy. A persisted master admits the child's new-record slot;
+the current master key is applied by the existing linked insertion
+path, including when that master has no existing children. Defaults and
+AutoNumber remain those of the physical child table. Undo on an
+unsaved slot does not create a row.
+
+Record shortcuts on the embedded continuous row list now target that
+child instead of the active top-level master window. They invoke the
+existing checked record operations for Copy, New Record and Delete;
+the global VBA command routing is unchanged. The regression verifies
+the full child record clipboard, actual linked inserts across two
+masters, empty-master insertion, hidden defaults, Undo, and the normal
+Delete confirmation (both No and Yes). Independent physical reads prove
+all master records and all unrelated child rows remain unchanged.
+Linked current events, imported writable queries and bulk PasteAppend
+remain outside this lane.
