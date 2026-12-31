@@ -1203,5 +1203,29 @@ corrected, F2 returns to the same grid cell, and ordinary record save
 persists the accepted fields. Tests cover a text append with the actual
 caret, repeated invalid numeric input, corrected numeric input, an
 AutoNumber field and independent physical records before and after the
-actual save. Exact Windows caret positions, general field-cancel and
+actual save. Exact Windows caret positions, broader field-cancel cases and
 reentrant event behavior remain open.
+
+
+### Escape cancels the current field before the record
+
+The archived Access 2003 keyboard reference distinguishes Escape in an
+edited field from a later Escape on the current record. After a refused
+native typed-cell commit, Qt previously closed the transient editor but
+left its rejected value in the bound form's pending text buffer.
+The native form delegate now routes Escape for that exact pending field
+through the existing form control-undo operation, then closes the actual
+editor only on successful undo. An untouched/uncommitted Qt editor that
+has no pending bound field retains its ordinary cancellation path.
+The earlier accepted changes in the same or another field remain in the
+record draft. Escape from the active sheet in navigation mode then uses
+the existing record undo path. The whole-record selector's separate
+selection-cancellation shortcut is unchanged.
+
+Native tests check repeated invalid numeric input, first Escape
+restoring only that field while another accepted field remains dirty,
+second Escape restoring the record, and a field whose previously
+accepted unsaved value differs from its stored value. Ordinary transient
+editor Escape and refused-draft Escape both preserve that accepted value
+until normal record save. Independent SQL checks confirm that no other
+record changes and no intermediate invalid value reaches storage.

@@ -357,6 +357,25 @@ public:
         if(sheet&&target.isValid()&&sheet->currentIndex()==target)sheet->setFocus(Qt::OtherFocusReason);
         return true;
     }
+    // 0: no pending form field (ordinary Qt editor cancellation);
+    // 1: the actual pending field was undone; -1: refused/stale.
+    std::function<int(const QPersistentModelIndex&)> undoPendingField;
+    bool cancelPendingCellEditor(QLineEdit* editor,QTableView* grid) {
+        if(!editor||!grid||!grid->isVisible()||!editor->isVisible()||
+           !grid->viewport()->isAncestorOf(editor)||!undoPendingField)return false;
+        const auto target=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+        if(!target.isValid()||target.model()!=grid->model()||target!=grid->currentIndex())return false;
+        const QPointer<QLineEdit> line(editor);const QPointer<QTableView> sheet(grid);
+        const auto previous=editor->property("la_form_datasheet_f2_commit");
+        editor->setProperty("la_form_datasheet_f2_commit",true);
+        const auto undoing=qScopeGuard([line,previous]{if(line)line->setProperty("la_form_datasheet_f2_commit",previous);});
+        const int undone=undoPendingField(target);
+        if(undone==0)return false; // no form draft, delegate's ordinary Escape suffices
+        if(undone<0)return true; // do not fall through to record Undo on refusal
+        if(line)emit closeEditor(line,QAbstractItemDelegate::NoHint);
+        if(sheet&&target.isValid()&&sheet->currentIndex()==target)sheet->setFocus(Qt::OtherFocusReason);
+        return true;
+    }
     std::function<bool(QKeyEvent*)> zoomRequested;
     bool eventFilter(QObject* watched,QEvent* event) override {
         auto* line=qobject_cast<QLineEdit*>(watched);
@@ -370,6 +389,12 @@ public:
                 for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())
                     if(auto* grid=qobject_cast<QTableView*>(parent)) {
                         if(finishCellEditor(line,grid))return true;
+                        break;
+                    }
+            if(key->key()==Qt::Key_Escape&&(key->modifiers()&~Qt::KeypadModifier)==Qt::NoModifier)
+                for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())
+                    if(auto* grid=qobject_cast<QTableView*>(parent)) {
+                        if(cancelPendingCellEditor(line,grid))return true;
                         break;
                     }
         }
@@ -4849,6 +4874,16 @@ void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
     auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);
     auto* datasheetDelegate=new FormDatasheetDelegate(grid);
     datasheetDelegate->zoomRequested=[this](QKeyEvent* event){return handleDocumentKey(event);};
+    datasheetDelegate->undoPendingField=[this,grid,datasheetModel](const QPersistentModelIndex& target)->int {
+        if(!property("la_form_datasheet_active").toBool()||closed_||closing_||openCancelled_||loading_||navigating_||
+           grid->model()!=datasheetModel||target!=grid->currentIndex()||!target.isValid()||target.model()!=datasheetModel||
+           (datasheetModel->isNewRow(target.row())?0:target.row()+1)!=currentRecordIndex_)return -1;
+        const auto name=datasheetModel->columnNames().value(target.column());
+        if(name.isEmpty()||!pendingControls_.contains(name))return 0;
+        if(!editOriginals_.contains(name))return -1;
+        if(!undoControlEdit(name)||pendingControls_.contains(name))return -1;
+        refreshFormDatasheet();return 1;
+    };
     grid->setItemDelegate(datasheetDelegate);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
     datasheetModel->editCell=[this](int row,const FormDatasheetModel::Column& column,const QVariant& value) {
         const bool newCell=layout_.allowAdditions&&currentRecordIndex_==0&&row==recordRows_.size();
@@ -9203,6 +9238,12 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                 }
                 if(recordSelected_&&key->key()==Qt::Key_Escape&&modifiers==Qt::NoModifier) {
                     clearRecordSelection();event->accept();return true;
+                }
+                if(key->key()==Qt::Key_Escape&&modifiers==Qt::NoModifier&&
+                   property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {
+                    // A second Escape from navigation mode undoes the
+                    // remaining record draft, not a closed cell editor.
+                    (void)handleDocumentKey(key);event->accept();return true;
                 }
                 if(recordSelected_&&key->key()!=Qt::Key_Control&&key->key()!=Qt::Key_Shift&&key->key()!=Qt::Key_Alt)clearRecordSelection();
             }

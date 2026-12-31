@@ -923,6 +923,58 @@ void testNativeFormDatasheetF2(QSqlDatabase db) {
     assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native F2 datasheet editor'"));assert(q.exec("DROP TABLE native_sheet_f2_rows"));q.finish();
 }
 
+void testNativeFormDatasheetEscape(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_sheet_escape_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Other TEXT, Qty INTEGER4)"));
+    assert(q.exec("INSERT INTO native_sheet_escape_rows VALUES(1,'first','one',1),(2,'second','two',2)"));q.finish();
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const QString name="Native Escape datasheet editor";
+    const QJsonObject def{{"table","native_sheet_escape_rows"},{"fields",QJsonArray{"ID","Note","Other","Qty"}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),note=root->objectMember("Note",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        const auto column=[&](QString field){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()==field)return i;return -1;};
+        const int col=column("Note"),qtyCol=column("Qty");assert(col>=0&&qtyCol>=0);
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,col));QApplication::processEvents();assert(grid->hasFocus());
+        QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+        auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+        assert(!editor->hasSelectedText()&&editor->cursorPosition()==editor->text().size());
+        QTest::keyClicks(editor,"Z");assert(editor->text()=="firstZ"&&note->member("Value",{}).asText()=="first");
+        QTest::keyClick(editor,Qt::Key_F2);QApplication::processEvents();
+        assert(grid->hasFocus()&&grid->currentIndex()==grid->model()->index(0,col)&&form.hasUnsavedChanges()&&note->member("Value",{}).asText()=="firstZ");
+        const auto physical=[&](const QString& wanted,int qty){assert(q.exec("SELECT Note,Qty FROM native_sheet_escape_rows ORDER BY ID")&&q.next()&&q.value(0).toString()==wanted&&q.value(1).toInt()==qty&&q.next()&&q.value(0).toString()=="second"&&q.value(1).toInt()==2&&!q.next());q.finish();};
+        physical("first",1);
+        // F2 on a typed invalid draft must not treat a repeated identical
+        // raw value as valid or leave the active editor.
+        grid->setCurrentIndex(grid->model()->index(0,qtyCol));QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+        editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor)&&!editor->hasSelectedText()&&editor->cursorPosition()==editor->text().size());
+        editor->selectAll();QTest::keyClicks(editor,"bad");assert(editor->text()=="bad");
+        const QPointer<QLineEdit> invalidEditor(editor);
+        for(int i=0;i<2;++i){QTest::keyClick(editor,Qt::Key_F2);QApplication::processEvents();assert(invalidEditor&&invalidEditor->isVisible()&&invalidEditor->hasFocus()&&invalidEditor->text()=="bad"&&grid->currentIndex()==grid->model()->index(0,qtyCol));physical("first",1);}
+        QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();
+        assert(grid->hasFocus()&&grid->model()->index(0,qtyCol).data(Qt::EditRole).toString()=="1"&&note->member("Value",{}).asText()=="firstZ"&&form.hasUnsavedChanges());physical("first",1);
+        QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();
+        assert(!form.hasUnsavedChanges()&&note->member("Value",{}).asText()=="first"&&root->item("Qty").asNumber()==1);physical("first",1);
+        // Escape restores the field's prior accepted draft, not always
+        // the database value. A second record-level undo would revert both.
+        const auto openQty=[&](const QString& input){
+            grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,qtyCol));QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+            auto* entry=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(entry&&grid->isAncestorOf(entry));entry->selectAll();QTest::keyClicks(entry,input);return QPointer<QLineEdit>(entry);
+        };
+        auto qtyEditor=openQty("7");QTest::keyClick(qtyEditor,Qt::Key_F2);QApplication::processEvents();assert(root->item("Qty").asNumber()==7&&form.hasUnsavedChanges());physical("first",1);
+        qtyEditor=openQty("9");QTest::keyClick(qtyEditor,Qt::Key_Escape);QApplication::processEvents();assert(root->item("Qty").asNumber()==7&&form.hasUnsavedChanges());physical("first",1);
+        qtyEditor=openQty("bad");QTest::keyClick(qtyEditor,Qt::Key_F2);QApplication::processEvents();assert(qtyEditor&&qtyEditor->hasFocus());
+        QTest::keyClick(qtyEditor,Qt::Key_Escape);QApplication::processEvents();assert(grid->hasFocus()&&root->item("Qty").asNumber()==7&&form.hasUnsavedChanges());physical("first",1);
+        root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();assert(!form.hasUnsavedChanges());physical("first",7);
+        assert(form.close());
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native Escape datasheet editor'"));assert(q.exec("DROP TABLE native_sheet_escape_rows"));q.finish();
+}
+
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2129,6 +2181,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormDatasheetZoom(db);
     testNativeFormDatasheetEditorZoom(db);
     testNativeFormDatasheetF2(db);
+    testNativeFormDatasheetEscape(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));
