@@ -862,6 +862,68 @@ End Sub
     assert(authoredWithout.close());
 }
 
+void testNativeRequiredDigitMasks() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-required-digit-mask");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE MaskRows(ID INTEGER4 PRIMARY KEY, Code TEXT)"));
+    assert(sql.exec("INSERT INTO MaskRows VALUES(1,'1234'),(2,'legacy'),(3,NULL)"));
+    assert(sql.exec("CREATE TABLE MaskEvents(event TEXT)"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="MaskRows"
+Begin Section
+Begin TextBox
+Name ="Code"
+ControlSource ="Code"
+InputMask ="0000"
+BeforeUpdate ="[Event Procedure]"
+Width =1800
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Code_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO MaskEvents VALUES('before')"
+End Sub
+)VBA";
+    AccessFormPreview preview("Required digits",source,code,db);
+    preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto control=root->objectMember("Code",{}).object;
+    auto* editor=preview.findChild<QLineEdit*>("access-control-Code");
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+    assert(editor&&selector&&!editor->isReadOnly()&&editor->validator()&&editor->text()=="1234");
+    const auto stored=[&](int id,const QString& expected) {
+        sql.prepare("SELECT Code FROM MaskRows WHERE ID=?");sql.addBindValue(id);assert(sql.exec()&&sql.next()&&sql.value(0).toString()==expected);sql.finish();
+    };
+    const auto eventCount=[&]{assert(sql.exec("SELECT COUNT(*) FROM MaskEvents")&&sql.next());const auto n=sql.value(0).toInt();sql.finish();return n;};
+    editor->setFocus();editor->selectAll();QTest::keyClicks(editor,"x");
+    assert(editor->text()=="1234"&&!preview.hasUnsavedChanges());
+    editor->selectAll();QTest::keyClicks(editor,"12");
+    assert(editor->text()=="12"&&preview.hasUnsavedChanges());
+    int error=0;try{root->assign("Dirty",VbaValue::logical(false));}catch(const VbaRuntimeError& failure){error=failure.number;}
+    assert(error==2501&&eventCount()==0&&editor->text()=="12");stored(1,"1234");
+    QTest::keyClicks(editor,"99");
+    assert(editor->text()=="1299");root->assign("Dirty",VbaValue::logical(false));
+    assert(eventCount()==1);stored(1,"1299");
+    // Code writes bypass the typing-only rule without truncating data.
+    control->assign("Value",VbaValue::string("VBA-value"));root->assign("Dirty",VbaValue::logical(false));
+    assert(editor->text()=="VBA-value");stored(1,"VBA-value");
+    editor->setFocus();QApplication::processEvents();
+    control->assign("Text",VbaValue::string("VBA-text"));root->assign("Dirty",VbaValue::logical(false));
+    assert(editor->text()=="VBA-text");stored(1,"VBA-text");
+    selector->setCurrentIndex(2);assert(editor->text()=="legacy"&&!preview.hasUnsavedChanges());stored(2,"legacy");
+    editor->setFocus();editor->selectAll();QTest::keyClicks(editor,"5678");root->assign("Dirty",VbaValue::logical(false));stored(2,"5678");
+    selector->setCurrentIndex(3);assert(root->item("Code").kind==VbaValue::Kind::Null&&editor->text().isEmpty()&&!preview.hasUnsavedChanges());
+    control->assign("InputMask",VbaValue::string("000"));assert(editor->validator()&&!editor->isReadOnly());
+    editor->setFocus();QTest::keyClicks(editor,"9876");
+    assert(editor->text()=="987");root->assign("Dirty",VbaValue::logical(false));stored(3,"987");
+    control->assign("InputMask",VbaValue::string(""));
+    assert(!editor->validator()&&!editor->isReadOnly()&&editor->text()=="987");
+    editor->setFocus();editor->selectAll();QTest::keyClicks(editor,"free");root->assign("Dirty",VbaValue::logical(false));stored(3,"free");
+    assert(preview.close());
+}
+
 void testNativeControlTips() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-control-tips");db.setDatabaseName(":memory:");assert(db.open());
@@ -880,7 +942,7 @@ Begin TextBox
 Name ="TipInput"
 Top =500
 ControlTipText ="Eingabe auswählen"
-InputMask ="0000"
+InputMask ="00/00"
 Width =1600
 Height =300
 End
@@ -932,6 +994,7 @@ End
 void testFormObjects() {
     testNativeBoundControlTips();
     testNativeControlTipAuthoring();
+    testNativeRequiredDigitMasks();
     testNativeControlTips();
     testNativeWindowChrome();
     testNativeNullControlFormat();

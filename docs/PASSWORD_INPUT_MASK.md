@@ -8,7 +8,7 @@ InputMask changes update the real editor and survive record navigation without
 dirtying data. Null assignment raises 94; unsupported patterns fail with 3251
 before changing the existing mask. Non-TextBox InputMask adapters are unsupported.
 
-Other imported TextBox masks are retained, have an unsupported-mask diagnostic
+Other unsupported imported TextBox masks (outside the required-digit subset below) are retained, have an unsupported-mask diagnostic
 and block user typing; generic Access mask tokens, literal-storage flags, blank
 characters and validation are not implemented. Programmatic Value assignment
 still follows normal source writability. Unsupported Password-prefixed patterns
@@ -36,3 +36,17 @@ This is display masking, not a change to the stored value. General clipboard,
 IME, rich text, Windows rendering, mask validation and full Access input behavior
 remain separate scope. Reference:
 [TextBox.InputMask](https://learn.microsoft.com/en-us/office/vba/api/access.textbox.inputmask).
+
+## Required-digit TextBox input validation
+
+The bounded Access 2003 pure `0` mask (1–64 mandatory ASCII digits, no other
+characters) now validates actual user edits in unformatted form text boxes
+with unbound or Text-backed values. Qt accepts partial digits while editing,
+blocks other characters and refuses incomplete nonempty user drafts before
+control validation/commit. Existing values, Null, SQL imports and programmatic
+Value/Text/SelText writes are not truncated or normalized by the validator.
+Removing the mask restores normal editing. Literal separators, optional mask
+tokens, overtype/prompt rendering, regional digits and combined Format masks
+remain unsupported. This is input validation for a narrow supported mask,
+not full visual Access mask emulation.
+Reference: https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196136(v=office.11).

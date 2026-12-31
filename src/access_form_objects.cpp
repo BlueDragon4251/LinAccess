@@ -1,5 +1,6 @@
 #include <cmath>
 #include "native_control_lock.hpp"
+#include "native_required_digit_mask.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
 #include "native_report_grouping.hpp"
@@ -980,6 +981,9 @@ public:
             const auto scalar=linaccess::scalarVbaValue(value);
             if (scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null Text assignment");
             preview.rememberControlEdit(widget);
+            const QPointer<QLineEdit> alive(editor);const auto previous=editor->property("la_digit_mask_programmatic");
+            editor->setProperty("la_digit_mask_programmatic",true);
+            const auto bypass=qScopeGuard([alive,previous] {if(alive)alive->setProperty("la_digit_mask_programmatic",previous);});
             editor->selectAll(); editor->insert(text(scalar.asText())); return;
         }
         if (key=="selstart" || key=="sellength" || key=="seltext") {
@@ -989,6 +993,9 @@ public:
             if (key=="seltext") {
                 preview.ensureWritableControl(bytes(name_));
                 if (editor->isReadOnly()) throw linaccess::VbaRuntimeError(2046,"Editor is read-only");
+                const QPointer<QLineEdit> alive(editor);const auto previous=editor->property("la_digit_mask_programmatic");
+                editor->setProperty("la_digit_mask_programmatic",true);
+                const auto bypass=qScopeGuard([alive,previous] {if(alive)alive->setProperty("la_digit_mask_programmatic",previous);});
                 editor->insert(text(value.asText())); return;
             }
             const auto position=linaccess::sqlFieldValue(value,"INTEGER").toLongLong();
@@ -1208,6 +1215,7 @@ public:
                 definition.format=mask;definition.decimalPlaces=places;
                 {const QSignalBlocker blocked(widget);qobject_cast<QLineEdit*>(widget)->setText(raw);}
                 preview.displayFormattedControl(widget,name_,actual,raw);
+                if(linaccess::nativeRequiredDigitMask(definition.inputMask))preview.applyControlStates();
                 if(preview.reportPageView_) preview.reportPageView_->setProperty("la_report_pages_valid",false);
                 preview.refreshReportPageView();return;
             }
@@ -1217,7 +1225,7 @@ public:
             const auto scalar=linaccess::scalarVbaValue(value);
             if (scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null InputMask");
             const auto mask=text(scalar.asText());
-            if (!mask.isEmpty() && mask.compare("Password",Qt::CaseInsensitive)!=0) throw linaccess::VbaRuntimeError(3251,"InputMask pattern unsupported");
+            if (!mask.isEmpty() && mask.compare("Password",Qt::CaseInsensitive)!=0 && !linaccess::nativeRequiredDigitMask(mask)) throw linaccess::VbaRuntimeError(3251,"InputMask pattern unsupported");
             for (auto& definition:preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) { definition.inputMask=mask; preview.applyControlStates(); return; }
         }
         if (key=="tabindex") {

@@ -81,6 +81,8 @@
 #include <QTimer>
 #include <QEventLoop>
 #include <QScopedValueRollback>
+#include <QValidator>
+#include "native_required_digit_mask.hpp"
 #include <QScopeGuard>
 #include <QSignalBlocker>
 #include <QCheckBox>
@@ -240,6 +242,23 @@ void clearDefaultError(QWidget* widget) {
 }
 enum class NativeMousePhase { Down, Up, Move };
 using NativeMouseHandler=std::function<bool(QMouseEvent*,NativeMousePhase)>;
+// A validator, rather than QLineEdit::setInputMask, preserves arbitrary
+// values loaded from the database or assigned by VBA. Only real user edits
+// are restricted. This is the pure obligatory-digit subset, not Access's
+// literal/optional/overtyping mask renderer.
+class RequiredDigitMaskValidator final : public QValidator {
+public:
+    RequiredDigitMaskValidator(QLineEdit* editor,int digits):QValidator(editor),editor_(editor),digits_(digits){}
+    int digits() const{return digits_;}
+    State validate(QString& text,int&) const override {
+        if(editor_->property("la_digit_mask_programmatic").toBool())return Acceptable;
+        if(!linaccess::nativeAsciiMaskDigits(text)||text.size()>digits_)return Invalid;
+        return text.isEmpty()||text.size()==digits_?Acceptable:Intermediate;
+    }
+private:
+    QLineEdit* editor_;
+    int digits_;
+};
 class AccessTextBox : public QLineEdit {
 public:
     using QLineEdit::QLineEdit;
@@ -3135,7 +3154,8 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if (!widget->property("la_insert_rejected").toBool() && !binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
             });
             connect(line,&QLineEdit::textEdited,this,[this,name,widget] {
-                if (!loading_) { bufferedTextControls_.insert(name); pendingControls_.insert(name); widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text)); }
+                if (!loading_) { bufferedTextControls_.insert(name); pendingControls_.insert(name); widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
+                    widget->setProperty("la_digit_mask_user_edit",!widget->property("la_digit_mask_programmatic").toBool()); }
             });
             connect(line,&QLineEdit::editingFinished,this,[this,name,line] { if (!loading_ && !line->property("la_native_zoom_open").toBool()) (void)commitControl(name); });
         } else if(auto* list=dynamic_cast<AccessListBox*>(widget)) {
@@ -3505,7 +3525,17 @@ void AccessFormPreview::applyControlStates() {
         widget->setProperty("la_access_input_readonly",readOnly);
         if (auto* line=qobject_cast<QLineEdit*>(widget)) {
             const bool password=control.inputMask.compare("Password",Qt::CaseInsensitive)==0;
-            const bool unsupportedMask=!control.inputMask.isEmpty() && !password;
+            const int requiredDigits=linaccess::nativeRequiredDigitMask(control.inputMask);
+            const auto sqlType=line->property("la_sql_type").toString().toUpper();
+            const bool textBinding=!bound||sqlType.contains("TEXT")||sqlType.contains("CHAR");
+            const bool digitMask=requiredDigits>0&&control.type=="TextBox"&&layout_.kind==linaccess::AccessDocumentKind::Form&&control.format.isEmpty()&&textBinding;
+            const bool unsupportedMask=!control.inputMask.isEmpty()&&!password&&!digitMask;
+            auto* previous=dynamic_cast<const RequiredDigitMaskValidator*>(line->validator());
+            if(previous&&(!digitMask||previous->digits()!=requiredDigits)) {
+                line->setValidator(nullptr);const_cast<RequiredDigitMaskValidator*>(previous)->deleteLater();previous=nullptr;
+            }
+            if(digitMask&&!previous)line->setValidator(new RequiredDigitMaskValidator(line,requiredDigits));
+            line->setProperty("la_required_digit_count",digitMask?requiredDigits:0);
             line->setReadOnly(readOnly || unsupportedMask);
             // Password is an echo policy, not a transformation of the stored value.
             const bool passwordDisplay=password || control.inputMask.section(';',0,0).compare("Password",Qt::CaseInsensitive)==0;
@@ -4531,6 +4561,13 @@ bool AccessFormPreview::commitControl(const QString& name) {
     for (const auto& control : layout_.controls) {
         if (control.name.compare(name,Qt::CaseInsensitive) != 0) continue;
         QScopedValueRollback<QString> updating(updatingControl_,control.name);
+        if(auto* line=qobject_cast<QLineEdit*>(controls_.value(control.name.toCaseFolded()).data())) {
+            const int digits=line->property("la_required_digit_count").toInt();
+            if(digits&&line->property("la_digit_mask_user_edit").toBool()&&!linaccess::nativeRequiredDigitMaskComplete(line->text(),digits)) {
+                if(status_)status_->setText(QString("Eingabemaske: %1 Ziffern erforderlich.").arg(digits));
+                line->setFocus();return false;
+            }
+        }
         // Reject unlisted user input before BeforeUpdate/AfterUpdate. Native
         // Qt must never insert arbitrary editor text into the source model.
         if(auto* combo=qobject_cast<QComboBox*>(controls_.value(control.name.toCaseFolded()).data())) {
