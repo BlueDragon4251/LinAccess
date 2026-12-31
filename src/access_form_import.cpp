@@ -740,20 +740,28 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
 
 AccessReportPrinterSelection parseAccessReportPrinterSelection(const QString& source) {
     using Kind=AccessReportPrinterKind;
+    enum class Capture { Ignore, Device, Driver, Page };
     static const QRegularExpression begin(R"(^Begin(?:\s+(\w+))?$)",QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression property(R"(^([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$)");
     static const QRegularExpression binaryBegin(R"(^(?:\{[0-9, \t-]+\}\s*)?Begin$)",QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression hex(R"(^0x([0-9a-fA-F]+)\s*,?$)");
-    QStringList stack;bool found=false,complete=false,binary=false,deviceBlock=false,seenDevice=false,seenDefault=false,explicitDefault=false;
-    QByteArray bytes;bool legacyDriver=false,legacyPage=false;
+    QStringList stack;bool found=false,complete=false,binary=false,seenDevice=false,seenDefault=false,explicitDefault=false;
+    QByteArray bytes,driverBytes,pageBytes;bool legacyDriver=false,legacyPage=false,invalidDriver=false,invalidPage=false;
+    Capture capture=Capture::Ignore;
     for(const auto& raw:saveAsTextLines(source)) {
         const auto line=raw.trimmed();
         if(binary) {
-            if(line.compare("End",Qt::CaseInsensitive)==0){binary=false;deviceBlock=false;continue;}
-            if(deviceBlock) {
+            if(line.compare("End",Qt::CaseInsensitive)==0){binary=false;capture=Capture::Ignore;continue;}
+            if(capture!=Capture::Ignore) {
+                auto* target=capture==Capture::Device?&bytes:capture==Capture::Driver?&driverBytes:&pageBytes;
+                const int bound=capture==Capture::Device?4096:capture==Capture::Driver?156+65535:56;
                 const auto match=hex.match(line);const auto digits=match.captured(1);
-                if(!match.hasMatch()||digits.size()%2||digits.size()>8192||bytes.size()+digits.size()/2>4096)return {};
-                bytes.append(QByteArray::fromHex(digits.toLatin1()));
+                if(!match.hasMatch()||digits.size()%2||digits.size()>8192||target->size()+digits.size()/2>bound) {
+                    if(capture==Capture::Device)return {};
+                    if(capture==Capture::Driver)invalidDriver=true;else invalidPage=true;
+                    capture=Capture::Ignore;continue;
+                }
+                target->append(QByteArray::fromHex(digits.toLatin1()));
             }
             continue;
         }
@@ -776,11 +784,19 @@ AccessReportPrinterSelection parseAccessReportPrinterSelection(const QString& so
         const auto assignment=property.match(line);if(!assignment.hasMatch())continue;
         const auto key=assignment.captured(1).toCaseFolded(),value=assignment.captured(2).trimmed();
         const bool atRoot=stack.size()==1;
-        if(atRoot&&key=="prtdevmode")legacyDriver=true;
-        if(atRoot&&key=="prtmip")legacyPage=true;
+        if(atRoot&&(key=="prtdevmode"||key=="prtmip")) {
+            bool& seen=key=="prtdevmode"?legacyDriver:legacyPage;
+            bool& invalid=key=="prtdevmode"?invalidDriver:invalidPage;
+            if(seen)invalid=true;
+            seen=true;
+            if(binaryBegin.match(value).hasMatch()) {
+                binary=true;capture=invalid?Capture::Ignore:key=="prtdevmode"?Capture::Driver:Capture::Page;
+            }else invalid=true;
+            continue;
+        }
         if(atRoot&&key=="prtdevnames") {
             if(seenDevice||!binaryBegin.match(value).hasMatch())return {};
-            seenDevice=true;binary=true;deviceBlock=true;continue;
+            seenDevice=true;binary=true;capture=Capture::Device;continue;
         }
         if(atRoot&&key=="usedefaultprinter") {
             if(seenDefault)return {};
@@ -790,12 +806,14 @@ AccessReportPrinterSelection parseAccessReportPrinterSelection(const QString& so
             else return {};
             continue;
         }
-        if(binaryBegin.match(value).hasMatch()){binary=true;deviceBlock=false;}
+        if(binaryBegin.match(value).hasMatch()){binary=true;capture=Capture::Ignore;}
     }
     if(!found||!complete||binary)return {};
     auto selection=seenDevice?decodeAccessReportDevNames(bytes):AccessReportPrinterSelection{Kind::Default,{}};
     if(selection.kind==Kind::Unsupported||(seenDefault&&(explicitDefault!=(selection.kind==Kind::Default))))return {};
     selection.legacyDriverSettings=legacyDriver;selection.legacyPageSettings=legacyPage;
+    if(legacyDriver&&!invalidDriver)selection.publicDevMode=decodeAccessReportPublicDevMode(driverBytes);
+    if(legacyPage&&!invalidPage)selection.prtMip=decodeAccessReportPrtMip(pageBytes);
     return selection;
 }
 

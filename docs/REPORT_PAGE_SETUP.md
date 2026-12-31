@@ -70,3 +70,49 @@ explicit refusal until they can be mapped to the native printer.
 References: [Access 2003 PrtDevNames](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173221(v=office.11)),
 [UseDefaultPrinter](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173470(v=office.11)),
 [DEVNAMES](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-devnames).
+
+### Portable parts of the Access 11 driver and page metadata
+
+The 56-byte saved PrtMip block decodes the fourteen VBA Long values in
+the order documented by the Access 2003 example, including margins in
+twips, data-only, default detail size, explicit item size, column count
+and spacing. Reserved numbers are retained without assigning behavior.
+The checked Access 11 ANSI DEVMODE shape has a 156-byte public section
+followed by a length-checked private payload. Only the public numeric
+fields selected by dmFields are exposed; driver-private bytes are not
+interpreted. A known standard paper code or explicitly supplied,
+consistent two-dimensional physical size can establish portable media
+dimensions. An unknown code with no explicit length/width cannot.
+
+The pinned source checks decode all nine original report blocks. Seven
+have a portable A4 size and default detail dimensions. The two BON
+reports have explicit item sizes and named printer targets but a paper
+code 141 without valid public width and length fields. Their media
+dimensions remain unknown; they must not be inferred from the detail
+width and margins. The direct-output legacy-settings guard remains in
+place until the portable page settings and any required device-specific
+mapping can be verified. No actual driver-private data, printer names,
+physical jobs, or Windows output parity are claimed by these regressions.
+
+References: [Access 2003 PrtMip](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173223(v=office.11)),
+[Win32 DEVMODEA](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-devmodea).
+
+### Portable original page geometry in the report view and PDF
+
+A report with a proven portable paper size, portrait/landscape setting,
+margins and supported single-column default detail size now opens its
+actual page view using those original physical dimensions. A separately
+saved native report page setup still takes precedence; changing Page
+Setup manually remains a deliberate override for the open view. The
+existing report renderer uses that page geometry for the preview and PDF.
+Nonzero row spacing, data-only, explicitly different detail dimensions,
+unproved scaling or unknown media do not enter this bounded lane. Neither
+a driver's private configuration nor actual original printer spool parity
+is implied.
+
+Tests capture the actual preview printer page layout, check PDF physical
+page size and marker position against independent twip/millimeter/point
+conversion, and recheck the original Münzliste saved margins along with
+its existing report-source, footer and pagination assertions. The two
+named receipt reports still have no proven physical medium. Their page
+size is not inferred or silently sent to a different printer.

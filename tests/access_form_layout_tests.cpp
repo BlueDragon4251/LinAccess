@@ -116,11 +116,45 @@ void testReportPrinterSelection() {
 }
 
 
+void testLegacyReportPageMetadata() {
+    using namespace linaccess;
+    QByteArray mip(56,'\0');
+    const auto put32=[](QByteArray& bytes,int at,quint32 value){for(int j=0;j<4;++j)bytes[at+j]=static_cast<char>((value>>(j*8))&255);};
+    const auto put16=[](QByteArray& bytes,int at,unsigned value){bytes[at]=static_cast<char>(value&255);bytes[at+1]=static_cast<char>((value>>8)&255);};
+    const int propertyWords[]{1440,720,360,144,0,5000,700,1,1,360,0,1953,1,1};
+    for(int i=0;i<14;++i)put32(mip,i*4,propertyWords[i]);
+    const auto margins=decodeAccessReportPrtMip(mip);
+    assert(margins&&margins->left==1440&&margins->top==720&&margins->right==360&&margins->bottom==144&&margins->defaultSize&&!margins->dataOnly&&margins->itemsAcross==1&&margins->itemWidth==5000&&margins->itemHeight==700&&margins->itemLayout==1953);
+    auto badMip=mip;put32(badMip,0,0xffffffffu);assert(!decodeAccessReportPrtMip(badMip));
+    badMip=mip;put32(badMip,16,2);assert(!decodeAccessReportPrtMip(badMip));assert(!decodeAccessReportPrtMip(mip.left(28)));
+    QByteArray mode(168,'\0');put16(mode,36,156);put16(mode,38,12);put32(mode,40,0x1|0x2|0x100|0x400);
+    put16(mode,44,1);put16(mode,46,9);put16(mode,48,3500);put16(mode,50,900); // inactive: do not infer
+    put16(mode,54,2);put16(mode,58,65533); // documented -3 quality
+    auto standard=decodeAccessReportPublicDevMode(mode);
+    assert(standard&&standard->driverExtraBytes==12&&standard->orientation==1&&standard->paperSize==9&&standard->copies==2&&standard->quality==-3&&!standard->paperLength&&!standard->paperWidth&&accessReportPortablePaperSize(*standard)==QSize(2100,2970));
+    auto vendor=mode;put16(vendor,46,141);
+    const auto receipt=decodeAccessReportPublicDevMode(vendor);assert(receipt&&receipt->paperSize==141&&!accessReportPortablePaperSize(*receipt));
+    auto explicitMode=mode;put32(explicitMode,40,0x1|0x4|0x8);put16(explicitMode,48,2000);put16(explicitMode,50,800);
+    const auto custom=decodeAccessReportPublicDevMode(explicitMode);assert(custom&&!custom->paperSize&&accessReportPortablePaperSize(*custom)==QSize(800,2000));
+    put32(explicitMode,40,0x1|0x2|0x4|0x8);assert(!accessReportPortablePaperSize(*decodeAccessReportPublicDevMode(explicitMode)));
+    auto malformed=mode;put16(malformed,38,13);assert(!decodeAccessReportPublicDevMode(malformed));assert(!decodeAccessReportPublicDevMode(mode.left(155)));
+    const auto source=QString("Begin Report\nPrtMip = Begin\n0x")+QString::fromLatin1(mip.toHex())+"\nEnd\nPrtDevMode = Begin\n0x"+QString::fromLatin1(mode.toHex())+"\nEnd\nEnd\n";
+    const auto saved=parseAccessReportPrinterSelection(source);
+    assert(saved.kind==AccessReportPrinterKind::Default&&saved.legacyDriverSettings&&saved.legacyPageSettings&&saved.prtMip&&saved.publicDevMode&&saved.prtMip->left==1440&&saved.publicDevMode->copies==2);
+    const auto invalid=parseAccessReportPrinterSelection("Begin Report\nPrtMip = Begin\n0x1234\nEnd\nPrtDevMode = Begin\n0x1234\nEnd\nEnd\n");
+    assert(invalid.kind==AccessReportPrinterKind::Default&&invalid.legacyDriverSettings&&invalid.legacyPageSettings&&!invalid.prtMip&&!invalid.publicDevMode);
+    auto duplicate=source;duplicate.replace("PrtDevMode = Begin","PrtMip = Begin\n0x1234\nEnd\nPrtDevMode = Begin");
+    const auto duplicated=parseAccessReportPrinterSelection(duplicate);
+    assert(duplicated.legacyPageSettings&&!duplicated.prtMip&&duplicated.publicDevMode);
+}
+
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     // Never submit real paper jobs from this test executable.
     linaccess::ScopedNativeReportOutputTestBackend blockPhysicalOutput({{}, {}, {}});
     testReportPrinterSelection();
+    testLegacyReportPageMetadata();
     assert(argc >= 2);
     const QDir directory(QString::fromLocal8Bit(argv[1]));
     QFile manifest(directory.filePath("manifest.json"));

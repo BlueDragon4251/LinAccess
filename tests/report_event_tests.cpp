@@ -1,3 +1,4 @@
+#include "native_report_imported_page_layout.hpp"
 #include "native_report_direct_output.hpp"
 #include <QLocale>
 #include "access_form_preview.hpp"
@@ -66,6 +67,7 @@
 #include <cassert>
 
 void testOpenReport();
+void testImportedReportPageGeometry();
 
 void testUnicodePrintCase(QSqlDatabase db) {
     QSqlQuery query(db);
@@ -346,6 +348,7 @@ End
 }
 
 void testReportEvents() {
+    testImportedReportPageGeometry();
     testOpenReport();
     auto db = QSqlDatabase::addDatabase("QSQLITE","report-event-tests");
     db.setDatabaseName(":memory:"); assert(db.open());
@@ -3227,6 +3230,59 @@ End Sub
     assert(!missingSource.hasDataSource() && !missingSource.eventResult("OnNoData"));
     assert(trace()==QStringList{"open"}); assert(missingSource.close());
 }
+
+void testImportedReportPageGeometry() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","imported-portable-page");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE PortablePageRows(ID INTEGER PRIMARY KEY, Note TEXT)"));
+    assert(query.exec("INSERT INTO PortablePageRows VALUES(1,'PORTABLE_PAGE_WITNESS')"));query.finish();
+    QByteArray mip(56,'\0'),mode(156,'\0');
+    const auto put32=[](QByteArray& bytes,int at,quint32 value){for(int j=0;j<4;++j)bytes[at+j]=static_cast<char>((value>>(j*8))&255);};
+    const auto put16=[](QByteArray& bytes,int at,unsigned value){bytes[at]=static_cast<char>(value&255);bytes[at+1]=static_cast<char>((value>>8)&255);};
+    const int words[]{1440,720,360,144,0,5000,900,1,1,360,0,1953,1,1};
+    for(int i=0;i<14;++i)put32(mip,i*4,words[i]);
+    put16(mode,36,156);put32(mode,40,0x1|0x2);put16(mode,44,1);put16(mode,46,9);
+    const QByteArray source="Begin Report\nRecordSource =\"PortablePageRows\"\nWidth =5000\nPrtMip = Begin\n0x"+mip.toHex()+"\nEnd\nPrtDevMode = Begin\n0x"+mode.toHex()+"\nEnd\nBegin Section\nHeight =900\nBegin TextBox\nName =\"Note\"\nControlSource =\"Note\"\nLeft =0\nTop =0\nWidth =4200\nHeight =400\nEnd\nEnd\nEnd\n";
+    const auto selection=parseAccessReportPrinterSelection(QString::fromUtf8(source));
+    const auto layout=nativeImportedReportPageLayout(selection);
+    const auto verify=[&](const QPageLayout& actual){
+        const auto size=actual.pageSize().size(QPageSize::Millimeter);const auto margins=actual.margins(QPageLayout::Millimeter);
+        const auto near=[](double a,double b){return std::abs(a-b)<0.25;};
+        assert(actual.isValid()&&actual.orientation()==QPageLayout::Portrait&&near(size.width(),210)&&near(size.height(),297)&&near(margins.left(),25.4)&&near(margins.top(),12.7)&&near(margins.right(),6.35)&&near(margins.bottom(),2.54));
+    };
+    assert(layout);verify(*layout);
+    auto unknown=selection;unknown.publicDevMode->paperSize=141;assert(!nativeImportedReportPageLayout(unknown));
+    auto scaled=selection;scaled.publicDevMode->scale=90;assert(!nativeImportedReportPageLayout(scaled));
+    auto columns=selection;columns.prtMip->itemsAcross=2;assert(!nativeImportedReportPageLayout(columns));
+    auto dataOnly=selection;dataOnly.prtMip->dataOnly=true;assert(!nativeImportedReportPageLayout(dataOnly));
+    auto customDetail=selection;customDetail.prtMip->defaultSize=false;assert(!nativeImportedReportPageLayout(customDetail));
+    AccessFormPreview report("Portable imported page",source,{},db);
+    report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+    auto* pages=report.findChild<QPrintPreviewWidget*>("access-report-pages");
+    auto* pageView=report.findChild<QWidget*>("access-report-page-view");
+    assert(pages&&pageView&&pageView->property("la_page_setup_origin").toString()=="imported_access");
+    std::optional<QPageLayout> preview;
+    const auto watched=QObject::connect(pages,&QPrintPreviewWidget::paintRequested,pages,[&](QPrinter* printer){preview=printer->pageLayout();});
+    pages->updatePreview();QObject::disconnect(watched);assert(preview);verify(*preview);
+    QTemporaryDir directory;assert(directory.isValid());const auto pdf=directory.filePath("portable-page.pdf");assert(report.exportReportPdf(pdf));
+    const auto infoTool=QStandardPaths::findExecutable("pdfinfo"),textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!infoTool.isEmpty()){
+        QProcess info;info.start(infoTool,{pdf});assert(info.waitForFinished(10000)&&info.exitCode()==0);
+        const auto text=QString::fromUtf8(info.readAllStandardOutput());
+        const auto dimensions=QRegularExpression(R"((?mi)^Page size:\s+([0-9.]+)\s*x\s*([0-9.]+)\s*pts)").match(text);
+        assert(dimensions.hasMatch()&&std::abs(dimensions.captured(1).toDouble()-595.276)<1.2&&std::abs(dimensions.captured(2).toDouble()-841.890)<1.2);
+    }
+    if(!textTool.isEmpty()){
+        QProcess reader;reader.start(textTool,{"-bbox",pdf,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+        const auto text=QString::fromUtf8(reader.readAllStandardOutput());
+        const auto marker=QRegularExpression(R"re(<word xMin="([0-9.]+)" yMin="([0-9.]+)"[^>]*>PORTABLE_PAGE_WITNESS</word>)re").match(text);
+        assert(marker.hasMatch());
+        const double x=marker.captured(1).toDouble(),y=marker.captured(2).toDouble();
+        assert(x>=71&&x<92&&y>=35&&y<66); // margins 72pt and 36pt, then field inset / font height
+    }
+    assert(report.close());
+}
+
 
 void testOpenReport() {
     using linaccess::VbaValue;

@@ -3,6 +3,7 @@
 #include <QString>
 #include <QStringList>
 #include <optional>
+#include "native_report_legacy_paper.hpp"
 
 namespace linaccess {
 enum class AccessReportPrinterKind { Default, Named, Unsupported };
@@ -10,6 +11,8 @@ struct AccessReportPrinterSelection {
     AccessReportPrinterKind kind{AccessReportPrinterKind::Unsupported};
     QString device;
     bool legacyDriverSettings{},legacyPageSettings{};
+    std::optional<AccessReportPrtMip> prtMip;
+    std::optional<AccessReportPublicDevMode> publicDevMode;
 };
 
 // Read only a report-root Access 11 ANSI DEVNAMES block. The returned

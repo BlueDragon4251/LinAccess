@@ -1,3 +1,4 @@
+#include <QPrintPreviewWidget>
 #include "native_report_printer.hpp"
 #include "native_report_direct_output.hpp"
 #include <algorithm>
@@ -1933,6 +1934,16 @@ void verifyOriginalCoinReport(QSqlDatabase db) {
         assert(!q.lastError().isValid());q.finish();
     }
     AccessFormPreview report("Münzliste",bytes,{},db);report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+    auto* previewPages=report.findChild<QPrintPreviewWidget*>("access-report-pages");
+    auto* previewView=report.findChild<QWidget*>("access-report-page-view");
+    assert(previewPages&&previewView&&previewView->property("la_page_setup_origin").toString()=="imported_access");
+    std::optional<QPageLayout> actualPage;
+    const auto observePage=QObject::connect(previewPages,&QPrintPreviewWidget::paintRequested,previewPages,[&](QPrinter* printer){actualPage=printer->pageLayout();});
+    previewPages->updatePreview();QObject::disconnect(observePage);assert(actualPage);
+    const auto media=actualPage->pageSize().size(QPageSize::Millimeter);const auto margins=actualPage->margins(QPageLayout::Millimeter);
+    const auto near=[](double left,double right){return std::abs(left-right)<0.25;};
+    assert(actualPage->orientation()==QPageLayout::Portrait&&near(media.width(),210)&&near(media.height(),297)&&near(margins.left(),2552*25.4/1440)&&near(margins.top(),1444*25.4/1440)&&near(margins.right(),1444*25.4/1440)&&near(margins.bottom(),1444*25.4/1440));
+
     auto root=makePreviewFormObject(report);auto* selector=report.findChild<QComboBox*>("access-record-selector");assert(report.hasDataSource()&&selector&&selector->count()==rows+1);
     qlonglong previous=std::numeric_limits<qlonglong>::max();
     for(int i=1;i<=rows;++i) {
@@ -3244,12 +3255,19 @@ void verifyOriginalReportPrinterSelection(const QDir& directory,const QJsonArray
         const auto result=parseAccessReportPrinterSelection(decodeVbaSource(bytes));
         const auto name=artifact["name"].toString();const bool bon=name=="Druck ltzte Re Bon"||name=="DruckBonReSearch";
         assert(result.kind==(bon?Kind::Named:Kind::Default));
-        assert(result.legacyDriverSettings&&result.legacyPageSettings);
-        if(bon){++named;assert(!result.device.isEmpty());}
-        else {++defaults;assert(result.device.isEmpty());}
+        assert(result.legacyDriverSettings&&result.legacyPageSettings&&result.prtMip&&result.publicDevMode);
+        const auto& mip=*result.prtMip;const auto& mode=*result.publicDevMode;
+        assert(mip.itemsAcross==1&&!mip.dataOnly&&mip.columnSpacing==360&&mip.rowSpacing==0&&mip.itemLayout==1953&&mode.orientation==1);
+        if(bon){
+            ++named;assert(!result.device.isEmpty()&&!mip.defaultSize&&mip.itemWidth==3990&&mode.driverExtraBytes==112&&mode.paperSize==141&&!mode.paperWidth&&!mode.paperLength&&!accessReportPortablePaperSize(mode));
+            if(name=="Druck ltzte Re Bon")assert(mip.left==284&&mip.top==284&&mip.right==224&&mip.bottom==0&&mip.itemHeight==500);
+            else assert(mip.left==216&&mip.top==284&&mip.right==224&&mip.bottom==113&&mip.itemHeight==501);
+        } else {
+            ++defaults;assert(result.device.isEmpty()&&mip.defaultSize&&mode.paperSize==9&&accessReportPortablePaperSize(mode)==QSize(2100,2970));
+        }
     }
     assert(defaults==7&&named==2);
-    std::cout<<"Original report printer selection: seven default targets, two specific receipt targets; no printer names emitted\n";
+    std::cout<<"Original report printer selection/page metadata: seven default A4 targets, two named receipts with unknown medium; no printer names emitted\n";
 }
 
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {

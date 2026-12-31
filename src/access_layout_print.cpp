@@ -628,6 +628,7 @@ public:
         try { if(dialog.saveToDesign()) save(dialog.pageLayout()); }
         catch(...) { printer_.setPageLayout(previous); throw; }
         setProperty("la_page_setup_error",QString());
+        setProperty("la_page_setup_origin",dialog.saveToDesign()?"native_design":"manual");
         refreshPages(); return true;
     }
     bool refreshPages() {
@@ -687,8 +688,14 @@ void AccessFormPreview::buildReportPageView(QVBoxLayout* layout,QWidget* layoutV
     reportPageView_=pages;
     pages->setProperty("la_grouping_error",missingReportGroupSettings(layout_));
     try {
-        if(const auto saved=linaccess::report_page_store::load(db_,formName_);saved && !pages->setPageLayout(*saved))
-            pages->setProperty("la_page_setup_error","Die gespeicherte Seiteneinrichtung kann nicht übernommen werden.");
+        if(const auto saved=linaccess::report_page_store::load(db_,formName_);saved) {
+            if(!pages->setPageLayout(*saved))pages->setProperty("la_page_setup_error","Die gespeicherte Seiteneinrichtung kann nicht übernommen werden.");
+            else pages->setProperty("la_page_setup_origin","native_design");
+        } else if(const auto imported=property("la_access_imported_page_layout");imported.isValid()) {
+            const auto page=imported.value<QPageLayout>();
+            if(!page.isValid()||!pages->setPageLayout(page))pages->setProperty("la_page_setup_error","Die ursprüngliche Seiteneinrichtung kann nicht übernommen werden.");
+            else pages->setProperty("la_page_setup_origin","imported_access");
+        }
     } catch(const std::exception&) {
         pages->setProperty("la_page_setup_error","Die gespeicherte Seiteneinrichtung konnte nicht geladen werden.");
     }

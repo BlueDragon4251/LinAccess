@@ -22,6 +22,7 @@
 #include "native_control_default.hpp"
 #include "native_stored_report.hpp"
 #include "native_report_metadata.hpp"
+#include "native_report_imported_page_layout.hpp"
 #include "native_report_control_geometry.hpp"
 #include "native_report_embedded_raster.hpp"
 #include "native_report_text_layout.hpp"
@@ -2725,6 +2726,11 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
       layout_(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source))),
       db_(std::move(database)),recordParameters_(std::move(recordParameters)),linkedSubform_(std::move(linkedSubform)),reportManualParameters_(bool(reportParameterPromptGuard)) {
     linaccess::VbaExecutionScope executionScope;
+    // Keep source-derived portable report geometry separate from the
+    // stored native layout and any later manual page setup.
+    if(layout_.kind==linaccess::AccessDocumentKind::Report)
+        if(const auto page=linaccess::nativeImportedReportPageLayout(linaccess::parseAccessReportPrinterSelection(linaccess::decodeVbaSource(source))))
+            setProperty("la_access_imported_page_layout",QVariant::fromValue(*page));
     if(requestedFormView!=-1&&(layout_.kind!=linaccess::AccessDocumentKind::Form||embedded||(requestedFormView!=0&&requestedFormView!=3)))
         throw linaccess::VbaRuntimeError(3251,"Unsupported runtime form opening view");
     openingFormView_=requestedFormView<0?layout_.defaultView:requestedFormView==3?2:layout_.defaultView==1?1:0;
