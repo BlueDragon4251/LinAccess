@@ -1888,6 +1888,7 @@ public:
         if (key == "name") return linaccess::VbaValue::string(preview_.formName_.toUtf8().toStdString());
         if (key == "caption") return makePreviewFormObject(preview_)->member("Caption",{});
         if (key == "tag") return makePreviewFormObject(preview_)->member("Tag",{});
+        if(datasheetViewProperty(key))return makePreviewFormObject(preview_)->member(key.toStdString(),{});
         if(key=="onundo")return makePreviewFormObject(preview_)->member("OnUndo",{});
         if(key=="ondblclick")return makePreviewFormObject(preview_)->member("OnDblClick",{});
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") return makePreviewFormObject(preview_)->member("DateGrouping",{});
@@ -1913,6 +1914,7 @@ public:
             throw linaccess::VbaRuntimeError(438,"Report member unsupported");
         if (preview_.layout_.kind==linaccess::AccessDocumentKind::Report && key=="dategrouping") {makePreviewFormObject(preview_)->assign("DateGrouping",value);return;}
         if (key=="recordsource") {makePreviewFormObject(preview_)->assign("RecordSource",value);return;}
+        if(datasheetViewProperty(key)){makePreviewFormObject(preview_)->assign(key.toStdString(),value);return;}
         if(key=="onundo"){makePreviewFormObject(preview_)->assign("OnUndo",value);return;}
         if(key=="onerror"){makePreviewFormObject(preview_)->assign("OnError",value);return;}
         if(key=="ondblclick"){makePreviewFormObject(preview_)->assign("OnDblClick",value);return;}
@@ -2312,9 +2314,13 @@ private:
         return reports ? makePreviewReportsObject(preview_) : makePreviewFormsObject(preview_);
     }
     std::vector<bool> moduleScopes_;
-    static bool recordProperty(std::string_view name) {
+    bool datasheetViewProperty(const QString& key) const {
+        return preview_.layout_.kind==linaccess::AccessDocumentKind::Form&&
+            (key=="rowheight"||key=="currentview"||key=="defaultview"||key=="viewsallowed");
+    }
+    bool recordProperty(std::string_view name) const {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
-        return key=="ondblclick" || key=="onundo" || key=="onerror" || key=="recordsource" || key=="recordsettype" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
+        return datasheetViewProperty(key)||key=="ondblclick" || key=="onundo" || key=="onerror" || key=="recordsource" || key=="recordsettype" || key=="page" || key=="pages" || key=="newrecord" || key=="dataentry" || key=="modal" || key=="popup" || key=="openargs" || key=="currentrecord" || key=="orderby" || key=="orderbyon";
     }
     bool instanceScope() const { return moduleScopes_.empty() || moduleScopes_.back(); }
     void requireInstance() const { if (!instanceScope()) throw linaccess::VbaRuntimeError(438,"Me is unavailable in a standard module"); }

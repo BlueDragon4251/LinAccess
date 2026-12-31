@@ -590,13 +590,49 @@ End
 End
 )FORM";
     {
-        AccessFormPreview imported("Synthetic Access 2003 normal form",legacy,{},db,&window,false,{},std::nullopt,0,-1,std::nullopt,std::nullopt,{},std::nullopt,{},3);
+        const QByteArray viewCode=R"VBA(Option Explicit
+Public Sub ExplicitProperties()
+    Me.RowHeight = 600
+    Me.Controls("Note").ColumnWidth = 900
+    If Me.CurrentView <> 2 Then Err.Raise 5
+    If Me.DefaultView <> 0 Then Err.Raise 5
+    If Me.ViewsAllowed <> 0 Then Err.Raise 5
+    If Me.RowHeight <> 600 Then Err.Raise 5
+End Sub
+Public Sub ImplicitProperties()
+    RowHeight = 450
+    If CurrentView <> 2 Then Err.Raise 5
+    If DefaultView <> 0 Then Err.Raise 5
+    If ViewsAllowed <> 0 Then Err.Raise 5
+    If RowHeight <> 450 Then Err.Raise 5
+End Sub
+Public Sub ReadOnlyCurrentView()
+    Me.CurrentView = 1
+End Sub
+Public Sub DesignOnlyDefaultView()
+    DefaultView = 1
+End Sub
+Public Sub DesignOnlyViewsAllowed()
+    Me.ViewsAllowed = 2
+End Sub
+)VBA";
+        AccessFormPreview imported("Synthetic Access 2003 normal form",legacy,viewCode,db,&window,false,{},std::nullopt,0,-1,std::nullopt,std::nullopt,{},std::nullopt,{},3);
         imported.show();QApplication::processEvents();
         const auto root=makePreviewFormObject(imported);
         auto* grid=imported.findChild<QTableView*>("access-form-datasheet");
         assert(root->member("DefaultView",{}).asNumber()==0&&root->member("CurrentView",{}).asNumber()==2&&grid&&grid->isVisible());
         assert(grid->model()->columnCount()==3&&grid->model()->rowCount()==1&&grid->model()->data(grid->model()->index(0,1)).toString()=="opened from VBA");
-        assert(imported.close());disposeStoredFormEvents();
+        const auto note=root->member("Controls",{VbaValue::string("Note")}).object;
+        std::vector<VbaValue> propertyArgs;
+        assert(imported.executeProcedure("ExplicitProperties",propertyArgs).status==VbaExecutionStatus::Completed);
+        assert(root->member("RowHeight",{}).asNumber()==600&&grid->rowHeight(0)==40&&note->member("ColumnWidth",{}).asNumber()==900&&grid->columnWidth(1)==60);
+        assert(imported.executeProcedure("ImplicitProperties",propertyArgs).status==VbaExecutionStatus::Completed);
+        assert(root->member("RowHeight",{}).asNumber()==450&&grid->rowHeight(0)==30&&root->member("CurrentRecord",{}).asNumber()==1&&!imported.hasUnsavedChanges());
+        assert(imported.executeProcedure("ReadOnlyCurrentView",propertyArgs).errorNumber==383);
+        assert(imported.executeProcedure("DesignOnlyDefaultView",propertyArgs).errorNumber==3251);
+        assert(imported.executeProcedure("DesignOnlyViewsAllowed",propertyArgs).errorNumber==3251);
+        assert(root->member("CurrentView",{}).asNumber()==2&&root->member("DefaultView",{}).asNumber()==0&&root->member("ViewsAllowed",{}).asNumber()==0&&!imported.hasUnsavedChanges());
+        assert(grid->model()->data(grid->model()->index(0,1)).toString()=="opened from VBA"&&imported.close());disposeStoredFormEvents();
     }
     {
         // Explicit datasheet requests for unsupported layouts do not fall

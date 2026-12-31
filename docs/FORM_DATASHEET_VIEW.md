@@ -552,3 +552,14 @@ scroll changes or an intervening height change invalidate the gesture.
 The native GUI test verifies all existing rows and the new-record row,
 default height restoration, regular selector navigation and the dirty
 record boundary.
+
+## Form-module VBA property references
+
+Explicit Me.RowHeight and unqualified RowHeight in the active native
+form module route to the same checked live property implementation as
+Forms!name.RowHeight. CurrentView, DefaultView and ViewsAllowed readbacks
+use the same form-object route. Read-only and design-only assignments
+retain their existing explicit errors. The test runs actual form-module
+procedures, checks real grid dimensions and unchanged record data, and
+exercises both explicit and implicit property references. It does not
+claim runtime design mutation or native Windows font metric parity.
