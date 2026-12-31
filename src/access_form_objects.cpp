@@ -26,6 +26,7 @@
 #include "native_combo_policy.hpp"
 #include "native_column_widths.hpp"
 #include <QHeaderView>
+#include <QTableView>
 #include "jet_sql_functions.hpp"
 #include "dao_database.hpp"
 #include "native_output_to.hpp"
@@ -170,6 +171,18 @@ private:
     }
     QString name_;
 };
+static QTableView* focusedNativeFormDatasheet(AccessFormPreview& form,QWidget* focus) {
+    if(!focus||!form.property("la_form_datasheet_active").toBool())return nullptr;
+    auto* grid=form.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    return grid&&grid->isVisible()&&(focus==grid||grid->isAncestorOf(focus))?grid:nullptr;
+}
+static QString focusedNativeFormDatasheetControl(AccessFormPreview& form,QWidget* focus) {
+    auto* grid=focusedNativeFormDatasheet(form,focus);
+    if(!grid||!grid->model()||!grid->currentIndex().isValid()||
+       (focus!=grid&&focus!=grid->viewport()&&!grid->viewport()->isAncestorOf(focus)))return {};
+    return grid->model()->headerData(grid->currentIndex().column(),Qt::Horizontal,Qt::UserRole).toString();
+}
+
 class PreviewControlObject final : public linaccess::VbaObject, private PreviewObjectBase {
 public:
     static QLineEdit* selectionEditor(QWidget* widget,bool duringUpdate=false) {
@@ -675,6 +688,48 @@ public:
             combo->setFocus(); combo->showPopup(); return {};
         }
         if (key == "setfocus") {
+            if(preview.property("la_form_datasheet_active").toBool()) {
+                // The selected cell is a real native datasheet control even
+                // though its Form View widget may be behind the hidden canvas.
+                auto* grid=preview.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+                const auto fieldIndex=[&] {
+                    if(!grid||!grid->model())return -1;int found=-1;
+                    for(int col=0;col<grid->model()->columnCount();++col)if(grid->model()->headerData(col,Qt::Horizontal,Qt::UserRole).toString().compare(name_,Qt::CaseInsensitive)==0) {
+                        if(found>=0)return -1;found=col;
+                    }
+                    return found;
+                };
+                if(!grid||!grid->isVisible()||!widget->isEnabled()||fieldIndex()<0||preview.closed_||preview.closing_||preview.openCancelled_||
+                   (activePreviewDocument()&&activePreviewDocument()!=&preview))
+                    throw linaccess::VbaRuntimeError(2110,"Control cannot receive datasheet focus");
+                const int record=preview.currentRecordIndex_;const auto identity=record>0&&preview.directTable_?preview.rowIds_.value(record-1):QVariant{};
+                const QPointer<QWidget> guarded=widget;const QPointer<QTableView> sheet=grid;
+                if(!preview.commitControls())throw linaccess::VbaRuntimeError(2110,"Control validation prevents datasheet focus change");
+                if(!guarded||!sheet||preview.closed_||preview.openCancelled_||preview.closing_||!preview.property("la_form_datasheet_active").toBool()||
+                   preview.currentRecordIndex_!=record||(record>0&&preview.directTable_&&(identity.isNull()||preview.rowIds_.value(record-1)!=identity)))
+                    throw linaccess::VbaRuntimeError(2110,"Datasheet record changed during focus validation");
+                preview.clearRecordSelection();
+                // Release the former real overlay focus before moving its
+                // widget back to the hidden canvas. Otherwise Qt may move
+                // focus/selection to a neighboring cell during reparenting.
+                grid->setFocus(Qt::OtherFocusReason);
+                const int row=record==0?static_cast<int>(preview.recordRows_.size()):record-1;
+                const auto index=grid->model()->index(row,fieldIndex());
+                if(!index.isValid())throw linaccess::VbaRuntimeError(2110,"Datasheet control has no current cell");
+                // The record is already proven and unchanged. Select the
+                // exact cell without re-entering the generic row-navigation
+                // callback while the old lookup widget is being restored.
+                {const QSignalBlocker blocked(grid->selectionModel());grid->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect);}
+                grid->scrollTo(index);preview.syncFormDatasheetSelection();
+                if(!sheet||!guarded||grid->currentIndex()!=index||!preview.property("la_form_datasheet_active").toBool())
+                    throw linaccess::VbaRuntimeError(2110,"Datasheet control could not receive focus");
+                if(widget->parentWidget()==grid->viewport()&&widget->isVisible())widget->setFocus(Qt::OtherFocusReason);
+                else grid->setFocus(Qt::OtherFocusReason);
+                auto* focus=QApplication::focusWidget();
+                if(focusedNativeFormDatasheetControl(preview,focus).compare(name_,Qt::CaseInsensitive)!=0)
+                    throw linaccess::VbaRuntimeError(2110,"Datasheet control did not receive focus");
+                return {};
+            }
             if (widget->isHidden() || !widget->isEnabled()) throw linaccess::VbaRuntimeError(2110,"Control cannot receive focus");
             const QPointer<QWidget> focus=QApplication::focusWidget();
             if(focus!=widget && (!focus || !widget->isAncestorOf(focus))) {
@@ -2282,6 +2337,14 @@ public:
     }
     linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
+        if(!report_&&key=="activecontrol") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"ActiveControl takes no arguments");
+            auto* focus=QApplication::focusWidget();
+            auto control=preview.recordSelected_?QString{}:focusedNativeFormDatasheetControl(preview,focus);
+            if(control.isEmpty())control=preview.controlFocusOwner(focus);
+            if(control.isEmpty())throw linaccess::VbaRuntimeError(2474,"Active control unavailable");
+            return linaccess::VbaValue::reference(makePreviewControlObject(preview,control));
+        }
         if(report_ && key=="dategrouping") {
             if(!args.empty()) throw linaccess::VbaRuntimeError(450,"DateGrouping takes no arguments");
             if(!preview.layout_.reportDateGrouping) throw linaccess::VbaRuntimeError(3251,"DateGrouping absent from source; no locale inferred");
@@ -2512,7 +2575,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -2974,12 +3037,26 @@ public:
                 return linaccess::VbaValue::reference(makePreviewFormObject(*report));
             throw linaccess::VbaRuntimeError(2450,"Active report unavailable");
         }
+        if(key=="activedatasheet") {
+            if(!AccessFormPreview::databaseWindowActive()) {
+                auto* form=activePreviewDocument();auto* focus=QApplication::focusWidget();
+                if(form&&!form->closed_&&!form->closing_&&!form->openCancelled_&&form->db_.connectionName()==database.connectionName()&&form->db_.databaseName()==database.databaseName()&&
+                   form->layout_.kind==linaccess::AccessDocumentKind::Form&&focusedNativeFormDatasheet(*form,focus))
+                    return linaccess::VbaValue::reference(makePreviewFormObject(*form));
+            }
+            throw linaccess::VbaRuntimeError(2474,"Active form datasheet unavailable");
+        }
         if (key=="activecontrol") {
             if(AccessFormPreview::databaseWindowActive()) throw linaccess::VbaRuntimeError(2474,"Active control unavailable in database window");
             QWidget* focus=QApplication::focusWidget();
             if (auto* document=activePreviewDocument();document && !document->closed_ && !document->openCancelled_
                 && document->db_.connectionName()==database.connectionName() && document->db_.databaseName()==database.databaseName())
                 focus=document->focusWidget();
+            if(auto* form=activePreviewDocument();form&&!form->recordSelected_&&!form->closed_&&!form->openCancelled_&&
+                form->db_.connectionName()==database.connectionName()&&form->db_.databaseName()==database.databaseName()) {
+                const auto name=focusedNativeFormDatasheetControl(*form,focus);
+                if(!name.isEmpty())return linaccess::VbaValue::reference(makePreviewControlObject(*form,name));
+            }
             for (auto* focused=focus;focused;focused=focused->parentWidget())
                 for (auto* widget:QApplication::allWidgets()) {
                     auto* form=dynamic_cast<AccessFormPreview*>(widget);

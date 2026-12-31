@@ -173,6 +173,7 @@ import pathlib,re,sys
 for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     line=line.strip()
     if line in (
+        'Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified',
         'Original cash-float InputBox: actual cancellation, unchanged cash/invoice/basket rows and restored focus verified.',
         'Synthetic-authentication cash-float test: positive and negative exact Currency bookings, actual two dialogs, journal/invoice/header writes and rollback verified.',
         'Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.',

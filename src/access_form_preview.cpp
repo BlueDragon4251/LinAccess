@@ -207,6 +207,9 @@ public:
     int rowCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:rows_.size()+(newSlot_?1:0);}
     int columnCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:columns_.size();}
     QVariant headerData(int section,Qt::Orientation orientation,int role) const override {
+        // Exact original control identity is separate from its displayed
+        // attached-label caption, for native SetFocus/ActiveControl.
+        if(role==Qt::UserRole&&orientation==Qt::Horizontal)return section>=0&&section<columns_.size()?QVariant(columns_[section].name):QVariant{};
         if(role!=Qt::DisplayRole)return {};
         if(orientation==Qt::Vertical)return isNewRow(section)?QVariant(QStringLiteral("*")):section>=0&&section<rows_.size()?QVariant(section+1):QVariant{};
         return section>=0&&section<columns_.size()?QVariant(columns_[section].caption):QVariant{};

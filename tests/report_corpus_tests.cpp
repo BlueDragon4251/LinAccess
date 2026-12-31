@@ -3270,6 +3270,43 @@ void verifyOriginalReportPrinterSelection(const QDir& directory,const QJsonArray
     std::cout<<"Original report printer selection/page metadata: seven default A4 targets, two named receipts with unknown medium; no printer names emitted\n";
 }
 
+void verifyOriginalJournalFocus(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
+    using namespace linaccess;
+    QByteArray bytes;
+    for(const auto& item:objects) {
+        const auto artifact=item.toObject();if(artifact["kind"]!="form"||artifact["name"]!="ufrmJournal")continue;
+        assert(bytes.isEmpty()&&artifact["sha256"].toString()=="b4e35a47588a7b18a07b4cc31f01e537c25eca7341a955d4a7a2ffd5627e55d8");
+        QFile source(directory.filePath(artifact["file"].toString()));assert(source.open(QIODevice::ReadOnly));bytes=source.readAll();
+        assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1());
+    }
+    assert(!bytes.isEmpty());
+    AccessFormPreview preview("ufrmJournal",bytes,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    assert(preview.hasDataSource()&&grid&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+    auto* model=grid->model();assert(model->rowCount()==59960&&model->columnCount()==2&&model->headerData(0,Qt::Horizontal).toString()=="Artikel"&&model->headerData(1,Qt::Horizontal).toString()=="Summe");
+    assert(model->headerData(0,Qt::Horizontal,Qt::UserRole).toString()=="Bezeichnung"&&model->headerData(1,Qt::Horizontal,Qt::UserRole).toString()=="Summe");
+    QSqlQuery check(db);assert(check.exec("SELECT ID FROM tblJournal ORDER BY ID DESC LIMIT 1 OFFSET 59959")&&check.next());const auto id=check.value(0).toLongLong();check.finish();
+    grid->setCurrentIndex(model->index(59959,0));grid->setFocus();QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==59960&&root->item("ID").asNumber()==id&&!preview.hasUnsavedChanges());
+    const QByteArray code=R"VBA(Sub FocusJournal(controlName As String)
+DoCmd.GoToControl controlName
+Me.Tag=Screen.ActiveControl.Name
+End Sub
+)VBA";
+    AccessFormPreview caller("original journal focus caller","Begin Form\nEnd\n",code,db);
+    for(const auto& expected:QStringList{"Bezeichnung","Summe"}) {
+        std::vector<VbaValue> args{VbaValue::string(expected.toStdString())};
+        const auto result=caller.executeProcedure("FocusJournal",args);assert(result.status==VbaExecutionStatus::Completed);
+        assert(makePreviewFormObject(caller)->member("Tag",{}).asText()==expected.toStdString());
+        assert(model->headerData(grid->currentIndex().column(),Qt::Horizontal,Qt::UserRole).toString()==expected&&grid->currentIndex().row()==59959);
+        assert(root->member("CurrentRecord",{}).asNumber()==59960&&root->item("ID").asNumber()==id&&!preview.hasUnsavedChanges());
+    }
+    std::vector<VbaValue> rejected{VbaValue::string("ID")};const auto result=caller.executeProcedure("FocusJournal",rejected);
+    assert(result.status==VbaExecutionStatus::Error&&result.errorNumber==2110&&grid->currentIndex().column()==1&&root->item("ID").asNumber()==id&&!preview.hasUnsavedChanges());
+    assert(caller.close()&&preview.close());
+    std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -3289,7 +3326,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();
     }
     assert(!definition.isEmpty()&&!code.isEmpty()&&linaccess::installAccessQueryViews(db)>0);
-    const auto original=cashRowDigest(db);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalCompoundMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
+    const auto original=cashRowDigest(db);verifyOriginalJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalCompoundMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
     {
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();

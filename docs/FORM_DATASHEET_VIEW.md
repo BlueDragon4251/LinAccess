@@ -1062,3 +1062,33 @@ unchanged. Tests use actual key events, native list choice and cancellation,
 Tab/Backtab, invalid and valid text, and F9 from both focuses while
 independent physical rows remain unchanged. Other control key/event
 modes, full keyboard equivalence and exact Windows rendering remain open.
+
+### VBA focus on visible native form datasheet fields
+
+[Access 2003 SetFocus](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221598(v=office.11)),
+[GoToControl](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa212412(v=office.11)),
+[ActiveControl](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223188(v=office.11))
+and [Screen.ActiveDatasheet](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223196(v=office.11))
+document focus on the actual field/control and the active datasheet.
+The supported native form datasheet now resolves its original bound
+control name separately from its displayed attached-label caption.
+SetFocus and GoToControl select the actual visible cell on the same
+record, validate pending edits, and direct focus to the grid or its
+actual selected ComboBox. Releasing the old overlay's focus before
+moving it prevents Qt from choosing an adjacent cell. A hidden column
+cannot receive datasheet focus, independently of the original Form View
+widget's visibility. Locked visible fields need not be editable to be
+selected. No separate per-cell writer or invented focus event is used.
+
+Form.ActiveControl and Screen.ActiveControl return the actual original
+control object on the focused native form cell; Screen.ActiveDatasheet
+returns the actual focused form datasheet. The separate VBA caller
+retains its own Me. The exact Access 11 `ufrmJournal` fixture is tested
+with all 59,960 loaded rows, real Bezeichnung and Summe control names,
+current last-record ID checked independently, and hidden ID focus
+refused without changing the current record or dirty state. Native
+synthetic tests verify a distinct attached caption, active ComboBox,
+view switching, hidden column refusal, and physical rows unchanged.
+Table/query ActiveDatasheet objects, arbitrary focus/event reentrancy
+and the exact Windows error oracle for all exceptional cases remain
+outside this scope.

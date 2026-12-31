@@ -612,6 +612,52 @@ void testDatasheetLookupKeyboard(QSqlDatabase db) {
     assert(q.exec("DROP TABLE native_sheet_key_choices")&&q.exec("DROP TABLE native_sheet_key_rows"));q.finish();
 }
 
+void testDatasheetControlFocus(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE native_sheet_focus_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Hidden TEXT, Choice INTEGER4)"));
+    assert(q.exec("INSERT INTO native_sheet_focus_rows VALUES(1,'first','secret',10),(2,'second','kept',20)"));
+    assert(q.exec("CREATE TABLE native_sheet_focus_choices(ID INTEGER4, Label TEXT)"));
+    assert(q.exec("INSERT INTO native_sheet_focus_choices VALUES(10,'First caption'),(20,'Second caption')"));q.finish();
+    const QJsonObject control{{"type","ComboBox"},{"name","ChosenCaption"},{"control_source","Choice"},
+        {"row_source_type","Table/Query"},{"row_source","SELECT ID,Label FROM native_sheet_focus_choices ORDER BY ID"},
+        {"column_count",2},{"bound_column",1},{"column_widths","0;1800"},{"left",4200},{"top",240},{"width",3300},{"height",420}};
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const QString name="Native focus datasheet lookup";
+    const QJsonObject def{{"table","native_sheet_focus_rows"},{"fields",QJsonArray{"ID","Note","Hidden"}},
+        {"controls",QJsonArray{control}},{"field_captions",QJsonObject{{"Note","Different caption"}}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),note=root->objectMember("Note",{}).object,pick=root->objectMember("ChosenCaption",{}).object,hidden=root->objectMember("Hidden",{}).object;
+        auto app=makePreviewApplicationObject(form),screen=app->member("Screen",{}).object,commands=app->member("DoCmd",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");auto* combo=form.findChild<QComboBox*>("access-control-ChosenCaption");
+        assert(grid&&grid->isVisible()&&combo&&form.property("la_form_datasheet_editable").toBool());
+        const auto column=[&](QString field){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()==field)return i;return -1;};
+        const auto activeName=[&]{return screen->member("ActiveControl",{}).object->member("Name",{}).asText();};
+        grid->setFocus();note->member("SetFocus",{});QApplication::processEvents();
+        assert(grid->currentIndex().column()==column("Note")&&grid->model()->headerData(column("Note"),Qt::Horizontal).toString()=="Different caption"&&root->member("CurrentRecord",{}).asNumber()==1&&activeName()=="Note");
+        assert(root->objectMember("ActiveControl",{}).object->member("Name",{}).asText()=="Note"&&screen->member("ActiveDatasheet",{}).object->member("Name",{}).asText()==name.toStdString());
+        assert(screen->member("ActiveControl",{}).object->member("Value",{}).asText()=="first");
+        commands->member("GoToControl",{VbaValue::string("ChosenCaption")});QApplication::processEvents();
+        assert(grid->currentIndex().column()==column("ChosenCaption")&&combo->isVisible()&&combo->parentWidget()==grid->viewport()&&root->member("CurrentRecord",{}).asNumber()==1&&activeName()=="ChosenCaption"&&pick->member("Value",{}).asNumber()==10&&!form.hasUnsavedChanges());
+        note->member("SetFocus",{});QApplication::processEvents();assert(activeName()=="Note"&&!combo->isVisible());
+        hidden->assign("ColumnHidden",VbaValue::logical(true));QApplication::processEvents();assert(column("Hidden")==-1&&grid->isVisible());
+        note->member("SetFocus",{});int error=0;try{hidden->member("SetFocus",{});}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==2110&&activeName()=="Note"&&root->member("CurrentRecord",{}).asNumber()==1);
+        error=0;try{commands->member("GoToControl",{VbaValue::string("Different caption")});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error!=0&&activeName()=="Note");
+        assert(form.canSwitchFormView(0));form.switchFormView(0);QApplication::processEvents();note->member("SetFocus",{});QApplication::processEvents();
+        assert(activeName()=="Note"&&!grid->isVisible());error=0;try{screen->member("ActiveDatasheet",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error!=0);
+        assert(q.exec("SELECT ID,Note,Hidden,Choice FROM native_sheet_focus_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="first"&&q.value(2).toString()=="secret"&&q.value(3).toInt()==10&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toString()=="kept"&&q.value(3).toInt()==20&&!q.next());q.finish();
+        bool layoutPrompt=false;QTimer dismiss;dismiss.setSingleShot(true);
+        QObject::connect(&dismiss,&QTimer::timeout,&form,[&] {auto* prompt=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(prompt&&prompt->objectName()=="native-form-layout-save-prompt"&&prompt->button(QMessageBox::No));layoutPrompt=true;prompt->button(QMessageBox::No)->click();});
+        dismiss.start(0);assert(form.close());dismiss.stop();assert(layoutPrompt);
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native focus datasheet lookup'"));
+    assert(q.exec("DROP TABLE native_sheet_focus_choices")&&q.exec("DROP TABLE native_sheet_focus_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -1812,6 +1858,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testLockedDatasheetLookup(db);
     testEditableDatasheetLookup(db);
     testDatasheetLookupKeyboard(db);
+    testDatasheetControlFocus(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));
