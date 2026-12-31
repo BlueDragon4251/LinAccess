@@ -547,15 +547,33 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         const auto controls=definition.value("controls").toArray();
         for(const auto& item:controls) {
             const auto control=item.toObject();const auto kind=control.value("type").toString();
-            if((kind!="CheckBox"&&kind!="Label")||!control.value("container").toString().isEmpty()||
+            if((kind!="CheckBox"&&kind!="Label"&&kind!="ComboBox")||!control.value("container").toString().isEmpty()||
                !control.value("onclick").toString().trimmed().isEmpty()||control.value("enabled")==QJsonValue(false))
-                throw VbaRuntimeError(3251,"Nur einfache Checkboxen und Beschriftungen sind in diesem Endlosformular unterstützt.");
+                throw VbaRuntimeError(3251,"Nur einfache Kontrollkästchen, Kombinationsfelder und Beschriftungen sind in diesem Endlosformular unterstützt.");
             if(kind=="Label")continue;
             auto field=control.value("control_source").toString().trimmed();
             if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2).replace("]]","]");
             const auto key=field.toCaseFolded();const auto type=continuousPhysicalTypes.value(key).toUpper();
-            if(key.isEmpty()||projected.contains(key)||!QStringList{"BOOLEAN","INTEGER2","INTEGER4"}.contains(type))
-                throw VbaRuntimeError(3251,"Endlosformular-Checkbox braucht ein eindeutiges gebundenes Ja/Nein- oder Ganzzahlfeld.");
+            if(key.isEmpty()||projected.contains(key))
+                throw VbaRuntimeError(3251,"Endlosformular-Steuerelement braucht ein eindeutiges gebundenes Feld.");
+            if(kind=="CheckBox"&&!QStringList{"BOOLEAN","INTEGER2","INTEGER4"}.contains(type))
+                throw VbaRuntimeError(3251,"Endlosformular-Checkbox braucht ein gebundenes Ja/Nein- oder Ganzzahlfeld.");
+            if(kind=="ComboBox") {
+                if((type!="INTEGER2"&&type!="INTEGER4"&&type!="TEXT"&&!type.startsWith("VARCHAR(")&&!type.startsWith("CHAR("))||
+                    control.value("row_source_type").toString()!="Table/Query"||control.value("limit_to_list")!=QJsonValue(true)||
+                    control.value("column_heads").toBool()||control.value("bound_column")!=QJsonValue(1))
+                    throw VbaRuntimeError(3251,"Endlosformular-Kombinationsfeld benötigt eine statische Nachschlageliste mit gebundenem Schlüssel.");
+                const QJsonObject presentation{{"displaycontrol",111},{"rowsourcetype","Table/Query"},{"boundcolumn",1},
+                    {"columncount",control.value("column_count")},{"columnheads",false},{"limittolist",true},
+                    {"columnwidths",control.value("column_widths")},{"rowsource",control.value("row_source")}};
+                if(!nativeTableLookup(database,presentation,type))
+                    throw VbaRuntimeError(3251,"Endlosformular-Kombinationsfeld benötigt eine geprüfte physische Nachschlageliste.");
+                AccessVisualControl proof;proof.type="ComboBox";proof.section="Section";proof.controlSource=field;
+                proof.rowSourceType="Table/Query";proof.rowSource=control.value("row_source").toString();
+                proof.columnCount=control.value("column_count").toInt();proof.boundColumn=1;proof.columnWidths=control.value("column_widths").toString();
+                (void)nativeReportComboLookup(database,proof,{field},{type},{});
+
+            }
             projected.insert(key);
         }
         for(auto it=formEvents.cbegin();it!=formEvents.cend();++it)if(!it.value().isEmpty())

@@ -885,3 +885,24 @@ bound key refuse the continuous presentation instead of silently
 displaying an unrelated caption. Editable continuous ComboBox input,
 Value List, dynamic or parameterized row sources and eventful layouts
 are not enabled by this lane.
+
+### Editable continuous lookup controls
+
+A flat, event-free, writable native continuous physical-table form may
+now author a uniquely bound standalone ComboBox backed by a verified
+static direct lookup, with a supported integer or text key and explicit
+LimitToList. The native design validation checks the physical lookup
+shape, key types and caption support before saving. The repeated model
+retains its typed captions, and the actual current-row ComboBox moves
+into the corresponding row; no second editing or write adapter exists.
+
+A click on a passive row's dropdown arrow first navigates to the real
+record through the normal save/validation path and then opens the
+actual ComboBox popup. The real selection signals and normal control
+and record transactions perform the edit. The regression exercises
+selection of a different bound value, Undo, saving it while navigating,
+and choosing a value on the new-record slot. Independent physical reads
+confirm the existing rows, new AutoNumber and hidden default. Invalid
+static configuration and unproved row sources remain outside this
+lane. Linked editable lookup controls, arbitrary dynamic sources and
+eventful layouts are not claimed.

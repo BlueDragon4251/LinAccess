@@ -39,6 +39,7 @@
 #include <QFontMetricsF>
 #include <QToolButton>
 #include <QStyle>
+#include <QStyleOptionComboBox>
 #include "access_form_preview.hpp"
 #include "native_document_parameter_prompt.hpp"
 #include "access_form_objects.hpp"
@@ -270,7 +271,7 @@ struct ContinuousFormPart {
     QFont font;
     QColor foreground,background;
     Qt::Alignment alignment{Qt::AlignLeft|Qt::AlignVCenter};
-    bool fill{},checkbox{},tripleState{};
+    bool fill{},checkbox{},tripleState{},combo{};
 };
 struct ContinuousStaticBand {
     QVector<ContinuousFormPart> parts;
@@ -320,6 +321,18 @@ public:
                 painter->setFont(part.font);
                 const auto* style=option.widget?option.widget->style():QApplication::style();
                 style->drawControl(QStyle::CE_CheckBox,&state,painter,option.widget);
+                painter->restore();continue;
+            }
+            if(part.combo&&model) {
+                QStyleOptionComboBox state;state.rect=rect;state.editable=true;state.palette=option.palette;
+                state.state=QStyle::State_Enabled;state.subControls=QStyle::SC_All;
+                state.palette.setColor(QPalette::Base,part.background);state.palette.setColor(QPalette::Text,part.foreground);
+                const auto* style=option.widget?option.widget->style():QApplication::style();
+                style->drawComplexControl(QStyle::CC_ComboBox,&state,painter,option.widget);
+                const auto field=style->subControlRect(QStyle::CC_ComboBox,&state,QStyle::SC_ComboBoxEditField,option.widget);
+                painter->setFont(part.font);painter->setPen(part.foreground);
+                const auto text=index.sibling(index.row(),part.column).data(Qt::DisplayRole).toString();
+                painter->drawText(field.adjusted(2,0,-2,0),static_cast<int>(part.alignment)|Qt::TextSingleLine,text);
                 painter->restore();continue;
             }
             if(part.column>=0) {
@@ -690,6 +703,10 @@ public:
             popup->move(qBound(available.left(),popup->x(),available.right()-popup->width()+1),popup->y());
         }
     }
+    bool acceptsRepeatedPopup(const QPoint& point) const {
+        QStyleOptionComboBox option;initStyleOption(&option);
+        return style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,this).contains(point);
+    }
     bool reselectedPopupRow(int row) {
         const bool same=row>=0 && row==popupRow_;
         popupRow_=-1;
@@ -1038,6 +1055,12 @@ std::optional<QHash<QString,QString>> continuousComboCaptions(const QComboBox& c
     if(result.size()!=proof.captions.size())return {};
     return result;
 }
+bool continuousEditableComboShape(const linaccess::AccessVisualControl& control,const QString& type) {
+    const auto source=control.rowSourceType.trimmed();
+    return control.type=="ComboBox"&&source.compare("Table/Query",Qt::CaseInsensitive)==0&&
+        control.boundColumn==1&&control.columnCount>=1&&control.columnCount<=3&&!control.columnHeads&&control.limitToList&&
+        (type=="INTEGER2"||type=="INTEGER4"||type=="TEXT"||type.startsWith("VARCHAR(")||type.startsWith("CHAR("));
+}
 std::optional<ContinuousFormPresentation> continuousFormPresentation(
         const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,const QMap<QString,QString>& dataTypes,
         const QVector<QString>& columnTypes,const QVector<QVariantList>& rows,const QMap<QString,QPointer<QWidget>>& widgets,
@@ -1120,20 +1143,20 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
             std::optional<QHash<QString,QString>> lookupCaptions;
             bool lookupNumeric=false;
             if(control.type=="ComboBox") {
-                if(result.editable||!database.isOpen())return {};
+                if(!database.isOpen()||(result.editable&&!continuousEditableComboShape(control,type.toUpper())))return {};
                 const auto* combo=qobject_cast<const QComboBox*>(widget);if(!combo)return {};
                 const auto proof=continuousComboProof(database,control,dataColumns,dataTypes,columnTypes,rows);
                 if(proof.recordColumn!=field)return {};
-                lookupCaptions=continuousComboCaptions(*combo,proof);if(!lookupCaptions)return {};
+                lookupCaptions=continuousComboCaptions(*combo,proof);if(!lookupCaptions)return {};part.combo=true;
                 for(auto it=proof.captions.cbegin();it!=proof.captions.cend();++it)lookupNumeric|=it->numeric;
             }
             if(result.editable) {
-                if(!part.checkbox&&!qobject_cast<const QLineEdit*>(widget))return {};
+                if(!part.checkbox&&!part.combo&&!qobject_cast<const QLineEdit*>(widget))return {};
                 // Writable fields use the same checked typed TextBox
                 // conversion as the established datasheet lane. Locked
                 // and generated controls retain their native widgets.
                 const bool writable=!control.locked&&!protectedFields.contains(dataColumns[field].toCaseFolded());
-                if(writable&&!part.checkbox&&!linaccess::nativeContinuousWritableField(type,control.format))return {};
+                if(writable&&!part.checkbox&&!part.combo&&!linaccess::nativeContinuousWritableField(type,control.format))return {};
                 part.controlName=control.name;
             }
             part.column=result.columns.size();part.foreground=control.foreColor?resolve(*control.foreColor):widget->palette().color(QPalette::Text);
@@ -4444,6 +4467,7 @@ bool AccessFormPreview::canRenderContinuousForm() const {
     const bool editable=continuousFormEditableCurrent();
     // A linked child consumes its already verified rowset only: either a
     // read-only snapshot or the bounded existing-row edit path above.
+    if(linkedSubform_&&editable&&std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.type=="ComboBox";}))return false;
     if(linkedSubform_) {
         if(linkedSubform_->currentEvent)return false;
         if(linkedSubform_->editExisting) {if(!editable)return false;}
@@ -4473,7 +4497,7 @@ void AccessFormPreview::positionContinuousEditors() {
     const QScopedValueRollback<bool> loading(loading_,true);
     for(const auto& control:layout_.controls) {
         auto* widget=controls_.value(control.name.toCaseFolded()).data();
-        if(!widget||(!qobject_cast<QLineEdit*>(widget)&&!qobject_cast<QCheckBox*>(widget)))continue;
+        if(!widget||(!qobject_cast<QLineEdit*>(widget)&&!qobject_cast<QCheckBox*>(widget)&&!qobject_cast<QComboBox*>(widget)))continue;
         const ContinuousFormPart* part=nullptr;
         if(active&&rect.isValid())for(const auto& item:delegate->presentation.parts)if(item.controlName==control.name){part=&item;break;}
         if(!part) {
@@ -4530,6 +4554,10 @@ void AccessFormPreview::buildContinuousForm(QHBoxLayout* body) {
             if(widget&&widget->isVisible()&&widget->isEnabled()&&widget->parentWidget()==list->viewport()) {
                 if(auto* field=qobject_cast<QLineEdit*>(widget)) {
                     field->setFocus(Qt::MouseFocusReason);field->setCursorPosition(field->cursorPositionAt(field->mapFrom(list->viewport(),point)));
+                } else if(auto* combo=dynamic_cast<AccessComboBox*>(widget);combo&&part.combo) {
+                    const bool arrow=combo->acceptsRepeatedPopup(combo->mapFrom(list->viewport(),point));
+                    combo->setFocus(Qt::MouseFocusReason);
+                    if(arrow&&!combo->property("la_access_input_readonly").toBool())combo->showPopup();
                 } else if(auto* box=dynamic_cast<AccessCheckBox*>(widget);box&&part.checkbox) {
                     // A passive-row click first selects the actual record.
                     // Only the real checkbox's hit area toggles its bound
@@ -4582,15 +4610,20 @@ void AccessFormPreview::refreshContinuousForm() {
         if(scroll&&!property("la_form_datasheet_active").toBool())scroll->show();
         updateRecordMarker();
     };
-    // Combo choices normally load on dropdown. A read-only continuous
-    // form has no interactive dropdown, so load just the verified static
-    // lookups into the actual hidden controls before projection.
+    // Combo choices normally load on dropdown; continuous passive rows
+    // already need their captions. Load only proved static lookups into
+    // the same actual controls used by the current record.
     if(openingFormView_==1&&layout_.defaultView==1&&dataSourceAvailable_&&
-       (layout_.recordsetType==2||(!layout_.allowEdits&&!layout_.allowAdditions))&&layout_.events.isEmpty()&&!closed_&&!openCancelled_) {
+       (layout_.recordsetType==2||(!layout_.allowEdits&&!layout_.allowAdditions)||(!linkedSubform_&&continuousFormEditableCurrent()))&&layout_.events.isEmpty()&&!closed_&&!openCancelled_) {
         for(const auto& control:layout_.controls)if(control.type=="ComboBox"&&control.visible&&control.displayWhen!=1) {
             auto* combo=qobject_cast<QComboBox*>(controls_.value(control.name.toCaseFolded()).data());
             if(combo&&!combo->property("la_rows_loaded").toBool()) {
                 try {
+                    if(continuousFormEditableCurrent()) {
+                        const int field=columnIndex(control.controlSource,dataColumns_);
+                        if(field<0||!continuousEditableComboShape(control,dataTypes_.value(dataColumns_[field].toCaseFolded(),dataColumnTypes_.value(field)).toUpper()))
+                            {fallback();return;}
+                    }
                     (void)continuousComboProof(db_,control,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);
                     requeryControl(control.name.toStdString());
                 }catch(const std::exception&){fallback();return;}
