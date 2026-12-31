@@ -46,3 +46,26 @@ SQL/VBA and TEMP-shadow immunity, changes it in nested designer preview, and
 checks a later editor save retains the newer geometry. A malformed orientation
 disables report output without replacing an existing PDF, then actual dialog
 repair restores it. Five balanced Open/Close effects cover these document cycles.
+
+## Saved printer selection
+
+Access 11 report-root `PrtDevNames` contains the Win32 ANSI DEVNAMES
+device identifiers. LinAccess now classifies that saved selection:
+system default or an exact named queue. It validates distinct bounded
+offsets and terminated strings and refuses unknown flags, conflicting
+explicit settings and malformed or ambiguous definitions. Unused bytes
+after a string terminator are not interpreted as part of the name.
+A named queue must match the installed queue name exactly; an absent or
+ambiguous match does not fall back to the default. Unproven device-name
+encoding remains unsupported.
+
+The pinned Access 11 Kassa handoff has seven default selections and two
+explicitly named BON report selections; no device names are emitted by
+the test. This is target identity metadata only, not a claim that the
+original driver, port, page settings, actual printing or reprint
+semantics are implemented. The direct `OpenReport` normal-output path
+still needs to consume the checked selection without an extra dialog.
+
+References: [Access 2003 PrtDevNames](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173221(v=office.11)),
+[UseDefaultPrinter](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173470(v=office.11)),
+[DEVNAMES](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-devnames).

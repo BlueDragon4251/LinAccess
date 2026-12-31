@@ -1,3 +1,4 @@
+#include "native_report_printer.hpp"
 #include <algorithm>
 #include "native_report_embedded_raster.hpp"
 #include "vba_debugger.hpp"
@@ -3228,11 +3229,29 @@ void verifyOriginalParkingRebind(QSqlDatabase db,const QDir& directory,const QJs
     std::cout<<"Original parking form: runtime currency rebind, duplicate binding sync, isolated physical write and rollback verified\n";
 }
 
+void verifyOriginalReportPrinterSelection(const QDir& directory,const QJsonArray& objects) {
+    using namespace linaccess;using Kind=AccessReportPrinterKind;
+    int defaults=0,named=0;
+    for(const auto& item:objects) {
+        const auto artifact=item.toObject();if(artifact["kind"].toString()!="report")continue;
+        QFile input(directory.filePath(artifact["file"].toString()));assert(input.open(QIODevice::ReadOnly));
+        const auto bytes=input.readAll();assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
+        const auto result=parseAccessReportPrinterSelection(decodeVbaSource(bytes));
+        const auto name=artifact["name"].toString();const bool bon=name=="Druck ltzte Re Bon"||name=="DruckBonReSearch";
+        assert(result.kind==(bon?Kind::Named:Kind::Default));
+        if(bon){++named;assert(!result.device.isEmpty());}
+        else {++defaults;assert(result.device.isEmpty());}
+    }
+    assert(defaults==7&&named==2);
+    std::cout<<"Original report printer selection: seven default targets, two specific receipt targets; no printer names emitted\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
     const QByteArray expected="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102";
     {QFile input(mdb);assert(input.open(QIODevice::ReadOnly));QCryptographicHash hash(QCryptographicHash::Sha256);assert(hash.addData(&input)&&hash.result().toHex()==expected);}
+    verifyOriginalReportPrinterSelection(directory,objects);
     QTemporaryDir temporary;assert(temporary.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","exact-cash-float");db.setDatabaseName(temporary.filePath("copy.linaccess"));assert(db.open());
     QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));assert(linaccess::importAccessDatabase(db,mdb)==29);
     verifyOriginalTableDefaultInventory(db,mdb);

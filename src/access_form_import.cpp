@@ -1,4 +1,5 @@
 #include "access_form_import.hpp"
+#include "native_report_printer.hpp"
 #include "native_control_lock.hpp"
 #include <stdexcept>
 #include <limits>
@@ -736,4 +737,64 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
     form.height=qMax(2000,static_cast<int>(total));
     return form;
 }
+
+AccessReportPrinterSelection parseAccessReportPrinterSelection(const QString& source) {
+    using Kind=AccessReportPrinterKind;
+    static const QRegularExpression begin(R"(^Begin(?:\s+(\w+))?$)",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression property(R"(^([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$)");
+    static const QRegularExpression binaryBegin(R"(^(?:\{[0-9, \t-]+\}\s*)?Begin$)",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression hex(R"(^0x([0-9a-fA-F]+)\s*,?$)");
+    QStringList stack;bool found=false,complete=false,binary=false,deviceBlock=false,seenDevice=false,seenDefault=false,explicitDefault=false;
+    QByteArray bytes;
+    for(const auto& raw:saveAsTextLines(source)) {
+        const auto line=raw.trimmed();
+        if(binary) {
+            if(line.compare("End",Qt::CaseInsensitive)==0){binary=false;deviceBlock=false;continue;}
+            if(deviceBlock) {
+                const auto match=hex.match(line);const auto digits=match.captured(1);
+                if(!match.hasMatch()||digits.size()%2||digits.size()>8192||bytes.size()+digits.size()/2>4096)return {};
+                bytes.append(QByteArray::fromHex(digits.toLatin1()));
+            }
+            continue;
+        }
+        const auto start=begin.match(line);
+        if(start.hasMatch()) {
+            const auto type=start.captured(1);
+            if(stack.isEmpty()) {
+                if(found||type.compare("Report",Qt::CaseInsensitive)!=0)return {};
+                found=true;
+            }
+            stack.append(type);continue;
+        }
+        if(line.compare("End",Qt::CaseInsensitive)==0) {
+            if(stack.isEmpty())return {};
+            stack.removeLast();
+            if(stack.isEmpty()){complete=true;break;}
+            continue;
+        }
+        if(stack.isEmpty())continue;
+        const auto assignment=property.match(line);if(!assignment.hasMatch())continue;
+        const auto key=assignment.captured(1).toCaseFolded(),value=assignment.captured(2).trimmed();
+        const bool atRoot=stack.size()==1;
+        if(atRoot&&key=="prtdevnames") {
+            if(seenDevice||!binaryBegin.match(value).hasMatch())return {};
+            seenDevice=true;binary=true;deviceBlock=true;continue;
+        }
+        if(atRoot&&key=="usedefaultprinter") {
+            if(seenDefault)return {};
+            seenDefault=true;
+            if(value.compare("True",Qt::CaseInsensitive)==0||value.compare("Yes",Qt::CaseInsensitive)==0||value=="-1")explicitDefault=true;
+            else if(value.compare("False",Qt::CaseInsensitive)==0||value.compare("No",Qt::CaseInsensitive)==0||value=="0")explicitDefault=false;
+            else return {};
+            continue;
+        }
+        if(binaryBegin.match(value).hasMatch()){binary=true;deviceBlock=false;}
+    }
+    if(!found||!complete||binary)return {};
+    if(!seenDevice)return seenDefault&&!explicitDefault?AccessReportPrinterSelection{}:AccessReportPrinterSelection{Kind::Default,{}};
+    const auto selection=decodeAccessReportDevNames(bytes);
+    if(selection.kind==Kind::Unsupported||(seenDefault&&(explicitDefault!=(selection.kind==Kind::Default))))return {};
+    return selection;
+}
+
 }

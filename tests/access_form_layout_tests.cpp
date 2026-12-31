@@ -1,4 +1,5 @@
 #include "access_form_import.hpp"
+#include "native_report_printer.hpp"
 #include "access_catalog.hpp"
 #include "access_table_import.hpp"
 #include "access_form_preview.hpp"
@@ -66,8 +67,55 @@ void testOriginalTableDefaultsOnly(const QString&);
 void testOriginalControls(const QDir&,const QJsonArray&);
 void testOriginalAsciiKeyPress(const QDir&,const QJsonArray&);
 
+void testReportPrinterSelection() {
+    using namespace linaccess;
+    using Kind=AccessReportPrinterKind;
+    const auto bytes=[](unsigned flags,const QByteArray& driver,const QByteArray& device,const QByteArray& output) {
+        QByteArray result(8,'\0');
+        const auto word=[&](int at,unsigned value){result[at]=static_cast<char>(value&255);result[at+1]=static_cast<char>((value>>8)&255);};
+        word(0,8);result.append(driver);result.append('\0');result.append(char(0x7f)); // unused saved padding
+        word(2,result.size());result.append(device);result.append('\0');
+        word(4,result.size());result.append(output);result.append('\0');result.append(char(0x55));
+        word(6,flags);return result;
+    };
+    const auto save=[](const QByteArray& value,const QString& flag=QString{}) {
+        return QString("Begin Report\n")+flag+"\nPrtDevNames = Begin\n0x"+QString::fromLatin1(value.toHex())+"\nEnd\nBegin Section\nHeight = 600\nEnd\nEnd\n";
+    };
+    const auto defaultSaved=bytes(1,"","","LPT1:");
+    const auto namedSaved=bytes(0,"driver","Receipt_Test","USB001");
+    const auto defaultTarget=parseAccessReportPrinterSelection(save(defaultSaved));
+    const auto namedTarget=parseAccessReportPrinterSelection(save(namedSaved));
+    assert(defaultTarget.kind==Kind::Default&&defaultTarget.device.isEmpty());
+    assert(namedTarget.kind==Kind::Named&&namedTarget.device=="Receipt_Test");
+    assert(parseAccessReportPrinterSelection("Begin Report\nBegin Section\nEnd\nEnd\n").kind==Kind::Default);
+    assert(parseAccessReportPrinterSelection(save(namedSaved,"UseDefaultPrinter = -1")).kind==Kind::Unsupported);
+    assert(parseAccessReportPrinterSelection(save(defaultSaved,"UseDefaultPrinter = 0")).kind==Kind::Unsupported);
+    assert(parseAccessReportPrinterSelection("Begin Report\nUseDefaultPrinter = 0\nEnd\n").kind==Kind::Unsupported);
+    assert(parseAccessReportPrinterSelection("Begin Form\nEnd\n").kind==Kind::Unsupported);
+    assert(parseAccessReportPrinterSelection(save(bytes(2,"driver","Receipt_Test","USB001"))).kind==Kind::Unsupported);
+    assert(parseAccessReportPrinterSelection(save(bytes(0,"driver","","USB001"))).kind==Kind::Unsupported);
+    assert(parseAccessReportPrinterSelection(save(bytes(0,"driver",QByteArray::fromHex("ff"),"USB001"))).kind==Kind::Unsupported);
+    auto malformed=namedSaved;malformed[2]=0;malformed[3]=0;assert(parseAccessReportPrinterSelection(save(malformed)).kind==Kind::Unsupported);
+    malformed=namedSaved;malformed[malformed.indexOf("Receipt_Test")+QByteArray("Receipt_Test").size()]='X';assert(parseAccessReportPrinterSelection(save(malformed)).kind==Kind::Unsupported);
+    assert(parseAccessReportPrinterSelection("Begin Report\nPrtDevNames = Begin\n0x123\nEnd\nEnd\n").kind==Kind::Unsupported);
+    assert(parseAccessReportPrinterSelection("Begin Report\nPrtDevNames = Begin\n0x12\nEnd\nPrtDevNames = Begin\n0x34\nEnd\nEnd\n").kind==Kind::Unsupported);
+    assert(parseAccessReportPrinterSelection("Begin Report\nPrtDevNames = Begin\n0x12\nEnd\n").kind==Kind::Unsupported);
+    const QStringList queues{"Office","Receipt_Test"};
+    assert(resolveAccessReportPrinter(defaultTarget,"Office",queues)==QString("Office"));
+    assert(resolveAccessReportPrinter(namedTarget,"Office",queues)==QString("Receipt_Test"));
+    assert(!resolveAccessReportPrinter(namedTarget,"Office",{"Office","receipt_test"}));
+    assert(!resolveAccessReportPrinter(namedTarget,"Office",{"Office","Receipt_Test","Receipt_Test"}));
+    assert(!resolveAccessReportPrinter(defaultTarget,{},queues));
+    assert(!resolveAccessReportPrinter(defaultTarget,"Missing",queues));
+    assert(!resolveAccessReportPrinter({}, "Office",queues));
+    // A nested control property and a quoted caption are not report-root metadata.
+    assert(parseAccessReportPrinterSelection("Begin Report\nCaption = \"PrtDevNames = Begin\"\nBegin Section\nBegin TextBox\nPrtDevNames = Begin\n0x1234\nEnd\nEnd\nEnd\nEnd\n").kind==Kind::Default);
+}
+
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    testReportPrinterSelection();
     assert(argc >= 2);
     const QDir directory(QString::fromLocal8Bit(argv[1]));
     QFile manifest(directory.filePath("manifest.json"));
