@@ -4294,20 +4294,33 @@ bool AccessFormPreview::continuousFormEditableCurrent() const {
             seen.insert(physical);
         }
     }
+    // The existing linked-edit path has a checked parameterized physical
+    // projection and uses its ordinary master-membership guards on save.
+    // The continuous view does not create its own writable recordset.
+    const bool linkedEdit=linkedSubform_&&linkedSubform_->editExisting&&!linkedSubform_->addNew&&
+        !linkedSubform_->deleteExisting&&!linkedSubform_->currentEvent&&layout_.nativeQueryUpdateOnly&&
+        !layout_.nativeQueryFullWrites&&recordParameters_&&
+        layout_.recordSource==linkedSubform_->querySource&&physicalFormTable_==linkedSubform_->childTable&&
+        !queryWritePredicate_.isEmpty()&&!recordIdentity_.isEmpty()&&
+        queryWritePhysicalFields_==queryWriteVisibleFields_&&dataColumns_==queryWriteVisibleFields_&&
+        (linkedValue_.has_value()||recordRows_.isEmpty())&&!layout_.allowAdditions&&!layout_.allowDeletions;
+    const bool directSource=!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&
+        layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0;
     return layout_.defaultView==1&&layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions)&&
-        directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!dataTruncated_&&
-        layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0&&
+        directTable_&&!dataTruncated_&&(directSource||linkedEdit)&&
         rowIds_.size()==recordRows_.size()&&!formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty()&&
         ((currentRecordIndex_==0&&(layout_.allowAdditions||recordRows_.isEmpty()))||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()));
 }
 bool AccessFormPreview::canRenderContinuousForm() const {
     if(!dataSourceAvailable_||dataTruncated_||!subforms_.isEmpty()||closed_||openCancelled_||formRecordsetEditor_)return false;
-    // A linked browsing child already has a verified master-constrained
-    // snapshot recordset. Reuse that result, never a second query or an
-    // editable-table adapter. Active/linked writes remain out of scope.
-    if(linkedSubform_&&(linkedSubform_->editExisting||linkedSubform_->addNew||linkedSubform_->deleteExisting||linkedSubform_->currentEvent||
-       layout_.recordsetType!=2||layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions))return false;
     const bool editable=continuousFormEditableCurrent();
+    // A linked child consumes its already verified rowset only: either a
+    // read-only snapshot or the bounded existing-row edit path above.
+    if(linkedSubform_) {
+        if(linkedSubform_->addNew||linkedSubform_->deleteExisting||linkedSubform_->currentEvent)return false;
+        if(linkedSubform_->editExisting) {if(!editable)return false;}
+        else if(layout_.recordsetType!=2||layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)return false;
+    }
     if(insertionStarted_&&(!editable||!layout_.allowAdditions||currentRecordIndex_!=0))return false;
     if(!editable&&(dirty_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()))return false;
     try {

@@ -377,9 +377,58 @@ End)FORM";
 }
 
 
+void testContinuousLinkedEditChild() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","continuous-linked-edit");
+    db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE EditMasters(ID INTEGER PRIMARY KEY, Label TEXT)"));
+    assert(sql.exec("CREATE TABLE EditDetails(ID INTEGER PRIMARY KEY AUTOINCREMENT, OwnerID INTEGER4 NOT NULL, Note TEXT)"));
+    assert(sql.exec("INSERT INTO EditMasters VALUES(1,'first'),(2,'second'),(3,'empty')"));
+    assert(sql.exec("INSERT INTO EditDetails VALUES(1,1,'A1'),(2,1,'A2'),(3,2,'B1')"));
+    assert(sql.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));sql.finish();
+    assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));sql.finish();
+    NativeFormOptions options{true,false,false,false};options.defaultView=1;options.recordsetType=0;
+    const QJsonObject childDef{{"table","EditDetails"},{"fields",QJsonArray{"ID","OwnerID","Note"}},{"caption","Details"},{"form_options",options.definition()}};
+    (void)nativeStoredForm("Editable continuous child",childDef,db);
+    (void)storeNativeDesign(db,"form","Editable continuous child",childDef,std::nullopt);
+    const QJsonArray controls{QJsonObject{{"type","Subform"},{"name","Details"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object","Editable continuous child"},{"link_master_field","ID"},{"link_child_field","OwnerID"},{"link_edit_existing",true}}};
+    const auto stored=nativeStoredForm("Editable continuous master",QJsonObject{{"table","EditMasters"},{"fields",QJsonArray{"ID","Label"}},{"controls",controls}},db);
+    const auto physical=[&](const QString& a,const QString& b,const QString& c) {
+        assert(sql.exec("SELECT ID,OwnerID,Note FROM EditDetails ORDER BY ID")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toInt()==1&&sql.value(2).toString()==a&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toInt()==1&&sql.value(2).toString()==b&&sql.next()&&sql.value(0).toInt()==3&&sql.value(1).toInt()==2&&sql.value(2).toString()==c&&!sql.next());sql.finish();
+        assert(sql.exec("SELECT COUNT(*) FROM EditMasters")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();
+    };
+    AccessFormPreview parent(stored.name,stored.layout,stored.code,db);
+    parent.resize(1200,900);parent.show();QApplication::setActiveWindow(&parent);QApplication::processEvents();
+    auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-Details"));assert(child&&child->hasDataSource());
+    auto root=makePreviewFormObject(parent),cr=makePreviewFormObject(*child);
+    auto* list=child->findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);
+    auto* note=child->findChild<QLineEdit*>("access-control-Note");
+    auto* owner=child->findChild<QLineEdit*>("access-control-OwnerID");
+    auto* id=child->findChild<QLineEdit*>("access-control-ID");
+    auto* master=parent.findChild<QComboBox*>("access-record-selector",Qt::FindDirectChildrenOnly);
+    assert(list&&note&&owner&&id&&master&&list->isVisible()&&list->model()->rowCount()==2&&note->parentWidget()==list->viewport()&&!note->isReadOnly()&&owner->isReadOnly()&&id->isReadOnly());
+    assert(cr->member("AllowEdits",{}).truthy()&&!cr->member("AllowAdditions",{}).truthy()&&!cr->member("AllowDeletions",{}).truthy());
+    const auto edit=[&](const QString& value){note->setFocus();note->selectAll();QTest::keyClicks(note,value);assert(child->hasUnsavedChanges());};
+    edit("edited A1");physical("A1","A2","B1");
+    list->scrollTo(list->model()->index(1,0));QApplication::processEvents();
+    const auto row=list->visualRect(list->model()->index(1,0));assert(row.isValid());
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(row.left()+8,row.center().y()));QApplication::processEvents();
+    assert(cr->member("CurrentRecord",{}).asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==1&&note->text()=="A2");
+    physical("edited A1","A2","B1");
+    edit("edited A2");cr->assign("Dirty",VbaValue::logical(false));physical("edited A1","edited A2","B1");
+    edit("unsaved");cr->member("Undo",{});assert(note->text()=="edited A2"&&!child->hasUnsavedChanges());physical("edited A1","edited A2","B1");
+    int denied=0;try{cr->assignItem("OwnerID",VbaValue::integer(2));}catch(const VbaRuntimeError& error){denied=error.number;}assert(denied==2448);
+    master->setCurrentIndex(2);QApplication::processEvents();assert(list->isVisible()&&list->model()->rowCount()==1&&note->text()=="B1");
+    edit("edited B1");cr->assign("Dirty",VbaValue::logical(false));physical("edited A1","edited A2","edited B1");
+    master->setCurrentIndex(3);QApplication::processEvents();assert(list->isVisible()&&list->model()->rowCount()==0&&note->text().isEmpty());
+    master->setCurrentIndex(1);QApplication::processEvents();assert(list->isVisible()&&list->model()->rowCount()==2&&note->text()=="edited A1");
+    assert(!child->hasUnsavedChanges()&&!parent.hasUnsavedChanges()&&parent.close());physical("edited A1","edited A2","edited B1");
+}
+
 void testSubforms() {
     testNativeLockedLinkedSubform();
     testContinuousLinkedBrowseChild();
+    testContinuousLinkedEditChild();
     testNativeDomainLookup();
     auto db=QSqlDatabase::addDatabase("QSQLITE","embedded-form-test"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db);

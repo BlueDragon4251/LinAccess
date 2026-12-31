@@ -791,3 +791,20 @@ child retains the read-only policy: assignment is refused and neither
 parent nor child acquires unsaved changes. Linked editing, insertion,
 deletion, nested subforms and linked Current events are not enabled by
 this lane.
+
+### Editing existing linked continuous child records
+
+A native authored flat continuous child with explicitly enabled existing
+row editing uses the established checked parameterized physical-table
+link. The repeated renderer moves the real current-row TextBox widgets
+into their matching row, without creating an alternate write adapter.
+Primary-key and master-link fields retain the existing protection.
+Navigation commits the previous row through the ordinary form save path;
+Undo discards the draft, and changing the master reloads only the
+matching child records, including an empty result.
+
+The regression uses actual keyboard input and child-row selection with
+independent physical reads of both master and detail tables, tests
+protected link assignment, saves three different child rows, and verifies
+Undo and master changes. This lane does not enable linked additions,
+deletions, imported query editing, or linked event procedures.
