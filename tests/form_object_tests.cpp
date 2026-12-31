@@ -881,6 +881,69 @@ End
     assert(!preview.hasUnsavedChanges()&&preview.close());
 }
 
+void testNativeAddableFormDatasheet() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-addable-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE AddRows(ID INTEGER PRIMARY KEY AUTOINCREMENT,Note TEXT DEFAULT 'default' CHECK(length(Note)<=8),Other TEXT DEFAULT 'other')"));
+    assert(q.exec("INSERT INTO AddRows(ID,Note,Other) VALUES(1,'first','existing')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="AddRows"
+AllowDeletions =NotDefault
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =2
+ColumnWidth =1800
+End
+Begin TextBox
+Name ="Other"
+ControlSource ="Other"
+ColumnOrder =3
+ColumnWidth =1800
+End
+End
+End
+)FORM";
+    const auto count=[&]{assert(q.exec("SELECT count(*) FROM AddRows")&&q.next());const auto n=q.value(0).toInt();q.finish();return n;};
+    AccessFormPreview preview("Native addable datasheet",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    const auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+    auto* model=grid->model();assert(model->rowCount()==2&&model->columnCount()==3&&model->headerData(1,Qt::Vertical).toString()=="*");
+    assert(!(model->flags(model->index(1,0))&Qt::ItemIsEditable)&&(model->flags(model->index(1,1))&Qt::ItemIsEditable));
+    auto selectNew=[&]{grid->setCurrentIndex(model->index(model->rowCount()-1,1));QApplication::processEvents();assert(root->member("NewRecord",{}).truthy()&&grid->isVisible());};
+    auto editNew=[&](const QString& text){selectNew();grid->setFocus();QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));editor->selectAll();QTest::keyClicks(editor,text);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(preview.hasUnsavedChanges()&&root->member("NewRecord",{}).truthy()&&grid->isVisible()&&model->data(model->index(model->rowCount()-1,1)).toString()==text);};
+    selectNew();assert(!preview.hasUnsavedChanges()&&root->item("Note").asText()=="default"&&root->item("Other").asText()=="other"&&model->data(model->index(1,1)).toString()=="default"&&count()==1);
+    editNew("draft");assert(count()==1);root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&root->member("NewRecord",{}).truthy()&&model->data(model->index(1,1)).toString()=="default"&&count()==1);
+    editNew("too-long!");grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();assert(root->member("NewRecord",{}).truthy()&&preview.hasUnsavedChanges()&&grid->currentIndex().row()==1&&count()==1);root->member("Undo",{});
+    editNew("added");assert(count()==1);grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();assert(!root->member("NewRecord",{}).truthy()&&!preview.hasUnsavedChanges()&&count()==2&&model->rowCount()==3&&model->headerData(2,Qt::Vertical).toString()=="*");
+    assert(q.exec("SELECT ID,Note,Other FROM AddRows WHERE Note='added'")&&q.next()&&q.value(0).toLongLong()==2&&q.value(2).toString()=="other");q.finish();
+    selectNew();grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();assert(count()==2&&!preview.hasUnsavedChanges());
+    root->assign("AllowEdits",VbaValue::logical(false));assert(grid->isVisible()&&!(model->flags(model->index(0,1))&Qt::ItemIsEditable)&&(model->flags(model->index(2,1))&Qt::ItemIsEditable));
+    editNew("third");auto* save=preview.findChild<QPushButton*>("access-save-record");assert(save&&save->isEnabled());QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(count()==3&&!preview.hasUnsavedChanges()&&!root->member("NewRecord",{}).truthy()&&model->rowCount()==4);
+    root->assign("AllowAdditions",VbaValue::logical(false));assert(grid->isVisible()&&model->rowCount()==3&&!(model->flags(model->index(0,1))&Qt::ItemIsEditable));
+    root->assign("AllowEdits",VbaValue::logical(true));assert(grid->isVisible()&&model->rowCount()==3&&(model->flags(model->index(0,1))&Qt::ItemIsEditable));
+    assert(preview.close());
+    // An empty source with additions enabled opens the actual new row,
+    // without materializing a database row merely by displaying defaults.
+    assert(q.exec("DELETE FROM AddRows"));q.finish();
+    AccessFormPreview empty("Empty addable datasheet",source,{},db);empty.show();QApplication::processEvents();
+    auto emptyRoot=makePreviewFormObject(empty);auto* emptyGrid=empty.findChild<QTableView*>("access-form-datasheet");
+    assert(emptyGrid&&emptyGrid->isVisible()&&emptyGrid->model()->rowCount()==1&&emptyGrid->model()->headerData(0,Qt::Vertical).toString()=="*");
+    assert(emptyRoot->member("NewRecord",{}).truthy()&&!empty.hasUnsavedChanges()&&count()==0&&emptyRoot->item("Note").asText()=="default");
+    emptyGrid->setCurrentIndex(emptyGrid->model()->index(0,1));emptyGrid->setFocus();QTest::keyClick(emptyGrid,Qt::Key_F2);QApplication::processEvents();
+    auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&emptyGrid->isAncestorOf(editor));editor->selectAll();QTest::keyClicks(editor,"empty");QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
+    assert(count()==0&&empty.hasUnsavedChanges());auto* emptySave=empty.findChild<QPushButton*>("access-save-record");assert(emptySave&&emptySave->isEnabled());QTest::mouseClick(emptySave,Qt::LeftButton);QApplication::processEvents();
+    assert(count()==1&&!empty.hasUnsavedChanges()&&emptyGrid->model()->rowCount()==2&&!emptyRoot->member("NewRecord",{}).truthy());
+    assert(q.exec("SELECT ID,Note,Other FROM AddRows")&&q.next()&&q.value(0).toLongLong()==4&&q.value(1).toString()=="empty"&&q.value(2).toString()=="other");q.finish();assert(empty.close());
+}
+
 void testNativeGroupedFormDatasheet() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-grouped-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
@@ -1518,6 +1581,7 @@ void testFormObjects() {
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
     testNativeEditableFormDatasheet();
+    testNativeAddableFormDatasheet();
     testNativeGroupedFormDatasheet();
     testNativeLongAggregateFormDatasheet();
     testNativeSavedWindowSize();

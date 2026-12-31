@@ -229,14 +229,14 @@ the saved query with an ordinary SELECT removes the totals proof.
 ## Editable existing-record text cells
 
 A separate bounded native datasheet lane uses the existing form's direct
-physical table, complete loaded membership and ordinary Dynaset. It is
-available for simple event-free bound forms with editing enabled and
-additions/deletions disabled. Plain visible bound text boxes can be
+physical table, complete loaded membership and ordinary Dynaset. It
+initially supported simple event-free bound forms with editing enabled
+and additions/deletions disabled. Plain visible bound text boxes can be
 edited; explicitly locked controls and generated fields remain read-only.
 Unsupported writable field types, input masks, formats, complex controls
 or policies retain the established Form View rather than silently
 presenting an incomplete edit capability. The full Access datasheet
-new-record, deletion, focus and control-event model is still open.
+deletion, focus and control-event model is still open; the bounded new-record lane is described below.
 
 The native cell editor sends its committed text through the existing
 bound-control draft, dirty and validation paths. The current record's
@@ -255,3 +255,29 @@ Access 2003 references: [Dirty](https://learn.microsoft.com/en-us/previous-versi
 [Dirty event and record save](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211370(v=office.11)).
 The native Qt delegate commits a cell before the shared form record is
 saved; exact per-keystroke Access Dirty/Change/focus timing is not claimed.
+
+## New records in the same bound datasheet
+
+The plain text native-table lane now honors AllowAdditions independently
+of AllowEdits (with AllowDeletions still disabled). A virtual last `*`
+row selects the form's actual new-record slot, including an empty table.
+The selected new row shows the existing bound field/control defaults;
+merely opening or leaving it does not write a row. Its drafted cells use
+the same insertion state and current-record buffer as Form View. Editing
+is enabled only for permitted existing rows or the enabled new slot.
+Undo restores the defaults and does not insert; Save Record or successful
+record navigation uses the existing insertion transaction and generated
+key, reloading the saved row and the next virtual slot. A constraint
+failure preserves the dirty new-record draft and returns selection to it.
+
+The native GUI test creates real SQLite records through the cell editor,
+checks unchanged storage before saving, the generated key and default
+field, failed/undone insertion, selection without insertion, additions
+with existing records locked and a completely empty source. Exact visual
+record-selector and simultaneous blank-row timing, general new-field
+editors, deletion and imported writable query forms remain outside this
+lane.
+
+Access 2003 references: [NewRecord](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa172942(v=office.11)),
+[DefaultValue](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195837(v=office.11)),
+[AllowAdditions](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223265(v=office.11)).

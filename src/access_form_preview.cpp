@@ -163,22 +163,23 @@ public:
         if(row==draftRow_&&values==draft_)return;
         const int before=draftRow_;draftRow_=row;draft_=values;
         if(columns_.isEmpty())return;
-        const auto notify=[&](int position){if(position>=0&&position<rows_.size())emit dataChanged(index(position,0),index(position,columns_.size()-1),{Qt::DisplayRole,Qt::EditRole});};
+        const auto notify=[&](int position){if(position>=0&&position<rowCount())emit dataChanged(index(position,0),index(position,columns_.size()-1),{Qt::DisplayRole,Qt::EditRole});};
         notify(before);if(row!=before)notify(row);
     }
-    bool replace(const QVector<QVariantList>& rows,const QVector<Column>& columns) {
-        if(((rows_.constData()==rows.constData()&&rows_.size()==rows.size())||rows_==rows)&&columns_==columns)return false;
-        beginResetModel();rows_=rows;columns_=columns;draftRow_=-1;draft_.clear();endResetModel();return true;
+    bool replace(const QVector<QVariantList>& rows,const QVector<Column>& columns,bool editExisting=false,bool newSlot=false) {
+        if(((rows_.constData()==rows.constData()&&rows_.size()==rows.size())||rows_==rows)&&columns_==columns&&editExisting_==editExisting&&newSlot_==newSlot)return false;
+        beginResetModel();rows_=rows;columns_=columns;editExisting_=editExisting;newSlot_=newSlot;draftRow_=-1;draft_.clear();endResetModel();return true;
     }
-    int rowCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:rows_.size();}
+    bool isNewRow(int row) const {return newSlot_&&row==rows_.size();}
+    int rowCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:rows_.size()+(newSlot_?1:0);}
     int columnCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:columns_.size();}
     QVariant headerData(int section,Qt::Orientation orientation,int role) const override {
         if(role!=Qt::DisplayRole)return {};
-        if(orientation==Qt::Vertical)return section>=0&&section<rows_.size()?QVariant(section+1):QVariant{};
+        if(orientation==Qt::Vertical)return isNewRow(section)?QVariant(QStringLiteral("*")):section>=0&&section<rows_.size()?QVariant(section+1):QVariant{};
         return section>=0&&section<columns_.size()?QVariant(columns_[section].caption):QVariant{};
     }
     QVariant data(const QModelIndex& index,int role) const override {
-        if(!index.isValid()||index.row()<0||index.row()>=rows_.size()||index.column()<0||index.column()>=columns_.size())return {};
+        if(!index.isValid()||index.row()<0||index.row()>=rowCount()||index.column()<0||index.column()>=columns_.size())return {};
         const auto& column=columns_[index.column()];
         // Unknown computed numeric outputs are an observed-Double display
         // lane only. They are never retyped as Currency or exposed as DAO
@@ -192,8 +193,7 @@ public:
             return static_cast<int>(horizontal|Qt::AlignVCenter|Qt::AlignAbsolute);
         }
         if(role!=Qt::DisplayRole&&role!=Qt::EditRole)return {};
-        const auto& row=index.row()==draftRow_?draft_:rows_.at(index.row());
-        const auto value=row.value(column.field);
+        const auto value=index.row()==draftRow_?draft_.value(column.field):isNewRow(index.row())?QVariant{}:rows_.at(index.row()).value(column.field);
         if(role==Qt::EditRole)return column.editable?QVariant(value.toString()):QVariant{};
         try {
             if(column.format.isEmpty())return linaccess::qtFieldText(value,displayType);
@@ -207,9 +207,9 @@ public:
         catch(const std::exception&){return QStringLiteral("#Fehler");}
     }
     Qt::ItemFlags flags(const QModelIndex& index) const override {
-        if(!index.isValid()||index.column()<0||index.column()>=columns_.size()||index.row()<0||index.row()>=rows_.size())return Qt::NoItemFlags;
+        if(!index.isValid()||index.column()<0||index.column()>=columns_.size()||index.row()<0||index.row()>=rowCount())return Qt::NoItemFlags;
         auto result=Qt::ItemFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
-        if(columns_[index.column()].editable&&editCell)result|=Qt::ItemIsEditable;
+        if(columns_[index.column()].editable&&editCell&&(isNewRow(index.row())||editExisting_))result|=Qt::ItemIsEditable;
         return result;
     }
     bool setData(const QModelIndex& index,const QVariant& value,int role) override {
@@ -220,7 +220,7 @@ public:
 private:
     QVector<QVariantList> rows_;
     QVector<Column> columns_;
-    int draftRow_{-1};QVariantList draft_;
+    int draftRow_{-1};QVariantList draft_;bool editExisting_{},newSlot_{};
 };
 class AccessSectionCanvas final : public QWidget {
 public:
@@ -2539,9 +2539,11 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             auto* grid=new QTableView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
             auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
             datasheetModel->editCell=[this](int row,const FormDatasheetModel::Column& column,const QVariant& value) {
-                if(!property("la_form_datasheet_editable").toBool()||!directTable_||!dataSourceAvailable_||!layout_.allowEdits||
+                const bool newCell=layout_.allowAdditions&&currentRecordIndex_==0&&row==recordRows_.size();
+                const bool existingCell=layout_.allowEdits&&row>=0&&row<rowIds_.size()&&row==currentRecordIndex_-1;
+                if(!property("la_form_datasheet_editable").toBool()||!directTable_||!dataSourceAvailable_||(!newCell&&!existingCell)||
                    loading_||navigating_||closed_||closing_||openCancelled_||recordCommandRunning_||formRecordsetEditor_||
-                   row!=currentRecordIndex_-1||row<0||row>=rowIds_.size()||value.metaType().id()!=QMetaType::QString)return false;
+                   value.metaType().id()!=QMetaType::QString)return false;
                 auto* line=qobject_cast<QLineEdit*>(controls_.value(column.name.toCaseFolded()).data());
                 if(!line||line->isReadOnly()||!line->isEnabled()||value.toString().size()>line->maxLength())return false;
                 const auto text=value.toString();
@@ -2568,9 +2570,10 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
             grid->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
             grid->hide();body->addWidget(grid,1);
-            connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex& current,const QModelIndex&) {
+            connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this,datasheetModel](const QModelIndex& current,const QModelIndex&) {
                 if(!property("la_form_datasheet_active").toBool()||!current.isValid()||loading_||navigating_||closed_||openCancelled_)return;
-                if(current.row()+1!=currentRecordIndex_)selectRecord(current.row()+1);
+                const int target=datasheetModel->isNewRow(current.row())?0:current.row()+1;
+                if(target!=currentRecordIndex_)selectRecord(target);
                 syncFormDatasheetSelection();
             });
         }
@@ -3878,11 +3881,13 @@ void AccessFormPreview::syncFormDatasheetSelection() {
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     if(!grid||!grid->model()||!grid->selectionModel())return;
     const QSignalBlocker blocked(grid->selectionModel());
-    if(currentRecordIndex_<=0||currentRecordIndex_>grid->model()->rowCount()||grid->model()->columnCount()==0) {
+    const auto* model=dynamic_cast<const FormDatasheetModel*>(grid->model());
+    const int row=currentRecordIndex_==0&&model&&model->isNewRow(recordRows_.size())?static_cast<int>(recordRows_.size()):currentRecordIndex_-1;
+    if(row<0||row>=grid->model()->rowCount()||grid->model()->columnCount()==0) {
         grid->selectionModel()->clear();return;
     }
     const auto column=qBound(0,grid->currentIndex().column(),grid->model()->columnCount()-1);
-    const auto index=grid->model()->index(currentRecordIndex_-1,column);
+    const auto index=grid->model()->index(row,column);
     if(grid->currentIndex()!=index)grid->setCurrentIndex(index);
 }
 void AccessFormPreview::refreshFormDatasheet() {
@@ -3897,20 +3902,24 @@ void AccessFormPreview::refreshFormDatasheet() {
     };
     // Existing form edit policy remains mutable. Never conceal a pending
     // normal-form draft by switching back to this read-only presentation.
-    if(!dataSourceAvailable_||insertionStarted_||formRecordsetEditor_){fallback();return;}
-    const bool editableExisting=directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!dataTruncated_&&
-        layout_.recordsetType==0&&layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions&&
-        currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()&&rowIds_.size()==recordRows_.size()&&!formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty();
-    if(!editableExisting&&(dirty_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty())){fallback();return;}
+    if(!dataSourceAvailable_||formRecordsetEditor_){fallback();return;}
+    const bool newSelected=currentRecordIndex_==0&&layout_.allowAdditions;
+    const bool editableTable=directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!dataTruncated_&&
+        layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions)&&!layout_.allowDeletions&&
+        (newSelected||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()))&&rowIds_.size()==recordRows_.size()&&
+        !formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty();
+    const bool draftPending=dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty();
+    if((!editableTable&&draftPending)||(editableTable&&!newSelected&&!layout_.allowEdits&&draftPending)){fallback();return;}
     QSet<QString> generated;
-    if(editableExisting)try {generated=protectedFormFields();}catch(const linaccess::VbaRuntimeError&){fallback();return;}
-    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableExisting,generated);
+    if(editableTable)try {generated=protectedFormFields();}catch(const linaccess::VbaRuntimeError&){fallback();return;}
+    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated);
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_)){fallback();return;}
     const auto& columns=*projection;
     int draftRow=-1;QVariantList draft;
-    if(editableExisting&&(dirty_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty())) {
-        draftRow=currentRecordIndex_-1; if(draftRow<0||draftRow>=recordRows_.size()){fallback();return;}
-        draft=recordRows_.at(draftRow);
+    if(editableTable&&(newSelected||draftPending)) {
+        draftRow=newSelected?static_cast<int>(recordRows_.size()):currentRecordIndex_-1;
+        if(!newSelected&&(draftRow<0||draftRow>=recordRows_.size())){fallback();return;}
+        draft=newSelected?QVariantList(dataColumns_.size()):recordRows_.at(draftRow);
         for(const auto& column:columns) {
             if(column.editable) {
                 auto* line=qobject_cast<QLineEdit*>(controls_.value(column.name.toCaseFolded()).data());
@@ -3936,10 +3945,10 @@ void AccessFormPreview::refreshFormDatasheet() {
         if(gridColor.isValid())grid->setStyleSheet("QTableView { gridline-color: "+gridColor.name()+"; }");
         if(layout_.datasheetRowHeight.value_or(-1)>0)grid->verticalHeader()->setDefaultSectionSize(pixels(*layout_.datasheetRowHeight));
     }
-    const bool changed=model->replace(recordRows_,columns);
+    const bool changed=model->replace(recordRows_,columns,editableTable&&layout_.allowEdits,editableTable&&layout_.allowAdditions);
     model->setDraft(draftRow,draft);
-    grid->setEditTriggers(editableExisting?QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed:QAbstractItemView::NoEditTriggers);
-    setProperty("la_form_datasheet_editable",editableExisting);
+    grid->setEditTriggers(editableTable?QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed:QAbstractItemView::NoEditTriggers);
+    setProperty("la_form_datasheet_editable",editableTable);
     if(changed)for(int i=0;i<columns.size();++i)
         grid->setColumnWidth(i,columns[i].width>0?pixels(columns[i].width):grid->horizontalHeader()->defaultSectionSize());
     grid->verticalHeader()->setVisible(layout_.recordSelectors);
