@@ -1,5 +1,6 @@
 #pragma once
 #include <QDialog>
+#include "native_report_printer.hpp"
 #include <QDialogButtonBox>
 #include <QComboBox>
 #include <QCheckBox>
@@ -16,7 +17,8 @@
 // Actual document page geometry; works with PDF and physical QPrinter backends.
 class NativeReportPageSetupDialog final : public QDialog {
 public:
-    NativeReportPageSetupDialog(QPageLayout initial,QWidget* parent,bool canSave=false)
+    NativeReportPageSetupDialog(QPageLayout initial,QWidget* parent,bool canSave=false,
+            std::optional<linaccess::AccessReportPrinterSelection> printer={},QStringList available={})
         : QDialog(parent),layout_(std::move(initial)) {
         setObjectName("access-report-page-setup-dialog"); setWindowTitle("Seite einrichten");
         layout_.setUnits(QPageLayout::Millimeter);
@@ -61,6 +63,19 @@ public:
         save_->setEnabled(canSave);
         if(!canSave) save_->setToolTip("Für gespeicherte, in LinAccess angelegte Berichte verfügbar.");
         outer->addWidget(save_);
+        if(canSave&&printer) {
+            auto* printers=new QFormLayout;
+            printer_=new QComboBox(this);printer_->setObjectName("report-page-printer");
+            printer_->addItem("Standarddrucker",QString{});
+            for(const auto& name:available)if(!name.isEmpty()&&available.count(name)==1)printer_->addItem(name,name);
+            if(printer->kind==linaccess::AccessReportPrinterKind::Named) {
+                int index=printer_->findData(printer->device);
+                if(index<0){printer_->addItem(printer->device+" (nicht verfügbar)",printer->device);index=printer_->count()-1;}
+                printer_->setCurrentIndex(index);
+            }
+            printer_->setEnabled(false);connect(save_,&QCheckBox::toggled,printer_,&QComboBox::setEnabled);
+            printers->addRow("Drucker im Berichtsentwurf",printer_);outer->addLayout(printers);
+        }
         auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,this);
         buttons->setObjectName("report-page-buttons"); buttons->button(QDialogButtonBox::Cancel)->setText("Abbrechen");
         connect(buttons,&QDialogButtonBox::accepted,this,&NativeReportPageSetupDialog::accept);
@@ -68,6 +83,11 @@ public:
     }
     QPageLayout pageLayout() const { return layout_; }
     bool saveToDesign() const { return save_->isEnabled() && save_->isChecked(); }
+    std::optional<linaccess::AccessReportPrinterSelection> printerSelection() const {
+        if(!saveToDesign()||!printer_)return {};
+        const auto device=printer_->currentData().toString();
+        return linaccess::AccessReportPrinterSelection{device.isEmpty()?linaccess::AccessReportPrinterKind::Default:linaccess::AccessReportPrinterKind::Named,device};
+    }
     void accept() override {
         auto candidate=layout_;
         const auto id=static_cast<QPageSize::PageSizeId>(paper_->currentData().toInt());
@@ -89,6 +109,6 @@ private:
     }
     QPageLayout layout_;
     QCheckBox* save_{};
-    QComboBox *paper_{},*orientation_{};
+    QComboBox *paper_{},*orientation_{},*printer_{};
     QDoubleSpinBox *width_{},*height_{},*left_{},*right_{},*top_{},*bottom_{};
 };

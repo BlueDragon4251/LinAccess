@@ -51,3 +51,23 @@ output failure. Legacy driver/page settings continue to refuse direct
 output until compatible settings are proven. No real paper output,
 other PrintOut object types or additional print quality modes are
 claimed by this lane.
+
+### Printer choice in the native report design
+
+Access 2003's [UseDefaultPrinter property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173470(v=office.11))
+distinguishes system-default and specifically selected printers at
+design time. The existing native report Page Setup dialog now allows
+that choice when saving an authored report's design. The named
+selection is taken from the installed printer inventory; a previously
+saved unavailable name remains distinguishable from the default.
+Saving updates the captured native design revision, not a similarly
+named imported report or a stale edited design.
+
+The opened report retains its exact saved queue selection and page
+geometry. Programmatic output refuses an unavailable or mismatched
+named queue and a driver that cannot retain the saved geometry.
+Cancellation makes no design change. A synthetic output regression
+saves a named queue and custom 200 x 250 mm paper, reopens the report,
+refuses a differently cased queue, and renders two real PDF pages
+without a print dialog. No physical printing or conversion of imported
+legacy driver/paper settings is claimed; those guards remain intact.

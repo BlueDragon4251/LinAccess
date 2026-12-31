@@ -1,5 +1,6 @@
 #pragma once
 #include "vba_runtime.hpp"
+#include "native_report_printer.hpp"
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QJsonDocument>
@@ -59,14 +60,39 @@ inline std::optional<QPageLayout> load(QSqlDatabase database,const QString& name
         throw VbaRuntimeError(3251,"Report printable area invalid");
     return layout;
 }
-inline void save(QSqlDatabase database,const QString& name,const QPageLayout& layout) {
+inline std::optional<AccessReportPrinterSelection> loadPrinter(QSqlDatabase database,const QString& name) {
+    const auto row=definition(database,name);if(!row)return {};
+    const auto page=row->object.value("page_setup");
+    if(page.isUndefined())return {};
+    if(!page.isObject())throw VbaRuntimeError(3251,"Report page setup invalid");
+    const auto field=page.toObject().value("printer");
+    if(field.isUndefined())return {};
+    if(!field.isObject())throw VbaRuntimeError(3251,"Report printer setting invalid");
+    const auto value=field.toObject();const auto kind=value.value("kind").toString();
+    if(kind=="default"&&value.size()==1)return AccessReportPrinterSelection{AccessReportPrinterKind::Default,{}};
+    const auto device=value.value("device").toString();
+    if(kind!="named"||value.size()!=2||device.isEmpty()||device.size()>512||!device.isValidUtf16()||device.contains(QChar::Null)||device.contains('\r')||device.contains('\n'))
+        throw VbaRuntimeError(3251,"Report printer setting invalid");
+    return AccessReportPrinterSelection{AccessReportPrinterKind::Named,device};
+}
+inline void save(QSqlDatabase database,const QString& name,const QPageLayout& layout,
+                 std::optional<AccessReportPrinterSelection> printer={},std::optional<QString> expectedRevision={}) {
     const auto row=definition(database,name);
     if(!row) throw VbaRuntimeError(3251,"Only saved native report designs can store page setup");
+    if(expectedRevision&&row->raw!=*expectedRevision)throw VbaRuntimeError(3420,"Report design changed; reopen page setup");
+    const auto previousPrinter=row->object.value("page_setup").toObject().value("printer");
     const auto size=layout.pageSize().size(QPageSize::Millimeter); const auto margins=layout.margins(QPageLayout::Millimeter);
     auto object=row->object;
-    object.insert("page_setup",QJsonObject{{"version",1},{"width_mm",size.width()},{"height_mm",size.height()},
+    QJsonObject settings{{"version",1},{"width_mm",size.width()},{"height_mm",size.height()},
         {"orientation",layout.orientation()==QPageLayout::Landscape ? 1 : 0},
-        {"margins_mm",QJsonArray{margins.left(),margins.top(),margins.right(),margins.bottom()}}});
+        {"margins_mm",QJsonArray{margins.left(),margins.top(),margins.right(),margins.bottom()}}};
+    if(printer) {
+        if(printer->kind==AccessReportPrinterKind::Default)settings.insert("printer",QJsonObject{{"kind","default"}});
+        else if(printer->kind==AccessReportPrinterKind::Named&&!printer->device.isEmpty()&&printer->device.size()<=512&&printer->device.isValidUtf16()&&!printer->device.contains(QChar::Null)&&!printer->device.contains('\r')&&!printer->device.contains('\n'))
+            settings.insert("printer",QJsonObject{{"kind","named"},{"device",printer->device}});
+        else throw VbaRuntimeError(3251,"Report printer setting invalid");
+    } else if(!previousPrinter.isUndefined())settings.insert("printer",previousPrinter);
+    object.insert("page_setup",settings);
     QSqlQuery query(database);
     if(!query.prepare("UPDATE main._la_objects SET definition=? WHERE kind='report' AND name=? AND CAST(definition AS TEXT)=?"))
         throw VbaRuntimeError(3146,"Report page setup update unavailable");

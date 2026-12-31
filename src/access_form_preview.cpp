@@ -21,6 +21,7 @@
 #include "native_row_source_callback.hpp"
 #include "native_control_default.hpp"
 #include "native_stored_report.hpp"
+#include "native_report_page_store.hpp"
 #include "native_report_metadata.hpp"
 #include "native_report_imported_page_layout.hpp"
 #include "native_report_control_geometry.hpp"
@@ -2764,7 +2765,23 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     // Keep source-derived portable report geometry separate from the
     // stored native layout and any later manual page setup.
     if(layout_.kind==linaccess::AccessDocumentKind::Report) {
-        const auto selection=linaccess::parseAccessReportPrinterSelection(linaccess::decodeVbaSource(source));
+        auto selection=linaccess::parseAccessReportPrinterSelection(linaccess::decodeVbaSource(source));
+        // A saved native printer choice is design metadata of this exact
+        // authored object, never a name-based replacement for imported data.
+        try {
+            const auto native=linaccess::loadNativeStoredReport(db_,formName_);
+            if(native&&native->name==formName_&&native->layout==source&&native->code==vbaSource) {
+                const auto row=linaccess::report_page_store::definition(db_,formName_);
+                if(row) {
+                    setProperty("la_native_report_printer_revision",row->raw);
+                    if(const auto configured=linaccess::report_page_store::loadPrinter(db_,formName_)) {
+                        selection=*configured;setProperty("la_native_report_printer_configured",true);
+                    }
+                }
+            }
+        } catch(const std::exception&) {
+            if(property("la_native_report_printer_revision").isValid())selection={};
+        }
         // Retain the selected printer state of the opened report. Later
         // PrintOut must not re-read a changed same-named source definition.
         setProperty("la_access_opened_report_printer",QVariant::fromValue(selection));

@@ -617,15 +617,16 @@ public:
     ~NativeReportPageView() override { delete pages_; } // printer outlives its preview.
     QPageLayout pageLayout() const { return printer_.pageLayout(); }
     bool setPageLayout(const QPageLayout& layout) { return printer_.setPageLayout(layout); }
-    bool setupPage(bool canSave,const std::function<void(const QPageLayout&)>& save) {
+    bool setupPage(bool canSave,const std::function<void(const QPageLayout&,std::optional<linaccess::AccessReportPrinterSelection>)>& save,
+                   std::optional<linaccess::AccessReportPrinterSelection> selection={},QStringList available={}) {
         const auto previous=printer_.pageLayout();
-        NativeReportPageSetupDialog dialog(previous,this,canSave);
+        NativeReportPageSetupDialog dialog(previous,this,canSave,selection,available);
         if(dialog.exec()!=QDialog::Accepted) return false;
         if(!printer_.setPageLayout(dialog.pageLayout())) {
             printer_.setPageLayout(previous);
             QMessageBox::warning(this,"Seite einrichten","Der Drucker kann diese Seiteneinrichtung nicht übernehmen."); return false;
         }
-        try { if(dialog.saveToDesign()) save(dialog.pageLayout()); }
+        try { if(dialog.saveToDesign()) save(dialog.pageLayout(),dialog.printerSelection()); }
         catch(...) { printer_.setPageLayout(previous); throw; }
         setProperty("la_page_setup_error",QString());
         setProperty("la_page_setup_origin",dialog.saveToDesign()?"native_design":"manual");
@@ -756,7 +757,22 @@ void AccessFormPreview::buildPrintToolbar(QVBoxLayout* layout) {
         auto* pages=dynamic_cast<NativeReportPageView*>(reportPageView_.data());
         try {
             const bool canSave=linaccess::report_page_store::definition(db_,formName_).has_value();
-            if(pages && pages->setupPage(canSave,[this](const QPageLayout& layout) { linaccess::report_page_store::save(db_,formName_,layout); })) {
+            const auto revision=property("la_native_report_printer_revision");
+            const auto opened=property("la_access_opened_report_printer");
+            std::optional<linaccess::AccessReportPrinterSelection> selection;
+            if(canSave&&revision.isValid()&&opened.metaType()==QMetaType::fromType<linaccess::AccessReportPrinterSelection>())
+                selection=opened.value<linaccess::AccessReportPrinterSelection>();
+            const auto* backend=linaccess::nativeReportOutputTestBackend;
+            const auto queues=backend?backend->availablePrinters:QPrinterInfo::availablePrinterNames();
+            if(pages && pages->setupPage(canSave,[this,revision](const QPageLayout& layout,std::optional<linaccess::AccessReportPrinterSelection> printer) {
+                linaccess::report_page_store::save(db_,formName_,layout,printer,printer?std::optional<QString>(revision.toString()):std::nullopt);
+                if(printer) {
+                    setProperty("la_access_opened_report_printer",QVariant::fromValue(*printer));
+                    setProperty("la_native_report_printer_configured",true);
+                    const auto saved=linaccess::report_page_store::definition(db_,formName_);
+                    if(saved)setProperty("la_native_report_printer_revision",saved->raw);
+                }
+            },selection,queues)) {
                 synchronizeReportView(this,pages); refreshCalculatedControls();
             }
         } catch(const std::exception&) {
@@ -890,6 +906,11 @@ void AccessFormPreview::printReportDirect(const linaccess::NativePrintOutArgumen
     }
     if(!applyReportPageLayout(reportPageView_.data(),printer))
         throw VbaRuntimeError(3251,"Report page layout cannot be applied");
+    if(property("la_native_report_printer_configured").toBool()) {
+        const auto* view=dynamic_cast<const NativeReportPageView*>(reportPageView_.data());
+        if(!view||!printer.pageLayout().isEquivalentTo(view->pageLayout()))
+            throw VbaRuntimeError(3251,"Selected printer cannot retain the saved page geometry");
+    }
     if(options) {
         printer.setPrintRange(options->from?QPrinter::PageRange:QPrinter::AllPages);
         if(options->from)printer.setFromTo(options->from,options->to);

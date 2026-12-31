@@ -3,6 +3,7 @@
 #include <QLocale>
 #include "access_form_preview.hpp"
 #include "native_stored_report.hpp"
+#include "native_document_catalog.hpp"
 #include "native_standard_module_host.hpp"
 #include "native_macro_storage.hpp"
 #include "native_report_grouping.hpp"
@@ -3351,7 +3352,64 @@ void testImportedReportPageGeometry() {
 }
 
 
+void testNativeReportPrinterDesign() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-printer-design");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE PrinterDesignRows(ID INTEGER PRIMARY KEY, Note TEXT)"));
+    assert(q.exec("INSERT INTO PrinterDesignRows VALUES(1,'NATIVE_PRINTER_FIRST'),(2,'NATIVE_PRINTER_SECOND')"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));q.finish();
+    const QString name="Native selected queue";
+    const QJsonObject def{{"sql","SELECT ID,Note FROM PrinterDesignRows ORDER BY ID"},{"title","Selected output"},{"detail_force_new_page",2}};
+    (void)nativeStoredReport(name,def,db);(void)storeNativeDesign(db,"report",name,def,std::nullopt);
+    QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("native-queue.pdf");
+    const auto stored=loadNativeStoredReport(db,name);assert(stored);int calls=0;
+    QMainWindow parent;parent.show();
+    {
+        ScopedNativeReportOutputTestBackend backend({"System_Default",{"System_Default","Explicit_Queue"},[&](const QString&,QPrinter&){++calls;assert(false);}});
+        AccessFormPreview report(stored->name,stored->layout,stored->code,db,&parent,false,{},std::nullopt,0,-1,stored->recordSource);report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+        const auto configure=[&](bool accept){
+            QTimer::singleShot(0,[&]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-report-page-setup-dialog");
+                auto* save=dialog->findChild<QCheckBox*>("report-page-save");auto* printer=dialog->findChild<QComboBox*>("report-page-printer");auto* paper=dialog->findChild<QComboBox*>("report-page-paper");
+                assert(save&&save->isEnabled()&&printer&&!printer->isEnabled()&&paper);save->setChecked(true);assert(printer->isEnabled());
+                printer->setCurrentIndex(printer->findData(QStringLiteral("Explicit_Queue")));assert(printer->currentData().toString()=="Explicit_Queue");
+                paper->setCurrentIndex(paper->findData(QPageSize::Custom));
+                dialog->findChild<QDoubleSpinBox*>("report-page-width")->setValue(200);
+                dialog->findChild<QDoubleSpinBox*>("report-page-height")->setValue(250);
+                for(const auto* edge:{"left","right","top","bottom"})dialog->findChild<QDoubleSpinBox*>(QString("report-page-")+edge)->setValue(10);
+                dialog->findChild<QDialogButtonBox*>("report-page-buttons")->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+            });
+            report.findChild<QAction*>("access-report-page-setup")->trigger();
+        };
+        const auto before=findNativeDocument(db,"report",name);assert(before);
+        configure(false);assert(findNativeDocument(db,"report",name)->definition==before->definition&&calls==0);
+        configure(true);const auto saved=findNativeDocument(db,"report",name);assert(saved&&saved->definition!=before->definition&&calls==0);
+        const auto settings=QJsonDocument::fromJson(saved->definition.toUtf8()).object().value("page_setup").toObject();
+        assert(settings.value("printer").toObject().value("kind").toString()=="named"&&settings.value("printer").toObject().value("device").toString()=="Explicit_Queue");
+        assert(settings.value("width_mm").toDouble()==200&&settings.value("height_mm").toDouble()==250);
+        assert(report.close());
+    }
+    const auto reopened=loadNativeStoredReport(db,name);assert(reopened&&reopened->layout==stored->layout);
+    AccessFormPreview report(reopened->name,reopened->layout,reopened->code,db,&parent,false,{},std::nullopt,0,-1,reopened->recordSource);report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
+    const auto commands=makePreviewApplicationObject(report)->member("DoCmd",{}).object;
+    assert(report.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==2);
+    {
+        ScopedNativeReportOutputTestBackend absent({"System_Default",{"System_Default","explicit_queue"},[&](const QString&,QPrinter&){++calls;assert(false);}});
+        int error=0;try{commands->member("PrintOut",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251&&calls==0);
+    }
+    {
+        ScopedNativeReportOutputTestBackend available({"System_Default",{"System_Default","Explicit_Queue"},[&](const QString& queue,QPrinter& printer){assert(queue=="Explicit_Queue"&&!QApplication::activeModalWidget());++calls;printer.setOutputFormat(QPrinter::PdfFormat);printer.setOutputFileName(pdf);}});
+        commands->member("PrintOut",{});
+    }
+    QFile file(pdf);assert(calls==1&&file.open(QIODevice::ReadOnly)&&file.read(5)=="%PDF-");const auto bytes=file.readAll();file.close();
+    QRegularExpression pagePattern("/Type\\s*/Page(?:\\s|/|>)");auto matches=pagePattern.globalMatch(QString::fromLatin1(bytes));int total=0;while(matches.hasNext()){matches.next();++total;}assert(total==2);
+    const auto info=QStandardPaths::findExecutable("pdfinfo");if(!info.isEmpty()) {QProcess tool;tool.start(info,{pdf});assert(tool.waitForFinished(10000)&&tool.exitCode()==0);QRegularExpression dimensions(R"((?mi)^Page size:\s+([0-9.]+)\s*x\s*([0-9.]+)\s*pts)");const auto size=dimensions.match(QString::fromUtf8(tool.readAllStandardOutput()));assert(size.hasMatch()&&std::abs(size.captured(1).toDouble()-566.9)<1.2&&std::abs(size.captured(2).toDouble()-708.7)<1.2);}
+    assert(report.close());
+}
+
 void testOpenReport() {
+    testNativeReportPrinterDesign();
     using linaccess::VbaValue;
     auto db=QSqlDatabase::addDatabase("QSQLITE","open-report-command"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery sql(db);
