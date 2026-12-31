@@ -259,6 +259,16 @@ int main(int argc,char** argv) {
 
     assert(format(VbaValue::numeric(1e100),"Scientific").asText()=="1,00E+100");
     assert(format(VbaValue::numeric(std::numeric_limits<double>::denorm_min()),"0.00E+00").asText()=="4,94E-324");
+    assert(format(VbaValue::numeric(1e100),R"("huge "0.00E+00)").asText()=="huge 1,00E+100");
+    assert(format(VbaValue::numeric(-1e100),R"("huge "0.00E+00)").asText()=="-huge 1,00E+100");
+    assert(format(VbaValue::numeric(-1e100),R"(0.00E+00;(0.00E+00);"zero")").asText()=="(1,00E+100)");
+    const auto tiniest=VbaValue::numeric(std::numeric_limits<double>::denorm_min());
+    assert(format(tiniest,R"(0.00E+00" V";(0.00E+00" V");"zero")").asText()=="4,94E-324 V");
+    assert(format(VbaValue::numeric(-std::numeric_limits<double>::denorm_min()),R"(0.00E+00" V";(0.00E+00" V");"zero")").asText()=="(4,94E-324 V)");
+    assert(format(VbaValue::numeric(0.0),R"(0.00E+00" V";(0.00E+00" V");"zero")").asText()=="zero");
+    rejects(VbaValue::numeric(std::numeric_limits<double>::infinity()),R"(0.00E+00" V";(0.00E+00" V");"zero")",6);
+    assert(eval(R"VBA(Format(1E100,"0.00E+00"" V"""))VBA").asText()=="1,00E+100 V");
+
     assert(format(VbaValue::currency(std::numeric_limits<std::int64_t>::max()),"0.000000000000000000E+00").asText()=="9,223372036854775807E+14");
     assert(format(decimalLiteral("79228162514264337593543950335"),"General Number").asText()=="79228162514264337593543950335");
     assert(format(decimalLiteral("1.2300"),"General Number").asText()=="1,23");
@@ -307,6 +317,9 @@ int main(int argc,char** argv) {
     assert(model.data(model.index(0,0)).toString()=="ab " && model.data(model.index(0,1)).toString()=="XY" && model.data(model.index(0,2)).toString()=="EMPTY");
     model.execute(db,"SELECT Format(1e100,'Scientific'),Format(9007199254740993,'General Number')");
     assert(model.data(model.index(0,0)).toString()=="1,00E+100" && model.data(model.index(0,1)).toString()=="9007199254740993");
+    model.execute(db,R"SQL(SELECT Format(1e100,'0.00E+00" V"'),Format(-1e100,'0.00E+00;(0.00E+00);"zero"'))SQL");
+    assert(model.data(model.index(0,0)).toString()=="1,00E+100 V"&&model.data(model.index(0,1)).toString()=="(1,00E+100)");
+
     model.execute(db,R"SQL(SELECT Format(12.5,'"reading="0.00E+00" V"'),Format(-0.125,'0.000E-00;(0.000E-00);"zero";"N/A"'),Format(0,'0.00E+00;(0.00E+00);"zero";"N/A"'),Format(Null,'0.00E+00;(0.00E+00);"zero";"N/A"'))SQL");
     assert(model.data(model.index(0,0)).toString()=="reading=1,25E+01 V"&&model.data(model.index(0,1)).toString()=="(1,250E-01)"&&model.data(model.index(0,2)).toString()=="zero"&&model.data(model.index(0,3)).toString()=="N/A");
 

@@ -139,13 +139,32 @@ std::optional<QString> customNumericText(const VbaValue& input,const QString& pa
     if(!placeholders) return {};
     if(sections.size()>4||(sections.size()==4&&!nullLiteralSection(sections[3])))
         throw VbaRuntimeError(5,"Numeric Null section requires an explicit quoted or escaped literal");
-    auto value=numericValue(input,locale);
-    const int sign=decimalCompare(value,decimalLiteral("0"));
-    int selected=0;
-    if(sign<0 && sections.size()>1 && !sections[1].isEmpty()) {selected=1;value=decimalUnary("abs",value);}
-    else if(sign==0 && sections.size()>2 && !sections[2].isEmpty()) selected=2;
-    const bool automaticNegative=sign<0 && selected==0;
-    if(automaticNegative) value=decimalUnary("abs",value);
+    const auto selectSection=[&](int sign){
+        if(sign<0&&sections.size()>1&&!sections[1].isEmpty())return 1;
+        if(sign==0&&sections.size()>2&&!sections[2].isEmpty())return 2;
+        return 0;
+    };
+    const auto raw=scalarVbaValue(input);
+    // Standalone scientific formatting normalizes finite floating values
+    // before Decimal conversion; applying a quoted suffix or explicit
+    // negative section must not first overflow/underflow Decimal96.
+    bool preserveFloating=false;int floatingSign=0;
+    if(raw.kind==VbaValue::Kind::Number||raw.kind==VbaValue::Kind::Date) {
+        if(!std::isfinite(raw.number))throw VbaRuntimeError(6,"Numeric format value is not finite");
+        floatingSign=(raw.number>0)-(raw.number<0);
+        const auto& section=sections[selectSection(floatingSign)];
+        preserveFloating=std::any_of(section.cbegin(),section.cend(),[](const auto& piece){
+            return!piece.literal&&(piece.character=='E'||piece.character=='e');
+        });
+    }
+    auto value=preserveFloating?raw:numericValue(raw,locale);
+    const int sign=preserveFloating?floatingSign:decimalCompare(value,decimalLiteral("0"));
+    const int selected=selectSection(sign);
+    const bool automaticNegative=sign<0&&selected==0;
+    if(sign<0) {
+        if(preserveFloating)value.number=std::abs(value.number);
+        else value=decimalUnary("abs",value);
+    }
     const auto& pieces=sections[selected];
     int first=-1,last=-1,percents=0;
     for(int index=0;index<pieces.size();++index) {

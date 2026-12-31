@@ -284,6 +284,66 @@ End
     QLocale::setDefault(previous);
 }
 
+void testScientificFloatingPrint() {
+    using namespace linaccess;
+    const auto previous=QLocale();QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-extreme-scientific-print");db.setDatabaseName(":memory:");assert(db.open());
+    auto dao=makeDaoDatabase(db);
+    dao->member("Execute",{VbaValue::string("CREATE TABLE ExtremePrintRows(ID LONG CONSTRAINT ExtremePK PRIMARY KEY, Marker TEXT(20), Amount DOUBLE)")});
+    QSqlQuery sql(db);const double tiny=std::numeric_limits<double>::denorm_min();
+    for(const auto& [id,marker,value]:std::vector<std::tuple<int,QString,double>>{{1,"HUGE_ROW",1e100},{2,"TINY_ROW",tiny}}) {
+        sql.prepare("INSERT INTO ExtremePrintRows VALUES(?,?,?)");sql.addBindValue(id);sql.addBindValue(marker);sql.addBindValue(value);assert(sql.exec());sql.finish();
+    }
+    const auto mask=R"MASK(0.00E+00" V";(0.00E+00" V");"zero")MASK";
+    updateNativeFieldProperties(db,"ExtremePrintRows","Amount",{{"Format",VbaValue::string(mask)}});
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT ID,Marker,Amount FROM ExtremePrintRows ORDER BY ID"
+Width =5100
+Begin Section
+Name ="Detail"
+Height =600
+Begin TextBox
+Name ="Marker"
+ControlSource ="Marker"
+Width =2000
+Height =300
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Format ="0.00E+00"" V"";(0.00E+00"" V"");""zero"""
+Left =2100
+Width =2800
+Height =300
+End
+End
+End
+)REPORT";
+    QTemporaryDir output;assert(output.isValid());const auto reportPath=output.filePath("extreme-report.pdf"),sheetPath=output.filePath("extreme-sheet.pdf");
+    AccessFormPreview report("Extreme scientific report",source,{},db);
+    assert(report.hasDataSource()&&makePreviewFormObject(report)->item("Amount").asNumber()==1e100);
+    assert(report.exportReportPdf(reportPath)&&QFileInfo(reportPath).size()>0);
+    assert(makePreviewFormObject(report)->item("Amount").asNumber()==1e100&&report.close());
+    AccessTableModel model(nullptr,db);model.setTable("ExtremePrintRows");model.setSort(model.fieldIndex("ID"),Qt::AscendingOrder);assert(model.select());
+    QTableView view;view.setModel(&model);const auto snapshot=nativeDatasheetSnapshot(view,"Extreme scientific datasheet");
+    assert(snapshot.rows.size()==2&&snapshot.rows[0].contains("1.00E+100 V")&&snapshot.rows[1].contains("4.94E-324 V"));
+    exportNativeDatasheetPdf(snapshot,sheetPath);assert(QFileInfo(sheetPath).size()>0);
+    if(const auto reader=QStandardPaths::findExecutable("pdftotext");!reader.isEmpty())for(const auto& path:{reportPath,sheetPath}) {
+        QProcess process;process.start(reader,{"-layout",path,"-"});assert(process.waitForFinished(10000)&&process.exitCode()==0);
+        const auto text=QString::fromUtf8(process.readAllStandardOutput());bool huge=false,small=false;
+        for(const auto& line:text.split('\n')){
+            if(line.contains("HUGE_ROW")){assert(line.contains("1.00E+100 V"));huge=true;}
+            if(line.contains("TINY_ROW")){assert(line.contains("4.94E-324 V"));small=true;}
+        }
+        assert(huge&&small);
+    }
+    assert(sql.exec("SELECT Amount,typeof(Amount) FROM ExtremePrintRows ORDER BY ID"));
+    assert(sql.next()&&sql.value(0).toDouble()==1e100&&sql.value(1).toString()=="real");
+    assert(sql.next()&&sql.value(0).toDouble()==tiny&&sql.value(1).toString()=="real"&&!sql.next());sql.finish();
+    assert(!model.isDirty()&&model.clipboardText(model.index(1,model.fieldIndex("Amount"))).toDouble()==tiny);
+    QLocale::setDefault(previous);
+}
+
 void testReportEvents() {
     testOpenReport();
     auto db = QSqlDatabase::addDatabase("QSQLITE","report-event-tests");
@@ -298,6 +358,7 @@ void testReportEvents() {
     testUnicodePrintCase(db);
     testLocalizedExplicitPrintCasts(db);
     testNullLiteralPrint();
+    testScientificFloatingPrint();
     {
         // Real report edge geometry: the Access line begins exactly at the
         // end of a section; the line may not acquire the 14px form hitbox.

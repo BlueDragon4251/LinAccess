@@ -253,3 +253,16 @@ A native DAO-created Currency field also has its composed scientific and Null
 formats verified in the actual report and datasheet PDFs, with the original
 checked REAL storage and raw clipboard value unchanged. This test deliberately
 does not claim the bounded native Currency creation route now uses integer ticks.
+
+Composed scientific sections now use the same normalized floating mantissa as
+standalone scientific masks for finite Double/Single input when the selected
+section has a scientific core. Section selection uses the original floating
+sign before Decimal conversion, so very large values and nonzero subnormals do
+not overflow or accidentally select a zero section. The ordinary non-scientific
+numeric path and exact Decimal/Currency behavior remain unchanged. Actual VBA
+and SQL tests cover large positive/negative values and the direct smallest
+subnormal test verifies its signed scientific output with a literal suffix.
+The expanded regression also exports actual report and datasheet PDFs for two
+native Double rows (1e100 and the smallest positive subnormal), checks the
+correct scientific text on each row, and verifies raw REAL values and clipboard
+content are unchanged.
