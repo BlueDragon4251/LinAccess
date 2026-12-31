@@ -1273,3 +1273,23 @@ verify that the previous record is unchanged, the destination is not
 written before a normal save, and AutoNumber insertion happens only
 through that save. Active transient editor and other control types
 remain outside this specific keyboard path.
+
+
+### Date and time insertion keyboard shortcuts
+
+Ctrl+semicolon and Ctrl+Shift+semicolon/colon reuse the same clock
+text helper as native tables and normal forms. In a native editable
+form datasheet, navigation mode opens the exact selected cell editor
+and replaces its existing text. Inside the actual editor, the shortcut
+replaces the selected text or inserts at the caret. Normal typed
+validation and record save remain separate; the insertion alone does
+not alter the bound draft or the physical record.
+
+Tests exercise an AutoNumber cell that cannot be edited, date insertion
+and Escape cancellation, time replacement of a selected text suffix,
+and the typed Date/Time field's date-only and time-only values through
+ordinary Shift+Enter. Independent SQL checks prove the intended record
+is updated only after save, and its preceding record is unchanged.
+Native shortcut text uses the same ISO date and clock text as the
+existing paths; exact localized Access 2003 text and event behavior
+are not established by this native test.

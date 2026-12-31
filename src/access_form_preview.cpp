@@ -385,6 +385,20 @@ public:
             return false; // The scoped modal or explicit F2 path owns this edit validation.
         if(line&&event->type()==QEvent::KeyPress) {
             auto* key=static_cast<QKeyEvent*>(event);
+            if(const auto text=linaccess::nativeClockKeyText(*key)) {
+                for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())
+                    if(auto* grid=qobject_cast<QTableView*>(parent)) {
+                        const auto target=line->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+                        if(grid->isVisible()&&line->isVisible()&&line->isEnabled()&&!line->isReadOnly()&&
+                           target.isValid()&&target.model()==grid->model()&&target==grid->currentIndex()&&
+                           (target.flags()&Qt::ItemIsEditable)&&
+                           !line->property("la_form_datasheet_zoom_open").toBool()&&
+                           !line->property("la_form_datasheet_f2_commit").toBool()&&
+                           line->text().size()-line->selectedText().size()+text->size()<=line->maxLength())
+                            line->insert(*text);
+                        return true;
+                    }
+            }
             if(key->key()==Qt::Key_F2&&(key->modifiers()&~Qt::KeypadModifier)==Qt::ShiftModifier&&documentKeyRequested)
                 if(documentKeyRequested(key))return true; // use ordinary form command/error handling
             if(key->key()==Qt::Key_F2&&(key->modifiers()&~Qt::KeypadModifier)==Qt::NoModifier)
@@ -9265,6 +9279,22 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                 if(key->key()==Qt::Key_Apostrophe&&modifiers==Qt::ControlModifier&&
                    property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {
                     (void)handleDocumentKey(key);key->accept();return true;
+                }
+                if(const auto text=linaccess::nativeClockKeyText(*key);text&&property("la_form_datasheet_active").toBool()) {
+                    if(!recordSelected_&&!formDatasheetHasTransientEditor(*grid)) {
+                        const QPersistentModelIndex target(grid->currentIndex());
+                        if(target.isValid()&&(target.flags()&Qt::ItemIsEditable)&&
+                           target.row()==(currentRecordIndex_==0?recordRows_.size():currentRecordIndex_-1)) {
+                            grid->edit(target);
+                            for(auto* line:grid->viewport()->findChildren<QLineEdit*>())
+                                if(line->isVisible()&&line->isEnabled()&&!line->isReadOnly()&&
+                                   line->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>()==target&&
+                                   target==grid->currentIndex()&&text->size()<=line->maxLength()) {
+                                    line->selectAll();line->insert(*text);break;
+                                }
+                        }
+                    }
+                    key->accept();return true;
                 }
                 if(key->key()==Qt::Key_F2&&modifiers==Qt::NoModifier&&!recordSelected_&&
                    property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {

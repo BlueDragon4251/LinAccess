@@ -1067,6 +1067,42 @@ void testNativeFormDatasheetRepeatPrevious(QSqlDatabase db) {
 }
 
 
+void testNativeFormDatasheetClockKeys(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_sheet_clock_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Stamp DATETIME)"));
+    assert(q.exec("INSERT INTO native_sheet_clock_rows VALUES(1,'first','2000-01-01 03:04:05'),(2,'second',NULL)"));q.finish();
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const QString name="Native clock keys datasheet";
+    const QJsonObject def{{"table","native_sheet_clock_rows"},{"fields",QJsonArray{"ID","Note","Stamp"}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form);auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        const auto column=[&](QString name){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()==name)return i;return -1;};
+        const int col=column("Note"),stamp=column("Stamp"),id=column("ID");assert(col>=0&&stamp>=0&&id>=0);
+        const auto select=[&](int row,int field){grid->setFocus();grid->setCurrentIndex(grid->model()->index(row,field));QApplication::processEvents();assert(grid->hasFocus());};
+        const auto field=[&]{auto* e=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(e&&grid->isAncestorOf(e));return e;};
+        const auto physical=[&](const QString& note,const QVariant& stampValue){assert(q.exec("SELECT ID,Note,Stamp FROM native_sheet_clock_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="first"&&q.value(2).toString()=="2000-01-01 03:04:05"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()==note);if(stampValue.isNull())assert(q.value(2).isNull());else assert(q.value(2).toString()==stampValue.toString());assert(!q.next());q.finish();};
+        select(1,id);QTest::keyClick(grid,Qt::Key_Semicolon,Qt::ControlModifier);assert(grid->hasFocus()&&!form.hasUnsavedChanges());physical("second",{});
+        select(1,col);assert(root->member("CurrentRecord",{}).asNumber()==2);
+        auto before=QDate::currentDate();QTest::keyClick(grid,Qt::Key_Semicolon,Qt::ControlModifier);QApplication::processEvents();
+        auto* editor=field();auto date=editor->text();assert((date==before.toString(Qt::ISODate)||date==QDate::currentDate().toString(Qt::ISODate))&&!form.hasUnsavedChanges());physical("second",{});
+        QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical("second",{});
+        select(1,col);QTest::keyClick(grid,Qt::Key_Semicolon,Qt::ControlModifier);editor=field();date=editor->text();
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==2);physical(date,{});
+        select(1,col);QTest::keyClick(grid,Qt::Key_F2);editor=field();editor->setText("prefix-suffix");editor->setSelection(7,6);QTest::keyClick(editor,Qt::Key_Colon,Qt::ControlModifier|Qt::ShiftModifier);
+        const auto timeText=editor->text();assert(timeText.startsWith("prefix-")&&QTime::fromString(timeText.mid(7),"HH:mm:ss").isValid()&&!form.hasUnsavedChanges());physical(date,{});
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical(timeText,{});
+        select(1,stamp);QTest::keyClick(grid,Qt::Key_Semicolon,Qt::ControlModifier);editor=field();const auto date2=editor->text();assert(QDate::fromString(date2,Qt::ISODate).isValid());physical(timeText,{});
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical(timeText,date2+" 00:00:00");
+        select(1,stamp);QTest::keyClick(grid,Qt::Key_F2);editor=field();editor->selectAll();QTest::keyClick(editor,Qt::Key_Semicolon,Qt::ControlModifier|Qt::ShiftModifier);auto time2=editor->text();assert(QTime::fromString(time2,"HH:mm:ss").isValid());physical(timeText,date2+" 00:00:00");
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical(timeText,"1899-12-30 "+time2);
+        assert(form.close());
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native clock keys datasheet'"));assert(q.exec("DROP TABLE native_sheet_clock_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2276,6 +2312,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormDatasheetEscape(db);
     testNativeFormDatasheetShiftEnter(db);
     testNativeFormDatasheetRepeatPrevious(db);
+    testNativeFormDatasheetClockKeys(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));
