@@ -3145,6 +3145,71 @@ private:
             return OriginalParameterBindingPlan{*inner,*projection,QString::fromLatin1(outerIdentity->sqlHash)+":"+QString::fromLatin1(innerIdentity->sqlHash)};
         }catch(const std::exception&){return {};}
     }
+    std::optional<OriginalParameterBindingPlan> originalSavedMissingProjectionPlan(const AccessSavedProjection& projection,
+        const QVector<TableSchemaColumn>& outerFields,const ImportedQueryIdentity& outerIdentity,const QString& parameterName) const {
+        if(projection.groupAll||projection.relation.compare(name_,Qt::CaseInsensitive)==0||projection.relation.contains(']'))return {};
+        // A physical same-name source is never substituted for the saved query.
+        QSqlQuery shadow(db_);shadow.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view') "
+            "UNION ALL SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE AND type='table'");
+        shadow.addBindValue(projection.relation);shadow.addBindValue(projection.relation);
+        if(!shadow.exec()||shadow.next())return {};shadow.finish();
+        QString canonical;bool owned=false;
+        const auto innerSource=accessQuerySource(db_,projection.relation,&canonical,&owned);
+        if(owned||canonical!=projection.relation)return {};
+        const auto innerIdentity=importedQueryIdentity(db_,canonical,innerSource);
+        if(!innerIdentity||innerIdentity->sourceHash!=outerIdentity.sourceHash)return {};
+        const auto metadata=provenImportedQueryMetadata(db_,canonical,innerSource,*innerIdentity);
+        if(!metadata||metadata->value("query_type").toInt(-1)!=0||
+           !metadata->value("parameters").isArray()||!metadata->value("parameters").toArray().isEmpty())return {};
+        const auto innerFields=provenImportedQueryFields(db_,canonical,innerSource,*innerIdentity);
+        if(!innerFields||outerFields.size()!=innerFields->size()+1)return {};
+        const auto inner=compileAccessQuery(innerSource);
+        if(inner.daoQueryType!=0||!inner.parameters.isEmpty())return {};
+        // Reuse the existing checked single physical table/predicate parser
+        // solely to prove the source shape. This cursor stays read-only.
+        QString predicate;QVector<AccessQueryColumn> direct;
+        const auto table=editableAccessQueryTable(db_,innerSource,&predicate,nullptr,&direct);
+        if(table.isEmpty()||direct.size()!=innerFields->size())return {};
+        const auto physical=readTableSchemaColumns(db_,table);
+        QVector<QString> types;QVector<QPair<QString,QString>> origins;
+        const auto names=accessQueryColumns(db_,inner,&types,&origins);
+        if(names.size()!=innerFields->size()||types.size()!=names.size()||origins.size()!=names.size())return {};
+        for(int i=0;i<names.size();++i) {
+            const auto& original=innerFields->at(i);const auto at=direct[i].column;
+            if(at<0||at>=physical.size()||names[i]!=original.name||origins[i]!=original.fieldOrigin||
+               origins[i]!=qMakePair(table,physical[at].name)||physical[at].sourceType!=original.sourceType||
+               original.name!=physical[at].name)return {};
+            // This branch witnesses ordinary Long, DateTime and bounded Text
+            // only. Prepared origin/type and the independently read physical
+            // declaration must agree with the recorded DAO field.
+            const auto& column=physical[at];int size=-1;
+            if(column.sourceType==4&&types[i]=="INTEGER4"&&(column.physicalType=="INT"||column.physicalType=="INTEGER"))size=4;
+            if(column.sourceType==8&&types[i]=="DATETIME"&&column.physicalType=="TEXT")size=8;
+            if(column.sourceType==10&&types[i]=="TEXT"&&column.physicalType=="TEXT")size=column.sourceSize;
+            if(size<=0||original.provenQuerySize!=size)return {};
+        }
+        QString missing;QSet<QString> seen;
+        for(int i=0;i<outerFields.size();++i) {
+            const auto& field=outerFields[i];const auto& label=projection.columns[i];
+            if(field.name!=label||label.contains('.')||label.contains(']')||seen.contains(label.toCaseFolded()))return {};
+            seen.insert(label.toCaseFolded());
+            const auto match=std::find_if(innerFields->cbegin(),innerFields->cend(),[&](const auto& candidate){return candidate.name.compare(label,Qt::CaseInsensitive)==0;});
+            if(match==innerFields->cend()) {
+                if(!missing.isEmpty()||parameterName.compare("["+canonical+"].["+label+"]",Qt::CaseInsensitive)!=0||
+                   !field.fieldOrigin.first.isEmpty()||!field.fieldOrigin.second.isEmpty())return {};
+                missing=label;continue;
+            }
+            if(match->name!=label||match->sourceType!=field.sourceType||match->provenQuerySize!=field.provenQuerySize||
+               match->fieldOrigin!=field.fieldOrigin)return {};
+        }
+        if(missing.isEmpty())return {};
+        const auto execution=bindMissingSavedProjection(db_,projection,inner,missing);
+        const auto bindingIdentity=QString::fromLatin1(outerIdentity.sqlHash)+":"+QString::fromLatin1(innerIdentity->sqlHash)+
+            ":missing-saved-projection:"+QString::number(fieldSchemaVersion())+":"+
+            QString::number(workspace_->tableGenerations.value(table.toCaseFolded()))+":"+
+            QString::number(workspace_->queryGenerations.value(canonical.toCaseFolded()));
+        return OriginalParameterBindingPlan{execution,{},bindingIdentity,true};
+    }
     // The exported DAO snapshot can identify an unresolved qualified field as
     // a Text parameter. Do not repair the original SQL or equate it with a
     // similarly named physical column. Bind only an explicitly assigned value,
@@ -3166,7 +3231,8 @@ private:
             QSqlQuery proof(db_);
             proof.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");
             proof.addBindValue(projection->relation);
-            if(!proof.exec()||!proof.next())return {};
+            if(!proof.exec())return {};
+            if(!proof.next()){proof.finish();return originalSavedMissingProjectionPlan(*projection,*fields,*identity,parameterName);}
             const auto relation=proof.value(0).toString();if(proof.next()||relation!=projection->relation)return {};
             proof.finish();
             const auto physical=readTableSchemaColumns(db_,relation);

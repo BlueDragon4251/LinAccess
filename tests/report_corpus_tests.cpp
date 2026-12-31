@@ -1528,6 +1528,72 @@ void verifyOriginalQualifiedMissingProjection(QSqlDatabase db) {
     verifyMetadata();
     std::cout<<"Original qryArtikel: explicit Text parameter, all "<<seen.size()<<" physical rows, Null and independent read-only results; original DAO metadata retained, stale evidence refused\n";
 }
+void verifyOriginalMissingSavedProjection(QSqlDatabase db) {
+    using namespace linaccess;
+    auto database=makeDaoDatabase(db);
+    auto def=database->member("QueryDefs",{VbaValue::string("~sq_fufrm_qry_AbmeldeJournal")}).object;
+    auto inner=database->member("QueryDefs",{VbaValue::string("qry_tblAbmeldeJournal")}).object;
+    const auto source=def->member("SQL",{}).asText(),innerSource=inner->member("SQL",{}).asText();
+    auto parameter=def->member("Parameters",{VbaValue::string("[qry_tblAbmeldeJournal].[AnmeldeID]")}).object;
+    assert(parameter->member("Type",{}).asNumber()==10);
+    auto field=def->member("Fields",{VbaValue::string("AnmeldeID")}).object;
+    assert(field->member("Type",{}).asNumber()==9&&field->member("SourceField",{}).asText().empty()&&
+           field->member("SourceTable",{}).asText().empty());
+    int missing=0;try{(void)def->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError& error){missing=error.number;}
+    assert(missing==3061);
+    const QStringList labels{"JournalID","AnmeldeID","PersonalNr","Bediener","Zeitpunkt","Zeit","Status"};
+    QSqlQuery check(db);QMap<qlonglong,QVariantList> expected;
+    assert(check.exec("SELECT JournalID,PersonalNr,Bediener,Zeitpunkt,Zeit,Status FROM tblAnmeldeJournal WHERE Status='abgemeldet'"));
+    while(check.next()) {
+        QVariantList row;for(int i=0;i<6;++i)row.append(check.value(i));
+        const auto key=row.front().toLongLong();assert(!expected.contains(key));expected.insert(key,row);
+    }
+    assert(!check.lastError().isValid()&&expected.size()==65);check.finish();
+    const auto value=VbaValue::string("LA_Test 'Ö'");
+    parameter->assign("Value",value);
+    auto cursor=def->member("OpenRecordset",{VbaValue::integer(2)}).object;
+    assert(!cursor->member("Updatable",{}).truthy());
+    const auto fields=cursor->member("Fields",{}).object;
+    assert(fields->member("Count",{}).asNumber()==labels.size());
+    for(int i=0;i<labels.size();++i)
+        assert(fields->member("Item",{VbaValue::integer(i)}).object->member("Name",{}).asText()==labels[i].toStdString());
+    QSet<qlonglong> seen;
+    while(!cursor->member("EOF",{}).truthy()) {
+        const auto key=static_cast<qlonglong>(cursor->item("JournalID").asNumber());
+        assert(expected.contains(key)&&!seen.contains(key));seen.insert(key);
+        for(int i=0;i<labels.size();++i) {
+            const auto v=cursor->item(labels[i].toStdString());
+            if(i==1){assert(v.kind==VbaValue::Kind::Text&&v.asText()==value.asText());continue;}
+            const auto& ref=expected[key][i==0?0:i-1];
+            if(ref.isNull())assert(v.kind==VbaValue::Kind::Null);
+            else if(i==0||i==2)assert(v.asNumber()==ref.toDouble());
+            else if(i==4) {
+                const auto date=qtFieldValue(ref,"DATETIME");
+                assert(v.kind==date.kind&&v.kind==VbaValue::Kind::Date&&v.asNumber()==date.asNumber());
+            }else assert(v.asText()==ref.toString().toStdString());
+        }
+        cursor->member("MoveNext",{});
+    }
+    assert(seen.size()==expected.size());cursor->member("MoveFirst",{});
+    parameter->assign("Value",VbaValue{});
+    auto second=def->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(!second->member("EOF",{}).truthy()&&second->item("AnmeldeID").kind==VbaValue::Kind::Null);
+    assert(cursor->item("AnmeldeID").asText()==value.asText());
+    second->member("Close",{});cursor->member("Close",{});
+    assert(def->member("SQL",{}).asText()==source&&inner->member("SQL",{}).asText()==innerSource);
+    assert(field->member("Type",{}).asNumber()==9);
+    // A native relation with the inner query's name is not an allowed
+    // substitute, even if a registered TEMP query view still exists.
+    assert(check.exec("SAVEPOINT missing_saved_projection_shadow"));
+    assert(check.exec("CREATE TABLE main.[qry_tblAbmeldeJournal](JournalID INTEGER,AnmeldeID TEXT)"));
+    int stale=0,staleExecution=0;
+    try{(void)parameter->member("Value",{});}catch(const VbaRuntimeError& error){stale=error.number;}
+    try{(void)def->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError& error){staleExecution=error.number;}
+    assert(stale==3420&&staleExecution==3251);
+    assert(check.exec("ROLLBACK TO missing_saved_projection_shadow")&&check.exec("RELEASE missing_saved_projection_shadow"));
+    assert(def->member("SQL",{}).asText()==source&&inner->member("SQL",{}).asText()==innerSource);
+    std::cout<<"Original saved logout projection: explicit Text parameter, all "<<seen.size()<<" matching rows, dates and source predicate retained; stale shadow refused\n";
+}
 void verifyOriginalDirectFormParameter(QSqlDatabase db,AccessFormPreview* liveForm=nullptr) {
     using namespace linaccess;
     // QueryDef uses the exact original SQL and exported parameter identity;
@@ -2871,7 +2937,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();
     }
     assert(!definition.isEmpty()&&!code.isEmpty()&&linaccess::installAccessQueryViews(db)>0);
-    const auto original=cashRowDigest(db);verifyOriginalQualifiedMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
+    const auto original=cashRowDigest(db);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
     {
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();

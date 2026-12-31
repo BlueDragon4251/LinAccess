@@ -3624,6 +3624,43 @@ AccessQueryPlan bindSavedProjection(QSqlDatabase db,const AccessSavedProjection&
     // Internal checked wrapper: no source recompile should discard the bind.
     return wrapper;
 }
+AccessQueryPlan bindMissingSavedProjection(QSqlDatabase db,const AccessSavedProjection& projection,const AccessQueryPlan& inner,const QString& missingField) {
+    // All source/DAO identity checks are the caller's responsibility. The
+    // generated wrapper uses the actual checked inner SELECT, not a mutable
+    // same-name TEMP view, and retains its real filter and projection types.
+    const auto resolved=resolveCurrencyQuery(db,inner);
+    if(projection.groupAll||missingField.isEmpty()||resolved.daoQueryType!=0||resolved.topLimit||
+       resolved.hiddenRank||!resolved.makeTable.isEmpty()||!resolved.parameters.isEmpty()||
+       !resolved.rightJoinSql.isEmpty())
+        throw VbaRuntimeError(3251,"DAO: Missing saved projection shape unsupported");
+    QVector<QString> types;const auto columns=accessQueryColumns(db,resolved,&types);
+    if(columns.size()!=types.size()||projection.columns.size()!=columns.size()+1)
+        throw VbaRuntimeError(3251,"DAO: Missing saved projection metadata unavailable");
+    const auto binding=compileAccessQuery("PARAMETERS [__la_missing_projection_0] Text; SELECT [__la_missing_projection_0] AS [__la_missing_value];");
+    if(binding.parameters.size()!=1||binding.parameters.front().type!="text"||!binding.parameters.front().direct)
+        throw VbaRuntimeError(3251,"DAO: Text projection binding unavailable");
+    QStringList fields;QSet<QString> seen;bool found=false;AccessQueryPlan wrapper;
+    for(const auto& requested:projection.columns) {
+        const auto key=requested.toCaseFolded();
+        if(seen.contains(key))throw VbaRuntimeError(3251,"DAO: Duplicate saved projection field");
+        seen.insert(key);int position=-1;
+        for(int i=0;i<columns.size();++i) if(columns[i].compare(requested,Qt::CaseInsensitive)==0) {
+            if(position>=0)throw VbaRuntimeError(3251,"DAO: Ambiguous saved projection field");
+            position=i;
+        }
+        if(requested==missingField&&position<0&&!found) {
+            found=true;fields.append(binding.parameters.front().binding+" AS "+identifier(requested));wrapper.resultTypes.append("TEXT");continue;
+        }
+        if(position<0||requested==missingField)throw VbaRuntimeError(3251,"DAO: Unproven missing saved projection field");
+        fields.append(identifier(projection.relation)+"."+identifier(columns[position])+" AS "+identifier(requested));
+        wrapper.resultTypes.append(types[position]);
+    }
+    if(!found)throw VbaRuntimeError(3251,"DAO: Missing saved projection field unavailable");
+    auto sql=resolveQueryOrigins(db,resolved.sql).trimmed();while(sql.endsWith(';'))sql.chop(1);
+    wrapper.sql="SELECT "+fields.join(',')+" FROM ("+sql+") AS "+identifier(projection.relation);
+    wrapper.parameters=binding.parameters;wrapper.daoQueryType=0;
+    return wrapper;
+}
 AccessQueryPlan filterAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& untyped,const QString& criteria) {
     const auto source=resolveCurrencyQuery(db,untyped);
     if (criteria.trimmed().isEmpty()) return source;

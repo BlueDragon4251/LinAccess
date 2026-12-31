@@ -230,3 +230,32 @@ type or updateability; this is a bounded native binding, not that claim.
 The metadata-only test without a physical table still binds nine of the
 twelve original parameters. The exact physical-table test demonstrates
 one further explicitly bindable parameter separately.
+
+## Explicit missing field through one original saved query
+
+The previous missing-qualified-Text projection also supports one
+nonparameterized original saved SELECT over a checked single physical
+table. Both SQL sources must have the same imported database identity.
+The inner DAO snapshot must explicitly record no parameters and exactly
+the prepared physical column labels, types, sizes and origins. The
+existing direct-projection/predicate parser validates the inner table;
+this is solely a source-shape check and does not confer writeability.
+Only one missing outer field is accepted, with the original bracketed
+qualified Text parameter name and empty field origins. The generated
+read-only wrapper uses the actual compiled inner SQL and preserves its
+predicate and output types, not a mutable same-name temporary view.
+A physical relation with the inner query's name invalidates the proof.
+
+The exact original logout query `~sq_fufrm_qry_AbmeldeJournal` projects
+`AnmeldeID`, absent from `qry_tblAbmeldeJournal`. Its exported parameter
+`[qry_tblAbmeldeJournal].[AnmeldeID]` is Text. All 65 actual matching rows
+were compared independently with the original physical logout predicate,
+including the DateTime field and the five other original columns. The
+synthetic Text and Null values remain independent of other open cursors,
+original SQL and pre-execution Type 9/empty origin metadata are retained,
+and a same-name physical shadow invalidates a held assignment. This does
+not resolve the separate compound query with two parameters, infer a
+physical AnmeldeID, or prove Access 11 executed result types.
+The metadata-only tests still verify nine of twelve bindable parameter
+identities; the two additional exact native projection cases require
+their physical source and are tested separately.

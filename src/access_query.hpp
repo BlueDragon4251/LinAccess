@@ -142,6 +142,8 @@ struct AccessSavedProjection {QString relation;QStringList columns;bool groupAll
 // A narrow projection of one named saved query, not arbitrary SQL expansion.
 std::optional<AccessSavedProjection> directSavedProjection(const QString& source);
 AccessQueryPlan bindSavedProjection(QSqlDatabase db,const AccessSavedProjection& projection,const AccessQueryPlan& inner);
+// Explicitly bind one proven missing field of a nonparameterized original saved SELECT.
+AccessQueryPlan bindMissingSavedProjection(QSqlDatabase db,const AccessSavedProjection& projection,const AccessQueryPlan& inner,const QString& missingField);
 // Bind an already-known native recordset schema; no result-value type inference.
 AccessQueryPlan compileAccessFindCriteria(const QString& criteria,const QMap<QString,QString>& fieldTypes);
 // Resolves compiled action metadata against the live writable destination.
