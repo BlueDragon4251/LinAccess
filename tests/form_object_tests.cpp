@@ -7,6 +7,7 @@
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
+#include "access_format.hpp"
 #include <QLineEdit>
 #include <QScrollArea>
 #include <QClipboard>
@@ -25,6 +26,8 @@
 #include <QPushButton>
 #include <QSqlQuery>
 #include <QApplication>
+#include <QTableView>
+#include <QHeaderView>
 #include <QFileDialog>
 #include <QFile>
 #include <QTemporaryDir>
@@ -661,6 +664,89 @@ End
     assert(root->member("DefaultView",{}).asNumber()==2&&preview.close());
 }
 
+void testNativeReadOnlyFormDatasheet() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-readonly-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE SheetRows(ID INTEGER4 PRIMARY KEY,Note TEXT,Amount CURRENCY_TICKS,Secret TEXT)"));
+    assert(sql.exec("INSERT INTO SheetRows VALUES(1,'first',12500,'hidden one'),(2,'second',-25000,'hidden two')"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="SheetRows"
+AllowEdits =NotDefault
+AllowAdditions =NotDefault
+AllowDeletions =NotDefault
+DatasheetFontHeight =10
+RowHeight =450
+DatasheetGridlinesBehavior =3
+DatasheetGridlinesColor =12632256
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnHidden =NotDefault
+ColumnWidth =0
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Visible =NotDefault
+ColumnOrder =2
+ColumnWidth =1800
+Begin Label
+Caption ="Description"
+Name ="NoteLabel"
+End
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+ColumnOrder =3
+ColumnWidth =1050
+Format ="0.00"
+End
+Begin TextBox
+Name ="Secret"
+ControlSource ="Secret"
+ColumnWidth =0
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Native readonly datasheet",source,{},db);
+    preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* grid=preview.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    auto* canvas=preview.findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
+    assert(grid&&canvas&&grid->isVisible()&&canvas->isHidden()&&root->member("CurrentView",{}).asNumber()==2);
+    auto* model=grid->model();assert(model->rowCount()==2&&model->columnCount()==2);
+    assert(model->headerData(0,Qt::Horizontal).toString()=="Description"&&model->headerData(1,Qt::Horizontal).toString()=="Amount");
+    assert(grid->columnWidth(0)==120&&grid->columnWidth(1)==70&&grid->font().pointSize()==10&&grid->verticalHeader()->defaultSectionSize()==30&&grid->showGrid());
+    const auto amountText=[](qlonglong ticks){return QString::fromStdString(formatAccessTableNumber(VbaValue::currency(ticks),"0.00",255).asText());};
+    assert(model->data(model->index(0,0)).toString()=="first"&&model->data(model->index(1,0)).toString()=="second");
+    assert(model->data(model->index(0,1)).toString()==amountText(12500)&&model->data(model->index(1,1)).toString()==amountText(-25000));
+    assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable));
+    grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==2&&root->item("ID").asNumber()==2&&root->item("Secret").asText()=="hidden two");
+    assert(root->item("Amount").currencyUnits==-25000&&!preview.hasUnsavedChanges());
+    const auto amount=root->objectMember("Amount",{}).object;amount->assign("Format",VbaValue::string("0.000"));
+    assert(model->data(model->index(1,1)).toString()==QString::fromStdString(formatAccessTableNumber(VbaValue::currency(-25000),"0.000",255).asText()));
+    amount->assign("Format",VbaValue::string("0.00"));
+    assert(sql.exec("UPDATE SheetRows SET Note='updated' WHERE ID=2"));sql.finish();
+    root->member("Requery",{});assert(model->data(model->index(1,0)).toString()=="updated");
+    root->assign("Filter",VbaValue::string("[ID] = 2"));root->assign("FilterOn",VbaValue::logical(true));
+    assert(model->rowCount()==1&&model->data(model->index(0,0)).toString()=="updated"&&root->item("ID").asNumber()==2);
+    root->assign("Filter",VbaValue::string("[ID] = 999"));
+    assert(model->rowCount()==0&&model->columnCount()==2&&!grid->currentIndex().isValid()&&root->member("CurrentView",{}).asNumber()==2);
+    root->assign("FilterOn",VbaValue::logical(false));assert(model->rowCount()==2);
+    int failure=0;try{root->assign("AllowEdits",VbaValue::logical(true));}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==3251);
+    assert(!root->member("AllowEdits",{}).truthy()&&!preview.hasUnsavedChanges()&&preview.close());
+    auto editable=source;editable.replace("AllowEdits =NotDefault\n","");AccessFormPreview fallback("Unsupported editable datasheet",editable,{},db);
+    fallback.show();QApplication::processEvents();
+    assert(makePreviewFormObject(fallback)->member("CurrentView",{}).asNumber()==1);
+    assert(fallback.findChild<QTableView*>("access-form-datasheet")->isHidden()&&fallback.close());
+}
+
 void testNativeSavedWindowSize() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-saved-window-size");db.setDatabaseName(":memory:");assert(db.open());
@@ -1137,6 +1223,7 @@ void testFormObjects() {
     testNativeWindowChrome();
     testNativeNullControlFormat();
     testNativeFormDatasheetMetadata();
+    testNativeReadOnlyFormDatasheet();
     testNativeSavedWindowSize();
     testNativeDocumentAutoCenter();
     testNativeFormNavigationChrome();

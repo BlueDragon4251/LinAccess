@@ -117,6 +117,8 @@ private:
     void refreshTextAlignments();
     void buildControls(QWidget* canvas);
     void loadRecords();
+    void refreshFormDatasheet();
+    void syncFormDatasheetSelection();
     void refreshExistingRecords(bool currentOnly=false);
     void setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof={});
     void applyUserFilterPolicy();

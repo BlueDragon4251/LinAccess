@@ -44,6 +44,8 @@
 #include <QComboBox>
 #include <QAbstractItemView>
 #include <QScrollArea>
+#include <QTableView>
+#include <QHeaderView>
 #include <QToolButton>
 #include <QPushButton>
 #include <QRadioButton>
@@ -2892,6 +2894,46 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
         assert(layout.navigationButtons==expectedNav&&layout.recordSelectors==expectedSelectors&&layout.scrollBars==mode);
         ++count;hidden+=!expectedNav;noSelectors+=!expectedSelectors;none+=mode==0;vertical+=mode==2;both+=mode==3;
         const auto name=artifact["name"].toString();
+        if(name=="ufrmJournal") {
+            AccessFormPreview preview(name,bytes,{},db);
+            preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+            auto root=makePreviewFormObject(preview);
+            auto* grid=preview.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+            auto* scroll=preview.findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
+            assert(preview.hasDataSource()&&grid&&grid->isVisible()&&scroll&&scroll->isHidden()&&root->member("CurrentView",{}).asNumber()==2);
+            auto* model=grid->model();assert(model->columnCount()==2&&model->headerData(0,Qt::Horizontal).toString()=="Artikel"&&model->headerData(1,Qt::Horizontal).toString()=="Summe");
+            assert(grid->columnWidth(0)==125&&grid->columnWidth(1)==53&&grid->font().pointSize()==7&&grid->showGrid());
+            QString amountFormat;for(const auto& control:layout.controls)if(control.name=="Summe")amountFormat=control.format;
+            assert(!amountFormat.isEmpty());QSqlQuery independent(db);
+            assert(independent.exec("SELECT ID,Bezeichnung,Summe FROM tblJournal ORDER BY ID DESC LIMIT 10000"));
+            QVector<QVariant> ids;int rows=0;while(independent.next()) {
+                ids.append(independent.value(0));assert(rows<model->rowCount());
+                assert(model->data(model->index(rows,0)).toString()==independent.value(1).toString());
+                const auto amount=independent.value(2);
+                QString expected;if(!amount.isNull())expected=QString::fromStdString(formatAccessTableNumber(qtFieldValue(amount,"CURRENCY_TICKS"),amountFormat.toUtf8().toStdString(),255).asText());
+                assert(model->data(model->index(rows,1)).toString()==expected);
+                ++rows;
+            }independent.finish();assert(rows==model->rowCount()&&rows>1);
+            grid->setCurrentIndex(model->index(rows-1,1));QApplication::processEvents();
+            assert(root->member("CurrentRecord",{}).asNumber()==rows&&root->item("ID").asNumber()==ids.last().toLongLong()&&!preview.hasUnsavedChanges());
+            assert(preview.close());std::cout<<"Original ufrmJournal datasheet: "<<rows<<" actual rows, two visible columns, hidden bound ID and record navigation verified\n";
+        }
+        if(name=="frmRegistrierkasse") {
+            // The same original journal is embedded in the cash register;
+            // exercise the actual SourceObject, not a substitute query grid.
+            AccessFormPreview parent(name,bytes,{},db);
+            parent.show();QApplication::processEvents();int matched=0;
+            for(auto* grid:parent.findChildren<QTableView*>("access-form-datasheet")) {
+                auto* child=dynamic_cast<AccessFormPreview*>(grid->parentWidget());if(!child)continue;
+                auto root=makePreviewFormObject(*child);
+                if(root->member("Name",{}).asText()!="ufrmJournal")continue;
+                ++matched;assert(child->hasDataSource()&&grid->isVisible()&&grid->model()->columnCount()==2&&grid->model()->rowCount()==10000&&root->member("CurrentView",{}).asNumber()==2);
+                grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
+                assert(root->member("CurrentRecord",{}).asNumber()==2&&!child->hasUnsavedChanges());
+            }
+            assert(matched==1&&parent.close());
+            std::cout<<"Original register embedded journal: native datasheet, 10000 rows, row navigation verified\n";
+        }
         if(name=="frmArtikel") {
             assert(!automaticSize&&left&&top&&right&&bottom);
             QMainWindow project;project.setGeometry(120,80,1200,900);project.show();QApplication::processEvents();

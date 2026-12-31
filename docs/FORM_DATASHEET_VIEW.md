@@ -38,3 +38,54 @@ original source. A source font name can be explicitly empty; that
 remains distinct from an omitted property. In the actual read-only
 ufrmJournal definition five direct bound text boxes are retained,
 of which two are not hidden by the datasheet settings.
+
+## Bounded native read-only presentation
+
+A native Qt datasheet now opens for a supported saved DefaultView=2 form
+when its source is loaded, all edit/add/delete policies are false, it has
+only direct bound text boxes with attached labels, and it has no form or
+control event bindings, timer, subforms or unsupported input masks. Its
+rows are the form's existing typed recordset, not a second query. The grid
+shows existing visible datasheet fields and omits hidden columns without
+removing their underlying bound control values. Column width zero also
+hides a column; this is independent of Form View Visible.
+
+For the bounded column-order lane, explicit positive positions must form
+a unique consecutive prefix, and at most one visible unpositioned column
+may follow that prefix. Other combinations are not guessed. Positive
+saved widths and row heights use the native TWIP conversion, with explicit
+font and both/no gridline settings applied. Missing appearance values use
+the native defaults, not a claim about a Windows installation.
+
+Selecting a cell changes the actual current form record. Existing record
+navigation, requery and filter paths update the grid. The grid is not a
+second independent editor; it does not accept cell edits or inserts,
+and the existing read-only form policy is preserved. The underlying
+bound controls remain available to VBA. CurrentView reports the actual
+presentation (1 for the existing form layout, 2 for the native datasheet),
+separately from DefaultView. Assigning CurrentView is unsupported, as
+specified by the Access 2003 property documentation.
+
+Editable or complex datasheets, view switching, active-cell/ActiveControl
+and keyboard event parity, arbitrary ambiguous column positions, auto-fit,
+partial-gridline modes, report/datasheet printing and Windows rendering
+comparison are not implemented by this lane. Unsupported layouts
+continue rendering the pre-existing form layout instead of claiming
+they are datasheets.
+
+Reference: [Access 2003 CurrentView](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224167(v=office.11)).
+
+The unchanged original Kassa ufrmJournal was independently exercised
+against its pinned test database. The native form displays the first
+10,000 rows under the existing record-source display limit, matching
+their descending physical IDs, text and exact Currency format output
+against an independent SQL query. The two visible columns are Artikel
+and Summe; the bound ID remains readable after moving to the last row
+of that displayed set. The test verifies native behavior on the actual
+source, not the Windows visual appearance or an unlimited recordset.
+Ordinary direct Text output types are obtained from the query engine's
+per-position physical UI-type metadata, separately from its exact
+numeric transport map, not inferred from observed text.
+The same unchanged subform SourceObject was also exercised inside the
+original frmRegistrierkasse layout; its actual native grid retains 10,000
+displayed rows and responds to a selected record without a dirty edit.

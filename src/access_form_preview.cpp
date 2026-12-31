@@ -98,6 +98,10 @@
 #include <QCompleter>
 #include <QStandardItemModel>
 #include <QTreeView>
+#include <QTableView>
+#include <QHeaderView>
+#include <QItemSelectionModel>
+#include <QAbstractTableModel>
 #include <QMainWindow>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -141,6 +145,58 @@ protected:
     void paintEvent(QPaintEvent*) override {if(solid_){QPainter painter(this);painter.fillRect(rect(),color_);}}
 private:
     QColor color_;bool solid_;
+};
+// A projection of the form's already loaded recordset, not a second query
+// or an independent editing model. Data is kept in its original native types.
+class FormDatasheetModel final : public QAbstractTableModel {
+public:
+    struct Column {
+        int field{-1};
+        QString name,caption,type,format;
+        int decimals{255},width{-1},alignment{};
+        bool operator==(const Column&) const=default;
+    };
+    explicit FormDatasheetModel(QObject* parent):QAbstractTableModel(parent){}
+    bool replace(const QVector<QVariantList>& rows,const QVector<Column>& columns) {
+        if(rows_==rows&&columns_==columns)return false;
+        beginResetModel();rows_=rows;columns_=columns;endResetModel();return true;
+    }
+    int rowCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:rows_.size();}
+    int columnCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:columns_.size();}
+    QVariant headerData(int section,Qt::Orientation orientation,int role) const override {
+        if(role!=Qt::DisplayRole)return {};
+        if(orientation==Qt::Vertical)return section>=0&&section<rows_.size()?QVariant(section+1):QVariant{};
+        return section>=0&&section<columns_.size()?QVariant(columns_[section].caption):QVariant{};
+    }
+    QVariant data(const QModelIndex& index,int role) const override {
+        if(!index.isValid()||index.row()<0||index.row()>=rows_.size()||index.column()<0||index.column()>=columns_.size())return {};
+        const auto& column=columns_[index.column()];
+        if(role==Qt::TextAlignmentRole) {
+            const auto type=column.type.toUpper();
+            const bool numeric=type.contains("INT")||type.contains("REAL")||type.contains("FLOA")||type.contains("DOUB")||
+                type.contains("NUM")||type.contains("DEC")||type.contains("DATE")||type.contains("CURRENCY");
+            const auto horizontal=column.alignment==2?Qt::AlignHCenter:column.alignment==3||(column.alignment==0&&numeric)?Qt::AlignRight:Qt::AlignLeft;
+            return static_cast<int>(horizontal|Qt::AlignVCenter|Qt::AlignAbsolute);
+        }
+        if(role!=Qt::DisplayRole)return {};
+        const auto value=rows_.at(index.row()).value(column.field);
+        try {
+            if(column.format.isEmpty())return linaccess::qtFieldText(value,column.type);
+            if(value.isNull()) {
+                const auto literal=linaccess::accessExplicitNullDisplay(column.format.toUtf8().toStdString());
+                return literal?QString::fromStdString(*literal):QString{};
+            }
+            return QString::fromStdString(linaccess::formatAccessTableNumber(linaccess::qtFieldValue(value,column.type),
+                column.format.toUtf8().toStdString(),column.decimals).asText());
+        }catch(const linaccess::VbaRuntimeError& error){return "#Fehler ("+QString::number(error.number)+")";}
+        catch(const std::exception&){return QStringLiteral("#Fehler");}
+    }
+    Qt::ItemFlags flags(const QModelIndex& index) const override {
+        return index.isValid()?Qt::ItemFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable):Qt::NoItemFlags;
+    }
+private:
+    QVector<QVariantList> rows_;
+    QVector<Column> columns_;
 };
 class AccessSectionCanvas final : public QWidget {
 public:
@@ -2371,7 +2427,22 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         auto* marker=new QToolButton(this);marker->setObjectName("access-current-record-marker");
         marker->setAccessibleName("Aktuellen Datensatz markieren");marker->setFixedWidth(24);
         marker->setFocusPolicy(Qt::ClickFocus);marker->installEventFilter(this);
-        body->addWidget(marker,0,Qt::AlignTop);body->addWidget(scroll,1);outer->addLayout(body,1);
+        body->addWidget(marker,0,Qt::AlignTop);body->addWidget(scroll,1);
+        if(layout_.defaultView==2) {
+            auto* grid=new QTableView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
+            grid->setModel(new FormDatasheetModel(grid));grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+            grid->setSelectionMode(QAbstractItemView::SingleSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);
+            grid->setSortingEnabled(false);grid->horizontalHeader()->setSectionsMovable(false);
+            grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+            grid->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+            grid->hide();body->addWidget(grid,1);
+            connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex& current,const QModelIndex&) {
+                if(!property("la_form_datasheet_active").toBool()||!current.isValid()||loading_||navigating_||closed_||openCancelled_)return;
+                if(current.row()+1!=currentRecordIndex_)selectRecord(current.row()+1);
+                syncFormDatasheetSelection();
+            });
+        }
+        outer->addLayout(body,1);
         connect(marker,&QToolButton::clicked,this,[this] {
             ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
             try{selectCurrentRecordForCommand();}catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText(QString("Datensatz nicht markiert (%1).").arg(error.number));}
@@ -3667,6 +3738,94 @@ void AccessFormPreview::applyControlStates() {
     for (int index=1;index<tabOrder.size();++index)
         QWidget::setTabOrder(controls_.value(layout_.controls[tabOrder[index-1]].name.toCaseFolded()).data(),controls_.value(layout_.controls[tabOrder[index]].name.toCaseFolded()).data());
     updateRecordMarker();
+    refreshFormDatasheet();
+}
+
+void AccessFormPreview::syncFormDatasheetSelection() {
+    if(!property("la_form_datasheet_active").toBool())return;
+    auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    if(!grid||!grid->model()||!grid->selectionModel())return;
+    const QSignalBlocker blocked(grid->selectionModel());
+    if(currentRecordIndex_<=0||currentRecordIndex_>grid->model()->rowCount()||grid->model()->columnCount()==0) {
+        grid->selectionModel()->clear();return;
+    }
+    const auto column=qBound(0,grid->currentIndex().column(),grid->model()->columnCount()-1);
+    const auto index=grid->model()->index(currentRecordIndex_-1,column);
+    if(grid->currentIndex()!=index)grid->setCurrentIndex(index);
+}
+void AccessFormPreview::refreshFormDatasheet() {
+    auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    if(!grid)return;
+    auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());if(!model)return;
+    auto* scroll=findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly);
+    const QSignalBlocker selection(grid->selectionModel());
+    const auto fallback=[&] {
+        setProperty("la_form_datasheet_active",false);grid->hide();model->replace({},{});
+        if(scroll)scroll->show();updateRecordMarker();
+    };
+    if(layout_.defaultView!=2||!dataSourceAvailable_||layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions||
+       layout_.dataEntry||layout_.timerInterval>0||!layout_.events.isEmpty()||!subforms_.isEmpty()||
+       (layout_.datasheetGridlinesBehavior&&*layout_.datasheetGridlinesBehavior!=0&&*layout_.datasheetGridlinesBehavior!=3)) {fallback();return;}
+    struct Ordered {int order,index;bool hidden;FormDatasheetModel::Column column;};
+    QVector<Ordered> ordered;QSet<int> explicitPositions,fieldIndices;
+    for(int i=0;i<layout_.controls.size();++i) {
+        const auto& c=layout_.controls[i];
+        if(c.type=="Label")continue;
+        if(c.type!="TextBox"||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
+           c.controlSource.startsWith('=')||!c.onClick.isEmpty()||!c.onDblClick.isEmpty()||!c.onChange.isEmpty()||!c.onUndo.isEmpty()||
+           !c.onDirty.isEmpty()||!c.onGotFocus.isEmpty()||!c.onLostFocus.isEmpty()||!c.onExit.isEmpty()||!c.onEnter.isEmpty()||
+           !c.beforeUpdate.isEmpty()||!c.afterUpdate.isEmpty()||!c.onKeyDown.isEmpty()||!c.onKeyPress.isEmpty()||!c.onKeyUp.isEmpty()||
+           !c.onMouseDown.isEmpty()||!c.onMouseMove.isEmpty()||!c.onMouseUp.isEmpty()) {fallback();return;}
+        const int field=columnIndex(c.controlSource,dataColumns_);
+        if(field<0||fieldIndices.contains(field)) {fallback();return;}fieldIndices.insert(field);
+        const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
+        // The query engine keeps ordinary proven display types separately
+        // from its exact numeric/DAO transport map. Use that per-position
+        // evidence for Text/CHAR fields, never infer from a cell's contents.
+        const auto type=dataTypes_.value(dataColumns_[field].toCaseFolded(),dataColumnTypes_.value(field));
+        int matches=0;for(const auto& name:dataColumns_)matches+=name.compare(dataColumns_[field],Qt::CaseInsensitive)==0;
+        if(matches!=1){fallback();return;}
+        const int order=c.datasheetColumnOrder.value_or(0),width=c.datasheetColumnWidth.value_or(-1);
+        if(order>0&&explicitPositions.contains(order)){fallback();return;}if(order>0)explicitPositions.insert(order);
+        if(!hidden&&(!c.enabled||!c.inputMask.isEmpty()||c.textAlign==4||type.isEmpty()||width==-2)) {fallback();return;}
+        QString caption=dataColumns_[field];int labels=0;
+        for(const auto& label:layout_.controls)if(label.type=="Label"&&label.attachedControlIndex==i&&!label.caption.isEmpty()) {
+            caption=label.caption;++labels;
+        }
+        if(labels>1){fallback();return;}
+        ordered.append({order,i,hidden,{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign}});
+    }
+    // Access documents positive saved positions and uses zero for fields
+    // to the right of them. Only accept a complete explicit prefix and
+    // at most one visible unpositioned column; do not invent mixed order.
+    for(int i=1;i<=explicitPositions.size();++i)if(!explicitPositions.contains(i)){fallback();return;}
+    int unpositionedVisible=0;for(const auto& item:ordered)unpositionedVisible+=!item.hidden&&item.order==0;
+    if(unpositionedVisible>1){fallback();return;}
+    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
+        return (a.order?a.order:std::numeric_limits<int>::max())<(b.order?b.order:std::numeric_limits<int>::max());
+    });
+    QVector<FormDatasheetModel::Column> columns;
+    for(const auto& item:ordered)if(!item.hidden)columns.append(item.column);
+    if(columns.isEmpty()){fallback();return;}
+    QColor gridColor;try{if(layout_.datasheetGridlinesColor)gridColor=resolveOleColor(*layout_.datasheetGridlinesColor);}
+    catch(const linaccess::VbaRuntimeError&){fallback();return;}
+    if(!property("la_form_datasheet_active").toBool()) {
+        auto font=grid->font();const auto& ds=layout_.datasheetFont;
+        if(ds.name&&!ds.name->isEmpty())font.setFamily(*ds.name);
+        if(ds.size)font.setPointSize(*ds.size);
+        if(ds.weight)font.setWeight(static_cast<QFont::Weight>(*ds.weight?*ds.weight:QFont::Normal));
+        if(ds.italic)font.setItalic(*ds.italic);if(ds.underline)font.setUnderline(*ds.underline);
+        grid->setFont(font);
+        grid->setShowGrid(layout_.datasheetGridlinesBehavior.value_or(3)==3);
+        if(gridColor.isValid())grid->setStyleSheet("QTableView { gridline-color: "+gridColor.name()+"; }");
+        if(layout_.datasheetRowHeight.value_or(-1)>0)grid->verticalHeader()->setDefaultSectionSize(pixels(*layout_.datasheetRowHeight));
+    }
+    const bool changed=model->replace(recordRows_,columns);
+    if(changed)for(int i=0;i<columns.size();++i)
+        grid->setColumnWidth(i,columns[i].width>0?pixels(columns[i].width):grid->horizontalHeader()->defaultSectionSize());
+    grid->verticalHeader()->setVisible(layout_.recordSelectors);
+    setProperty("la_form_datasheet_active",true);
+    if(scroll)scroll->hide();grid->show();updateRecordMarker();syncFormDatasheetSelection();
 }
 
 void AccessFormPreview::applyFormNavigationChrome() {
@@ -3680,13 +3839,15 @@ void AccessFormPreview::applyFormNavigationChrome() {
         area->setHorizontalScrollBarPolicy(layout_.scrollBars&1 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
         area->setVerticalScrollBarPolicy(layout_.scrollBars&2 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
     }
+    if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))
+        grid->verticalHeader()->setVisible(layout_.recordSelectors);
     updateRecordMarker();
 }
 
 void AccessFormPreview::updateRecordMarker() {
     auto* marker=findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
     if(!marker)return;
-    const bool present=layout_.recordSelectors&&!layout_.recordSource.trimmed().isEmpty();
+    const bool present=layout_.recordSelectors&&!layout_.recordSource.trimmed().isEmpty()&&!property("la_form_datasheet_active").toBool();
     const bool selectable=dataSourceAvailable_&&currentRecordIndex_>0&&!closed_&&!openCancelled_;
     const bool fresh=dataSourceAvailable_&&currentRecordIndex_==0&&directTable_&&layout_.allowAdditions;
     marker->setVisible(present);marker->setEnabled(selectable);
