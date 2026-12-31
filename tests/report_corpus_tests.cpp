@@ -2274,6 +2274,16 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
         const auto opened=form.eventResult("OnOpen"),loaded=form.eventResult("OnLoad");assert(opened&&opened->status==VbaExecutionStatus::Completed&&loaded&&loaded->status==VbaExecutionStatus::Completed);
         auto root=makePreviewFormObject(form);QSqlQuery q(db);
         assert(q.exec("SELECT COUNT(*) FROM tblBon")&&q.next()&&q.value(0).toInt()==0);q.finish();
+        auto* basket=dynamic_cast<AccessFormPreview*>(form.findChild<QWidget*>("access-control-ufrmBon"));
+        assert(basket&&basket->hasDataSource());
+        auto basketRoot=makePreviewFormObject(*basket);
+        auto* basketGrid=basket->findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        assert(basketGrid&&basketGrid->isVisible()&&basketRoot->member("CurrentView",{}).asNumber()==2);
+        auto* basketModel=basketGrid->model();
+        assert(basketModel->columnCount()==4&&basketModel->rowCount()==0);
+        const QStringList basketHeadings{"Bezeichnung","Preis","Menge","Summe"};
+        for(int i=0;i<basketHeadings.size();++i)assert(basketModel->headerData(i,Qt::Horizontal).toString()==basketHeadings[i]);
+
         assert(q.exec("SELECT PersonalNr FROM tblAnmeldeJournal WHERE Status='angemeldet' ORDER BY Zeitpunkt DESC LIMIT 1")&&q.next());const auto expectedOperator=q.value(0).toLongLong();q.finish();
         const auto observedOperator=root->item("BedienerTmp");assert(observedOperator.kind!=VbaValue::Kind::Null&&observedOperator.kind!=VbaValue::Kind::Error&&observedOperator.asNumber()==expectedOperator);
         auto address=root->member("Controls",{VbaValue::string("cmboAdressen")}).object;
@@ -2299,6 +2309,20 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
         assert(event&&event->status==VbaExecutionStatus::Completed&&!unexpected);
         assert(q.exec("SELECT ArtikelNr,PersonalNr,Adressen_ID,Menge,Preis,Summe FROM tblBon ORDER BY BonID")&&q.next());
         assert(q.value(0).toLongLong()==article&&q.value(1).toLongLong()==expectedOperator&&q.value(2).toDouble()==expectedAddress&&q.value(3).toDouble()==quantity&&q.value(4).userType()==QMetaType::LongLong&&q.value(4).toLongLong()==price&&q.value(5).userType()==QMetaType::LongLong&&q.value(5).toLongLong()==total&&!q.next());q.finish();
+        assert(basketRoot->member("CurrentView",{}).asNumber()==2&&basketGrid->isVisible()&&basketModel->rowCount()==1);
+        assert(q.exec("SELECT Bezeichnung FROM tblArtikel WHERE ArtikelNr="+QString::number(article))&&q.next());
+        assert(basketModel->data(basketModel->index(0,0)).toString()==q.value(0).toString()&&!q.next());q.finish();
+        const auto displayAmount=[&](const char* name,qint64 amount) {
+            const auto control=basketRoot->objectMember(name,{}).object;
+            const auto format=control->member("Format",{}).asText();
+            const auto decimals=static_cast<int>(control->member("DecimalPlaces",{}).asNumber());
+            return QString::fromStdString(formatAccessTableNumber(VbaValue::currency(amount),format,decimals).asText());
+        };
+        assert(basketModel->data(basketModel->index(0,1)).toString()==displayAmount("Preis",price));
+        assert(basketModel->data(basketModel->index(0,2)).toString()==QString::number(quantity));
+        assert(basketModel->data(basketModel->index(0,3)).toString()==displayAmount("Summe",total));
+        assert(basketRoot->item("ArtikelNr").asNumber()==article&&!basket->hasUnsavedChanges());
+
         // Original sale type selection, followed by the actual form button.
         qint64 saleType=cashType;
         if(invoice){assert(q.exec("SELECT BuTyp_ID FROM tblBuchungstyp WHERE BuTyp_ID=2")&&q.next());saleType=q.value(0).toLongLong();q.finish();}
@@ -2331,6 +2355,9 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
         }
         assert(q.exec("SELECT (SELECT count(*) FROM tblJournal),(SELECT count(*) FROM tblRechnungenDetails),(SELECT count(*) FROM tblRechnungskopf),(SELECT count(*) FROM tblBon)")&&q.next());
         assert(q.value(0).toLongLong()==journal+6&&q.value(1).toLongLong()==details+1&&q.value(2).toLongLong()==headers+1&&q.value(3).toLongLong()==(invoice?1:0));q.finish();
+        assert(basketRoot->member("CurrentView",{}).asNumber()==2&&basketModel->rowCount()==(invoice?1:0)&&!basket->hasUnsavedChanges());
+        std::cout<<"Original basket datasheet: four bound display columns, actual barcode amounts and post-payment membership verified\n";
+
         const auto ticks=[&](int i,qint64 expected){assert(q.value(i).userType()==QMetaType::LongLong&&q.value(i).toLongLong()==expected);};
         assert(q.exec("SELECT ArtikelNr,Adressen_ID,Preis,Summe,Menge,ReNr FROM tblRechnungenDetails ORDER BY rowid DESC LIMIT 1")&&q.next());
         assert(q.value(0).toLongLong()==article&&q.value(1).toDouble()==expectedAddress&&q.value(4).toDouble()==quantity&&q.value(5).toLongLong()==number);ticks(2,price);ticks(3,total);q.finish();
@@ -2917,6 +2944,12 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
             auto clone=root->member("RecordsetClone",{}).object;assert(clone->member("RecordCount",{}).asNumber()==rows);
             grid->setCurrentIndex(model->index(rows-1,1));QApplication::processEvents();
             assert(root->member("CurrentRecord",{}).asNumber()==rows&&root->item("ID").asNumber()==ids.last().toLongLong()&&!preview.hasUnsavedChanges());
+            root->assign("AllowEdits",VbaValue::logical(true));
+            assert(root->member("AllowEdits",{}).truthy()&&root->member("CurrentView",{}).asNumber()==1&&grid->isHidden()&&scroll->isVisible());
+            root->assign("AllowEdits",VbaValue::logical(false));
+            assert(!root->member("AllowEdits",{}).truthy()&&root->member("CurrentView",{}).asNumber()==2&&grid->isVisible()&&model->rowCount()==rows);
+            assert(root->member("CurrentRecord",{}).asNumber()==rows&&root->item("ID").asNumber()==ids.last().toLongLong()&&!preview.hasUnsavedChanges());
+
             assert(preview.close());std::cout<<"Original ufrmJournal datasheet: "<<rows<<" actual rows, two visible columns, hidden bound ID and record navigation verified\n";
         }
         if(name=="frmRegistrierkasse") {

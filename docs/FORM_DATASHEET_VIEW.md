@@ -112,3 +112,46 @@ embedded SourceObject in frmRegistrierkasse likewise displays all
 59,960 rows. A separate generated 10,017-row query verifies complete
 read-only membership and record navigation, while an unsupported
 editable query preview still has the original 10,000-row cap.
+
+## Locked computed display columns and hidden Boolean/integer controls
+
+The read-only datasheet lane can additionally retain a hidden bound
+CheckBox with a proven Boolean or integer source type, without introducing
+a visible checkbox editor. A locked bound TextBox with an existing Change
+binding can be displayed read-only; the source control and its existing
+module remain intact. This is not a new edit or event-dispatch path, and
+other focus, mouse, keyboard and control-update bindings retain the earlier
+boundary.
+
+When a locked, formatted bound TextBox refers to a query output whose
+compiler type is not established, a display-only path is accepted only if
+every observed non-null value is a finite native Double. It uses the
+existing normal-form numeric display adapter with no inferred Currency
+type. Integer/tick, text, binary and nonfinite unproven output still
+refuse this presentation. Empty rows do not invent values; any subsequent
+source reload checks the complete current set again.
+
+The actual original qryBon price and sum expressions have different
+Access 11 metadata types (Currency and Double); the native query engine
+does not yet prove their computed transport types. This lane does not
+change that metadata or claim general exact numeric parity. Its aim is
+to present the existing read-only output, with original display formats,
+without replacing the original calculation or Change handler.
+
+The focused original Access 11 Kassa barcode regression exercised
+the unchanged embedded ufrmBon basket for unit and package cash sales
+and the actual invoice-cancellation boundary. It verified the four
+saved visible columns, original price/quantity/sum display against
+independent physical rows, hidden bound article identity, and
+the grid's empty/retained membership after payment or print cancellation.
+The original event procedure and source query were not rewritten.
+All physical modifications were rolled back on the disposable copy.
+
+The open form edit/add/delete policies retain their existing writable
+property behavior. Enabling one of them hands presentation back to the
+existing form layout while the editable-datasheet lane is unimplemented;
+disabling it restores the checked read-only grid when there is no
+unsaved draft. CurrentView reports that actual presentation. This is
+a bounded native fallback, not a claim that Access switches views on
+these assignments. The original source's previous policy transitions
+remain callable rather than introducing a new VBA refusal.

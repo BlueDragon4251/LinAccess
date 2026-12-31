@@ -171,8 +171,12 @@ public:
     QVariant data(const QModelIndex& index,int role) const override {
         if(!index.isValid()||index.row()<0||index.row()>=rows_.size()||index.column()<0||index.column()>=columns_.size())return {};
         const auto& column=columns_[index.column()];
+        // Unknown computed numeric outputs are an observed-Double display
+        // lane only. They are never retyped as Currency or exposed as DAO
+        // metadata, and the complete rowset is validated before presentation.
+        const auto displayType=column.type.isEmpty()?QStringLiteral("REAL"):column.type;
         if(role==Qt::TextAlignmentRole) {
-            const auto type=column.type.toUpper();
+            const auto type=displayType.toUpper();
             const bool numeric=type.contains("INT")||type.contains("REAL")||type.contains("FLOA")||type.contains("DOUB")||
                 type.contains("NUM")||type.contains("DEC")||type.contains("DATE")||type.contains("CURRENCY");
             const auto horizontal=column.alignment==2?Qt::AlignHCenter:column.alignment==3||(column.alignment==0&&numeric)?Qt::AlignRight:Qt::AlignLeft;
@@ -181,12 +185,12 @@ public:
         if(role!=Qt::DisplayRole)return {};
         const auto value=rows_.at(index.row()).value(column.field);
         try {
-            if(column.format.isEmpty())return linaccess::qtFieldText(value,column.type);
+            if(column.format.isEmpty())return linaccess::qtFieldText(value,displayType);
             if(value.isNull()) {
                 const auto literal=linaccess::accessExplicitNullDisplay(column.format.toUtf8().toStdString());
                 return literal?QString::fromStdString(*literal):QString{};
             }
-            return QString::fromStdString(linaccess::formatAccessTableNumber(linaccess::qtFieldValue(value,column.type),
+            return QString::fromStdString(linaccess::formatAccessTableNumber(linaccess::qtFieldValue(value,displayType),
                 column.format.toUtf8().toStdString(),column.decimals).asText());
         }catch(const linaccess::VbaRuntimeError& error){return "#Fehler ("+QString::number(error.number)+")";}
         catch(const std::exception&){return QStringLiteral("#Fehler");}
@@ -648,14 +652,15 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     for(int i=0;i<layout.controls.size();++i) {
         const auto& c=layout.controls[i];
         if(c.type=="Label")continue;
-        if(c.type!="TextBox"||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
-           c.controlSource.startsWith('=')||!c.onClick.isEmpty()||!c.onDblClick.isEmpty()||!c.onChange.isEmpty()||!c.onUndo.isEmpty()||
+        const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
+        const bool hiddenCheckBox=c.type=="CheckBox"&&hidden;
+        if((c.type!="TextBox"&&!hiddenCheckBox)||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
+           c.controlSource.startsWith('=')||!c.onClick.isEmpty()||!c.onDblClick.isEmpty()||(!c.onChange.isEmpty()&&(c.type!="TextBox"||!c.locked))||!c.onUndo.isEmpty()||
            !c.onDirty.isEmpty()||!c.onGotFocus.isEmpty()||!c.onLostFocus.isEmpty()||!c.onExit.isEmpty()||!c.onEnter.isEmpty()||
            !c.beforeUpdate.isEmpty()||!c.afterUpdate.isEmpty()||!c.onKeyDown.isEmpty()||!c.onKeyPress.isEmpty()||!c.onKeyUp.isEmpty()||
            !c.onMouseDown.isEmpty()||!c.onMouseMove.isEmpty()||!c.onMouseUp.isEmpty()) return {};
         const int field=columnIndex(c.controlSource,dataColumns);
         if(field<0||fieldIndices.contains(field)) return {};fieldIndices.insert(field);
-        const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
         // The query engine keeps ordinary proven display types separately
         // from its exact numeric/DAO transport map. Use that per-position
         // evidence for Text/CHAR fields, never infer from a cell's contents.
@@ -664,7 +669,9 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
         if(matches!=1)return {};
         const int order=c.datasheetColumnOrder.value_or(0),width=c.datasheetColumnWidth.value_or(-1);
         if(order>0&&explicitPositions.contains(order))return {};if(order>0)explicitPositions.insert(order);
-        if(!hidden&&(!c.enabled||!c.inputMask.isEmpty()||c.textAlign==4||type.isEmpty()||width==-2)) return {};
+        if(hiddenCheckBox&&!type.contains("BOOL",Qt::CaseInsensitive)&&!type.contains("INT",Qt::CaseInsensitive))return {};
+        if(!hidden&&(!c.enabled||!c.inputMask.isEmpty()||c.textAlign==4||width==-2||
+                     (type.isEmpty()&&(!c.locked||c.format.isEmpty())))) return {};
         QString caption=dataColumns[field];int labels=0;
         for(const auto& label:layout.controls)if(label.type=="Label"&&label.attachedControlIndex==i&&!label.caption.isEmpty()) {
             caption=label.caption;++labels;
@@ -685,6 +692,17 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     for(const auto& item:ordered)if(!item.hidden)columns.append(item.column);
     if(columns.isEmpty())return {};
     return columns;
+}
+// Match the existing control-value display boundary for computed
+// numeric results whose compiler type is not known. No integer/tick,
+// string, binary or nonfinite value can establish this display lane.
+bool formDatasheetValuesSupported(const QVector<FormDatasheetModel::Column>& columns,const QVector<QVariantList>& rows) {
+    for(const auto& column:columns)if(column.type.isEmpty())
+        for(const auto& row:rows) {
+            const auto v=row.value(column.field);
+            if(!v.isNull()&&(v.metaType().id()!=QMetaType::Double||!std::isfinite(v.toDouble())))return false;
+        }
+    return true;
 }
 // Keep the Jet source in the plan so field types and dependencies survive
 // requery. This also handles names containing spaces or a closing bracket.
@@ -3815,9 +3833,12 @@ void AccessFormPreview::refreshFormDatasheet() {
         setProperty("la_form_datasheet_active",false);grid->hide();model->replace({},{});
         if(scroll)scroll->show();updateRecordMarker();
     };
-    if(!dataSourceAvailable_){fallback();return;}
+    // Existing form edit policy remains mutable. Never conceal a pending
+    // normal-form draft by switching back to this read-only presentation.
+    if(!dataSourceAvailable_||dirty_||insertionStarted_||formRecordsetEditor_||
+       !pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()){fallback();return;}
     const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty());
-    if(!projection){fallback();return;}
+    if(!projection||!formDatasheetValuesSupported(*projection,recordRows_)){fallback();return;}
     const auto& columns=*projection;
     QColor gridColor;try{if(layout_.datasheetGridlinesColor)gridColor=resolveOleColor(*layout_.datasheetGridlinesColor);}
     catch(const linaccess::VbaRuntimeError&){fallback();return;}
@@ -4030,9 +4051,9 @@ void AccessFormPreview::loadRecords() {
                 // read-only datasheet can preserve that existing membership
                 // without requesting or inventing additional rows.
                 bool completeDatasheet=false;
-                if(result.rows.size()>10000 && findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly) &&
-                   formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty())) {
-                    try {
+                if(result.rows.size()>10000 && findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)) {
+                    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty());
+                    if(projection&&formDatasheetValuesSupported(*projection,result.rows))try {
                         if(layout_.datasheetGridlinesColor)(void)resolveOleColor(*layout_.datasheetGridlinesColor);
                         completeDatasheet=true;
                     } catch(const linaccess::VbaRuntimeError&) {}

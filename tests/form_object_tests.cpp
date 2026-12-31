@@ -739,8 +739,22 @@ End
     root->assign("Filter",VbaValue::string("[ID] = 999"));
     assert(model->rowCount()==0&&model->columnCount()==2&&!grid->currentIndex().isValid()&&root->member("CurrentView",{}).asNumber()==2);
     root->assign("FilterOn",VbaValue::logical(false));assert(model->rowCount()==2);
-    int failure=0;try{root->assign("AllowEdits",VbaValue::logical(true));}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==3251);
-    assert(!root->member("AllowEdits",{}).truthy()&&!preview.hasUnsavedChanges()&&preview.close());
+    // Access exposes mutable edit policies even on a saved read-only
+    // datasheet. The unsupported writable-grid lane must not prohibit the
+    // existing native property transition or conceal an editable form.
+    for(const auto* property:{"AllowEdits","AllowAdditions","AllowDeletions"}) {
+        root->assign(property,VbaValue::logical(true));
+        assert(root->member(property,{}).truthy()&&root->member("CurrentView",{}).asNumber()==1&&grid->isHidden()&&canvas->isVisible());
+        root->assign(property,VbaValue::logical(false));
+        assert(!root->member(property,{}).truthy()&&root->member("CurrentView",{}).asNumber()==2&&grid->isVisible()&&canvas->isHidden());
+    }
+    root->assign("AllowEdits",VbaValue::logical(true));
+    root->assignItem("Amount",VbaValue::currency(99999));
+    assert(preview.hasUnsavedChanges()&&root->item("Amount").currencyUnits==99999);
+    root->assign("AllowEdits",VbaValue::logical(false));
+    assert(preview.hasUnsavedChanges()&&root->member("CurrentView",{}).asNumber()==1&&grid->isHidden()&&canvas->isVisible());
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&root->member("CurrentView",{}).asNumber()==2&&grid->isVisible());
+    assert(!preview.hasUnsavedChanges()&&preview.close());
     auto editable=source;editable.replace("AllowEdits =NotDefault\n","");AccessFormPreview fallback("Unsupported editable datasheet",editable,{},db);
     fallback.show();QApplication::processEvents();
     assert(makePreviewFormObject(fallback)->member("CurrentView",{}).asNumber()==1);
@@ -766,6 +780,64 @@ End
     assert(boundedSelector&&boundedSelector->count()==10001&&makePreviewFormObject(limited)->member("CurrentView",{}).asNumber()==1);
     assert(limited.close());
 
+}
+
+void testNativeReadOnlyComputedDatasheet() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-readonly-computed-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE MixedRows(ID INTEGER4 PRIMARY KEY,Value REAL,Flag BOOLEAN)"));
+    assert(q.exec("INSERT INTO MixedRows VALUES(1,1.25,-1),(2,2.50,0)"));
+    assert(q.exec("CREATE TABLE ChangeTrace(event TEXT)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="SELECT ID,IIf(ID=1,[Value], 'bad') AS Price,Flag FROM MixedRows WHERE ID=1"
+AllowEdits =NotDefault
+AllowAdditions =NotDefault
+AllowDeletions =NotDefault
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnHidden =NotDefault
+End
+Begin TextBox
+Name ="Price"
+ControlSource ="Price"
+ColumnOrder =2
+ColumnWidth =1500
+Locked =NotDefault
+Format ="0.00"
+OnChange ="[Event Procedure]"
+End
+Begin CheckBox
+Name ="Flag"
+ControlSource ="Flag"
+ColumnHidden =NotDefault
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Price_Change()
+CurrentDb.Execute "INSERT INTO ChangeTrace VALUES('change')"
+End Sub
+)VBA";
+    const auto plan=compileAccessQuery("SELECT ID,IIf(ID=1,[Value], 'bad') AS Price,Flag FROM MixedRows WHERE ID=1");
+    const auto result=executeAccessQueryPlan(db,plan,{});
+    assert(result.rows.size()==1&&result.types.value("price").isEmpty()&&result.columnTypes.value(1).isEmpty()&&result.rows[0][1].metaType().id()==QMetaType::Double);
+    AccessFormPreview preview("Readonly computed datasheet",source,code,db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* grid=preview.findChild<QTableView*>("access-form-datasheet");
+    assert(grid&&grid->isVisible()&&grid->model()->rowCount()==1&&grid->model()->columnCount()==1&&root->member("CurrentView",{}).asNumber()==2);
+    assert(grid->model()->data(grid->model()->index(0,0)).toString()==QString::fromStdString(formatAccessTableNumber(VbaValue::numeric(1.25),"0.00",255).asText()));
+    assert(root->item("ID").asNumber()==1&&root->item("Flag").truthy()&&!preview.hasUnsavedChanges());
+    const auto trace=[&]{assert(q.exec("SELECT count(*) FROM ChangeTrace")&&q.next());const auto n=q.value(0).toInt();q.finish();return n;};
+    assert(trace()==0);grid->setCurrentIndex(grid->model()->index(0,0));QApplication::processEvents();assert(trace()==0);
+    std::vector<VbaValue> args;assert(preview.executeProcedure("Price_Change",args).status==VbaExecutionStatus::Completed);
+    assert(trace()==1&&!preview.hasUnsavedChanges()&&preview.close());
+    auto wrong=source;wrong.replace("WHERE ID=1","WHERE ID=2");
+    AccessFormPreview invalid("Unsupported nonnumeric computed datasheet",wrong,code,db);invalid.show();QApplication::processEvents();
+    assert(makePreviewFormObject(invalid)->member("CurrentView",{}).asNumber()==1&&invalid.findChild<QTableView*>("access-form-datasheet")->isHidden()&&invalid.close());
 }
 
 void testNativeSavedWindowSize() {
@@ -1245,6 +1317,7 @@ void testFormObjects() {
     testNativeNullControlFormat();
     testNativeFormDatasheetMetadata();
     testNativeReadOnlyFormDatasheet();
+    testNativeReadOnlyComputedDatasheet();
     testNativeSavedWindowSize();
     testNativeDocumentAutoCenter();
     testNativeFormNavigationChrome();
