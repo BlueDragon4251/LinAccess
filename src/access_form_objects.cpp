@@ -3084,11 +3084,51 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         using linaccess::VbaRuntimeError;auto* grid=checkedGrid();const auto key=text(name).toCaseFolded();
-        if(key=="selheight"||key=="selwidth") {
-            const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null selection property");
-            if(linaccess::coerceVbaModuleValue(scalar,"long").asNumber()==0&&grid->selectionModel()){grid->selectionModel()->clearSelection();return;}
+        if(!nativeRectanglePropertyName(key))throw VbaRuntimeError(3251,"Native datasheet property changes unsupported");
+        const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null selection property");
+        const auto number=linaccess::coerceVbaModuleValue(scalar,"long").asNumber();
+        const bool dimension=key=="selheight"||key=="selwidth";
+        if(dimension&&number==0&&grid->selectionModel()){grid->selectionModel()->clearSelection();return;}
+        if(number<1)throw VbaRuntimeError(5,"Invalid datasheet selection position or dimension");
+        // Positive writes use only a proven partial rectangle on the focused
+        // actual sheet. They must not move the active record/cell or commit
+        // a native editor. Header-origin whole-row/column ranges and
+        // initialization from a current cell alone have distinct Access rules.
+        auto* focus=QApplication::focusWidget();
+        if(tabs_->currentWidget()!=page_||!page_->isVisible()||!AccessFormPreview::databaseWindowActive(owner_)||
+           (focus!=grid&&focus!=grid->viewport())||QApplication::activeModalWidget())
+            throw VbaRuntimeError(3251,"Selection change requires the focused native datasheet");
+        for(auto* candidate:grid->viewport()->findChildren<QWidget*>(QString{},Qt::FindDirectChildrenOnly))
+            if(!candidate->isHidden()&&candidate->property("la_cell_index").value<QPersistentModelIndex>().isValid())
+                throw VbaRuntimeError(2501,"Finish the current cell editor before changing the selection");
+        const auto visible=nativeVisibleSheetColumns(*grid);
+        auto rectangle=nativeSheetRectangle(*grid);
+        const int rows=grid->model()->rowCount(),columns=visible.size();
+        if(rectangle.height<1||rectangle.width<1||rectangle.height==rows||rectangle.width==columns)
+            throw VbaRuntimeError(3251,"Only an existing partial rectangular selection can be changed");
+        if(key=="seltop")rectangle.top=number;
+        else if(key=="selleft")rectangle.left=number;
+        else if(key=="selheight")rectangle.height=number;
+        else rectangle.width=number;
+        if(qint64(rectangle.top)+rectangle.height-1>rows||qint64(rectangle.left)+rectangle.width-1>columns)
+            throw VbaRuntimeError(5,"Datasheet selection exceeds current visible bounds");
+        if(rectangle.height==rows||rectangle.width==columns||qint64(rectangle.height)*rectangle.width<2||qint64(rectangle.height)*rectangle.width>1000000)
+            throw VbaRuntimeError(3251,"Resulting selection rectangle unsupported");
+        const QPersistentModelIndex current(grid->currentIndex());const int visual=visible.indexOf(current.column())+1,row=current.row()+1;
+        if(!current.isValid()||row<rectangle.top||row>=qint64(rectangle.top)+rectangle.height||
+           visual<rectangle.left||visual>=qint64(rectangle.left)+rectangle.width)
+            throw VbaRuntimeError(3251,"Selection change would exclude the current cell");
+        QItemSelection selection;
+        for(int col=rectangle.left-1;col<rectangle.left-1+rectangle.width;++col) {
+            const auto first=grid->model()->index(rectangle.top-1,visible[col]),last=grid->model()->index(rectangle.top-2+rectangle.height,visible[col]);
+            if(!first.isValid()||!last.isValid())throw VbaRuntimeError(3251,"Selection has no actual model range");
+            selection.select(first,last);
         }
-        throw VbaRuntimeError(3251,"Arbitrary native datasheet property changes unsupported");
+        // Real Qt selection only: no synthetic properties, no record writer,
+        // and no new active cell (which could invoke form/record validation).
+        QPointer<QTableView> alive(grid);grid->selectionModel()->select(selection,QItemSelectionModel::ClearAndSelect);
+        if(!alive||checkedGrid()!=alive||!current.isValid()||alive->currentIndex()!=current)
+            throw VbaRuntimeError(2501,"Datasheet changed during selection");
     }
 private:
     QSqlDatabase db_;QPointer<QWidget> page_;QPointer<QTabWidget> tabs_;QPointer<QMainWindow> owner_;QVariant generation_;QString name_,kind_;

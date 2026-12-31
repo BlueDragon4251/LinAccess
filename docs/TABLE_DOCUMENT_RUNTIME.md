@@ -393,6 +393,24 @@ An object reference retained while another page is active does not retarget
 to that page, and closing its page invalidates the reference. Name,
 CurrentView and CurrentRecord are supported in this bounded object; it is
 not an implementation of the entire Access Form surface for tables and
-queries. Arbitrary selection setters, one-cell explicit selection versus
-ordinary Qt current-cell presentation, and exact Access 11 hidden-column
-edge semantics are not yet independently verified.
+queries. The following bounded writes now use the same actual grid selection.
+
+Positive SelTop, SelLeft, SelHeight and SelWidth assignments are supported
+for an existing partial rectangle on the focused table or query grid.
+The requested rectangle must remain within the loaded visible fields and
+records and contain the current cell. This changes the real selected
+ranges, not a VBA-only copy, and does not commit an editor or save drafts.
+An actual typed Form reference from Screen.ActiveDatasheet can resize the
+selection in a standard VBA module. The archived Access 2003 property
+references restrict modifying dimensions and positions when row or column
+headers select whole records/fields. Such whole-row/column scopes, the
+empty-selection start and a resulting explicit one-cell selection remain
+unsupported rather than inferring unverified Access behavior.
+
+Native table and reordered editable query tests independently check all
+four positive assignments, actual selected model indexes, visible projected
+fields, rejected out-of-range/whole-header cases, unrelated staged drafts
+and a real active text editor that is not committed by a refused selection
+change. Physical data remains unchanged. Arbitrary setters on form
+datasheets, excluded-current-cell movement, exact Access 11
+hidden-column edge semantics and independent Windows behavior remain open.

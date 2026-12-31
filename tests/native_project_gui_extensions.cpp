@@ -768,10 +768,95 @@ void testActiveNativeDataSheetSelection(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='ActiveSheetSelectionQuery'"));sql.finish();
 }
 
+void testNativeDataSheetRectangleWrites(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    auto database=makeDaoDatabase(db),definition=database->member("CreateTableDef",{VbaValue::string("sheet_rectangle_write_rows")}).object;
+    const auto fields=definition->member("Fields",{}).object;
+    fields->member("Append",{definition->member("CreateField",{VbaValue::string("id"),VbaValue::integer(4)})});
+    for(const auto* name:{"label","note","other","hidden"})fields->member("Append",{definition->member("CreateField",{VbaValue::string(name),VbaValue::integer(10),VbaValue::integer(100)})});
+    auto primary=definition->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;primary->assign("Primary",VbaValue::logical(true));
+    primary->member("Fields",{}).object->member("Append",{primary->member("CreateField",{VbaValue::string("id")})});definition->member("Indexes",{}).object->member("Append",{VbaValue::reference(primary)});
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(definition)});
+    for(int row=1;row<=5;++row){
+        assert(sql.prepare("INSERT INTO sheet_rectangle_write_rows VALUES(?,?,?,?,?)"));sql.addBindValue(row);for(const auto* prefix:{"a","b","c","d"})sql.addBindValue(QString(prefix)+QString::number(row));assert(sql.exec());sql.finish();
+    }
+    sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('query',?,?)");sql.addBindValue("SheetRectangleWriteQuery");
+    sql.addBindValue(QJsonDocument(QJsonObject{{"sql","SELECT note AS [First], label, id, other FROM sheet_rectangle_write_rows ORDER BY id"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
+    NativeStandardModuleHost host(&window,db,[] {});auto app=host.applicationObject(),commands=app->member("DoCmd",{}).object,screen=app->member("Screen",{}).object;auto* tabs=window.findChild<QTabWidget*>();assert(tabs);
+    const auto exercise=[&](QTableView& grid, const QVector<int>& order) {
+        auto* model=grid.model();assert(model&&model->rowCount()==5&&order.size()>=4);
+        QApplication::setActiveWindow(&window);grid.setCurrentIndex(model->index(1,order[1]));grid.setFocus();QApplication::processEvents();assert(grid.hasFocus());
+        auto sheet=screen->member("ActiveDatasheet",{}).object;
+        const auto read=[&](const char* key){return sheet->member(key,{}).asNumber();};
+        const auto write=[&](const char* key,int value){sheet->assign(key,VbaValue::longInteger(value));};
+        auto* selection=grid.selectionModel();QItemSelection rectangle;
+        for(int col=0;col<2;++col)rectangle.select(model->index(0,order[col]),model->index(1,order[col]));
+        selection->select(rectangle,QItemSelectionModel::ClearAndSelect);
+        assert(read("SelTop")==1&&read("SelLeft")==1&&read("SelHeight")==2&&read("SelWidth")==2);
+        const auto exact=[&](int top,int left,int height,int width) {
+            assert(read("SelTop")==top&&read("SelLeft")==left&&read("SelHeight")==height&&read("SelWidth")==width&&read("CurrentRecord")==2&&grid.currentIndex()==model->index(1,order[1]));
+            const auto selected=selection->selectedIndexes();assert(selected.size()==height*width);
+            for(int row=top-1;row<top-1+height;++row)for(int col=left-1;col<left-1+width;++col)assert(selection->isSelected(model->index(row,order[col])));
+        };
+        const std::string source=R"VBA(Sub ResizeActualSheet()
+Dim ds As Form
+Set ds = Screen.ActiveDatasheet
+ds.SelHeight = 3
+If ds.SelHeight <> 3 Or ds.SelWidth <> 2 Then Err.Raise 5
+ds.SelWidth = 3
+End Sub
+)VBA";
+        assert(executeVbaProcedure(source,"ResizeActualSheet",host).status==VbaExecutionStatus::Completed);
+        exact(1,1,3,3);
+        write("SelTop",2);exact(2,1,3,3);
+        write("SelLeft",2);exact(2,2,3,3);
+        const auto failed=[&](const char* key,int value,int expected){int error=0;try{write(key,value);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==expected);};
+        failed("SelTop",5,5);exact(2,2,3,3);
+        failed("SelLeft",order.size(),5);exact(2,2,3,3);
+        failed("SelTop",3,3251);exact(2,2,3,3);
+        failed("SelHeight",-1,5);exact(2,2,3,3);
+        write("SelWidth",0);assert(selection->selectedIndexes().isEmpty()&&read("SelHeight")==0&&read("SelWidth")==0);
+        failed("SelHeight",2,3251);assert(selection->selectedIndexes().isEmpty());
+        selection->select(grid.currentIndex(),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);failed("SelLeft",2,3251);assert(read("SelWidth")==order.size());write("SelHeight",0);
+        selection->select(grid.currentIndex(),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Columns);failed("SelTop",2,3251);assert(read("SelHeight")==5);write("SelWidth",0);
+        // Positive setters do not commit an actual open text cell or
+        // change its draft. The editor must retain its own focus and text.
+        const int physicalId=model->index(1,0).data(Qt::EditRole).toInt();
+        QSqlQuery check(db);assert(check.prepare("SELECT label FROM sheet_rectangle_write_rows WHERE id=?"));check.addBindValue(physicalId);
+        assert(check.exec()&&check.next());const auto original=check.value(0);assert(!check.next());check.finish();
+        assert(model->index(1,order[1]).data(Qt::EditRole)==original);
+        grid.edit(grid.currentIndex());QApplication::processEvents();
+        auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid.isAncestorOf(editor));
+        editor->selectAll();QTest::keyClicks(editor,"only editor draft");
+        failed("SelHeight",2,3251);assert(editor->hasFocus()&&editor->text()=="only editor draft");
+        QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();
+        assert(model->index(1,order[1]).data(Qt::EditRole)==original);
+        assert(check.prepare("SELECT label FROM sheet_rectangle_write_rows WHERE id=?"));check.addBindValue(physicalId);assert(check.exec()&&check.next()&&check.value(0)==original&&!check.next());check.finish();
+        return sheet;
+    };
+    commands->member("OpenTable",{VbaValue::string("sheet_rectangle_write_rows")});
+    auto* table=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>());auto* model=table?qobject_cast<AccessTableModel*>(table->model()):nullptr;assert(model&&model->columnCount()==5);
+    const int draftId=model->record(4).value("id").toInt();
+    assert(model->setData(model->index(4,model->fieldIndex("other")),QString("unrelated draft"),Qt::EditRole));
+    auto sheet=exercise(*table,table->visibleModelColumns());assert(model->isDirty()&&model->record(4).value("other").toString()=="unrelated draft");
+    assert(sql.prepare("SELECT other FROM sheet_rectangle_write_rows WHERE id=?"));sql.addBindValue(draftId);assert(sql.exec()&&sql.next()&&sql.value(0).toString()==QString("c")+QString::number(draftId)&&!sql.next());sql.finish();model->revertAll();
+    commands->member("Close",{VbaValue::integer(0),VbaValue::string("sheet_rectangle_write_rows"),VbaValue::integer(2)});
+    commands->member("OpenQuery",{VbaValue::string("SheetRectangleWriteQuery"),VbaValue::integer(0),VbaValue::integer(1)});
+    auto* view=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>("native-editable-query-view"));auto* queryModel=view?qobject_cast<AccessTableModel*>(view->model()):nullptr;assert(queryModel&&view->isColumnHidden(queryModel->fieldIndex("hidden")));
+    assert(view->visibleModelColumns()==QVector<int>({queryModel->fieldIndex("note"),queryModel->fieldIndex("label"),queryModel->fieldIndex("id"),queryModel->fieldIndex("other")}));
+    auto projected=exercise(*view,view->visibleModelColumns());assert(projected!=sheet&&!queryModel->isDirty());
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("SheetRectangleWriteQuery"),VbaValue::integer(2)});
+    assert(sql.exec("SELECT id,label,note,other,hidden FROM sheet_rectangle_write_rows ORDER BY id"));int row=0;
+    while(sql.next()){++row;assert(sql.value(0).toInt()==row);for(int col=1;col<5;++col)assert(sql.value(col).toString()==QString(QChar('a'+col-1))+QString::number(row));}assert(row==5);sql.finish();
+    assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='SheetRectangleWriteQuery'"));sql.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
     testActiveNativeDataSheetSelection(window,db);
+    testNativeDataSheetRectangleWrites(window,db);
     testNativeRepaintObject(window,db);
     testNativeSetValueDoubleEvaluation(window,db);
     testNativeFormRecordFields(window,db);
