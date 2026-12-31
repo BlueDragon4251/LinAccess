@@ -806,6 +806,27 @@ End Sub
     auto windowRoundtrip=nativeFormOptions(v7,true);
     assert(!windowRoundtrip.controlBox&&!windowRoundtrip.closeButton&&windowRoundtrip.minMaxButtons==1&&!windowRoundtrip.autoCenter&&windowRoundtrip.definition()==v7);
     windowRoundtrip.controlBox=true;windowRoundtrip.closeButton=true;windowRoundtrip.minMaxButtons=3;assert(windowRoundtrip.definition()==v2);
+
+    for(const auto& previous:{v2,v3,v4,v5,v6,v7}) {
+        auto oldPolicy=nativeFormOptions(previous,true);assert(oldPolicy.allowFilters);
+        const auto oldProperties=nativeFormOptionProperties(oldPolicy);
+        oldPolicy.allowFilters=false;
+        const auto v8=oldPolicy.definition();assert(v8.value("version")==8&&v8.size()==16&&v8.value("allow_filters")==QJsonValue(false));
+        auto reloaded=nativeFormOptions(v8,true);assert(!reloaded.allowFilters&&reloaded.definition()==v8);
+        assert(nativeFormOptionProperties(reloaded).last()=="    AllowFilters =0");
+        reloaded.allowFilters=true;assert(reloaded.definition()==previous&&nativeFormOptionProperties(reloaded)==oldProperties);
+        for(const auto bad:{QJsonValue(true),QJsonValue(0),QJsonValue(QString("false"))}) {
+            auto malformed=v8;malformed.insert("allow_filters",bad);int reason=0;
+            try{(void)nativeFormOptions(malformed,true);}catch(const VbaRuntimeError& error){reason=error.number;}assert(reason==5);
+        }
+    }
+    auto disabledFilters=fromV1;disabledFilters.allowFilters=false;
+    const auto filterPacket=nativeStoredForm("Authored user filter policy",{{"table","NavRows"},{"fields",QJsonArray{"ID","Label"}},{"form_options",disabledFilters.definition()}},db);
+    AccessFormPreview filtered(filterPacket.name,filterPacket.layout,filterPacket.code,db);
+    auto filterRoot=makePreviewFormObject(filtered);
+    assert(!filterRoot->member("AllowFilters",{}).truthy()&&!filtered.findChild<QLineEdit*>("access-filter")->isEnabled());
+    filterRoot->assign("Filter",VbaValue::string("ID=2"));filterRoot->assign("FilterOn",VbaValue::logical(true));
+    assert(filterRoot->item("Label").asText()=="second"&&!filtered.findChild<QLineEdit*>("access-filter")->isEnabled()&&filtered.close());
     auto centeredWindow=combinedRoundtrip;centeredWindow.autoCenter=true;centeredWindow.closeButton=false;
     const auto combinedWindow=nativeFormOptions(centeredWindow.definition(),true);
     assert(combinedWindow.autoCenter&&!combinedWindow.closeButton&&!combinedWindow.recordSelectors&&combinedWindow.recordsetType==2);

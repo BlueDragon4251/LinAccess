@@ -176,3 +176,12 @@ distinction; it is not an access-control permission.
 Reference: https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223293(v=office.11).
 The native editor and actual applied rowset are checked together; full Access
 filter-menu, filter events, and native design authoring remain separate.
+
+Native form design can also save AllowFilters=False. The custom setting uses
+canonical form-options version 8 with the existing window/navigation settings
+and one explicit false Boolean. Versions 1–7 retain the default True, and
+restoring True serializes the same previous canonical version rather than
+upgrading untouched forms. Older LinAccess builds do not understand metadata
+version 8; use the corresponding newer build for forms saved with this option.
+The actual designer checkbox, restoring defaults, saved layout and reopened
+native form are exercised; the existing VBA filter path remains available.

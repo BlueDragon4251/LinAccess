@@ -300,7 +300,7 @@ std::optional<QJsonObject> editSourceView(QWidget* owner,const QJsonObject& prio
 }
 std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& prior,bool writable,bool writableQuery,bool fullQueryWrites,bool completeProjection,const std::function<void(const linaccess::NativeFormOptions&)>& validate) {
     const auto initial=linaccess::nativeFormOptions(prior.isEmpty()?QJsonValue(QJsonValue::Undefined):QJsonValue(prior),writable);
-    QDialog dialog(owner);dialog.setObjectName("native-form-options-dialog");dialog.setWindowTitle("Formular: Dateneingabe, Bearbeitung und Navigation");dialog.resize(540,493);
+    QDialog dialog(owner);dialog.setObjectName("native-form-options-dialog");dialog.setWindowTitle("Formular: Dateneingabe, Bearbeitung und Navigation");dialog.resize(540,523);
     auto* layout=new QVBoxLayout(&dialog);auto* help=new QLabel("Diese Einstellungen gelten beim Öffnen des Formulars. Sie sind keine Datenbank-Zugriffsrechte: VBA kann Felder bearbeiten und OpenForm kann den Eingabemodus überschreiben. Eine geprüfte Einzeltabellen-Abfrage erlaubt ausdrücklich vorhandene Datensätze zu ändern, aber keine neuen oder gelöschten Datensätze.",&dialog);help->setWordWrap(true);layout->addWidget(help);
     const auto checkbox=[&](const QString& name,const QString& label,bool checked) {
         auto* box=new QCheckBox(label,&dialog);box->setObjectName(name);box->setChecked(checked);layout->addWidget(box);return box;
@@ -316,6 +316,7 @@ std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& pri
     auto* preview=checkbox("native-form-option-key-preview","Tastaturereignisse zuerst an das Formular senden",initial.keyPreview);
     auto* cycle=new QComboBox(&dialog);cycle->setObjectName("native-form-option-cycle");cycle->addItems({"Tab-Wechsel: Alle Datensätze","Tab-Wechsel: Aktueller Datensatz"});cycle->setCurrentIndex(initial.cycle);layout->addWidget(cycle);
     auto* navigation=checkbox("native-form-option-navigation-buttons","Datensatznavigation anzeigen (NavigationButtons)",initial.navigationButtons);
+    auto* allowFilters=checkbox("native-form-option-allow-filters","Benutzerfilter erlauben (AllowFilters)",initial.allowFilters);
     auto* marker=checkbox("native-form-option-record-selectors","Datensatzmarkierer anzeigen (RecordSelectors)",initial.recordSelectors);
     auto* center=checkbox("native-form-option-auto-center","Fenster beim Öffnen zentrieren (AutoCenter)",initial.autoCenter);
     auto* windowRow=new QHBoxLayout();
@@ -330,9 +331,9 @@ std::optional<QJsonObject> editFormOptions(QWidget* owner,const QJsonObject& pri
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel|QDialogButtonBox::RestoreDefaults,&dialog);buttons->setObjectName("native-form-options-buttons");layout->addWidget(buttons);
     std::optional<QJsonObject> result;
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    QObject::connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[&] {edits->setChecked(writable);additions->setChecked(writable);deletions->setChecked(writable);entry->setChecked(false);preview->setChecked(false);snapshot->setChecked(false);cycle->setCurrentIndex(0);navigation->setChecked(true);marker->setChecked(true);center->setChecked(false);controlBox->setChecked(true);closeButton->setChecked(true);minMax->setCurrentIndex(3);scroll->setCurrentIndex(3);status->clear();});
+    QObject::connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[&] {edits->setChecked(writable);additions->setChecked(writable);deletions->setChecked(writable);entry->setChecked(false);preview->setChecked(false);snapshot->setChecked(false);cycle->setCurrentIndex(0);navigation->setChecked(true);allowFilters->setChecked(true);marker->setChecked(true);center->setChecked(false);controlBox->setChecked(true);closeButton->setChecked(true);minMax->setCurrentIndex(3);scroll->setCurrentIndex(3);status->clear();});
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {try {
-        const linaccess::NativeFormOptions candidate{edits->isChecked(),additions->isChecked(),deletions->isChecked(),entry->isChecked(),preview->isChecked(),cycle->currentIndex(),snapshot->isChecked()?2:0,navigation->isChecked(),scroll->currentIndex(),marker->isChecked(),center->isChecked(),controlBox->isChecked(),closeButton->isChecked(),minMax->currentIndex()};validate(candidate);
+        const linaccess::NativeFormOptions candidate{edits->isChecked(),additions->isChecked(),deletions->isChecked(),entry->isChecked(),preview->isChecked(),cycle->currentIndex(),snapshot->isChecked()?2:0,navigation->isChecked(),scroll->currentIndex(),marker->isChecked(),center->isChecked(),controlBox->isChecked(),closeButton->isChecked(),minMax->currentIndex(),allowFilters->isChecked()};validate(candidate);
         const auto defaults=linaccess::nativeFormOptions(QJsonValue(QJsonValue::Undefined),writable);
         result=candidate.definition()==defaults.definition()?QJsonObject{}:candidate.definition();dialog.accept();
     }catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));}});

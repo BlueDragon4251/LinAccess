@@ -330,13 +330,14 @@ End Sub
         QTimer::singleShot(0,designer,[&] {
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-form-options-dialog");
             auto* center=dialog->findChild<QCheckBox*>("native-form-option-auto-center");assert(center&&!center->isChecked());
+            auto* filters=dialog->findChild<QCheckBox*>("native-form-option-allow-filters");assert(filters&&filters->isChecked());
             auto* box=dialog->findChild<QCheckBox*>("native-form-option-control-box");auto* close=dialog->findChild<QCheckBox*>("native-form-option-close-button");
             auto* minmax=dialog->findChild<QComboBox*>("native-form-option-min-max-buttons");
             assert(box&&box->isChecked()&&close&&close->isChecked()&&minmax&&minmax->currentIndex()==3);
-            center->setChecked(true);box->setChecked(false);close->setChecked(false);minmax->setCurrentIndex(1);
+            center->setChecked(true);box->setChecked(false);close->setChecked(false);minmax->setCurrentIndex(1);filters->setChecked(false);
             dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::RestoreDefaults)->click();
-            assert(!center->isChecked()&&box->isChecked()&&close->isChecked()&&minmax->currentIndex()==3);
-            center->setChecked(true);box->setChecked(false);close->setChecked(false);minmax->setCurrentIndex(1);
+            assert(!center->isChecked()&&box->isChecked()&&close->isChecked()&&minmax->currentIndex()==3&&filters->isChecked());
+            center->setChecked(true);box->setChecked(false);close->setChecked(false);minmax->setCurrentIndex(1);filters->setChecked(false);
             dialog->findChild<QCheckBox*>("native-form-option-key-preview")->setChecked(true);
             dialog->findChild<QComboBox*>("native-form-option-cycle")->setCurrentIndex(1);
             dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
@@ -346,7 +347,7 @@ End Sub
     });create->trigger();
     const auto stored=loadNativeStoredForm(db,"Native key delete probe");assert(stored);
     const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored->layout));
-    assert(parsed.keyPreview && parsed.cycle==1 && parsed.autoCenter && !parsed.controlBox && !parsed.closeButton && parsed.minMaxButtons==1 && parsed.events.value("ondelete")=="[Event Procedure]" && parsed.events.value("beforedelconfirm")=="[Event Procedure]" && parsed.events.value("afterdelconfirm")=="[Event Procedure]");
+    assert(parsed.keyPreview && parsed.cycle==1 && parsed.autoCenter && !parsed.allowFilters && !parsed.controlBox && !parsed.closeButton && parsed.minMaxButtons==1 && parsed.events.value("ondelete")=="[Event Procedure]" && parsed.events.value("beforedelconfirm")=="[Event Procedure]" && parsed.events.value("afterdelconfirm")=="[Event Procedure]");
     // Reject macro bindings before any record command is allowed.
     int error=0;try {(void)nativeStoredForm("Wrong Binding",{{"table","native_key_delete_probe"},{"events",QJsonObject{{"OnDelete","SomeMacro"}}}},db);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
     {
@@ -357,7 +358,8 @@ End Sub
     for(int reopen=0;reopen<2;++reopen) {
         QPointer<AccessFormPreview> form=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db);assert(form && form->hasDataSource());
         auto root=makePreviewFormObject(*form);auto* field=form->findChild<QLineEdit*>("access-control-v");auto* selector=form->findChild<QComboBox*>("access-record-selector");
-        assert(field && selector && root->member("KeyPreview",{}).truthy() && root->member("Cycle",{}).asNumber()==1 && root->member("AutoCenter",{}).truthy());
+        assert(field && selector && root->member("KeyPreview",{}).truthy() && root->member("Cycle",{}).asNumber()==1 && root->member("AutoCenter",{}).truthy()&&!root->member("AllowFilters",{}).truthy());
+        assert(!form->findChild<QLineEdit*>("access-filter")->isEnabled()&&!form->findChild<QCheckBox*>("access-filter-on")->isEnabled());
         assert(!root->member("ControlBox",{}).truthy()&&!root->member("CloseButton",{}).truthy()&&root->member("MinMaxButtons",{}).asNumber()==1);
         assert(!form->windowFlags().testFlag(Qt::WindowSystemMenuHint)&&!form->windowFlags().testFlag(Qt::WindowCloseButtonHint)&&!form->windowFlags().testFlag(Qt::WindowMinimizeButtonHint));
         assert(sql.exec("DELETE FROM native_key_delete_trace"));
