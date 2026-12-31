@@ -60,7 +60,7 @@ using VbaEnumAliases=std::unordered_set<std::string>;
 VbaEnumAliases nativeVbaEnumTypeNames(std::string_view module,bool publicOnly=false);
 std::string vbaModuleBindingKey(std::string_view module,const VbaEnumAliases& aliases);
 std::shared_ptr<VbaModuleState> createVbaModuleState(std::string_view module,const VbaEnumAliases* aliases=nullptr);
-struct VbaOpenFormArguments { std::string name,where; std::optional<std::string> openArgs; int windowMode{}; int dataMode{-1}; };
+struct VbaOpenFormArguments { std::string name,where; std::optional<std::string> openArgs; int windowMode{}; int dataMode{-1}; int view{}; };
 struct VbaInputBoxArguments {
     std::string prompt;
     std::optional<std::string> title;

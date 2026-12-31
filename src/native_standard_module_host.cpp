@@ -79,6 +79,9 @@ std::shared_ptr<VbaObject> NativeStandardModuleHost::currentDatabase(){check();r
 std::shared_ptr<VbaObject> NativeStandardModuleHost::databaseEngine(){check();return makeDaoEngine(db_);}
 VbaValue NativeStandardModuleHost::domainAggregate(std::string_view function,const std::vector<VbaValue>& args){check();return nativeDomainValue(db_,args,function);}
 void NativeStandardModuleHost::executeSql(std::string_view sql){currentDatabase()->member("Execute",{VbaValue::string(std::string(sql))});}
+void NativeStandardModuleHost::openFormArguments(const std::vector<VbaValue>& args) {
+    (void)applicationObject()->member("DoCmd",{}).object->member("OpenForm",args);
+}
 VbaEnumAliases NativeStandardModuleHost::projectEnumAliases() {check();return projectVbaEnumAliases(db_);}
 std::shared_ptr<VbaModuleState> NativeStandardModuleHost::moduleState(std::string_view source) {check();return isVbaClassModule(source) ? VbaHost::moduleState(source) : standardVbaModuleState(db_,source);}
 std::vector<std::shared_ptr<VbaModuleState>> NativeStandardModuleHost::globalModuleStates(){check();return publicVbaModuleStates(db_);}
@@ -270,7 +273,7 @@ public:
         }
         if(key=="openform" || key=="openreport") {
             if(QApplication::activeModalWidget()) throw VbaRuntimeError(2046,"Document opening is blocked by a modal editor");
-            if(key=="openform") {const auto request=nativeFormOpenArguments(values);openNativeProjectDocument(db_,owner_,AccessDocumentKind::Form,QString::fromStdString(request.name),QString::fromStdString(request.where),request.openArgs ? std::optional<QString>(QString::fromStdString(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode,false,request.namedFilter);}
+            if(key=="openform") {const auto request=nativeFormOpenArguments(values);openNativeProjectDocument(db_,owner_,AccessDocumentKind::Form,QString::fromStdString(request.name),QString::fromStdString(request.where),request.openArgs ? std::optional<QString>(QString::fromStdString(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode,false,request.namedFilter,request.view);}
             else {const auto request=nativeReportOpenArguments(values);openNativeProjectDocument(db_,owner_,AccessDocumentKind::Report,request.name,request.where,request.openArgs,request.windowMode,-1,request.print,request.namedFilter);}
             host.check();return VbaValue::empty();
         }

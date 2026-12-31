@@ -2130,7 +2130,8 @@ VbaOpenFormArguments parseVbaOpenFormArguments(const std::vector<VbaValue>& args
         const auto number=args[1].asNumber(); const auto low=std::floor(number); const auto fraction=number-low;
         const auto view=fraction<0.5 ? low : fraction>0.5 ? low+1 : std::fmod(std::abs(low),2)==0 ? low : low+1;
         if (!std::isfinite(view) || view < -2147483648.0 || view > 2147483647.0) throw VbaRuntimeError(6,"OpenForm view overflow");
-        if (view!=0) throw VbaRuntimeError(3251,"OpenForm view is unsupported");
+        if (view!=0 && view!=3) throw VbaRuntimeError(3251,"OpenForm view is unsupported");
+        result.view=static_cast<int>(view);
     }
     if (args.size()>2) {
         if (args[2].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Invalid Null filter name");
@@ -2158,6 +2159,7 @@ VbaOpenFormArguments parseVbaOpenFormArguments(const std::vector<VbaValue>& args
 }
 void VbaHost::openFormArguments(const std::vector<VbaValue>& args) {
     const auto request=parseVbaOpenFormArguments(args);
+    if(request.view!=0) throw VbaRuntimeError(3251,"Host does not support OpenForm datasheet view");
     if(request.dataMode!=-1) throw VbaRuntimeError(3251,"Host does not support OpenForm data modes");
     if(request.windowMode!=0) throw VbaRuntimeError(3251,"Host does not support OpenForm window modes");
     if(request.openArgs) throw VbaRuntimeError(3251,"Host does not support OpenArgs");

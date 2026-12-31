@@ -3152,7 +3152,7 @@ public:
         if (key=="openform") {
             std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}
             const auto request=linaccess::nativeFormOpenArguments(values);
-            preview.openOtherForm(text(request.name),text(request.where),request.openArgs ? std::optional<QString>(text(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode,request.namedFilter); return {};
+            preview.openOtherForm(text(request.name),text(request.where),request.openArgs ? std::optional<QString>(text(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode,request.namedFilter,request.view); return {};
         }
         if (key!="close") throw linaccess::VbaRuntimeError(438,"DoCmd member unsupported");
         if (args.size()>3) throw linaccess::VbaRuntimeError(450,"Unexpected Close arguments");

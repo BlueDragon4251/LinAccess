@@ -674,12 +674,12 @@ int columnIndex(QString source,const QStringList& columns);
 // membership. A form that does not qualify keeps the original row cap.
 std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,
-    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool totalsSource,bool editableExisting=false,const QSet<QString>& generatedFields={},bool allowNaturalOrder=false) {
+    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool totalsSource,bool editableExisting=false,const QSet<QString>& generatedFields={},bool allowNaturalOrder=false,int effectiveView=-1) {
     // Access Snapshot is inherently read-only, even when the form's
     // individual Allow* properties remain True. Do not equate lack of a
     // native writable-query adapter with an Access Snapshot.
     const bool readOnly=totalsSource||layout.recordsetType==2||(!layout.allowEdits&&!layout.allowAdditions&&!layout.allowDeletions);
-    if(layout.kind!=linaccess::AccessDocumentKind::Form||layout.defaultView!=2||(!readOnly&&!editableExisting)||
+    if(layout.kind!=linaccess::AccessDocumentKind::Form||(effectiveView<0?layout.defaultView:effectiveView)!=2||(!readOnly&&!editableExisting)||
        layout.dataEntry||layout.timerInterval>0||!layout.events.isEmpty()||hasSubforms||
        (layout.datasheetGridlinesBehavior&&*layout.datasheetGridlinesBehavior!=0&&*layout.datasheetGridlinesBehavior!=3)) return {};
     struct Ordered {int order,index;bool hidden;FormDatasheetModel::Column column;};
@@ -1694,7 +1694,7 @@ class PreviewVbaHost final : public linaccess::VbaHost {
 public:
     std::shared_ptr<linaccess::VbaObject> errorObject() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA document environment is closed");return linaccess::projectVbaErrorObject(preview_.db_);}
     std::shared_ptr<linaccess::VbaRandomState> randomState() override {if(preview_.closed_ || preview_.openCancelled_ || preview_.db_.databaseName()!=observationDatabase_) throw linaccess::VbaRuntimeError(3420,"VBA document environment is closed");return linaccess::projectVbaRandomState(preview_.db_);}
-    static void openProjectDocument(QSqlDatabase,QWidget*,linaccess::AccessDocumentKind,const QString&,const QString&,std::optional<QString>,int,int,QPointer<AccessFormPreview> caller={},bool printReport=false,const QString& namedDocumentFilter={});
+    static void openProjectDocument(QSqlDatabase,QWidget*,linaccess::AccessDocumentKind,const QString&,const QString&,std::optional<QString>,int,int,QPointer<AccessFormPreview> caller={},bool printReport=false,const QString& namedDocumentFilter={},int requestedFormView=-1);
     explicit PreviewVbaHost(AccessFormPreview& preview) : preview_(preview),observationDatabase_(preview.db_.databaseName()),
         observationConnection_(preview.db_.connectionName()),beganLive_(!preview.closed_&&!preview.openCancelled_) {
         for(auto* ancestor=preview.parentWidget();ancestor;ancestor=ancestor->parentWidget())
@@ -2268,7 +2268,7 @@ public:
     }
     void openFormArguments(const std::vector<linaccess::VbaValue>& args) override {
         const auto request=linaccess::nativeFormOpenArguments(args);
-        preview_.openOtherForm(QString::fromStdString(request.name),QString::fromStdString(request.where),request.openArgs ? std::optional<QString>(QString::fromStdString(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode,request.namedFilter);
+        preview_.openOtherForm(QString::fromStdString(request.name),QString::fromStdString(request.where),request.openArgs ? std::optional<QString>(QString::fromStdString(*request.openArgs)) : std::nullopt,request.windowMode,request.dataMode,request.namedFilter,request.view);
     }
     void openForm(std::string_view name) override {
         preview_.openOtherForm(QString::fromUtf8(name.data(), name.size()));
@@ -2439,12 +2439,16 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
 
 AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                                      const QByteArray& vbaSource, QSqlDatabase database,
-                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard,std::optional<linaccess::NativeLinkedSubform> linkedSubform,QString namedDocumentFilter)
+                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard,std::optional<linaccess::NativeLinkedSubform> linkedSubform,QString namedDocumentFilter,int requestedFormView)
     : QDialog(parent), formName_(std::move(formName)),openArgs_(std::move(openArgs)),
       vba_(linaccess::decodeVbaSource(vbaSource)),
       layout_(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source))),
       db_(std::move(database)),recordParameters_(std::move(recordParameters)),linkedSubform_(std::move(linkedSubform)),reportManualParameters_(bool(reportParameterPromptGuard)) {
     linaccess::VbaExecutionScope executionScope;
+    if(requestedFormView!=-1&&(layout_.kind!=linaccess::AccessDocumentKind::Form||embedded||(requestedFormView!=0&&requestedFormView!=3)))
+        throw linaccess::VbaRuntimeError(3251,"Unsupported runtime form opening view");
+    openingFormView_=requestedFormView<0?layout_.defaultView:requestedFormView==3?2:0;
+    explicitDatasheetView_=requestedFormView==3;
     if (!recordSourceOverride) (void)linaccess::recoverReportGroupMetadata(layout_,db_,formName_,source);
     if (recordSourceOverride) layout_.recordSource=std::move(*recordSourceOverride);
     if(linkedSubform_) {
@@ -2479,7 +2483,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     if(linkedSubform_) {layout_.allowEdits=linkedSubform_->editExisting;layout_.allowAdditions=false;layout_.allowDeletions=false;layout_.dataEntry=false;}
     if(!linkedSubform_&&!recordSourceOverride&&!recordParameters_&&whereCondition.trimmed().isEmpty()&&
        namedDocumentFilter.trimmed().isEmpty()&&dataMode!=0&&!layout_.nativeQueryUpdateOnly&&
-       layout_.kind==linaccess::AccessDocumentKind::Form&&layout_.defaultView==2&&layout_.recordsetType==0&&
+       layout_.kind==linaccess::AccessDocumentKind::Form&&(layout_.defaultView==2||openingFormView_==2)&&layout_.recordsetType==0&&
        (layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)&&
        !layout_.dataEntry&&!layout_.filterOnLoad&&!layout_.orderByOnLoad&&vbaSource.trimmed().isEmpty()&&
        layout_.recordSource.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) {
@@ -2488,7 +2492,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             if(partialDatasheetProjection(db_,proof)) {
                 const auto types=linaccess::sqliteColumnTypes(db_,proof.table);
                 const auto generated=linaccess::generatedAccessColumns(db_,proof.table);
-                if(formDatasheetColumns(layout_,proof.visibleFields,types,{},false,false,true,generated,true)) {
+                if(formDatasheetColumns(layout_,proof.visibleFields,types,{},false,false,true,generated,true,2)) {
                     partialDatasheetQuery_=true;
                     layout_.nativeQueryUpdateOnly=true;
                 }
@@ -2654,7 +2658,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         marker->setAccessibleName("Aktuellen Datensatz markieren");marker->setFixedWidth(24);
         marker->setFocusPolicy(Qt::ClickFocus);marker->installEventFilter(this);
         body->addWidget(marker,0,Qt::AlignTop);body->addWidget(scroll,1);
-        if(layout_.defaultView==2) {
+        if(openingFormView_==2) {
             auto* grid=new QTableView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
             auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
             datasheetModel->editCell=[this](int row,const FormDatasheetModel::Column& column,const QVariant& value) {
@@ -2749,12 +2753,17 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         });
     }
     if (!queryViewsReady) {
+        if(explicitDatasheetView_) throw linaccess::VbaRuntimeError(3251,"Requested Datasheet view source is unavailable");
         status_->setText("Abfrageansichten werden noch verwendet; andere Ansichten schließen und Formular erneut öffnen.");
         canvas->setEnabled(false); save->setEnabled(false); return;
     }
     const bool report = layout_.kind==linaccess::AccessDocumentKind::Report;
     if (!report) {
         loadRecords();
+        // An explicitly requested unsupported datasheet must not silently
+        // open a normal form or execute its Open event in the wrong view.
+        if(explicitDatasheetView_&&!property("la_form_datasheet_active").toBool())
+            throw linaccess::VbaRuntimeError(dataSourceAvailable_?3251:(dataSourceErrorNumber_?dataSourceErrorNumber_:3251),"Requested Datasheet view is unavailable");
         if((pendingNamedFilter_ || recordParameters_) && !dataSourceAvailable_)
             throw linaccess::VbaRuntimeError(dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146,"Opening form source unavailable");
         verifyPendingNamedFilter();
@@ -4054,7 +4063,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     if((!editableTable&&draftPending)||(editableTable&&!newSelected&&!layout_.allowEdits&&draftPending)){fallback();return;}
     QSet<QString> generated;
     if(editableTable)try {generated=protectedFormFields();}catch(const linaccess::VbaRuntimeError&){fallback();return;}
-    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated,partialDatasheetQuery_);
+    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_)){fallback();return;}
     const auto& columns=*projection;
     int draftRow=-1;QVariantList draft;QSet<int> rawFields;
@@ -4258,7 +4267,7 @@ void AccessFormPreview::loadRecords() {
             if(recordParameters_ && directTable_ && !layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
             if (!directTable_ && !layout_.nativeQueryUpdateOnly) {
                 auto plan=linkedSubform_ && !linkedSubform_->querySource.isEmpty()?linaccess::compileAccessQuery(linkedSubform_->querySource):controlSourcePlan(db_,source);const auto loadedSource=plan.source;
-                const auto totalsSource=layout_.kind==linaccess::AccessDocumentKind::Form&&layout_.defaultView==2&&!linkedSubform_ ? linaccess::readOnlyTotalsFormSource(db_,loadedSource):std::nullopt;
+                const auto totalsSource=layout_.kind==linaccess::AccessDocumentKind::Form&&openingFormView_==2&&!linkedSubform_ ? linaccess::readOnlyTotalsFormSource(db_,loadedSource):std::nullopt;
                 if(recordParameters_ && plan.source!=recordParameters_->source) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
                 if(linkedSubform_) {
                     const auto& link=*linkedSubform_;
@@ -4318,7 +4327,7 @@ void AccessFormPreview::loadRecords() {
                 // without requesting or inventing additional rows.
                 bool completeDatasheet=false;
                 if(result.rows.size()>10000 && findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)) {
-                    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_);
+                    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,false,{},explicitDatasheetView_,openingFormView_);
                     if(projection&&formDatasheetValuesSupported(*projection,result.rows))try {
                         if(layout_.datasheetGridlinesColor)(void)resolveOleColor(*layout_.datasheetGridlinesColor);
                         completeDatasheet=true;
@@ -6621,15 +6630,15 @@ void AccessFormPreview::closeOtherDocument(int type,const std::optional<QString>
     if(!target->close())throw linaccess::VbaRuntimeError(2501,"Close action cancelled");
 }
 
-void AccessFormPreview::openOtherForm(const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,const QString& namedDocumentFilter) {
-    openOtherDocument(linaccess::AccessDocumentKind::Form,name,where,std::move(openArgs),windowMode,dataMode,false,namedDocumentFilter);
+void AccessFormPreview::openOtherForm(const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,const QString& namedDocumentFilter,int requestedFormView) {
+    openOtherDocument(linaccess::AccessDocumentKind::Form,name,where,std::move(openArgs),windowMode,dataMode,false,namedDocumentFilter,requestedFormView);
 }
 
-void AccessFormPreview::openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport,const QString& namedDocumentFilter) {
-    PreviewVbaHost::openProjectDocument(db_,parentWidget(),kind,name,where,std::move(openArgs),windowMode,dataMode,this,printReport,namedDocumentFilter);
+void AccessFormPreview::openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport,const QString& namedDocumentFilter,int requestedFormView) {
+    PreviewVbaHost::openProjectDocument(db_,parentWidget(),kind,name,where,std::move(openArgs),windowMode,dataMode,this,printReport,namedDocumentFilter,requestedFormView);
 }
 
-void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectWindow,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,QPointer<AccessFormPreview> caller,bool printReport,const QString& namedDocumentFilter) {
+void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectWindow,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,QPointer<AccessFormPreview> caller,bool printReport,const QString& namedDocumentFilter,int requestedFormView) {
     enterNativeUiExecution();const auto unwind=qScopeGuard([] {leaveNativeUiExecution();});
     if(!database.isOpen()) throw linaccess::VbaRuntimeError(3420,"Document project is closed");
     if(windowMode<0 || windowMode>3) throw linaccess::VbaRuntimeError(3251,"Native window mode is not implemented");
@@ -6639,6 +6648,7 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
     if(printReport && QApplication::activeModalWidget() && QApplication::activeModalWidget()!=caller.data())
         throw linaccess::VbaRuntimeError(2046,"Report output blocked by a modal window");
     if(report && dataMode!=-1) throw linaccess::VbaRuntimeError(3251,"DataMode requires a form");
+    if(requestedFormView!=-1&&(report||(requestedFormView!=0&&requestedFormView!=3)))throw linaccess::VbaRuntimeError(3251,"Unsupported runtime form opening view");
     if ((caller && caller->closing_) || closingProjects().contains(projectKey(database))) throw linaccess::VbaRuntimeError(2501,"Project is closing");
     QPointer<AccessFormPreview> existing;
     for (auto* widget:QApplication::topLevelWidgets()) {
@@ -6651,6 +6661,8 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
         existing=document;
     }
     if (existing) {
+        if(requestedFormView!=-1 && existing->property("la_form_datasheet_active").toBool()!=(requestedFormView==3))
+            throw linaccess::VbaRuntimeError(3251,"Changing the view of a live form is not implemented");
         if(!namedDocumentFilter.trimmed().isEmpty()) throw linaccess::VbaRuntimeError(3251,"Close the existing document before applying a caller-named selection");
         if(printReport) throw linaccess::VbaRuntimeError(3251,"Close the existing report preview before normal output");
         if(existing->closing_) throw linaccess::VbaRuntimeError(2501,"Document is closing");
@@ -6691,7 +6703,7 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
     QWidget* projectOwner=nullptr;
     for (auto* ancestor=projectWindow;ancestor;ancestor=ancestor->parentWidget())
         if (qobject_cast<QMainWindow*>(ancestor)) { projectOwner=ancestor; break; }
-    auto nested=std::make_unique<AccessFormPreview>(canonical,form,code,database,projectOwner,false,where,std::move(openArgs),windowMode,dataMode,std::move(sourceOverride),std::nullopt,std::function<void()>{},std::nullopt,namedDocumentFilter);
+    auto nested=std::make_unique<AccessFormPreview>(canonical,form,code,database,projectOwner,false,where,std::move(openArgs),windowMode,dataMode,std::move(sourceOverride),std::nullopt,std::function<void()>{},std::nullopt,namedDocumentFilter,requestedFormView);
     const auto validate=[&] {
         if(caller) caller->setProperty("la_document_source_error",nested->dataSourceErrorNumber_);else if(projectOwner) projectOwner->setProperty("la_document_source_error",nested->dataSourceErrorNumber_);
         // An invalid explicit WhereCondition can cause derivative initialization
@@ -6731,8 +6743,8 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
     if(windowMode==3) waitForNativeDialog(document);
 }
 
-void openNativeProjectDocument(QSqlDatabase database,QWidget* owner,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport,const QString& namedDocumentFilter) {
-    PreviewVbaHost::openProjectDocument(std::move(database),owner,kind,name,where,std::move(openArgs),windowMode,dataMode,{},printReport,namedDocumentFilter);
+void openNativeProjectDocument(QSqlDatabase database,QWidget* owner,linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,bool printReport,const QString& namedDocumentFilter,int requestedFormView) {
+    PreviewVbaHost::openProjectDocument(std::move(database),owner,kind,name,where,std::move(openArgs),windowMode,dataMode,{},printReport,namedDocumentFilter,requestedFormView);
 }
 
 void AccessFormPreview::rememberControlEdit(QObject* watched) {

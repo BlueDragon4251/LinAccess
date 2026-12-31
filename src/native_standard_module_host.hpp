@@ -44,6 +44,7 @@ public:
     std::shared_ptr<VbaObject> applicationObject() override;
     VbaValue domainAggregate(std::string_view,const std::vector<VbaValue>&) override;
     void executeSql(std::string_view) override;
+    void openFormArguments(const std::vector<VbaValue>&) override;
     std::shared_ptr<VbaModuleState> moduleState(std::string_view) override;
     std::vector<std::shared_ptr<VbaModuleState>> globalModuleStates() override;
     std::optional<std::string> moduleForProcedure(std::string_view) override;

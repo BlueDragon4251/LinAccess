@@ -528,6 +528,84 @@ void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db) {
     const auto queryName=QString("Native authored query datasheet");
     sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('form',?,?)");sql.addBindValue(queryName);sql.addBindValue(QString::fromUtf8(QJsonDocument(qdefinition).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
     check(queryName,"query",true);check(queryName,"reopened",true);
+    // The navigator chooses saved DefaultView; VBA OpenForm has its own
+    // documented view argument, including omitted acNormal.
+    linaccess::NativeStandardModuleHost host(&window,db,[]{});
+    const auto commands=host.applicationObject()->member("DoCmd",{}).object;
+    const auto current=[&] {
+        QPointer<AccessFormPreview> result;
+        for(const auto& form:AccessFormPreview::projectDocuments(db))
+            if(form&&form->documentName()==name){assert(!result);result=form;}
+        assert(result);return result;
+    };
+    const auto close=[&] {commands->member("Close",{VbaValue::integer(2),VbaValue::string(name.toStdString()),VbaValue::integer(2)});disposeStoredFormEvents();assert(!AccessFormPreview::projectObjectLoaded(db,AccessDocumentKind::Form,name));};
+    const auto normal=executeVbaProcedure("Sub OpenNormal()\nDoCmd.OpenForm \"Native authored datasheet\"\nEnd Sub","OpenNormal",host);
+    assert(normal.status==VbaExecutionStatus::Completed);
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);
+        assert(root->member("DefaultView",{}).asNumber()==2&&root->member("CurrentView",{}).asNumber()==1&&!form->findChild<QTableView*>("access-form-datasheet"));
+        // Live view switching is a separate, not yet implemented command.
+        int error=0;try{commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==3251&&current()==form&&root->member("CurrentView",{}).asNumber()==1);
+    }
+    close();
+    const auto sheet=executeVbaProcedure("Sub OpenSheet()\nDoCmd.OpenForm \"Native authored datasheet\", acFormDS\nEnd Sub","OpenSheet",host);
+    assert(sheet.status==VbaExecutionStatus::Completed);
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);
+        assert(root->member("DefaultView",{}).asNumber()==2&&root->member("CurrentView",{}).asNumber()==2);
+        auto* grid=form->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        auto* model=grid->model();grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();
+        assert(model->setData(model->index(0,1),QString("opened from VBA"),Qt::EditRole));
+        QTest::mouseClick(form->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);QApplication::processEvents();
+        assert(!form->hasUnsavedChanges()&&read().first=="opened from VBA");
+    }
+    close();
+    // A genuinely different saved DefaultView can be overridden without
+    // rewriting the stored layout or inventing a new column order.
+    const QByteArray legacy=R"FORM(Begin Form
+DefaultView =0
+RecordSource ="native_sheet_author"
+AllowAdditions =NotDefault
+AllowDeletions =NotDefault
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =2
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+ColumnOrder =3
+End
+End
+End
+)FORM";
+    {
+        AccessFormPreview imported("Synthetic Access 2003 normal form",legacy,{},db,&window,false,{},std::nullopt,0,-1,std::nullopt,std::nullopt,{},std::nullopt,{},3);
+        imported.show();QApplication::processEvents();
+        const auto root=makePreviewFormObject(imported);
+        auto* grid=imported.findChild<QTableView*>("access-form-datasheet");
+        assert(root->member("DefaultView",{}).asNumber()==0&&root->member("CurrentView",{}).asNumber()==2&&grid&&grid->isVisible());
+        assert(grid->model()->columnCount()==3&&grid->model()->rowCount()==1&&grid->model()->data(grid->model()->index(0,1)).toString()=="opened from VBA");
+        assert(imported.close());disposeStoredFormEvents();
+    }
+    {
+        // Explicit datasheet requests for unsupported layouts do not fall
+        // through to a normal-form opening with a misleading success.
+        auto unsupported=legacy;unsupported.replace("Begin TextBox\nName =\"Note\"","Begin ComboBox\nName =\"Note\"");
+        int error=0;try {
+            AccessFormPreview refused("Synthetic unsupported datasheet",unsupported,{},db,&window,false,{},std::nullopt,0,-1,std::nullopt,std::nullopt,{},std::nullopt,{},3);
+        } catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==3251);
+    }
+    check(name,"navigator retained",false);
     assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,queryName).value("error").toInt()==0);
     assert(sql.exec("DROP TABLE native_sheet_author"));sql.finish();

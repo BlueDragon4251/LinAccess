@@ -49,7 +49,7 @@ class AccessFormPreview final : public QDialog {
 public:
     AccessFormPreview(QString formName, const QByteArray& source,
                       const QByteArray& vbaSource, QSqlDatabase database,
-                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={},std::function<void()> reportParameterPromptGuard={},std::optional<linaccess::NativeLinkedSubform> linkedSubform={},QString namedDocumentFilter={});
+                      QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={},std::function<void()> reportParameterPromptGuard={},std::optional<linaccess::NativeLinkedSubform> linkedSubform={},QString namedDocumentFilter={},int requestedFormView=-1);
 
     linaccess::VbaExecutionResult executeProcedure(const QString& name,std::vector<linaccess::VbaValue>& arguments);
     bool exportLayoutPdf(const QString& path);
@@ -193,8 +193,8 @@ private:
     void undoKeyboardEdit();
     bool undoControlEdit(const QString& name);
     void updateDirtyFromRecord();
-    void openOtherForm(const QString& name,const QString& where={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,const QString& namedDocumentFilter={});
-    void openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,bool printReport=false,const QString& namedDocumentFilter={});
+    void openOtherForm(const QString& name,const QString& where={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,const QString& namedDocumentFilter={},int requestedFormView=0);
+    void openOtherDocument(linaccess::AccessDocumentKind kind,const QString& name,const QString& where,std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,bool printReport=false,const QString& namedDocumentFilter={},int requestedFormView=-1);
     void closeOtherDocument(int type,const std::optional<QString>& name,int save);
     std::optional<linaccess::VbaValue> getModuleMember(std::string_view name,bool publicOnly,std::vector<linaccess::VbaValue> arguments={});
     std::optional<linaccess::VbaValue> invokeModuleProperty(std::string_view name,linaccess::VbaPropertyAccess access,std::vector<linaccess::VbaValue> arguments,bool publicOnly);
@@ -340,6 +340,9 @@ private:
     bool directTable_{};
     // Runtime-only lane for a checked flat partial datasheet query.
     bool partialDatasheetQuery_{};
+    // Runtime opening presentation, distinct from the saved DefaultView.
+    int openingFormView_{};
+    bool explicitDatasheetView_{};
     QString recordIdentity_,physicalFormTable_,queryWriteSql_,queryWritePredicate_,queryWriteOrdering_;
     QStringList queryWritePhysicalFields_,queryWriteVisibleFields_;
     QString queryWriteVisibleSql_,queryWriteIdentityAlias_;
