@@ -879,7 +879,7 @@ void testNativeEditableContinuousExistingRows() {
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-editable-continuous");
     db.setDatabaseName(":memory:");assert(db.open());
     QSqlQuery query(db);
-    assert(query.exec("CREATE TABLE EditRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Detail TEXT)"));
+    assert(query.exec("CREATE TABLE EditRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT NOT NULL CHECK(length(Note)>0), Detail TEXT)"));
     assert(query.exec("INSERT INTO EditRows(Note,Detail) VALUES('one','detail1'),('two','detail2'),('three','detail3')"));
     assert(query.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
     assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));
@@ -887,7 +887,7 @@ void testNativeEditableContinuousExistingRows() {
     const QString name="Editable continuous";
     NativeFormOptions options{true,false,false,false};options.defaultView=1;
     const QJsonObject definition{{"table","EditRows"},{"fields",QJsonArray{"ID","Note","Detail"}},{"caption","Editable rows"},{"form_options",options.definition()}};
-    assert(query.exec("CREATE TABLE UnsupportedNumericRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Amount CURRENCY_TICKS)"));query.finish();
+    assert(query.exec("CREATE TABLE UnsupportedNumericRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Amount REAL)"));query.finish();
     const QJsonObject unsupported{{"table","UnsupportedNumericRows"},{"fields",QJsonArray{"ID","Amount"}},{"caption","Unsupported writable numeric"},{"form_options",options.definition()}};
     int rejected=0;try{(void)nativeStoredForm("Numeric continuous",unsupported,db);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
     auto adding=options;adding.additions=true;rejected=0;try{validateNativeFormOptions(adding,true,NativeSourceView{});}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
@@ -907,6 +907,12 @@ void testNativeEditableContinuousExistingRows() {
     assert(note->parentWidget()==list->viewport()&&detail->parentWidget()==list->viewport()&&id->parentWidget()==list->viewport()&&id->isReadOnly()&&!note->isReadOnly());
     assert(root->member("CurrentView",{}).asNumber()==1&&root->member("CurrentRecord",{}).asNumber()==1&&list->model()->rowCount()==3);
     const auto physical=[&](int row)->QString{assert(query.prepare("SELECT Note FROM EditRows WHERE ID=?"));query.addBindValue(row);assert(query.exec()&&query.next());const auto value=query.value(0).toString();query.finish();return value;};
+    const auto rejectedFirst=list->visualRect(list->model()->index(0,0)),rejectedSecond=list->visualRect(list->model()->index(1,0));
+    const auto rejectedPoint=note->geometry().center()+rejectedSecond.topLeft()-rejectedFirst.topLeft();
+    QTest::mouseClick(note,Qt::LeftButton);note->selectAll();QTest::keyClick(note,Qt::Key_Backspace);QApplication::processEvents();
+    assert(preview->hasUnsavedChanges()&&physical(1)=="one");
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,rejectedPoint);QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==1&&list->currentIndex().row()==0&&preview->hasUnsavedChanges()&&physical(1)=="one"&&physical(2)=="two");
     QTest::mouseClick(note,Qt::LeftButton);note->selectAll();QTest::keyClicks(note,"changed one");QApplication::processEvents();
     assert(preview->hasUnsavedChanges()&&root->member("Dirty",{}).boolean&&note->text()=="changed one"&&physical(1)=="one");
     QTest::keyClick(note,Qt::Key_Tab);QApplication::processEvents();
@@ -968,6 +974,80 @@ End
     assert(imported.hasUnsavedChanges()&&physical(3)=="three");
     QTest::keyClick(importedNote,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
     assert(!imported.hasUnsavedChanges()&&physical(3)=="imported three"&&physical(1)=="changed one"&&physical(2)=="saved two"&&imported.close());
+}
+
+void testNativeTypedContinuousExistingRows() {
+    using namespace linaccess;
+    const auto oldLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-typed-continuous");
+    db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE TypedRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Tiny INTEGER1, Small INTEGER2, Big INTEGER4, Price CURRENCY_TICKS, Stamp DATETIME, HiddenNote TEXT)"));
+    assert(query.exec("INSERT INTO TypedRows(Tiny,Small,Big,Price,Stamp,HiddenNote) VALUES(2,-3,4,123456,'2026-12-31 13:15:00','keep one'),(5,6,7,-98765,'2027-01-02 07:30:05','keep two')"));
+    assert(query.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));
+    query.finish();
+    NativeFormOptions options{true,false,false,false};options.defaultView=1;
+    const QString name="Typed continuous";
+    const QJsonObject definition{{"table","TypedRows"},{"fields",QJsonArray{"ID","Tiny","Small","Big","Price","Stamp"}},
+        {"caption","Typed records"},{"form_options",options.definition()},
+        {"field_formats",QJsonObject{{"small","Fixed"},{"big","General Number"},{"price","Currency"},{"stamp","General Date"}}}};
+    (void)nativeStoredForm(name,definition,db);
+    (void)storeNativeDesign(db,"form",name,definition,std::nullopt);
+    QMainWindow parent;parent.show();
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    auto preview=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db,&parent);
+    assert(preview);preview->resize(900,690);QApplication::setActiveWindow(preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(*preview);
+    auto* list=preview->findChild<QListView*>("access-form-continuous");assert(list&&list->isVisible()&&list->model()->rowCount()==2);
+    auto* tiny=preview->findChild<QLineEdit*>("access-control-Tiny");
+    auto* small=preview->findChild<QLineEdit*>("access-control-Small");
+    auto* big=preview->findChild<QLineEdit*>("access-control-Big");
+    auto* price=preview->findChild<QLineEdit*>("access-control-Price");
+    auto* stamp=preview->findChild<QLineEdit*>("access-control-Stamp");
+    for(auto* field:{tiny,small,big,price,stamp})assert(field&&field->isVisible()&&!field->isReadOnly()&&field->parentWidget()==list->viewport());
+    const auto physical=[&](int id){assert(query.prepare("SELECT Tiny,Small,Big,Price,Stamp,HiddenNote FROM TypedRows WHERE ID=?"));query.addBindValue(id);assert(query.exec()&&query.next());QVariantList result;for(int i=0;i<6;++i)result.append(query.value(i));assert(!query.next());query.finish();return result;};
+    const auto first=physical(1),second=physical(2);
+    const auto edit=[&](QLineEdit* field,const QString& text) {
+        field->setFocus(Qt::OtherFocusReason);QApplication::processEvents();assert(QApplication::focusWidget()==field);
+        field->selectAll();if(text.isEmpty())QTest::keyClick(field,Qt::Key_Backspace);else QTest::keyClicks(field,text);
+        QApplication::processEvents();
+    };
+    const auto tab=[&](QLineEdit* field){QTest::keyClick(field,Qt::Key_Tab);QApplication::processEvents();};
+    edit(tiny,"256");tab(tiny);
+    assert(QApplication::focusWidget()==tiny&&tiny->text()=="256"&&preview->hasUnsavedChanges()&&physical(1)==first);
+    const auto invalidFirst=list->visualRect(list->model()->index(0,0)),invalidSecond=list->visualRect(list->model()->index(1,0));
+    const auto invalidTarget=tiny->geometry().center()+invalidSecond.topLeft()-invalidFirst.topLeft();
+    assert(list->viewport()->rect().contains(invalidTarget));
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,invalidTarget);QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==1&&list->currentIndex().row()==0&&preview->hasUnsavedChanges()&&physical(1)==first&&physical(2)==second);
+    edit(tiny,"254");tab(tiny);
+    assert(QApplication::focusWidget()==small&&root->item("Tiny").asNumber()==254&&physical(1)==first);
+    edit(small,"-32768");tab(small);
+    assert(QApplication::focusWidget()==big&&root->item("Small").asNumber()==-32768);
+    edit(big,"2147483647");tab(big);
+    assert(QApplication::focusWidget()==price&&root->item("Big").asNumber()==2147483647);
+    edit(price,"-12,34565");tab(price);
+    assert(QApplication::focusWidget()==stamp&&root->item("Price").currencyUnits==-123456&&physical(1)==first);
+    edit(stamp,"2026-02-31 13:01:00");QTest::keyClick(stamp,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(preview->hasUnsavedChanges()&&QApplication::focusWidget()==stamp&&physical(1)==first);
+    edit(stamp,"2026-12-30 14:25:36");
+    QTest::keyClick(stamp,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    const auto saved=physical(1);assert(!preview->hasUnsavedChanges()&&saved[0].toInt()==254&&saved[1].toInt()==-32768&&saved[2].toLongLong()==2147483647LL&&saved[3].toLongLong()==-123456&&saved[4].toString()=="2026-12-30 14:25:36"&&saved[5].toString()=="keep one");
+    assert(root->member("CurrentRecord",{}).asNumber()==1&&physical(2)==second);
+    const auto firstRect=list->visualRect(list->model()->index(0,0)),secondRect=list->visualRect(list->model()->index(1,0));
+    const auto secondPrice=price->geometry().center()+secondRect.topLeft()-firstRect.topLeft();
+    assert(list->viewport()->rect().contains(secondPrice));
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,secondPrice);QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==2&&QApplication::focusWidget()==price);
+    edit(price,"not-a-price");QTest::keyClick(price,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(preview->hasUnsavedChanges()&&physical(2)==second&&QApplication::focusWidget()==price);
+    QTest::keyClick(price,Qt::Key_Escape);QApplication::processEvents();
+    assert(!preview->hasUnsavedChanges()&&physical(2)==second&&root->item("Price").currencyUnits==-98765);
+    edit(price,QString());tab(price);assert(root->item("Price").kind==VbaValue::Kind::Null);
+    edit(stamp,QString());QTest::keyClick(stamp,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    const auto nulled=physical(2);assert(!preview->hasUnsavedChanges()&&nulled[0]==second[0]&&nulled[1]==second[1]&&nulled[2]==second[2]&&nulled[3].isNull()&&nulled[4].isNull()&&nulled[5]==second[5]&&physical(1)==saved);
+    assert(preview->close());QLocale::setDefault(oldLocale);
 }
 
 void testNativeReadOnlyFormDatasheet() {
@@ -2228,6 +2308,7 @@ void testFormObjects() {
     testNativeFormDatasheetMetadata();
     testNativeContinuousStaticBands();
     testNativeEditableContinuousExistingRows();
+    testNativeTypedContinuousExistingRows();
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
     testNativeEditableFormDatasheet();

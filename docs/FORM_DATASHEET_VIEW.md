@@ -678,8 +678,26 @@ The native designer refuses unsupported editable continuous definitions
 with writable non-Text fields, additional controls, bound lookups, input
 masks, or authored events/code instead of saving a form that cannot open
 in this lane. Read-only continuous layouts and existing other form modes
-remain distinct. Record insertion/deletion, numeric/date editing in
-continuous detail, eventful controls, linked subforms and exact Windows
-visual/keyboard parity remain outside this lane. Tests use actual typing,
+remain distinct. Record insertion/deletion, eventful controls, linked subforms and exact
+Windows visual/keyboard parity remain outside this lane. The supported
+numeric/date editing extension is described below. Tests use actual typing,
 Tab focus (without a record save), mouse record navigation, Escape,
 Shift+Enter, view switching and physical-table row comparisons.
+
+### Existing-record typed entry
+
+The same actual current-record controls now support Jet Byte, Integer,
+Long, exact Currency, and Date/DateTime with the checked standard
+formats. Authoring and runtime share a field-type eligibility check.
+User text in these live controls uses the existing checked typed form
+draft codec: integral ranges, exact Currency including Austrian decimal
+comma, and DateTime validation. Invalid input prevents the normal
+record save/navigation; both the active physical row identity and other
+rows are retained. Empty Currency/DateTime input becomes Null through
+the ordinary form control commit path. The regression uses actual
+mouse and keyboard editing, Tab, failed and successful record
+navigation, Shift+Enter, Escape and independent physical reads. The
+plain-text regression also exercises a rejected record update and
+navigation attempt before correcting the same row. Writable Double,
+Single, exact Decimal, complex input masks in continuous detail,
+new records and multi-row edit operations are not part of this lane.

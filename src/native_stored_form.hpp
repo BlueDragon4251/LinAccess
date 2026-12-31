@@ -550,11 +550,10 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         for(const auto& field:names) {
             const auto key=field.toCaseFolded(),type=types.value(key).toUpper();
             const auto properties=boundOptions.value(key).toObject();
-            const bool plain=type=="TEXT"||type.startsWith("VARCHAR")||type.startsWith("CHAR")||type=="CLOB";
             if(type.isEmpty()||type.contains("BLOB")||type.contains("BINARY")||type.contains("OBJECT")||
                properties.value("enabled")==QJsonValue(false)||!properties.value("input_mask").toString().isEmpty()||
-               (!generated.contains(key)&&!properties.value("locked").toBool()&&(!plain||!formats.value(key).toString().isEmpty())))
-                throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare unterstützen bestehende einfache Textfelder und gesperrte Werte.");
+               (!generated.contains(key)&&!properties.value("locked").toBool()&&!nativeContinuousWritableField(type,formats.value(key).toString())))
+                throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare unterstützen bestehende Text-, Ganzzahl-, Währungs- und Datumsfelder mit geprüften Formaten sowie gesperrte Werte.");
         }
     }
     const auto& precisionFieldTypes=sourceFieldTypes;

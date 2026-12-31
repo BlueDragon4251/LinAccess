@@ -4,6 +4,18 @@
 #include <QJsonValue>
 
 namespace linaccess {
+// Shared authoring/runtime boundary for actual continuous TextBox input.
+// Only proven Jet integer subtypes, Currency and DateTime use the
+// existing typed form conversion path.
+inline bool nativeContinuousWritableField(const QString& type,const QString& format) {
+    const auto storage=type.toUpper(),mask=format.toCaseFolded();
+    const bool plain=storage=="TEXT"||storage.startsWith("VARCHAR")||storage.startsWith("CHAR")||storage=="CLOB";
+    if(plain)return format.isEmpty();
+    if(storage=="INTEGER1"||storage=="INTEGER2"||storage=="INTEGER4"||storage=="CURRENCY_TICKS")
+        return mask.isEmpty()||mask=="general number"||mask=="fixed"||mask=="standard"||mask=="currency";
+    if(storage=="DATETIME"||storage=="DATE")return mask.isEmpty()||mask=="general date";
+    return false;
+}
 struct NativeFormOptions {
     bool edits{}, additions{}, deletions{}, dataEntry{}, keyPreview{};
     int cycle{};

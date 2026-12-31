@@ -1044,13 +1044,11 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
             if(type.isEmpty()||type.contains("BLOB",Qt::CaseInsensitive)||type.contains("BINARY",Qt::CaseInsensitive)||type.contains("OBJECT",Qt::CaseInsensitive))return {};
             if(result.editable) {
                 if(!qobject_cast<const QLineEdit*>(widget))return {};
-                // Only plain existing Text fields are writable here.
-                // Locked or generated typed controls retain their actual
-                // read-only native widgets and original values.
+                // Writable fields use the same checked typed TextBox
+                // conversion as the established datasheet lane. Locked
+                // and generated controls retain their native widgets.
                 const bool writable=!control.locked&&!protectedFields.contains(dataColumns[field].toCaseFolded());
-                const auto storage=type.toUpper();
-                const bool plain=storage=="TEXT"||storage.startsWith("VARCHAR")||storage.startsWith("CHAR")||storage=="CLOB";
-                if(writable&&(!plain||!control.format.isEmpty()))return {};
+                if(writable&&!linaccess::nativeContinuousWritableField(type,control.format))return {};
                 part.controlName=control.name;
             }
             part.column=result.columns.size();part.foreground=control.foreColor?resolve(*control.foreColor):widget->palette().color(QPalette::Text);
@@ -1201,8 +1199,8 @@ std::optional<linaccess::VbaValue> manualDateDraft(QWidget* widget,const QString
     if(dateMask&&!canonical)throw linaccess::VbaRuntimeError(13,"Eingabemaske: gültiges Datum mit zweistelligem Jahr erforderlich.");
     return linaccess::qtFieldValue(canonical.value_or(text),type);
 }
-// Only the checked datasheet editor sets this marker. Use the existing
-// Jet subtype codec for text and exact Currency, rather than a second
+// The checked datasheet and current continuous TextBox edit paths set
+// this marker. Use the existing Jet subtype codec for exact Currency, rather than a second
 // parser or a floating-point conversion of monetary values.
 std::optional<linaccess::VbaValue> manualTypedFormDraft(QWidget* widget,const QString& mask) {
     if(const auto date=manualDateDraft(widget,mask))return date;
@@ -3769,7 +3767,10 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
             connect(line,&QLineEdit::textChanged,this,[this,name,widget,binding=control.onChange] {
                 formattedControlValues_.remove(name.toCaseFolded());widget->setProperty("la_format_error",0);
                 if (loading_) return;
-                widget->setProperty("la_grid_numeric_edit",false);
+                // This is the actual user-edit signal of a current-row
+                // continuous TextBox, not a second or untyped editor.
+                const bool continuousTyped=property("la_form_continuous_editable").toBool()&&widget->property("la_continuous_home").isValid()&&datasheetTypedNumeric(widget->property("la_sql_type").toString());
+                widget->setProperty("la_grid_numeric_edit",continuousTyped);
                 clearDefaultError(widget); widget->setProperty("la_null",false); widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
                 ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
                 markDirty(name,true);
