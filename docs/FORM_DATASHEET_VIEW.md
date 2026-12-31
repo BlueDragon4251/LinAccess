@@ -365,3 +365,25 @@ exercised with real cell editing and a new/deleted row on a disposable
 transaction. The separately queried omitted columns and restored source
 digest are checked. Synthetic tests include source/default preservation
 and rejection of filtered, aliased, required-omission, no-rowid and shadow sources.
+
+## Proven integral and exact Currency cells
+
+The same native form buffer now accepts declared Access Byte, Integer,
+Long Integer, and exact four-place Currency fields with ordinary numeric
+display formats. Formatted display and typed editor values are separate;
+Currency editing exposes the nominal amount, never the physical
+ten-thousandths counter. The existing typed value codec enforces range
+and format and handles exact decimal rounding. Plain locale decimal
+separators use the existing bounded locale adapter; grouping and
+arbitrary formatted input are not inferred. Integral entry uses the
+existing integral text codec, not a new floating-point parser.
+
+Invalid drafts stay visible without saving or changing the selected row;
+correcting them or Undo uses the usual form buffer. Null, new rows,
+generated identities, and integer/monetary extrema are exercised in
+both direct and checked partial-source forms. For the latter, the
+existing complete 10,000-row write limit is checked in the source
+transaction before allocation; a refused new record leaves the draft
+and counter intact, while existing rows remain editable and deletable.
+The focused capacity regression verifies 9,999 → 10,000, refused 10,001,
+then a real deletion and recovery of new-record insertion.

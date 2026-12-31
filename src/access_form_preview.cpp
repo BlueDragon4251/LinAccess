@@ -148,6 +148,9 @@ private:
 };
 // A projection of the form's already loaded recordset, not a second query
 // or an independent editing model. Data is kept in its original native types.
+bool datasheetTypedNumeric(const QString& type) {
+    return type=="INTEGER1"||type=="INTEGER2"||type=="INTEGER4"||type=="CURRENCY_TICKS";
+}
 class FormDatasheetModel final : public QAbstractTableModel {
 public:
     struct Column {
@@ -194,7 +197,14 @@ public:
         }
         if(role!=Qt::DisplayRole&&role!=Qt::EditRole)return {};
         const auto value=index.row()==draftRow_?draft_.value(column.field):isNewRow(index.row())?QVariant{}:rows_.at(index.row()).value(column.field);
-        if(role==Qt::EditRole)return column.editable?QVariant(value.toString()):QVariant{};
+        if(role==Qt::EditRole) {
+            if(!column.editable)return {};
+            if(index.row()==draftRow_&&draftRaw_.contains(column.field))return value.toString();
+            // The physical Currency value is integral ten-thousandths,
+            // not the amount entered into a bound TextBox.
+            try {return datasheetTypedNumeric(column.type)?linaccess::qtFieldText(value,column.type):value.toString();}
+            catch(const std::exception&){return {};}
+        }
         if(index.row()==draftRow_&&draftRaw_.contains(column.field))return value.toString();
         try {
             if(column.format.isEmpty())return linaccess::qtFieldText(value,displayType);
@@ -707,7 +717,10 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
                 const auto storage=type.toUpper();
                 const bool plainText=c.format.isEmpty()&&(storage=="TEXT"||storage.startsWith("VARCHAR")||storage.startsWith("CHAR")||storage=="CLOB");
                 const bool generalDate=(storage=="DATETIME"||storage=="DATE")&&(c.format.isEmpty()||c.format.compare("General Date",Qt::CaseInsensitive)==0);
-                if(c.type!="TextBox"||!c.inputMask.isEmpty()||(!plainText&&!generalDate))return {};
+                const auto format=c.format.toCaseFolded();
+                const bool standardNumeric=datasheetTypedNumeric(storage)&&
+                    (format.isEmpty()||format=="general number"||format=="fixed"||format=="standard"||format=="currency");
+                if(c.type!="TextBox"||!c.inputMask.isEmpty()||(!plainText&&!generalDate&&!standardNumeric))return {};
                 editable=true;
             }
         }
@@ -782,11 +795,20 @@ bool partialDatasheetProjection(QSqlDatabase db,const linaccess::NativeFormQuery
 // numeric results whose compiler type is not known. No integer/tick,
 // string, binary or nonfinite value can establish this display lane.
 bool formDatasheetValuesSupported(const QVector<FormDatasheetModel::Column>& columns,const QVector<QVariantList>& rows) {
-    for(const auto& column:columns)if(column.type.isEmpty())
-        for(const auto& row:rows) {
+    for(const auto& column:columns) {
+        if(column.type.isEmpty())for(const auto& row:rows) {
             const auto v=row.value(column.field);
             if(!v.isNull()&&(v.metaType().id()!=QMetaType::Double||!std::isfinite(v.toDouble())))return false;
         }
+        if(column.editable&&datasheetTypedNumeric(column.type))for(const auto& row:rows) {
+            const auto v=row.value(column.field);
+            if(v.isNull())continue;
+            // Do not infer the physical Jet type from arbitrary observed
+            // strings, doubles or out-of-range values in the stored rows.
+            if(v.metaType().id()!=QMetaType::LongLong&&v.metaType().id()!=QMetaType::Int)return false;
+            try {(void)linaccess::qtFieldValue(v,column.type);}catch(const std::exception&){return false;}
+        }
+    }
     return true;
 }
 // Keep the Jet source in the plan so field types and dependencies survive
@@ -922,6 +944,30 @@ std::optional<linaccess::VbaValue> manualDateDraft(QWidget* widget,const QString
     const auto canonical=linaccess::numericShortDateEntry(text,QLocale(),dateMask);
     if(dateMask&&!canonical)throw linaccess::VbaRuntimeError(13,"Eingabemaske: gültiges Datum mit zweistelligem Jahr erforderlich.");
     return linaccess::qtFieldValue(canonical.value_or(text),type);
+}
+// Only the checked datasheet editor sets this marker. Use the existing
+// Jet subtype codec for text and exact Currency, rather than a second
+// parser or a floating-point conversion of monetary values.
+std::optional<linaccess::VbaValue> manualTypedFormDraft(QWidget* widget,const QString& mask) {
+    if(const auto date=manualDateDraft(widget,mask))return date;
+    auto* line=qobject_cast<QLineEdit*>(widget);
+    if(!line||!line->property("la_grid_numeric_edit").toBool()||!mask.isEmpty())return {};
+    const auto type=line->property("la_sql_type").toString();
+    if(!datasheetTypedNumeric(type))return {};
+    const auto text=line->text();
+    if(text.isEmpty())return linaccess::VbaValue{};
+    linaccess::VbaValue value;
+    try {value=linaccess::qtFieldValue(text,type);}
+    catch(const linaccess::VbaRuntimeError& error) {
+        if(type!="CURRENCY_TICKS"||error.number!=13)throw;
+        // The existing bounded locale adapter keeps decimal comma input
+        // exact, without guessing grouping or converting through Double.
+        const auto canonical=linaccess::accessLocalizedExplicitNumber(text.toUtf8().toStdString());
+        if(!canonical)throw;
+        value=linaccess::qtFieldValue(QString::fromStdString(*canonical),type);
+    }
+    (void)linaccess::sqlFieldValue(value,type);
+    return value;
 }
 QString textOf(QWidget* editor) {
     if(auto* list=dynamic_cast<AccessListBox*>(editor)) return list->valueText();
@@ -2614,9 +2660,10 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                 if(!line||line->isReadOnly()||!line->isEnabled()||value.toString().size()>line->maxLength())return false;
                 const auto text=value.toString();
                 const bool date=column.type=="DATETIME"||column.type=="DATE";
-                // The normal formatted Date editor retains canonical raw
-                // edit text separately from its localized presentation.
-                const auto raw=date&&!bufferedTextControls_.contains(column.name)&&line->property("la_format_raw_text").isValid()?line->property("la_format_raw_text").toString():line->text();
+                const bool numeric=datasheetTypedNumeric(column.type);
+                // Formatted numeric and Date editors retain canonical raw
+                // input separately from the localized presentation.
+                const auto raw=(date||numeric)&&!bufferedTextControls_.contains(column.name)&&formattedControlValues_.contains(column.name.toCaseFolded())?line->property("la_format_raw_text").toString():line->text();
                 if(raw==text)return true; // Untouched blank Null/date-time is not silently rewritten.
                 try {
                     ensureWritableControl(column.name.toStdString());
@@ -2627,6 +2674,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                         setText(line,text,false);line->setProperty("la_null",false);
                         line->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
                         line->setProperty("la_digit_mask_user_edit",date);
+                        line->setProperty("la_grid_numeric_edit",numeric);
                     }
                     markDirty(column.name,true);
                     if(closed_||openCancelled_||line->property("la_insert_rejected").toBool()||!dispatchBufferedTextDirty(column.name,line))return false;
@@ -3461,6 +3509,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
             connect(line,&QLineEdit::textChanged,this,[this,name,widget,binding=control.onChange] {
                 formattedControlValues_.remove(name.toCaseFolded());widget->setProperty("la_format_error",0);
                 if (loading_) return;
+                widget->setProperty("la_grid_numeric_edit",false);
                 clearDefaultError(widget); widget->setProperty("la_null",false); widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
                 ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
                 markDirty(name,true);
@@ -4008,13 +4057,13 @@ void AccessFormPreview::refreshFormDatasheet() {
             if(column.editable) {
                 auto* line=qobject_cast<QLineEdit*>(controls_.value(column.name.toCaseFolded()).data());
                 if(!line){fallback();return;}
-                const bool date=column.type=="DATETIME"||column.type=="DATE";
-                if(date&&!pendingControls_.contains(column.name)&&!bufferedTextControls_.contains(column.name))try {
+                const bool typed=column.type=="DATETIME"||column.type=="DATE"||datasheetTypedNumeric(column.type);
+                if(typed&&!pendingControls_.contains(column.name)&&!bufferedTextControls_.contains(column.name))try {
                     draft[column.field]=boundFieldSqlValue(getFieldValue(column.name.toStdString()),dataColumns_[column.field],column.type);
                 }catch(const std::exception&){fallback();return;}
                 else {
                     draft[column.field]=line->property("la_null").toBool()?QVariant{}:QVariant(line->text());
-                    if(date)rawFields.insert(column.field);
+                    if(typed)rawFields.insert(column.field);
                 }
             } else try {
                 // A VBA assignment to a locked bound control is still
@@ -4837,6 +4886,7 @@ void AccessFormPreview::loadBoundControl(const linaccess::AccessVisualControl& c
     auto* widget=controls_.value(control.name.toCaseFolded()).data();
     if(!widget)return;
     clearDefaultError(widget);
+    widget->setProperty("la_grid_numeric_edit",false);
     formattedControlValues_.remove(control.name.toCaseFolded());widget->setProperty("la_format_error",0);
     const int index = columnIndex(control.controlSource,dataColumns_);
     const int row = currentRecordIndex_-1;
@@ -5074,7 +5124,7 @@ bool AccessFormPreview::commitControl(const QString& name) {
                 line->setFocus();return false;
             }
             if(bufferedTextControls_.contains(name))try {
-                (void)manualDateDraft(line,control.inputMask);
+                (void)manualTypedFormDraft(line,control.inputMask);
             }catch(const linaccess::VbaRuntimeError& error) {
                 if(status_)status_->setText(QString::fromUtf8(error.what()));
                 line->setFocus();return false;
@@ -5166,13 +5216,16 @@ bool AccessFormPreview::commitControl(const QString& name) {
                 // A BeforeUpdate procedure may have changed Text or undone
                 // the draft. Re-read the actual user draft, never replay the
                 // earlier candidate, and do not dispatch another Change.
-                if(const auto date=manualDateDraft(widget.data(),control.inputMask)) {
-                    const auto raw=linaccess::sqlFieldValue(*date,widget->property("la_sql_type").toString());
+                if(const auto typed=manualTypedFormDraft(widget.data(),control.inputMask)) {
+                    const auto type=widget->property("la_sql_type").toString();
+                    const auto raw=linaccess::sqlFieldValue(*typed,type);
+                    const auto rawText=linaccess::qtFieldText(raw,type);
                     const QSignalBlocker blocked(widget.data());QScopedValueRollback<bool> loading(loading_,true);
-                    setText(widget.data(),raw.toString(),raw.isNull());
+                    setText(widget.data(),rawText,raw.isNull());
                     widget->setProperty("la_null",raw.isNull());
-                    widget->setProperty("la_vba_kind",static_cast<int>(date->kind));
-                    displayFormattedControl(widget.data(),name,*date,raw.toString());
+                    widget->setProperty("la_vba_kind",static_cast<int>(typed->kind));
+                    widget->setProperty("la_grid_numeric_edit",false);
+                    displayFormattedControl(widget.data(),name,*typed,rawText);
                 }
             }catch(const linaccess::VbaRuntimeError& error) {
                 if(status_)status_->setText(QString::fromUtf8(error.what()));
@@ -5472,6 +5525,16 @@ bool AccessFormPreview::saveOwnRecord() {
     QSqlQuery query(db_);
     const int row = currentRecordIndex_-1;
     const bool updating=row>=0 && row<recordRows_.size();
+    if(!updating&&partialDatasheetQuery_) {
+        // Count in the checked source transaction before allocating a
+        // new identity. The post-write proof remains for changed sources.
+        QSqlQuery capacity(db_);
+        if(!capacity.exec("SELECT count(*) FROM (SELECT 1 FROM main."+sqlIdentifier(table)+" LIMIT 10000)")||!capacity.next()) {
+            status_->setText("Abfrageformular: Datensatzanzahl konnte nicht geprüft werden.");return false;
+        }
+        const auto count=capacity.value(0).toLongLong();capacity.finish();
+        if(count>=10000) {status_->setText("Abfrageformular: Die native Bearbeitung ist auf 10000 Datensätze begrenzt.");return false;}
+    }
     const auto previousId=updating ? rowIds_[row] : QVariant{};
     QVariant savedId;
     if (updating) {
@@ -5848,7 +5911,7 @@ linaccess::VbaValue AccessFormPreview::getFieldValue(std::string_view name) cons
     }
     if(validatingControl_.compare(key,Qt::CaseInsensitive)==0&&bufferedTextControls_.contains(validatingControl_)) {
         for(const auto& control:layout_.controls)if(control.name.compare(key,Qt::CaseInsensitive)==0) {
-            if(const auto date=manualDateDraft(widget,control.inputMask))return *date;
+            if(const auto typed=manualTypedFormDraft(widget,control.inputMask))return *typed;
             break;
         }
     }

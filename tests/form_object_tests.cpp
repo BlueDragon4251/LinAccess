@@ -1139,6 +1139,155 @@ End
     assert(q.exec("CREATE TEMP TABLE PartialRows(ID INTEGER PRIMARY KEY, HiddenNote TEXT, Note TEXT, Stamp DATETIME)"));q.finish();
     refuse(source);
 }
+void testNativeNumericFormDatasheet() {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-numeric-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE NumericEditRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Tiny INTEGER1, Small INTEGER2, Big INTEGER4, Price CURRENCY_TICKS, HiddenNote TEXT DEFAULT 'keep')"));
+    assert(q.exec("INSERT INTO NumericEditRows(ID,Tiny,Small,Big,Price,HiddenNote) VALUES(1,2,-3,4,123456,'untouched'),(2,5,6,7,-98765,'second')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="NumericEditRows"
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Tiny"
+ControlSource ="Tiny"
+ColumnOrder =2
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Small"
+ControlSource ="Small"
+ColumnOrder =3
+ColumnWidth =1200
+Format ="Fixed"
+End
+Begin TextBox
+Name ="Big"
+ControlSource ="Big"
+ColumnOrder =4
+ColumnWidth =1500
+Format ="General Number"
+End
+Begin TextBox
+Name ="Price"
+ControlSource ="Price"
+ColumnOrder =5
+ColumnWidth =2400
+Format ="Currency"
+End
+End
+End
+)FORM";
+    const auto row=[&](int id){q.prepare("SELECT Tiny,Small,Big,Price,HiddenNote FROM NumericEditRows WHERE ID=?");q.addBindValue(id);assert(q.exec()&&q.next());QVariantList v;for(int i=0;i<5;++i)v.append(q.value(i));assert(!q.next());q.finish();return v;};
+    const auto amountText=[](qlonglong ticks){return QString::fromStdString(VbaValue::currency(ticks).asText());};
+    const auto amountDisplay=[](qlonglong ticks){return QString::fromStdString(formatAccessTableNumber(VbaValue::currency(ticks),"Currency",255).asText());};
+    {
+        AccessFormPreview preview("Native numeric datasheet",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+        const auto root=makePreviewFormObject(preview);
+        auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        auto* model=grid->model();assert(model->rowCount()==3&&model->columnCount()==5);
+        assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable));for(int c=1;c<5;++c)assert(model->flags(model->index(0,c))&Qt::ItemIsEditable);
+        const auto original=row(1);
+        assert(model->data(model->index(0,4),Qt::EditRole).toString()==amountText(123456)&&model->data(model->index(0,4)).toString()==amountDisplay(123456));
+        const auto begin=[&](int r,int c){grid->setCurrentIndex(model->index(r,c));grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));return editor;};
+        auto* editor=begin(0,4);assert(editor->text()==amountText(123456));QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&row(1)==original);
+        editor=begin(0,4);editor->selectAll();QTest::keyClicks(editor,"-12,34565");QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
+        assert(preview.hasUnsavedChanges()&&row(1)==original&&root->item("Price").currencyUnits==-123456&&model->data(model->index(0,4)).toString()==amountDisplay(-123456)&&model->data(model->index(0,4),Qt::EditRole).toString()==amountText(-123456));
+        const auto edit=[&](int r,int c,const QString& text){grid->setCurrentIndex(model->index(r,c));QApplication::processEvents();return model->setData(model->index(r,c),text,Qt::EditRole);};
+        assert(edit(0,1,"255")&&edit(0,2,"-32768")&&edit(0,3,"2147483647"));
+        assert(root->item("Tiny").asNumber()==255&&root->item("Small").asNumber()==-32768&&root->item("Big").asNumber()==2147483647&&row(1)==original);
+        auto* save=preview.findChild<QPushButton*>("access-save-record");assert(save);
+        assert(!edit(0,1,"256")&&preview.hasUnsavedChanges()&&grid->isVisible()&&model->data(model->index(0,1),Qt::EditRole).toString()=="256");
+        grid->setCurrentIndex(model->index(1,2));QApplication::processEvents();assert(root->item("ID").asNumber()==1&&row(1)==original);
+        assert(edit(0,1,"254"));QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+        auto stored=row(1);assert(!preview.hasUnsavedChanges()&&stored[0].toInt()==254&&stored[1].toInt()==-32768&&stored[2].toLongLong()==2147483647&&stored[3].toLongLong()==-123456&&stored[4].toString()=="untouched");
+        assert(!edit(1,2,"-32769")&&model->data(model->index(1,2),Qt::EditRole).toString()=="-32769");root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&row(2)[1].toInt()==6);
+        assert(!edit(1,3,"2147483648")&&model->data(model->index(1,3),Qt::EditRole).toString()=="2147483648");root->member("Undo",{});assert(!preview.hasUnsavedChanges());
+        assert(!edit(1,4,"not-a-price")&&grid->isVisible());root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&row(2)[3].toLongLong()==-98765);
+        assert(edit(1,4,QString())&&root->item("Price").kind==VbaValue::Kind::Null);
+        QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&row(2)[3].isNull());
+        assert(edit(model->rowCount()-1,1,"0")&&edit(model->rowCount()-1,2,"32767")&&edit(model->rowCount()-1,3,"-2147483648"));
+        assert(edit(model->rowCount()-1,4,"922337203685477.5807")&&root->member("NewRecord",{}).truthy());
+        QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+        const auto added=row(3);assert(!preview.hasUnsavedChanges()&&added[0].toInt()==0&&added[1].toInt()==32767&&added[2].toLongLong()==-2147483648LL&&added[3].toLongLong()==std::numeric_limits<qlonglong>::max()&&added[4].toString()=="keep");
+        assert(preview.close());
+    }
+    {
+        auto partial=source;partial.replace("RecordSource =\"NumericEditRows\"","RecordSource =\"SELECT ID,Tiny,Small,Big,Price FROM NumericEditRows\"");
+        AccessFormPreview preview("Native partial numeric datasheet",partial,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+        auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->rowCount()==4);
+        auto* model=grid->model();grid->setCurrentIndex(model->index(2,4));QApplication::processEvents();
+        assert(model->data(model->index(2,4),Qt::EditRole).toString()==amountText(std::numeric_limits<qlonglong>::max()));
+        assert(!model->setData(model->index(2,4),QString("922337203685477.5808"),Qt::EditRole)&&preview.hasUnsavedChanges());
+        assert(row(3)[3].toLongLong()==std::numeric_limits<qlonglong>::max());
+        assert(model->setData(model->index(2,4),QString("-922337203685477.5808"),Qt::EditRole));
+        QTest::mouseClick(preview.findChild<QPushButton*>("access-save-record"),Qt::LeftButton);QApplication::processEvents();
+        assert(!preview.hasUnsavedChanges()&&row(3)[3].toLongLong()==std::numeric_limits<qlonglong>::min()&&row(3)[4].toString()=="keep"&&preview.close());
+    }
+    QLocale::setDefault(previousLocale);
+}
+
+void testNativePartialQueryDatasheetCapacity() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-partial-datasheet-capacity");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE LimitRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, HiddenNote TEXT DEFAULT 'keep', Note TEXT)"));
+    assert(q.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9999) INSERT INTO LimitRows(Note) SELECT 'original' FROM n"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="SELECT ID,Note FROM LimitRows"
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =2
+ColumnWidth =1800
+End
+End
+End
+)FORM";
+    const auto state=[&]{assert(q.exec("SELECT (SELECT count(*) FROM LimitRows),(SELECT seq FROM sqlite_sequence WHERE name='LimitRows')")&&q.next());const auto result=qMakePair(q.value(0).toInt(),q.value(1).toInt());q.finish();return result;};
+    AccessFormPreview preview("Native partial capacity",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    const auto root=makePreviewFormObject(preview);
+    auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());auto* model=grid->model();
+    assert(model->rowCount()==10000&&state()==qMakePair(9999,9999));
+    const auto edit=[&](int row,const QString& text){grid->setCurrentIndex(model->index(row,1));QApplication::processEvents();return model->setData(model->index(row,1),text,Qt::EditRole);};
+    auto* save=preview.findChild<QPushButton*>("access-save-record");assert(save);
+    assert(edit(9999,"at capacity")&&root->member("NewRecord",{}).truthy());QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&state()==qMakePair(10000,10000)&&model->rowCount()==10001);
+    assert(edit(10000,"over capacity")&&root->member("NewRecord",{}).truthy());QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&state()==qMakePair(10000,10000)&&model->rowCount()==10001&&grid->isVisible());
+    assert(preview.findChild<QLabel*>("access-record-status")->text().contains("10000"));
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges());
+    assert(edit(0,"existing still editable"));QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&state()==qMakePair(10000,10000));
+    assert(q.exec("SELECT Note,HiddenNote FROM LimitRows WHERE ID=1")&&q.next()&&q.value(0).toString()=="existing still editable"&&q.value(1).toString()=="keep");q.finish();
+    const auto previousWarnings=nativeWarningsEnabled();setNativeWarningsEnabled(true);
+    grid->scrollTo(model->index(0,0));QApplication::processEvents();auto* header=grid->verticalHeader();
+    QTest::mouseClick(header->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(header->width()/2,header->sectionViewportPosition(0)+header->sectionSize(0)/2));QApplication::processEvents();
+    assert(grid->selectionModel()->isRowSelected(0,QModelIndex()));
+    bool seen=false;QTimer reply;QObject::connect(&reply,&QTimer::timeout,[&]{
+        auto* message=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if(!message)return;assert(message->objectName()=="access-delete-confirm");seen=true;message->button(QMessageBox::Yes)->click();
+    });
+    reply.start(1);grid->setFocus();QTest::keyClick(grid,Qt::Key_Delete);reply.stop();QApplication::processEvents();
+    setNativeWarningsEnabled(previousWarnings);
+    assert(seen&&state()==qMakePair(9999,10000)&&model->rowCount()==10000&&grid->isVisible());
+    assert(edit(9999,"after deletion"));QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&state()==qMakePair(10000,10001)&&preview.close());
+}
 void testNativeGroupedFormDatasheet() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-grouped-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
@@ -1780,6 +1929,8 @@ void testFormObjects() {
     testNativeDeletableFormDatasheet();
     testNativeDateFormDatasheet();
     testNativePartialQueryDatasheet();
+    testNativeNumericFormDatasheet();
+    testNativePartialQueryDatasheetCapacity();
     testNativeGroupedFormDatasheet();
     testNativeLongAggregateFormDatasheet();
     testNativeSavedWindowSize();
