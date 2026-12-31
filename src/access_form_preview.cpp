@@ -193,6 +193,12 @@ public:
     }
     bool isNewRow(int row) const {return newSlot_&&row==rows_.size();}
     QStringList columnNames() const {QStringList result;for(const auto& column:columns_)result.append(column.name);return result;}
+    bool plainTextColumn(const QModelIndex& index) const {
+        if(!index.isValid()||index.model()!=this||index.column()<0||index.column()>=columns_.size())return false;
+        const auto& column=columns_[index.column()];const auto type=column.type.toUpper();
+        return !column.checkbox&&!column.lookup&&column.format.isEmpty()&&
+            (type=="TEXT"||type.startsWith("VARCHAR")||type.startsWith("CHAR")||type=="CLOB");
+    }
     bool lookupColumn(const QModelIndex& index) const {
         return index.isValid()&&index.model()==this&&index.row()>=0&&index.row()<rowCount()&&index.column()>=0&&index.column()<columns_.size()&&columns_[index.column()].lookup;
     }
@@ -8456,6 +8462,36 @@ void AccessFormPreview::repeatFind(bool requireValidation) {
 }
 bool AccessFormPreview::zoomFocusedText() {
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
+    if(property("la_form_datasheet_active").toBool()&&!recordSelected_&&!closed_&&!closing_&&!openCancelled_&&!loading_&&!navigating_) {
+        auto* focus=QApplication::focusWidget();
+        QPointer<QTableView> grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        if(grid&&grid->isVisible()&&(focus==grid||focus==grid->viewport())&&!formDatasheetHasTransientEditor(*grid)) {
+            QPointer<FormDatasheetModel> model=dynamic_cast<FormDatasheetModel*>(grid->model());
+            const QPersistentModelIndex target(grid->currentIndex());
+            if(!model||!target.isValid()||!model->plainTextColumn(target)||currentRecordIndex_<1||target.row()!=currentRecordIndex_-1||!dataSourceAvailable_)return false;
+            if(auto* modal=QApplication::activeModalWidget();modal&&modal!=window()&&!modal->isAncestorOf(grid))return false;
+            const auto field=model->columnNames().value(target.column());
+            const auto original=model->rawValue(target.row(),target.column());
+            if(!original.isNull()&&original.metaType().id()!=QMetaType::QString)return false;
+            const bool readOnly=!(model->flags(target)&Qt::ItemIsEditable);
+            const auto record=currentRecordIndex_;const auto identity=directTable_?rowIds_.value(record-1):QVariant{};
+            if(directTable_&&identity.isNull())return false;
+            const QPointer<AccessFormPreview> self(this);
+            const auto result=linaccess::nativeCellZoom(grid,original.toString(),readOnly);
+            if(!result||readOnly||(!result->modified&&result->text==original.toString()))return true;
+            if(!self||!grid||!model||!target.isValid()||grid->model()!=model||grid->currentIndex()!=target||
+               !property("la_form_datasheet_active").toBool()||closed_||closing_||openCancelled_||loading_||navigating_||
+               currentRecordIndex_!=record||(directTable_&&rowIds_.value(record-1)!=identity)||
+               model->columnNames().value(target.column())!=field||model->rawValue(target.row(),target.column())!=original||
+               !(model->flags(target)&Qt::ItemIsEditable)||formDatasheetHasTransientEditor(*grid))
+                throw linaccess::VbaRuntimeError(2501,"Datasheet Zoom target changed");
+            // Use the ordinary form datasheet cell conversion, validation
+            // and bound-record draft. Never create a second writer.
+            if(!model->setData(target,result->text,Qt::EditRole))
+                throw linaccess::VbaRuntimeError(2501,"Datasheet Zoom edit cancelled");
+            return true;
+        }
+    }
     QPointer<QLineEdit> line=qobject_cast<QLineEdit*>(QApplication::focusWidget());
     const linaccess::AccessVisualControl* selected=nullptr;
     for(const auto& control:layout_.controls)
@@ -9026,6 +9062,9 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             if(watched==grid&&event->type()==QEvent::KeyPress) {
                 auto* key=static_cast<QKeyEvent*>(event);
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+                if(key->key()==Qt::Key_F2&&modifiers==Qt::ShiftModifier) {
+                    if(handleDocumentKey(key)){key->accept();return true;}
+                }
                 const bool openLookup=(key->key()==Qt::Key_F4&&modifiers==Qt::NoModifier)||(key->key()==Qt::Key_Down&&modifiers==Qt::AltModifier);
                 const bool refreshLookup=key->key()==Qt::Key_F9&&modifiers==Qt::NoModifier;
                 if((openLookup||refreshLookup)&&property("la_form_datasheet_active").toBool()&&!recordSelected_) {

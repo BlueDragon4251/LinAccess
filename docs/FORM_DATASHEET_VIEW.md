@@ -1139,3 +1139,26 @@ record. The separately tested actual native table and editable reordered
 query already preserve long Memo through their existing delegate,
 including cancellation, commit, save and reopen. Those paths had no
 reproduced truncation defect and receive regression coverage only.
+
+
+### Zoom box on the selected native form datasheet Text/Memo field
+
+The archived [Access 2003 Help](https://documentation.help/MS-Office-Access-2003/documentation.pdf#page=2222)
+describes the field Zoom box keyboard action (Shift+F2).
+The selected, actually focused saved record's plain text cell can open
+the same native Zoom box through Shift+F2 or the existing DoCmd.RunCommand
+acCmdZoomBox. Read-only text in a snapshot uses the read-only dialog.
+Cancel and untouched acceptance preserve the exact source text, including
+the original line endings, without writing or marking the form dirty.
+An accepted edit follows the existing form-datasheet cell conversion,
+validation and record draft path. The row is not stored by a second write path.
+
+Persistent native current-cell identity, bound record/field and original
+raw value are rechecked after the dialog. A change to the record or field
+while the dialog is open cannot apply the text to a different cell.
+Native tests open a long Unicode Memo, cancel an edited dialog, accept an
+unchanged dialog, append to a second record, save, and exercise an actual
+read-only snapshot and an intervening record change. Modified mixed
+line-ending normalization, transient editor/new-record Zoom, formatted
+non-text fields and full Windows event equivalence remain outside this
+scope. Ordinary Form View and native table/query Zoom are unchanged.

@@ -754,6 +754,69 @@ void testLongNativeFormDatasheetEditor(QSqlDatabase db) {
     assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native long datasheet editor'"));assert(q.exec("DROP TABLE native_sheet_long_rows"));q.finish();
 }
 
+void testNativeFormDatasheetZoom(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_sheet_zoom_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Memo TEXT, Note TEXT)"));
+    const QString first=QString("head\r\n")+QString(40000,'x')+QString::fromUtf8("ö😀\nend");
+    const QString second=QString("second\n")+QString(40000,'y')+QString::fromUtf8("ö😀-tail");
+    assert(q.prepare("INSERT INTO native_sheet_zoom_rows VALUES(1,?,'one'),(2,?,'two')"));q.addBindValue(first);q.addBindValue(second);assert(q.exec());q.finish();
+    const QString name="Native memo datasheet Zoom";
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const auto definition=[&](const NativeFormOptions& o){return QJsonObject{{"table","native_sheet_zoom_rows"},{"fields",QJsonArray{"ID","Memo","Note"}},{"form_options",o.definition()}};};
+    auto def=definition(options);(void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    auto stored=loadNativeStoredForm(db,name);assert(stored);
+    const auto physical=[&](const QString& wanted){assert(q.exec("SELECT Memo,Note FROM native_sheet_zoom_rows ORDER BY ID")&&q.next()&&q.value(0).toString()==first&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()==wanted&&q.value(1).toString()=="two"&&!q.next());q.finish();};
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),memo=root->objectMember("Memo",{}).object,commands=makePreviewApplicationObject(form)->member("DoCmd",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        int col=-1;for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()=="Memo")col=i;assert(col>=0);
+        const auto focusGrid=[&]{QApplication::setActiveWindow(&form);grid->setFocus();QApplication::processEvents();assert(grid->hasFocus());};
+        const auto select=[&](int row){focusGrid();grid->setCurrentIndex(grid->model()->index(row,col));QApplication::processEvents();assert(root->member("CurrentRecord",{}).asNumber()==row+1);};
+        const auto zoom=[&](bool keyboard,const QString& expected,bool accept,bool append){
+            // Offscreen Qt may not restore the active top-level window
+            // after a native modal; establish actual focus before each action.
+            focusGrid();bool seen=false;QTimer timer;timer.setSingleShot(true);
+            QObject::connect(&timer,&QTimer::timeout,&form,[&]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-cell-zoom");
+                auto* editor=dialog->findChild<QPlainTextEdit*>("native-cell-zoom-text");assert(editor&&!editor->isReadOnly()&&editor->toPlainText()==expected);
+                if(append){editor->moveCursor(QTextCursor::End);editor->insertPlainText("Z");}
+                auto* buttons=dialog->findChild<QDialogButtonBox*>();assert(buttons);seen=true;buttons->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+            });
+            timer.start(0);
+            if(keyboard)QTest::keyClick(grid,Qt::Key_F2,Qt::ShiftModifier);
+            else commands->member("RunCommand",{VbaValue::integer(179)});
+            timer.stop();QApplication::processEvents();assert(seen);
+        };
+        select(0);QString normalized=first;normalized.replace("\r\n","\n");
+        zoom(true,normalized,false,true);assert(!form.hasUnsavedChanges()&&memo->member("Value",{}).asText()==first.toStdString());physical(second);
+        zoom(false,normalized,true,false);assert(!form.hasUnsavedChanges()&&memo->member("Value",{}).asText()==first.toStdString());physical(second);
+        select(1);zoom(true,second,true,true);assert(form.hasUnsavedChanges()&&memo->member("Value",{}).asText()==(second+"Z").toStdString());physical(second);
+        root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();assert(!form.hasUnsavedChanges());physical(second+"Z");
+        // A programmatic selection change during the modal must never
+        // cause the edited text to be stored in a different record.
+        select(0);bool seen=false;QTimer timer;timer.setSingleShot(true);
+        QObject::connect(&timer,&QTimer::timeout,&form,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-cell-zoom");
+            auto* editor=dialog->findChild<QPlainTextEdit*>("native-cell-zoom-text");assert(editor&&editor->toPlainText()==normalized);editor->moveCursor(QTextCursor::End);editor->insertPlainText("wrong row");
+            grid->setCurrentIndex(grid->model()->index(1,col));seen=true;dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        timer.start(0);int error=0;try{commands->member("RunCommand",{VbaValue::integer(179)});}catch(const VbaRuntimeError& failure){error=failure.number;}timer.stop();QApplication::processEvents();
+        assert(seen&&error==2501&&!form.hasUnsavedChanges());physical(second+"Z");assert(form.close());
+    }
+    options.recordsetType=2;const QString readOnlyName="Native memo snapshot Zoom";def=definition(options);(void)nativeStoredForm(readOnlyName,def,db);(void)storeNativeDesign(db,"form",readOnlyName,def,std::nullopt);stored=loadNativeStoredForm(db,readOnlyName);assert(stored);
+    {
+        AccessFormPreview snapshot(stored->name,stored->layout,stored->code,db);snapshot.show();snapshot.resize(1000,700);QApplication::setActiveWindow(&snapshot);QApplication::processEvents();
+        auto* grid=snapshot.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&!snapshot.property("la_form_datasheet_editable").toBool());
+        int col=-1;for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()=="Memo")col=i;assert(col>=0);
+        grid->setCurrentIndex(grid->model()->index(1,col));grid->setFocus();QApplication::processEvents();
+        bool seen=false;QTimer timer;timer.setSingleShot(true);
+        QObject::connect(&timer,&QTimer::timeout,&snapshot,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-cell-zoom");auto* editor=dialog->findChild<QPlainTextEdit*>("native-cell-zoom-text");assert(editor&&editor->isReadOnly()&&editor->toPlainText()==second+"Z");seen=true;dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Close)->click();});
+        timer.start(0);QTest::keyClick(grid,Qt::Key_F2,Qt::ShiftModifier);timer.stop();QApplication::processEvents();assert(seen&&!snapshot.hasUnsavedChanges()&&snapshot.close());physical(second+"Z");
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name IN ('Native memo datasheet Zoom','Native memo snapshot Zoom')"));assert(q.exec("DROP TABLE native_sheet_zoom_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -1957,6 +2020,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testDatasheetControlFocus(db);
     testDatasheetSelectionProperties(db);
     testLongNativeFormDatasheetEditor(db);
+    testNativeFormDatasheetZoom(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

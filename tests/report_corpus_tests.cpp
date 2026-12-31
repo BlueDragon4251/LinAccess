@@ -29,6 +29,7 @@
 #include "native_access_warnings.hpp"
 #include <QAction>
 #include <QDialogButtonBox>
+#include <QPlainTextEdit>
 #include <QDoubleSpinBox>
 #include <QPageSize>
 #include <QProcess>
@@ -3307,6 +3308,20 @@ End Sub
     }
     std::vector<VbaValue> rejected{VbaValue::string("ID")};const auto result=caller.executeProcedure("FocusJournal",rejected);
     assert(result.status==VbaExecutionStatus::Error&&result.errorNumber==2110&&grid->currentIndex().column()==1&&root->item("ID").asNumber()==id&&!preview.hasUnsavedChanges());
+    // The exact original locked text field also opens the actual
+    // read-only Zoom dialog on the same physical journal record.
+    std::vector<VbaValue> zoomField{VbaValue::string("Bezeichnung")};
+    assert(caller.executeProcedure("FocusJournal",zoomField).status==VbaExecutionStatus::Completed);
+    assert(check.prepare("SELECT Bezeichnung FROM tblJournal WHERE ID=?"));check.addBindValue(id);assert(check.exec()&&check.next());auto expectedText=check.value(0).toString();assert(!check.next());check.finish();
+    expectedText.replace("\r\n","\n").replace('\r','\n');
+    bool zoomSeen=false;QTimer timer;timer.setSingleShot(true);
+    QObject::connect(&timer,&QTimer::timeout,&preview,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-cell-zoom");
+        auto* editor=dialog->findChild<QPlainTextEdit*>("native-cell-zoom-text");assert(editor&&editor->isReadOnly()&&editor->toPlainText()==expectedText);
+        zoomSeen=true;dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Close)->click();
+    });
+    timer.start(0);makePreviewApplicationObject(caller)->member("DoCmd",{}).object->member("RunCommand",{VbaValue::integer(179)});timer.stop();
+    assert(zoomSeen&&root->item("ID").asNumber()==id&&root->member("CurrentRecord",{}).asNumber()==59960&&!preview.hasUnsavedChanges());
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
 }
