@@ -51,6 +51,7 @@
 #include <QColorDialog>
 #include <QStyleOptionButton>
 #include <QStyleOptionComboBox>
+#include <QStyleOptionViewItem>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -343,6 +344,118 @@ void testContinuousValueList(QSqlDatabase db) {
     int error=0;try{(void)nativeStoredForm("Bad Value List",definition(duplicate,false),db);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
     assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name IN ('Value List browse','Value List edit')"));
     assert(q.exec("DROP TABLE native_continuous_value_rows"));q.finish();
+}
+
+void testDatasheetCheckBoxes(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE native_sheet_checkbox(ID INTEGER PRIMARY KEY AUTOINCREMENT, Flag INTEGER4, Note TEXT DEFAULT 'kept' CHECK(Note <> 'blocked'))"));
+    assert(q.exec("INSERT INTO native_sheet_checkbox(Flag,Note) VALUES(-1,'first'),(0,'second'),(NULL,'third')"));
+    assert(q.exec("CREATE TABLE native_sheet_hidden_lookup(ID INTEGER PRIMARY KEY, Flag INTEGER4, LookupKey INTEGER4)"));
+    assert(q.exec("INSERT INTO native_sheet_hidden_lookup VALUES(1,-1,10),(2,0,20),(3,NULL,30)"));q.finish();
+    const QByteArray original=R"FORM(Begin Form
+DefaultView =2
+RecordsetType =2
+RecordSource ="native_sheet_hidden_lookup"
+Width =9000
+Begin Section
+Height =1200
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnWidth =1500
+Width =1500
+Height =300
+End
+Begin CheckBox
+Name ="Flag"
+ControlSource ="Flag"
+TripleState =-1
+ColumnOrder =2
+ColumnWidth =1500
+Left =1800
+Width =1500
+Height =300
+End
+Begin ComboBox
+Name ="HiddenLookup"
+ControlSource ="LookupKey"
+ColumnOrder =3
+ColumnHidden =-1
+ColumnWidth =1500
+RowSourceType ="Table/Query"
+RowSource ="SELECT ID FROM MissingSheetLookup"
+ColumnCount =1
+BoundColumn =1
+Left =3600
+Width =1500
+Height =300
+End
+End
+End)FORM";
+    {
+        AccessFormPreview form("Imported hidden lookup and checkbox",original,{},db);form.show();form.resize(900,600);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),flag=root->objectMember("Flag",{}).object,hidden=root->objectMember("HiddenLookup",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->columnCount()==2&&grid->model()->rowCount()==3);
+        assert(grid->model()->data(grid->model()->index(0,1),Qt::CheckStateRole).toInt()==Qt::Checked);
+        assert(grid->model()->data(grid->model()->index(1,1),Qt::CheckStateRole).toInt()==Qt::Unchecked);
+        assert(grid->model()->data(grid->model()->index(2,1),Qt::CheckStateRole).toInt()==Qt::PartiallyChecked);
+        assert(!(grid->model()->flags(grid->model()->index(0,1))&Qt::ItemIsUserCheckable)&&hidden->member("Value",{}).asNumber()==10);
+        int error=0;try{(void)hidden->member("Column",{VbaValue::integer(0)});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3078||error==3265);
+        error=0;try{hidden->assign("ColumnHidden",VbaValue::logical(false));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+        assert(grid->isVisible()&&grid->model()->columnCount()==2);
+        flag->assign("TripleState",VbaValue::logical(false));assert(grid->model()->data(grid->model()->index(2,1),Qt::CheckStateRole).toInt()==Qt::Unchecked);
+        flag->assign("TripleState",VbaValue::logical(true));assert(grid->model()->data(grid->model()->index(2,1),Qt::CheckStateRole).toInt()==Qt::PartiallyChecked);
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(2,1));QApplication::processEvents();assert(root->member("CurrentRecord",{}).asNumber()==3&&flag->member("Value",{}).kind==VbaValue::Kind::Null&&hidden->member("Value",{}).asNumber()==30&&!form.hasUnsavedChanges());
+        assert(form.close());
+    }
+    const QJsonObject control{{"type","CheckBox"},{"name","FlagControl"},{"control_source","Flag"},{"triple_state",true},{"left",4200},{"top",240},{"width",1500},{"height",420}};
+    NativeFormOptions options;options.edits=true;options.additions=true;options.deletions=true;options.defaultView=2;
+    const QString name="Native sheet checkbox";
+    const QJsonObject definition{{"table","native_sheet_checkbox"},{"fields",QJsonArray{"ID","Note"}},{"controls",QJsonArray{control}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,definition,db);(void)storeNativeDesign(db,"form",name,definition,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(900,600);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),flag=root->objectMember("FlagControl",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool()&&grid->model()->rowCount()==4);
+        int column=-1;for(int col=0;col<grid->model()->columnCount();++col)if(grid->model()->headerData(col,Qt::Horizontal).toString()=="Flag")column=col;assert(column>=0);
+        const auto check=[&](int row){return grid->model()->data(grid->model()->index(row,column),Qt::CheckStateRole).toInt();};
+        assert(check(0)==Qt::Checked&&check(1)==Qt::Unchecked&&check(2)==Qt::PartiallyChecked);
+        assert(grid->model()->flags(grid->model()->index(0,column))&Qt::ItemIsUserCheckable);
+        const auto indicatorAt=[&](int row) {
+            const auto idx=grid->model()->index(row,column);grid->scrollTo(idx);QApplication::processEvents();
+            QStyleOptionViewItem option;option.initFrom(grid->viewport());option.rect=grid->visualRect(idx);option.features|=QStyleOptionViewItem::HasCheckIndicator;option.checkState=static_cast<Qt::CheckState>(check(row));option.widget=grid;
+            const auto indicator=grid->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator,&option,grid);
+            assert(indicator.isValid()&&grid->viewport()->rect().contains(indicator.center()));return indicator.center();
+        };
+        const auto click=[&](int row){QTest::mouseClick(grid->viewport(),Qt::LeftButton,Qt::NoModifier,indicatorAt(row));QApplication::processEvents();};
+        click(0);assert(check(0)==Qt::Unchecked&&form.hasUnsavedChanges()&&!flag->member("Value",{}).truthy());
+        root->member("Undo",{});QApplication::processEvents();assert(check(0)==Qt::Checked&&!form.hasUnsavedChanges());
+        // A refused prior row save must neither navigate nor toggle a
+        // different physical row, even though its indicator was clicked.
+        root->assignItem("Note",VbaValue::string("blocked"));assert(form.hasUnsavedChanges());
+        click(1);assert(root->member("CurrentRecord",{}).asNumber()==1&&check(0)==Qt::Checked&&check(1)==Qt::Unchecked&&form.hasUnsavedChanges());
+        assert(q.exec("SELECT Note FROM native_sheet_checkbox WHERE ID=1")&&q.next()&&q.value(0).toString()=="first");q.finish();
+        root->member("Undo",{});QApplication::processEvents();assert(!form.hasUnsavedChanges());
+        // A press navigates, but moving away before release does not toggle.
+        const auto pressed=indicatorAt(1);QTest::mousePress(grid->viewport(),Qt::LeftButton,Qt::NoModifier,pressed);QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&check(1)==Qt::Unchecked&&!form.hasUnsavedChanges());
+        QTest::mouseRelease(grid->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(grid->viewport()->width()-2,grid->viewport()->height()-2));QApplication::processEvents();
+        assert(check(1)==Qt::Unchecked&&!form.hasUnsavedChanges());
+        grid->setCurrentIndex(grid->model()->index(0,0));QApplication::processEvents();assert(root->member("CurrentRecord",{}).asNumber()==1);
+        // Passive row click first switches to its record and then toggles only that row.
+        click(1);assert(root->member("CurrentRecord",{}).asNumber()==2&&check(1)==Qt::PartiallyChecked&&flag->member("Value",{}).kind==VbaValue::Kind::Null&&form.hasUnsavedChanges());
+        click(2);assert(root->member("CurrentRecord",{}).asNumber()==3&&check(2)==Qt::Checked&&flag->member("Value",{}).truthy()&&form.hasUnsavedChanges());
+        root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();assert(!form.hasUnsavedChanges());
+        assert(q.exec("SELECT ID,Flag,Note FROM native_sheet_checkbox ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toInt()==-1&&q.value(2).toString()=="first"&&q.next()&&q.value(0).toInt()==2&&q.value(1).isNull()&&q.value(2).toString()=="second"&&q.next()&&q.value(0).toInt()==3&&q.value(1).toInt()==-1&&q.value(2).toString()=="third"&&!q.next());q.finish();
+        click(3);assert(root->member("NewRecord",{}).truthy()&&flag->member("Value",{}).truthy()&&form.hasUnsavedChanges());
+        root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();assert(q.exec("SELECT ID,Flag,Note FROM native_sheet_checkbox WHERE ID=4")&&q.next()&&q.value(1).toInt()==-1&&q.value(2).toString()=="kept"&&!q.next());q.finish();
+        assert(form.close());
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native sheet checkbox'"));
+    assert(q.exec("DROP TABLE native_sheet_hidden_lookup")&&q.exec("DROP TABLE native_sheet_checkbox"));q.finish();
 }
 
 void testNativeBoundPrefixes(QSqlDatabase db) {
@@ -1427,6 +1540,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testReadOnlyContinuousLookup(db);
     testEditableContinuousLookup(db);
     testContinuousValueList(db);
+    testDatasheetCheckBoxes(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

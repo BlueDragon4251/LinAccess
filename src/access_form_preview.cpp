@@ -175,6 +175,7 @@ public:
         // Only a proved read-only continuous combo supplies this map.
         // The physical record value remains available through rawValue().
         std::optional<QHash<QString,QString>> lookupCaptions;
+        bool checkbox{},tripleState{};
         bool operator==(const Column&) const=default;
     };
     explicit FormDatasheetModel(QObject* parent):QAbstractTableModel(parent){}
@@ -183,7 +184,7 @@ public:
         if(row==draftRow_&&values==draft_&&draftRaw_==rawFields)return;
         const int before=draftRow_;draftRow_=row;draft_=values;draftRaw_=rawFields;
         if(columns_.isEmpty())return;
-        const auto notify=[&](int position){if(position>=0&&position<rowCount())emit dataChanged(index(position,0),index(position,columns_.size()-1),{Qt::DisplayRole,Qt::EditRole});};
+        const auto notify=[&](int position){if(position>=0&&position<rowCount())emit dataChanged(index(position,0),index(position,columns_.size()-1),{Qt::DisplayRole,Qt::EditRole,Qt::CheckStateRole});};
         notify(before);if(row!=before)notify(row);
     }
     bool replace(const QVector<QVariantList>& rows,const QVector<Column>& columns,bool editExisting=false,bool newSlot=false) {
@@ -211,6 +212,12 @@ public:
         // lane only. They are never retyped as Currency or exposed as DAO
         // metadata, and the complete rowset is validated before presentation.
         const auto displayType=column.type.isEmpty()?QStringLiteral("REAL"):column.type;
+        if(role==Qt::CheckStateRole&&column.checkbox) {
+            const auto v=rawValue(index.row(),index.column());
+            return static_cast<int>(v.isNull()?(column.tripleState?Qt::PartiallyChecked:Qt::Unchecked):
+                v.toLongLong()!=0?Qt::Checked:Qt::Unchecked);
+        }
+        if(column.checkbox&&(role==Qt::DisplayRole||role==Qt::EditRole))return {};
         if(role==Qt::TextAlignmentRole) {
             const auto type=displayType.toUpper();
             const bool numeric=type.contains("INT")||type.contains("REAL")||type.contains("FLOA")||type.contains("DOUB")||
@@ -248,11 +255,20 @@ public:
     Qt::ItemFlags flags(const QModelIndex& index) const override {
         if(!index.isValid()||index.column()<0||index.column()>=columns_.size()||index.row()<0||index.row()>=rowCount())return Qt::NoItemFlags;
         auto result=Qt::ItemFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
-        if(columns_[index.column()].editable&&editCell&&(isNewRow(index.row())||editExisting_))result|=Qt::ItemIsEditable;
+        const auto& column=columns_[index.column()];
+        if(column.editable&&editCell&&(isNewRow(index.row())||editExisting_)) {
+            if(column.checkbox) {
+                result|=Qt::ItemIsUserCheckable;
+                if(column.tripleState)result|=Qt::ItemIsUserTristate;
+            } else result|=Qt::ItemIsEditable;
+        }
         return result;
     }
     bool setData(const QModelIndex& index,const QVariant& value,int role) override {
-        if(role!=Qt::EditRole||!(flags(index)&Qt::ItemIsEditable))return false;
+        const auto capabilities=flags(index);
+        if((role==Qt::CheckStateRole&&!(capabilities&Qt::ItemIsUserCheckable))||
+           (role==Qt::EditRole&&!(capabilities&Qt::ItemIsEditable))||
+           (role!=Qt::CheckStateRole&&role!=Qt::EditRole))return false;
         const auto column=columns_.at(index.column());
         return editCell(index.row(),column,value);
     }
@@ -260,6 +276,20 @@ private:
     QVector<QVariantList> rows_;
     QVector<Column> columns_;
     int draftRow_{-1};QVariantList draft_;QSet<int> draftRaw_;bool editExisting_{},newSlot_{};
+};
+// Use the very same style option as the painting delegate for a real
+// checkbox hit. A default Qt delegate consumes the indicator press
+// before QTableView selects a different record; the form must own that
+// navigation and only then accept the matching release.
+class FormDatasheetDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QRect checkboxIndicator(const QTableView& grid,const QModelIndex& index) const {
+        if(!index.isValid()||!index.data(Qt::CheckStateRole).isValid())return {};
+        QStyleOptionViewItem option;option.initFrom(&grid);option.rect=grid.visualRect(index);option.widget=&grid;
+        initStyleOption(&option,index);
+        return grid.style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator,&option,&grid);
+    }
 };
 // A native continuous form repeats the detail section geometry once per
 // real record. The delegate draws field values from the same checked
@@ -896,12 +926,12 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
            (c.eventProcPrefix=="btnNeu"||c.eventProcPrefix=="btnSpeichern")&&
            c.onMouseDown.isEmpty()&&c.onMouseMove.isEmpty()&&c.onMouseUp.isEmpty())continue;
         const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
-        const bool hiddenCheckBox=c.type=="CheckBox"&&hidden;
-        if((c.type!="TextBox"&&!hiddenCheckBox)||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
+        const bool checkBox=c.type=="CheckBox",hiddenCheckBox=checkBox&&hidden,hiddenCombo=c.type=="ComboBox"&&hidden;
+        if((c.type!="TextBox"&&!checkBox&&!hiddenCombo)||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
            c.controlSource.startsWith('=')||!c.onClick.isEmpty()||!c.onDblClick.isEmpty()||(!c.onChange.isEmpty()&&(c.type!="TextBox"||!c.locked))||!c.onUndo.isEmpty()||
            !c.onDirty.isEmpty()||!c.onGotFocus.isEmpty()||!c.onLostFocus.isEmpty()||!c.onExit.isEmpty()||!c.onEnter.isEmpty()||
            !c.beforeUpdate.isEmpty()||!c.afterUpdate.isEmpty()||!c.onKeyDown.isEmpty()||!c.onKeyPress.isEmpty()||!c.onKeyUp.isEmpty()||
-           !c.onMouseDown.isEmpty()||!c.onMouseMove.isEmpty()||!c.onMouseUp.isEmpty()) return {};
+           !c.onMouseDown.isEmpty()||!c.onMouseMove.isEmpty()||!c.onMouseUp.isEmpty()||!c.onNotInList.isEmpty()) return {};
         const int field=columnIndex(c.controlSource,dataColumns);
         if(field<0||fieldIndices.contains(field)) return {};fieldIndices.insert(field);
         // The query engine keeps ordinary proven display types separately
@@ -913,6 +943,9 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
         const int order=c.datasheetColumnOrder.value_or(0),width=c.datasheetColumnWidth.value_or(-1);
         if(order>0&&explicitPositions.contains(order))return {};if(order>0)explicitPositions.insert(order);
         if(hiddenCheckBox&&!type.contains("BOOL",Qt::CaseInsensitive)&&!type.contains("INT",Qt::CaseInsensitive))return {};
+        if(checkBox&&!hidden&&(!QStringList{"BOOLEAN","INTEGER","INT","INTEGER1","INTEGER2","INTEGER4"}.contains(type.toUpper())||
+                               !c.format.isEmpty()))return {};
+        if(hiddenCombo&&(c.boundColumn<=0||c.columnCount<=0||c.boundColumn>c.columnCount))return {};
         if(!hidden&&(!c.enabled||!c.inputMask.isEmpty()||c.textAlign==4||width==-2||
                      (type.isEmpty()&&(!c.locked||c.format.isEmpty())))) return {};
         bool editable=false;
@@ -928,7 +961,9 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
                 const auto format=c.format.toCaseFolded();
                 const bool standardNumeric=datasheetTypedNumeric(storage)&&
                     (format.isEmpty()||format=="general number"||format=="fixed"||format=="standard"||format=="currency");
-                if(c.type!="TextBox"||!c.inputMask.isEmpty()||(!plainText&&!generalDate&&!standardNumeric))return {};
+                if(checkBox) {
+                    if(!QStringList{"BOOLEAN","INTEGER2","INTEGER4"}.contains(storage))return {};
+                } else if(c.type!="TextBox"||!c.inputMask.isEmpty()||(!plainText&&!generalDate&&!standardNumeric))return {};
                 editable=true;
             }
         }
@@ -948,7 +983,7 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
             if(labels!=1)return {};
         }
         if(labels>1)return {};
-        ordered.append({order,i,hidden,{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign,editable}});
+        ordered.append({order,i,hidden,{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign,editable,std::nullopt,checkBox,c.tripleState}});
     }
     // Access documents positive saved positions and uses zero for fields
     // to the right of them. Only accept a complete explicit prefix and
@@ -1015,6 +1050,12 @@ bool partialDatasheetProjection(QSqlDatabase db,const linaccess::NativeFormQuery
 // string, binary or nonfinite value can establish this display lane.
 bool formDatasheetValuesSupported(const QVector<FormDatasheetModel::Column>& columns,const QVector<QVariantList>& rows) {
     for(const auto& column:columns) {
+        if(column.checkbox)for(const auto& row:rows) {
+            const auto v=row.value(column.field);if(v.isNull())continue;
+            const auto t=v.metaType().id();
+            if(t!=QMetaType::Int&&t!=QMetaType::LongLong&&t!=QMetaType::UInt&&t!=QMetaType::Bool)return false;
+            const auto value=v.toLongLong();if(value!=-1&&value!=0&&value!=1)return false;
+        }
         if(column.type.isEmpty())for(const auto& row:rows) {
             const auto v=row.value(column.field);
             if(!v.isNull()&&(v.metaType().id()!=QMetaType::Double||!std::isfinite(v.toDouble())))return false;
@@ -4645,13 +4686,26 @@ void AccessFormPreview::refreshContinuousForm() {
 void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
     if(!body||findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))return;
     auto* grid=new QTableView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
-    auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);
+    grid->setItemDelegate(new FormDatasheetDelegate(grid));grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
     datasheetModel->editCell=[this](int row,const FormDatasheetModel::Column& column,const QVariant& value) {
         const bool newCell=layout_.allowAdditions&&currentRecordIndex_==0&&row==recordRows_.size();
         const bool existingCell=layout_.allowEdits&&row>=0&&row<rowIds_.size()&&row==currentRecordIndex_-1;
         if(!property("la_form_datasheet_editable").toBool()||!directTable_||!dataSourceAvailable_||(!newCell&&!existingCell)||
-           loading_||navigating_||closed_||closing_||openCancelled_||recordCommandRunning_||formRecordsetEditor_||
-           value.metaType().id()!=QMetaType::QString)return false;
+           loading_||navigating_||closed_||closing_||openCancelled_||recordCommandRunning_||formRecordsetEditor_)return false;
+        if(column.checkbox) {
+            auto* box=dynamic_cast<AccessCheckBox*>(controls_.value(column.name.toCaseFolded()).data());
+            bool valid=false;const int desired=value.toInt(&valid);
+            if(!box||!valid||!box->isEnabled()||box->property("la_access_input_readonly").toBool()||desired<0||desired>2)return false;
+            const int next=box->isTristate()?(static_cast<int>(box->checkState())+1)%3:box->checkState()==Qt::Checked?Qt::Unchecked:Qt::Checked;
+            if(desired!=next)return false;
+            try {ensureWritableControl(column.name.toStdString());box->click();
+                if(closed_||openCancelled_||box->property("la_insert_rejected").toBool())return false;
+                updateDirtyFromRecord();refreshFormDatasheet();
+                return box->checkState()==desired&&!pendingControls_.contains(column.name);
+            }catch(const std::exception&){return false;}
+        }
+        if(value.metaType().id()!=QMetaType::QString)return false;
         auto* line=qobject_cast<QLineEdit*>(controls_.value(column.name.toCaseFolded()).data());
         if(!line||line->isReadOnly()||!line->isEnabled()||value.toString().size()>line->maxLength())return false;
         const auto text=value.toString();
@@ -4771,6 +4825,11 @@ void AccessFormPreview::refreshFormDatasheet() {
         if(!newSelected&&(draftRow<0||draftRow>=recordRows_.size())){fallback();return;}
         draft=newSelected?QVariantList(dataColumns_.size()):recordRows_.at(draftRow);
         for(const auto& column:columns) {
+            if(column.checkbox) {
+                try {draft[column.field]=boundFieldSqlValue(getFieldValue(column.name.toStdString()),dataColumns_[column.field],column.type);}
+                catch(const std::exception&){fallback();return;}
+                continue;
+            }
             if(column.editable) {
                 auto* line=qobject_cast<QLineEdit*>(controls_.value(column.name.toCaseFolded()).data());
                 if(!line){fallback();return;}
@@ -4836,7 +4895,7 @@ void AccessFormPreview::updateFormDatasheetHeaderInteraction() {
     for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())clean=false;
     bool allVisible=true;
     for(const auto& field:layout_.controls)
-        if((field.type=="TextBox"||field.type=="CheckBox")&&!field.controlSource.trimmed().isEmpty()&&
+        if((field.type=="TextBox"||field.type=="CheckBox"||field.type=="ComboBox")&&!field.controlSource.trimmed().isEmpty()&&
            (field.datasheetColumnHidden.value_or(false)||field.datasheetColumnWidth.value_or(-1)==0))allVisible=false;
     grid->horizontalHeader()->setSectionResizeMode(clean?QHeaderView::Interactive:QHeaderView::Fixed);
     grid->horizontalHeader()->setSectionsMovable(clean&&allVisible);
@@ -5043,7 +5102,7 @@ QStringList AccessFormPreview::restorableFormDatasheetColumns() const {
         const auto generated=editable?protectedFormFields():QSet<QString>{};
         for(int i=0;i<layout_.controls.size();++i) {
             const auto& c=layout_.controls[i];
-            if(c.type!="TextBox"||!c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0)continue;
+            if((c.type!="TextBox"&&c.type!="CheckBox")||!c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0)continue;
             (void)formDatasheetControlIndex(c.name);
             auto candidate=layout_;candidate.controls[i].datasheetColumnHidden=false;
             const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
@@ -5086,7 +5145,8 @@ int AccessFormPreview::formDatasheetControlIndex(const QString& name) const {
     }
     if(found<0)throw VbaRuntimeError(2465,"Datasheet control is unavailable");
     const auto& c=layout_.controls[found];
-    if((c.type!="TextBox"&&c.type!="CheckBox")||c.controlSource.trimmed().isEmpty()||c.controlSource.startsWith('=')||columnIndex(c.controlSource,dataColumns_)<0)
+    const bool hiddenCombo=c.type=="ComboBox"&&(c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0);
+    if((c.type!="TextBox"&&c.type!="CheckBox"&&!hiddenCombo)||c.controlSource.trimmed().isEmpty()||c.controlSource.startsWith('=')||columnIndex(c.controlSource,dataColumns_)<0)
         throw VbaRuntimeError(438,"Control has no supported bound datasheet column");
     return found;
 }
@@ -8630,6 +8690,71 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     if(surface=="access-form-datasheet"||surface=="access-form-datasheet-viewport"||surface=="access-form-datasheet-row-selector") {
         auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
         if(!grid||(watched!=grid&&watched!=grid->viewport()&&watched!=grid->verticalHeader()->viewport()))return QDialog::eventFilter(watched,event);
+        if(watched==grid->viewport()) {
+            auto* viewport=grid->viewport();
+            const auto handled=viewport->property("la_checkbox_press_handled").toBool();
+            const auto gesture=viewport->property("la_checkbox_gesture").toMap();
+            const auto clear=[&] {
+                viewport->setProperty("la_checkbox_press_handled",false);
+                viewport->setProperty("la_checkbox_gesture",QVariant{});
+            };
+            auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
+            const auto* delegate=dynamic_cast<const FormDatasheetDelegate*>(grid->itemDelegate());
+            if(event->type()==QEvent::Hide||event->type()==QEvent::UngrabMouse)clear();
+            else if(event->type()==QEvent::MouseButtonPress||event->type()==QEvent::MouseButtonDblClick) {
+                clear();const auto* mouse=static_cast<QMouseEvent*>(event);
+                const auto point=mouse->position().toPoint();const auto index=grid->indexAt(point);
+                if(mouse->button()==Qt::LeftButton&&property("la_form_datasheet_active").toBool()&&model&&delegate&&
+                   index.isValid()&&(model->flags(index)&Qt::ItemIsUserCheckable)&&delegate->checkboxIndicator(*grid,index).contains(point)) {
+                    const bool fresh=model->isNewRow(index.row());
+                    const int target=fresh?0:index.row()+1;
+                    const auto identity=fresh?QVariant{}:rowIds_.value(index.row());
+                    const auto field=model->columnNames().value(index.column());
+                    viewport->setProperty("la_checkbox_press_handled",true);
+                    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                    const QPointer<AccessFormPreview> self(this);const QPointer<QTableView> sheet(grid);
+                    if(!field.isEmpty()&&(fresh||(!identity.isNull()&&directTable_))) {
+                        clearRecordSelection();
+                        if(target!=currentRecordIndex_)selectRecord(target);
+                        // Even a refused save or transient view refresh
+                        // must consume this checkbox's opening release.
+                        if(self&&sheet)sheet->viewport()->setProperty("la_checkbox_press_handled",true);
+                        if(self&&sheet&&!closed_&&!openCancelled_&&property("la_form_datasheet_active").toBool()) {
+                            const bool same=fresh?currentRecordIndex_==0:currentRecordIndex_>0&&rowIds_.value(currentRecordIndex_-1)==identity;
+                            auto* updated=dynamic_cast<FormDatasheetModel*>(grid->model());
+                            if(same&&updated) {
+                                const int row=fresh?static_cast<int>(recordRows_.size()):currentRecordIndex_-1;
+                                const int col=updated->columnNames().indexOf(field);const auto cell=updated->index(row,col);
+                                if(cell.isValid()&&(updated->flags(cell)&Qt::ItemIsUserCheckable)) {
+                                    grid->setFocus(Qt::MouseFocusReason);
+                                    {const QSignalBlocker blocked(grid->selectionModel());grid->selectionModel()->setCurrentIndex(cell,QItemSelectionModel::ClearAndSelect);}
+                                    grid->viewport()->setProperty("la_checkbox_press_handled",true);
+                                    grid->viewport()->setProperty("la_checkbox_gesture",QVariantMap{{"fresh",fresh},{"identity",identity},{"record",currentRecordIndex_},{"field",field}});
+                                }
+                            }
+                        }
+                    }
+                    event->accept();return true;
+                }
+            } else if(event->type()==QEvent::MouseButtonRelease&&handled) {
+                clear();const auto* mouse=static_cast<QMouseEvent*>(event);
+                if(mouse->button()==Qt::LeftButton&&!gesture.isEmpty()&&model&&delegate&&
+                   property("la_form_datasheet_active").toBool()&&currentRecordIndex_==gesture.value("record").toInt()) {
+                    const bool fresh=gesture.value("fresh").toBool();
+                    const auto point=mouse->position().toPoint();const auto index=grid->indexAt(point);
+                    const bool same=fresh?currentRecordIndex_==0&&model->isNewRow(index.row()):
+                        currentRecordIndex_>0&&index.row()==currentRecordIndex_-1&&rowIds_.value(index.row())==gesture.value("identity");
+                    if(index.isValid()&&same&&model->columnNames().value(index.column())==gesture.value("field").toString()&&
+                       (model->flags(index)&Qt::ItemIsUserCheckable)&&delegate->checkboxIndicator(*grid,index).contains(point)) {
+                        const int state=index.data(Qt::CheckStateRole).toInt();
+                        const int next=(model->flags(index)&Qt::ItemIsUserTristate)?(state+1)%3:state==Qt::Checked?Qt::Unchecked:Qt::Checked;
+                        ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                        (void)model->setData(index,next,Qt::CheckStateRole);
+                    }
+                }
+                event->accept();return true;
+            }
+        }
         // Grid focus isn't a bound control GotFocus. Handle only the
         // record-selector/record command path here; the delegate retains
         // its ordinary cell editing and keyboard behavior.

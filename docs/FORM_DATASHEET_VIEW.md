@@ -954,3 +954,31 @@ unchanged parent and unrelated child records. The regression retains the
 same real popup mouse sequence as the standalone form tests. No
 eventful, parameter-dependent lookup or arbitrary writable linked
 query is implied.
+
+### Bound datasheet checkboxes and hidden lookup controls
+
+A simple, uniquely bound visible CheckBox can now use a native
+Form Datasheet column. The model exposes the actual typed check state
+from the loaded record, not formatted text. A Null value has a
+partial indicator only when TripleState is enabled; changing that
+property repaints the actual view without editing records. Editable
+columns use the supported physical Boolean / Jet integer lane and
+the real existing AccessCheckBox control.
+
+A checkbox click on a passive row first completes the ordinary record
+navigation and prior-row save. That press captures the exact target
+identity and column; only a matching release in the native checkbox
+indicator can toggle the actual control. A refused save or release
+outside the indicator cannot change another record. Tests exercise
+read-only and editable indicators, active and passive clicks, Undo,
+a deliberately failing prior-row save, canceled pointer gestures,
+new-record AutoNumber/defaults, and independent physical reads.
+
+A hidden, uniquely bound ComboBox can remain in the imported
+datasheet design without evaluating its list source or displaying
+a guessed caption. The underlying actual control is retained:
+an explicit Column lookup still reports a missing list source,
+and unhide refuses an unsupported visible combo. This is not a
+claim that the original `ufrmOP` datasheet is complete; its visible
+unbound CheckBox and missing original `tblReKopf` lookup remain
+separate reference/source boundaries.

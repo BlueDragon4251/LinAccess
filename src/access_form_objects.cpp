@@ -1268,7 +1268,7 @@ public:
                     const QSignalBlocker blocked(box);
                     definition.tripleState=state;box->setTristate(state);
                     box->setCheckState(isNull?(state?Qt::PartiallyChecked:Qt::Unchecked):checkedValue?Qt::Checked:Qt::Unchecked);
-                    preview.refreshContinuousForm();
+                    preview.refreshFormDatasheet();preview.refreshContinuousForm();
                     return;
                 }
             throw linaccess::VbaRuntimeError(438,"Standalone checkbox required");
