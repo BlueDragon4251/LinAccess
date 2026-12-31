@@ -745,7 +745,7 @@ AccessReportPrinterSelection parseAccessReportPrinterSelection(const QString& so
     static const QRegularExpression binaryBegin(R"(^(?:\{[0-9, \t-]+\}\s*)?Begin$)",QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression hex(R"(^0x([0-9a-fA-F]+)\s*,?$)");
     QStringList stack;bool found=false,complete=false,binary=false,deviceBlock=false,seenDevice=false,seenDefault=false,explicitDefault=false;
-    QByteArray bytes;
+    QByteArray bytes;bool legacyDriver=false,legacyPage=false;
     for(const auto& raw:saveAsTextLines(source)) {
         const auto line=raw.trimmed();
         if(binary) {
@@ -776,6 +776,8 @@ AccessReportPrinterSelection parseAccessReportPrinterSelection(const QString& so
         const auto assignment=property.match(line);if(!assignment.hasMatch())continue;
         const auto key=assignment.captured(1).toCaseFolded(),value=assignment.captured(2).trimmed();
         const bool atRoot=stack.size()==1;
+        if(atRoot&&key=="prtdevmode")legacyDriver=true;
+        if(atRoot&&key=="prtmip")legacyPage=true;
         if(atRoot&&key=="prtdevnames") {
             if(seenDevice||!binaryBegin.match(value).hasMatch())return {};
             seenDevice=true;binary=true;deviceBlock=true;continue;
@@ -791,9 +793,9 @@ AccessReportPrinterSelection parseAccessReportPrinterSelection(const QString& so
         if(binaryBegin.match(value).hasMatch()){binary=true;deviceBlock=false;}
     }
     if(!found||!complete||binary)return {};
-    if(!seenDevice)return seenDefault&&!explicitDefault?AccessReportPrinterSelection{}:AccessReportPrinterSelection{Kind::Default,{}};
-    const auto selection=decodeAccessReportDevNames(bytes);
+    auto selection=seenDevice?decodeAccessReportDevNames(bytes):AccessReportPrinterSelection{Kind::Default,{}};
     if(selection.kind==Kind::Unsupported||(seenDefault&&(explicitDefault!=(selection.kind==Kind::Default))))return {};
+    selection.legacyDriverSettings=legacyDriver;selection.legacyPageSettings=legacyPage;
     return selection;
 }
 

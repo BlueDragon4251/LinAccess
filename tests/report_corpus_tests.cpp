@@ -1,4 +1,5 @@
 #include "native_report_printer.hpp"
+#include "native_report_direct_output.hpp"
 #include <algorithm>
 #include "native_report_embedded_raster.hpp"
 #include "vba_debugger.hpp"
@@ -2254,6 +2255,10 @@ void verifyOriginalImportedQueryCopy(QSqlDatabase db) {
 // this is not authentication. Each sale runs on a disposable rollback scope.
 void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {
     using namespace linaccess;
+    // This exact source has legacy driver/page settings. No attempted
+    // native printer fallback, and certainly no paper output, is allowed.
+    int outputConfigured=0;
+    ScopedNativeReportOutputTestBackend blockOutput({"Test_Default",{"Test_Default"},[&](const QString&,QPrinter&){++outputConfigured;throw VbaRuntimeError(3251,"Unexpected printer setup in original fixture");}});
     const auto original=cashRowDigest(db);
     const auto tableDigest=[&](const QString& name) {
         QCryptographicHash hash(QCryptographicHash::Sha256);QSqlQuery q(db);
@@ -2338,15 +2343,15 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
         const auto firstOpenKey=invoice ? root->item("ArtNrOPTmp").asNumber() : 0.0;
 
         if(invoice) {
-            // Exact source has the original report grouping sidecar, so its
-            // normal print path reaches a dialog. Cancel before any printing;
-            // writes preceding the dialog are observable on this copy.
+            // The acNormal call now refuses the legacy driver/page settings
+            // without a dialog or a default-printer fallback. Original writes
+            // preceding that print request are observable on this copy.
             auto* button=form.findChild<QPushButton*>("access-control-TB");assert(button&&button->isVisible()&&button->isEnabled());
             expectPrinter=true;dismiss.start(1);button->click();dismiss.stop();expectPrinter=false;
             const auto outcome=form.eventResult("control:TB:Click");
-            if(!outcome||outcome->status!=VbaExecutionStatus::Error||outcome->errorNumber!=2501||printerDialogs!=1||unexpected)
+            if(!outcome||outcome->status!=VbaExecutionStatus::Error||outcome->errorNumber!=3251||printerDialogs!=0||outputConfigured||unexpected)
                 std::cerr<<"Original invoice boundary status="<<(outcome?static_cast<int>(outcome->status):-1)<<" error="<<(outcome?outcome->errorNumber:0)<<" printer dialogs="<<printerDialogs<<" other dialogs="<<unexpected<<'\n';
-            assert(outcome&&outcome->status==VbaExecutionStatus::Error&&outcome->errorNumber==2501&&outcome->line==2152&&printerDialogs==1&&!unexpected);
+            assert(outcome&&outcome->status==VbaExecutionStatus::Error&&outcome->errorNumber==3251&&outcome->line==2152&&printerDialogs==0&&!outputConfigured&&!unexpected);
         } else {
             root->assignItem("gegeben",VbaValue::currency(tender));const auto changeValue=root->item("Rueckgeld");assert(changeValue.kind==VbaValue::Kind::Currency&&changeValue.currencyUnits==change);
             auto* bar=form.findChild<QPushButton*>("access-control-BAR");assert(bar&&bar->isVisible()&&bar->isEnabled());
@@ -2396,7 +2401,7 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
             std::cerr<<"Retry status="<<(secondOutcome?static_cast<int>(secondOutcome->status):-1)<<" error="<<(secondOutcome?secondOutcome->errorNumber:0)<<" line="<<(secondOutcome?secondOutcome->line:0)<<" printer dialogs="<<printerDialogs<<" other dialogs="<<unexpected<<" deltas:";
             for(int i=0;i<second.size();++i)std::cerr<<" "<<second[i].toLongLong()-first[i].toLongLong();
             std::cerr<<"\n";
-            assert(secondOutcome&&secondOutcome->status==VbaExecutionStatus::Error&&secondOutcome->errorNumber==3022&&secondOutcome->line==2094&&printerDialogs==1&&!unexpected);
+            assert(secondOutcome&&secondOutcome->status==VbaExecutionStatus::Error&&secondOutcome->errorNumber==3022&&secondOutcome->line==2094&&printerDialogs==0&&!outputConfigured&&!unexpected);
             const QVariantList expectedDeltas{6,1,0,0,1,0,0};for(int i=0;i<second.size();++i)assert(second[i].toLongLong()-first[i].toLongLong()==expectedDeltas[i].toLongLong());
             assert(tableDigest("tblRechnungskopf")==stableHeader&&tableDigest("tblArtikel")==stableArticle&&tableDigest("tblBon")==stableBasket&&tableDigest("tblLtztRe")==stableLastReceipt);
             assert(tailRows("tblJournal",journalColumns,6)==firstJournal&&tailRows("tblRechnungenDetails",detailColumns,1)==firstDetail);
@@ -2417,8 +2422,8 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
     }
     assert(db.rollback()&&cashRowDigest(db)==original&&extraDigest()==beforeExtra);
     if(invoice) {
-        std::cout<<"Original exact barcode invoice: posting verified, one printer dialog cancelled, basket retained and rollback verified\n";
-        std::cout<<"Original invoice retry after printer cancellation: duplicate six journal rows, one detail and one open item; header rejected, one generated article retained; rollback verified\n";
+        std::cout<<"Original exact barcode invoice: posting verified, direct legacy printer refused without dialog, basket retained and rollback verified\n";
+        std::cout<<"Original invoice retry after direct printer refusal: duplicate six journal rows, one detail and one open item; header rejected, one generated article retained; rollback verified\n";
     }
     else std::cout<<"Original exact barcode cash sale: "<<(package?"package":"unit")<<" EAN, independent price/quantity, six journal rows, invoice and empty basket verified; rollback verified\n";
     }
@@ -3239,6 +3244,7 @@ void verifyOriginalReportPrinterSelection(const QDir& directory,const QJsonArray
         const auto result=parseAccessReportPrinterSelection(decodeVbaSource(bytes));
         const auto name=artifact["name"].toString();const bool bon=name=="Druck ltzte Re Bon"||name=="DruckBonReSearch";
         assert(result.kind==(bon?Kind::Named:Kind::Default));
+        assert(result.legacyDriverSettings&&result.legacyPageSettings);
         if(bon){++named;assert(!result.device.isEmpty());}
         else {++defaults;assert(result.device.isEmpty());}
     }

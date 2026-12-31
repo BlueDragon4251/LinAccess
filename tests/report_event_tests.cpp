@@ -1,3 +1,4 @@
+#include "native_report_direct_output.hpp"
 #include <QLocale>
 #include "access_form_preview.hpp"
 #include "native_stored_report.hpp"
@@ -3322,8 +3323,8 @@ End Sub
     assert(eventCount("close")==1);
     int closed=0; try { reportRoot->member("Name",{}); } catch(const linaccess::VbaRuntimeError& error) { closed=error.number; } assert(closed==2450);
     QApplication::processEvents();
-    // Normal output always requires a dialog. Select PDF explicitly, never
-    // use a host printer in the test. A cancelled operation must leave no report.
+    // Access 11 normal output goes directly to the saved/default target.
+    // Tests inject only a synthetic inventory and explicit temporary PDF.
     auto printable=layout;
     printable.replace("Begin Report\n","Begin Report\nWidth =4200\n");
     printable.replace("Begin Section\n","Begin Section\nHeight =900\n");
@@ -3331,37 +3332,40 @@ End Sub
     artifact("report","PrintOnly",printable);
     artifact("vba","Report_PrintOnly",code);
     AccessFormPreview outputCaller("print caller","Begin Form\nEnd\n",
-        "Sub ExportReport()\nDoCmd.OpenReport \"PrintOnly\",acNormal,,\"[id]=2\"\nMe.Tag=\"returned\"\nEnd Sub\n",db,&project);
+        "Sub ExportReport()\nDoCmd.OpenReport \"PrintOnly\",acNormal,,\"[id]=2\"\nMe.Tag=\"returned\"\nEnd Sub\nSub PrintTwice()\nDim X As Integer\nFor X=1 To 2\nDoCmd.OpenReport \"PrintNamed\",acNormal,,\"[id]=2\"\nNext X\nMe.Tag=\"twice\"\nEnd Sub\n",db,&project);
     outputCaller.show();
     QApplication::setActiveWindow(&outputCaller);
     QApplication::processEvents();
     const auto outputCommands=makePreviewApplicationObject(outputCaller)->member("DoCmd",{}).object;
     QTemporaryDir directory; assert(directory.isValid());
     const auto path=directory.filePath("report.pdf");
-    int prompts=0;
-    QTimer::singleShot(0,&outputCaller,[&] {
-        auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());
-        assert(dialog && dialog->objectName()=="access-report-print-dialog");
-        ++prompts;
-        dialog->reject();
-    });
+    int prompts=0,configured=0;
+    QTimer unexpectedDialog;
+    QObject::connect(&unexpectedDialog,&QTimer::timeout,&outputCaller,[&]{if(auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget())){++prompts;dialog->reject();}});
+    unexpectedDialog.start(1);
     int cancelled=0;
-    try {outputCommands->member("OpenReport",{VbaValue::string("PrintOnly")});}
-    catch(const linaccess::VbaRuntimeError& error) {cancelled=error.number;}
-    assert(cancelled==2501 && prompts==1 && makePreviewReportsObject(outputCaller)->member("Count",{}).asNumber()==0);
+    {
+        linaccess::ScopedNativeReportOutputTestBackend target({"Test_Default",{"Test_Default"},[&](const QString& name,QPrinter&){
+            assert(name=="Test_Default"&&!QApplication::activeModalWidget());++configured;
+            // Deliberate test output failure, not a native dialog cancellation.
+            throw linaccess::VbaRuntimeError(2501,"Simulated output cancellation");
+        }});
+        try {outputCommands->member("OpenReport",{VbaValue::string("PrintOnly")});}
+        catch(const linaccess::VbaRuntimeError& error) {cancelled=error.number;}
+    }
+    assert(cancelled==2501 && prompts==0 && configured==1 && makePreviewReportsObject(outputCaller)->member("Count",{}).asNumber()==0);
     const auto outputCloseCount=eventCount("close");
-    QTimer::singleShot(0,&outputCaller,[&] {
-        auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());
-        assert(dialog && dialog->objectName()=="access-report-print-dialog");
-        ++prompts;
-        dialog->printer()->setOutputFormat(QPrinter::PdfFormat);
-        dialog->printer()->setOutputFileName(path);
-        dialog->QDialog::done(QDialog::Accepted);
-    });
-    const auto exported=outputCaller.executeProcedure("ExportReport",none);
+    linaccess::VbaExecutionResult exported;
+    {
+        linaccess::ScopedNativeReportOutputTestBackend target({"Test_Default",{"Test_Default"},[&](const QString& name,QPrinter& printer){
+            assert(name=="Test_Default"&&!QApplication::activeModalWidget());++configured;
+            printer.setOutputFormat(QPrinter::PdfFormat);printer.setOutputFileName(path);
+        }});
+        exported=outputCaller.executeProcedure("ExportReport",none);
+    }
     if(exported.status!=linaccess::VbaExecutionStatus::Completed)
         std::cerr<<"OpenReport output error "<<exported.errorNumber<<" "<<exported.explanation<<'\n';
-    assert(exported.status==linaccess::VbaExecutionStatus::Completed && prompts==2);
+    assert(exported.status==linaccess::VbaExecutionStatus::Completed && prompts==0 && configured==2);
     assert(eventCount("close")==outputCloseCount+1);
     assert(makePreviewFormObject(outputCaller)->member("Tag",{}).asText()=="returned");
     assert(makePreviewReportsObject(outputCaller)->member("Count",{}).asNumber()==0);
@@ -3372,6 +3376,46 @@ End Sub
         assert(reader.waitForFinished(10000) && reader.exitCode()==0);
         const auto text=reader.readAllStandardOutput();
         assert(text.contains("second") && !text.contains("first"));
+    }
+
+    // A named report never falls back to the available default. The
+    // real VBA loop emits two separate jobs to an exact matched queue.
+    QByteArray printerData(8,'\0');
+    const auto word=[&](int at,unsigned value){printerData[at]=static_cast<char>(value&255);printerData[at+1]=static_cast<char>((value>>8)&255);};
+    word(0,8);printerData.append("driver");printerData.append('\0');
+    word(2,printerData.size());printerData.append("Receipt_Test");printerData.append('\0');
+    word(4,printerData.size());printerData.append("USB001");printerData.append('\0');word(6,0);
+    auto namedPrintable=printable;
+    namedPrintable.replace("Begin Report\n","Begin Report\nPrtDevNames = Begin\n0x"+printerData.toHex()+"\nEnd\n");
+    artifact("report","PrintNamed",namedPrintable);artifact("vba","Report_PrintNamed",code);
+    const auto refuseOutput=[&](const QString& reportName,const QStringList& queues) {
+        const auto before=eventCount("close");int calls=0,error=0;
+        linaccess::ScopedNativeReportOutputTestBackend target({"Test_Default",queues,[&](const QString&,QPrinter&){++calls;throw linaccess::VbaRuntimeError(3251,"Unexpected printer selection");}});
+        try {outputCommands->member("OpenReport",{VbaValue::string(reportName.toStdString())});}
+        catch(const linaccess::VbaRuntimeError& failure){error=failure.number;}
+        assert(error==3251&&calls==0&&prompts==0&&eventCount("close")==before+1&&makePreviewReportsObject(outputCaller)->member("Count",{}).asNumber()==0);
+    };
+    refuseOutput("PrintNamed",{"Test_Default"});
+    refuseOutput("PrintNamed",{"Test_Default","receipt_test"});
+    auto legacyPrintable=namedPrintable;legacyPrintable.replace("Begin Report\n","Begin Report\nPrtDevMode = Begin\n0x1234\nEnd\nPrtMip = Begin\n0x5678\nEnd\n");
+    artifact("report","PrintLegacy",legacyPrintable);artifact("vba","Report_PrintLegacy",code);
+    refuseOutput("PrintLegacy",{"Test_Default","Receipt_Test"});
+    int namedJobs=0;const auto beforeTwice=eventCount("close");
+    {
+        linaccess::ScopedNativeReportOutputTestBackend target({"Test_Default",{"Test_Default","Receipt_Test"},[&](const QString& name,QPrinter& printer){
+            assert(name=="Receipt_Test"&&!QApplication::activeModalWidget());++namedJobs;
+            printer.setOutputFormat(QPrinter::PdfFormat);printer.setOutputFileName(directory.filePath(QString("receipt-%1.pdf").arg(namedJobs)));
+        }});
+        const auto twice=outputCaller.executeProcedure("PrintTwice",none);
+        assert(twice.status==linaccess::VbaExecutionStatus::Completed&&namedJobs==2&&prompts==0);
+    }
+    assert(eventCount("close")==beforeTwice+2&&makePreviewFormObject(outputCaller)->member("Tag",{}).asText()=="twice"&&makePreviewReportsObject(outputCaller)->member("Count",{}).asNumber()==0);
+    for(int job=1;job<=2;++job){
+        const auto receiptPath=directory.filePath(QString("receipt-%1.pdf").arg(job));QFile receipt(receiptPath);assert(receipt.open(QIODevice::ReadOnly)&&receipt.read(5)=="%PDF-");receipt.close();
+        if(!textReader.isEmpty()){
+            QProcess reader;reader.start(textReader,{"-layout",receiptPath,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+            const auto text=reader.readAllStandardOutput();assert(text.contains("second")&&!text.contains("first"));
+        }
     }
 
     // Caller-supplied FilterName must select the target report's actual
@@ -3465,19 +3509,21 @@ End Sub
         refuse("CallerConflictingName","CallerImportedFilter",3251);
         assert(eventCount("caller_named_open")==beforeConflicts&&reports->member("Count",{}).asNumber()==0);verifyNamedPdf(false,true);
         linaccess::storeNativeMacro(db,"CallerNamedPrintMacro",{{"version",1},{"actions",QJsonArray{QJsonObject{{"action","OpenReport"},{"arguments",QJsonArray{"CallerNamedReport",0,"CallerNativeFilter"}}}}}});
-        bool namedPrompt=false;
-        QTimer::singleShot(0,&outputCaller,[&] {
-            auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-report-print-dialog");
-            namedPrompt=true;dialog->printer()->setOutputFormat(QPrinter::PdfFormat);dialog->printer()->setOutputFileName(namedPdf);dialog->QDialog::done(QDialog::Accepted);
-        });
-        outputCommands->member("RunMacro",{VbaValue::string("CallerNamedPrintMacro")});
-        assert(namedPrompt&&reports->member("Count",{}).asNumber()==0&&eventCount("caller_named_open")==beforeConflicts+1);
+        bool namedConfigured=false;
+        {
+            linaccess::ScopedNativeReportOutputTestBackend target({"Test_Default",{"Test_Default"},[&](const QString& name,QPrinter& printer){
+                assert(name=="Test_Default"&&!QApplication::activeModalWidget());namedConfigured=true;
+                printer.setOutputFormat(QPrinter::PdfFormat);printer.setOutputFileName(namedPdf);
+            }});
+            outputCommands->member("RunMacro",{VbaValue::string("CallerNamedPrintMacro")});
+        }
+        assert(namedConfigured&&prompts==0&&reports->member("Count",{}).asNumber()==0&&eventCount("caller_named_open")==beforeConflicts+1);
         verifyNamedPdf(true,true);
         assert(sql.exec("SELECT COUNT(*) FROM records")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();
         assert(sql.exec("SELECT COUNT(*) FROM caller_other")&&sql.next()&&sql.value(0).toInt()==1);sql.finish();
     }
-    assert(outputCaller.close());
-    std::cout<<"OpenReport acNormal: cancellation, filtered PDF, close event and caller continuation verified.\n";
+    unexpectedDialog.stop();assert(prompts==0&&outputCaller.close());
+    std::cout<<"OpenReport acNormal: failure, exact named target, two direct jobs, filtered PDF, close event and caller continuation verified.\n";
 }
 
 void testOriginalOpenReport(const QDir& directory,const QJsonArray& objects,QSqlDatabase db) {

@@ -243,11 +243,13 @@ sequence and whole-row rollback passed locally. This is not Access/Windows
 output parity or true credential validation.
 
 
-## Exact original invoice cancellation/retry boundary
+## Exact original invoice output-failure/retry boundary
 
 The unchanged original TB handler posts the invoice, journal and open item
-*before* its first printer dialog. The matched native test cancels printing
-and now independently verifies the newly generated open-item article and
+*before* its first print request. The earlier native test canceled the added
+print dialog. Normal output now refuses the unsupported saved driver/page
+settings without an extra dialog or default-printer fallback. The matched
+regression independently verifies the newly generated open-item article and
 its matching OP record, customer, operator, amount, receipt number and
 barcode. The original handler has not cleared the basket or requeried its
 next-receipt calculation at this point. No credential authentication or
@@ -258,7 +260,8 @@ resetting the original controls, is a negative reference witness. It
 observes the same cached receipt number, adds six duplicate journal rows,
 one duplicate detail and one additional open item with the same receipt
 number and barcode, then returns DAO duplicate-key error 3022 at the
-original header Update (line 2094). No second printer dialog opens. The
+original header Update (line 2094). No printer dialog or second output attempt
+occurs. The
 first header, generated article, last-receipt table, allocation pool and
 basket remain unchanged; the generated barcode still resolves to exactly
 one article while two open-item IDs now exist for that receipt. The

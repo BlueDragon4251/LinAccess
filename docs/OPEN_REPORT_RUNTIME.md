@@ -37,28 +37,37 @@ matching the real import path instead of relying only on direct constructors.
 
 ## Normal output
 
-With an omitted View argument, `acNormal` or `acViewNormal` (0), LinAccess
-loads a temporary report, checks its source and startup events, then opens a
-Qt print dialog. A user must choose the printer or PDF output and confirm.
-The caller resumes after output. Cancel returns error 2501. A rejected page
-setup, unsupported rendering or failed output returns error 3251. The
-temporary report closes as the call unwinds. A pre-existing preview stays
-open and blocks normal output of that report with error 3251.
+With an omitted View argument, `acNormal` or `acViewNormal` (0), Access
+2003 [prints immediately](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220304(v=office.11)).
+LinAccess now loads a temporary report, checks the source, startup events and
+saved printer selection, then sends supported output directly to the exact
+installed named queue or configured default. A missing named target never
+falls back to the default. There is no added application print dialog.
+Legacy driver or page settings, unsupported group/layout metadata, missing
+or ambiguous printer identity and failed native output are explicit
+refusals (native 3251; precise Access printer error parity remains open).
+The caller continues only after successful output. The temporary report
+closes as the call unwinds. A pre-existing preview stays open and blocks
+normal output of that report with error 3251.
 
-Normal output requires the normal window mode. Design view,
-unattended printing and printer-driver equivalence remain outside this
-implementation. The native regression cancels one operation and prints the
-second to a temporary PDF, checks the filtered text when Poppler is installed,
-and verifies the close event, document count and VBA continuation. It sends
-no paper print job. Original report layouts still require independent checks.
+Normal output requires normal window mode. Imported driver/page settings,
+actual physical printer equivalence, Design view and full Access output
+error semantics are outside this bounded implementation. Interactive
+printing from a displayed report continues to use the standard print
+dialog. Tests use an internal synthetic printer inventory and explicit
+temporary PDF targets, never a physical host printer. They check a
+deliberate output failure, missing specific printer refusal, exact
+filtered output, two separate original-style VBA loop jobs, the report
+close event, document count and VBA continuation. No physical print is
+claimed.
 
 For imported group layouts, missing group properties are listed in the
-preview notice. Normal output reports error 3251 before opening the print
-dialog when those properties cannot be established. In the Kassa receipt,
-three levels lack settings including SortOrder, GroupOn, GroupInterval and
-KeepTogether. The real invoice-button test verifies a matching Currency
-total via both the saved TOP view and the direct query. It checks the refusal
-to print and rolls the posted changes back in a test savepoint. A failed
+preview notice. Normal output refuses before sending a job when those
+properties cannot be established. The exact Kassa BON has a saved named
+printer and legacy printer/page metadata; its direct output refuses
+rather than choosing an unrelated printer. The original handler has
+already posted its rows at that point. All observed transaction deltas
+are checked and rolled back on the disposable test copy. A failed
 report does not undo earlier VBA statements in an ordinary project.
 
 ## In-document pages for the fixed-band subset
@@ -382,13 +391,13 @@ at the final load boundary. A conflicting filter mutation in Report_Open,
 changed source, or changed saved query refuses rather than selecting
 different records. Existing preview instances must be closed before
 a caller-named selection is applied. Plain WhereCondition behavior is
-unchanged. Normal output still requires the explicit native print dialog.
+unchanged. Normal output uses the same checked direct printer selection without an added dialog.
 This does not resolve the original Kassa grouping metadata dependency.
 
 The regression uses imported and native stored QueryDefs, an imported
 direct-table report and an owned report with complete inline SELECT, the
 real standard module and form DoCmd hosts, a native OpenReport macro with
-an explicit print-to-PDF dialog, and independently extracted PDF text.
+an explicit test PDF target, and independently extracted PDF text.
 Invalid or unrelated query names, partial projections, existing-instance
 reuse, and changes or conflicting filters during the Open event are refused.
 Broader original query sources, parameterized filters, unsupported sorting

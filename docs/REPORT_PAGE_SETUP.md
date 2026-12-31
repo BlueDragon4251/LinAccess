@@ -63,8 +63,9 @@ The pinned Access 11 Kassa handoff has seven default selections and two
 explicitly named BON report selections; no device names are emitted by
 the test. This is target identity metadata only, not a claim that the
 original driver, port, page settings, actual printing or reprint
-semantics are implemented. The direct `OpenReport` normal-output path
-still needs to consume the checked selection without an extra dialog.
+semantics are implemented. The direct `OpenReport` normal-output path consumes the checked selection
+without an added dialog. Saved Access driver/page settings remain an
+explicit refusal until they can be mapped to the native printer.
 
 References: [Access 2003 PrtDevNames](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173221(v=office.11)),
 [UseDefaultPrinter](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173470(v=office.11)),

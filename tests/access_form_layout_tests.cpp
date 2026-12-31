@@ -1,5 +1,6 @@
 #include "access_form_import.hpp"
 #include "native_report_printer.hpp"
+#include "native_report_direct_output.hpp"
 #include "access_catalog.hpp"
 #include "access_table_import.hpp"
 #include "access_form_preview.hpp"
@@ -86,6 +87,8 @@ void testReportPrinterSelection() {
     const auto defaultTarget=parseAccessReportPrinterSelection(save(defaultSaved));
     const auto namedTarget=parseAccessReportPrinterSelection(save(namedSaved));
     assert(defaultTarget.kind==Kind::Default&&defaultTarget.device.isEmpty());
+    const auto legacy=parseAccessReportPrinterSelection(save(namedSaved,"PrtMip = Begin\n0x1234\nEnd\nPrtDevMode = Begin\n0x1234\nEnd"));
+    assert(legacy.kind==Kind::Named&&legacy.legacyDriverSettings&&legacy.legacyPageSettings&&legacy.device=="Receipt_Test");
     assert(namedTarget.kind==Kind::Named&&namedTarget.device=="Receipt_Test");
     assert(parseAccessReportPrinterSelection("Begin Report\nBegin Section\nEnd\nEnd\n").kind==Kind::Default);
     assert(parseAccessReportPrinterSelection(save(namedSaved,"UseDefaultPrinter = -1")).kind==Kind::Unsupported);
@@ -115,6 +118,8 @@ void testReportPrinterSelection() {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    // Never submit real paper jobs from this test executable.
+    linaccess::ScopedNativeReportOutputTestBackend blockPhysicalOutput({{}, {}, {}});
     testReportPrinterSelection();
     assert(argc >= 2);
     const QDir directory(QString::fromLocal8Bit(argv[1]));

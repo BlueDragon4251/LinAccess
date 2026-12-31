@@ -27,6 +27,8 @@
 #include "native_report_page_store.hpp"
 #include <QPageLayout>
 #include <QPrinter>
+#include <QPrinterInfo>
+#include "native_report_direct_output.hpp"
 #include <QPrintPreviewDialog>
 #include <QSaveFile>
 #include <QTemporaryDir>
@@ -836,6 +838,50 @@ void AccessFormPreview::showDocumentPrintDialog(bool asCommand,const linaccess::
         QMessageBox::warning(this,"Drucken",reportOutputFailure(this,"Dieses Dokument konnte nicht vollständig ausgegeben werden."));
     }
 }
+void AccessFormPreview::printReportDirect(const QString& source) {
+    using namespace linaccess;
+    if(layout_.kind!=AccessDocumentKind::Report||closed_||openCancelled_)
+        throw VbaRuntimeError(2501,"Report output unavailable");
+    const auto missing=missingReportGroupSettings(layout_);
+    if(!missing.isEmpty())throw VbaRuntimeError(3251,missing.toStdString());
+    const auto selection=parseAccessReportPrinterSelection(source);
+    if(selection.kind==AccessReportPrinterKind::Unsupported)
+        throw VbaRuntimeError(3251,"Saved report printer selection cannot be established");
+    // Selecting a queue is not proof of the old driver's page setup.
+    // In particular a saved receipt driver may specify a nonstandard
+    // paper roll. Do not silently use generic media and send a job.
+    if(selection.legacyDriverSettings||selection.legacyPageSettings)
+        throw VbaRuntimeError(3251,"Saved Access printer driver or page settings are not yet supported for direct output");
+
+    const auto* backend=nativeReportOutputTestBackend;
+    const auto systemDefault=backend?backend->defaultPrinter:QPrinterInfo::defaultPrinterName();
+    const auto available=backend?backend->availablePrinters:QPrinterInfo::availablePrinterNames();
+    const auto target=resolveAccessReportPrinter(selection,systemDefault,available);
+    if(!target)throw VbaRuntimeError(3251,selection.kind==AccessReportPrinterKind::Named?
+        "Saved report printer is unavailable":"No default printer is available");
+    QPrinter printer(QPrinter::HighResolution);
+    if(backend) {
+        if(!backend->configurePdf)throw VbaRuntimeError(3251,"No test output target");
+        backend->configurePdf(*target,printer);
+        if(printer.outputFormat()!=QPrinter::PdfFormat||printer.outputFileName().isEmpty())
+            throw VbaRuntimeError(3251,"Test output must be an explicit PDF target");
+    } else {
+        const auto info=QPrinterInfo::printerInfo(*target);
+        if(info.isNull()||info.printerName()!=*target)throw VbaRuntimeError(3251,"Selected printer is unavailable");
+        printer.setOutputFormat(QPrinter::NativeFormat);
+        printer.setPrinterName(*target);
+        if(printer.outputFormat()!=QPrinter::NativeFormat||printer.printerName()!=*target||!printer.isValid()||!printer.outputFileName().isEmpty())
+            throw VbaRuntimeError(3251,"Selected native printer could not be opened");
+    }
+    if(!applyReportPageLayout(reportPageView_.data(),printer))
+        throw VbaRuntimeError(3251,"Report page layout cannot be applied");
+    if(vbaExecutionStopRequested())throw VbaExecutionStopped{};
+    printer.setDocName(formName_);
+    const bool printed=backend?writePdf(printer.outputFileName(),true,&printer):renderReport(printer);
+    if(!printed||printer.printerState()==QPrinter::Error||printer.printerState()==QPrinter::Aborted)
+        throw VbaRuntimeError(3251,reportOutputFailure(this,"Report output failed or layout unsupported").toStdString());
+}
+
 bool AccessFormPreview::renderLayout(QPrinter& printer) {
     for(const auto& widget:controls_) if(widget && widget->property("la_format_error").toInt()) return false;
     for(const auto& control:layout_.controls) if(control.type=="TextBox" && !control.format.isEmpty()) {

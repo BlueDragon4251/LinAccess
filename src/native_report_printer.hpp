@@ -9,6 +9,7 @@ enum class AccessReportPrinterKind { Default, Named, Unsupported };
 struct AccessReportPrinterSelection {
     AccessReportPrinterKind kind{AccessReportPrinterKind::Unsupported};
     QString device;
+    bool legacyDriverSettings{},legacyPageSettings{};
 };
 
 // Read only a report-root Access 11 ANSI DEVNAMES block. The returned

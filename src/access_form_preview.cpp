@@ -7717,11 +7717,11 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
     };
     validate();
     if(printReport) {
-        // Keep the new report private to this invocation. Its print dialog
-        // requires a choice even when the caller supplied acNormal.
+        // Access 11 acViewNormal prints directly; no separate print
+        // dialog or fall back from a saved named printer to the default.
         const auto close=qScopeGuard([&] { if(!nested->closed_) nested->close(); });
         QScopedValueRollback<bool> printing(nested->printingDocument_,true);
-        nested->showDocumentPrintDialog(true);
+        nested->printReportDirect(linaccess::decodeVbaSource(form));
         return;
     }
     // Layout Modal blocks input; acDialog additionally waits below. Keep native
