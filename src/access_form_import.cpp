@@ -501,6 +501,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "BoundColumn") control.boundColumn = integer();
             else if (key == "ColumnCount") control.columnCount = integer();
             else if (key == "ColumnWidths") control.columnWidths = value;
+            else if(form.kind==AccessDocumentKind::Form&&key=="LinAccessDatasheetLabel")control.nativeDatasheetLabel=value;
             else if (form.kind==AccessDocumentKind::Form && (key=="ColumnOrder" || key=="ColumnWidth")) {
                 bool valid=false;const auto number=value.toInt(&valid);
                 if(!valid || number<(key=="ColumnWidth"?-2:0) || number>32767)

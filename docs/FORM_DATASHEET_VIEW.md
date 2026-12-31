@@ -415,3 +415,51 @@ the persisted definition, and edits through its real bound data grid.
 A saved native complete physical query form is also reopened and edited.
 The rest of the form designer's earlier property versions are retained;
 arbitrary controls, views and event parity remain outside this lane.
+
+## Opening versus changing the live view
+
+The Access 2003 [OpenForm method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220276(v=office.11))
+distinguishes the default/omitted acNormal argument (Form View) from
+acFormDS (Datasheet View). The native document host now routes these
+requests independently of the stored DefaultView, including positional
+VBA in a native standard module. Opening from the database navigator
+still uses the stored opening view. An explicit unsupported datasheet
+request fails rather than silently opening a different view.
+
+The native View menu and [RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11))
+commands acCmdFormView and acCmdDatasheetView switch a supported already
+open bound form without requerying, reopening or saving it. The selected
+record and the stored DefaultView are retained. The saved
+[ViewsAllowed](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa663048(v=office.11))
+setting restricts the destination view, including the two asymmetric
+opening-view combinations. The regression exercises both directions,
+all six opening/allowed combinations, and the same live document and
+physical rows. Dirty drafts, active editors, unsupported controls or
+incomplete loaded data, and popup/unrelated modal contexts retain an
+explicit unsupported boundary; this is not a claim that Access 2003
+itself refuses all those transitions. Continuous, Pivot and Design
+views, eventful transitions, dynamically assigning the saved view
+properties, and changing the view through OpenForm on an already-open
+document remain outside this supported lane.
+
+## Independently authored view permissions
+
+The native designer stores the allowed views independently of the
+opening view. Existing option schemas remain canonical when allowed
+views are Both; an explicit Form-only/Datasheet-only restriction is
+stored in the new full version 10 option schema. Existing ordinary
+native form definitions require no rewrite: the generated bound-field
+layout now carries explicit datasheet position and width, as well as an
+internal exact identity of its pre-existing separate label. The original
+normal-form control ordering and label geometry are preserved. The
+datasheet uses that label's caption only when the exact association is
+present. Previously unsupported auxiliary controls are not made
+editable simply because metadata exists.
+
+The GUI regression creates, saves and reopens a normal-start native
+form with only Datasheet allowed, edits the real bound grid, then edits
+the stored design to allow only Form and confirms the next opening.
+An older native normal-form definition without the new option is also
+opened and switched both ways; its stored JSON remains unchanged.
+These additions are scoped implementations rather than completion of
+the broad fixed catalog requirements.

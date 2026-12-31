@@ -486,7 +486,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     else if(!table.isEmpty() && !writableTable) lines<<"    AllowAdditions =0"<<"    AllowEdits =0"<<"    AllowDeletions =0";
     if(queryUpdates) lines<<"    LinAccessQueryUpdateOnly =1";
     if(fullQueryWrites) lines<<"    LinAccessQueryFullWrites =1";
-    if(options.defaultView==2)lines<<"    LinAccessAuthoredDatasheet =1";
+    if(options.defaultView==2||!names.isEmpty())lines<<"    LinAccessAuthoredDatasheet =1";
     for(const auto* event:{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnUndo","OnDblClick","OnError","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"}) {
         const QString property=QString::fromLatin1(event);
         auto procedure=property.startsWith("On") ? property.mid(2) : property;
@@ -505,7 +505,8 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         const auto& field=names[index]; const auto eventPrefix=nativeFormEventPrefix(field);
         const auto& rectangle=geometry[index]; const int top=rectangle[1];
         const bool datasheet=options.defaultView==2;
-        const QStringList labelLines{"        Begin Label","            Name = "+quoted(unique("LinAccessLabel")),
+        const auto generatedLabel=unique("LinAccessLabel");
+        const QStringList labelLines{"        Begin Label","            Name = "+quoted(generatedLabel),
             "            Caption = "+quoted(captions.value(field).toString(field)),
             "            Left = "+QString::number(qMax(0,rectangle[0]-1920)),"            Top = "+QString::number(top),"            Width = 1800","            Height = 300","        End"};
         if(!datasheet)lines+=labelLines;
@@ -517,7 +518,8 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         lines<<(lookup.isEmpty()?QString("        Begin TextBox"):QString("        Begin ComboBox"))<<"            Name = "+quoted(field)<<"            ControlSource = "+quoted(binding)
              <<"            EventProcPrefix = "+quoted(eventPrefix)<<"            Left = "+QString::number(rectangle[0])<<"            Top = "+QString::number(top)
              <<"            Width = "+QString::number(rectangle[2])<<"            Height = "+QString::number(rectangle[3])<<"            TabIndex = "+QString::number(index);
-        if(datasheet)lines<<"            ColumnOrder ="+QString::number(index+1)<<"            ColumnWidth ="+QString::number(rectangle[2]);
+        lines<<"            ColumnOrder ="+QString::number(index+1)<<"            ColumnWidth ="+QString::number(rectangle[2]);
+        if(!datasheet)lines<<"            LinAccessDatasheetLabel = "+quoted(generatedLabel);
         if(!lookup.isEmpty()) {
             lines<<"            RowSourceType = "+quoted(lookup.value("rowsourcetype").toString())
                  <<"            RowSource = "+quoted(lookup.value("rowsource").toString())

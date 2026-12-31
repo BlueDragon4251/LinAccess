@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "native_project_gui_extensions.hpp"
 #include "native_macro_storage.hpp"
 #include "native_access_cursor.hpp"
@@ -669,6 +670,98 @@ End
         assert(error==2046&&root->member("CurrentView",{}).asNumber()==1&&popup.close());disposeStoredFormEvents();
     }
     assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="second"&&sql.value(1).toLongLong()==98765);sql.finish();
+    // A native form authored in ordinary Form View still has independently
+    // stored view permissions and exact datasheet column/label identity.
+    const QString restrictedName="Native restricted view form";
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText(restrictedName);
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("native_sheet_author");
+        auto* fields=designer->findChild<QListWidget*>("native-form-fields");assert(fields&&fields->count()==3);
+        int idRow=-1;
+        for(int i=0;i<fields->count();++i){auto* item=fields->item(i);const auto field=item->data(Qt::UserRole).toString();if(field=="ID")idRow=i;if(field=="Note")item->setText("Restricted note");item->setCheckState(Qt::Checked);}
+        assert(idRow>=0);auto* idItem=fields->takeItem(idRow);fields->insertItem(0,idItem);
+        QTimer::singleShot(0,designer,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-options-dialog");
+            auto* opening=dialog->findChild<QComboBox*>("native-form-option-default-view");auto* allowed=dialog->findChild<QComboBox*>("native-form-option-views-allowed");
+            assert(opening&&allowed&&opening->currentData().toInt()==0&&allowed->currentData().toInt()==0);
+            allowed->setCurrentIndex(allowed->findData(2));
+            auto* buttons=dialog->findChild<QDialogButtonBox*>("native-form-options-buttons");
+            buttons->button(QDialogButtonBox::RestoreDefaults)->click();assert(opening->currentData().toInt()==0&&allowed->currentData().toInt()==0);
+            allowed->setCurrentIndex(allowed->findData(2));buttons->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();designer->findChild<QPushButton*>("native-form-save")->click();
+    });create->trigger();
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(restrictedName);assert(sql.exec()&&sql.next());
+    const auto restrictedDefinition=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
+    const auto restrictedOptions=nativeFormOptions(restrictedDefinition.value("form_options"),true);
+    assert(restrictedOptions.defaultView==0&&restrictedOptions.viewsAllowed==2&&restrictedOptions.definition().value("version").toInt()==10);
+    for(const int defaultView:{0,2})for(const int allowed:{0,1,2}) {
+        auto checkOptions=restrictedOptions;checkOptions.defaultView=defaultView;checkOptions.viewsAllowed=allowed;const auto encoded=checkOptions.definition();
+        const auto decoded=nativeFormOptions(encoded,true);assert(decoded.defaultView==defaultView&&decoded.viewsAllowed==allowed&&decoded.definition()==encoded);
+        if(allowed!=0)assert(encoded.value("version").toInt()==10);else assert(encoded.value("version").toInt()!=10);
+    }
+    for(const int invalid:{0,3}) {auto malformed=restrictedOptions.definition();malformed.insert("views_allowed",invalid);int error=0;try{(void)nativeFormOptions(malformed,true);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==5);}
+    {
+        const auto saved=loadNativeStoredForm(db,restrictedName);assert(saved);
+        const auto shape=parseAccessFormLayout(QString::fromUtf8(saved->layout));assert(shape.defaultView==0&&shape.viewsAllowed==2&&shape.nativeAuthoredDatasheet);
+        const auto note=std::find_if(shape.controls.begin(),shape.controls.end(),[](const auto& c){return c.name=="Note";});
+        assert(note!=shape.controls.end()&&note->datasheetColumnOrder==2&&!note->nativeDatasheetLabel.isEmpty());
+        const auto label=std::find_if(shape.controls.begin(),shape.controls.end(),[&](const auto& c){return c.name==note->nativeDatasheetLabel;});
+        assert(label!=shape.controls.end()&&label->type=="Label"&&label->caption=="Restricted note"&&label<note&&label->attachedControlIndex<0);
+        QPointer<AccessFormPreview> form=AccessFormPreview::showDocument(AccessDocumentKind::Form,saved->name,saved->layout,saved->code,db,&window);assert(form&&form->hasDataSource());
+        const auto root=makePreviewFormObject(*form);assert(root->member("CurrentView",{}).asNumber()==1&&root->member("DefaultView",{}).asNumber()==0&&form->canSwitchFormView(2));
+        form->switchFormView(2);
+        auto* grid=form->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->columnCount()==3&&grid->model()->headerData(1,Qt::Horizontal).toString()=="Restricted note");
+        assert(!form->canSwitchFormView(0)&&root->member("DefaultView",{}).asNumber()==0&&root->member("ViewsAllowed",{}).asNumber()==2);
+        grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
+        assert(grid->model()->setData(grid->model()->index(1,1),QString("restricted saved"),Qt::EditRole));
+        QTest::mouseClick(form->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);QApplication::processEvents();
+        assert(!form->hasUnsavedChanges()&&form->close());disposeStoredFormEvents();
+    }
+    {
+        auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);
+        QTreeWidgetItem* entry=nullptr;
+        for(auto* item:explorer->findItems(restrictedName,Qt::MatchExactly|Qt::MatchRecursive,0))if(item->data(0,Qt::UserRole).toString()=="form")entry=item;
+        assert(entry);explorer->setCurrentItem(entry);
+        auto* menu=window.findChild<QMenu*>("native-view-menu");auto* edit=window.findChild<QAction*>("native-form-edit");
+        assert(menu&&edit&&QMetaObject::invokeMethod(menu,"aboutToShow",Qt::DirectConnection)&&edit->isEnabled());
+        QTimer::singleShot(0,&window,[&]{
+            auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+            QTimer::singleShot(0,designer,[&]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-options-dialog");
+                auto* opening=dialog->findChild<QComboBox*>("native-form-option-default-view");auto* allowed=dialog->findChild<QComboBox*>("native-form-option-views-allowed");
+                assert(opening&&allowed&&opening->currentData().toInt()==0&&allowed->currentData().toInt()==2);
+                allowed->setCurrentIndex(allowed->findData(1));dialog->findChild<QDialogButtonBox*>("native-form-options-buttons")->button(QDialogButtonBox::Ok)->click();
+            });
+            designer->findChild<QPushButton*>("native-form-options")->click();designer->findChild<QPushButton*>("native-form-save")->click();designer->reject();
+        });edit->trigger();
+        sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(restrictedName);assert(sql.exec()&&sql.next());
+        const auto revised=nativeFormOptions(QJsonDocument::fromJson(sql.value(0).toByteArray()).object().value("form_options"),true);sql.finish();
+        assert(revised.defaultView==0&&revised.viewsAllowed==1&&revised.definition().value("version").toInt()==10);
+        const auto saved=loadNativeStoredForm(db,restrictedName);assert(saved);
+        QPointer<AccessFormPreview> form=AccessFormPreview::showDocument(AccessDocumentKind::Form,saved->name,saved->layout,saved->code,db,&window);assert(form);
+        const auto root=makePreviewFormObject(*form);assert(root->member("CurrentView",{}).asNumber()==1&&root->member("ViewsAllowed",{}).asNumber()==1&&!form->canSwitchFormView(2));
+        assert(form->close());disposeStoredFormEvents();
+    }
+    // A pre-existing ordinary version 1–8/no-options form is not migrated
+    // or rewritten on open. The generated bound fields now expose the
+    // same internal datasheet projection without changing Form View order.
+    {
+        auto oldDefinition=restrictedDefinition;oldDefinition.remove("form_options");
+        const QString oldName="Native older ordinary form";
+        sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('form',?,?)");sql.addBindValue(oldName);sql.addBindValue(QString::fromUtf8(QJsonDocument(oldDefinition).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+        const auto saved=loadNativeStoredForm(db,oldName);assert(saved);
+        QPointer<AccessFormPreview> form=AccessFormPreview::showDocument(AccessDocumentKind::Form,saved->name,saved->layout,saved->code,db,&window);assert(form);
+        const auto root=makePreviewFormObject(*form);assert(root->member("CurrentView",{}).asNumber()==1&&root->member("ViewsAllowed",{}).asNumber()==0&&form->canSwitchFormView(2));
+        form->switchFormView(2);auto* grid=form->findChild<QTableView*>("access-form-datasheet");
+        assert(grid&&grid->isVisible()&&grid->model()->headerData(1,Qt::Horizontal).toString()=="Restricted note");
+        assert(form->canSwitchFormView(0));form->switchFormView(0);assert(root->member("CurrentView",{}).asNumber()==1&&form->close());disposeStoredFormEvents();
+        sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(oldName);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==oldDefinition);sql.finish();
+        assert(window.deleteDatabaseObject(2,oldName).value("error").toInt()==0);
+    }
+    assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="restricted saved"&&sql.value(1).toLongLong()==98765);sql.finish();
+    assert(window.deleteDatabaseObject(2,restrictedName).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,queryName).value("error").toInt()==0);
     assert(sql.exec("DROP TABLE native_sheet_author"));sql.finish();

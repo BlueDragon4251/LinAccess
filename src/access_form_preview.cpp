@@ -735,6 +735,17 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
         for(const auto& label:layout.controls)if(label.type=="Label"&&label.attachedControlIndex==i&&!label.caption.isEmpty()) {
             caption=label.caption;++labels;
         }
+        // A native generated normal form retains its separate label and
+        // original control order. The generator records the exact label
+        // identity so the datasheet uses the same authored caption.
+        if(layout.nativeAuthoredDatasheet&&!c.nativeDatasheetLabel.isEmpty()) {
+            if(labels)return {};
+            for(const auto& label:layout.controls)if(label.type=="Label"&&label.attachedControlIndex<0&&label.section==c.section&&label.name.compare(c.nativeDatasheetLabel,Qt::CaseInsensitive)==0) {
+                if(!label.caption.isEmpty())caption=label.caption;
+                ++labels;
+            }
+            if(labels!=1)return {};
+        }
         if(labels>1)return {};
         ordered.append({order,i,hidden,{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign,editable}});
     }
@@ -5603,7 +5614,7 @@ bool AccessFormPreview::saveOwnRecord() {
     QSqlQuery query(db_);
     const int row = currentRecordIndex_-1;
     const bool updating=row>=0 && row<recordRows_.size();
-    if(!updating&&(partialDatasheetQuery_||(layout_.nativeAuthoredDatasheet&&layout_.nativeQueryFullWrites))) {
+    if(!updating&&(partialDatasheetQuery_||(layout_.nativeAuthoredDatasheet&&layout_.nativeQueryFullWrites&&(layout_.defaultView==2||openingFormView_==2)))) {
         // Count in the checked source transaction before allocating a
         // new identity. The post-write proof remains for changed sources.
         QSqlQuery capacity(db_);

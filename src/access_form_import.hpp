@@ -116,6 +116,7 @@ struct AccessVisualControl {
     int tabIndex{};
     int displayWhen{}; // 0 always, 1 print only, 2 screen only
     // Preserve datasheet properties independently from form geometry and Visible.
+    QString nativeDatasheetLabel;
     std::optional<int> datasheetColumnOrder,datasheetColumnWidth;
     std::optional<bool> datasheetColumnHidden;
 };
