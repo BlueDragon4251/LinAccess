@@ -482,7 +482,17 @@ void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db) {
         designer->findChild<QLineEdit*>("native-form-name")->setText(name);
         designer->findChild<QComboBox*>("native-form-source")->setCurrentText("native_sheet_author");
         auto* fields=designer->findChild<QListWidget*>("native-form-fields");assert(fields&&fields->count()==3);
-        for(int i=0;i<fields->count();++i)if(fields->item(i)->data(Qt::UserRole).toString()=="Note")fields->item(i)->setText("Custom note");
+        // The designer intentionally offers a conventional ID last and
+        // unchecked. Explicitly select it and place it first for this test,
+        // instead of assuming the native default field selection changed.
+        int idRow=-1;
+        for(int i=0;i<fields->count();++i) {
+            auto* item=fields->item(i);const auto field=item->data(Qt::UserRole).toString();
+            if(field=="ID")idRow=i;
+            if(field=="Note")item->setText("Custom note");
+            item->setCheckState(Qt::Checked);
+        }
+        assert(idRow>=0);auto* idItem=fields->takeItem(idRow);fields->insertItem(0,idItem);
         QTimer::singleShot(0,designer,[&]{
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-options-dialog");
             auto* opening=dialog->findChild<QComboBox*>("native-form-option-default-view");assert(opening&&opening->currentData().toInt()==0);
