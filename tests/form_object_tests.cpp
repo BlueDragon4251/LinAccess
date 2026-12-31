@@ -890,7 +890,7 @@ void testNativeEditableContinuousExistingRows() {
     assert(query.exec("CREATE TABLE UnsupportedNumericRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Amount REAL)"));query.finish();
     const QJsonObject unsupported{{"table","UnsupportedNumericRows"},{"fields",QJsonArray{"ID","Amount"}},{"caption","Unsupported writable numeric"},{"form_options",options.definition()}};
     int rejected=0;try{(void)nativeStoredForm("Numeric continuous",unsupported,db);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
-    auto deleting=options;deleting.deletions=true;rejected=0;try{validateNativeFormOptions(deleting,true,NativeSourceView{});}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+    auto entryOnly=options;entryOnly.dataEntry=true;entryOnly.additions=true;rejected=0;try{validateNativeFormOptions(entryOnly,true,NativeSourceView{});}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
     (void)nativeStoredForm(name,definition,db);
     (void)storeNativeDesign(db,"form",name,definition,std::nullopt);
     QMainWindow parent;parent.show();
@@ -1148,6 +1148,76 @@ void testNativeAddableContinuousRows() {
     assert(!emptyPreview->hasUnsavedChanges()&&!emptyRoot->member("NewRecord",{}).truthy()&&emptyList->model()->rowCount()==2&&emptyNote->isReadOnly());
     assert(query.exec("SELECT ID,Note,Qty,HiddenNote FROM EmptyAddRows")&&query.next()&&query.value(0).toInt()==1&&query.value(1).toString()=="first actual row"&&query.value(2).toInt()==8&&query.value(3).toString()=="empty hidden"&&!query.next());query.finish();
     assert(emptyPreview->close());
+}
+
+void testNativeContinuousRecordSelectorDelete() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-continuous-delete");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE DeleteRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT NOT NULL CHECK(length(Note)>0), HiddenNote TEXT)"));
+    assert(query.exec("INSERT INTO DeleteRows(Note,HiddenNote) VALUES('one','hidden1'),('two','hidden2'),('three','hidden3')"));
+    assert(query.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));
+    query.finish();
+    const QString name="Selectable continuous records";
+    NativeFormOptions options{true,true,true,false};options.defaultView=1;
+    const QJsonObject definition{{"table","DeleteRows"},{"fields",QJsonArray{"ID","Note"}},{"caption","Delete records"},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,definition,db);(void)storeNativeDesign(db,"form",name,definition,std::nullopt);
+    QMainWindow parent;parent.show();
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    auto preview=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db,&parent);
+    assert(preview);preview->resize(900,650);QApplication::setActiveWindow(preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(*preview);
+    auto* list=preview->findChild<QListView*>("access-form-continuous");
+    auto* note=preview->findChild<QLineEdit*>("access-control-Note");
+    assert(list&&note&&list->isVisible()&&list->model()->rowCount()==4);
+    const auto rows=[&]{QStringList result;assert(query.exec("SELECT ID,Note,HiddenNote FROM DeleteRows ORDER BY ID"));while(query.next())result.append(query.value(0).toString()+":"+query.value(1).toString()+":"+query.value(2).toString());query.finish();return result;};
+    const auto initial=rows();assert(initial==QStringList({"1:one:hidden1","2:two:hidden2","3:three:hidden3"}));
+    const auto selectMarker=[&](int row){
+        auto index=list->model()->index(row,0);list->scrollTo(index);QApplication::processEvents();
+        const auto rect=list->visualRect(index);const QPoint mark(rect.left()+10,rect.center().y());assert(rect.isValid()&&list->viewport()->rect().contains(mark));
+        QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,mark);QApplication::processEvents();
+    };
+    QTest::mouseClick(note,Qt::LeftButton);note->selectAll();QTest::keyClick(note,Qt::Key_Backspace);QApplication::processEvents();
+    assert(preview->hasUnsavedChanges()&&rows()==initial);
+    selectMarker(1);
+    assert(root->member("CurrentRecord",{}).asNumber()==1&&root->member("SelHeight",{}).asNumber()==0&&list->currentIndex().row()==0&&preview->hasUnsavedChanges()&&rows()==initial);
+    root->member("Undo",{});QApplication::processEvents();
+    assert(!preview->hasUnsavedChanges()&&root->item("ID").asNumber()==1&&rows()==initial);
+    selectMarker(1);
+    assert(root->member("SelHeight",{}).asNumber()==1&&root->member("CurrentRecord",{}).asNumber()==2&&root->item("ID").asNumber()==2&&QApplication::focusWidget()==list&&rows()==initial);
+    QApplication::clipboard()->clear();QTest::keyClick(list,Qt::Key_C,Qt::ControlModifier);QApplication::processEvents();
+    assert(QApplication::clipboard()->mimeData()->hasFormat("application/x-linaccess-record-v1")&&QApplication::clipboard()->text().split('\n').value(1)=="2\ttwo\thidden2"&&rows()==initial);
+    QTest::keyClick(list,Qt::Key_Escape);QApplication::processEvents();assert(root->member("SelHeight",{}).asNumber()==0&&rows()==initial);
+    selectMarker(1);assert(root->member("SelHeight",{}).asNumber()==1);
+    const auto deleteKey=[&](QMessageBox::StandardButton choice,bool expectedDialog) {
+        int seen=0;QTimer timer;timer.setInterval(5);
+        QObject::connect(&timer,&QTimer::timeout,[&]{
+            if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                if(box->objectName()=="access-delete-confirm"){++seen;timer.stop();box->button(choice)->click();}
+                else {seen+=100;timer.stop();box->reject();}
+            }
+        });
+        timer.start();QTest::keyClick(list,Qt::Key_Delete);timer.stop();QApplication::processEvents();
+        assert(seen==(expectedDialog?1:0));
+    };
+    const bool oldWarnings=nativeWarningsEnabled();setNativeWarningsEnabled(true);
+    deleteKey(QMessageBox::No,true);assert(rows()==initial&&root->item("ID").asNumber()==2&&list->model()->rowCount()==4);
+    selectMarker(1);deleteKey(QMessageBox::Yes,true);
+    const auto remaining=QStringList({"1:one:hidden1","3:three:hidden3"});
+    assert(rows()==remaining&&root->item("ID").asNumber()==3&&root->member("CurrentRecord",{}).asNumber()==2&&list->model()->rowCount()==3&&!preview->hasUnsavedChanges());
+    // The marker on the blank row does not select a physical row.
+    selectMarker(2);assert(root->member("NewRecord",{}).truthy()&&root->member("SelHeight",{}).asNumber()==0);
+    deleteKey(QMessageBox::No,false);assert(rows()==remaining);
+    // A selected existing record still obeys the actual AllowDeletions and
+    // AllowEdits policies; neither disabled route gets a confirmation.
+    root->assign("AllowDeletions",VbaValue::logical(false));selectMarker(0);assert(root->item("ID").asNumber()==1);
+    deleteKey(QMessageBox::No,false);assert(rows()==remaining);
+    root->assign("AllowDeletions",VbaValue::logical(true));root->assign("AllowEdits",VbaValue::logical(false));QApplication::processEvents();
+    assert(note->isReadOnly()&&list->isVisible());
+    selectMarker(0);deleteKey(QMessageBox::No,false);assert(rows()==remaining&&root->item("ID").asNumber()==1);
+    setNativeWarningsEnabled(oldWarnings);
+    assert(preview->close());
 }
 
 void testNativeReadOnlyFormDatasheet() {
@@ -2410,6 +2480,7 @@ void testFormObjects() {
     testNativeEditableContinuousExistingRows();
     testNativeTypedContinuousExistingRows();
     testNativeAddableContinuousRows();
+    testNativeContinuousRecordSelectorDelete();
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
     testNativeEditableFormDatasheet();

@@ -266,7 +266,7 @@ struct ContinuousFormPresentation {
     QSize rowSize;
     QColor background;
     int markerWidth{};
-    bool dividingLines{},editable{},dirty{};
+    bool dividingLines{},editable{},dirty{},recordSelected{};
 };
 class ContinuousFormDelegate final : public QStyledItemDelegate {
 public:
@@ -281,9 +281,10 @@ public:
         const bool newRow=model&&model->isNewRow(index.row());
         if(presentation.markerWidth>0) {
             const QRect marker(0,0,presentation.markerWidth,band.height());
-            painter->fillRect(marker,option.palette.color(QPalette::Button));
+            const bool selectedRecord=current&&presentation.recordSelected;
+            painter->fillRect(marker,option.palette.color(selectedRecord?QPalette::Highlight:QPalette::Button));
             if(current||newRow) {
-                painter->setPen(option.palette.color(QPalette::ButtonText));
+                painter->setPen(option.palette.color(selectedRecord?QPalette::HighlightedText:QPalette::ButtonText));
                 painter->drawText(marker,Qt::AlignHCenter|Qt::AlignVCenter,current&&presentation.dirty?QStringLiteral("✎"):newRow?QStringLiteral("*"):QStringLiteral("▶"));
             }
         }
@@ -988,7 +989,9 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
         const std::function<QColor(qint32)>& resolve,bool editableProof=false,const QSet<QString>& protectedFields={}) {
     // Flat read-only presentation or a proven existing physical-table
     // record with actual TextBox widgets. No calculated/write aliases.
-    const bool readOnly=layout.recordsetType==2||(!layout.allowEdits&&!layout.allowAdditions&&!layout.allowDeletions);
+    // Access 11 disables Delete Record for existing rows if AllowEdits
+    // is false, independently of the saved AllowDeletions flag.
+    const bool readOnly=layout.recordsetType==2||(!layout.allowEdits&&!layout.allowAdditions);
     if(layout.kind!=linaccess::AccessDocumentKind::Form||layout.defaultView!=1||(!readOnly&&!editableProof)||layout.dataEntry||
        layout.popup||layout.modal||layout.timerInterval>0||!layout.events.isEmpty()||layout.recordSource.trimmed().isEmpty()||
        rows.size()>10000||layout.width<=0||layout.width>30000)return {};
@@ -4268,7 +4271,7 @@ void AccessFormPreview::applyControlStates() {
 }
 
 bool AccessFormPreview::continuousFormEditableCurrent() const {
-    return layout_.defaultView==1&&layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions)&&!layout_.allowDeletions&&!layout_.dataEntry&&
+    return layout_.defaultView==1&&layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions)&&!layout_.dataEntry&&
         directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!dataTruncated_&&
         layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0&&
         rowIds_.size()==recordRows_.size()&&!formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty()&&
@@ -4331,13 +4334,27 @@ void AccessFormPreview::buildContinuousForm(QHBoxLayout* body) {
     list->setSelectionMode(QAbstractItemView::SingleSelection);list->setUniformItemSizes(true);
     list->setMovement(QListView::Static);list->setResizeMode(QListView::Adjust);list->setWrapping(false);
     list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);list->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list->viewport()->setObjectName("access-form-continuous-viewport");
+    list->installEventFilter(this);list->viewport()->installEventFilter(this);
     list->positionEditors=[this]{positionContinuousEditors();};
     list->clickEditor=[this,list](const QPoint& point) {
-        if(!property("la_form_continuous_editable").toBool()||!property("la_form_continuous_active").toBool()||loading_||navigating_||closed_||openCancelled_)return;
+        if(!property("la_form_continuous_active").toBool()||loading_||navigating_||closed_||openCancelled_)return;
         const auto index=list->indexAt(point);const auto* delegate=dynamic_cast<const ContinuousFormDelegate*>(list->itemDelegate());
         const auto* model=dynamic_cast<const FormDatasheetModel*>(list->model());
         if(!delegate||!model||!index.isValid()||(model->isNewRow(index.row())?0:index.row()+1)!=currentRecordIndex_)return;
-        const auto origin=list->visualRect(index).topLeft()+QPoint(delegate->presentation.markerWidth,0);
+        const auto rowRect=list->visualRect(index);
+        const int markerWidth=delegate->presentation.markerWidth;
+        if(markerWidth>0&&QRect(rowRect.left(),rowRect.top(),markerWidth,rowRect.height()).contains(point)) {
+            if(currentRecordIndex_>0&&!model->isNewRow(index.row())) {
+                ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                try{selectCurrentRecordForCommand();}
+                catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Datensatz nicht markiert ("+QString::number(error.number)+").");}
+                catch(const std::exception&){if(status_)status_->setText("Datensatz nicht markiert.");}
+            }
+            return;
+        }
+        if(!property("la_form_continuous_editable").toBool())return;
+        const auto origin=rowRect.topLeft()+QPoint(markerWidth,0);
         for(const auto& part:delegate->presentation.parts)if(!part.controlName.isEmpty()&&part.rectangle.translated(origin).contains(point)) {
             auto* field=qobject_cast<QLineEdit*>(controls_.value(part.controlName.toCaseFolded()).data());
             if(field&&field->isVisible()&&field->isEnabled()&&field->parentWidget()==list->viewport()) {
@@ -4391,7 +4408,7 @@ void AccessFormPreview::refreshContinuousForm() {
     auto projection=continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);},editable,generated);
     if(!projection){fallback();return;}
     const bool sizeChanged=delegate->presentation.rowSize!=projection->rowSize;
-    projection->dirty=dirty_;
+    projection->dirty=dirty_;projection->recordSelected=recordSelected_;
     delegate->presentation=*projection;
     const bool changed=model->replace(recordRows_,projection->columns,false,projection->editable&&layout_.allowAdditions);
     if(changed||sizeChanged)list->doItemsLayout();
@@ -5033,6 +5050,11 @@ void AccessFormPreview::applyFormNavigationChrome() {
 }
 
 void AccessFormPreview::updateRecordMarker() {
+    if(auto* list=findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);list&&property("la_form_continuous_active").toBool()) {
+        if(auto* delegate=dynamic_cast<ContinuousFormDelegate*>(list->itemDelegate())) {
+            delegate->presentation.dirty=dirty_;delegate->presentation.recordSelected=recordSelected_;list->viewport()->update();
+        }
+    }
     auto* marker=findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
     if(!marker)return;
     const bool present=layout_.recordSelectors&&!layout_.recordSource.trimmed().isEmpty()&&!property("la_form_datasheet_active").toBool()&&!property("la_form_continuous_active").toBool();
@@ -8303,6 +8325,24 @@ void AccessFormPreview::keyReleaseEvent(QKeyEvent* event) {
 }
 bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     const auto surface=watched->objectName();
+    if(surface=="access-form-continuous"||surface=="access-form-continuous-viewport") {
+        auto* list=findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);
+        if(!list||(watched!=list&&watched!=list->viewport())||!property("la_form_continuous_active").toBool())return QDialog::eventFilter(watched,event);
+        if(watched==list->viewport()&&event->type()==QEvent::MouseButtonPress)clearRecordSelection();
+        if(watched==list&&event->type()==QEvent::KeyPress) {
+            auto* key=static_cast<QKeyEvent*>(event);const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+            const bool recordShortcut=(key->key()==Qt::Key_Minus&&modifiers==Qt::ControlModifier)||
+                (key->key()==Qt::Key_Plus&&(modifiers==Qt::ControlModifier||modifiers==(Qt::ControlModifier|Qt::ShiftModifier)))||
+                (key->key()==Qt::Key_Equal&&modifiers==(Qt::ControlModifier|Qt::ShiftModifier));
+            if(recordShortcut||(recordSelected_&&((key->key()==Qt::Key_Delete&&modifiers==Qt::NoModifier)||
+               (key->key()==Qt::Key_C&&modifiers==Qt::ControlModifier)))) {
+                (void)handleDocumentKey(key);event->accept();return true;
+            }
+            if(recordSelected_&&key->key()==Qt::Key_Escape&&modifiers==Qt::NoModifier){clearRecordSelection();event->accept();return true;}
+            if(recordSelected_&&key->key()!=Qt::Key_Control&&key->key()!=Qt::Key_Shift&&key->key()!=Qt::Key_Alt)clearRecordSelection();
+        }
+        return QDialog::eventFilter(watched,event);
+    }
     if(surface=="access-form-datasheet-column-header") {
         auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
         if(!grid||watched!=grid->horizontalHeader()->viewport())return QDialog::eventFilter(watched,event);

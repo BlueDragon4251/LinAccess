@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QToolButton>
 #include <QTableView>
+#include <QListView>
 #include <QMessageBox>
 #include <QScopedValueRollback>
 #include <QScopeGuard>
@@ -99,7 +100,9 @@ void AccessFormPreview::selectCurrentRecordForCommand() {
     // to the current-record selector or the form itself, not a hidden widget.
     auto* marker=findChild<QToolButton*>("access-current-record-marker",Qt::FindDirectChildrenOnly);
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    auto* continuous=findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);
     if(grid&&property("la_form_datasheet_active").toBool()&&grid->isVisible())grid->setFocus(Qt::OtherFocusReason);
+    else if(continuous&&property("la_form_continuous_active").toBool()&&continuous->isVisible())continuous->setFocus(Qt::OtherFocusReason);
     else if(marker&&marker->isVisible()&&(marker->hasFocus()||recordSelector_->isHidden()))marker->setFocus(Qt::OtherFocusReason);
     else if(recordSelector_->isVisible())recordSelector_->setFocus(Qt::OtherFocusReason);
     else setFocus(Qt::OtherFocusReason);

@@ -1191,7 +1191,7 @@ End Sub
     const auto continuousDefinition=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
     const auto continuousOptions=nativeFormOptions(continuousDefinition.value("form_options"),true);
     assert(continuousOptions.defaultView==1&&continuousOptions.recordsetType==2&&continuousOptions.definition().value("version").toInt()==9);
-    auto writableContinuous=continuousOptions;writableContinuous.recordsetType=0;
+    auto writableContinuous=continuousOptions;writableContinuous.recordsetType=0;writableContinuous.dataEntry=true;
     int unsupportedContinuous=0;try{validateNativeFormOptions(writableContinuous,true,NativeSourceView{});}catch(const VbaRuntimeError& failure){unsupportedContinuous=failure.number;}
     assert(unsupportedContinuous==3251);
     const auto savedContinuous=loadNativeStoredForm(db,continuousName);assert(savedContinuous);

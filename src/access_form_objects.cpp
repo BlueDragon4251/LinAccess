@@ -2634,7 +2634,7 @@ public:
             if (preview.recordCommandRunning_) throw linaccess::VbaRuntimeError(3251,"Changing deletion policy during record command unsupported");
             if(preview.linkedSubform_) {if(value.truthy()!=preview.layout_.allowDeletions)throw linaccess::VbaRuntimeError(3251,"Linked deletion policy is set in the design");return;}
             if(preview.layout_.nativeQueryUpdateOnly && !preview.layout_.nativeQueryFullWrites && !preview.partialDatasheetQuery_ && value.truthy()) throw linaccess::VbaRuntimeError(3251,"Query update form does not support deletion");
-            preview.layout_.allowDeletions=value.truthy();preview.refreshFormDatasheet();return;
+            preview.layout_.allowDeletions=value.truthy();preview.refreshFormDatasheet();preview.refreshContinuousForm();return;
         }
         if(key=="navigationbuttons"||key=="recordselectors"||key=="scrollbars") {
             if(report_)throw linaccess::VbaRuntimeError(438,"Form navigation appearance requires a form");

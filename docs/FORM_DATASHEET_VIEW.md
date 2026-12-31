@@ -720,9 +720,32 @@ Changing AllowAdditions on an existing row updates the new-slot
 membership without changing that record. Tests exercise mouse selection,
 actual typed input, default values (including an omitted field), generated
 identity, Undo, an initially empty table, and independent physical reads.
-DataEntry mode, deletion, eventful/linked forms and exact Windows
-rendering remain separate scopes.
+DataEntry mode, eventful/linked forms and exact Windows rendering remain
+separate scopes. The bounded record-deletion extension is described below.
 
 References: [Access 2003 AllowAdditions](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223265(v=office.11)),
 [NewRecord](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa172942(v=office.11)),
+[AllowEdits](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223291(v=office.11)).
+
+### Record selectors, record copy and deletion
+
+In a supported direct physical table continuous form, clicking the actual
+record selector selects the current record using the shared form record
+command state. A failed validation during navigation prevents selection
+of the intended different row. Escape clears record selection; Ctrl+C
+uses the existing record clipboard format, including bound source values
+that are not visible as controls. The new-record slot is not a selected
+physical record.
+
+For event-free forms, Delete on a selected existing record invokes the
+ordinary native confirmation and checked physical delete path. Canceling
+the confirmation leaves the source unchanged. Deletion requires both
+AllowEdits and AllowDeletions, consistent with the Access 2003 AllowEdits
+description of the Delete Record command. No unselected record is deleted,
+and the next active record is determined by the ordinary form navigation
+state. Multi-record selection, eventful deletion sequences, DataEntry,
+linked subforms and exact Access clipboard interoperability are not
+covered by this lane.
+
+References: [Access 2003 RecordSelectors](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173228(v=office.11)),
 [AllowEdits](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223291(v=office.11)).
