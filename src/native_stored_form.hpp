@@ -447,15 +447,17 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto table=definition.value("table").toString();
     const auto fields=definition.value("fields").toArray();
     if(fields.size()>255) throw VbaRuntimeError(3251,"Native stored form accepts at most 255 bound fields");
-    bool requiresDateMaskTypes=false;
+    bool requiresFieldTypes=false;
     const auto rawFieldOptions=definition.value("field_options").toObject();
     for(auto it=rawFieldOptions.constBegin();it!=rawFieldOptions.constEnd();++it)
-        requiresDateMaskTypes|=it.value().toObject().value("input_mask").toString()=="99/99/00;0";
-    for(const auto& item:definition.value("controls").toArray())
-        requiresDateMaskTypes|=item.toObject().value("input_mask").toString()=="99/99/00;0";
+        requiresFieldTypes|=it.value().toObject().value("input_mask").toString()=="99/99/00;0";
+    for(const auto& item:definition.value("controls").toArray()) {
+        const auto control=item.toObject();
+        requiresFieldTypes|=control.value("input_mask").toString()=="99/99/00;0"||control.value("enter_key_behavior").toBool();
+    }
     bool parameterized=false;QVector<QString> precisionTypes;
     const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table,&parameterized,
-        definition.contains("field_decimal_places")||requiresDateMaskTypes?&precisionTypes:nullptr);
+        definition.contains("field_decimal_places")||requiresFieldTypes?&precisionTypes:nullptr);
     const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView);
     const bool writableTable=nativeFormWritableTable(database,table);
     const auto options=nativeFormOptions(definition.value("form_options"),writableTable);

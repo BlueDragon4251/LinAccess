@@ -80,21 +80,23 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
     tipLabel->setBuddy(controlTip);tipRow->addWidget(controlTip,1);
     auto* autoTab=new QCheckBox("AutoTab bei voller Eingabemaske",states);autoTab->setObjectName("native-form-control-auto-tab");tipRow->addWidget(autoTab);
     auto* tripleState=new QCheckBox("Dreifachstatus (Null)",states);tripleState->setObjectName("native-form-control-triple-state");tipRow->addWidget(tripleState);
+    auto* enterKeyBehavior=new QCheckBox("Enter: Neue Zeile",states);enterKeyBehavior->setObjectName("native-form-control-enter-key-behavior");tipRow->addWidget(enterKeyBehavior);
     const int fieldCount=fields.size();
-    *refreshStates=[grid,states,visible,enabled,locked,tabStop,tabIndex,tag,controlTip,autoTab,tripleState,fieldCount] {
+    *refreshStates=[grid,states,visible,enabled,locked,tabStop,tabIndex,tag,controlTip,autoTab,tripleState,enterKeyBehavior,fieldCount] {
         auto* item=grid->item(grid->currentRow(),1);auto* typeEditor=qobject_cast<QComboBox*>(grid->cellWidget(grid->currentRow(),0));states->setEnabled(item && typeEditor);if(!item || !typeEditor) return;
         const auto type=typeEditor->currentText();const auto data=item->data(Qt::UserRole).toJsonObject();
-        const QSignalBlocker a(visible),b(enabled),c(locked),d(tabStop),e(tabIndex),f(tag),g(controlTip),h(autoTab),i(tripleState);tag->setText(data.value("tag").toString());
+        const QSignalBlocker a(visible),b(enabled),c(locked),d(tabStop),e(tabIndex),f(tag),g(controlTip),h(autoTab),i(tripleState),j(enterKeyBehavior);tag->setText(data.value("tag").toString());
         const bool tipSupported=nativeFormControlTipSupported(type);
         controlTip->setEnabled(tipSupported);controlTip->setText(tipSupported?data.value("control_tip_text").toString():QString{});
         autoTab->setEnabled(type=="TextBox");autoTab->setChecked(type=="TextBox"&&data.value("auto_tab").toBool());
+        enterKeyBehavior->setEnabled(type=="TextBox");enterKeyBehavior->setChecked(type=="TextBox"&&data.value("enter_key_behavior").toBool());
         tripleState->setEnabled(type=="CheckBox");tripleState->setChecked(type=="CheckBox"&&data.value("triple_state").toBool());
         visible->setChecked(data.value("visible").toBool(true));enabled->setChecked(data.value("enabled").toBool(true));
         const bool canLock=nativeFormLockableType(type) || type=="Subform";locked->setEnabled(canLock);locked->setChecked(canLock && data.value("locked").toBool());
         tabStop->setEnabled(type!="Label" && type!="Page");tabStop->setChecked(type!="Label" && type!="Page" && data.value("tab_stop").toBool(true));
         tabIndex->setEnabled(type!="Label" && type!="Page");tabIndex->setValue(type=="Label" || type=="Page" ? 0 : data.value("tab_index").toInt(fieldCount+grid->currentRow()));
     };
-    const auto storeStates=[grid,visible,enabled,locked,tabStop,tabIndex,tag,controlTip,autoTab,tripleState] {
+    const auto storeStates=[grid,visible,enabled,locked,tabStop,tabIndex,tag,controlTip,autoTab,tripleState,enterKeyBehavior] {
         if(auto* item=grid->item(grid->currentRow(),1)) {
             auto state=item->data(Qt::UserRole).toJsonObject();
             state.insert("visible",visible->isChecked());state.insert("enabled",enabled->isChecked());
@@ -102,12 +104,13 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
             state.insert("tab_index",tabIndex->value());state.insert("tag",tag->text());
             if(controlTip->isEnabled())state.insert("control_tip_text",controlTip->text());
             if(autoTab->isEnabled()&&autoTab->isChecked())state.insert("auto_tab",true);else state.remove("auto_tab");
+            if(enterKeyBehavior->isEnabled())state.insert("enter_key_behavior",enterKeyBehavior->isChecked());else state.remove("enter_key_behavior");
             if(tripleState->isEnabled())state.insert("triple_state",tripleState->isChecked());else state.remove("triple_state");
             item->setData(Qt::UserRole,state);
         }
     };
     QObject::connect(grid,&QTableWidget::currentCellChanged,&stateConnections,[refreshStates,refreshStyle] {if(*refreshStates) (*refreshStates)();if(*refreshStyle) (*refreshStyle)();});
-    for(auto* box:{visible,enabled,locked,tabStop,autoTab,tripleState}) QObject::connect(box,&QCheckBox::toggled,&stateConnections,storeStates);
+    for(auto* box:{visible,enabled,locked,tabStop,autoTab,tripleState,enterKeyBehavior}) QObject::connect(box,&QCheckBox::toggled,&stateConnections,storeStates);
     QObject::connect(tabIndex,&QSpinBox::valueChanged,&stateConnections,storeStates);
     QObject::connect(tag,&QLineEdit::textChanged,&stateConnections,storeStates);
     QObject::connect(controlTip,&QLineEdit::textChanged,&stateConnections,storeStates);
@@ -206,6 +209,7 @@ bool editNativeFormControls(QWidget* parent,QJsonArray& controls,const QStringLi
                 object.insert("tag",state.value("tag").toString());
                 if(nativeFormControlTipSupported(type)&&state.contains("control_tip_text"))object.insert("control_tip_text",state.value("control_tip_text").toString());
                 if(type=="TextBox"&&state.value("auto_tab").toBool())object.insert("auto_tab",true);
+                if(type=="TextBox"&&state.contains("enter_key_behavior"))object.insert("enter_key_behavior",state.value("enter_key_behavior").toBool());
                 if(type=="CheckBox"&&state.contains("triple_state"))object.insert("triple_state",state.value("triple_state").toBool());
                 if(type=="OptionGroup")object.insert("options",grid->item(row,1)->data(Qt::UserRole+2).toJsonArray());
                 if(type=="ComboBox"||type=="ListBox"){

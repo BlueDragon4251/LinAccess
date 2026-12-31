@@ -152,6 +152,17 @@ if [[ ${2:-} == --query-type-only ]]; then exit "$metadataoverall"; fi
 run_exact_query_inventory || metadataoverall=$?
 # Kassa is checked inside its already-imported cash workflow below.
 run_table_defaults database-001 Keksrezepte.mdb || metadataoverall=$?
+recipeui=0
+LINACCESS_RECIPE_MDB="$work/payload/database-001/Keksrezepte.mdb" QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 120 "$build/linaccess_real_bridge_tests" "$work/payload/database-001/bridge" 28 4 1 19 2 0 >"$work/recipe-ui.log" 2>&1 || recipeui=$?
+python3 - "$work/recipe-ui.log" <<'PY_RECIPE_UI'
+import pathlib,re,sys
+for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
+    if line=='Original Keks EnterKeyBehavior: 3 live control properties verified; bound source fields absent, no editing attempted':print(line)
+    match=re.search(r'(?:^|[/\\])tests[/\\]([A-Za-z0-9_]+[.]cpp):([0-9]+):.*(?:Assertion|assertion|assert)\b',line)
+    if match:print(f'Assertion location: tests/{match[1]}:{match[2]}')
+PY_RECIPE_UI
+echo "Exact-source recipe form verification exit status: $recipeui"
+if (( recipeui != 0 )); then metadataoverall=$recipeui; fi
 run_original_defaults
 status=0
 QT_QPA_PLATFORM=offscreen LC_ALL=C.UTF-8 timeout 240 "$build/linaccess_access_layout_tests" "$work/payload/database-002/bridge" "$work/payload/database-002/Kassa_CSE_V2.0.mdb" --receipt-metadata-only >"$work/test.log" 2>&1 || status=$?

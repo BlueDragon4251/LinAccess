@@ -97,6 +97,15 @@ void verifyOriginalRecipeForm(const QString& input,const QJsonArray& objects,QSq
     int actualOpens=0;for(auto item:linaccess::executionObservations(db)){const auto row=item.toObject();
         if(row["kind"]=="vba"&&row["source_sha256"].toString()==decodedDigest&&row["procedure"]=="Form_Open"&&row["status"]=="completed")++actualOpens;}
     assert(actualOpens==1);
+    if(expected=="04a0ce0a02ce410575aa4317f503964a35e522f24aa88bfe847b7fcbf7aeb01f") {
+        QSet<QString> fields;QSqlQuery schema(db);assert(schema.exec("PRAGMA table_info([3_tbl_Rezepte])"));while(schema.next())fields.insert(schema.value(1).toString());schema.finish();
+        assert(fields==QSet<QString>({"RezeptNr","Rezeptname","Rezeptbeschreibung","AnzahlPortionen"}));
+        for(const auto* name:{"Anleitung","Anmerkungen","Anleitung1"}) {
+            const auto control=root->objectMember(name,{}).object;assert(control&&control->member("EnterKeyBehavior",{}).truthy()&&!fields.contains(name));
+        }
+        assert(!parent.hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==recipes);
+        std::cout<<"Original Keks EnterKeyBehavior: 3 live control properties verified; bound source fields absent, no editing attempted\n";
+    }
     assert(countTable("3_tbl_Rezepte")==recipes&&countTable("33_tbl_ZutatenRezept")==ingredients&&parent.close());
 }
 }
@@ -115,10 +124,15 @@ int main(int argc, char** argv) {
     const auto document = QJsonDocument::fromJson(manifest.readAll());
     assert(document.isObject());
     assert(document.object().value("objects").toArray().size() == expectedTotal);
+    if(expectedTotal==28)assert(document.object()["access"].toObject()["version"].toString()=="11.0"&&document.object()["source"].toObject()["sha256"].toString()=="04a0ce0a02ce410575aa4317f503964a35e522f24aa88bfe847b7fcbf7aeb01f");
+    int metadataOnly=0,sourceOnly=0;
     for (const auto& value : document.object().value("objects").toArray()) {
         assert(value.isObject());
-        assert(value.toObject().value("status").toString() == "source_only");
+        const auto entry=value.toObject();const auto status=entry.value("status").toString(),kind=entry.value("kind").toString();
+        assert(status=="source_only"||(expectedTotal==28&&status=="metadata_only"&&(kind=="report_metadata"||kind=="query_metadata")));
+        if(status=="source_only")++sourceOnly;else ++metadataOnly;
     }
+    assert(expectedTotal==28?(sourceOnly==26&&metadataOnly==2):(sourceOnly==expectedTotal&&metadataOnly==0));
 
     QTemporaryDir tmp;
     assert(tmp.isValid());
@@ -194,7 +208,7 @@ int main(int argc, char** argv) {
             verifiedActions = 2;
         }
     }
-    if (expectedTotal == 26) {
+    if (expectedTotal == 26 || expectedTotal == 28) {
         assert(procedureCount == 8 && verifiedActions == 2);
         assert(query.exec("SELECT source_bytes FROM _la_access_artifacts "
                           "WHERE kind='form' AND name='3_frm_Rezepte'"));
@@ -249,7 +263,7 @@ int main(int argc, char** argv) {
             }
         }
     }
-    std::cout << "Real Access Bridge verified: " << total << " source-only artifacts, "
+    std::cout << "Real Access Bridge verified: " << total << (expectedTotal==28?" artifacts (26 source-only, 2 metadata-only), ":" source-only artifacts, ")
               << vba << " VBA files, " << procedureCount << " procedures; "
               << verifiedActions << " small, explicitly scoped host actions.\n";
 }

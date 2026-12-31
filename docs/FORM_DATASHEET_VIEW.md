@@ -1346,6 +1346,21 @@ metadata tests hash-check every form source and verify two enabled
 TextBoxes in Kassa's `ufrm_tblSF_GF`, and four in the Keks nutrient and
 recipe forms. The missing nutrient source is not reconstructed. These
 are original property declarations, not a claim that the original
-forms' complete event or save behavior is proven. Authoring the property
-through the native designer, masked/unbound cases and global Move
-after Enter options remain separate work.
+forms' complete event or save behavior is proven. The custom control
+designer exposes and persists EnterKeyBehavior for a proven bound,
+unmasked and unformatted plain-text TextBox. Source types are explicitly
+requested at save generation, rather than inferred from a current value.
+Tests use the real controls editor, accept/cancel, saved layout and
+reopened form, ordinary Enter, and explicit false; an invalid label or
+numeric-source configuration is rejected. Automatically generated bound
+field designer options, masked/unbound cases and global Move after Enter
+options remain separate work.
+
+The pinned Keks handoff now also exercises the actual Bridge importer
+and original recipe form through its genuine `Form_Open`. All three
+recipe TextBox property getters are true, but the original physical
+`3_tbl_Rezepte` supplied in the handoff does not contain `Anleitung`,
+`Anmerkungen` or `Anleitung1`. No replacement fields are created and no
+edit is attempted. The two missing linked subform sources remain
+separately refused. This is a source inventory limitation, not proof
+that the recipe workflow or its memo editing is complete.

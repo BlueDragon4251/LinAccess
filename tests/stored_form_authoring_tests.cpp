@@ -13,6 +13,7 @@
 #include "vba_module_context.hpp"
 #include "vba_calendar.hpp"
 #include "native_stored_form.hpp"
+#include "native_form_controls.hpp"
 #include "native_document_catalog.hpp"
 #include "native_stored_report.hpp"
 #include <QDateTime>
@@ -1190,6 +1191,41 @@ End
         assert(form.close());
     }
     assert(q.exec("DROP TABLE native_enter_behavior_rows"));q.finish();
+}
+
+void testNativeEnterKeyBehaviorDesign(){
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-enter-design");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE EnterDesign(ID INTEGER PRIMARY KEY, Note TEXT, Qty INTEGER4)"));assert(q.exec("INSERT INTO EnterDesign VALUES(1,'first',1),(2,'second',2)"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));q.finish();
+    QJsonArray controls{QJsonObject{{"type","TextBox"},{"name","NoteBox"},{"control_source","Note"},{"left",300},{"top",1400},{"width",2200},{"height",450}},
+                        QJsonObject{{"type","Label"},{"name","CaptionText"},{"caption","Note"},{"left",300},{"top",2100},{"width",2200},{"height",450}}};
+    auto controller=[&](bool enabled,bool accept) {
+        QTimer::singleShot(0,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog);
+            auto* grid=dialog->findChild<QTableWidget*>("native-form-controls-grid");auto* box=dialog->findChild<QCheckBox*>("native-form-control-enter-key-behavior");assert(grid&&box&&grid->rowCount()==2);
+            grid->setCurrentCell(1,1);assert(!box->isEnabled());grid->setCurrentCell(0,1);assert(box->isEnabled()&&box->isChecked()!=enabled);box->setChecked(enabled);
+            auto* buttons=dialog->findChild<QDialogButtonBox*>(QString(),Qt::FindDirectChildrenOnly);assert(buttons);buttons->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+        });
+        return editNativeFormControls(nullptr,controls,{"ID"},{"ID","Note","Qty"},"Native Enter design",db,sqliteColumnTypes(db,"EnterDesign"));
+    };
+    assert(controller(true,true)&&controls[0].toObject().value("enter_key_behavior").toBool()&&!controls[1].toObject().contains("enter_key_behavior"));
+    const auto verify=[&](bool expected){
+        const QJsonObject def{{"table","EnterDesign"},{"fields",QJsonArray{"ID"}},{"controls",controls}};
+        const auto stored=nativeStoredForm("Native Enter design",def,db);const auto revision=findNativeDocument(db,"form","Native Enter design");(void)storeNativeDesign(db,"form","Native Enter design",def,revision);
+        const auto reopened=loadNativeStoredForm(db,"Native Enter design");assert(reopened&&reopened->layout==stored.layout);
+        AccessFormPreview preview(reopened->name,reopened->layout,reopened->code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);auto obj=root->objectMember("NoteBox",{}).object;auto* field=preview.findChild<QLineEdit*>("access-control-NoteBox");assert(obj&&field&&obj->member("EnterKeyBehavior",{}).truthy()==expected);field->setFocus();QApplication::processEvents();field->setCursorPosition(field->text().size());
+        QTest::keyClick(field,Qt::Key_Return);QApplication::processEvents();if(expected){assert(field->hasFocus()&&field->text()=="first\r\n"&&preview.hasUnsavedChanges());QTest::keyClick(field,Qt::Key_Escape);}else assert(field->text()=="first"&&!preview.hasUnsavedChanges());
+        assert(!preview.hasUnsavedChanges()&&preview.close());assert(q.exec("SELECT ID,Note,Qty FROM EnterDesign ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="first"&&q.value(2).toInt()==1&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toInt()==2&&!q.next());q.finish();
+    };
+    verify(true);const auto original=controls;assert(!controller(false,false)&&controls==original);
+    assert(controller(false,true)&&controls[0].toObject().contains("enter_key_behavior")&&!controls[0].toObject().value("enter_key_behavior").toBool());verify(false);
+    auto invalid=controls[1].toObject();invalid.insert("enter_key_behavior",true);auto invalidControls=controls;invalidControls[1]=invalid;
+    int refused=0;try{(void)nativeFormControls(invalidControls,{"ID"},{"ID","Note","Qty"},{},"Invalid Enter",db,sqliteColumnTypes(db,"EnterDesign"));}catch(const VbaRuntimeError& error){refused=error.number;}assert(refused==3251);
+    invalid=controls[0].toObject();invalid.insert("enter_key_behavior",true);invalid.insert("control_source","Qty");invalidControls=controls;invalidControls[0]=invalid;
+    refused=0;try{(void)nativeFormControls(invalidControls,{"ID"},{"ID","Note","Qty"},{},"Invalid numeric Enter",db,sqliteColumnTypes(db,"EnterDesign"));}catch(const VbaRuntimeError& error){refused=error.number;}assert(refused==3251);
 }
 
 void testDatasheetCheckBoxes(QSqlDatabase db) {
@@ -2404,6 +2440,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormDatasheetClockKeys(db);
     testNativeFormDatasheetNewlineKey(db);
     testNativeEnterKeyBehavior(db);
+    testNativeEnterKeyBehaviorDesign();
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

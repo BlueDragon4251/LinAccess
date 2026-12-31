@@ -177,6 +177,15 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         const bool visible=flag("visible",true),enabled=flag("enabled",true),locked=flag("locked",false),tabStop=flag("tab_stop",type!="Label" && !page);
         const bool autoTab=flag("auto_tab",false);
         const bool tripleState=flag("triple_state",false);
+        const bool enterKeyBehavior=flag("enter_key_behavior",false);
+        if(object.contains("enter_key_behavior")&&type!="TextBox")throw VbaRuntimeError(3251,"EnterKeyBehavior authoring requires a TextBox");
+        if(enterKeyBehavior) {
+            auto field=source;if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2).replace("]]","]");
+            const auto storage=schemaTypes.value(field.toCaseFolded()).toUpper();
+            if(source.isEmpty()||source.startsWith('=')||!inputMask.isEmpty()||!format.isEmpty()||
+               (storage!="TEXT"&&!storage.startsWith("VARCHAR")&&!storage.startsWith("CHAR")&&storage!="CLOB"))
+                throw VbaRuntimeError(3251,"EnterKeyBehavior requires a proven bound unformatted plain-text field");
+        }
         if(object.contains("triple_state")&&type!="CheckBox")throw VbaRuntimeError(3251,"TripleState authoring requires a standalone CheckBox");
         if(autoTab&&(type!="TextBox"||source.startsWith('=')||
                      (inputMask!="99/99/00;0"&&(!nativeRequiredDigitMask(inputMask)||!format.isEmpty()))))
@@ -254,6 +263,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(!format.isEmpty()) lines<<"            Format = "+quoted(format);
         if(!inputMask.isEmpty()) lines<<"            InputMask = "+quoted(inputMask);
         if(autoTab)lines<<"            AutoTab = -1";
+        if(type=="TextBox"&&object.contains("enter_key_behavior"))lines<<"            EnterKeyBehavior = "+QString::number(enterKeyBehavior?-1:0);
         if(type=="CheckBox"&&object.contains("triple_state"))lines<<"            TripleState = "+QString::number(tripleState?-1:0);
         if(list) lines<<"            RowSourceType = "+quoted(rowType)<<"            RowSource = "+quoted(rows)
             <<"            ColumnCount = "+QString::number(columns)<<"            BoundColumn = "+QString::number(bound)<<"            ColumnWidths = "+quoted(columnWidths);

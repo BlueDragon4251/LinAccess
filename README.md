@@ -352,6 +352,16 @@ noch nicht implementierte Access-Formreferenzen, `SetFocus`, `Close` und
 `OpenForm`. Sie läuft **nicht** originalgetreu. Siehe
 [Bridge-Regression](docs/KEKSREZEPTE_BRIDGE_TEST.md).
 
+Der neuere, SHA-geprüfte Access-11-Handoff enthält für Keksrezepte 26
+Quellobjekte und zwei zusätzliche Metadatenobjekte. Der tatsächliche
+Bridge-Import und die Originalöffnung von `3_frm_Rezepte` mit vier
+Rezeptdatensätzen sind geprüft. Drei Original-TextBoxen besitzen
+`EnterKeyBehavior=True`, ihre gebundenen Felder `Anleitung`,
+`Anmerkungen` und `Anleitung1` fehlen allerdings in der übergebenen
+physischen Tabelle `3_tbl_Rezepte`. Auch die beiden fehlenden
+Unterformularquellen werden nicht erfunden oder ersetzt. Die echte
+Rezeptbearbeitung ist daher nicht vollständig bestätigt.
+
 Ein historischer umfangreicher Realtest aus **Access 2003 selbst** liegt ebenfalls
 vor: `Kassa_CSE_V2.0.mdb`. Die damalige Windows-Bridge hat **192 Objekte** fehlerfrei
 exportiert, alle Hashes wurden überprüft. Auf Linux wurden 47 Formulare,
