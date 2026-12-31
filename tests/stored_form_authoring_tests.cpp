@@ -481,12 +481,73 @@ void testLockedDatasheetLookup(QSqlDatabase db) {
         assert(q.exec("SELECT Note,Choice FROM native_sheet_locked_rows WHERE ID=3")&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toInt()==10);q.finish();
         assert(form.close());
     }
-    auto unlocked=control;unlocked.insert("locked",false);auto unsupported=def;unsupported.insert("controls",QJsonArray{unlocked});
+    auto unlocked=control;unlocked.insert("locked",false);unlocked.insert("row_source","SELECT ID,Label FROM native_sheet_locked_choices WHERE ID>0");auto unsupported=def;unsupported.insert("controls",QJsonArray{unlocked});
     const auto edit=nativeStoredForm("Unsupported editable datasheet combo",unsupported,db);
     {AccessFormPreview fallback(edit.name,edit.layout,edit.code,db);assert(!fallback.property("la_form_datasheet_active").toBool()&&fallback.close());}
     int error=0;try{AccessFormPreview form(edit.name,edit.layout,edit.code,db,nullptr,false,{},{},0,-1,{},{},{},{},{},3);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
     assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native locked datasheet lookup'"));
     assert(q.exec("DROP TABLE native_sheet_locked_choices")&&q.exec("DROP TABLE native_sheet_locked_rows"));q.finish();
+}
+
+void testEditableDatasheetLookup(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE native_sheet_edit_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT DEFAULT 'new' CHECK(Note <> 'blocked'), Choice INTEGER4 DEFAULT 10, Category TEXT DEFAULT 'A')"));
+    assert(q.exec("INSERT INTO native_sheet_edit_rows(Note,Choice,Category) VALUES('first',10,'A'),('second',20,'B')"));
+    assert(q.exec("CREATE TABLE native_sheet_edit_choices(ID INTEGER4, Label TEXT)"));
+    assert(q.exec("INSERT INTO native_sheet_edit_choices VALUES(10,'First caption'),(20,'Second caption')"));q.finish();
+    const QJsonObject control{{"type","ComboBox"},{"name","ChosenCaption"},{"control_source","Choice"},
+        {"row_source_type","Table/Query"},{"row_source","SELECT ID,Label FROM native_sheet_edit_choices ORDER BY ID"},
+        {"column_count",2},{"bound_column",1},{"column_widths","0;1800"},{"left",4200},{"top",240},{"width",3300},{"height",420}};
+    const QJsonObject category{{"type","ComboBox"},{"name","ChosenCategory"},{"control_source","Category"},
+        {"row_source_type","Value List"},{"row_source","A;Alpha;B;Beta;\"\";Empty key"},
+        {"column_count",2},{"bound_column",1},{"column_widths","0;1800"},{"left",4200},{"top",800},{"width",3300},{"height",420}};
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const QString name="Native editable datasheet lookup";
+    const QJsonObject def{{"table","native_sheet_edit_rows"},{"fields",QJsonArray{"ID","Note"}},
+        {"controls",QJsonArray{control,category}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),pick=root->objectMember("ChosenCaption",{}).object,cat=root->objectMember("ChosenCategory",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");auto* combo=form.findChild<QComboBox*>("access-control-ChosenCaption");auto* categoryCombo=form.findChild<QComboBox*>("access-control-ChosenCategory");
+        assert(grid&&grid->isVisible()&&combo&&categoryCombo&&form.property("la_form_datasheet_editable").toBool());
+        int choice=-1,note=-1,categoryColumn=-1;for(int col=0;col<grid->model()->columnCount();++col){const auto name=grid->model()->headerData(col,Qt::Horizontal).toString();if(name=="Choice")choice=col;else if(name=="Note")note=col;else if(name=="Category")categoryColumn=col;}
+        assert(choice>=0&&note>=0&&categoryColumn>=0&&grid->model()->rowCount()==3);
+        const auto caption=[&](int row,int column){return grid->model()->data(grid->model()->index(row,column),Qt::DisplayRole).toString();};
+        const auto cell=[&](int row,int column) {const auto idx=grid->model()->index(row,column);grid->scrollTo(idx);QApplication::processEvents();const auto rect=grid->visualRect(idx);assert(rect.isValid()&&grid->viewport()->rect().contains(rect.center()));QTest::mouseClick(grid->viewport(),Qt::LeftButton,Qt::NoModifier,rect.center());QApplication::processEvents();};
+        const auto choose=[&](QComboBox* editor,int row) {
+            assert(editor->isVisible()&&editor->parentWidget()==grid->viewport());
+            QStyleOptionComboBox option;option.initFrom(editor);option.rect=editor->rect();option.editable=editor->isEditable();
+            const auto arrow=editor->style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,editor);
+            assert(arrow.isValid()&&editor->rect().contains(arrow.center()));
+            QTest::mouseClick(editor,Qt::LeftButton,Qt::NoModifier,arrow.center());QApplication::processEvents();
+            assert(editor->view()->isVisible());linaccess_test::clickContinuousComboChoice(editor,row);QApplication::processEvents();
+        };
+        assert(caption(0,choice)=="First caption"&&caption(1,choice)=="Second caption"&&caption(0,categoryColumn)=="Alpha");
+        cell(0,choice);assert(root->member("CurrentRecord",{}).asNumber()==1&&combo->isVisible()&&!categoryCombo->isVisible());
+        choose(combo,1);assert(caption(0,choice)=="Second caption"&&pick->member("Value",{}).asNumber()==20&&form.hasUnsavedChanges());
+        root->member("Undo",{});QApplication::processEvents();assert(caption(0,choice)=="First caption"&&pick->member("Value",{}).asNumber()==10&&!form.hasUnsavedChanges());
+        assert(form.canSwitchFormView(0));form.switchFormView(0);QApplication::processEvents();
+        assert(!grid->isVisible()&&combo->isVisible()&&combo->parentWidget()!=grid->viewport()&&categoryCombo->isVisible());
+        assert(form.canSwitchFormView(2));form.switchFormView(2);QApplication::processEvents();assert(grid->isVisible()&&root->member("CurrentRecord",{}).asNumber()==1);
+        cell(0,note);assert(!combo->isVisible()&&grid->model()->setData(grid->model()->index(0,note),QString("blocked"),Qt::EditRole));
+        cell(1,choice);assert(root->member("CurrentRecord",{}).asNumber()==1&&form.hasUnsavedChanges()&&!combo->view()->isVisible()&&caption(1,choice)=="Second caption");
+        assert(q.exec("SELECT Note,Choice FROM native_sheet_edit_rows WHERE ID=1")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toInt()==10);q.finish();
+        root->member("Undo",{});QApplication::processEvents();cell(1,choice);assert(root->member("CurrentRecord",{}).asNumber()==2&&combo->isVisible());
+        choose(combo,0);assert(caption(1,choice)=="First caption"&&pick->member("Value",{}).asNumber()==10&&form.hasUnsavedChanges());
+        cell(1,categoryColumn);assert(categoryCombo->isVisible()&&!combo->isVisible());choose(categoryCombo,2);
+        assert(caption(1,categoryColumn)=="Empty key"&&cat->member("Value",{}).kind==VbaValue::Kind::Text&&cat->member("Value",{}).asText().empty());
+        cell(2,choice);assert(root->member("NewRecord",{}).truthy()&&combo->isVisible()&&caption(2,choice)=="First caption"&&caption(2,categoryColumn)=="Alpha");
+        assert(q.exec("SELECT Choice,Category FROM native_sheet_edit_rows WHERE ID=2")&&q.next()&&q.value(0).toInt()==10&&!q.value(1).isNull()&&q.value(1).toString().isEmpty());q.finish();
+        choose(combo,1);assert(root->member("NewRecord",{}).truthy()&&form.hasUnsavedChanges()&&caption(2,choice)=="Second caption");
+        root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();
+        assert(q.exec("SELECT ID,Note,Choice,Category FROM native_sheet_edit_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="first"&&q.value(2).toInt()==10&&q.value(3).toString()=="A"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toInt()==10&&!q.value(3).isNull()&&q.value(3).toString().isEmpty()&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="new"&&q.value(2).toInt()==20&&q.value(3).toString()=="A"&&!q.next());q.finish();
+        assert(form.close());
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native editable datasheet lookup'"));
+    assert(q.exec("DROP TABLE native_sheet_edit_choices")&&q.exec("DROP TABLE native_sheet_edit_rows"));q.finish();
 }
 
 void testDatasheetCheckBoxes(QSqlDatabase db) {
@@ -1687,6 +1748,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testReadOnlyDatasheetLookup(db);
     testDatasheetValueList(db);
     testLockedDatasheetLookup(db);
+    testEditableDatasheetLookup(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

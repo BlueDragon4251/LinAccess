@@ -149,6 +149,7 @@ private:
     void setFormDatasheetColumnVisibility(const QMap<QString,bool>& visible);
     void refreshFormDatasheet();
     void syncFormDatasheetSelection();
+    void positionFormDatasheetLookupEditor();
     void refreshExistingRecords(bool currentOnly=false);
     void setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof={});
     void applyUserFilterPolicy();

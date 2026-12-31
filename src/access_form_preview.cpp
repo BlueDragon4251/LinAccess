@@ -193,6 +193,10 @@ public:
     }
     bool isNewRow(int row) const {return newSlot_&&row==rows_.size();}
     QStringList columnNames() const {QStringList result;for(const auto& column:columns_)result.append(column.name);return result;}
+    bool lookupEditor(const QModelIndex& index) const {
+        return index.isValid()&&index.model()==this&&index.row()>=0&&index.row()<rowCount()&&index.column()>=0&&index.column()<columns_.size()&&
+            columns_[index.column()].lookup&&columns_[index.column()].editable&&(isNewRow(index.row())||editExisting_);
+    }
     QVariant rawValue(int row,int column) const {
         if(row<0||row>=rowCount()||column<0||column>=columns_.size())return {};
         const auto field=columns_[column].field;
@@ -260,7 +264,7 @@ public:
             if(column.checkbox) {
                 result|=Qt::ItemIsUserCheckable;
                 if(column.tripleState)result|=Qt::ItemIsUserTristate;
-            } else result|=Qt::ItemIsEditable;
+            } else if(!column.lookup)result|=Qt::ItemIsEditable; // The actual bound ComboBox owns lookup editing.
         }
         return result;
     }
@@ -291,6 +295,20 @@ public:
         return grid.style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator,&option,&grid);
     }
 };
+class FormDatasheetView final : public QTableView {
+public:
+    using QTableView::QTableView;
+    std::function<void()> positionEditor;
+protected:
+    void scrollContentsBy(int dx,int dy) override {QTableView::scrollContentsBy(dx,dy);if(positionEditor)positionEditor();}
+    void resizeEvent(QResizeEvent* event) override {QTableView::resizeEvent(event);if(positionEditor)positionEditor();}
+};
+bool formDatasheetHasTransientEditor(const QTableView& grid) {
+    for(auto* combo:grid.findChildren<QComboBox*>())if(combo->isVisible()&&
+        (combo->view()->isVisible()||(combo->lineEdit()&&combo->lineEdit()->isModified())))return true;
+    for(auto* editor:grid.findChildren<QLineEdit*>())if(editor->isVisible()&&!qobject_cast<QComboBox*>(editor->parentWidget()))return true;
+    return false;
+}
 // A native continuous form repeats the detail section geometry once per
 // real record. The delegate draws field values from the same checked
 // bound read-only model used for native datasheets, not a second query.
@@ -963,6 +981,8 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
                     (format.isEmpty()||format=="general number"||format=="fixed"||format=="standard"||format=="currency");
                 if(checkBox) {
                     if(!QStringList{"BOOLEAN","INTEGER2","INTEGER4"}.contains(storage))return {};
+                } else if(combo) {
+                    if(!linaccess::nativeEditableContinuousComboShape(c,storage))return {};
                 } else if(c.type!="TextBox"||!c.inputMask.isEmpty()||(!plainText&&!generalDate&&!standardNumeric))return {};
                 editable=true;
             }
@@ -991,10 +1011,12 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     for(int i=1;i<=explicitPositions.size();++i)if(!explicitPositions.contains(i))return {};
     int unpositionedVisible=0;for(const auto& item:ordered)unpositionedVisible+=!item.hidden&&item.order==0;
     if(unpositionedVisible>1) {
-        // With no saved positions, accept the unchanged source order only
-        // when every bound column is visible and the control order and
-        // complete result projection independently agree.
-        if(!allowNaturalOrder||!explicitPositions.isEmpty()||ordered.size()!=dataColumns.size())return {};
+        // Native authored additional controls retain their explicit design
+        // order after the generated prefix. Only accept that tail when
+        // it independently agrees with the complete visible source order.
+        // Imported forms keep the original closed natural-order proof.
+        const bool authoredTail=layout.nativeAuthoredDatasheet;
+        if((!allowNaturalOrder&&!authoredTail)||(!explicitPositions.isEmpty()&&!authoredTail)||ordered.size()!=dataColumns.size())return {};
         for(int i=0;i<ordered.size();++i)if(ordered[i].hidden||ordered[i].column.field!=i)return {};
     }
     std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
@@ -4072,6 +4094,11 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                     if (!commitControl(name)) return;
                 }
                 if (!closed_ && !openCancelled_) (void)runControlBinding(name,"Click",binding);
+                // The record may already be dirty from another cell. A
+                // successfully committed native lookup still changes its
+                // projected draft caption; don't wait for row navigation.
+                if(!closed_&&!openCancelled_&&property("la_form_datasheet_active").toBool()&&combo->property("la_sheet_lookup_home").isValid())
+                    refreshFormDatasheet();
             });
         } else if (auto* box = qobject_cast<QCheckBox*>(widget);box && control.optionGroupIndex<0) {
             connect(box,&QCheckBox::stateChanged,this,[this,name,widget](int state) {
@@ -4696,9 +4723,43 @@ void AccessFormPreview::refreshContinuousForm() {
     syncContinuousFormSelection();positionContinuousEditors();updateRecordMarker();list->viewport()->update();
 }
 
+void AccessFormPreview::positionFormDatasheetLookupEditor() {
+    auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    if(!grid||grid->property("la_sheet_lookup_positioning").toBool())return;
+    auto* canvas=findChild<QWidget*>("access-form-canvas");if(!canvas)return;
+    grid->setProperty("la_sheet_lookup_positioning",true);
+    const auto release=qScopeGuard([grid]{grid->setProperty("la_sheet_lookup_positioning",false);});
+    const auto* model=dynamic_cast<const FormDatasheetModel*>(grid->model());
+    const auto index=grid->currentIndex();
+    const bool active=model&&property("la_form_datasheet_active").toBool()&&property("la_form_datasheet_editable").toBool()&&
+        !recordSelected_&&model->lookupEditor(index)&&(model->isNewRow(index.row())?0:index.row()+1)==currentRecordIndex_;
+    const auto selected=active?model->columnNames().value(index.column()):QString{};
+    const auto rect=active?grid->visualRect(index):QRect{};
+    if(active&&!rect.isValid())return;
+    const QScopedValueRollback<bool> loading(loading_,true);
+    // Restore every inactive editor before moving the currently selected
+    // real control. A view switch must leave its original design geometry.
+    for(const auto& control:layout_.controls)if(control.type=="ComboBox") {
+        auto* combo=dynamic_cast<AccessComboBox*>(controls_.value(control.name.toCaseFolded()).data());if(!combo)continue;
+        if(control.name!=selected) {
+            if(combo->parentWidget()==grid->viewport()&&combo->property("la_sheet_lookup_home").isValid()) {
+                const auto home=combo->property("la_sheet_lookup_home").toRect();
+                combo->setParent(canvas);combo->setGeometry(home);combo->setProperty("la_sheet_lookup_home",QVariant{});combo->setVisible(control.visible);
+            }
+            continue;
+        }
+        if(combo->parentWidget()!=grid->viewport()) {
+            if(combo->parentWidget()!=canvas)continue;
+            combo->setProperty("la_sheet_lookup_home",combo->geometry());combo->setParent(grid->viewport());
+        }
+        if(combo->geometry()!=rect)combo->setGeometry(rect);
+        if(combo->isHidden())combo->show();combo->raise();
+    }
+}
+
 void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
     if(!body||findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))return;
-    auto* grid=new QTableView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
+    auto* grid=new FormDatasheetView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
     auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);
     grid->setItemDelegate(new FormDatasheetDelegate(grid));grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
     datasheetModel->editCell=[this](int row,const FormDatasheetModel::Column& column,const QVariant& value) {
@@ -4763,10 +4824,31 @@ void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
     grid->verticalHeader()->viewport()->installEventFilter(this);
     grid->horizontalHeader()->viewport()->installEventFilter(this);
     grid->hide();body->addWidget(grid,1);
-    connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this,datasheetModel](const QModelIndex& current,const QModelIndex&) {
+    grid->positionEditor=[this]{positionFormDatasheetLookupEditor();};
+    connect(grid->horizontalHeader(),&QHeaderView::sectionResized,this,[this]{positionFormDatasheetLookupEditor();});
+    connect(grid->horizontalHeader(),&QHeaderView::sectionMoved,this,[this]{positionFormDatasheetLookupEditor();});
+    connect(grid->verticalHeader(),&QHeaderView::sectionResized,this,[this]{positionFormDatasheetLookupEditor();});
+    connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this,grid,datasheetModel](const QModelIndex& current,const QModelIndex&) {
         if(!property("la_form_datasheet_active").toBool()||!current.isValid()||loading_||navigating_||closed_||openCancelled_)return;
-        const int target=datasheetModel->isNewRow(current.row())?0:current.row()+1;
-        if(target!=currentRecordIndex_)selectRecord(target);
+        const bool fresh=datasheetModel->isNewRow(current.row());
+        const int target=fresh?0:current.row()+1;
+        const bool lookup=datasheetModel->lookupEditor(current);
+        const auto field=lookup?datasheetModel->columnNames().value(current.column()):QString{};
+        const auto identity=lookup&&!fresh?rowIds_.value(current.row()):QVariant{};
+        if(target!=currentRecordIndex_) {
+            selectRecord(target);
+            // Saving the previous record may reset the model and clear
+            // its selected column. Recover only the exact accepted
+            // physical record/new slot and the requested lookup field.
+            if(lookup&&!closed_&&!openCancelled_&&property("la_form_datasheet_active").toBool()&&
+                (fresh?currentRecordIndex_==0:currentRecordIndex_>0&&!identity.isNull()&&rowIds_.value(currentRecordIndex_-1)==identity)) {
+                const int row=fresh?static_cast<int>(recordRows_.size()):currentRecordIndex_-1;
+                const int column=datasheetModel->columnNames().indexOf(field);const auto cell=datasheetModel->index(row,column);
+                if(datasheetModel->lookupEditor(cell)) {
+                    const QSignalBlocker blocked(grid->selectionModel());grid->selectionModel()->setCurrentIndex(cell,QItemSelectionModel::ClearAndSelect);
+                }
+            }
+        }
         syncFormDatasheetSelection();
     });
 }
@@ -4775,6 +4857,7 @@ void AccessFormPreview::syncFormDatasheetSelection() {
     if(!property("la_form_datasheet_active").toBool())return;
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     if(!grid||!grid->model()||!grid->selectionModel())return;
+    const auto position=qScopeGuard([this]{positionFormDatasheetLookupEditor();});
     const QSignalBlocker blocked(grid->selectionModel());
     const auto* model=dynamic_cast<const FormDatasheetModel*>(grid->model());
     const int row=currentRecordIndex_==0&&model&&model->isNewRow(recordRows_.size())?static_cast<int>(recordRows_.size()):currentRecordIndex_-1;
@@ -4818,7 +4901,7 @@ void AccessFormPreview::refreshFormDatasheet() {
         cancelRowGesture();
         grid->setProperty("la_form_header_serial",grid->property("la_form_header_serial").toULongLong()+1);grid->setProperty("la_form_pending_gesture",QVariant{});grid->horizontalHeader()->viewport()->setProperty("la_form_header_gesture",QVariant{});
         grid->horizontalHeader()->setSectionsMovable(false);grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-        setProperty("la_form_datasheet_active",false);setProperty("la_form_datasheet_editable",false);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->hide();model->replace({},{});
+        setProperty("la_form_datasheet_active",false);setProperty("la_form_datasheet_editable",false);positionFormDatasheetLookupEditor();grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->hide();model->replace({},{});
         if(scroll)scroll->show();updateRecordMarker();
     };
     // Existing form edit policy remains mutable. Never conceal a pending
@@ -4853,7 +4936,7 @@ void AccessFormPreview::refreshFormDatasheet() {
         if(!newSelected&&(draftRow<0||draftRow>=recordRows_.size())){fallback();return;}
         draft=newSelected?QVariantList(dataColumns_.size()):recordRows_.at(draftRow);
         for(const auto& column:columns) {
-            if(column.checkbox) {
+            if(column.checkbox||column.lookup) {
                 try {draft[column.field]=boundFieldSqlValue(getFieldValue(column.name.toStdString()),dataColumns_[column.field],column.type);}
                 catch(const std::exception&){fallback();return;}
                 continue;
@@ -4920,7 +5003,7 @@ void AccessFormPreview::updateFormDatasheetHeaderInteraction() {
     // mouse press and commit still enforce the complete stable-context proof.
     bool clean=property("la_form_datasheet_active").toBool()&&dataSourceAvailable_&&!closed_&&!closing_&&!openCancelled_&&!dirty_&&
         !insertionStarted_&&pendingControls_.isEmpty()&&bufferedTextControls_.isEmpty()&&recordFieldEdits_.isEmpty()&&!formRecordsetEditor_;
-    for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())clean=false;
+    if(formDatasheetHasTransientEditor(*grid))clean=false;
     bool allVisible=true;
     for(const auto& field:layout_.controls)
         if((field.type=="TextBox"||field.type=="CheckBox"||field.type=="ComboBox")&&!field.controlSource.trimmed().isEmpty()&&
@@ -4979,7 +5062,7 @@ bool AccessFormPreview::canChangeFormDatasheetPresentation() const {
        (QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this))return false;
     const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     if(!grid||!dynamic_cast<const FormDatasheetModel*>(grid->model()))return false;
-    for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())return false;
+    if(formDatasheetHasTransientEditor(*grid))return false;
     return true;
 }
 
@@ -5304,7 +5387,7 @@ bool AccessFormPreview::canSwitchFormView(int view) const {
     const bool datasheet=property("la_form_datasheet_active").toBool();
     if(datasheet==(view==2)||(view==0&&layout_.viewsAllowed==2)||(view==2&&layout_.viewsAllowed==1))return false;
     if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))
-        for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())return false;
+        if(formDatasheetHasTransientEditor(*grid))return false;
     if(view==0&&layout_.defaultView==1&&!canRenderContinuousForm())return false;
     // The form's existing field controls and loaded result must independently
     // prove the supported datasheet projection. This also ensures that a

@@ -51,8 +51,10 @@ removing their underlying bound control values. Column width zero also
 hides a column; this is independent of Form View Visible.
 
 For the bounded column-order lane, explicit positive positions must form
-a unique consecutive prefix, and at most one visible unpositioned column
-may follow that prefix. Other combinations are not guessed. Positive
+a unique consecutive prefix, and normally at most one visible
+unpositioned column may follow that prefix. The independently proved
+complete visible native-authored source order can also establish the
+additional authored-control tail; imported combinations are not guessed. Positive
 saved widths and row heights use the native TWIP conversion, with explicit
 font and both/no gridline settings applied. Missing appearance values use
 the native defaults, not a claim about a Windows installation.
@@ -1004,7 +1006,36 @@ than opening a different view; the existing saved-design fallback remains
 unchanged. In an editable physical form, a locked ComboBox retains its
 bound key and default on new records while adjacent editable fields use
 the established form buffer and save path. A writable visible ComboBox
-is not silently locked: its datasheet dropdown input is a separate task.
+is not silently locked: see the bounded editable lane below.
 Native tests cover both static source kinds, hiding/restoring, Requery,
 physical reads, refused source configurations, and a neighboring edited
 field with new-record defaults.
+
+### Editable datasheet lookup controls
+
+A proven static physical Table/Query or exact text Value List ComboBox
+can be selected and edited directly in the native datasheet for an
+otherwise supported writable form. The actual existing bound ComboBox
+moves into its selected cell and opens its real native popup. Other
+cells repeat the proved captions, not the physical keys or a second
+editor. The original widget returns to its authored geometry when the
+cell or view changes. Generic text delegate input cannot write a lookup
+key independently. Only the existing control selection, validation and
+record-buffer path performs actual edits.
+
+A previous-record save must succeed before the current lookup editor
+can move to a different physical record or the new-record slot. When a
+successful save resets the model, the selected lookup column is restored
+only for the verified physical identity or accepted new slot. Selecting
+another lookup while the row is already dirty refreshes its typed draft
+caption immediately after a valid selection. The complete visible
+source order must agree with the additional native authored controls
+when several follow the explicit column-order prefix.
+
+Tests exercise actual mouse selection from both static source kinds,
+Undo, refusal to navigate from a failing check constraint, edit of a
+second lookup in the same dirty row, an exact empty text key distinct
+from Null, restoring the original Form View, new-record defaults and
+AutoNumber, normal save and independent physical reads. Arbitrary
+editable lists, expression/callback sources, and complete keyboard and
+Access rendering equivalence remain separate.
