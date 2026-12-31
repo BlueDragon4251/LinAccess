@@ -493,6 +493,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "ValidationRule") control.validationRule = value;
             else if (key == "ValidationText") control.validationText = value;
             else if (key == "InputMask") control.inputMask = value;
+            else if (key == "AutoTab") control.autoTab = accessBoolean(value,false);
             else if (key == "Format") control.format = value;
             else if (key == "OptionValue") control.optionValue = integer();
             else if (key == "RowSource") control.rowSource = value;

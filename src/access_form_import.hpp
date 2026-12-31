@@ -42,6 +42,7 @@ struct AccessVisualControl {
     QString validationRule;
     QString validationText;
     QString inputMask;
+    bool autoTab{};
     QString format;
     int decimalPlaces{255};
     AccessControlFont font;

@@ -2591,7 +2591,7 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
 // event code, with the original physical currency fields in a disposable copy.
 void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
     using namespace linaccess;
-    int count=0,hidden=0,noSelectors=0,none=0,vertical=0,both=0,shown=0,centered=0,noBox=0,noClose=0,noMin=0,noMax=0,dialogBorder=0,thinBorder=0,savedSize=0,completeSavedSize=0,positiveSavedSize=0,observedSavedSize=0,allowedFilters=0;
+    int count=0,hidden=0,noSelectors=0,none=0,vertical=0,both=0,shown=0,centered=0,noBox=0,noClose=0,noMin=0,noMax=0,dialogBorder=0,thinBorder=0,savedSize=0,completeSavedSize=0,positiveSavedSize=0,observedSavedSize=0,allowedFilters=0,autoTabs=0;
     for(const auto& item:objects) {
         const auto artifact=item.toObject();if(artifact["kind"]!="form")continue;
         QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
@@ -2617,6 +2617,10 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
         const bool automaticSize=!hiddenWindowProperty("AutoResize");assert(layout.autoResize==automaticSize);
         const bool expectedFilters=!hiddenWindowProperty("AllowFilters");
         assert(layout.allowFilters==expectedFilters);allowedFilters+=expectedFilters;
+        const QRegularExpression autoTabPattern(R"(^[ \t]+AutoTab[ \t]*=[ \t]*NotDefault[ \t]*\r?$)",QRegularExpression::MultilineOption);
+        int rawAutoTabs=0;auto matches=autoTabPattern.globalMatch(source);while(matches.hasNext()){matches.next();++rawAutoTabs;}
+        int parsedAutoTabs=0;for(const auto& control:layout.controls)if(control.autoTab){++parsedAutoTabs;assert(control.type=="TextBox");}
+        assert(parsedAutoTabs==rawAutoTabs);autoTabs+=parsedAutoTabs;
         const auto edge=[&](const QString& name)->std::optional<int>{
             const auto match=QRegularExpression("^    "+name+R"([ \t]*=[ \t]*(-?\d+)[ \t]*\r?$)",QRegularExpression::MultilineOption).match(source);
             return match.hasMatch()?std::optional<int>(match.captured(1).toInt()):std::nullopt;
@@ -2672,7 +2676,7 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
             assert(preview.close());++shown;
         }
     }
-    assert(count==47&&hidden==35&&noSelectors==30&&none==29&&vertical==7&&both==11&&shown==2&&centered==28&&noBox==24&&noClose==22&&noMin==31&&noMax==31&&dialogBorder==9&&thinBorder==3&&savedSize==22&&completeSavedSize==21&&positiveSavedSize==20&&observedSavedSize==1&&allowedFilters==47);
+    assert(count==47&&hidden==35&&noSelectors==30&&none==29&&vertical==7&&both==11&&shown==2&&centered==28&&noBox==24&&noClose==22&&noMin==31&&noMax==31&&dialogBorder==9&&thinBorder==3&&savedSize==22&&completeSavedSize==21&&positiveSavedSize==20&&observedSavedSize==1&&allowedFilters==47&&autoTabs==2);
     std::cout<<"Original form navigation properties: 47 exact layouts, 35 hidden navigators, 30 hidden record selectors, 29 no scrollbars and 7 vertical-only; two native forms verified\n";
 }
 

@@ -3152,7 +3152,27 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if (closed_ || openCancelled_ || widget->property("la_insert_rejected").toBool()) return;
                 if (!dispatchBufferedTextDirty(name,widget)) return;
                 refreshCalculatedControls();
-                if (!widget->property("la_insert_rejected").toBool() && !binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
+                if (!widget->property("la_insert_rejected").toBool() && !binding.isEmpty()) {
+                    const auto outcome=runControlBinding(name,"Change",binding);
+                    if(failed(outcome)||closed_||openCancelled_)return;
+                }
+                auto* editor=qobject_cast<QLineEdit*>(widget);
+                const auto capacity=editor->property("la_digit_mask_capacity").toInt();
+                if(!editor->hasFocus()||editor->isReadOnly()||!editor->property("la_access_auto_tab").toBool()||
+                   !editor->property("la_digit_mask_user_edit").toBool()||!pendingControls_.contains(name)||capacity<=0||
+                   editor->text().size()!=capacity||!linaccess::nativeAsciiMaskDigits(editor->text()))return;
+                const QPointer<QLineEdit> guarded(editor);const auto expected=editor->text();
+                // Wait until the current Change/key event has unwound; a
+                // handler may change the control, cancel, close, or move focus.
+                QTimer::singleShot(0,this,[this,name,guarded,expected,capacity] {
+                    if(!guarded||closed_||openCancelled_||loading_||cyclingFocus_||recordCommandRunning_||!updatingControl_.isEmpty()||
+                       !guarded->hasFocus()||guarded->isReadOnly()||!guarded->isEnabled()||
+                       !guarded->property("la_access_auto_tab").toBool()||
+                       !guarded->property("la_digit_mask_user_edit").toBool()||
+                       guarded->property("la_digit_mask_capacity").toInt()!=capacity||
+                       guarded->text()!=expected||!pendingControls_.contains(name))return;
+                    (void)advanceTabFocus(true);
+                });
             });
             connect(line,&QLineEdit::textEdited,this,[this,name,widget] {
                 if (!loading_) { bufferedTextControls_.insert(name); pendingControls_.insert(name); widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
@@ -3539,6 +3559,7 @@ void AccessFormPreview::applyControlStates() {
             if(digitMask&&!previous)line->setValidator(new RequiredDigitMaskValidator(line,requiredDigits,capacity));
             line->setProperty("la_required_digit_count",digitMask?requiredDigits:0);
             line->setProperty("la_digit_mask_capacity",capacity);
+            line->setProperty("la_access_auto_tab",control.autoTab);
             line->setReadOnly(readOnly || unsupportedMask);
             // Password is an echo policy, not a transformation of the stored value.
             const bool passwordDisplay=password || control.inputMask.section(';',0,0).compare("Password",Qt::CaseInsensitive)==0;

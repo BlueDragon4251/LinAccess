@@ -862,6 +862,79 @@ End Sub
     assert(authoredWithout.close());
 }
 
+void testNativeDigitAutoTab() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-digit-autotab");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE AutoTabRows(ID INTEGER4 PRIMARY KEY, Code TEXT, Other TEXT)"));
+    assert(sql.exec("INSERT INTO AutoTabRows VALUES(1,'123','stay')"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="AutoTabRows"
+Begin Section
+Begin TextBox
+Name ="Code"
+ControlSource ="Code"
+InputMask ="00099"
+AutoTab =NotDefault
+TabIndex =0
+BeforeUpdate ="[Event Procedure]"
+Width =1800
+Height =300
+End
+Begin TextBox
+Name ="Other"
+ControlSource ="Other"
+TabIndex =1
+Top =400
+Width =1800
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Code_BeforeUpdate(Cancel As Integer)
+If Me.Tag="cancel" Then Cancel=1
+End Sub
+Sub DisableAutoTab()
+Me.Code.AutoTab=False
+End Sub
+)VBA";
+    AccessFormPreview preview("Digit AutoTab",source,code,db);
+    preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto control=root->objectMember("Code",{}).object;
+    auto* editor=preview.findChild<QLineEdit*>("access-control-Code");
+    auto* other=preview.findChild<QLineEdit*>("access-control-Other");
+    assert(editor&&other&&control->member("AutoTab",{}).truthy());
+    assert(!root->objectMember("Other",{}).object->member("AutoTab",{}).truthy());
+    editor->setFocus();editor->selectAll();QTest::keyClicks(editor,"456");QApplication::processEvents();
+    assert(editor->text()=="456"&&editor->hasFocus());
+    QTest::keyClicks(editor,"78");QApplication::processEvents();QTest::qWait(10);
+    if(!(editor->text()=="45678"&&other->hasFocus()&&root->item("Code").asText()=="45678"))
+        qWarning("AutoTab synthetic probe: text=%s focus=%s value=%s autotab=%d digits=%d user=%d",qPrintable(editor->text()),
+            qPrintable(QApplication::focusWidget()?QApplication::focusWidget()->objectName():QString("none")),
+            root->item("Code").asText().c_str(),editor->property("la_access_auto_tab").toBool(),
+            editor->property("la_digit_mask_capacity").toInt(),editor->property("la_digit_mask_user_edit").toBool());
+    assert(editor->text()=="45678"&&other->hasFocus()&&root->item("Code").asText()=="45678");
+    root->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT Code,Other FROM AutoTabRows WHERE ID=1")&&sql.next()&&sql.value(0).toString()=="45678"&&sql.value(1).toString()=="stay");sql.finish();
+    editor->setFocus();QApplication::processEvents();
+    control->assign("Text",VbaValue::string("98765"));QApplication::processEvents();
+    assert(editor->hasFocus()&&editor->text()=="98765");
+    root->assign("Dirty",VbaValue::logical(false));
+    root->assign("Tag",VbaValue::string("cancel"));editor->setFocus();editor->selectAll();QTest::keyClicks(editor,"11223");QApplication::processEvents();
+    assert(editor->text()=="11223"&&editor->hasFocus()&&preview.hasUnsavedChanges());
+    assert(sql.exec("SELECT Code FROM AutoTabRows WHERE ID=1")&&sql.next()&&sql.value(0).toString()=="98765");sql.finish();
+    root->member("Undo",{});assert(editor->text()=="98765");
+    root->assign("Tag",VbaValue::string(""));
+    std::vector<VbaValue> none;assert(preview.executeProcedure("DisableAutoTab",none).status==VbaExecutionStatus::Completed);
+    assert(!control->member("AutoTab",{}).truthy());
+    editor->setFocus();editor->selectAll();QTest::keyClicks(editor,"55555");QApplication::processEvents();
+    assert(editor->hasFocus()&&editor->text()=="55555");
+    root->assign("Dirty",VbaValue::logical(false));
+    assert(sql.exec("SELECT COUNT(*),Code FROM AutoTabRows")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="55555");sql.finish();
+    assert(preview.close());
+}
+
 void testNativeRequiredDigitMasks() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-required-digit-mask");db.setDatabaseName(":memory:");assert(db.open());
@@ -1003,6 +1076,7 @@ End
 void testFormObjects() {
     testNativeBoundControlTips();
     testNativeControlTipAuthoring();
+    testNativeDigitAutoTab();
     testNativeRequiredDigitMasks();
     testNativeControlTips();
     testNativeWindowChrome();

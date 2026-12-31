@@ -595,6 +595,11 @@ public:
             if(!qobject_cast<QLineEdit*>(widget)) throw linaccess::VbaRuntimeError(3251,"Format adapter requires a TextBox");
             for(const auto& definition:preview.layout_.controls) if(definition.name.compare(name_,Qt::CaseInsensitive)==0) return linaccess::VbaValue::string(bytes(definition.format));
         }
+        if(key=="autotab") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"AutoTab takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||!qobject_cast<QLineEdit*>(widget))throw linaccess::VbaRuntimeError(3251,"AutoTab adapter requires a form TextBox");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)return linaccess::VbaValue::logical(definition.autoTab);
+        }
         if (key=="inputmask") {
             if (!qobject_cast<QLineEdit*>(widget)) throw linaccess::VbaRuntimeError(3251,"InputMask adapter requires a TextBox");
             for (const auto& definition:preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) return linaccess::VbaValue::string(bytes(definition.inputMask));
@@ -1218,6 +1223,15 @@ public:
                 if(linaccess::nativeRequiredDigitMask(definition.inputMask))preview.applyControlStates();
                 if(preview.reportPageView_) preview.reportPageView_->setProperty("la_report_pages_valid",false);
                 preview.refreshReportPageView();return;
+            }
+        }
+        if(key=="autotab") {
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||!qobject_cast<QLineEdit*>(widget))throw linaccess::VbaRuntimeError(3251,"AutoTab adapter requires a form TextBox");
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null AutoTab");
+            const auto enabled=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
+            for(auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0){
+                definition.autoTab=enabled;widget->setProperty("la_access_auto_tab",enabled);return;
             }
         }
         if (key=="inputmask") {

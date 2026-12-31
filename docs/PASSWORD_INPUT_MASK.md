@@ -65,3 +65,16 @@ appropriate minimum and maximum digit counts. It still refuses interleaved
 optional/required positions, literal separators, typed spaces and other
 unvalidated rendering/storage semantics. Native runtime and designer tests
 verify the minimum, maximum, invalid pattern preservation and reopened input.
+
+## TextBox AutoTab
+
+The original Access 2003 TextBox AutoTab option is retained (default False)
+and exposed as a Boolean runtime property. On a flat native form using the
+supported digit-validation mask, a completed **user** entry at the maximum
+length requests the existing native forward tab path after the Change event
+returns. Earlier optional-length entry does not advance, programmatic writes
+do not initiate a tab, and cancellable validation keeps the control focused.
+The same native tab order, field validation and record navigation are reused;
+unsupported mask types and non-flat control layouts do not gain speculative
+AutoTab behavior. Full exact Windows event timing remains open.
+Reference: https://learn.microsoft.com/en-us/office/vba/api/access.textbox.autotab.
