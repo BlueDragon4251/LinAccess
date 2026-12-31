@@ -4085,6 +4085,15 @@ void MainWindow::editForm(const QString& existingName) {
             const auto lookups=linaccess::inheritedNativeFormLookups(db_,source->currentText(),chosen,content,fieldOptions,lookupOverrides);
             if(lookups.isEmpty())content.remove("field_lookups");else content.insert("field_lookups",lookups);
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));return;}
+        // Preserve the saved independent datasheet format on ordinary
+        // geometry/caption edits, but never apply it to a different source
+        // or a different set of bound fields.
+        if(content.contains("datasheet_layout")) {
+            QSet<QString> priorFields,newFields;
+            for(const auto& field:content.value("fields").toArray())priorFields.insert(field.toString());
+            for(const auto& field:chosen)newFields.insert(field.toString());
+            if(!sameFormatSource||priorFields!=newFields)content.remove("datasheet_layout");
+        }
         content.insert("table",source->currentText()); content.insert("fields",chosen);
         if(formOptions->isEmpty()) content.remove("form_options");else content.insert("form_options",*formOptions);
         if(startView->isEmpty()) content.remove("start_view");else content.insert("start_view",*startView);

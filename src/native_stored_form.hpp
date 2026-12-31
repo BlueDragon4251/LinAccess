@@ -404,6 +404,38 @@ inline void validateNativeSubformGraph(QSqlDatabase database,const QString& root
         }
     };visit(definition,0);
 }
+// Independently saved datasheet presentation. Control geometry and
+// field order in the ordinary Form View are deliberately not rewritten.
+inline QJsonObject checkedNativeFormDatasheetLayout(const QJsonValue& value,const QStringList& fields) {
+    if(value.isUndefined())return {};
+    if(!value.isObject()||fields.isEmpty()||fields.size()>255)throw VbaRuntimeError(5,"Invalid saved form datasheet layout");
+    const auto body=value.toObject();
+    const auto integer=[](const QJsonValue& item,int low,int high) {
+        const double n=item.toDouble();
+        if(!item.isDouble()||!std::isfinite(n)||n!=std::floor(n)||n<low||n>high)
+            throw VbaRuntimeError(5,"Invalid saved form datasheet measurement");
+        return static_cast<int>(n);
+    };
+    if(body.size()!=3||integer(body.value("version"),1,1)!=1||!body.value("columns").isObject())
+        throw VbaRuntimeError(5,"Unknown form datasheet layout version");
+    const int height=integer(body.value("row_height"),-1,32767);
+    if(height==0)throw VbaRuntimeError(5,"Zero saved form datasheet height is unsupported");
+    const auto columns=body.value("columns").toObject();
+    if(columns.size()!=fields.size())throw VbaRuntimeError(5,"Saved form datasheet fields do not match the design");
+    QSet<int> orders;int visible=0;
+    for(const auto& field:fields) {
+        const auto item=columns.value(field);
+        if(!item.isObject())throw VbaRuntimeError(5,"A saved form datasheet column is missing");
+        const auto column=item.toObject();
+        if(column.size()!=3||!column.value("hidden").isBool())throw VbaRuntimeError(5,"Invalid saved form datasheet column");
+        const int order=integer(column.value("order"),1,fields.size());
+        const int width=integer(column.value("width"),-1,32767);
+        if(width==0||orders.contains(order))throw VbaRuntimeError(5,"Unproven saved form datasheet width or order");
+        orders.insert(order);visible+=!column.value("hidden").toBool();
+    }
+    if(!visible)throw VbaRuntimeError(5,"Saved form datasheet has no visible column");
+    return body;
+}
 inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definition,QSqlDatabase database) {
     const auto quoted=[](QString value) {
         if(value.contains('\n') || value.contains('\r') || value.contains(QChar::Null))
@@ -440,6 +472,8 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         if(!found || used.contains(column.toCaseFolded())) throw VbaRuntimeError(3251,"Native stored form field is missing or duplicated");
         (void)quoted(column); names.push_back(column); used.insert(column.toCaseFolded());
     }
+    const auto savedDatasheet=checkedNativeFormDatasheetLayout(definition.value("datasheet_layout"),names);
+    const auto savedColumns=savedDatasheet.value("columns").toObject();
     const auto unique=[&used](QString base) {
         auto candidate=base; int suffix=1;
         while(used.contains(candidate.toCaseFolded())) candidate=base+QString::number(suffix++);
@@ -484,6 +518,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     if(definition.contains("timer_interval")) lines<<"    TimerInterval = "+QString::number(timerInterval);
     if(definition.contains("form_options")) lines+=nativeFormOptionProperties(options);
     else if(!table.isEmpty() && !writableTable) lines<<"    AllowAdditions =0"<<"    AllowEdits =0"<<"    AllowDeletions =0";
+    if(!savedDatasheet.isEmpty())lines<<"    RowHeight ="+QString::number(savedDatasheet.value("row_height").toInt());
     if(queryUpdates) lines<<"    LinAccessQueryUpdateOnly =1";
     if(fullQueryWrites) lines<<"    LinAccessQueryFullWrites =1";
     if(options.defaultView==2||!names.isEmpty())lines<<"    LinAccessAuthoredDatasheet =1";
@@ -518,7 +553,13 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         lines<<(lookup.isEmpty()?QString("        Begin TextBox"):QString("        Begin ComboBox"))<<"            Name = "+quoted(field)<<"            ControlSource = "+quoted(binding)
              <<"            EventProcPrefix = "+quoted(eventPrefix)<<"            Left = "+QString::number(rectangle[0])<<"            Top = "+QString::number(top)
              <<"            Width = "+QString::number(rectangle[2])<<"            Height = "+QString::number(rectangle[3])<<"            TabIndex = "+QString::number(index);
-        lines<<"            ColumnOrder ="+QString::number(index+1)<<"            ColumnWidth ="+QString::number(rectangle[2]);
+        if(savedDatasheet.isEmpty())lines<<"            ColumnOrder ="+QString::number(index+1)<<"            ColumnWidth ="+QString::number(rectangle[2]);
+        else {
+            const auto column=savedColumns.value(field).toObject();
+            lines<<"            ColumnOrder ="+QString::number(column.value("order").toInt())
+                 <<"            ColumnWidth ="+QString::number(column.value("width").toInt())
+                 <<"            ColumnHidden ="+QString::number(column.value("hidden").toBool()?-1:0);
+        }
         if(!datasheet)lines<<"            LinAccessDatasheetLabel = "+quoted(generatedLabel);
         if(!lookup.isEmpty()) {
             lines<<"            RowSourceType = "+quoted(lookup.value("rowsourcetype").toString())

@@ -14,6 +14,7 @@
 #include "native_macro_function.hpp"
 #include "native_field_defaults.hpp"
 #include "native_stored_form.hpp"
+#include "native_document_catalog.hpp"
 #include "native_column_widths.hpp"
 #include "native_combo_policy.hpp"
 #include "native_row_source_callback.hpp"
@@ -672,6 +673,23 @@ bool failed(const linaccess::VbaExecutionResult& result) {
     return result.status == linaccess::VbaExecutionStatus::Error || result.status == linaccess::VbaExecutionStatus::Unsupported;
 }
 int columnIndex(QString source,const QStringList& columns);
+QJsonObject nativeFormLayoutSnapshot(const linaccess::AccessFormLayout& layout,const QJsonObject& definition,bool verifyBinding=true) {
+    QStringList names;QJsonObject columns;
+    for(const auto& value:definition.value("fields").toArray()) {
+        const auto name=value.toString();names.append(name);
+        const linaccess::AccessVisualControl* found=nullptr;
+        for(const auto& field:layout.controls)if(field.name==name) {
+            if(found)throw linaccess::VbaRuntimeError(3251,"Ambiguous native form layout column");
+            found=&field;
+        }
+        if(!found||found->type!="TextBox"||(verifyBinding&&found->controlSource!=name))
+            throw linaccess::VbaRuntimeError(3251,"Unproven native form layout column");
+        columns.insert(name,QJsonObject{{"order",found->datasheetColumnOrder.value_or(0)},
+            {"width",found->datasheetColumnWidth.value_or(-1)},{"hidden",found->datasheetColumnHidden.value_or(false)}});
+    }
+    return linaccess::checkedNativeFormDatasheetLayout(QJsonObject{{"version",1},
+        {"row_height",layout.datasheetRowHeight.value_or(-1)},{"columns",columns}},names);
+}
 // Use one checked projection for both the renderer and complete query
 // membership. A form that does not qualify keeps the original row cap.
 std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
@@ -2470,6 +2488,25 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         throw linaccess::VbaRuntimeError(3251,"Unsupported runtime form opening view");
     openingFormView_=requestedFormView<0?layout_.defaultView:requestedFormView==3?2:0;
     explicitDatasheetView_=requestedFormView==3;
+    // A runtime layout may be saved only back to the exact native design
+    // used to open this standalone, non-eventful, physical-table form.
+    // Imported sources and other previews have no such save capability.
+    if(!embedded&&!recordSourceOverride&&windowMode==0&&!layout_.popup&&!layout_.modal&&layout_.kind==linaccess::AccessDocumentKind::Form&&layout_.nativeAuthoredDatasheet&&layout_.events.isEmpty()&&
+       db_.isOpen()&&db_.tables().contains("_la_objects",Qt::CaseInsensitive))try {
+        const auto revision=linaccess::findNativeDocument(db_,"form",formName_);
+        if(revision&&revision->name==formName_) {
+            const auto definition=QJsonDocument::fromJson(revision->definition.toUtf8()).object();
+            if(linaccess::nativeFormWritableTable(db_,definition.value("table").toString())&&linaccess::nativeFormLookupPhysicalSource(db_,definition.value("table").toString())) {
+                const auto stored=linaccess::nativeStoredForm(revision->name,definition,db_);
+                if(stored.layout==source&&stored.code==vbaSource) {
+                    const auto baseline=nativeFormLayoutSnapshot(layout_,definition);
+                    setProperty("la_native_layout_revision",revision->definition);
+                    setProperty("la_native_layout_baseline",QJsonDocument(baseline).toJson(QJsonDocument::Compact));
+                    setProperty("la_native_layout_db",db_.databaseName());
+                }
+            }
+        }
+    }catch(const std::exception&){/* The preview can still run without an independently proven design save. */}
     if (!recordSourceOverride) (void)linaccess::recoverReportGroupMetadata(layout_,db_,formName_,source);
     if (recordSourceOverride) layout_.recordSource=std::move(*recordSourceOverride);
     if(linkedSubform_) {
@@ -6074,11 +6111,64 @@ bool AccessFormPreview::closeDocuments(const QVector<AccessFormPreview*>& roots,
     for (const auto& document : documents) if (document->closing_||!document->rowSourceCallbackBusy_.isEmpty()) return false;
     for (const auto& document : documents) document->closing_=true;
     const auto reset=qScopeGuard([&] { for (const auto& document : documents) if (document) document->closing_=false; });
+    for (const auto& document : documents) if(document)document->setProperty("la_native_layout_close_error",QVariant{});
     for (const auto& document : documents) if (!document || !document->saveRecord()) return false;
+    // Record commits above are independent of the object save decision.
+    // Collect layout choices before unloading; a declined layout save
+    // cannot roll back a record that was already committed.
+    struct LayoutSave { QPointer<AccessFormPreview> document;linaccess::NativeDocumentRevision revision;QJsonObject proposal; };
+    QVector<LayoutSave> layoutSaves;
+    const auto layoutError=[](AccessFormPreview* document,const linaccess::VbaRuntimeError& failure) {
+        if(document) {
+            document->setProperty("la_native_layout_close_error",failure.number);
+            if(document->status_)document->status_->setText(QString::fromUtf8(failure.what())+" ("+QString::number(failure.number)+")");
+        }
+    };
+    for(const auto& document:documents) {
+        if(!document)return false;
+        const auto prior=document->property("la_native_layout_revision");
+        if(!prior.isValid())continue;
+        // A form without layout changes never acquires an extra close prompt.
+        const auto baseline=document->property("la_native_layout_baseline").toByteArray();
+        const auto savedMode=document->property("la_native_layout_save_mode").toInt(); // Prompt=0, Yes=1, No=2
+        if(savedMode==2)continue;
+        try {
+            auto definition=QJsonDocument::fromJson(prior.toString().toUtf8()).object();
+            const auto proposed=nativeFormLayoutSnapshot(document->layout_,definition,false);
+            if(QJsonDocument(proposed).toJson(QJsonDocument::Compact)==baseline)continue;
+            if(savedMode==0) {
+                QMessageBox prompt(QMessageBox::Question,"Formularlayout speichern",
+                    "Änderungen an der Datenblattansicht von "+document->documentName()+" speichern?",
+                    QMessageBox::Yes|QMessageBox::No|QMessageBox::Cancel,document);
+                prompt.setObjectName("native-form-layout-save-prompt");prompt.setDefaultButton(QMessageBox::Yes);
+                const auto answer=prompt.exec();
+                if(!document||(answer!=QMessageBox::Yes&&answer!=QMessageBox::No))return false;
+                if(answer==QMessageBox::No)continue;
+            }
+            if(!document->db_.isOpen()||document->db_.databaseName()!=document->property("la_native_layout_db").toString()||
+               document->layout_.recordSource!=definition.value("table").toString()||!document->layout_.events.isEmpty())
+                throw linaccess::VbaRuntimeError(3420,"Formularquelle oder Entwurfszustand wurde geändert.");
+            (void)nativeFormLayoutSnapshot(document->layout_,definition);
+            definition.insert("datasheet_layout",proposed);
+            (void)linaccess::nativeStoredForm(document->formName_,definition,document->db_);
+            layoutSaves.append(LayoutSave{document,{"form",document->formName_,prior.toString()},definition});
+        }catch(const linaccess::VbaRuntimeError& failure){layoutError(document,failure);return false;}
+        catch(const std::exception& failure){layoutError(document,linaccess::VbaRuntimeError(3251,failure.what()));return false;}
+    }
     for (const auto& document : documents) {
         if (!document) return false;
         const auto unload=document->formEvent("OnUnload","Form_Unload");
         if (unload.cancelled || failed(unload)) return false;
+    }
+    for(const auto& request:layoutSaves) {
+        if(!request.document)return false;
+        auto& document=*request.document;
+        try {
+            const auto saved=linaccess::storeNativeDesign(document.db_,"form",request.revision.name,request.proposal,request.revision);
+            document.setProperty("la_native_layout_revision",saved.definition);
+            document.setProperty("la_native_layout_baseline",QJsonDocument(request.proposal.value("datasheet_layout").toObject()).toJson(QJsonDocument::Compact));
+        }catch(const linaccess::VbaRuntimeError& failure){layoutError(&document,failure);return false;}
+        catch(const std::exception& failure){layoutError(&document,linaccess::VbaRuntimeError(3251,failure.what()));return false;}
     }
     if (activeDocument() && documents.contains(activeDocument())) {
         const auto active=activeDocument(); activeDocument().clear();
@@ -6957,13 +7047,18 @@ void AccessFormPreview::closeOtherDocument(int type,const std::optional<QString>
         else if(hasActivated_ && isHidden()) throw linaccess::VbaRuntimeError(2046,"Close requires an active native document");
     }
     if (!target) throw linaccess::VbaRuntimeError(type==3 ? 2451 : 2450,"Close target is unavailable");
-    // The native preview has no pending design-edit session. Save options apply
-    // to object design, not record changes; normal record validation still runs.
+    // Save options apply to the independently owned native datasheet
+    // layout, not record changes; normal record validation still runs.
     if(target->closing_)throw linaccess::VbaRuntimeError(2501,"Close action cancelled");
     const QPointer<AccessFormPreview> guarded(target);const bool previous=target->vbaCloseMayAbortBlankDraft_;
+    const auto priorMode=target->property("la_native_layout_save_mode");
+    target->setProperty("la_native_layout_save_mode",save);
     target->vbaCloseMayAbortBlankDraft_=!linaccess::nativeProjectMacrosActive(db_);
-    const auto restore=qScopeGuard([&]{if(guarded)guarded->vbaCloseMayAbortBlankDraft_=previous;});
-    if(!target->close())throw linaccess::VbaRuntimeError(2501,"Close action cancelled");
+    const auto restore=qScopeGuard([&]{if(guarded){guarded->vbaCloseMayAbortBlankDraft_=previous;guarded->setProperty("la_native_layout_save_mode",priorMode);}});
+    if(!target->close()) {
+        const auto failure=guarded?guarded->property("la_native_layout_close_error").toInt():0;
+        throw linaccess::VbaRuntimeError(failure?failure:2501,"Close action cancelled");
+    }
 }
 
 void AccessFormPreview::openOtherForm(const QString& name,const QString& where,std::optional<QString> openArgs,int windowMode,int dataMode,const QString& namedDocumentFilter,int requestedFormView) {

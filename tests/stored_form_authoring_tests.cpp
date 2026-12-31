@@ -806,6 +806,90 @@ End Sub
     }
     close();
     sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==definition);sql.finish();
+    // Object-layout saving remains independent of the physical record
+    // buffer. Use the actual native authored form and DoCmd.Close modes.
+    const auto physicalBeforeLayout=read();
+    const auto originalLayout=parseAccessFormLayout(QString::fromUtf8(loadNativeStoredForm(db,name)->layout));
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);
+        const auto note=root->member("Controls",{VbaValue::string("Note")}).object;
+        const auto amount=root->member("Controls",{VbaValue::string("Amount")}).object;
+        root->assign("RowHeight",VbaValue::integer(600));note->assign("ColumnWidth",VbaValue::integer(1800));
+        note->assign("ColumnOrder",VbaValue::integer(1));amount->assign("ColumnHidden",VbaValue::logical(true));
+        assert(!form->hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==1&&read()==physicalBeforeLayout);
+    }
+    commands->member("Close",{VbaValue::integer(2),VbaValue::string(name.toStdString()),VbaValue::integer(1)});
+    disposeStoredFormEvents();assert(!AccessFormPreview::projectObjectLoaded(db,AccessDocumentKind::Form,name)&&read()==physicalBeforeLayout);
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next());
+    const auto savedLayoutDefinition=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
+    auto withoutLayout=savedLayoutDefinition;const auto layoutSettings=withoutLayout.take("datasheet_layout").toObject();
+    assert(withoutLayout==definition&&layoutSettings.value("row_height").toInt()==600&&layoutSettings.value("columns").toObject().value("Note").toObject().value("order").toInt()==1);
+    auto invalidSavedDefinition=savedLayoutDefinition;auto invalidLayout=layoutSettings;auto invalidColumns=invalidLayout.value("columns").toObject();
+    auto invalidAmount=invalidColumns.value("Amount").toObject();invalidAmount.insert("order",1);invalidColumns.insert("Amount",invalidAmount);
+    invalidLayout.insert("columns",invalidColumns);invalidSavedDefinition.insert("datasheet_layout",invalidLayout);
+    int layoutError=0;try{(void)nativeStoredForm(name,invalidSavedDefinition,db);}catch(const VbaRuntimeError& failure){layoutError=failure.number;}assert(layoutError==5);
+    const auto savedShape=parseAccessFormLayout(QString::fromUtf8(loadNativeStoredForm(db,name)->layout));
+    assert(savedShape.defaultView==originalLayout.defaultView&&savedShape.controls.size()==originalLayout.controls.size());
+    for(int i=0;i<savedShape.controls.size();++i) {
+        const auto& original=originalLayout.controls[i];const auto& saved=savedShape.controls[i];
+        assert(saved.name==original.name&&saved.left==original.left&&saved.top==original.top&&saved.width==original.width&&saved.height==original.height);
+    }
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);
+        const auto note=root->member("Controls",{VbaValue::string("Note")}).object;
+        const auto amount=root->member("Controls",{VbaValue::string("Amount")}).object;
+        auto* grid=form->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        assert(root->member("RowHeight",{}).asNumber()==600&&grid->rowHeight(0)==40&&note->member("ColumnWidth",{}).asNumber()==1800&&grid->columnWidth(0)==120);
+        assert(note->member("ColumnOrder",{}).asNumber()==1&&grid->model()->columnCount()==2&&amount->member("ColumnHidden",{}).truthy());
+        note->assign("ColumnWidth",VbaValue::integer(1200));root->assign("RowHeight",VbaValue::integer(900));
+        assert(grid->model()->setData(grid->model()->index(0,0),QString("layout discard keeps record"),Qt::EditRole));
+        QTest::mouseClick(form->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);QApplication::processEvents();
+        assert(!form->hasUnsavedChanges()&&read().first=="layout discard keeps record");
+    }
+    close(); // acSaveNo must discard the layout, not the committed record.
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==savedLayoutDefinition);sql.finish();
+    assert(read().first=="layout discard keeps record"&&read().second==physicalBeforeLayout.second);
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);
+        auto* grid=form->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->model()->data(grid->model()->index(0,0)).toString()=="layout discard keeps record");
+        assert(root->member("RowHeight",{}).asNumber()==600&&grid->columnWidth(0)==120);
+        root->assign("RowHeight",VbaValue::integer(720));
+        QTimer::singleShot(0,&window,[]{
+            auto* prompt=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(prompt&&prompt->objectName()=="native-form-layout-save-prompt");prompt->button(QMessageBox::Cancel)->click();
+        });
+        assert(!form->close()&&current()==form&&root->member("RowHeight",{}).asNumber()==720);
+        QTimer::singleShot(0,&window,[]{
+            auto* prompt=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(prompt&&prompt->objectName()=="native-form-layout-save-prompt");prompt->button(QMessageBox::No)->click();
+        });
+        assert(form->close());disposeStoredFormEvents();
+    }
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==savedLayoutDefinition);sql.finish();
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);root->assign("RowHeight",VbaValue::integer(750));
+        QTimer::singleShot(0,&window,[]{
+            auto* prompt=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(prompt&&prompt->objectName()=="native-form-layout-save-prompt");prompt->button(QMessageBox::Yes)->click();
+        });
+        assert(form->close());disposeStoredFormEvents();
+    }
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next());
+    const auto promptedDefinition=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
+    auto expectedPrompted=savedLayoutDefinition;auto expectedLayout=layoutSettings;expectedLayout.insert("row_height",750);expectedPrompted.insert("datasheet_layout",expectedLayout);
+    assert(promptedDefinition==expectedPrompted);
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);root->assign("RowHeight",VbaValue::integer(900));
+        // A concurrent design revision is not overwritten by an old view.
+        auto concurrent=promptedDefinition;concurrent.insert("caption","Concurrent layout witness");
+        sql.prepare("UPDATE _la_objects SET definition=? WHERE kind='form' AND name=?");sql.addBindValue(QString::fromUtf8(QJsonDocument(concurrent).toJson(QJsonDocument::Compact)));sql.addBindValue(name);assert(sql.exec()&&sql.numRowsAffected()==1);sql.finish();
+        int conflict=0;try{commands->member("Close",{VbaValue::integer(2),VbaValue::string(name.toStdString()),VbaValue::integer(1)});}catch(const VbaRuntimeError& failure){conflict=failure.number;}
+        assert(conflict==3420&&current()==form&&root->member("RowHeight",{}).asNumber()==900);
+        close();
+        sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==concurrent);sql.finish();
+    }
     // Independently stored ViewsAllowed applies to the destination view,
     // including the two asymmetric opening-view combinations.
     for(const int defaultView:{0,2})for(const int allowed:{0,1,2}) {

@@ -563,3 +563,20 @@ retain their existing explicit errors. The test runs actual form-module
 procedures, checks real grid dimensions and unchanged record data, and
 exercises both explicit and implicit property references. It does not
 claim runtime design mutation or native Windows font metric parity.
+
+## Independent saved datasheet layout
+
+For a standalone native authored physical-table form with an exact owned
+source revision and a proven ordinary datasheet projection, layout saving
+on close is separate from record saving. Explicit acSaveYes commits only
+the versioned row-height and named column layout metadata; acSaveNo
+discards that layout, not records that were committed. Prompt mode asks
+only when the proven layout changed, and Cancel leaves the form open.
+The stored normal-form control geometry, DefaultView and other definition
+properties are unchanged. Reopening reapplies the validated layout. The
+source revision is compared before writing; imported forms cannot be
+rewritten by this command. Ordinary designer geometry/caption edits
+retain the layout for the same field set and source; structural source
+or field changes invalidate this bounded overlay. Exact Access 11
+close-event timing, embedded/linked and query layouts, and independently
+initiated Save Object remain separate tests.
