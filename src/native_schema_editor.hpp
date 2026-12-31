@@ -7,7 +7,7 @@
 #include <QString>
 #include <optional>
 namespace linaccess {
-struct NativeFieldDisplayProperties {std::optional<QString> caption,description;bool nativeOwned{};std::optional<QString> format;std::optional<QJsonObject> sourcePresentation;std::optional<int> decimalPlaces;};
+struct NativeFieldDisplayProperties {std::optional<QString> caption,description;bool nativeOwned{};std::optional<QString> format;std::optional<QJsonObject> sourcePresentation;std::optional<int> decimalPlaces;std::optional<QString> nativeInputMask;};
 // Only declared exact Decimal columns with the matching physical constraint.
 QMap<QString,QPair<int,int>> nativeTableDecimalTypes(QSqlDatabase database,const QString& table);
 QMap<QString,NativeFieldDisplayProperties> nativeTableFieldDisplayProperties(QSqlDatabase database,const QString& table);

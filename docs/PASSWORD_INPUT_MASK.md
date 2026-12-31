@@ -199,3 +199,32 @@ authoring of the documented inheritance behavior, not an Access 11
 visual or execution oracle.
 
 Reference: [Access 2003 Table Field](https://learn.microsoft.com/en-us/previous-versions/office/aa210714(v=office.11)?redirectedfrom=MSDN).
+
+## Owned native DateTime field authoring
+
+A canonical native DateTime table field can now store the supported
+`99/99/00;0` InputMask in its own schema metadata. The table designer
+offers that choice (or no mask); the native DAO Text Property can
+also be created, appended, read, changed and removed. An empty
+explicit mask does not restrict entry. Other native field types and
+unsupported mask strings remain outside this bounded implementation.
+Original field mask metadata and its read-only DAO presentation are
+unchanged.
+
+The authored metadata has its own persistent property identity.
+Wrong-type or stale metadata is rejected, and an existing field's
+mask is not silently discarded on a type change. The same regional
+datasheet editor checks the authored mask, and new generated bound
+DateTime controls inherit it once, independently of display Format.
+Physical SQL/DAO values and programmatic assignment remain on the
+existing typed storage path. This does not claim general Access 2003
+mask syntax, placeholder movement, or a full field-property catalog.
+The native property regression verifies detached attachment, persistence,
+read-only snapshot behavior, invalid pattern/type refusal, deletion and
+stale identity, reopening and field renaming. The real table designer
+sets the mask and Format, reopens the table with the masked editor,
+rejects an invalid leap date, preserves a cancelled edit and an
+unchanged 1901 timestamp, and submits a valid 2024 leap date. Removing
+the mask does not change that persisted value. The pinned original
+Kassa metadata, one physically observed mask and 315 absent masks,
+remains independently verified.

@@ -15,6 +15,7 @@
 #include "vba_calendar.hpp"
 #include "native_stored_form.hpp"
 #include "native_bound_date_mask.hpp"
+#include "access_table_delegate.hpp"
 #include "native_stored_report.hpp"
 #include <QDateTime>
 #include <QLocale>
@@ -6083,6 +6084,57 @@ void testNativeLookupDesigner() {
     QSqlDatabase::removeDatabase("native-lookup-designer-reopen");
 }
 
+void testNativeDateMaskFieldDesigner() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("native-date-mask.linaccess");
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    {
+        auto db=QSqlDatabase::addDatabase("QSQLITE","native-date-mask-designer");db.setDatabaseName(path);assert(db.open());auto dao=makeDaoDatabase(db);
+        dao->member("Execute",{VbaValue::string("CREATE TABLE MaskGuiRows (ID LONG NOT NULL CONSTRAINT MaskPK PRIMARY KEY, Stamp DATETIME, Note TEXT(20))")});
+        dao->member("Execute",{VbaValue::string("INSERT INTO MaskGuiRows VALUES (1,#1901-01-02 12:34:56#,'note')")});
+        QWidget parent;bool saved=false;
+        QTimer::singleShot(0,&parent,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog);
+            auto* list=dialog->findChild<QTableWidget*>("native-field-list");auto* tabs=dialog->findChild<QTabWidget*>("native-field-editor-tabs");assert(list&&tabs);tabs->setCurrentIndex(1);
+            const auto select=[&](const QString& name){for(int row=0;row<list->rowCount();++row)if(list->item(row,0)->text()==name){list->setCurrentCell(row,0);return;}assert(false);};
+            select("Note");auto* mask=dialog->findChild<QComboBox*>("native-field-property-input-mask");assert(mask&&!mask->isEnabled());
+            select("Stamp");assert(mask->isEnabled()&&mask->currentData().toString().isEmpty());
+            mask->setCurrentIndex(mask->findData("99/99/00;0"));
+            auto* format=dialog->findChild<QLineEdit*>("native-field-property-format");assert(format);format->setText("yyyy-mm-dd");
+            dialog->findChild<QPushButton*>("native-field-display-save")->click();
+            assert(nativeTableFieldDisplayProperties(db,"MaskGuiRows").value("stamp").nativeInputMask==QString("99/99/00;0"));
+            saved=true;dialog->accept();
+        });editNativeFields(&parent,db,"MaskGuiRows");assert(saved);db.close();
+    }
+    QSqlDatabase::removeDatabase("native-date-mask-designer");
+    {
+        auto db=QSqlDatabase::addDatabase("QSQLITE","native-date-mask-designer-reopen");db.setDatabaseName(path);assert(db.open());auto dao=makeDaoDatabase(db);
+        assert(nativeTableFieldDisplayProperties(db,"MaskGuiRows").value("stamp").nativeInputMask==QString("99/99/00;0"));
+        assert(nativeInheritedBoundDateMasks(db,"MaskGuiRows").value("stamp")=="99/99/00;0");
+        AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);model.setTable("MaskGuiRows");assert(model.select());
+        const auto index=model.index(0,model.fieldIndex("Stamp"));assert(model.hasOriginalShortDateMask(index)&&index.data(Qt::EditRole).toString()=="1901-01-02 12:34:56");
+        QTableView view;view.setModel(&model);AccessTableDelegate delegate(&view);view.setItemDelegate(&delegate);
+        QStyleOptionViewItem option;auto* editor=dynamic_cast<NativeShortDateMaskEditor*>(delegate.createEditor(&view,option,index));assert(editor);delegate.setEditorData(editor,index);
+        assert(editor->text()=="02.01.01"&&!nativeCellEditorChanged(editor,index));
+        assert(commitNativeCellEditor(editor,index)&&index.data(Qt::EditRole).toString()=="1901-01-02 12:34:56");
+        editor->selectAll();QTest::keyClicks(editor,"29.2.23");assert(!commitNativeCellEditor(editor,index));
+        editor->selectAll();QTest::keyClicks(editor,"29.2.24");assert(commitNativeCellEditor(editor,index));
+        assert(index.data(Qt::EditRole).toString()=="2024-02-29 00:00:00");delete editor;
+        QSqlQuery check(db);assert(check.exec("SELECT Stamp FROM MaskGuiRows WHERE ID=1")&&check.next()&&check.value(0).toString()=="1901-01-02 12:34:56");check.finish();
+        model.revertRow(0);assert(index.data(Qt::EditRole).toString()=="1901-01-02 12:34:56");
+        auto* savedEditor=dynamic_cast<NativeShortDateMaskEditor*>(delegate.createEditor(&view,option,index));assert(savedEditor);delegate.setEditorData(savedEditor,index);
+        savedEditor->selectAll();QTest::keyClicks(savedEditor,"29.2.24");assert(commitNativeCellEditor(savedEditor,index));delete savedEditor;
+        assert(model.submitAll());
+        assert(check.exec("SELECT Stamp FROM MaskGuiRows WHERE ID=1")&&check.next()&&check.value(0).toString()=="2024-02-29 00:00:00");check.finish();
+        updateNativeFieldProperties(db,"MaskGuiRows","Stamp",{{"InputMask",VbaValue{}}});
+        const auto refreshed=model.index(0,model.fieldIndex("Stamp"));
+        assert(!model.hasOriginalShortDateMask(refreshed)&&!nativeTableFieldDisplayProperties(db,"MaskGuiRows").value("stamp").nativeInputMask&&nativeInheritedBoundDateMasks(db,"MaskGuiRows").isEmpty());
+        assert(check.exec("SELECT Stamp FROM MaskGuiRows WHERE ID=1")&&check.next()&&check.value(0).toString()=="2024-02-29 00:00:00");check.finish();
+        db.close();
+    }
+    QSqlDatabase::removeDatabase("native-date-mask-designer-reopen");QLocale::setDefault(previousLocale);
+}
+
 void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
     using namespace linaccess;
     auto dao=makeDaoDatabase(db);const auto run=[&](const char* q){dao->member("Execute",{VbaValue::string(q)});};
@@ -7211,6 +7263,7 @@ End Sub
     }
 
     testNativeLookupDesigner();phase("native lookup designer roundtrip");
+    testNativeDateMaskFieldDesigner();phase("native date mask field designer roundtrip");
     testInheritedLookupWizard(window,db);phase("native lookup form wizard snapshot");
     exerciseAuthoredApplication(window,db,phase);phase("integrated authored application");
     assert(window.close()); dispose();phase("finished"); watchdog.stop();

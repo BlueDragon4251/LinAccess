@@ -4161,6 +4161,65 @@ void testNativeFieldDisplayProperties() {
     field=table->member("Fields",{VbaValue::string("StoredName")}).object;field->assign("Size",VbaValue::longInteger(30));field->assign("Name",VbaValue::string("RenamedField"));table->assign("Name",VbaValue::string("RenamedDisplayRows"));const auto display=linaccess::nativeTableFieldDisplayProperties(db,"RenamedDisplayRows");assert(display.value("renamedfield").caption==QString("VBA Kopf") && display.value("renamedfield").description==QString("VBA Hinweis") && display.value("renamedfield").format==QString("0.0"));
 }
 
+void testNativeDateInputMaskProperty() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());
+    const auto path=directory.filePath("native-mask.linaccess");
+    const auto expect=[](const std::function<void()>& operation,int expected){int actual=0;try{operation();}catch(const VbaRuntimeError& error){actual=error.number;}assert(actual==expected);};
+    {
+        auto db=QSqlDatabase::addDatabase("QSQLITE","native-date-mask-property");db.setDatabaseName(path);assert(db.open());
+        auto dao=makeDaoDatabase(db);auto table=dao->member("CreateTableDef",{VbaValue::string("NativeMaskRows")}).object;
+        auto stamp=table->member("CreateField",{VbaValue::string("Stamp"),VbaValue::integer(8)}).object;
+        auto note=table->member("CreateField",{VbaValue::string("Note"),VbaValue::integer(10),VbaValue::integer(20)}).object;
+        auto properties=stamp->member("Properties",{}).object;
+        expect([&]{(void)properties->member("Item",{VbaValue::string("InputMask")});},3270);
+        const auto make=[&](const QString& mask){return dao->member("CreateProperty",{VbaValue::string("InputMask"),VbaValue::integer(10),VbaValue::string(mask.toStdString())}).object;};
+        expect([&]{(void)make("000");},3251);
+        auto mask=make("99/99/00;0");
+        expect([&]{note->member("Properties",{}).object->member("Append",{VbaValue::reference(mask)});},3270);
+        properties->member("Append",{VbaValue::reference(mask)});
+        assert(mask->member("Name",{}).asText()=="InputMask"&&mask->member("Type",{}).asNumber()==10&&mask->scalarValue().asText()=="99/99/00;0");
+        expect([&]{stamp->assign("Type",VbaValue::integer(4));},3251);
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(stamp)});
+        table->member("Fields",{}).object->member("Append",{VbaValue::reference(note)});
+        dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+        dao->member("Execute",{VbaValue::string("INSERT INTO NativeMaskRows VALUES(#1901-01-02 12:34:56#,'unchanged')")});
+        auto persisted=table->member("Fields",{VbaValue::string("Stamp")}).object;
+        auto persistedProperties=persisted->member("Properties",{}).object;
+        assert(persistedProperties->member("Item",{VbaValue::string("InputMask")}).object->scalarValue().asText()=="99/99/00;0");
+        assert(nativeTableFieldDisplayProperties(db,"NativeMaskRows").value("stamp").nativeInputMask==QString("99/99/00;0"));
+        auto rows=dao->member("OpenRecordset",{VbaValue::string("NativeMaskRows"),VbaValue::integer(4)}).object;
+        auto field=rows->member("Fields",{VbaValue::string("Stamp")}).object;
+        auto readOnly=field->member("Properties",{VbaValue::string("InputMask")}).object;
+        assert(readOnly->scalarValue().asText()=="99/99/00;0");
+        expect([&]{readOnly->assign("Value",VbaValue::string(""));},383);rows->member("Close",{});
+        auto held=persistedProperties->member("Item",{VbaValue::string("InputMask")}).object;
+        expect([&]{held->assign("Value",VbaValue::string("00/00/0000"));},3251);
+        held->assign("Value",VbaValue::string(""));
+        assert(held->scalarValue().asText().empty());
+        persistedProperties->member("Delete",{VbaValue::string("InputMask")});
+        expect([&]{(void)held->scalarValue();},3420);
+        auto replacement=make("99/99/00;0");persistedProperties->member("Append",{VbaValue::reference(replacement)});
+        expect([&]{(void)held->scalarValue();},3420);
+        updateNativeFieldProperties(db,"NativeMaskRows","Stamp",{{"Format",VbaValue::string("Short Date")}});
+        assert(replacement->scalarValue().asText()=="99/99/00;0");
+        QSqlQuery check(db);assert(check.exec("SELECT Stamp,Note FROM NativeMaskRows")&&check.next()&&check.value(0).toString()=="1901-01-02 12:34:56"&&check.value(1).toString()=="unchanged"&&!check.next());check.finish();
+        db.close();
+    }
+    QSqlDatabase::removeDatabase("native-date-mask-property");
+    {
+        auto db=QSqlDatabase::addDatabase("QSQLITE","native-date-mask-property-reopen");db.setDatabaseName(path);assert(db.open());auto dao=makeDaoDatabase(db);
+        auto table=dao->member("TableDefs",{VbaValue::string("NativeMaskRows")}).object;
+        auto field=table->member("Fields",{VbaValue::string("Stamp")}).object;
+        assert(field->member("Properties",{VbaValue::string("InputMask")}).object->scalarValue().asText()=="99/99/00;0");
+        assert(nativeTableFieldDisplayProperties(db,"NativeMaskRows").value("stamp").format==QString("Short Date"));
+        field->assign("Name",VbaValue::string("RenamedStamp"));
+        auto fresh=table->member("Fields",{VbaValue::string("RenamedStamp")}).object;
+        assert(fresh->member("Properties",{VbaValue::string("InputMask")}).object->scalarValue().asText()=="99/99/00;0");
+        db.close();
+    }
+    QSqlDatabase::removeDatabase("native-date-mask-property-reopen");
+}
 void testNativeNullFormatDisplay() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-null-format-display");db.setDatabaseName(":memory:");assert(db.open());
@@ -7304,6 +7363,7 @@ int main(int argc, char** argv) {
     testNativeDaoArrays();
     testNativeIntrinsicFieldProperties();
     testNativeFieldDisplayProperties();
+    testNativeDateInputMaskProperty();
     testNativeNullFormatDisplay();
     testNativeDecimalPlacesAuthoring();
     testNativeLookupAuthoring();

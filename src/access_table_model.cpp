@@ -627,10 +627,11 @@ bool AccessTableModel::hasOriginalShortDateMask(const QModelIndex& index) const 
     if(!locale||!locale->yearLast())return false;
     try {
         const auto field=record().fieldName(index.column()).toCaseFolded();
-        const auto source=nativeTableFieldDisplayProperties(database(),tableName()).value(field).sourcePresentation;
-        // The metadata reader already requires physically observed Jet4
-        // InputMask provenance. Do not infer a mask merely from Format.
-        return source && source->value("inputmask")=="99/99/00;0";
+        const auto display=nativeTableFieldDisplayProperties(database(),tableName()).value(field);
+        // Original Jet4 InputMask provenance or a checked authored native
+        // DateTime mask is required. Neither is inferred from Format.
+        if(display.nativeOwned)return display.nativeInputMask==QString("99/99/00;0");
+        return display.sourcePresentation&&display.sourcePresentation->value("inputmask")=="99/99/00;0";
     }catch(const std::exception&) {return false;}
 }
 bool AccessTableModel::commitOriginalShortDateMask(const QModelIndex& index,const QString& text,const QLocale& locale,const QVariant& original) {

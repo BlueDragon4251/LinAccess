@@ -12,7 +12,12 @@ inline QJsonObject nativeInheritedBoundDateMasks(QSqlDatabase db,const QString& 
     QJsonObject result;
     for(auto it=display.cbegin();it!=display.cend();++it) {
         const auto& property=it.value();
-        if(property.nativeOwned||!property.sourcePresentation||!nativeFormDateMaskType(types.value(it.key())))continue;
+        if(!nativeFormDateMaskType(types.value(it.key())))continue;
+        if(property.nativeOwned) {
+            if(property.nativeInputMask==QString("99/99/00;0"))result.insert(it.key(),QString("99/99/00;0"));
+            continue;
+        }
+        if(!property.sourcePresentation)continue;
         const auto& observed=*property.sourcePresentation;
         // A lookup is not silently replaced by a TextBox merely to inherit
         // a mask; native ComboBox mask editing remains outside this subset.
