@@ -115,6 +115,9 @@ struct AccessVisualControl {
     bool tabStop{true};
     int tabIndex{};
     int displayWhen{}; // 0 always, 1 print only, 2 screen only
+    // Preserve datasheet properties independently from form geometry and Visible.
+    std::optional<int> datasheetColumnOrder,datasheetColumnWidth;
+    std::optional<bool> datasheetColumnHidden;
 };
 
 enum class AccessDocumentKind { Form, Report };
@@ -151,6 +154,11 @@ struct AccessFormLayout {
     int timerInterval{};
     int cycle{};
     int recordsetType{};
+    int defaultView{},viewsAllowed{};
+    std::optional<int> datasheetRowHeight;
+    AccessControlFont datasheetFont;
+    std::optional<int> datasheetGridlinesBehavior;
+    std::optional<qint32> datasheetGridlinesColor;
     bool nativeQueryUpdateOnly{},nativeQueryFullWrites{};
     bool allowEdits{true};
     bool allowFilters{true};

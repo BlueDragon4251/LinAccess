@@ -606,6 +606,61 @@ End
     assert(preview.close());
 }
 
+void testNativeFormDatasheetMetadata() {
+    using namespace linaccess;
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+ViewsAllowed =2
+RowHeight =450
+DatasheetFontName ="Arial Unicode MS"
+DatasheetFontHeight =7
+DatasheetFontWeight =700
+DatasheetGridlinesBehavior =3
+DatasheetGridlinesColor =12632256
+Begin Section
+Begin TextBox
+Name ="Hidden"
+ColumnOrder =0
+ColumnWidth =0
+ColumnHidden =NotDefault
+End
+Begin TextBox
+Name ="Visible"
+ColumnOrder =2
+ColumnWidth =1875
+Visible = NotDefault
+End
+Begin TextBox
+Name ="Default"
+End
+End
+End
+)FORM";
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(source));
+    assert(parsed.defaultView==2&&parsed.viewsAllowed==2&&parsed.datasheetRowHeight==450);
+    assert(parsed.datasheetFont.name=="Arial Unicode MS"&&parsed.datasheetFont.size==7&&parsed.datasheetFont.weight==700);
+    assert(parsed.datasheetGridlinesBehavior==3&&parsed.datasheetGridlinesColor==12632256);
+    assert(parsed.controls.size()==3);
+    const auto& hidden=parsed.controls[0];assert(hidden.visible&&hidden.datasheetColumnHidden==true&&hidden.datasheetColumnOrder==0&&hidden.datasheetColumnWidth==0);
+    const auto& shown=parsed.controls[1];assert(!shown.visible&&!shown.datasheetColumnHidden&&shown.datasheetColumnOrder==2&&shown.datasheetColumnWidth==1875);
+    const auto& defaults=parsed.controls[2];assert(!defaults.datasheetColumnHidden&&!defaults.datasheetColumnWidth&&!defaults.datasheetColumnOrder);
+    const auto defaultForm=parseAccessFormLayout("Begin Form\nBegin Section\nEnd\nEnd\n");
+    assert(defaultForm.defaultView==0&&defaultForm.viewsAllowed==0&&!defaultForm.datasheetFont.size&&!defaultForm.datasheetRowHeight);
+    auto explicitEmptyFont=source;explicitEmptyFont.replace("Arial Unicode MS","");
+    const auto emptyFont=parseAccessFormLayout(QString::fromUtf8(explicitEmptyFont));
+    assert(emptyFont.datasheetFont.name.has_value()&&emptyFont.datasheetFont.name->isEmpty()&&!defaultForm.datasheetFont.name);
+    for(const auto& invalid:QList<QPair<QByteArray,QByteArray>>{{"DefaultView =2","DefaultView =5"},{"ViewsAllowed =2","ViewsAllowed =3"},{"ColumnWidth =1875","ColumnWidth =-3"},{"ColumnOrder =2","ColumnOrder =-1"},{"DatasheetGridlinesBehavior =3","DatasheetGridlinesBehavior =4"}}) {
+        auto wrong=source;wrong.replace(invalid.first,invalid.second);bool rejected=false;
+        try{(void)parseAccessFormLayout(QString::fromUtf8(wrong));}catch(const std::runtime_error&){rejected=true;}assert(rejected);
+    }
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-form-datasheet-metadata");db.setDatabaseName(":memory:");assert(db.open());
+    AccessFormPreview preview("Datasheet metadata",source,{},db);
+    auto root=makePreviewFormObject(preview);
+    assert(root->objectMember("DefaultView",{}).asNumber()==2&&root->member("ViewsAllowed",{}).asNumber()==2);
+    int error=0;try{root->assign("DefaultView",VbaValue::integer(0));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    assert(root->member("DefaultView",{}).asNumber()==2&&preview.close());
+}
+
 void testNativeSavedWindowSize() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-saved-window-size");db.setDatabaseName(":memory:");assert(db.open());
@@ -1081,6 +1136,7 @@ void testFormObjects() {
     testNativeControlTips();
     testNativeWindowChrome();
     testNativeNullControlFormat();
+    testNativeFormDatasheetMetadata();
     testNativeSavedWindowSize();
     testNativeDocumentAutoCenter();
     testNativeFormNavigationChrome();

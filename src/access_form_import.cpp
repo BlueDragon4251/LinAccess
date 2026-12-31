@@ -501,6 +501,14 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "BoundColumn") control.boundColumn = integer();
             else if (key == "ColumnCount") control.columnCount = integer();
             else if (key == "ColumnWidths") control.columnWidths = value;
+            else if (form.kind==AccessDocumentKind::Form && (key=="ColumnOrder" || key=="ColumnWidth")) {
+                bool valid=false;const auto number=value.toInt(&valid);
+                if(!valid || number<(key=="ColumnWidth"?-2:0) || number>32767)
+                    throw std::runtime_error("Invalid imported datasheet column setting");
+                if(key=="ColumnOrder")control.datasheetColumnOrder=number;else control.datasheetColumnWidth=number;
+            }
+            else if (form.kind==AccessDocumentKind::Form && key=="ColumnHidden")
+                control.datasheetColumnHidden=accessBoolean(value,false);
             else if (key == "SourceObject") control.sourceObject = value;
             else if (key == "LinkMasterFields") control.linkMasterFields = value;
             else if (key == "LinkChildFields") control.linkChildFields = value;
@@ -572,6 +580,31 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
             else if (key == "LinAccessQueryFullWrites" && current.type=="Form") {
                 if(value!="1") throw std::runtime_error("Invalid native unfiltered query option");
                 form.nativeQueryFullWrites=true;
+            }
+            else if(current.type=="Form" && (key=="DefaultView"||key=="ViewsAllowed")) {
+                bool valid=false;const auto number=value.toInt(&valid);
+                if(!valid || number<0 || number>(key=="DefaultView"?4:2))
+                    throw std::runtime_error("Invalid imported form view setting");
+                if(key=="DefaultView")form.defaultView=number;else form.viewsAllowed=number;
+            }
+            else if(current.type=="Form" && key=="RowHeight") {
+                bool valid=false;const auto number=value.toInt(&valid);
+                if(!valid||number<-1||number>32767)throw std::runtime_error("Invalid datasheet row height");
+                form.datasheetRowHeight=number;
+            }
+            else if(current.type=="Form" && key=="DatasheetFontName")form.datasheetFont.name=value;
+            else if(current.type=="Form" && key.startsWith("DatasheetFont") &&
+                    fontProperty(form.datasheetFont,key=="DatasheetFontHeight"?QString("FontSize"):key.mid(9),value)) continue;
+            else if(current.type=="Form" && key=="DatasheetGridlinesBehavior") {
+                bool valid=false;const auto number=value.toInt(&valid);
+                if(!valid||number<0||number>3)throw std::runtime_error("Invalid datasheet gridline setting");
+                form.datasheetGridlinesBehavior=number;
+            }
+            else if(current.type=="Form" && key=="DatasheetGridlinesColor") {
+                bool valid=false;const auto number=value.toLongLong(&valid);
+                if(!valid||number<std::numeric_limits<qint32>::min()||number>std::numeric_limits<qint32>::max())
+                    throw std::runtime_error("Invalid datasheet gridline color");
+                form.datasheetGridlinesColor=static_cast<qint32>(number);
             }
             else if (key == "RecordsetType" && current.type=="Form") {
                 bool valid=false;const auto mode=value.toInt(&valid);

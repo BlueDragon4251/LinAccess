@@ -2818,6 +2818,7 @@ void verifyOriginalBasketEditBoundary(QSqlDatabase db,const QString& formName,co
 void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
     using namespace linaccess;
     int count=0,hidden=0,noSelectors=0,none=0,vertical=0,both=0,shown=0,centered=0,noBox=0,noClose=0,noMin=0,noMax=0,dialogBorder=0,thinBorder=0,savedSize=0,completeSavedSize=0,positiveSavedSize=0,observedSavedSize=0,allowedFilters=0,autoTabs=0;
+    int datasheets=0,explicitColumnOrders=0,explicitColumnWidths=0,explicitHiddenColumns=0,explicitFontHeights=0;
     for(const auto& item:objects) {
         const auto artifact=item.toObject();if(artifact["kind"]!="form")continue;
         QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
@@ -2851,6 +2852,34 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
             const auto match=QRegularExpression("^    "+name+R"([ \t]*=[ \t]*(-?\d+)[ \t]*\r?$)",QRegularExpression::MultilineOption).match(source);
             return match.hasMatch()?std::optional<int>(match.captured(1).toInt()):std::nullopt;
         };
+        assert(layout.defaultView==edge("DefaultView").value_or(0)&&layout.viewsAllowed==edge("ViewsAllowed").value_or(0));
+        datasheets+=layout.defaultView==2;
+        assert(layout.datasheetRowHeight==edge("RowHeight")&&layout.datasheetFont.size==edge("DatasheetFontHeight")&&layout.datasheetFont.weight==edge("DatasheetFontWeight"));
+        assert(layout.datasheetGridlinesBehavior==edge("DatasheetGridlinesBehavior")&&layout.datasheetGridlinesColor==edge("DatasheetGridlinesColor"));
+        explicitFontHeights+=layout.datasheetFont.size.has_value();
+        const auto fontName=QRegularExpression(R"FONT(^    DatasheetFontName[ \t]*=[ \t]*"([^"]*)"[ \t]*\r?$)FONT",QRegularExpression::MultilineOption).match(source);
+        assert(fontName.hasMatch()&&layout.datasheetFont.name==fontName.captured(1));
+        const auto rawColumnValues=[&](const QString& name){
+            QList<int> values;auto matches=QRegularExpression("^[ \t]+"+name+R"([ \t]*=[ \t]*(-?\d+)[ \t]*\r?$)",QRegularExpression::MultilineOption).globalMatch(source);
+            while(matches.hasNext())values.append(matches.next().captured(1).toInt());std::sort(values.begin(),values.end());return values;
+        };
+        QList<int> orders,widths;int hiddenColumns=0;
+        for(const auto& control:layout.controls) {
+            if(control.datasheetColumnOrder)orders.append(*control.datasheetColumnOrder);
+            if(control.datasheetColumnWidth)widths.append(*control.datasheetColumnWidth);
+            if(control.datasheetColumnHidden){assert(*control.datasheetColumnHidden);++hiddenColumns;}
+        }
+        std::sort(orders.begin(),orders.end());std::sort(widths.begin(),widths.end());
+        assert(orders==rawColumnValues("ColumnOrder")&&widths==rawColumnValues("ColumnWidth"));
+        auto hiddenMatches=QRegularExpression(R"(^[ \t]+ColumnHidden[ \t]*=[ \t]*NotDefault[ \t]*\r?$)",QRegularExpression::MultilineOption).globalMatch(source);
+        int hiddenClaims=0;while(hiddenMatches.hasNext()){hiddenMatches.next();++hiddenClaims;}assert(hiddenColumns==hiddenClaims);
+        explicitColumnOrders+=orders.size();explicitColumnWidths+=widths.size();explicitHiddenColumns+=hiddenColumns;
+        if(artifact["name"]=="ufrmJournal") {
+            assert(layout.defaultView==2&&layout.datasheetFont.size==7&&!layout.allowEdits&&!layout.allowAdditions&&!layout.allowDeletions);
+            int visibleColumns=0;for(const auto& field:layout.controls)if(field.type=="TextBox"&&!field.datasheetColumnHidden.value_or(false)&&field.datasheetColumnWidth.value_or(-1)!=0)++visibleColumns;
+            assert(visibleColumns==2);
+            for(const auto& field:layout.controls)if(field.name=="Bezeichnung")assert(field.datasheetColumnOrder==2&&field.datasheetColumnWidth==1875&&!field.datasheetColumnHidden);
+        }
         const auto left=edge("Left"),top=edge("Top"),right=edge("Right"),bottom=edge("Bottom");
         assert(layout.windowLeft==left&&layout.windowTop==top&&layout.windowRight==right&&layout.windowBottom==bottom);
         if(!automaticSize) {
@@ -2903,6 +2932,8 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
         }
     }
     assert(count==47&&hidden==35&&noSelectors==30&&none==29&&vertical==7&&both==11&&shown==2&&centered==28&&noBox==24&&noClose==22&&noMin==31&&noMax==31&&dialogBorder==9&&thinBorder==3&&savedSize==22&&completeSavedSize==21&&positiveSavedSize==20&&observedSavedSize==1&&allowedFilters==47&&autoTabs==2);
+    assert(datasheets==13&&explicitColumnOrders==33&&explicitColumnWidths==180&&explicitHiddenColumns==20&&explicitFontHeights==40);
+    std::cout<<"Original datasheet metadata: 13 opening views, 33 column positions, 180 widths, 20 hidden columns, 40 font heights; all 47 layouts checked\n";
     std::cout<<"Original form navigation properties: 47 exact layouts, 35 hidden navigators, 30 hidden record selectors, 29 no scrollbars and 7 vertical-only; two native forms verified\n";
 }
 

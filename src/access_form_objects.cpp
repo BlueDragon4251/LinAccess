@@ -2357,6 +2357,11 @@ public:
             if (preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"Cycle requires a form");
             return linaccess::VbaValue::numeric(preview.layout_.cycle);
         }
+        if(key=="defaultview"||key=="viewsallowed") {
+            if(report_)throw linaccess::VbaRuntimeError(438,"Form view settings require a form");
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"Form view settings take no arguments");
+            return linaccess::coerceVbaModuleValue(linaccess::VbaValue::numeric(key=="defaultview"?preview.layout_.defaultView:preview.layout_.viewsAllowed),"byte");
+        }
         if(key=="autocenter") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"AutoCenter takes no arguments");
             return linaccess::VbaValue::logical(preview.layout_.autoCenter);
@@ -2441,7 +2446,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || key=="selheight" || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="defaultview" || key=="viewsallowed" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="setfocus" || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -2467,6 +2472,10 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
+        if(key=="defaultview"||key=="viewsallowed") {
+            if(report_)throw linaccess::VbaRuntimeError(438,"Form view settings require a form");
+            throw linaccess::VbaRuntimeError(3251,"Form view design settings cannot be changed in the open native preview");
+        }
         if(key=="autocenter")throw linaccess::VbaRuntimeError(3251,"AutoCenter can only be changed in design view");
         if(key=="autoresize")throw linaccess::VbaRuntimeError(3251,"AutoResize can only be changed in design view");
         if(key=="controlbox"||key=="closebutton"||key=="minmaxbuttons"||key=="borderstyle")throw linaccess::VbaRuntimeError(3251,"Window appearance can only be changed in design view");
@@ -3529,7 +3538,7 @@ void connectPreviewSqlObjects(QSqlDatabase db) {
     };
     linaccess::setJetSqlObjectResolver(db,[lookup](std::string_view collection,std::string_view object,std::string_view field) {auto document=lookup(collection,object);auto root=makePreviewFormObject(*document);const auto result=document->getFieldValue(field);(void)root->member("Name",{});return result;});
     linaccess::setJetSqlObjectPropertyResolver(db,[lookup](std::string_view collection,std::string_view object,std::optional<std::string_view> field,std::string_view property) {
-        static const QSet<QString> documentProperties{"name","caption","visible","tag","dirty","newrecord","currentrecord","openargs","dataentry","allowedits","allowadditions","allowdeletions","allowfilters","filter","filteron","orderby","orderbyon","recordsource","keypreview","timerinterval","cycle","autocenter","autoresize","controlbox","closebutton","minmaxbuttons","borderstyle","navigationbuttons","recordselectors","scrollbars","modal","popup","page","pages","selheight"};
+        static const QSet<QString> documentProperties{"name","caption","visible","tag","dirty","newrecord","currentrecord","openargs","dataentry","allowedits","allowadditions","allowdeletions","allowfilters","filter","filteron","orderby","orderbyon","recordsource","keypreview","timerinterval","cycle","defaultview","viewsallowed","autocenter","autoresize","controlbox","closebutton","minmaxbuttons","borderstyle","navigationbuttons","recordselectors","scrollbars","modal","popup","page","pages","selheight"};
         static const QSet<QString> controlProperties{"name","caption","tag","visible","enabled","locked","value","oldvalue","listcount","listindex","controltype"};
         const auto key=text(property).toCaseFolded();if(!(field ? controlProperties : documentProperties).contains(key)) throw linaccess::VbaRuntimeError(438,"SQL object property is unsupported or not a scalar getter");
         auto document=lookup(collection,object);auto root=makePreviewFormObject(*document);const auto target=field ? root->objectItem(*field).object : root;if(!target) throw linaccess::VbaRuntimeError(2465,"SQL property target is unavailable");const auto result=target->member(property,{});(void)root->member("Name",{});return result;
