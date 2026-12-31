@@ -180,7 +180,16 @@ public:
             if(values.size()!=1 || values[0].kind==VbaValue::Kind::Missing) throw VbaRuntimeError(450,"GoToControl requires one control name");
             if(values[0].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Invalid Null control name");
             if(auto* active=activePreviewDocument()) for(const auto& document:AccessFormPreview::projectDocuments(db_)) if(document==active && document->documentKind()==AccessDocumentKind::Form) {auto result=invokeNativePreviewCommand(*active,"GoToControl",values);host.check();return result;}
-            throw VbaRuntimeError(2046,"GoToControl requires an active project form");
+            auto requested=QString::fromStdString(coerceVbaModuleValue(values[0],"string").asText());
+            if(requested.startsWith('[')&&requested.endsWith(']')){requested=requested.mid(1,requested.size()-2);requested.replace("]]","]");}
+            for(auto* owner=owner_.data();owner;owner=owner->parentWidget())if(owner->metaObject()->indexOfMethod("focusDataDocumentField(QString,QString)")>=0) {
+                QVariantMap result;const auto connection=db_.connectionName();
+                const bool invoked=QMetaObject::invokeMethod(owner,"focusDataDocumentField",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QString,requested),Q_ARG(QString,connection));host.check();
+                if(const int error=result.value("error").toInt())throw VbaRuntimeError(error,result.value("description").toString().toStdString());
+                if(invoked&&result.value("handled").toBool())return {};
+                break;
+            }
+            throw VbaRuntimeError(2046,"GoToControl requires an active project form or datasheet");
         }
         if(key=="printout"){
             if(auto* active=activePreviewDocument()) for(const auto& document:AccessFormPreview::projectDocuments(db_))

@@ -253,3 +253,11 @@ umgeordnete Zwischenablage zunächst geschützt3251; als nächste zusammenhänge
 Etappe echte sichtbare Spaltenabbildung für Kopieren/Ausschneiden/Einfügen/Undo
 implementieren. F079/F340/F373/456/386/70 bleiben offen/unverändert. Vorstufe03b3de2
 privat veröffentlicht, Remote/Baum geprüft; ohne Zwischenabschluss weiterarbeiten.
+
+The existing native `GoToControl` route now selects an exact visible
+query result alias rather than a physical source name or display caption.
+Both a materialized read-only query and an editable proven projection use
+the actual current row and visible grid column. Hidden projected-out
+fields refuse, and changing a field does not save unrelated drafts. See
+[TABLE_DOCUMENT_RUNTIME.md](TABLE_DOCUMENT_RUNTIME.md#active-native-data-field-focus)
+for the checked field-focus boundary and tests.

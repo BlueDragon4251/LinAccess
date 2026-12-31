@@ -1,5 +1,6 @@
 #include "execution_capabilities.hpp"
 #include "native_project_gui_extensions.hpp"
+#include "native_schema_editor.hpp"
 #include "mainwindow.hpp"
 #include "native_standard_module_host.hpp"
 #include "native_macro_editor_draft.hpp"
@@ -652,8 +653,70 @@ End Sub
     assert(target.close() && caller.close());
 }
 
+void testNativeDataFieldFocus(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    auto database=makeDaoDatabase(db),definition=database->member("CreateTableDef",{VbaValue::string("data_field_focus_rows")}).object;
+    auto fields=definition->member("Fields",{}).object;
+    fields->member("Append",{definition->member("CreateField",{VbaValue::string("id"),VbaValue::integer(4)})});
+    for(const auto* name:{"label","hidden"})fields->member("Append",{definition->member("CreateField",{VbaValue::string(name),VbaValue::integer(10),VbaValue::integer(100)})});
+    auto primary=definition->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;primary->assign("Primary",VbaValue::logical(true));
+    primary->member("Fields",{}).object->member("Append",{primary->member("CreateField",{VbaValue::string("id")})});definition->member("Indexes",{}).object->member("Append",{VbaValue::reference(primary)});
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(definition)});
+    assert(sql.exec("INSERT INTO data_field_focus_rows VALUES(1,'first','one'),(2,'second','two')"));sql.finish();
+    linaccess::updateNativeFieldProperties(db,"data_field_focus_rows","label",{{"Caption",VbaValue::string("Distinct caption")}});
+    const auto source="SELECT id,label AS [Result alias] FROM data_field_focus_rows ORDER BY id";
+    for(const auto& name:QStringList{"DataFieldFocusReadonly","DataFieldFocusEditable"}) {
+        sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('query',?,?)");sql.addBindValue(name);sql.addBindValue(QJsonDocument(QJsonObject{{"sql",source}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
+    }
+    NativeStandardModuleHost host(&window,db,[] {});auto app=host.applicationObject();auto commands=app->member("DoCmd",{}).object;
+    const auto go=[&](QString field){commands->member("GoToControl",{VbaValue::string(field.toStdString())});};
+    const auto failed=[&](QString field,int expected){int error=0;try{go(field);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==expected);};
+    const auto exactRows=[&] {assert(sql.exec("SELECT id,label,hidden FROM data_field_focus_rows ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="first"&&sql.value(2).toString()=="one"&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="second"&&sql.value(2).toString()=="two"&&!sql.next());sql.finish();};
+    auto* tabs=window.findChild<QTabWidget*>();assert(tabs);
+    commands->member("OpenTable",{VbaValue::string("data_field_focus_rows")});
+    auto* table=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>());auto* model=table?qobject_cast<AccessTableModel*>(table->model()):nullptr;assert(model&&model->rowCount()==2);
+    const int id=model->fieldIndex("id"),label=model->fieldIndex("label"),hidden=model->fieldIndex("hidden");
+    assert(model->headerData(label,Qt::Horizontal).toString()=="Distinct caption");QApplication::setActiveWindow(&window);table->setCurrentIndex(model->index(1,id));table->setFocus();QApplication::processEvents();assert(table->hasFocus());
+    // Same-row field selection may validate the current cell but never save
+    // unrelated pending record drafts or use a user-facing caption as a key.
+    assert(model->setData(model->index(0,label),QString("pending first"),Qt::EditRole));
+    go("[LaBeL]");assert(table->currentIndex()==model->index(1,label)&&table->hasFocus()&&model->isDirty()&&model->record(0).value("label").toString()=="pending first");
+    failed("Distinct caption",2465);assert(table->currentIndex()==model->index(1,label)&&model->isDirty());
+    table->edit(table->currentIndex());QApplication::processEvents();
+    auto* editor=table->findChild<QLineEdit*>();assert(editor&&editor->isVisible());editor->selectAll();QTest::keyClicks(editor,"pending second");
+    go("hidden");assert(table->currentIndex()==model->index(1,hidden)&&model->record(1).value("label").toString()=="pending second"&&model->record(0).value("label").toString()=="pending first"&&model->isDirty());
+    exactRows();go("label");
+    table->setColumnHidden(hidden,true);failed("hidden",2110);assert(table->currentIndex()==model->index(1,label));table->setColumnHidden(hidden,false);
+    exactRows();model->revertAll();table->setCurrentIndex(model->index(1,id));table->setFocus();
+    // A real distinct VBA form opens/targets the table while its own Me
+    // remains the form. Named standard-module and form caller routes agree.
+    const QByteArray code=R"VBA(Sub FocusTable()
+DoCmd.OpenTable "data_field_focus_rows"
+DoCmd.GoToControl "[hidden]"
+Me.Tag="caller kept"
+End Sub
+)VBA";
+    AccessFormPreview caller("DataFieldFocusCaller","Begin Form\nEnd\n",code,db,&window);
+    std::vector<VbaValue> args;auto run=caller.executeProcedure("FocusTable",args);assert(run.status==VbaExecutionStatus::Completed&&makePreviewFormObject(caller)->member("Tag",{}).asText()=="caller kept");
+    assert(table->currentIndex().column()==hidden&&table->hasFocus());assert(caller.close());
+    commands->member("Close",{VbaValue::integer(0),VbaValue::string("data_field_focus_rows"),VbaValue::integer(2)});
+    commands->member("OpenQuery",{VbaValue::string("DataFieldFocusReadonly"),VbaValue::integer(0),VbaValue::integer(2)});
+    auto* view=tabs->currentWidget()->findChild<QTableView*>("native-query-view");assert(view&&view->model()->rowCount()==2&&view->model()->columnCount()==2);
+    QApplication::setActiveWindow(&window);view->setCurrentIndex(view->model()->index(1,0));view->setFocus();QApplication::processEvents();assert(view->hasFocus());go("[Result alias]");assert(view->currentIndex()==view->model()->index(1,1)&&view->hasFocus());
+    failed("label",2465);assert(view->currentIndex()==view->model()->index(1,1));commands->member("Close",{VbaValue::integer(1),VbaValue::string("DataFieldFocusReadonly"),VbaValue::integer(2)});
+    commands->member("OpenQuery",{VbaValue::string("DataFieldFocusEditable"),VbaValue::integer(0),VbaValue::integer(1)});
+    table=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>("native-editable-query-view"));model=table?qobject_cast<AccessTableModel*>(table->model()):nullptr;
+    assert(model&&model->rowCount()==2&&table->isColumnHidden(model->fieldIndex("hidden"))&&model->headerData(model->fieldIndex("label"),Qt::Horizontal).toString()=="Result alias");
+    QApplication::setActiveWindow(&window);table->setCurrentIndex(model->index(1,model->fieldIndex("id")));table->setFocus();QApplication::processEvents();assert(table->hasFocus());go("[Result alias]");assert(table->currentIndex()==model->index(1,model->fieldIndex("label"))&&table->hasFocus());
+    failed("hidden",2110);failed("label",2465);assert(table->currentIndex()==model->index(1,model->fieldIndex("label"))&&!model->isDirty());exactRows();
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("DataFieldFocusEditable"),VbaValue::integer(2)});
+    assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name IN ('DataFieldFocusReadonly','DataFieldFocusEditable')"));sql.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
+    testNativeDataFieldFocus(window,db);
     testNativeRepaintObject(window,db);
     testNativeSetValueDoubleEvaluation(window,db);
     testNativeFormRecordFields(window,db);

@@ -1815,6 +1815,42 @@ QVariantMap MainWindow::navigateQueryDocument(const QString& name,int action,int
     return navigateTableDocument({},action,offset,false,projectConnection);
 }
 
+QVariantMap MainWindow::focusDataDocumentField(const QString& name,const QString& projectConnection) {
+    const bool active=!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this)&&activeDataPage_&&
+        tabs_->indexOf(activeDataPage_)>=0&&tabs_->currentWidget()==activeDataPage_;
+    if(!active)return {};
+    if(projectConnection!=db_.connectionName())return tableCommandFailure(3420,"Datenblattfokus gehört zu einem anderen Projekt.");
+    if(!db_.isOpen()||QApplication::activeModalWidget())return tableCommandFailure(2046,"Datenblattfokus ist in diesem Kontext nicht verfügbar.");
+    if(name.isEmpty()||name.contains(QChar(0)))return tableCommandFailure(2465,"Datenblattfeld ist nicht verfügbar.");
+    const QPointer<MainWindow> self=this;const QPointer<QWidget> page=activeDataPage_;const auto generation=property("la_project_generation");
+    const auto kind=page->property("la_project_object_kind").toString();
+    if(kind!="table"&&kind!="query")return tableCommandFailure(2046,"Kein natives Datenblatt verfügbar.");
+    const auto samePage=[&]{return self&&page&&db_.isOpen()&&property("la_project_generation")==generation&&activeDataPage_==page&&
+        tabs_->currentWidget()==page&&!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this)&&!QApplication::activeModalWidget();};
+    QPointer<linaccess::AccessTableView> table;QPointer<QTableView> view;
+    if(kind=="query"&&!page->property("la_editable_query").toBool())view=page->findChild<QTableView*>("native-query-view");
+    else for(auto* candidate:page->findChildren<QTableView*>())if(auto* actual=dynamic_cast<linaccess::AccessTableView*>(candidate)){table=actual;view=actual;break;}
+    QPointer<QAbstractItemModel> model=view?view->model():nullptr;
+    QPointer<linaccess::AccessTableModel> typed=table?qobject_cast<linaccess::AccessTableModel*>(model.data()):nullptr;
+    if(!view||!model||(table&&!typed)||(!table&&!dynamic_cast<linaccess::AccessQueryModel*>(model.data())))return tableCommandFailure(2046,"Kein natives Datenblattmodell verfügbar.");
+    const auto findField=[&] {
+        int found=-1;for(int col=0;col<model->columnCount();++col)if(model->headerData(col,Qt::Horizontal,Qt::UserRole).toString().compare(name,Qt::CaseInsensitive)==0){if(found>=0)return -2;found=col;}
+        return found;
+    };
+    const int col=findField();if(col==-2)return tableCommandFailure(5,"Datenblattfeld ist mehrdeutig.");
+    if(col<0)return tableCommandFailure(2465,"Datenblattfeld ist nicht verfügbar.");
+    if(view->isColumnHidden(col))return tableCommandFailure(2110,"Ausgeblendetes Datenblattfeld kann keinen Fokus erhalten.");
+    const QPersistentModelIndex current(view->currentIndex());
+    if(!current.isValid()||(typed&&typed->isPendingRecordDeleted(current.row())))return tableCommandFailure(2105,"Kein aktueller Datensatz.");
+    if(table&&!table->finishEditing())return tableModelFailure(typed,2501);
+    if(!samePage()||!view||!model||view->model()!=model||!current.isValid()||view->currentIndex().row()!=current.row())return tableCommandFailure(2501,"Datenblattdatensatz hat sich während der Validierung geändert.");
+    const int selected=findField();if(selected<0||view->isColumnHidden(selected)||(typed&&typed->isPendingRecordDeleted(current.row())))return tableCommandFailure(2110,"Datenblattfeld ist nach der Validierung nicht verfügbar.");
+    const auto target=model->index(current.row(),selected);if(!target.isValid())return tableCommandFailure(2105,"Datenblattzelle ist nicht verfügbar.");
+    view->setCurrentIndex(target);view->scrollTo(target);view->setFocus(Qt::OtherFocusReason);
+    if(!samePage()||!view||view->currentIndex()!=target)return tableCommandFailure(2110,"Datenblattfeld konnte keinen Fokus erhalten.");
+    return {{"handled",true},{"error",0}};
+}
+
 QVariantMap MainWindow::navigateTableDocument(const QString& name,int action,int offset,bool explicitTable,const QString& projectConnection) {
     const bool active= !activePreviewDocument() && AccessFormPreview::databaseWindowActive(this) && activeDataPage_
         && tabs_->indexOf(activeDataPage_)>=0 && tabs_->currentWidget()==activeDataPage_;

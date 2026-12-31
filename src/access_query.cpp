@@ -5673,6 +5673,7 @@ QString AccessQueryModel::clipboardText(const QModelIndex& index) const {
     return QString::fromStdString(value.asText());
 }
 QVariant AccessQueryModel::headerData(int section, Qt::Orientation orientation, int role) const {
+    if(orientation==Qt::Horizontal&&role==Qt::UserRole)return section>=0&&section<columnCount()?QVariant(result_.columns[section]):QVariant{};
     if (role != Qt::DisplayRole || section < 0) return {};
     if (orientation == Qt::Vertical) return section < rowCount() ? QVariant(section+1) : QVariant{};
     return section < columnCount() ? QVariant(result_.columns[section]) : QVariant{};

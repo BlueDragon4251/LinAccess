@@ -3265,12 +3265,21 @@ public:
             return {};
         }
         if (key=="gotocontrol") {
-            if (args.size()!=1) throw linaccess::VbaRuntimeError(450,"GoToControl requires a control name");
-            if(preview.hasActivated_ && AccessFormPreview::databaseWindowActive()) throw linaccess::VbaRuntimeError(2046,"GoToControl requires an active native document");
+            if (args.size()!=1 || args[0].kind==linaccess::VbaValue::Kind::Missing) throw linaccess::VbaRuntimeError(450,"GoToControl requires a control name");
             if (args[0].kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null control name");
             auto requested=text(args[0].asText());
             if (requested.startsWith('[') && requested.endsWith(']')) { requested=requested.mid(1,requested.size()-2); requested.replace("]]","]"); }
             auto* active=activePreviewDocument();
+            if((preview.hasActivated_||preview.property("la_explicit_table_context").toBool())&&AccessFormPreview::databaseWindowActive()) {
+                for(auto* owner=preview.parentWidget();owner;owner=owner->parentWidget())if(owner->metaObject()->indexOfMethod("focusDataDocumentField(QString,QString)")>=0) {
+                    QVariantMap result;const auto connection=preview.db_.connectionName();
+                    const bool invoked=QMetaObject::invokeMethod(owner,"focusDataDocumentField",Qt::DirectConnection,Q_RETURN_ARG(QVariantMap,result),Q_ARG(QString,requested),Q_ARG(QString,connection));(void)checked();
+                    if(const int error=result.value("error").toInt())throw linaccess::VbaRuntimeError(error,result.value("description").toString().toStdString());
+                    if(invoked&&result.value("handled").toBool()){preview.setProperty("la_explicit_table_context",true);return {};}
+                    break;
+                }
+                throw linaccess::VbaRuntimeError(2046,"GoToControl requires an active native document");
+            }
             auto& target=preview.opened_ && active && !active->closed_ && !active->openCancelled_
                 && active->db_.connectionName()==preview.db_.connectionName() && active->db_.databaseName()==preview.db_.databaseName() ? *active : preview;
             makePreviewFormObject(target)->member("Controls",{linaccess::VbaValue::string(bytes(requested))}).object->member("SetFocus",{});

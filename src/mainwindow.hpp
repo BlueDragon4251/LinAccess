@@ -40,6 +40,7 @@ public:
     Q_INVOKABLE QVariantMap dispatchTableCommand(int command);
     Q_INVOKABLE QVariantMap closeTableDocument(int type,const QString& name,int save);
     Q_INVOKABLE QVariantMap navigateQueryDocument(const QString& name,int action,int offset,const QString& projectConnection);
+    Q_INVOKABLE QVariantMap focusDataDocumentField(const QString& name,const QString& projectConnection);
     Q_INVOKABLE QVariantMap navigateTableDocument(const QString& name,int action,int offset,bool explicitTable,const QString& projectConnection={});
     Q_INVOKABLE QVariantMap findTableRecord(const QVariantMap& request);
     Q_INVOKABLE QVariantMap tableKeyboardContext();

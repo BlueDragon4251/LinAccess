@@ -504,6 +504,8 @@ bool AccessTableModel::setQueryColumnAliases(const QMap<int,QString>& aliases) {
     queryAliases_=aliases;if(columnCount()) emit headerDataChanged(Qt::Horizontal,0,columnCount()-1);return true;
 }
 QVariant AccessTableModel::headerData(int section,Qt::Orientation orientation,int role) const {
+    if(orientation==Qt::Horizontal&&role==Qt::UserRole&&section>=0&&section<columnCount())
+        return queryAliases_.value(section,record().fieldName(section));
     if(orientation==Qt::Horizontal && section>=0 && section<columnCount() && attachmentCounts_.contains(record().fieldName(section).toCaseFolded())) {
         if(role==Qt::DisplayRole) return record().fieldName(section)+" (Anhänge)";
         if(role==Qt::ToolTipRole) return QString("Schreibgeschütztes Anhangsfeld; Dateien über Anhänge zum Datensatz öffnen.");

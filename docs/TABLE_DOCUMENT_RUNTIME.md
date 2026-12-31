@@ -346,3 +346,27 @@ itself to validate and close a text editor.
 Native table range clipboard and bounded pasted-block Undo/Redo now extend the
 older text-only boundaries above; see TYPED_GRID_CLIPBOARD.md. General Access
 undo/redo, range Cut and unrelated pending draft merging remain open.
+
+## Active native data field focus
+
+[Access 2003 GoToControl](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa212412(v=office.11))
+can move to a field on the active datasheet. The bounded native project
+route now selects a field on the already active table or query page,
+through either the standard module DoCmd or an actual VBA form caller.
+Physical table field names and projected query result aliases are kept
+separate from custom display captions. Case-insensitive or bracketed
+field names resolve the exact visible model column; missing, ambiguous
+or physically hidden columns refuse without choosing another target.
+
+The native current record remains the same. A real open cell editor
+uses its normal validation and draft commit path before focus moves,
+but changing a field within that record does not save either the current
+or unrelated dirty records to the database. Project, active-page and
+persistent-model-index checks protect against a record/page change
+while the existing editor is validating. The actual table/query view
+receives focus and scrolls to the selected cell. Tests verify a distinct
+physical field label/caption, two independent pending row drafts including
+one real editor entry, same physical current record, unchanged stored
+rows, a separate VBA caller, read-only query and writable projected query
+aliases, and rejection of their hidden or missing fields. Exact Windows
+Access error precedence for all exceptional contexts remains open.
