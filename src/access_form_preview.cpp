@@ -4154,7 +4154,13 @@ void AccessFormPreview::refreshFormDatasheet() {
 
 void AccessFormPreview::updateFormDatasheetHeaderInteraction() {
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);if(!grid)return;
-    const bool clean=canChangeFormDatasheetPresentation();
+    // loadRecord refreshes the grid while its internal loading/navigation
+    // guard is still held. That transient guard must not leave the header
+    // permanently Fixed once the actual clean record becomes active. The
+    // mouse press and commit still enforce the complete stable-context proof.
+    bool clean=property("la_form_datasheet_active").toBool()&&dataSourceAvailable_&&!closed_&&!closing_&&!openCancelled_&&!dirty_&&
+        !insertionStarted_&&pendingControls_.isEmpty()&&bufferedTextControls_.isEmpty()&&recordFieldEdits_.isEmpty()&&!formRecordsetEditor_;
+    for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())clean=false;
     bool allVisible=true;
     for(const auto& field:layout_.controls)
         if((field.type=="TextBox"||field.type=="CheckBox")&&!field.controlSource.trimmed().isEmpty()&&
@@ -7664,6 +7670,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             const auto pending=grid->property("la_form_pending_gesture").toMap();
             if(!pending.isEmpty())finishFormDatasheetHeaderGesture(grid,pending);
             if(!model||!canChangeFormDatasheetPresentation()){event->accept();return true;}
+            updateFormDatasheetHeaderInteraction();
             const auto serial=grid->property("la_form_header_serial").toULongLong()+1;grid->setProperty("la_form_header_serial",serial);
             const auto names=model->columnNames();const int logical=header->logicalIndexAt(mouse->position().toPoint());
             if(logical<0||logical>=names.size())return QDialog::eventFilter(watched,event);
