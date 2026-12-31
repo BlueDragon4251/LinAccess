@@ -661,6 +661,13 @@ End
         }
         assert(root->member("DefaultView",{}).asNumber()==defaultView&&!imported.hasUnsavedChanges()&&imported.close());disposeStoredFormEvents();
     }
+    {
+        auto source=legacy;source.replace("DefaultView =0","DefaultView =0\nPopUp =NotDefault");
+        AccessFormPreview popup("Synthetic Access 2003 popup form",source,{},db,&window);popup.show();QApplication::processEvents();
+        const auto root=makePreviewFormObject(popup);assert(popup.isPopupDocument()&&root->member("CurrentView",{}).asNumber()==1&&!popup.canSwitchFormView(2));
+        int error=0;try{popup.switchFormView(2);}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==2046&&root->member("CurrentView",{}).asNumber()==1&&popup.close());disposeStoredFormEvents();
+    }
     assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="second"&&sql.value(1).toLongLong()==98765);sql.finish();
     assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,queryName).value("error").toInt()==0);
@@ -884,6 +891,7 @@ End Sub
     }
     open(); form=locate("Owned Native Form"); assert(form);
     auto* edit=window.findChild<QAction*>("native-form-edit"); assert(edit);
+    auto* viewMenu=window.findChild<QMenu*>("native-view-menu");assert(viewMenu&&QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection)&&edit->isEnabled());
     QTimer::singleShot(0,&window,[&] {
         auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()); assert(dialog && dialog->objectName()=="native-form-designer");
         assert(!AccessFormPreview::projectObjectLoaded(db,linaccess::AccessDocumentKind::Form,"Owned Native Form"));

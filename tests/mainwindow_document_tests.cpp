@@ -814,6 +814,7 @@ End Sub
     assert(invalidReport->findChild<QTabWidget*>("access-report-view-tabs")->isTabEnabled(0));
     assert(invalidReport->exportReportPdf(output.filePath("repaired.pdf")));
     auto* edit=window.findChild<QAction*>("native-report-edit"); assert(edit);
+    auto* viewMenu=window.findChild<QMenu*>("native-view-menu");assert(viewMenu&&QMetaObject::invokeMethod(viewMenu,"aboutToShow",Qt::DirectConnection)&&edit->isEnabled());
     QTimer::singleShot(0,&window,[&] {
         auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()); assert(dialog && dialog->objectName()=="native-report-designer");
         assert(!AccessFormPreview::projectObjectLoaded(db,AccessDocumentKind::Report,"Owned Native Report"));
@@ -6943,7 +6944,7 @@ int main(int argc,char** argv) {
             for(int row=0;row<list->count();++row)if(list->item(row)->data(Qt::UserRole).toString()=="LabelWithoutNull"){assert(list->item(row)->text().contains("ohne Nullwerte"));list->setCurrentRow(row);}QTimer::singleShot(0,dialog,[] {auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(box);box->button(QMessageBox::Yes)->click();});dialog->findChild<QPushButton*>("native-index-delete")->click();assert(list->count()==2);
             dialog->reject();
         });
-        auto* editIndexes=window.findChild<QAction*>("native-table-indexes");assert(editIndexes);editIndexes->trigger();
+        auto* editIndexes=window.findChild<QAction*>("native-table-indexes");assert(editIndexes);auto* refreshedMenu=window.findChild<QMenu*>("native-view-menu");assert(refreshedMenu&&QMetaObject::invokeMethod(refreshedMenu,"aboutToShow",Qt::DirectConnection)&&editIndexes->isEnabled());editIndexes->trigger();
         assert(authored.exec("SELECT COUNT(*) FROM authored_defaults") && authored.next() && authored.value(0).toInt()==2);authored.finish();
         phase("index design");
         QTimer::singleShot(0,&window,[&] {
@@ -6998,7 +6999,7 @@ int main(int argc,char** argv) {
             recordRule->clear();recordMessage->clear();saveRecord->click();assert(recordTable->member("ValidationRule",{}).asText().empty());
             phase("record validation");dialog->reject();
         });
-        auto* editFields=window.findChild<QAction*>("native-table-fields-edit");assert(editFields);editFields->trigger();phase("after-field-editor");
+        auto* editFields=window.findChild<QAction*>("native-table-fields-edit");assert(editFields);auto* fieldsMenu=window.findChild<QMenu*>("native-view-menu");assert(fieldsMenu&&QMetaObject::invokeMethod(fieldsMenu,"aboutToShow",Qt::DirectConnection)&&editFields->isEnabled());editFields->trigger();phase("after-field-editor");
         assert(authored.exec("SELECT COUNT(*) FROM authored_defaults WHERE qty=7 AND label='ui value'") && authored.next() && authored.value(0).toInt()==2);authored.finish();
         {linaccess::AccessTableModel model(nullptr,db);model.setTable("authored_defaults");assert(model.select());const int column=model.fieldIndex("qty");assert(column==0 && model.headerData(column,Qt::Horizontal).toString()=="Anzahl Ä" && model.headerData(column,Qt::Horizontal,Qt::ToolTipRole).toString().contains("Technischer Hinweis") && model.record().fieldName(column)=="qty");}
         {
@@ -7036,6 +7037,7 @@ int main(int argc,char** argv) {
         }
         const auto pageBefore=linaccess::datasheet_page_store::read(db,"table","authored_defaults");linaccess::datasheet_page_store::save(db,"table","authored_defaults",pageBefore,linaccess::datasheet_page_store::defaults());
         assert(authored.exec("SELECT value FROM _la_counter32_sequences WHERE table_name='authored_defaults'") && authored.next());const auto beforeRenameCounter=authored.value(0).toInt();authored.finish();
+        {auto* menu=window.findChild<QMenu*>("native-view-menu");auto* command=window.findChild<QAction*>("native-table-rename");assert(menu&&command&&QMetaObject::invokeMethod(menu,"aboutToShow",Qt::DirectConnection)&&command->isEnabled());}
         QTimer::singleShot(0,&window,[] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-table-rename");input->setTextValue("authored_renamed");input->accept();});window.findChild<QAction*>("native-table-rename")->trigger();
         assert(db.tables().contains("authored_renamed") && !db.tables().contains("authored_defaults"));assert(linaccess::datasheet_page_store::read(db,"table","authored_renamed").present && !linaccess::datasheet_page_store::read(db,"table","authored_defaults").present);
         assert(authored.exec("INSERT INTO authored_renamed DEFAULT VALUES"));assert(authored.exec("SELECT COUNT(*),MAX(id) FROM authored_renamed") && authored.next() && authored.value(0).toInt()==3 && authored.value(1).toInt()==beforeRenameCounter+1);authored.finish();
@@ -7076,6 +7078,7 @@ int main(int argc,char** argv) {
     QTimer::singleShot(0,&window,[&] {auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog && dialog->objectName()=="native-query-designer");dialog->findChild<QLineEdit*>("native-query-name")->setText("Owned rename query");dialog->findChild<QPlainTextEdit*>("native-query-sql")->setPlainText("SELECT qty FROM authored_renamed");dialog->findChild<QPushButton*>("native-query-save")->click();});action(window,"+ Abfrage")->trigger();
     {const auto before=linaccess::datasheet_page_store::read(db,"query","Owned rename query");linaccess::datasheet_page_store::save(db,"query","Owned rename query",before,linaccess::datasheet_page_store::defaults());}
     {auto* tree=window.findChild<QTreeWidget*>();bool selected=false;for(auto* item:tree->findItems("Owned rename query",Qt::MatchExactly|Qt::MatchRecursive,0)) if(item->data(0,Qt::UserRole).toString()=="query") {tree->setCurrentItem(item);selected=true;break;}assert(selected);}
+    {auto* menu=window.findChild<QMenu*>("native-view-menu");auto* command=window.findChild<QAction*>("native-query-rename");assert(menu&&command&&QMetaObject::invokeMethod(menu,"aboutToShow",Qt::DirectConnection)&&command->isEnabled());}
     QTimer::singleShot(0,&window,[] {auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input && input->objectName()=="native-query-rename");input->setTextValue("Renamed query Ä");input->accept();});window.findChild<QAction*>("native-query-rename")->trigger();
     {bool owned=false;assert(linaccess::accessQuerySource(db,"Renamed query Ä",nullptr,&owned)=="SELECT qty FROM authored_renamed" && owned);assert(linaccess::datasheet_page_store::read(db,"query","Renamed query Ä").present && !linaccess::datasheet_page_store::read(db,"query","Owned rename query").present);const auto result=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery("SELECT qty FROM [Renamed query Ä]"),{});assert(result.rows.size()==3);}
     {
@@ -7120,7 +7123,9 @@ End Sub
     }
     phase("query document commands");
     {const auto before=linaccess::datasheet_page_store::read(db,"table","renamed_command_table");linaccess::datasheet_page_store::save(db,"table","renamed_command_table",before,linaccess::datasheet_page_store::defaults());auto* tree=window.findChild<QTreeWidget*>();bool selected=false;for(auto* item:tree->findItems("renamed_command_table",Qt::MatchExactly|Qt::MatchRecursive,0)) if(item->data(0,Qt::UserRole).toString()=="table") {tree->setCurrentItem(item);selected=true;break;}assert(selected);}
+    {auto* menu=window.findChild<QMenu*>("native-view-menu");auto* command=window.findChild<QAction*>("native-object-delete");assert(menu&&command&&QMetaObject::invokeMethod(menu,"aboutToShow",Qt::DirectConnection)&&command->isEnabled());}
     QTimer::singleShot(0,&window,[] {auto* question=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(question && question->objectName()=="native-object-delete-confirm");question->done(QMessageBox::No);});window.findChild<QAction*>("native-object-delete")->trigger();assert(db.tables().contains("renamed_command_table"));
+    {auto* menu=window.findChild<QMenu*>("native-view-menu");auto* command=window.findChild<QAction*>("native-object-delete");assert(menu&&command&&QMetaObject::invokeMethod(menu,"aboutToShow",Qt::DirectConnection)&&command->isEnabled());}
     QTimer::singleShot(0,&window,[] {auto* question=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(question && question->objectName()=="native-object-delete-confirm");question->done(QMessageBox::Yes);});window.findChild<QAction*>("native-object-delete")->trigger();assert(!db.tables().contains("renamed_command_table") && !linaccess::datasheet_page_store::read(db,"table","renamed_command_table").present);
     {QSqlQuery unchanged(db);assert(unchanged.exec("SELECT COUNT(*) FROM authored_renamed") && unchanged.next() && unchanged.value(0).toInt()==3);}
     {

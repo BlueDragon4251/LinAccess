@@ -4131,7 +4131,8 @@ bool AccessFormPreview::canSwitchFormView(int view) const {
     if((view!=0&&view!=2)||layout_.kind!=linaccess::AccessDocumentKind::Form||
        (layout_.defaultView!=0&&layout_.defaultView!=2)||!opened_||!isWindow()||isHidden()||isMinimized()||
        closed_||closing_||openCancelled_||loading_||navigating_||recordCommandRunning_||!dataSourceAvailable_||
-       layout_.dataEntry||layout_.timerInterval>0||!layout_.events.isEmpty()||!subforms_.isEmpty()||linkedSubform_||
+       layout_.popup||layout_.dataEntry||layout_.timerInterval>0||!layout_.events.isEmpty()||!subforms_.isEmpty()||linkedSubform_||
+       (QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this)||
        dataTruncated_||formRecordsetEditor_||formRecordsetDeletedOrdinal_||!recordFieldEdits_.isEmpty()||
        dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()) return false;
     const bool datasheet=property("la_form_datasheet_active").toBool();
