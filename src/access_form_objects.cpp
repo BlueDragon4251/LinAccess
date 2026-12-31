@@ -233,6 +233,24 @@ public:
         if (!editor->hasFocus() && !duringUpdate) throw linaccess::VbaRuntimeError(2185,"Text selection requires control focus");
         return editor;
     }
+    QLineEdit* currentSelectionEditor(AccessFormPreview& preview,QWidget* widget,bool duringUpdate=false) const {
+        if(!duringUpdate&&nativeType_=="access.textbox"&&!preview.recordSelected_&&!preview.loading_&&!preview.navigating_&&
+           !preview.closed_&&!preview.closing_&&!preview.openCancelled_) {
+            auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+            auto* grid=focusedNativeFormDatasheet(preview,editor);
+            if(grid&&editor&&grid->viewport()->isAncestorOf(editor)&&grid->model()) {
+                const auto cell=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+                const int row=preview.currentRecordIndex_==0?static_cast<int>(preview.recordRows_.size()):preview.currentRecordIndex_-1;
+                if(cell.isValid()&&cell.model()==grid->model()&&cell==grid->currentIndex()&&cell.row()==row&&
+                   grid->model()->headerData(cell.column(),Qt::Horizontal,Qt::UserRole).toString().compare(name_,Qt::CaseInsensitive)==0)
+                    return editor;
+            }
+        }
+        // Form View and the real selected ComboBox keep their original
+        // text editor. During form control validation, keep the bound
+        // control's established Text path even after the delegate commit.
+        return selectionEditor(widget,duringUpdate);
+    }
     PreviewControlObject(AccessFormPreview& preview,QString name) : PreviewObjectBase(preview),name_(std::move(name)) {
         for(const auto& control:preview.layout_.controls) if(control.name.compare(name_,Qt::CaseInsensitive)==0) {
             nativeType_="access."+(control.type=="Tab" ? QString("tabcontrol") : control.type.toCaseFolded()).toStdString(); break;
@@ -532,13 +550,16 @@ public:
         if (key=="text") {
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected Text arguments");
             const bool applyingZoom=widget->property("la_native_zoom_applying").toBool() && !QApplication::focusWidget() && !QApplication::activeModalWidget();
-            return linaccess::VbaValue::string(bytes(selectionEditor(widget,preview.updatingControl_.compare(name_,Qt::CaseInsensitive)==0 || applyingZoom)->text()));
+            return linaccess::VbaValue::string(bytes(currentSelectionEditor(preview,widget,preview.updatingControl_.compare(name_,Qt::CaseInsensitive)==0 || applyingZoom)->text()));
         }
         if (key=="selstart" || key=="sellength" || key=="seltext") {
             if (!args.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected selection property arguments");
-            auto* editor=selectionEditor(widget);
-            if (key=="selstart") return linaccess::VbaValue::numeric(editor->hasSelectedText() ? editor->selectionStart() : editor->cursorPosition());
-            if (key=="sellength") return linaccess::VbaValue::numeric(editor->selectedText().size());
+            auto* editor=currentSelectionEditor(preview,widget);
+            if(key=="selstart"||key=="sellength") {
+                const auto number=key=="selstart"?(editor->hasSelectedText()?editor->selectionStart():editor->cursorPosition()):editor->selectedText().size();
+                if(number>32767)throw linaccess::VbaRuntimeError(6,"Text selection Integer overflow");
+                return linaccess::VbaValue::integer(static_cast<std::int16_t>(number));
+            }
             return editor->hasSelectedText() ? linaccess::VbaValue::string(bytes(editor->selectedText())) : linaccess::VbaValue{};
         }
         if (key=="column" || key=="spalte") return preview.controlColumnValue(name_,args);
@@ -1100,7 +1121,8 @@ public:
         if (key=="oldvalue") throw linaccess::VbaRuntimeError(383,"OldValue is read-only");
         if (key=="text") {
             preview.ensureWritableControl(bytes(name_));
-            auto* editor=selectionEditor(widget,preview.updatingControl_.compare(name_,Qt::CaseInsensitive)==0);
+            auto* editor=currentSelectionEditor(preview,widget,preview.updatingControl_.compare(name_,Qt::CaseInsensitive)==0);
+            if(editor->property("la_form_datasheet_cell_index").isValid())throw linaccess::VbaRuntimeError(3251,"VBA Text assignment to a transient datasheet editor is unsupported");
             if (editor->isReadOnly()) throw linaccess::VbaRuntimeError(2046,"Editor is read-only");
             const auto scalar=linaccess::scalarVbaValue(value);
             if (scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null Text assignment");
@@ -1112,7 +1134,8 @@ public:
         }
         if (key=="selstart" || key=="sellength" || key=="seltext") {
             if (key=="seltext") preview.ensureWritableControl(bytes(name_));
-            auto* editor=selectionEditor(widget,preview.updatingControl_.compare(name_,Qt::CaseInsensitive)==0);
+            auto* editor=currentSelectionEditor(preview,widget,preview.updatingControl_.compare(name_,Qt::CaseInsensitive)==0);
+            if(key=="seltext"&&editor->property("la_form_datasheet_cell_index").isValid())throw linaccess::VbaRuntimeError(3251,"VBA SelText assignment to a transient datasheet editor is unsupported");
             if (value.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null selection property");
             if (key=="seltext") {
                 preview.ensureWritableControl(bytes(name_));

@@ -293,6 +293,17 @@ private:
 class FormDatasheetDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
+    QWidget* createEditor(QWidget* parent,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
+        auto* editor=QStyledItemDelegate::createEditor(parent,option,index);
+        if(auto* line=qobject_cast<QLineEdit*>(editor)) {
+            // The default Qt string editor silently cuts text at 32767
+            // UTF-16 units before setEditorData. Match the bound form
+            // TextBox's capacity; physical field validation stays authoritative.
+            line->setMaxLength(std::numeric_limits<int>::max());
+            line->setProperty("la_form_datasheet_cell_index",QVariant::fromValue(QPersistentModelIndex(index)));
+        }
+        return editor;
+    }
     QRect checkboxIndicator(const QTableView& grid,const QModelIndex& index) const {
         if(!index.isValid()||!index.data(Qt::CheckStateRole).isValid())return {};
         QStyleOptionViewItem option;option.initFrom(&grid);option.rect=grid.visualRect(index);option.widget=&grid;

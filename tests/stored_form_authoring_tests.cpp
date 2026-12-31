@@ -691,6 +691,69 @@ void testDatasheetSelectionProperties(QSqlDatabase db) {
     assert(q.exec("DROP TABLE native_sheet_rectangle_rows"));q.finish();
 }
 
+void testLongNativeFormDatasheetEditor(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_sheet_long_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Memo TEXT, Note TEXT)"));
+    const QString original=QString("start-\r\n")+QString(40000,'x')+QString::fromUtf8("ö😀\n-tail");
+    assert(q.prepare("INSERT INTO native_sheet_long_rows VALUES(1,?,'first')"));q.addBindValue(original);assert(q.exec());q.finish();
+    assert(q.exec("INSERT INTO native_sheet_long_rows VALUES(2,'other memo','second')"));q.finish();
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const QString name="Native long datasheet editor";
+    const QJsonObject def{{"table","native_sheet_long_rows"},{"fields",QJsonArray{"ID","Memo","Note"}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),memo=root->objectMember("Memo",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        const auto column=[&](QString field){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()==field)return i;return -1;};
+        assert(column("Memo")>=0&&column("Note")>=0);
+        const auto cell=grid->model()->index(0,column("Memo"));assert(cell.data(Qt::EditRole).toString()==original);
+        grid->setFocus();grid->setCurrentIndex(cell);QApplication::processEvents();
+        grid->edit(cell);QApplication::processEvents();
+        auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+        // Focused native editor must load the complete value before any edit.
+        assert(editor->text()==original&&editor->maxLength()>=original.size());
+        auto screen=makePreviewApplicationObject(form)->member("Screen",{}).object;
+        auto active=screen->member("ActiveControl",{}).object;
+        assert(active->member("Name",{}).asText()=="Memo"&&memo->member("Text",{}).asText()==original.toStdString());
+        memo->assign("SelStart",VbaValue::integer(8));memo->assign("SelLength",VbaValue::integer(3));
+        assert(editor->selectedText()=="xxx"&&memo->member("SelText",{}).asText()=="xxx");
+        assert(memo->member("SelStart",{}).asNumber()==8&&memo->member("SelLength",{}).asNumber()==3);
+        assert(memo->member("SelStart",{}).numericType==VbaValue::NumericType::Integer&&memo->member("SelLength",{}).numericType==VbaValue::NumericType::Integer);
+        memo->assign("SelStart",VbaValue::integer(1));assert(memo->member("SelLength",{}).asNumber()==0&&memo->member("SelText",{}).kind==VbaValue::Kind::Null);
+        int error=0;try{root->objectMember("Note",{}).object->member("SelStart",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==2185);
+        editor->setCursorPosition(editor->text().size());error=0;try{memo->member("SelStart",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==6);
+        editor->selectAll();error=0;try{memo->member("SelLength",{});}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==6&&memo->member("SelText",{}).asText()==original.toStdString());
+        assert(!form.hasUnsavedChanges()&&memo->member("Value",{}).asText()==original.toStdString());
+        for(const auto* property:{"Text","SelText"}){error=0;try{memo->assign(property,VbaValue::string("not committed"));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251&&editor->text()==original);}
+        QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();
+        assert(memo->member("Value",{}).asText()==original.toStdString()&&!form.hasUnsavedChanges());
+        assert(q.exec("SELECT Memo FROM native_sheet_long_rows WHERE ID=1")&&q.next()&&q.value(0).toString()==original);q.finish();
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,column("Memo")));grid->edit(grid->currentIndex());QApplication::processEvents();
+        editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor)&&editor->text()==original);
+        editor->setCursorPosition(editor->text().size());QTest::keyClicks(editor,"Z");assert(editor->text()==original+"Z");
+        assert(memo->member("Text",{}).asText()==(original+"Z").toStdString()&&memo->member("Value",{}).asText()==original.toStdString());
+        QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
+        assert(form.hasUnsavedChanges()&&memo->member("Value",{}).asText()==(original+"Z").toStdString());
+        assert(q.exec("SELECT Memo FROM native_sheet_long_rows WHERE ID=1")&&q.next()&&q.value(0).toString()==original);q.finish();
+        root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();
+        assert(!form.hasUnsavedChanges()&&q.exec("SELECT Memo,Note FROM native_sheet_long_rows ORDER BY ID")&&q.next()&&q.value(0).toString()==original+"Z"&&q.value(1).toString()=="first"&&q.next()&&q.value(0).toString()=="other memo"&&q.value(1).toString()=="second"&&!q.next());q.finish();
+        assert(form.close());
+    }
+    {
+        AccessFormPreview reopened(stored->name,stored->layout,stored->code,db);reopened.show();reopened.resize(1000,700);QApplication::setActiveWindow(&reopened);QApplication::processEvents();
+        auto* grid=reopened.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        int col=-1;for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()=="Memo")col=i;
+        assert(col>=0&&grid->model()->index(0,col).data(Qt::EditRole).toString()==original+"Z");
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,col));grid->edit(grid->currentIndex());QApplication::processEvents();
+        auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor)&&editor->text()==original+"Z");
+        QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(!reopened.hasUnsavedChanges()&&reopened.close());
+        assert(q.exec("SELECT Memo,Note FROM native_sheet_long_rows ORDER BY ID")&&q.next()&&q.value(0).toString()==original+"Z"&&q.value(1).toString()=="first"&&q.next()&&q.value(0).toString()=="other memo"&&q.value(1).toString()=="second"&&!q.next());q.finish();
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native long datasheet editor'"));assert(q.exec("DROP TABLE native_sheet_long_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -1893,6 +1956,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testDatasheetLookupKeyboard(db);
     testDatasheetControlFocus(db);
     testDatasheetSelectionProperties(db);
+    testLongNativeFormDatasheetEditor(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

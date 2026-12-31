@@ -1104,3 +1104,38 @@ selection setters or multiple-record selection on a form datasheet.
 The older normal Form View record-selector behavior is unchanged.
 See [native table/query selection properties](TABLE_DOCUMENT_RUNTIME.md#active-native-tablequery-selection-properties)
 for the Access 2003 property references and remaining limitations.
+
+
+### Lossless long Memo cell editing and VBA text selection
+
+The native form datasheet previously inherited the default Qt string
+editor's 32,767 UTF-16-unit limit. A real editor truncated a synthetic
+40,014-unit bound Memo value at opening even though the model held the
+whole value. The actual delegate now sets the same input capacity as
+the bound normal Form View TextBox before editor data is assigned.
+Native physical field validation still determines whether a value may
+be stored; this is not unlimited Access Memo storage parity.
+
+A live transient text editor is tagged with its persistent model cell.
+The bound original control's Text, SelStart, SelLength and SelText read
+the actual focused editor only when its record and field identity match.
+SelStart and SelLength also change the actual editor's selection, without
+changing the form record. The archived Access 2003
+[SelStart](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196578(v=office.11)),
+[SelLength](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196577(v=office.11))
+and [SelText](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196579(v=office.11))
+contract uses Integer positions/lengths and Null selected text when empty.
+Overflow of a selected position/length beyond Integer is refused; the
+full Memo value remains intact. Text/SelText writes into the transient
+datasheet editor (not ordinary Form View or the actual ComboBox) remain
+unsupported until immediate bound edit/event behavior is established.
+Normal form and ComboBox text paths stay intact.
+
+The real synthetic native form cell test covers a 40,017-unit value
+including CRLF, LF and Unicode, cancellation, append in the actual
+editor, ordinary control and record commit, close/reopen without edits,
+and physical verification of the full text and unchanged neighboring
+record. The separately tested actual native table and editable reordered
+query already preserve long Memo through their existing delegate,
+including cancellation, commit, save and reopen. Those paths had no
+reproduced truncation defect and receive regression coverage only.

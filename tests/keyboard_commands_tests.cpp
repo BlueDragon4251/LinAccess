@@ -425,6 +425,7 @@ End Sub
     std::vector<VbaValue> none; assert(form.executeProcedure("ReplaceSelection",none).status==linaccess::VbaExecutionStatus::Completed);
     assert(line->text()=="abXYef" && editor->member("SelStart",{}).asNumber()==4);
     assert(editor->member("SelLength",{}).asNumber()==0 && editor->member("SelText",{}).kind==VbaValue::Kind::Null);
+    assert(editor->member("SelStart",{}).numericType==VbaValue::NumericType::Integer&&editor->member("SelLength",{}).numericType==VbaValue::NumericType::Integer);
     root->assign("Dirty",VbaValue::logical(false));
     assert(sql.exec("SELECT value FROM records") && sql.next() && sql.value(0).toString()=="abXYef"); sql.finish();
     assert(sql.exec("SELECT COUNT(*) FROM trace") && sql.next() && sql.value(0).toInt()==1); sql.finish();

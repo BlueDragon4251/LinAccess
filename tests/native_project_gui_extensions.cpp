@@ -852,11 +852,60 @@ End Sub
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='SheetRectangleWriteQuery'"));sql.finish();
 }
 
+void testLongNativeTableAndQueryEditors(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);auto database=makeDaoDatabase(db),definition=database->member("CreateTableDef",{VbaValue::string("native_long_memo_rows")}).object;
+    const auto fields=definition->member("Fields",{}).object;
+    fields->member("Append",{definition->member("CreateField",{VbaValue::string("id"),VbaValue::integer(4)})});
+    fields->member("Append",{definition->member("CreateField",{VbaValue::string("memo"),VbaValue::integer(12)})});
+    for(const auto* name:{"label","hidden"})fields->member("Append",{definition->member("CreateField",{VbaValue::string(name),VbaValue::integer(10),VbaValue::integer(100)})});
+    auto primary=definition->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;primary->assign("Primary",VbaValue::logical(true));
+    primary->member("Fields",{}).object->member("Append",{primary->member("CreateField",{VbaValue::string("id")})});definition->member("Indexes",{}).object->member("Append",{VbaValue::reference(primary)});
+    database->member("TableDefs",{}).object->member("Append",{VbaValue::reference(definition)});
+    const QString original=QString("head\r\n")+QString(40000,'x')+QString::fromUtf8("ö😀\nend");
+    assert(sql.prepare("INSERT INTO native_long_memo_rows VALUES(1,?,'first','secret')"));sql.addBindValue(original);assert(sql.exec());sql.finish();
+    assert(sql.exec("INSERT INTO native_long_memo_rows VALUES(2,'other memo','second','kept')"));sql.finish();
+    sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('query',?,?)");sql.addBindValue("NativeLongMemoProjection");
+    sql.addBindValue(QJsonDocument(QJsonObject{{"sql","SELECT memo AS [Long memo], id, label FROM native_long_memo_rows ORDER BY id"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
+    NativeStandardModuleHost host(&window,db,[] {});auto commands=host.applicationObject()->member("DoCmd",{}).object;auto* tabs=window.findChild<QTabWidget*>();assert(tabs);
+    const auto exact=[&](const QString& wanted){
+        assert(sql.exec("SELECT id,memo,label,hidden FROM native_long_memo_rows ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()==wanted&&sql.value(2).toString()=="first"&&sql.value(3).toString()=="secret"&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="other memo"&&sql.value(2).toString()=="second"&&sql.value(3).toString()=="kept"&&!sql.next());sql.finish();
+    };
+    const auto exercise=[&](AccessTableView& grid,const QString& wanted,const QString& suffix) {
+        auto* model=qobject_cast<AccessTableModel*>(grid.model());assert(model&&model->rowCount()==2);
+        int row=-1;for(int i=0;i<model->rowCount();++i)if(model->record(i).value("id").toInt()==1)row=i;
+        const int col=model->fieldIndex("memo");assert(row>=0&&col>=0&&!grid.isColumnHidden(col));const QPersistentModelIndex cell(model->index(row,col));
+        const auto open=[&]{
+            QApplication::setActiveWindow(&window);grid.setCurrentIndex(cell);grid.setFocus();QApplication::processEvents();grid.edit(cell);QApplication::processEvents();
+            auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid.isAncestorOf(editor)&&editor->text()==wanted&&editor->maxLength()>=wanted.size());return editor;
+        };
+        auto* editor=open();editor->setCursorPosition(editor->text().size());QTest::keyClicks(editor,"cancel");assert(editor->text()==wanted+"cancel");
+        QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();assert(!model->isDirty());exact(wanted);
+        editor=open();assert(grid.finishEditing()&&!model->isDirty());exact(wanted);
+        if(suffix.isEmpty())return;
+        editor=open();editor->setCursorPosition(editor->text().size());QTest::keyClicks(editor,suffix);assert(editor->text()==wanted+suffix);
+        assert(grid.finishEditing()&&model->isDirty()&&model->record(row).value("memo").toString()==wanted+suffix);exact(wanted);
+        grid.setFocus();commands->member("RunCommand",{VbaValue::integer(97)});assert(!model->isDirty());exact(wanted+suffix);
+    };
+    for(const auto& step:QVector<QPair<bool,QString>>{{false,"T"},{false,{}},{true,"Q"},{true,{}}}) {
+        if(step.first)commands->member("OpenQuery",{VbaValue::string("NativeLongMemoProjection"),VbaValue::integer(0),VbaValue::integer(1)});
+        else commands->member("OpenTable",{VbaValue::string("native_long_memo_rows")});
+        auto* grid=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>());assert(grid);
+        if(step.first){auto* model=qobject_cast<AccessTableModel*>(grid->model());assert(model&&grid->isColumnHidden(model->fieldIndex("hidden"))&&model->headerData(model->fieldIndex("memo"),Qt::Horizontal).toString()=="Long memo");}
+        QString wanted=original;if(step.first||step.second.isEmpty())wanted+="T";if(step.first&&step.second.isEmpty())wanted+="Q";
+        exercise(*grid,wanted,step.second);
+        commands->member("Close",{VbaValue::integer(step.first?1:0),VbaValue::string(step.first?"NativeLongMemoProjection":"native_long_memo_rows"),VbaValue::integer(2)});
+    }
+    exact(original+"TQ");assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='NativeLongMemoProjection'"));sql.finish();
+}
+
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
     testActiveNativeDataSheetSelection(window,db);
     testNativeDataSheetRectangleWrites(window,db);
+    testLongNativeTableAndQueryEditors(window,db);
     testNativeRepaintObject(window,db);
     testNativeSetValueDoubleEvaluation(window,db);
     testNativeFormRecordFields(window,db);
