@@ -644,7 +644,11 @@ int columnIndex(QString source,const QStringList& columns);
 std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,
     const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms) {
-    if(layout.kind!=linaccess::AccessDocumentKind::Form||layout.defaultView!=2||layout.allowEdits||layout.allowAdditions||layout.allowDeletions||
+    // Access Snapshot is inherently read-only, even when the form's
+    // individual Allow* properties remain True. Do not equate lack of a
+    // native writable-query adapter with an Access Snapshot.
+    const bool readOnly=layout.recordsetType==2||(!layout.allowEdits&&!layout.allowAdditions&&!layout.allowDeletions);
+    if(layout.kind!=linaccess::AccessDocumentKind::Form||layout.defaultView!=2||!readOnly||
        layout.dataEntry||layout.timerInterval>0||!layout.events.isEmpty()||hasSubforms||
        (layout.datasheetGridlinesBehavior&&*layout.datasheetGridlinesBehavior!=0&&*layout.datasheetGridlinesBehavior!=3)) return {};
     struct Ordered {int order,index;bool hidden;FormDatasheetModel::Column column;};

@@ -155,3 +155,16 @@ unsaved draft. CurrentView reports that actual presentation. This is
 a bounded native fallback, not a claim that Access switches views on
 these assignments. The original source's previous policy transitions
 remain callable rather than introducing a new VBA refusal.
+
+## Snapshot source policy
+
+An explicitly saved or runtime-selected RecordsetType=Snapshot (2)
+makes the form source read-only independently of its AllowEdits,
+AllowAdditions and AllowDeletions values. The same checked native
+datasheet presentation can therefore be used with those properties
+still enabled. Returning to a Dynaset uses the existing form-layout
+fallback if editing would be possible; the source itself is reloaded
+through the existing runtime RecordsetType path. This does not equate
+an unsupported native writable query with an Access Snapshot.
+
+[Access 2003 RecordsetType](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173230(v=office.11)).

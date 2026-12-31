@@ -779,6 +779,27 @@ End
     auto* boundedSelector=limited.findChild<QComboBox*>("access-record-selector");
     assert(boundedSelector&&boundedSelector->count()==10001&&makePreviewFormObject(limited)->member("CurrentView",{}).asNumber()==1);
     assert(limited.close());
+    // RecordsetType Snapshot is read-only regardless of the three saved
+    // Allow* values. Changing the actual recordset type is independent of
+    // its opening view, and unsupported editable datasheets fall back.
+    auto snapshot=source;for(const QByteArray flag:{"AllowEdits =NotDefault\n","AllowAdditions =NotDefault\n","AllowDeletions =NotDefault\n"})
+        snapshot.replace(flag,"");
+    snapshot.replace("DefaultView =2\n","DefaultView =2\nRecordsetType =2\n");
+    AccessFormPreview frozen("Snapshot datasheet",snapshot,{},db);
+    frozen.show();QApplication::processEvents();auto frozenRoot=makePreviewFormObject(frozen);
+    auto* frozenGrid=frozen.findChild<QTableView*>("access-form-datasheet");
+    assert(frozenGrid&&frozenGrid->isVisible()&&frozenGrid->model()->rowCount()==2&&frozenRoot->member("CurrentView",{}).asNumber()==2);
+    assert(frozenRoot->member("RecordsetType",{}).asNumber()==2&&frozenRoot->member("AllowEdits",{}).truthy()&&
+           frozenRoot->member("AllowAdditions",{}).truthy()&&frozenRoot->member("AllowDeletions",{}).truthy());
+    assert(!(frozenGrid->model()->flags(frozenGrid->model()->index(0,0))&Qt::ItemIsEditable));
+    frozenRoot->assign("AllowEdits",VbaValue::logical(false));frozenRoot->assign("AllowEdits",VbaValue::logical(true));
+    assert(frozenGrid->isVisible()&&frozenRoot->member("CurrentView",{}).asNumber()==2);
+    frozenRoot->assign("RecordsetType",VbaValue::integer(0));
+    assert(frozenGrid->isHidden()&&frozenRoot->member("CurrentView",{}).asNumber()==1&&frozenRoot->member("RecordsetType",{}).asNumber()==0);
+    frozenRoot->assign("RecordsetType",VbaValue::integer(2));
+    assert(frozenGrid->isVisible()&&frozenRoot->member("CurrentView",{}).asNumber()==2&&frozenGrid->model()->rowCount()==2&&!frozen.hasUnsavedChanges());
+    assert(frozen.close());
+
 
 }
 
