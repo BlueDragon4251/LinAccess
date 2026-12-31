@@ -486,6 +486,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     else if(!table.isEmpty() && !writableTable) lines<<"    AllowAdditions =0"<<"    AllowEdits =0"<<"    AllowDeletions =0";
     if(queryUpdates) lines<<"    LinAccessQueryUpdateOnly =1";
     if(fullQueryWrites) lines<<"    LinAccessQueryFullWrites =1";
+    if(options.defaultView==2)lines<<"    LinAccessAuthoredDatasheet =1";
     for(const auto* event:{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnUndo","OnDblClick","OnError","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"}) {
         const QString property=QString::fromLatin1(event);
         auto procedure=property.startsWith("On") ? property.mid(2) : property;
@@ -503,9 +504,11 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     for(int index=0;index<names.size();++index) {
         const auto& field=names[index]; const auto eventPrefix=nativeFormEventPrefix(field);
         const auto& rectangle=geometry[index]; const int top=rectangle[1];
-        lines<<"        Begin Label"<<"            Name = "+quoted(unique("LinAccessLabel"))
-             <<"            Caption = "+quoted(captions.value(field).toString(field))
-             <<"            Left = "+QString::number(qMax(0,rectangle[0]-1920))<<"            Top = "+QString::number(top)<<"            Width = 1800"<<"            Height = 300"<<"        End";
+        const bool datasheet=options.defaultView==2;
+        const QStringList labelLines{"        Begin Label","            Name = "+quoted(unique("LinAccessLabel")),
+            "            Caption = "+quoted(captions.value(field).toString(field)),
+            "            Left = "+QString::number(qMax(0,rectangle[0]-1920)),"            Top = "+QString::number(top),"            Width = 1800","            Height = 300","        End"};
+        if(!datasheet)lines+=labelLines;
         auto binding=field;
         if(binding.startsWith('=') || (binding.startsWith('[') && binding.endsWith(']')) || binding.trimmed()!=binding) {
             binding.replace(']',"]]");binding='['+binding+']';
@@ -514,6 +517,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         lines<<(lookup.isEmpty()?QString("        Begin TextBox"):QString("        Begin ComboBox"))<<"            Name = "+quoted(field)<<"            ControlSource = "+quoted(binding)
              <<"            EventProcPrefix = "+quoted(eventPrefix)<<"            Left = "+QString::number(rectangle[0])<<"            Top = "+QString::number(top)
              <<"            Width = "+QString::number(rectangle[2])<<"            Height = "+QString::number(rectangle[3])<<"            TabIndex = "+QString::number(index);
+        if(datasheet)lines<<"            ColumnOrder ="+QString::number(index+1)<<"            ColumnWidth ="+QString::number(rectangle[2]);
         if(!lookup.isEmpty()) {
             lines<<"            RowSourceType = "+quoted(lookup.value("rowsourcetype").toString())
                  <<"            RowSource = "+quoted(lookup.value("rowsource").toString())
@@ -546,6 +550,9 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
             if(bindings.contains(property)) {if(!bindings.value(property).isEmpty()) lines<<"            "+property+" = "+quoted(bindings.value(property));}
             else if(procedures.contains((eventPrefix+"_"+procedure).toCaseFolded())) lines<<"            "+property+" = \"[Event Procedure]\"";
         }
+        // The generated label is attached to the bound control for the
+        // datasheet column caption; its Form View geometry stays intact.
+        if(datasheet)for(const auto& labelLine:labelLines)lines<<"    "+labelLine;
         lines<<"        End";
     }
     lines.append(extra.lines);

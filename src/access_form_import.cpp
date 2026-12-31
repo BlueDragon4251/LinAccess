@@ -581,6 +581,10 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 if(value!="1") throw std::runtime_error("Invalid native unfiltered query option");
                 form.nativeQueryFullWrites=true;
             }
+            else if(key=="LinAccessAuthoredDatasheet" && current.type=="Form") {
+                if(value!="1")throw std::runtime_error("Invalid native datasheet marker");
+                form.nativeAuthoredDatasheet=true;
+            }
             else if(current.type=="Form" && (key=="DefaultView"||key=="ViewsAllowed")) {
                 bool valid=false;const auto number=value.toInt(&valid);
                 if(!valid || number<0 || number>(key=="DefaultView"?4:2))

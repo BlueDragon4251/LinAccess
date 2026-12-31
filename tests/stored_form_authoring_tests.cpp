@@ -471,8 +471,61 @@ void exerciseAuthoredCalendarDefaults(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("DROP TABLE native_default_dates"));sql.finish();
 }
 
+void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE native_sheet_author(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Amount CURRENCY_TICKS)"));
+    assert(sql.exec("INSERT INTO native_sheet_author(Note,Amount) VALUES('before',123456)"));sql.finish();
+    QAction* create=nullptr;for(auto* action:window.findChild<QToolBar*>()->actions())if(action->text()=="+ Formular")create=action;assert(create);
+    const auto name=QString("Native authored datasheet");
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText(name);
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("native_sheet_author");
+        auto* fields=designer->findChild<QListWidget*>("native-form-fields");assert(fields&&fields->count()==3);
+        for(int i=0;i<fields->count();++i)if(fields->item(i)->data(Qt::UserRole).toString()=="Note")fields->item(i)->setText("Custom note");
+        QTimer::singleShot(0,designer,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-options-dialog");
+            auto* opening=dialog->findChild<QComboBox*>("native-form-option-default-view");assert(opening&&opening->currentData().toInt()==0);
+            opening->setCurrentIndex(opening->findData(2));
+            auto* buttons=dialog->findChild<QDialogButtonBox*>("native-form-options-buttons");
+            buttons->button(QDialogButtonBox::RestoreDefaults)->click();assert(opening->currentData().toInt()==0);
+            opening->setCurrentIndex(opening->findData(2));
+            buttons->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-options")->click();
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });create->trigger();
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next());
+    const auto definition=QJsonDocument::fromJson(sql.value(0).toByteArray()).object();sql.finish();
+    const auto options=nativeFormOptions(definition.value("form_options"),true);assert(options.defaultView==2&&options.edits&&options.additions&&options.deletions&&options.definition().value("version").toInt()==9);
+    auto malformed=options.definition();malformed.insert("default_view",3);
+    int error=0;try{(void)nativeFormOptions(malformed,true);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==5);
+    const auto read=[&]{assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=1")&&sql.next());const auto result=qMakePair(sql.value(0).toString(),sql.value(1).toLongLong());sql.finish();return result;};
+    const auto check=[&](const QString& savedName,QString editValue,bool query){
+        const auto stored=loadNativeStoredForm(db,savedName);assert(stored);const auto layout=parseAccessFormLayout(QString::fromUtf8(stored->layout));
+        assert(layout.defaultView==2&&layout.nativeAuthoredDatasheet&&layout.nativeQueryFullWrites==query);
+        QPointer<AccessFormPreview> form=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db);assert(form&&form->hasDataSource());
+        auto root=makePreviewFormObject(*form);auto* grid=form->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+        auto* model=grid->model();assert(model->columnCount()==3&&model->rowCount()==2&&model->headerData(1,Qt::Horizontal).toString()=="Custom note");
+        assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable)&&(model->flags(model->index(0,1))&Qt::ItemIsEditable)&&(model->flags(model->index(0,2))&Qt::ItemIsEditable));
+        const auto initial=read();grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();
+        assert(model->setData(model->index(0,1),editValue,Qt::EditRole)&&form->hasUnsavedChanges()&&read()==initial);
+        QTest::mouseClick(form->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);QApplication::processEvents();
+        assert(!form->hasUnsavedChanges()&&read()==qMakePair(editValue,123456LL)&&form->close());disposeStoredFormEvents();
+    };
+    check(name,"direct",false);
+    auto qdefinition=definition;qdefinition.insert("table","SELECT ID,Note,Amount FROM native_sheet_author");
+    const auto queryName=QString("Native authored query datasheet");
+    sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('form',?,?)");sql.addBindValue(queryName);sql.addBindValue(QString::fromUtf8(QJsonDocument(qdefinition).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    check(queryName,"query",true);check(queryName,"reopened",true);
+    assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(2,queryName).value("error").toInt()==0);
+    assert(sql.exec("DROP TABLE native_sheet_author"));sql.finish();
+}
+
 }
 void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
+    exerciseAuthoredDatasheet(window,db);
     exerciseFormResize(db);
     exerciseAuthoredKeysAndDeletion(window,db);
     exerciseAuthoredCalendarDefaults(window,db);

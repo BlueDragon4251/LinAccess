@@ -160,6 +160,7 @@ struct AccessFormLayout {
     std::optional<int> datasheetGridlinesBehavior;
     std::optional<qint32> datasheetGridlinesColor;
     bool nativeQueryUpdateOnly{},nativeQueryFullWrites{};
+    bool nativeAuthoredDatasheet{};
     bool allowEdits{true};
     bool allowFilters{true};
     bool allowDeletions{true};

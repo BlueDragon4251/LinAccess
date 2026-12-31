@@ -15,17 +15,20 @@ struct NativeFormOptions {
     bool controlBox{true},closeButton{true};
     int minMaxButtons{3};
     bool allowFilters{true};
+    int defaultView{};
     QJsonObject definition() const {
-        const bool customWindow=!controlBox||!closeButton||minMaxButtons!=3||!allowFilters;
+        const bool datasheet=defaultView==2;
+        const bool customWindow=!controlBox||!closeButton||minMaxButtons!=3||!allowFilters||datasheet;
         const bool customChrome=!navigationButtons||scrollBars!=3||!recordSelectors||autoCenter||customWindow;
-        QJsonObject result{{"version",!allowFilters?8:customWindow?7:autoCenter?6:!recordSelectors?5:customChrome?4:recordsetType==0?2:3},{"allow_edits",edits},{"allow_additions",additions},
+        QJsonObject result{{"version",datasheet?9:!allowFilters?8:customWindow?7:autoCenter?6:!recordSelectors?5:customChrome?4:recordsetType==0?2:3},{"allow_edits",edits},{"allow_additions",additions},
                 {"allow_deletions",deletions},{"data_entry",dataEntry},{"key_preview",keyPreview},{"cycle",cycle}};
         if(recordsetType!=0||customChrome) result.insert("recordset_type",recordsetType);
         if(customChrome) {result.insert("navigation_buttons",navigationButtons);result.insert("scroll_bars",scrollBars);}
         if(!recordSelectors||autoCenter||customWindow)result.insert("record_selectors",recordSelectors);
         if(autoCenter||customWindow)result.insert("auto_center",autoCenter);
         if(customWindow) {result.insert("control_box",controlBox);result.insert("close_button",closeButton);result.insert("min_max_buttons",minMaxButtons);}
-        if(!allowFilters)result.insert("allow_filters",false);
+        if(!allowFilters||datasheet)result.insert("allow_filters",allowFilters);
+        if(datasheet)result.insert("default_view",2);
         return result;
     }
 };
@@ -33,9 +36,9 @@ inline NativeFormOptions nativeFormOptions(const QJsonValue& value,bool writable
     if(value.isUndefined()) return {writableTable,writableTable,writableTable,false};
     const auto body=value.toObject();
     const bool old=body.value("version")==QJsonValue(1), current=body.value("version")==QJsonValue(2), snapshot=body.value("version")==QJsonValue(3),
-        filterPolicy=body.value("version")==QJsonValue(8),window=body.value("version")==QJsonValue(7)||filterPolicy,center=body.value("version")==QJsonValue(6)||window,marker=body.value("version")==QJsonValue(5)||center,chrome=body.value("version")==QJsonValue(4)||marker;
+        datasheet=body.value("version")==QJsonValue(9),filterPolicy=body.value("version")==QJsonValue(8),window=body.value("version")==QJsonValue(7)||filterPolicy||datasheet,center=body.value("version")==QJsonValue(6)||window,marker=body.value("version")==QJsonValue(5)||center,chrome=body.value("version")==QJsonValue(4)||marker;
     const auto scroll=body.value("scroll_bars"),minMax=body.value("min_max_buttons");
-    if(!value.isObject() || (!old && !current && !snapshot && !chrome) || body.size()!=(old?5:filterPolicy?16:window?15:center?12:marker?11:chrome?10:snapshot?8:7)
+    if(!value.isObject() || (!old && !current && !snapshot && !chrome) || body.size()!=(old?5:datasheet?17:filterPolicy?16:window?15:center?12:marker?11:chrome?10:snapshot?8:7)
         || !body.value("allow_edits").isBool() || !body.value("allow_additions").isBool()
         || !body.value("allow_deletions").isBool() || !body.value("data_entry").isBool()
         || (!old && (!body.value("key_preview").isBool() || (body.value("cycle")!=QJsonValue(0) && body.value("cycle")!=QJsonValue(1))))
@@ -47,15 +50,17 @@ inline NativeFormOptions nativeFormOptions(const QJsonValue& value,bool writable
         || (center&&!window&&body.value("auto_center")!=QJsonValue(true))
         || (window&&(!body.value("auto_center").isBool()||!body.value("control_box").isBool()||!body.value("close_button").isBool()
             || (minMax!=QJsonValue(0)&&minMax!=QJsonValue(1)&&minMax!=QJsonValue(2)&&minMax!=QJsonValue(3))
-            || (!filterPolicy&&body.value("control_box")==QJsonValue(true)&&body.value("close_button")==QJsonValue(true)&&minMax==QJsonValue(3))))
-        || (filterPolicy&&body.value("allow_filters")!=QJsonValue(false)))
+            || (!filterPolicy&&!datasheet&&body.value("control_box")==QJsonValue(true)&&body.value("close_button")==QJsonValue(true)&&minMax==QJsonValue(3))))
+        || (filterPolicy&&body.value("allow_filters")!=QJsonValue(false))
+        || (datasheet&&(!body.value("allow_filters").isBool()||body.value("default_view")!=QJsonValue(2))))
         throw VbaRuntimeError(5,"Ungültige gespeicherte Formular-Eingabeeinstellungen.");
     return {body.value("allow_edits").toBool(),body.value("allow_additions").toBool(),
             body.value("allow_deletions").toBool(),body.value("data_entry").toBool(),body.value("key_preview").toBool(),body.value("cycle").toInt(),snapshot?2:chrome?body.value("recordset_type").toInt():0,
             chrome?body.value("navigation_buttons").toBool():true,chrome?scroll.toInt():3,marker?body.value("record_selectors").toBool():true,center?body.value("auto_center").toBool():false,
-            window?body.value("control_box").toBool():true,window?body.value("close_button").toBool():true,window?minMax.toInt():3,!filterPolicy};
+            window?body.value("control_box").toBool():true,window?body.value("close_button").toBool():true,window?minMax.toInt():3,datasheet?body.value("allow_filters").toBool():!filterPolicy,datasheet?2:0};
 }
 inline void validateNativeFormOptions(const NativeFormOptions& options,bool writableTable,const NativeSourceView& view,bool writableQuery=false,bool fullQueryWrites=false,bool completeProjection=false,bool entryStartViewProven=false) {
+    if(options.defaultView!=0&&options.defaultView!=2)throw VbaRuntimeError(5,"Ungültige Formular-Standardansicht.");
     if(options.scrollBars<0||options.scrollBars>3)throw VbaRuntimeError(5,"Ungültige Formular-Scrollleisten.");
     if(options.minMaxButtons<0||options.minMaxButtons>3)throw VbaRuntimeError(5,"Ungültige Formular-Fensterschaltflächen.");
     if(options.recordsetType==2 && options.dataEntry) throw VbaRuntimeError(3251,"Snapshot-Formulare unterstützen keine reine Dateneingabe.");
@@ -82,6 +87,7 @@ inline QStringList nativeFormOptionProperties(const NativeFormOptions& options) 
             "    CloseButton ="+QString::number(options.closeButton?-1:0),
             "    MinMaxButtons ="+QString::number(options.minMaxButtons)};
     if(!options.allowFilters)result.append("    AllowFilters =0");
+    if(options.defaultView==2)result<<"    DefaultView =2";
     return result;
 }
 }

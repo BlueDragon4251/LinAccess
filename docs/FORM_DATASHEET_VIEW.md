@@ -387,3 +387,31 @@ transaction before allocation; a refused new record leaves the draft
 and counter intact, while existing rows remain editable and deletable.
 The focused capacity regression verifies 9,999 → 10,000, refused 10,001,
 then a real deletion and recovery of new-record insertion.
+
+## Authored opening view
+
+The native form designer's DefaultView setting now persists Single Form
+(the existing default) or Datasheet. Access 2003 documents this saved
+opening view and its separate relationship to ViewsAllowed:
+[DefaultView](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195838(v=office.11)).
+The new stored option schema preserves earlier schemas for unchanged
+single-form settings. The datasheet setting produces ordered field
+columns, saved width and attached captions without changing the saved
+Form View geometry. Access 2003
+[ColumnOrder](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224067(v=office.11))
+is one-based for displayed field controls, and does not apply to
+CommandButton objects. Only the native designer's known generated
+record navigation/save buttons are skipped as non-field columns in the
+bounded authored datasheet. Their Form View definitions are retained;
+custom auxiliary controls and eventful forms keep the existing fallback.
+Previously supported imported layouts are not broadened by that marker.
+A native complete, unaliased, unfiltered editable query can use this
+same form buffer when the original physical identity proof succeeds.
+The pre-insert limit check remains in the same checked query transaction.
+
+The native GUI regression creates and saves an authored table form with
+a custom column caption, sets/reset/reselects the opening view, reopens
+the persisted definition, and edits through its real bound data grid.
+A saved native complete physical query form is also reopened and edited.
+The rest of the form designer's earlier property versions are retained;
+arbitrary controls, views and event parity remain outside this lane.

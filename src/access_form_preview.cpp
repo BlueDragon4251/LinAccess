@@ -687,6 +687,13 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     for(int i=0;i<layout.controls.size();++i) {
         const auto& c=layout.controls[i];
         if(c.type=="Label")continue;
+        // Only the native designer's standard bound-record navigation
+        // buttons are outside the field columns of its datasheet. Retain
+        // their actual Form View definitions and do not suppress custom
+        // imported controls or authored auxiliary buttons.
+        if(layout.nativeAuthoredDatasheet&&c.type=="CommandButton"&&c.controlSource.isEmpty()&&
+           (c.eventProcPrefix=="btnNeu"||c.eventProcPrefix=="btnSpeichern")&&
+           c.onMouseDown.isEmpty()&&c.onMouseMove.isEmpty()&&c.onMouseUp.isEmpty())continue;
         const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
         const bool hiddenCheckBox=c.type=="CheckBox"&&hidden;
         if((c.type!="TextBox"&&!hiddenCheckBox)||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
@@ -4037,7 +4044,9 @@ void AccessFormPreview::refreshFormDatasheet() {
     // normal-form draft by switching back to this read-only presentation.
     if(!dataSourceAvailable_||formRecordsetEditor_){fallback();return;}
     const bool newSelected=currentRecordIndex_==0&&layout_.allowAdditions;
-    const bool editableTable=directTable_&&(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_)&&!linkedSubform_&&!dataTruncated_&&
+    const bool authoredFullQuery=layout_.nativeAuthoredDatasheet&&layout_.nativeQueryFullWrites&&
+        queryWritePredicate_.isEmpty()&&!recordParameters_&&!filterOn_&&!orderByOn_;
+    const bool editableTable=directTable_&&(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_||authoredFullQuery)&&!linkedSubform_&&!dataTruncated_&&
         layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)&&
         (newSelected||(currentRecordIndex_==0&&recordRows_.isEmpty())||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()))&&rowIds_.size()==recordRows_.size()&&
         !formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty();
@@ -5525,7 +5534,7 @@ bool AccessFormPreview::saveOwnRecord() {
     QSqlQuery query(db_);
     const int row = currentRecordIndex_-1;
     const bool updating=row>=0 && row<recordRows_.size();
-    if(!updating&&partialDatasheetQuery_) {
+    if(!updating&&(partialDatasheetQuery_||(layout_.nativeAuthoredDatasheet&&layout_.nativeQueryFullWrites))) {
         // Count in the checked source transaction before allocating a
         // new identity. The post-write proof remains for changed sources.
         QSqlQuery capacity(db_);
