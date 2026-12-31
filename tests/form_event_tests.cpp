@@ -68,6 +68,7 @@ void testOptionMemberMouseEvents();
 void testCheckboxClose();
 void testControlDefaults();
 void testCalendarControlDefaults();
+void testRegionalDateTextDrafts();
 void testControlDefaultReferences();
 void testControlDefaultInheritance();
 void testTextAlignment();
@@ -1011,6 +1012,7 @@ void testFormEvents() {
     testCheckboxClose();
     testControlDefaults();
     testCalendarControlDefaults();
+    testRegionalDateTextDrafts();
     testControlDefaultReferences();
     testControlDefaultInheritance();
     testTextAlignment();
@@ -3298,6 +3300,70 @@ End
     assert(sql.exec("SELECT COUNT(*) FROM records") && sql.next() && sql.value(0).toInt()==1); sql.finish();
     assert(sql.exec("SELECT COUNT(*) FROM events") && sql.next() && sql.value(0).toInt()==0); sql.finish();
     assert(caller.close());
+}
+
+void testRegionalDateTextDrafts() {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","regional-date-text-drafts");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,stamp DATETIME)"));
+    assert(sql.exec("INSERT INTO records VALUES(1,'2003-12-31 18:05:06')"));
+    assert(sql.exec("CREATE TABLE trace(event TEXT,typed TEXT,day TEXT)"));sql.finish();
+    const QByteArray layout=R"FORM(Begin Form
+RecordSource ="records"
+Begin Section
+Begin TextBox
+Name ="editor"
+ControlSource ="stamp"
+Format ="Short Date"
+BeforeUpdate ="[Event Procedure]"
+AfterUpdate ="[Event Procedure]"
+Width =2500
+Height =300
+End
+Begin TextBox
+Name ="mirror"
+ControlSource ="stamp"
+Top =400
+Width =2500
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub editor_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO trace VALUES('before','" & Me.editor.Text & "','" & Nz(Format(Me.editor.Value,"yyyy-mm-dd"),"NULL") & "')"
+If Me.Tag="block" Then Cancel=1
+End Sub
+Sub editor_AfterUpdate()
+CurrentDb.Execute "INSERT INTO trace VALUES('after','','" & Nz(Format(Me.editor.Value,"yyyy-mm-dd"),"NULL") & "')"
+End Sub
+)VBA";
+    AccessFormPreview preview("regional date text",layout,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* line=preview.findChild<QLineEdit*>("access-control-editor");assert(line);line->setFocus();QApplication::processEvents();
+    const auto control=root->objectMember("editor",{}).object;
+    const auto stored=[&]{assert(sql.exec("SELECT stamp FROM records WHERE id=1")&&sql.next());const auto value=sql.value(0);sql.finish();return value;};
+    const auto traceCount=[&]{assert(sql.exec("SELECT count(*) FROM trace")&&sql.next());const auto n=sql.value(0).toInt();sql.finish();return n;};
+    const auto type=[&](const QString& text){line->setFocus();line->selectAll();QTest::keyClicks(line,text);};
+    const auto dateText=[&]{return vbaDateText(control->member("Value",{}).asNumber());};
+    const auto save=[&]{try{root->assign("Dirty",VbaValue::logical(false));return true;}catch(const VbaRuntimeError& error){if(error.number!=2501)throw;return false;}};
+    type("29.2.24");assert(line->text()=="29.2.24"&&dateText()=="2003-12-31 18:05:06");
+    root->assign("Tag",VbaValue::string("block"));
+    assert(!save()&&line->text()=="29.2.24"&&stored().toString()=="2003-12-31 18:05:06");
+    assert(sql.exec("SELECT typed,day FROM trace WHERE event='before'")&&sql.next()&&sql.value(0).toString()=="29.2.24"&&sql.value(1).toString()=="2024-02-29"&&!sql.next());sql.finish();
+    root->assign("Tag",VbaValue::string(""));
+    assert(save()&&stored().toString()=="2024-02-29 00:00:00"&&dateText()=="2024-02-29");
+    assert(vbaDateText(root->item("mirror").asNumber())=="2024-02-29");
+    const auto count=traceCount();type("29.2.23");assert(!save()&&traceCount()==count&&stored().toString()=="2024-02-29 00:00:00"&&line->text()=="29.2.23");
+    type("1.1.30");assert(save()&&stored().toString()=="1930-01-01 00:00:00");
+    QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+    type("12/31/29");assert(save()&&stored().toString()=="2029-12-31 00:00:00");
+    int error=0;try{control->assign("Value",VbaValue::string("12/31/26"));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==13);
+    assert(stored().toString()=="2029-12-31 00:00:00");
+    line->setFocus();line->selectAll();QTest::keyClick(line,Qt::Key_Backspace);
+    assert(save()&&stored().isNull()&&control->member("Value",{}).kind==VbaValue::Kind::Null);
+    assert(preview.close());QLocale::setDefault(previousLocale);
 }
 
 void testCalendarControlDefaults() {

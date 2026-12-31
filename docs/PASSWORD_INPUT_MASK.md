@@ -129,3 +129,15 @@ the UI mask. The source property and current edit value are rechecked
 on commit. Other field masks, automatic literal insertion, placeholder
 overtype and exact Windows selection behavior are not implemented here.
 [Access 2003 InputMask reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196136(v=office.11)).
+
+
+## Unmasked form DateTime text entry
+
+Actual keyboard edits in bound, unmasked DateTime TextBoxes accept the same
+numeric regional Short Date subset. During a buffered edit the original Value
+is retained until validation; BeforeUpdate reads the typed Date while Text
+still holds the user entry. A cancelled validation retains the draft and no
+physical date changes. After accepted control validation the draft is
+normalized to the existing ISO physical/date codec, including Null for
+an empty optional date. Programmatic Value/Text, other field types,
+unsupported masks and physical reads remain on their previous paths.

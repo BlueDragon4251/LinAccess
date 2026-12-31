@@ -42,6 +42,7 @@
 #include "native_send_keys.hpp"
 #include "native_input_box.hpp"
 #include "native_clock_keys.hpp"
+#include "access_date_entry.hpp"
 #include "native_cell_zoom.hpp"
 #include "native_tab_style.hpp"
 #include "native_find_value.hpp"
@@ -681,6 +682,19 @@ linaccess::VbaValue selectedRowValue(QWidget* widget,const QVariant& value) {
     return linaccess::qtFieldValue(value,type);
 }
 
+// Only actual user-edited, unmasked date TextBoxes participate. The
+// original physical codec and programmatic VBA Text/Value paths are not
+// broadened. Keep the buffered Text separate from its typed Date value.
+std::optional<linaccess::VbaValue> manualDateDraft(QWidget* widget,bool unmasked) {
+    auto* line=qobject_cast<QLineEdit*>(widget);
+    if(!unmasked||!line||!line->property("la_digit_mask_user_edit").toBool())return {};
+    const auto type=line->property("la_sql_type").toString();
+    if(!type.contains("DATE",Qt::CaseInsensitive))return {};
+    const auto text=line->text();
+    if(text.isEmpty())return linaccess::VbaValue{};
+    const auto canonical=linaccess::numericShortDateEntry(text,QLocale());
+    return linaccess::qtFieldValue(canonical.value_or(text),type);
+}
 QString textOf(QWidget* editor) {
     if(auto* list=dynamic_cast<AccessListBox*>(editor)) return list->valueText();
     if (qobject_cast<QGroupBox*>(editor)) return editor->property("la_option_value").toString();
@@ -4593,6 +4607,12 @@ bool AccessFormPreview::commitControl(const QString& name) {
                     QString("Eingabemaske: %1 bis %2 Ziffern erforderlich.").arg(digits).arg(capacity));
                 line->setFocus();return false;
             }
+            if(bufferedTextControls_.contains(name))try {
+                (void)manualDateDraft(line,control.inputMask.isEmpty());
+            }catch(const linaccess::VbaRuntimeError& error) {
+                if(status_)status_->setText(QString::fromUtf8(error.what()));
+                line->setFocus();return false;
+            }
         }
         // Reject unlisted user input before BeforeUpdate/AfterUpdate. Native
         // Qt must never insert arbitrary editor text into the source model.
@@ -4674,6 +4694,25 @@ bool AccessFormPreview::commitControl(const QString& name) {
             }
         }
         if (!pendingControls_.contains(name)) return true; // Control.Undo inside validation.
+        if(bufferedTextControls_.contains(name)) {
+            const auto widget=controls_.value(control.name.toCaseFolded());
+            try {
+                // A BeforeUpdate procedure may have changed Text or undone
+                // the draft. Re-read the actual user draft, never replay the
+                // earlier candidate, and do not dispatch another Change.
+                if(const auto date=manualDateDraft(widget.data(),control.inputMask.isEmpty())) {
+                    const auto raw=linaccess::sqlFieldValue(*date,widget->property("la_sql_type").toString());
+                    const QSignalBlocker blocked(widget.data());QScopedValueRollback<bool> loading(loading_,true);
+                    setText(widget.data(),raw.toString(),raw.isNull());
+                    widget->setProperty("la_null",raw.isNull());
+                    widget->setProperty("la_vba_kind",static_cast<int>(date->kind));
+                    displayFormattedControl(widget.data(),name,*date,raw.toString());
+                }
+            }catch(const linaccess::VbaRuntimeError& error) {
+                if(status_)status_->setText(QString::fromUtf8(error.what()));
+                if(widget)widget->setFocus();return false;
+            }
+        }
         pendingControls_.remove(name); bufferedTextControls_.remove(name); dirtyTextControlEpisodes_.remove(name); editOriginals_.remove(name);
         markDirty(name); (void)syncUnboundTextLinkedChildren(name);refreshCalculatedControls();
         rememberControlEdit(controls_.value(control.name.toCaseFolded()).data());
@@ -5324,6 +5363,12 @@ linaccess::VbaValue AccessFormPreview::getFieldValue(std::string_view name) cons
         if(recordFieldEdits_.contains(canonical)) return linaccess::qtFieldValue(recordFieldEdits_.value(canonical),type);
         const auto row=currentRecordIndex_-1;
         return row>=0 && row<recordRows_.size() ? linaccess::qtFieldValue(recordRows_[row][index],type) : currentRecordIndex_==0 && tableLiteralDefaults_.contains(canonical) ? linaccess::qtFieldValue(tableLiteralDefaults_.value(canonical),type) : linaccess::VbaValue{};
+    }
+    if(validatingControl_.compare(key,Qt::CaseInsensitive)==0&&bufferedTextControls_.contains(validatingControl_)) {
+        for(const auto& control:layout_.controls)if(control.name.compare(key,Qt::CaseInsensitive)==0) {
+            if(const auto date=manualDateDraft(widget,control.inputMask.isEmpty()))return *date;
+            break;
+        }
     }
     if(auto* tabs=qobject_cast<QTabWidget*>(widget)) {const int index=tabs->currentIndex();if(index<0 || !tabs->isTabVisible(index))return {};return linaccess::VbaValue::integer(index);}
     if(auto* list=dynamic_cast<AccessListBox*>(widget); list && list->multiSelectMode()) return {};
