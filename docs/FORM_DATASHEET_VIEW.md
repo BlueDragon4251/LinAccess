@@ -622,8 +622,9 @@ normal opening and switching back from the supported datasheet keep the
 continuous Form View identity and the same record. Unsupported imported
 continuous layouts retain the clearly labeled existing single-form fallback;
 a native authored continuous form that cannot prove the renderer is refused.
-Per-control editing/focus, event-rich or linked/embedded continuous forms,
-header/footer behavior and exact Windows visual comparison remain open.
+The initial lane did not cover editing/focus, events, linked/embedded
+forms or header/footer behavior; the following sections describe subsequent
+bounded additions. Exact Windows visual comparison remains open.
 
 ## Continuous form header and footer
 
@@ -771,3 +772,22 @@ view switching. Query-based or eventful continuous entry remains
 outside the supported scope.
 
 Reference: [Access 2003 DataEntry](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224193(v=office.11)).
+
+
+### Linked read-only continuous subforms
+
+A linked browsing child can repeat the supported read-only detail layout
+for the actual records matching its current master. The continuous
+renderer consumes the same already constrained snapshot recordset as the
+existing embedded form. It does not execute an independent data query.
+The child can select and navigate its matching records independently of
+the parent. Changing the parent rebuilds the child's matching rows,
+including an empty result, and resets the child's current position.
+
+The regression exercises both a native stored table child and an imported
+saved JOIN-query child, using real child-row selection, parent navigation,
+empty and revisited master records, and independent physical reads. The
+child retains the read-only policy: assignment is refused and neither
+parent nor child acquires unsaved changes. Linked editing, insertion,
+deletion, nested subforms and linked Current events are not enabled by
+this lane.

@@ -11,6 +11,8 @@
 #include <QJsonDocument>
 #include <QSqlQuery>
 #include <QLineEdit>
+#include <QListView>
+#include "native_document_catalog.hpp"
 #include <QComboBox>
 #include <QTabWidget>
 #include <QTabBar>
@@ -281,8 +283,103 @@ End
     assert(unavailable.close());
 }
 
+void testContinuousLinkedBrowseChild() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","continuous-linked-browse");
+    db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE BrowseMasters(ID INTEGER PRIMARY KEY, Label TEXT)"));
+    assert(query.exec("CREATE TABLE BrowseDetails(ID INTEGER PRIMARY KEY, OwnerID INTEGER NOT NULL, Note TEXT)"));
+    assert(query.exec("INSERT INTO BrowseMasters VALUES(1,'first'),(2,'second'),(3,'empty')"));
+    assert(query.exec("INSERT INTO BrowseDetails VALUES(1,1,'A1'),(2,1,'A2'),(3,2,'B1')"));
+    assert(query.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));
+    query.finish();
+    const auto physical=[&] {
+        assert(query.exec("SELECT ID,OwnerID,Note FROM BrowseDetails ORDER BY ID")&&query.next()&&query.value(0).toInt()==1&&query.value(1).toInt()==1&&query.value(2).toString()=="A1"&&query.next()&&query.value(0).toInt()==2&&query.value(1).toInt()==1&&query.value(2).toString()=="A2"&&query.next()&&query.value(0).toInt()==3&&query.value(1).toInt()==2&&query.value(2).toString()=="B1"&&!query.next());query.finish();
+        assert(query.exec("SELECT ID,Label FROM BrowseMasters ORDER BY ID")&&query.next()&&query.value(0).toInt()==1&&query.value(1).toString()=="first"&&query.next()&&query.value(0).toInt()==2&&query.value(1).toString()=="second"&&query.next()&&query.value(0).toInt()==3&&query.value(1).toString()=="empty"&&!query.next());query.finish();
+    };
+    NativeFormOptions childOptions{false,false,false,false};childOptions.defaultView=1;childOptions.recordsetType=2;
+    const QString childName="Continuous child";
+    const QJsonObject childDef{{"table","BrowseDetails"},{"fields",QJsonArray{"Note"}},{"caption","Details"},{"form_options",childOptions.definition()}};
+    (void)nativeStoredForm(childName,childDef,db);
+    (void)storeNativeDesign(db,"form",childName,childDef,std::nullopt);
+    const QJsonArray controls{QJsonObject{{"type","Subform"},{"name","Details"},{"left",300},{"top",2200},{"width",12000},{"height",7000},{"source_object",childName},{"link_master_field","ID"},{"link_child_field","OwnerID"}}};
+    const auto nativeParent=nativeStoredForm("Continuous master",QJsonObject{{"table","BrowseMasters"},{"fields",QJsonArray{"ID","Label"}},{"controls",controls}},db);
+    const auto verify=[&](AccessFormPreview& parent,const QString& controlName,const QString& noteName) {
+        parent.resize(1200,900);parent.show();QApplication::setActiveWindow(&parent);QApplication::processEvents();
+        auto* child=dynamic_cast<AccessFormPreview*>(parent.findChild<QWidget*>("access-control-"+controlName));assert(child&&child->hasDataSource());
+        auto parentRoot=makePreviewFormObject(parent),childRoot=makePreviewFormObject(*child);
+        auto* list=child->findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);
+        auto* selector=parent.findChild<QComboBox*>("access-record-selector",Qt::FindDirectChildrenOnly);
+        auto* note=child->findChild<QLineEdit*>("access-control-"+noteName);
+        assert(list&&selector&&note&&list->isVisible()&&list->model()->rowCount()==2&&list->model()->columnCount()==1&&note->isReadOnly()&&note->text()=="A1");
+        assert(childRoot->member("DefaultView",{}).asNumber()==1&&childRoot->member("CurrentView",{}).asNumber()==1&&childRoot->member("RecordsetType",{}).asNumber()==2);
+        assert(!childRoot->member("AllowEdits",{}).truthy()&&!childRoot->member("AllowAdditions",{}).truthy()&&!childRoot->member("AllowDeletions",{}).truthy());
+        assert(list->model()->data(list->model()->index(0,0)).toString()=="A1"&&list->model()->data(list->model()->index(1,0)).toString()=="A2");
+        list->scrollTo(list->model()->index(1,0));QApplication::processEvents();
+        const auto row=list->visualRect(list->model()->index(1,0));assert(row.isValid()&&list->viewport()->rect().contains(row.center()));
+        QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,row.center());QApplication::processEvents();
+        assert(childRoot->member("CurrentRecord",{}).asNumber()==2&&parentRoot->member("CurrentRecord",{}).asNumber()==1&&note->text()=="A2");
+        int refused=0;try{childRoot->assignItem(noteName.toUtf8().toStdString(),VbaValue::string("not writable"));}catch(const VbaRuntimeError& error){refused=error.number;}assert(refused==2448);
+        physical();
+        selector->setCurrentIndex(2);QApplication::processEvents();
+        assert(list->isVisible()&&list->model()->rowCount()==1&&list->model()->data(list->model()->index(0,0)).toString()=="B1"&&childRoot->member("CurrentRecord",{}).asNumber()==1&&note->text()=="B1");
+        selector->setCurrentIndex(3);QApplication::processEvents();
+        assert(list->isVisible()&&list->model()->rowCount()==0&&note->text().isEmpty()&&child->hasDataSource());
+        selector->setCurrentIndex(1);QApplication::processEvents();
+        assert(list->model()->rowCount()==2&&childRoot->member("CurrentRecord",{}).asNumber()==1&&note->text()=="A1"&&parentRoot->member("CurrentRecord",{}).asNumber()==1);
+        assert(!child->hasUnsavedChanges()&&!parent.hasUnsavedChanges());physical();
+        assert(parent.close());physical();
+    };
+    {AccessFormPreview parent(nativeParent.name,nativeParent.layout,nativeParent.code,db);verify(parent,"Details","Note");}
+    // An imported continuous child can use the existing proven linked
+    // saved-query path; no alternate source or writable query is introduced.
+    const auto artifact=[&](const QString& kind,const QString& name,const QByteArray& bytes) {
+        assert(query.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,detail,source_bytes) VALUES('fixture','test',?,?,'ok','text','',?)"));
+        query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);assert(query.exec());query.finish();
+    };
+    artifact("query","Imported child query","SELECT d.ID,d.OwnerID AS LinkID,d.Note FROM BrowseDetails AS d INNER JOIN BrowseMasters AS m ON d.OwnerID=m.ID ORDER BY d.ID");
+    artifact("form","Imported continuous child",R"FORM(Begin Form
+DefaultView =1
+RecordSource ="Imported child query"
+Width =5100
+Begin Section
+Height =600
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Left = 100
+Top = 100
+Width = 3500
+Height = 350
+End
+End
+End)FORM");
+    const QByteArray importedParent=R"FORM(Begin Form
+RecordSource ="BrowseMasters"
+Width =15000
+Begin Section
+Height =9500
+Begin Subform
+Name ="ImportedDetails"
+SourceObject ="Form.Imported continuous child"
+LinkMasterFields ="ID"
+LinkChildFields ="LinkID"
+Left =300
+Top =600
+Width =12000
+Height =7000
+End
+End
+End)FORM";
+    {AccessFormPreview parent("Imported continuous master",importedParent,{},db);verify(parent,"ImportedDetails","Note");}
+}
+
+
 void testSubforms() {
     testNativeLockedLinkedSubform();
+    testContinuousLinkedBrowseChild();
     testNativeDomainLookup();
     auto db=QSqlDatabase::addDatabase("QSQLITE","embedded-form-test"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery query(db);

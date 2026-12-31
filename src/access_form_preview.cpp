@@ -4301,7 +4301,12 @@ bool AccessFormPreview::continuousFormEditableCurrent() const {
         ((currentRecordIndex_==0&&(layout_.allowAdditions||recordRows_.isEmpty()))||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()));
 }
 bool AccessFormPreview::canRenderContinuousForm() const {
-    if(!dataSourceAvailable_||dataTruncated_||linkedSubform_||!subforms_.isEmpty()||closed_||openCancelled_||formRecordsetEditor_)return false;
+    if(!dataSourceAvailable_||dataTruncated_||!subforms_.isEmpty()||closed_||openCancelled_||formRecordsetEditor_)return false;
+    // A linked browsing child already has a verified master-constrained
+    // snapshot recordset. Reuse that result, never a second query or an
+    // editable-table adapter. Active/linked writes remain out of scope.
+    if(linkedSubform_&&(linkedSubform_->editExisting||linkedSubform_->addNew||linkedSubform_->deleteExisting||linkedSubform_->currentEvent||
+       layout_.recordsetType!=2||layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions))return false;
     const bool editable=continuousFormEditableCurrent();
     if(insertionStarted_&&(!editable||!layout_.allowAdditions||currentRecordIndex_!=0))return false;
     if(!editable&&(dirty_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()))return false;
