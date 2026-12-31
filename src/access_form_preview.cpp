@@ -159,16 +159,16 @@ public:
     };
     explicit FormDatasheetModel(QObject* parent):QAbstractTableModel(parent){}
     std::function<bool(int,const Column&,const QVariant&)> editCell;
-    void setDraft(int row,const QVariantList& values) {
-        if(row==draftRow_&&values==draft_)return;
-        const int before=draftRow_;draftRow_=row;draft_=values;
+    void setDraft(int row,const QVariantList& values,const QSet<int>& rawFields={}) {
+        if(row==draftRow_&&values==draft_&&draftRaw_==rawFields)return;
+        const int before=draftRow_;draftRow_=row;draft_=values;draftRaw_=rawFields;
         if(columns_.isEmpty())return;
         const auto notify=[&](int position){if(position>=0&&position<rowCount())emit dataChanged(index(position,0),index(position,columns_.size()-1),{Qt::DisplayRole,Qt::EditRole});};
         notify(before);if(row!=before)notify(row);
     }
     bool replace(const QVector<QVariantList>& rows,const QVector<Column>& columns,bool editExisting=false,bool newSlot=false) {
         if(((rows_.constData()==rows.constData()&&rows_.size()==rows.size())||rows_==rows)&&columns_==columns&&editExisting_==editExisting&&newSlot_==newSlot)return false;
-        beginResetModel();rows_=rows;columns_=columns;editExisting_=editExisting;newSlot_=newSlot;draftRow_=-1;draft_.clear();endResetModel();return true;
+        beginResetModel();rows_=rows;columns_=columns;editExisting_=editExisting;newSlot_=newSlot;draftRow_=-1;draft_.clear();draftRaw_.clear();endResetModel();return true;
     }
     bool isNewRow(int row) const {return newSlot_&&row==rows_.size();}
     int rowCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:rows_.size()+(newSlot_?1:0);}
@@ -195,6 +195,7 @@ public:
         if(role!=Qt::DisplayRole&&role!=Qt::EditRole)return {};
         const auto value=index.row()==draftRow_?draft_.value(column.field):isNewRow(index.row())?QVariant{}:rows_.at(index.row()).value(column.field);
         if(role==Qt::EditRole)return column.editable?QVariant(value.toString()):QVariant{};
+        if(index.row()==draftRow_&&draftRaw_.contains(column.field))return value.toString();
         try {
             if(column.format.isEmpty())return linaccess::qtFieldText(value,displayType);
             if(value.isNull()) {
@@ -220,7 +221,7 @@ public:
 private:
     QVector<QVariantList> rows_;
     QVector<Column> columns_;
-    int draftRow_{-1};QVariantList draft_;bool editExisting_{},newSlot_{};
+    int draftRow_{-1};QVariantList draft_;QSet<int> draftRaw_;bool editExisting_{},newSlot_{};
 };
 class AccessSectionCanvas final : public QWidget {
 public:
@@ -704,8 +705,9 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
             // visible editors continue to use the established Form View.
             if(!hidden&&!c.locked&&!protectedField) {
                 const auto storage=type.toUpper();
-                if(c.type!="TextBox"||!c.format.isEmpty()||!c.inputMask.isEmpty()||
-                   !(storage=="TEXT"||storage.startsWith("VARCHAR")||storage.startsWith("CHAR")||storage=="CLOB"))return {};
+                const bool plainText=c.format.isEmpty()&&(storage=="TEXT"||storage.startsWith("VARCHAR")||storage.startsWith("CHAR")||storage=="CLOB");
+                const bool generalDate=(storage=="DATETIME"||storage=="DATE")&&(c.format.isEmpty()||c.format.compare("General Date",Qt::CaseInsensitive)==0);
+                if(c.type!="TextBox"||!c.inputMask.isEmpty()||(!plainText&&!generalDate))return {};
                 editable=true;
             }
         }
@@ -2547,7 +2549,11 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                 auto* line=qobject_cast<QLineEdit*>(controls_.value(column.name.toCaseFolded()).data());
                 if(!line||line->isReadOnly()||!line->isEnabled()||value.toString().size()>line->maxLength())return false;
                 const auto text=value.toString();
-                if(line->text()==text)return true; // An untouched blank Null is not silently rewritten.
+                const bool date=column.type=="DATETIME"||column.type=="DATE";
+                // The normal formatted Date editor retains canonical raw
+                // edit text separately from its localized presentation.
+                const auto raw=date&&!bufferedTextControls_.contains(column.name)&&line->property("la_format_raw_text").isValid()?line->property("la_format_raw_text").toString():line->text();
+                if(raw==text)return true; // Untouched blank Null/date-time is not silently rewritten.
                 try {
                     ensureWritableControl(column.name.toStdString());
                     rememberControlEdit(line);if(!editOriginals_.contains(column.name))return false;
@@ -2556,10 +2562,11 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                         QScopedValueRollback<bool> loading(loading_,true);
                         setText(line,text,false);line->setProperty("la_null",false);
                         line->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
+                        line->setProperty("la_digit_mask_user_edit",date);
                     }
                     markDirty(column.name,true);
                     if(closed_||openCancelled_||line->property("la_insert_rejected").toBool()||!dispatchBufferedTextDirty(column.name,line))return false;
-                    if(!commitControl(column.name))return false;
+                    if(!commitControl(column.name)){refreshFormDatasheet();return false;}
                     // Cell validation updates the bound draft, not storage;
                     // navigation / Save / Undo retain normal form semantics.
                     updateDirtyFromRecord();refreshFormDatasheet();return true;
@@ -3928,7 +3935,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated);
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_)){fallback();return;}
     const auto& columns=*projection;
-    int draftRow=-1;QVariantList draft;
+    int draftRow=-1;QVariantList draft;QSet<int> rawFields;
     if(editableTable&&(newSelected||draftPending)) {
         draftRow=newSelected?static_cast<int>(recordRows_.size()):currentRecordIndex_-1;
         if(!newSelected&&(draftRow<0||draftRow>=recordRows_.size())){fallback();return;}
@@ -3937,7 +3944,14 @@ void AccessFormPreview::refreshFormDatasheet() {
             if(column.editable) {
                 auto* line=qobject_cast<QLineEdit*>(controls_.value(column.name.toCaseFolded()).data());
                 if(!line){fallback();return;}
-                draft[column.field]=line->property("la_null").toBool()?QVariant{}:QVariant(line->text());
+                const bool date=column.type=="DATETIME"||column.type=="DATE";
+                if(date&&!pendingControls_.contains(column.name)&&!bufferedTextControls_.contains(column.name))try {
+                    draft[column.field]=boundFieldSqlValue(getFieldValue(column.name.toStdString()),dataColumns_[column.field],column.type);
+                }catch(const std::exception&){fallback();return;}
+                else {
+                    draft[column.field]=line->property("la_null").toBool()?QVariant{}:QVariant(line->text());
+                    if(date)rawFields.insert(column.field);
+                }
             } else try {
                 // A VBA assignment to a locked bound control is still
                 // observable in the shared form record buffer.
@@ -3959,7 +3973,7 @@ void AccessFormPreview::refreshFormDatasheet() {
         if(layout_.datasheetRowHeight.value_or(-1)>0)grid->verticalHeader()->setDefaultSectionSize(pixels(*layout_.datasheetRowHeight));
     }
     const bool changed=model->replace(recordRows_,columns,editableTable&&layout_.allowEdits,editableTable&&layout_.allowAdditions);
-    model->setDraft(draftRow,draft);
+    model->setDraft(draftRow,draft,rawFields);
     grid->setEditTriggers(editableTable?QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed:QAbstractItemView::NoEditTriggers);
     setProperty("la_form_datasheet_editable",editableTable);
     if(changed)for(int i=0;i<columns.size();++i)

@@ -312,3 +312,27 @@ both policy refusals, ordinary cells and the new-record row not becoming
 record selections, blocked dirty navigation and the empty result.
 Multi-record selection, arbitrary event/focus and editor shortcut parity,
 and imported writable query forms remain outside this bounded lane.
+
+## Date/Time cells in the same record buffer
+
+The bounded editable-table lane admits a declared Date/Time field with
+blank or General Date format and no input mask. The cell displays the
+existing native Access date formatter; editing uses the underlying raw
+ISO value and the already implemented form DateTime validation path,
+including its bounded numeric regional date entry. An unchanged edit
+must preserve the date and time, not reinterpret the localized display.
+The canonical value is used for the row draft after successful validation;
+an invalid pending date remains visible as typed text, blocks record
+navigation and can be corrected or undone. Clearing the cell produces
+Null through the same bound control conversion. No parallel SQL editor
+or new date parser is used. Arbitrary locale-specific date-time syntax,
+other formats, input masks, and query-source writes are not part of this
+addition.
+
+The native GUI test checks General Date display, exact date and time in
+an unchanged editor, changed timestamp without a premature database
+update, failed date validation/navigation, correction and Undo, explicit
+Null, and a new DateTime record. The original Kassa `Zeitpunkt` format is
+General Date, but the original imported partial query form still needs
+its own writable-source proof; this is a native-table test, not yet that
+original form's writable behavior.

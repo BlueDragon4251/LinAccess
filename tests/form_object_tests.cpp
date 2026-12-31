@@ -1019,6 +1019,62 @@ End
     responder.stop();assert(preview.close());setNativeWarningsEnabled(previousWarnings);
 }
 
+void testNativeDateFormDatasheet() {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-date-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE DateEditRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Stamp DATETIME, Note TEXT DEFAULT 'new')"));
+    assert(q.exec("INSERT INTO DateEditRows(ID,Stamp,Note) VALUES(1,'2026-12-31 13:15:00','first'),(2,'2027-01-02 07:30:05','second')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="DateEditRows"
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Stamp"
+ControlSource ="Stamp"
+Format ="General Date"
+ColumnOrder =2
+ColumnWidth =2400
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =3
+ColumnWidth =1800
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Native date datasheet",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+    auto* model=grid->model();assert(model->rowCount()==3&&model->columnCount()==3&&(model->flags(model->index(0,1))&Qt::ItemIsEditable));
+    const auto value=[](const QString& text){return qtFieldValue(text,"DATETIME");};
+    const auto display=[&](const QString& text){return QString::fromStdString(formatAccessTableNumber(value(text),"General Date",255).asText());};
+    const auto physical=[&](int id){q.prepare("SELECT Stamp FROM DateEditRows WHERE ID=?");q.addBindValue(id);assert(q.exec()&&q.next());const auto result=q.value(0);q.finish();return result;};
+    const auto begin=[&](int row){grid->setCurrentIndex(model->index(row,1));grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));return editor;};
+    const auto edit=[&](int row,const QString& text){auto* editor=begin(row);editor->selectAll();if(text.isEmpty())QTest::keyClick(editor,Qt::Key_Backspace);else QTest::keyClicks(editor,text);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();};
+    const QString first="2026-12-31 13:15:00",second="2027-01-02 07:30:05",changed="2026-12-30 14:25:36",invalid="2026-02-31 13:01:00";
+    assert(model->data(model->index(0,1)).toString()==display(first));
+    auto* editor=begin(0);assert(editor->text()==first);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(1).toString()==first);
+    edit(0,changed);assert(preview.hasUnsavedChanges()&&grid->isVisible()&&root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Stamp").number==value(changed).number);
+    assert(model->data(model->index(0,1)).toString()==display(changed)&&model->data(model->index(0,1),Qt::EditRole).toString()==changed&&physical(1).toString()==first);
+    grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(1).toString()==changed);
+    edit(1,invalid);assert(preview.hasUnsavedChanges()&&grid->isVisible()&&model->data(model->index(1,1),Qt::EditRole).toString()==invalid);
+    grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();assert(root->item("ID").asNumber()==2&&preview.hasUnsavedChanges()&&physical(2).toString()==second);
+    edit(1,"2026-12-29 08:09:10");root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&model->data(model->index(1,1)).toString()==display(second));
+    edit(1,QString());assert(preview.hasUnsavedChanges()&&root->item("Stamp").kind==VbaValue::Kind::Null&&model->data(model->index(1,1)).toString().isEmpty());
+    auto* save=preview.findChild<QPushButton*>("access-save-record");QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(2).isNull());
+    const QString added="2027-01-05 13:12:11";edit(model->rowCount()-1,added);assert(root->member("NewRecord",{}).truthy()&&preview.hasUnsavedChanges());
+    QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(3).toString()==added&&model->rowCount()==4);
+    assert(preview.close());QLocale::setDefault(previousLocale);
+}
+
 void testNativeGroupedFormDatasheet() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-grouped-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
@@ -1658,6 +1714,7 @@ void testFormObjects() {
     testNativeEditableFormDatasheet();
     testNativeAddableFormDatasheet();
     testNativeDeletableFormDatasheet();
+    testNativeDateFormDatasheet();
     testNativeGroupedFormDatasheet();
     testNativeLongAggregateFormDatasheet();
     testNativeSavedWindowSize();
