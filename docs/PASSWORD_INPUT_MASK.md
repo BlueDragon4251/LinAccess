@@ -87,6 +87,20 @@ AutoTab without a supported mask and genuinely reopens the authored form with
 its next field receiving focus at full user entry.
 
 
+The regional bound DateTime mask `99/99/00;0` also supports AutoTab
+when all six numeric slots are occupied and the resulting date is valid
+in the current supported year-last locale. This uses the same deferred
+tab path and cancellable control validation as the digit mask. Partial
+or invalid dates, dates with optional slots omitted, and programmatic
+writes do not request an automatic tab. A separate display Format is
+allowed. This does not emulate literal insertion, blank placeholders
+or the exact Access overtype cursor behavior.
+The custom-control designer accepts this combination only on a proven
+bound DateTime field.
+Access 2003 reference:
+https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223926(v=office.11).
+
+
 ## Original Jet4 table fields
 
 New imports preserve physically observed field InputMask metadata (including
@@ -239,7 +253,7 @@ type and only accepts this mask for a bound DateTime TextBox; unbound,
 calculated and non-date bindings remain outside the supported subset.
 The existing separate display Format is retained. The change does not
 automatically copy a mask into an unrelated manually bound control,
-enable other date-mask patterns or extend AutoTab to date masks.
+or enable other date-mask patterns.
 The exact Kassa source check authors a separate TextBox bound to
 `tblPersonal.Geburtsdatum`, verifies its regional mask and Short Date
 Format in the generated layout, and refuses the neighboring Text

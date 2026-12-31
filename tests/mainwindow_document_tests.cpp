@@ -4902,6 +4902,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
                 grid->item(0,1)->setText("ExtraMoment");grid->item(0,2)->setText("");grid->item(0,3)->setText("note");
                 grid->item(0,4)->setText("2160");grid->item(0,5)->setText("2100");
                 grid->item(0,15)->setText("yyyy-mm-dd");grid->item(0,16)->setText("99/99/00;0");
+                grid->setCurrentCell(0,1);editor->findChild<QCheckBox*>("native-form-control-auto-tab")->setChecked(true);
                 auto* ok=editor->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
                 ok->click();assert(editor->isVisible()&&!editor->findChild<QLabel*>("native-form-controls-status")->text().isEmpty());
                 grid->item(0,3)->setText("moment");ok->click();assert(!editor->isVisible());
@@ -4910,7 +4911,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
         });action(window,"+ Formular")->trigger();
         const auto extraDefinition=QJsonDocument::fromJson(definition("form","Native extra date mask")).object();
         const auto controls=extraDefinition.value("controls").toArray();
-        assert(controls.size()==1&&controls[0].toObject().value("control_source")=="moment"&&controls[0].toObject().value("input_mask")=="99/99/00;0");
+        assert(controls.size()==1&&controls[0].toObject().value("control_source")=="moment"&&controls[0].toObject().value("input_mask")=="99/99/00;0"&&controls[0].toObject().value("auto_tab").toBool());
         auto invalidExtra=extraDefinition;auto changed=controls[0].toObject();changed.remove("control_source");
         invalidExtra.insert("controls",QJsonArray{changed});int refusedExtra=0;
         try{(void)linaccess::nativeStoredForm("Wrong extra mask",invalidExtra,db);}
@@ -4919,7 +4920,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
             open("form","Native extra date mask");auto preview=locate("Native extra date mask");
             auto root=makePreviewFormObject(*preview);auto control=root->member("Controls",{VbaValue::string("ExtraMoment")}).object;
             auto* moment=preview->findChild<QLineEdit*>("access-control-ExtraMoment");auto* note=preview->findChild<QLineEdit*>("access-control-note");
-            assert(moment&&note&&moment->validator()&&!moment->isReadOnly()&&control->member("InputMask",{}).asText()=="99/99/00;0");
+            assert(moment&&note&&moment->validator()&&!moment->isReadOnly()&&control->member("InputMask",{}).asText()=="99/99/00;0"&&control->member("AutoTab",{}).truthy());
             note->setFocus();QApplication::processEvents();assert(moment->text()==(reopen?"2024-03-01":"2024-02-29"));
             moment->setFocus();QApplication::processEvents();assert(moment->text()==(reopen?"01.03.24":"29.02.24"));
             if(!reopen) {

@@ -3189,19 +3189,32 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 }
                 auto* editor=qobject_cast<QLineEdit*>(widget);
                 const auto capacity=editor->property("la_digit_mask_capacity").toInt();
+                const bool dateMask=editor->property("la_short_date_mask").toBool();
+                const QLocale locale;
+                const auto complete=[capacity,dateMask,locale](const QString& text) {
+                    if(!dateMask)return capacity>0&&text.size()==capacity&&linaccess::nativeAsciiMaskDigits(text);
+                    const auto layout=linaccess::numericShortDateLayout(locale);
+                    if(!layout||!layout->yearLast())return false;
+                    const auto parts=text.split(layout->separator);
+                    if(parts.size()!=3)return false;
+                    for(const auto& part:parts)if(part.size()!=2||!linaccess::nativeAsciiMaskDigits(part))return false;
+                    return linaccess::numericShortDateEntry(text,locale,true).has_value();
+                };
                 if(!editor->hasFocus()||editor->isReadOnly()||!editor->property("la_access_auto_tab").toBool()||
-                   !editor->property("la_digit_mask_user_edit").toBool()||!pendingControls_.contains(name)||capacity<=0||
-                   editor->text().size()!=capacity||!linaccess::nativeAsciiMaskDigits(editor->text()))return;
+                   !editor->property("la_digit_mask_user_edit").toBool()||!pendingControls_.contains(name)||
+                   !complete(editor->text()))return;
                 const QPointer<QLineEdit> guarded(editor);const auto expected=editor->text();
                 // Wait until the current Change/key event has unwound; a
                 // handler may change the control, cancel, close, or move focus.
-                QTimer::singleShot(0,this,[this,name,guarded,expected,capacity] {
+                QTimer::singleShot(0,this,[this,name,guarded,expected,capacity,dateMask,locale,complete] {
                     if(!guarded||closed_||openCancelled_||loading_||cyclingFocus_||recordCommandRunning_||!updatingControl_.isEmpty()||
                        !guarded->hasFocus()||guarded->isReadOnly()||!guarded->isEnabled()||
                        !guarded->property("la_access_auto_tab").toBool()||
                        !guarded->property("la_digit_mask_user_edit").toBool()||
                        guarded->property("la_digit_mask_capacity").toInt()!=capacity||
-                       guarded->text()!=expected||!pendingControls_.contains(name))return;
+                       guarded->property("la_short_date_mask").toBool()!=dateMask||
+                       (dateMask&&QLocale()!=locale)||guarded->text()!=expected||!complete(guarded->text())||
+                       !pendingControls_.contains(name))return;
                     (void)advanceTabFocus(true);
                 });
             });

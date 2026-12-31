@@ -3451,6 +3451,25 @@ End Sub
     type("2/29/24");assert(save()&&stored().toString()=="2024-02-29 00:00:00");
     line->setFocus();line->selectAll();QTest::keyClick(line,Qt::Key_Backspace);
     assert(save()&&stored().isNull()&&control->member("Value",{}).kind==VbaValue::Kind::Null);
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    control->assign("InputMask",VbaValue::string("99/99/00;0"));
+    control->assign("AutoTab",VbaValue::logical(true));
+    auto* mirror=preview.findChild<QLineEdit*>("access-control-mirror");assert(mirror);
+    const auto waitTab=[] {QApplication::processEvents();QTest::qWait(10);};
+    type("29.02.2");waitTab();assert(line->hasFocus()&&stored().isNull());
+    QTest::keyClicks(line,"4");waitTab();assert(mirror->hasFocus()&&dateText()=="2024-02-29"&&stored().isNull());
+    assert(save()&&stored().toString()=="2024-02-29 00:00:00");
+    type("29.02.23");waitTab();assert(line->hasFocus()&&line->text()=="29.02.23"&&stored().toString()=="2024-02-29 00:00:00");
+    type("1.3.24");waitTab();assert(line->hasFocus()); // optional slots not fully occupied
+    assert(save()&&stored().toString()=="2024-03-01 00:00:00");
+    root->assign("Tag",VbaValue::string("block"));
+    type("02.03.24");waitTab();assert(line->hasFocus()&&line->text()=="02.03.24"&&stored().toString()=="2024-03-01 00:00:00");
+    root->member("Undo",{});root->assign("Tag",VbaValue::string(""));
+    line->setFocus();control->assign("Text",VbaValue::string("03.03.24"));waitTab();
+    assert(line->hasFocus()&&line->text()=="03.03.24");
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges());
+    control->assign("AutoTab",VbaValue::logical(false));
+    type("04.03.24");waitTab();assert(line->hasFocus()&&save()&&stored().toString()=="2024-03-04 00:00:00");
     assert(preview.close());QLocale::setDefault(previousLocale);
 }
 
