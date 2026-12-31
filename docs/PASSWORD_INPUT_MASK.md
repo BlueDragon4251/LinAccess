@@ -157,3 +157,24 @@ BeforeUpdate can inspect the original draft and cancel, and programmatic
 Text/Value assignments bypass the mask. No automatic placeholder insertion,
 selection parity, other date-mask patterns or form mask clock shortcuts
 are claimed.
+
+## Authoring the regional mask on a generated bound control
+
+The native form designer's bound field properties now offer
+`99/99/00;0` for a proven DateTime source. The chosen value is saved
+with the generated TextBox metadata. Generation rechecks the actual
+source type, refuses a non-DateTime selection or a nonempty mask on an
+inherited ComboBox, and preserves the existing Password option and its
+Format restriction. The regional date mask can coexist with a display
+Format: the latter governs non-editing display, while the existing
+year-last editing adapter handles the masked numeric input. This
+separates the authoring property from the physical table storage.
+No new mask syntax, automatic placeholder insertion or field
+inheritance is introduced here.
+
+Reference: [Access 2003 InputMask property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196136(v=office.11)).
+The real native designer test selected the mask together with
+`yyyy-mm-dd`, reopened the generated form, verified that the 1901 full
+timestamp was retained before editing, typed a valid leap date and
+verified the canonical stored 2024-02-29 date on a second reopen. It
+also rejected the same date mask on the unrelated Text source.

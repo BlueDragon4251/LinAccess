@@ -58,6 +58,9 @@ inline bool nativeFormLinkedCurrentOnly(const QJsonObject& definition) {
 }
 // Native designer metadata for automatically generated bound TextBoxes.
 // No access-right or encryption semantics are implied by input presentation.
+inline bool nativeFormDateMaskType(QStringView type) {
+    return type.compare(u"DATE",Qt::CaseInsensitive)==0||type.compare(u"DATETIME",Qt::CaseInsensitive)==0;
+}
 inline QJsonObject nativeBoundFieldOptions(const QJsonValue& value,const QStringList& fields) {
     if(value.isUndefined()) return {};
     if(!value.isObject() || value.toObject().size()>255) throw VbaRuntimeError(5,"Invalid bound field options");
@@ -71,8 +74,9 @@ inline QJsonObject nativeBoundFieldOptions(const QJsonValue& value,const QString
             if(property.key()=="locked" || property.key()=="enabled" || property.key()=="tab_stop") {
                 if(!property.value().isBool()) throw VbaRuntimeError(13,"Bound field state requires a Boolean");
             } else if(property.key()=="input_mask") {
-                if(!property.value().isString() || (!property.value().toString().isEmpty() && property.value().toString()!="Password"))
-                    throw VbaRuntimeError(3251,"Only native Password input masks are implemented");
+                if(!property.value().isString() || (!property.value().toString().isEmpty() &&
+                   property.value().toString()!="Password"&&property.value().toString()!="99/99/00;0"))
+                    throw VbaRuntimeError(3251,"Unsupported native bound field input mask");
             } else if(property.key()=="control_tip_text") {
                 if(!property.value().isString())throw VbaRuntimeError(13,"Bound field ControlTipText requires text");
                 const auto tip=property.value().toString();
@@ -409,7 +413,13 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto table=definition.value("table").toString();
     const auto fields=definition.value("fields").toArray();
     if(fields.size()>255) throw VbaRuntimeError(3251,"Native stored form accepts at most 255 bound fields");
-    bool parameterized=false;QVector<QString> precisionTypes;const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table,&parameterized,definition.contains("field_decimal_places")?&precisionTypes:nullptr);
+    bool requiresDateMaskTypes=false;
+    const auto rawFieldOptions=definition.value("field_options").toObject();
+    for(auto it=rawFieldOptions.constBegin();it!=rawFieldOptions.constEnd();++it)
+        requiresDateMaskTypes|=it.value().toObject().value("input_mask").toString()=="99/99/00;0";
+    bool parameterized=false;QVector<QString> precisionTypes;
+    const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table,&parameterized,
+        definition.contains("field_decimal_places")||requiresDateMaskTypes?&precisionTypes:nullptr);
     const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView);
     const bool writableTable=nativeFormWritableTable(database,table);
     const auto options=nativeFormOptions(definition.value("form_options"),writableTable);
@@ -517,10 +527,13 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         if(properties.contains("tab_stop")) lines<<"            TabStop ="+QString::number(properties.value("tab_stop").toBool()?-1:0);
         if(!properties.value("control_tip_text").toString().isEmpty())lines<<"            ControlTipText = "+quoted(properties.value("control_tip_text").toString());
         if(properties.contains("input_mask")) {
-            if(!lookup.isEmpty()&&!properties.value("input_mask").toString().isEmpty())throw VbaRuntimeError(3251,"Password mask is not supported on an inherited ComboBox");
-            if(!properties.value("input_mask").toString().isEmpty() && !formats.value(field.toCaseFolded()).toString().isEmpty())
+            const auto mask=properties.value("input_mask").toString();
+            if(!lookup.isEmpty()&&!mask.isEmpty())throw VbaRuntimeError(3251,"Input mask is not supported on an inherited ComboBox");
+            if(mask=="Password"&&!formats.value(field.toCaseFolded()).toString().isEmpty())
                 throw VbaRuntimeError(3251,"Password mask and a Format are not supported together");
-            lines<<"            InputMask = "+quoted(properties.value("input_mask").toString());
+            if(mask=="99/99/00;0"&&!nativeFormDateMaskType(precisionFieldTypes.value(field.toCaseFolded())))
+                throw VbaRuntimeError(3251,"The regional numeric date mask requires a proven DateTime source field");
+            lines<<"            InputMask = "+quoted(mask);
         }
         const auto bindings=fieldEvents.value(field.toCaseFolded());
         for(const auto* event:{"OnClick","OnChange","OnGotFocus","OnLostFocus","OnExit","OnEnter","OnDirty","OnUndo","BeforeUpdate","AfterUpdate","OnDblClick","OnKeyDown","OnKeyPress","OnKeyUp","OnMouseDown","OnMouseUp","OnMouseMove"}) {

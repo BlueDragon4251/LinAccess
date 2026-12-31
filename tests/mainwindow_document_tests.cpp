@@ -12,6 +12,7 @@
 #include "native_macro.hpp"
 #include "native_module_definition.hpp"
 #include "vba_module_context.hpp"
+#include "vba_calendar.hpp"
 #include "native_stored_form.hpp"
 #include "native_stored_report.hpp"
 #include <QDateTime>
@@ -4770,6 +4771,70 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
     assert(styledDefinition.value("field_options").toObject().value("amount").toObject().value("control_tip_text")=="Betrag inkl. \"Steuer\"");
     assert(styledDefinition.value("field_options").toObject().value("note").toObject().value("control_tip_text")=="Vertraulicher Hinweis");
     assert(window.deleteDatabaseObject(2,"Styled field form").value("error").toInt()==0);
+    // A real design-mode selection for the already supported regional
+    // DateTime mask. Keep the saved formatting separate from input editing.
+    {
+        const auto oldLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+        assert(check.exec("CREATE TABLE author_date_mask (id INTEGER PRIMARY KEY,moment DATETIME,note TEXT)"));
+        assert(check.exec("INSERT INTO author_date_mask VALUES(1,'1901-01-02 12:34:56','note')"));check.finish();
+        QTimer::singleShot(0,&window,[&] {
+            auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            assert(designer&&designer->objectName()=="native-form-designer");
+            designer->findChild<QLineEdit*>("native-form-name")->setText("Native date mask design");
+            designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_date_mask");
+            QTimer::singleShot(0,designer,[&] {
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                assert(dialog&&dialog->objectName()=="native-document-field-dialog");
+                auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");
+                assert(grid&&grid->columnCount()==11);
+                int moment=-1,note=-1;
+                for(int row=0;row<grid->rowCount();++row) {
+                    if(grid->item(row,0)->text()=="moment")moment=row;
+                    if(grid->item(row,0)->text()=="note")note=row;
+                }
+                assert(moment>=0&&note>=0);
+                auto* choice=qobject_cast<QComboBox*>(grid->cellWidget(moment,7));
+                assert(choice&&choice->objectName()=="native-bound-date-input-mask"&&choice->findData("99/99/00;0")>=0);
+                assert(qobject_cast<QCheckBox*>(grid->cellWidget(note,7)));
+                choice->setCurrentIndex(choice->findData("99/99/00;0"));
+                grid->item(moment,3)->setText("yyyy-mm-dd");
+                dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok)->click();
+                assert(!dialog->isVisible());
+            });
+            designer->findChild<QPushButton*>("native-form-field-properties")->click();
+            designer->findChild<QPushButton*>("native-form-save")->click();assert(!designer->isVisible());
+        });action(window,"+ Formular")->trigger();
+        const auto dateDefinition=QJsonDocument::fromJson(definition("form","Native date mask design")).object();
+        assert(dateDefinition.value("field_options").toObject().value("moment").toObject().value("input_mask")=="99/99/00;0");
+        assert(dateDefinition.value("field_formats").toObject().value("moment")=="yyyy-mm-dd");
+        auto invalid=dateDefinition;auto options=invalid.value("field_options").toObject();
+        options.insert("note",QJsonObject{{"input_mask","99/99/00;0"}});invalid.insert("field_options",options);
+        int rejected=0;try {(void)linaccess::nativeStoredForm("Wrong date mask",invalid,db);}
+        catch(const linaccess::VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+        for(int reopen=0;reopen<2;++reopen) {
+            open("form","Native date mask design");auto preview=locate("Native date mask design");
+            auto root=makePreviewFormObject(*preview);auto control=root->member("Controls",{VbaValue::string("moment")}).object;
+            auto* moment=preview->findChild<QLineEdit*>("access-control-moment");
+            auto* note=preview->findChild<QLineEdit*>("access-control-note");
+            assert(moment&&note&&moment->validator()&&!moment->isReadOnly()&&control->member("InputMask",{}).asText()=="99/99/00;0");
+            assert(control->member("Format",{}).asText()=="yyyy-mm-dd");
+            note->setFocus();QApplication::processEvents();assert(moment->text()==(reopen?"2024-02-29":"1901-01-02"));
+            moment->setFocus();QApplication::processEvents();
+            assert(moment->text()==(reopen?"29.02.24":"02.01.01"));
+            if(!reopen) {
+                assert(linaccess::vbaDateText(control->member("Value",{}).asNumber())=="1901-01-02 12:34:56");
+                assert(!preview->hasUnsavedChanges());
+                moment->selectAll();QTest::keyClicks(moment,"29.2.24");
+                root->assign("Dirty",VbaValue::logical(false));
+                assert(!preview->hasUnsavedChanges());
+                assert(check.exec("SELECT moment FROM author_date_mask WHERE id=1")&&check.next()&&check.value(0).toString()=="2024-02-29 00:00:00");check.finish();
+            }
+            assert(preview->close());dispose();
+        }
+        assert(window.deleteDatabaseObject(2,"Native date mask design").value("error").toInt()==0);
+        assert(check.exec("DROP TABLE author_date_mask"));check.finish();QLocale::setDefault(oldLocale);
+    }
+    phase("authored: regional bound DateTime mask");
     QTimer::singleShot(0,&window,[&] {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-report-designer");
         designer->findChild<QLineEdit*>("native-report-name")->setText("Styled field report");
