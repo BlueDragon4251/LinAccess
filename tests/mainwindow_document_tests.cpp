@@ -4731,7 +4731,7 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,4))->setChecked(true);
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,6))->setChecked(false);
                 qobject_cast<QCheckBox*>(grid->cellWidget(noteRow,7))->setChecked(true);
-                assert(grid->columnCount()==11);
+                assert(grid->columnCount()==12);
                 auto* amountTip=qobject_cast<QLineEdit*>(grid->cellWidget(amount,10));auto* noteTip=qobject_cast<QLineEdit*>(grid->cellWidget(noteRow,10));
                 assert(amountTip&&noteTip&&amountTip->maxLength()==255&&noteTip->maxLength()==255);
                 amountTip->setText("Betrag inkl. \"Steuer\"");noteTip->setText("Vertraulicher Hinweis");
@@ -4789,13 +4789,15 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
                 auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
                 assert(dialog&&dialog->objectName()=="native-document-field-dialog");
                 auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");
-                assert(grid&&grid->columnCount()==11);
+                assert(grid&&grid->columnCount()==12);
                 int moment=-1,note=-1;
                 for(int row=0;row<grid->rowCount();++row) {
                     if(grid->item(row,0)->text()=="moment")moment=row;
                     if(grid->item(row,0)->text()=="note")note=row;
                 }
                 assert(moment>=0&&note>=0);
+                auto* momentEnter=qobject_cast<QCheckBox*>(grid->cellWidget(moment,11));auto* noteEnter=qobject_cast<QCheckBox*>(grid->cellWidget(note,11));
+                assert(momentEnter&&!momentEnter->isEnabled()&&noteEnter&&noteEnter->isEnabled()&&!noteEnter->isChecked());
                 auto* choice=qobject_cast<QComboBox*>(grid->cellWidget(moment,7));
                 assert(choice&&choice->objectName()=="native-bound-date-input-mask"&&choice->findData("99/99/00;0")>=0);
                 assert(qobject_cast<QCheckBox*>(grid->cellWidget(note,7)));
@@ -6223,7 +6225,7 @@ void testInheritedLookupWizard(MainWindow& window,QSqlDatabase db) {
                     auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-document-field-dialog");
                     auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");int row=-1;
                     for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="Choice")row=i;
-                    assert(row>=0&&grid->columnCount()==11);auto* fieldTip=qobject_cast<QLineEdit*>(grid->cellWidget(row,10));assert(fieldTip);if(mode=="text")fieldTip->setText("Auswahlhilfe");else assert(fieldTip->text()=="Auswahlhilfe");auto* lookup=qobject_cast<QComboBox*>(grid->cellWidget(row,8));assert(lookup&&lookup->findData(mode)>=0);
+                    assert(row>=0&&grid->columnCount()==12);auto* enter=qobject_cast<QCheckBox*>(grid->cellWidget(row,11));assert(enter&&!enter->isChecked());auto* fieldTip=qobject_cast<QLineEdit*>(grid->cellWidget(row,10));assert(fieldTip);if(mode=="text")fieldTip->setText("Auswahlhilfe");else assert(fieldTip->text()=="Auswahlhilfe");auto* lookup=qobject_cast<QComboBox*>(grid->cellWidget(row,8));assert(lookup&&lookup->findData(mode)>=0);
                     lookup->setCurrentIndex(lookup->findData(mode));int amountRow=-1;for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="Amount")amountRow=i;assert(amountRow>=0);
                     auto* precision=qobject_cast<QComboBox*>(grid->cellWidget(amountRow,9));assert(precision&&precision->isEnabled()&&precision->currentData()==3);if(requested>=0)precision->setCurrentIndex(precision->findData(requested));
                     dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok)->click();

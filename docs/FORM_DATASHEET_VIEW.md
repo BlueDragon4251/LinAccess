@@ -1352,9 +1352,14 @@ unmasked and unformatted plain-text TextBox. Source types are explicitly
 requested at save generation, rather than inferred from a current value.
 Tests use the real controls editor, accept/cancel, saved layout and
 reopened form, ordinary Enter, and explicit false; an invalid label or
-numeric-source configuration is rejected. Automatically generated bound
-field designer options, masked/unbound cases and global Move after Enter
-options remain separate work.
+numeric-source configuration is rejected. The standard generated bound
+field property dialog also exposes the Enter setting for text fields;
+its definition retains the checked Boolean, validates source type and
+lookup/mask/format compatibility, and generates the same TextBox property.
+An actual designer test cancels a change, rejects a conflicting password
+mask, saves the corrected property, reopens the form and verifies ordinary
+Enter with Escape and unchanged physical rows. Masked/unbound cases and
+global Move after Enter options remain separate work.
 
 The pinned Keks handoff now also exercises the actual Bridge importer
 and original recipe form through its genuine `Form_Open`. All three

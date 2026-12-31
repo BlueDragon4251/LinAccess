@@ -1,6 +1,11 @@
 #include "execution_capabilities.hpp"
 #include "native_project_gui_extensions.hpp"
 #include "native_schema_editor.hpp"
+#include "native_stored_form.hpp"
+#include "native_document_catalog.hpp"
+#include <QListWidget>
+#include <QCheckBox>
+#include <QDialogButtonBox>
 #include "mainwindow.hpp"
 #include "native_standard_module_host.hpp"
 #include "native_macro_editor_draft.hpp"
@@ -900,12 +905,41 @@ void testLongNativeTableAndQueryEditors(MainWindow& window,QSqlDatabase db) {
 }
 
 
+void testNativeGeneratedEnterBehavior(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE generated_enter_rows(id INTEGER PRIMARY KEY, Note TEXT, Qty INTEGER4)"));assert(q.exec("INSERT INTO generated_enter_rows VALUES(1,'first',1),(2,'second',2)"));q.finish();
+    const QString name="Generated Enter behavior";
+    QAction* create=nullptr;for(auto* action:window.findChildren<QAction*>())if(action->text()=="+ Formular"){create=action;break;}assert(create);
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");designer->findChild<QLineEdit*>("native-form-name")->setText(name);designer->findChild<QComboBox*>("native-form-source")->setCurrentText("generated_enter_rows");
+        auto* list=designer->findChild<QListWidget*>("native-form-fields");assert(list);for(int i=0;i<list->count();++i){auto* item=list->item(i);const auto field=item->data(Qt::UserRole).toString();item->setCheckState(field=="Note"||field=="Qty"?Qt::Checked:Qt::Unchecked);}
+        const auto openFieldOptions=[&](bool accept){QTimer::singleShot(0,designer,[&,accept]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-document-field-dialog");auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");assert(grid&&grid->columnCount()==12);
+            int note=-1,qty=-1;for(int r=0;r<grid->rowCount();++r){if(grid->item(r,0)->text()=="Note")note=r;if(grid->item(r,0)->text()=="Qty")qty=r;}assert(note>=0&&qty>=0);
+            auto* box=qobject_cast<QCheckBox*>(grid->cellWidget(note,11));auto* numeric=qobject_cast<QCheckBox*>(grid->cellWidget(qty,11));assert(box&&box->objectName()=="native-bound-enter-key-behavior"&&box->isEnabled()&&!box->isChecked()&&numeric&&!numeric->isEnabled());box->setChecked(true);
+            auto* buttons=dialog->findChild<QDialogButtonBox*>("native-document-field-buttons");assert(buttons);
+            if(accept){auto* mask=qobject_cast<QCheckBox*>(grid->cellWidget(note,7));assert(mask);mask->setChecked(true);buttons->button(QDialogButtonBox::Ok)->click();assert(dialog->isVisible()&&!dialog->findChild<QLabel*>("native-document-field-status")->text().isEmpty());mask->setChecked(false);}
+            buttons->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+        });designer->findChild<QPushButton*>("native-form-field-properties")->click();};
+        openFieldOptions(false);openFieldOptions(true);designer->findChild<QPushButton*>("native-form-save")->click();
+    });create->trigger();
+    const auto revision=findNativeDocument(db,"form",name);assert(revision);const auto def=QJsonDocument::fromJson(revision->definition.toUtf8()).object();assert(def.value("field_options").toObject().value("note").toObject().value("enter_key_behavior").toBool());
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);auto layout=parseAccessFormLayout(QString::fromUtf8(stored->layout));int seen=0;for(auto& control:layout.controls)if(control.name=="Note"){assert(control.enterKeyBehavior);++seen;}assert(seen==1);
+    {
+        AccessFormPreview preview(stored->name,stored->layout,stored->code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();auto root=makePreviewFormObject(preview);auto obj=root->objectMember("Note",{}).object;auto* field=preview.findChild<QLineEdit*>("access-control-Note");assert(obj&&field&&obj->member("EnterKeyBehavior",{}).truthy());field->setFocus();QApplication::processEvents();field->setCursorPosition(field->text().size());QTest::keyClick(field,Qt::Key_Return);assert(field->hasFocus()&&field->text()=="first\r\n"&&preview.hasUnsavedChanges());QTest::keyClick(field,Qt::Key_Escape);assert(!preview.hasUnsavedChanges()&&preview.close());
+    }
+    auto invalid=def;auto options=invalid.value("field_options").toObject();options.insert("qty",QJsonObject{{"enter_key_behavior",true}});invalid.insert("field_options",options);int refused=0;try{(void)nativeStoredForm(name,invalid,db);}catch(const VbaRuntimeError& error){refused=error.number;}assert(refused==3251);
+    assert(q.exec("SELECT id,Note,Qty FROM generated_enter_rows ORDER BY id")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="first"&&q.value(2).toInt()==1&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toInt()==2&&!q.next());q.finish();
+    assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);assert(q.exec("DROP TABLE generated_enter_rows"));q.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
     testActiveNativeDataSheetSelection(window,db);
     testNativeDataSheetRectangleWrites(window,db);
     testLongNativeTableAndQueryEditors(window,db);
+    testNativeGeneratedEnterBehavior(window,db);
     testNativeRepaintObject(window,db);
     testNativeSetValueDoubleEvaluation(window,db);
     testNativeFormRecordFields(window,db);

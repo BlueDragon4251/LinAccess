@@ -73,7 +73,7 @@ inline QJsonObject nativeBoundFieldOptions(const QJsonValue& value,const QString
         if(!known.contains(key) || result.contains(key) || !it.value().isObject()) throw VbaRuntimeError(5,"Unknown or duplicate bound field options");
         const auto options=it.value().toObject();QJsonObject normalized;
         for(auto property=options.begin();property!=options.end();++property) {
-            if(property.key()=="locked" || property.key()=="enabled" || property.key()=="tab_stop") {
+            if(property.key()=="locked" || property.key()=="enabled" || property.key()=="tab_stop" || property.key()=="enter_key_behavior") {
                 if(!property.value().isBool()) throw VbaRuntimeError(13,"Bound field state requires a Boolean");
             } else if(property.key()=="input_mask") {
                 if(!property.value().isString() || (!property.value().toString().isEmpty() &&
@@ -449,8 +449,10 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     if(fields.size()>255) throw VbaRuntimeError(3251,"Native stored form accepts at most 255 bound fields");
     bool requiresFieldTypes=false;
     const auto rawFieldOptions=definition.value("field_options").toObject();
-    for(auto it=rawFieldOptions.constBegin();it!=rawFieldOptions.constEnd();++it)
-        requiresFieldTypes|=it.value().toObject().value("input_mask").toString()=="99/99/00;0";
+    for(auto it=rawFieldOptions.constBegin();it!=rawFieldOptions.constEnd();++it) {
+        const auto properties=it.value().toObject();
+        requiresFieldTypes|=properties.value("input_mask").toString()=="99/99/00;0"||properties.value("enter_key_behavior").toBool();
+    }
     for(const auto& item:definition.value("controls").toArray()) {
         const auto control=item.toObject();
         requiresFieldTypes|=control.value("input_mask").toString()=="99/99/00;0"||control.value("enter_key_behavior").toBool();
@@ -637,6 +639,16 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
         if(properties.contains("enabled")) lines<<"            Enabled ="+QString::number(properties.value("enabled").toBool()?-1:0);
         if(properties.contains("locked")) lines<<"            Locked ="+QString::number(properties.value("locked").toBool()?-1:0);
         if(properties.contains("tab_stop")) lines<<"            TabStop ="+QString::number(properties.value("tab_stop").toBool()?-1:0);
+        if(properties.contains("enter_key_behavior")) {
+            if(!lookup.isEmpty())throw VbaRuntimeError(3251,"EnterKeyBehavior requires a TextBox, not an inherited ComboBox");
+            if(properties.value("enter_key_behavior").toBool()) {
+                const auto type=precisionFieldTypes.value(field.toCaseFolded()).toUpper();
+                if(!properties.value("input_mask").toString().isEmpty()||!formats.value(field.toCaseFolded()).toString().isEmpty()||
+                   (type!="TEXT"&&!type.startsWith("VARCHAR")&&!type.startsWith("CHAR")&&type!="CLOB"))
+                    throw VbaRuntimeError(3251,"EnterKeyBehavior requires a proven unformatted plain-text field");
+            }
+            lines<<"            EnterKeyBehavior ="+QString::number(properties.value("enter_key_behavior").toBool()?-1:0);
+        }
         if(!properties.value("control_tip_text").toString().isEmpty())lines<<"            ControlTipText = "+quoted(properties.value("control_tip_text").toString());
         if(properties.contains("input_mask")) {
             const auto mask=properties.value("input_mask").toString();
