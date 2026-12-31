@@ -975,6 +975,59 @@ void testNativeFormDatasheetEscape(QSqlDatabase db) {
 }
 
 
+void testNativeFormDatasheetShiftEnter(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_sheet_shift_enter_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Other TEXT, Qty INTEGER4 CHECK(Qty<100))"));
+    assert(q.exec("INSERT INTO native_sheet_shift_enter_rows VALUES(1,'first','one',1),(2,'second','two',2)"));q.finish();
+    NativeFormOptions options;options.defaultView=2;options.edits=true;options.additions=true;options.deletions=true;
+    const QString name="Native Shift Enter datasheet";
+    const QJsonObject def{{"table","native_sheet_shift_enter_rows"},{"fields",QJsonArray{"ID","Note","Other","Qty"}},{"form_options",options.definition()}};
+    (void)nativeStoredForm(name,def,db);(void)storeNativeDesign(db,"form",name,def,std::nullopt);
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview form(stored->name,stored->layout,stored->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),note=root->objectMember("Note",{}).object;
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        const auto column=[&](QString field){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()==field)return i;return -1;};
+        const int col=column("Note"),qtyCol=column("Qty");assert(col>=0&&qtyCol>=0);
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,col));QApplication::processEvents();assert(grid->hasFocus());
+        QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+        auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+        assert(!editor->hasSelectedText()&&editor->cursorPosition()==editor->text().size());
+        QTest::keyClicks(editor,"Z");assert(editor->text()=="firstZ"&&note->member("Value",{}).asText()=="first");
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+        const auto physical=[&](const QString& wanted,int qty){assert(q.exec("SELECT Note,Qty FROM native_sheet_shift_enter_rows ORDER BY ID")&&q.next()&&q.value(0).toString()==wanted&&q.value(1).toInt()==qty&&q.next()&&q.value(0).toString()=="second"&&q.value(1).toInt()==2&&!q.next());q.finish();};
+        assert(!form.hasUnsavedChanges()&&grid->hasFocus()&&grid->currentIndex()==grid->model()->index(0,col)&&root->member("CurrentRecord",{}).asNumber()==1);physical("firstZ",1);
+        const auto open=[&](int column,const QString& input){
+            grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,column));QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+            auto* entry=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(entry&&grid->isAncestorOf(entry));entry->selectAll();QTest::keyClicks(entry,input);return QPointer<QLineEdit>(entry);
+        };
+        auto entry=open(col,"second draft");QTest::keyClick(entry,Qt::Key_F2);QApplication::processEvents();assert(form.hasUnsavedChanges()&&grid->hasFocus());physical("firstZ",1);
+        QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges()&&grid->currentIndex()==grid->model()->index(0,col));physical("second draft",1);
+        entry=open(col,"third draft");QTest::keyClick(entry,Qt::Key_F2);QApplication::processEvents();assert(note->member("Value",{}).asText()=="third draft"&&form.hasUnsavedChanges());
+        entry=open(qtyCol,"bad");
+        for(int i=0;i<2;++i){QTest::keyClick(entry,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+            assert(entry&&entry->isVisible()&&entry->hasFocus()&&entry->text()=="bad"&&root->member("CurrentRecord",{}).asNumber()==1);physical("second draft",1);}
+        entry->selectAll();QTest::keyClicks(entry,"12");QTest::keyClick(entry,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+        assert(!form.hasUnsavedChanges()&&grid->hasFocus()&&grid->currentIndex()==grid->model()->index(0,qtyCol)&&root->member("CurrentRecord",{}).asNumber()==1);physical("third draft",12);
+        // A valid typed number can still violate a physical record rule.
+        // Shift+Enter must use the ordinary record boundary, not navigate.
+        entry=open(qtyCol,"150");QTest::keyClick(entry,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+        assert(form.hasUnsavedChanges()&&root->item("Qty").asNumber()==150&&root->member("CurrentRecord",{}).asNumber()==1);physical("third draft",12);
+        entry=open(qtyCol,"13");QTest::keyClick(entry,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+        assert(!form.hasUnsavedChanges()&&grid->currentIndex()==grid->model()->index(0,qtyCol));physical("third draft",13);
+        // Existing normal insertion machinery owns the AutoNumber and
+        // new-record state when the keyboard saves the new slot.
+        assert(grid->model()->rowCount()==3);grid->setCurrentIndex(grid->model()->index(2,col));grid->setFocus();QApplication::processEvents();assert(root->member("NewRecord",{}).truthy());
+        QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();entry=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(entry&&grid->isAncestorOf(entry));QTest::keyClicks(entry,"new row");
+        QTest::keyClick(entry,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+        assert(!form.hasUnsavedChanges()&&q.exec("SELECT ID,Note,Qty FROM native_sheet_shift_enter_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="third draft"&&q.value(2).toInt()==13&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toInt()==2&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="new row"&&q.value(2).isNull()&&!q.next());q.finish();
+        assert(form.close());
+    }
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native Shift Enter datasheet'"));assert(q.exec("DROP TABLE native_sheet_shift_enter_rows"));q.finish();
+}
+
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2182,6 +2235,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormDatasheetEditorZoom(db);
     testNativeFormDatasheetF2(db);
     testNativeFormDatasheetEscape(db);
+    testNativeFormDatasheetShiftEnter(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

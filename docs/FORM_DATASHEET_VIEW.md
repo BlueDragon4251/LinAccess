@@ -1229,3 +1229,27 @@ accepted unsaved value differs from its stored value. Ordinary transient
 editor Escape and refused-draft Escape both preserve that accepted value
 until normal record save. Independent SQL checks confirm that no other
 record changes and no intermediate invalid value reaches storage.
+
+
+### Shift+Enter saves the current native form datasheet record
+
+The archived Access 2003 keyboard reference lists Shift+Enter for saving
+the current record. The prior native form datasheet keyboard path could
+commit the active cell to the bound draft but leave the record unsaved.
+The actual editor now distinguishes a validated cell commit from a
+refused or stale editor. Shift+Enter invokes the existing form record
+save only after acceptance, and the navigation-mode shortcut also uses
+that same record-save path. A rejected typed cell never causes another
+pending field to be written. The ordinary physical constraints and
+record-save validation remain authoritative.
+
+For a proven existing physical record, the saved native record identity
+and selected field are recovered after the model refresh, without
+navigating to another record. Tests exercise actual editor and grid
+navigation keyboard shortcuts, pending changes in two fields, repeated
+rejected numeric input, a rejected physical constraint followed by
+correction, and actual new-record insertion with AutoNumber generation.
+Independent SQL checks prove the intended record is written and other
+records remain unchanged. The new-record insertion uses its existing
+native record machinery, not a second SQL writer. Full Access 2003
+new-record focus and reentrant event equivalence remain open.

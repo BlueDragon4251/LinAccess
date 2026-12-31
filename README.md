@@ -1,14 +1,55 @@
 # LinAccess Native (C++20 / Qt 6) — Version 0.7.0, Entwicklungsstand
 
-Native Linux-Desktopanwendung als Grundlage für einen Access-ähnlichen
-Datenbankdesigner. **Kein Python-Runtimebedarf.**
+Native Linux-Desktopanwendung mit Tabellen-, Abfrage-, Formular- und
+Berichtsentwurf sowie einer eigenen C++-VBA-/DAO-Teillaufzeit.
+**Kein Python-Runtimebedarf.** Aktuelles Entwicklungsziel ist
+Microsoft Access 2003 (Jet 4); neuere ACE-/ACCDB-Teilfunktionen
+sind nicht der Maßstab für die aktuelle Freigabe.
 
-> **Wichtig:** Diese Version interpretiert nur eine **experimentelle,
-> eingeschränkte VBA-Teilmenge** und kann Access-2003-Formulare aus dem
-> Bridge-Export mit **annähernder Originalanordnung der Standardcontrols**
-> öffnen. Sie ist
-> kein Ersatz für Microsoft Access in der Produktion. Lies vor einem Import
-> [COMPATIBILITY.md](docs/COMPATIBILITY.md).
+> **Wichtig:** LinAccess ist eine Teilimplementierung, kein vollständiger
+> Microsoft-Access-Ersatz für den Produktiveinsatz. Originalformulare können
+> mit annähernder Originalanordnung unterstützt werden; VBA-/Jet-Verhalten,
+> Layout und vollständige Originalabläufe sind noch nicht allgemein
+> äquivalent. Lies vor einem Import [COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
+## Aktueller, geprüfter Umfang
+
+- Der atomare Jet-4-Gesamtimport übernimmt nachgewiesene Schlüssel,
+  Indizes, Beziehungen und Zellwerte. Weitere begrenzte native Typ-,
+  Standardwert-, AutoWert- und Validierungsfunktionen sind separat getestet.
+  Das ist keine Garantie für beliebige MDB-Objekte oder alle OLE-Inhalte.
+  [Import](docs/MDB_IMPORT_REGRESSION.md),
+  [AutoWert](docs/AUTONUMBER_IMPORT.md),
+  [Original-Standardwerte](docs/ORIGINAL_TABLE_DEFAULTS.md).
+- Eigene native Tabellen, gespeicherte Abfragen, Formulare und Berichte
+  besitzen echte Designer und eine echte eingebundene VBA-/DAO-Laufzeit.
+  Nachgewiesene physische Abfrageprojektionen und native Formular-Datenblätter
+  können bearbeitet werden; andere Quellen bleiben schreibgeschützt oder
+  werden ausdrücklich abgelehnt.
+  [Abfrageprojektionen](docs/EDITABLE_QUERY_PROJECTIONS.md),
+  [Formular-Datenblätter](docs/FORM_DATASHEET_VIEW.md),
+  [freie Formulare](docs/FREE_FORM_CONTROLS.md).
+- Die jüngere, passende Access-11-Testübergabe erweitert die historische
+  Kassa-Regression: 29 Tabellen, 100 gespeicherte QueryDefs, 47 originale
+  Formdefinitionen und ein Originaljournal mit 59.960 geprüften Zeilen.
+  Native Einzel-/Gebinde-Barverkäufe mit Original-VBA und physischem
+  Journal-/Rechnungsnachweis sowie Bon-Parken/Zurückholen sind auf
+  wegwerfbaren Kopien verifiziert. Das gesamte Kassensystem einschließlich
+  Anmeldung, Belegdruck, OP-Zahlung und Tagesabschluss ist noch nicht
+  nachgewiesen vollständig lauffähig. Fehlende Originalquellen werden
+  nicht durch erfundene Tabellen ersetzt.
+  [Aktuelle Originalregression](docs/KASSA_ACCESS2003_BRIDGE_TEST.md).
+- Lange Memo-Inhalte bleiben in den geprüften tatsächlichen Texteditoren
+  erhalten (synthetische Regression mit über 40.000 UTF-16-Einheiten,
+  Unicode und Zeilenumbrüchen).
+  Formular-Datenblatt-Zoom, sichtbare Feldwahl, F2 und getrenntes
+  Feld-/Datensatz-Undo sind in begrenzten nativen Kontexten geprüft.
+  [Formular-Datenblätter](docs/FORM_DATASHEET_VIEW.md).
+
+Die folgenden Funktionsbeschreibungen und späteren Entwicklungsnotizen
+enthalten auch ältere, abgegrenzte Implementierungsschritte. Maßgeblich
+sind die jeweils verlinkten überprüften Teilumfänge, nicht ein pauschaler
+Kompatibilitätsgrad.
 
 Der [feste Arbeitskatalog mit 456 Punkten](docs/FIXED_WORK_CATALOG.md) ordnet
 die Entwicklung in fünf Kategorien und 14 Unterkategorien. IDs und Gesamtzahl
@@ -16,8 +57,8 @@ bleiben fest; bestätigte Teilumfänge sind keine Access-2003-Paritätsquote.
 
 [Geldbeträge und benannte Jet-4-Makros](docs/CURRENCY_AND_JET_MACROS.md)
 beschreibt die Speichergrenzen, den MDB-Makroimport sowie den geprüften
-Barverkauf. Für `OpenReport` mit normaler Ansicht gibt es einen
-[Druckdialog mit PDF-Ausgabe](docs/OPEN_REPORT_RUNTIME.md).
+Barverkauf. Die native Berichtslaufzeit bietet begrenzte
+[Seitenvorschau, PDF und direkte Ausgabe](docs/OPEN_REPORT_RUNTIME.md).
 
 ## Build unter Ubuntu / Debian
 
@@ -159,7 +200,7 @@ keine nachgewiesene pixelgenaue Access-2003-Oberfläche. Details: [Darstellung](
 - Auf geschlossenen Tabellen über **Ansicht → Tabellenfelder bearbeiten** normale Felder mit Typ, Textgröße und Standardwert ergänzen oder nach Bestätigung löschen; [Umfang und Grenzen](docs/DAO_TABLEDEF_FIELDS.md)
 - Auf ausgewählten Tabellen über **Ansicht → Tabellenindizes bearbeiten** normale/Unique-Indizes mit geordneten ASC-/DESC-Feldern anlegen und löschen; [Umfang und Grenzen](docs/DAO_INDEXES_RUNTIME.md)
 - Über **Ansicht → Beziehungen bearbeiten** numerische Beziehungen mit echter Integritätsprüfung/Kaskaden oder ausdrücklich ohne Integritätsprüfung verwalten; [Umfang und Grenzen](docs/DAO_RELATIONS_RUNTIME.md)
-- Gespeicherte SQL-SELECT-Abfragen mit [visuellem Datenquellenentwurf](docs/VISUAL_QUERY_DESIGNER.md): echte Tabellen/gespeicherte Auswahlabfragen, Felder und Aliase, Kriterien, Parameter, berechnete Felder, TOP mit Gleichständen, Gruppierung/Aggregate und begrenzte INNER-/LEFT-/RIGHT-Verknüpfungen mit Quellenaliasen, Selbstverknüpfungen und zusammengesetzten Schlüsseln. Tabellenerstellungs-/Anfügeabfragen sowie begrenzte Aktualisierungs-/Löschabfragen für einzelne Tabellen werden ebenfalls visuell erstellt und erst über Ausführen gestartet. Derselbe Entwurf erstellt Formular- und Berichtsquellen; Abfrageformulare bleiben im bestehenden schreibgeschützten Umfang.
+- Gespeicherte SQL-SELECT-Abfragen mit [visuellem Datenquellenentwurf](docs/VISUAL_QUERY_DESIGNER.md): echte Tabellen/gespeicherte Auswahlabfragen, Felder und Aliase, Kriterien, Parameter, berechnete Felder, TOP mit Gleichständen, Gruppierung/Aggregate und begrenzte INNER-/LEFT-/RIGHT-Verknüpfungen mit Quellenaliasen, Selbstverknüpfungen und zusammengesetzten Schlüsseln. Tabellenerstellungs-/Anfügeabfragen sowie begrenzte Aktualisierungs-/Löschabfragen für einzelne Tabellen werden ebenfalls visuell erstellt und erst über Ausführen gestartet. Derselbe Entwurf erstellt Formular- und Berichtsquellen. Schreibbare Abfrageformulare sind nur über [nachgewiesene physische Projektionen](docs/EDITABLE_QUERY_PROJECTIONS.md) und die dokumentierten [Formular-Datenblatt-Kontexte](docs/FORM_DATASHEET_VIEW.md) unterstützt; andere Abfrageformulare bleiben schreibgeschützt.
 - Abfragen im Navigator per Doppelklick oder Enter als Datenblatt öffnen (bearbeitbar nur bei nachgewiesener physischer Projektion, sonst schreibgeschützt); Aktionsabfragen öffnen den Entwurf ohne Ausführung. Kontextmenü und Ansicht-Menü bieten Entwurf, schreibgeschütztes Datenblatt und Objektverwaltung.
 - [Objektabhängigkeiten](docs/NATIVE_OBJECT_DEPENDENCIES.md) im Navigator: direkte gespeicherte Datenquellen und fehlende/mehrdeutige Namen sehen, ohne Abfragen auszuführen oder Quelltext umzuschreiben.
 - Native Aktionsmakros erstellen, speichern und über `DoCmd.RunMacro` ausführen;
@@ -188,14 +229,16 @@ keine nachgewiesene pixelgenaue Access-2003-Oberfläche. Details: [Darstellung](
   gespeicherte SQL-Abfragen, sichtbare Formular-/Bericht-/Modulnamen und Beziehungen
   aus dem Jet-Katalog `MSysObjects`. Abfragen werden auf mögliche fehlende
   Tabellenreferenzen geprüft.
-- Optionaler *verlustbehafteter* Tabellenimport mit `INTEGER`, `REAL`, `TEXT`
-  und echten `NULL`-Werten. `BLOB`-Spalten können übernommen werden, solange
-  ihre Zellen NULL sind; echte OLE-Nutzdaten erfordern einen gesonderten
-  Binäradapter. Schlüssel, Indizes, Beziehungen und Standardwerte bleiben
-  **nicht** originalgetreu.
-- Im MDB-Inspektor können **alle Tabellen auf einmal** ins LinAccess-Projekt
-  kopiert werden. Vorhandene Tabellen bleiben stehen. Pro Tabellenimport wird
-  ein individuelles Ergebnis angezeigt, nicht lesbare Tabellen werden gemeldet.
+- Begrenzter Tabellenimport als native SQLite-Projektkopie mit typisierten
+  Feldern und echten NULL-Werten. Nachgewiesene Primärschlüssel und Indizes
+  werden erhalten; Beziehungen werden beim Gesamtimport berücksichtigt.
+  Vollständige Access-Standardausdrücke, beliebige OLE-Nutzdaten und
+  Originaldatei-Rückschreiben bleiben nicht allgemein unterstützt.
+  Siehe [MDB-Import](docs/MDB_IMPORT_REGRESSION.md) und die verlinkten Typgrenzen.
+- Im MDB-Inspektor können **alle Tabellen auf einmal** atomar ins
+  LinAccess-Projekt kopiert werden. Gleichnamige vorhandene Zieltabellen
+  oder ein fehlgeschlagener Import führen zum Abbruch ohne Teiländerungen.
+  Das Access-Original wird nicht überschrieben.
 - Objekt-Metadaten als `metadata_only` mit Ursprungsdatei-Hash im eigenen
   Projekt katalogisieren (ohne ausführbaren VBA-/Formulardesigner-Import).
 - Importprotokoll `_la_import_log` für nachträgliche Nachvollziehbarkeit
@@ -239,7 +282,7 @@ keine nachgewiesene pixelgenaue Access-2003-Oberfläche. Details: [Darstellung](
   Siehe [Datumslaufzeit](docs/DATE_RUNTIME.md).
 - Importierte Access-Abfragen laufen im Navigator über einen begrenzten Jet-SQL-
   Adapter mit Parameterdialogen, DAO-QueryDefs, TOP-Sortiergleichständen, eager
-  IIf und begrenzter nativer Datumsformatierung für SQL/VBA-Format$. Gespeicherte Abfragen können schreibgeschützte Formular-Datenquellen sein.
+  IIf und begrenzter nativer Datumsformatierung für SQL/VBA-Format$. Gespeicherte Abfragen können Formular-Datenquellen sein, mit begrenzter Bearbeitung bei nachgewiesener physischer Projektion.
   78/100 Kassenabfragen werden ausgeführt (73 ohne zusätzliche Parameter, fünf mit
   Datenparametern und geprüften positiven Ergebnissen), bisher ohne Access-Referenzergebnis;
   SQL-Verweise auf geöffnete Forms/Formulare und Reports/Berichte lesen echte
@@ -267,8 +310,10 @@ keine nachgewiesene pixelgenaue Access-2003-Oberfläche. Details: [Darstellung](
 - Native Formulare können auch auf importierten SQLite-Tabellen ohne `id`-Spalte
   arbeiten (SQLite-`rowid`-Fallback).
   Der Formulardesigner unterstützt außerdem gespeicherte Abfragen und einzeilige,
-  parameterfreie SELECT-Datenquellen als schreibgeschützte Formulare; Feldlisten
-  stammen aus vorbereiteten Abfragen. [Umfang](docs/NATIVE_QUERY_FORM_DESIGN.md).
+  parameterfreie SELECT-Datenquellen; Feldlisten stammen aus vorbereiteten
+  Abfragen. Schreibzugriff erfordert die [nachgewiesene physische Projektion](docs/EDITABLE_QUERY_PROJECTIONS.md)
+  und den [geprüften Formular-Datenblatt-Kontext](docs/FORM_DATASHEET_VIEW.md),
+  sonst bleibt der Zugriff lesend. [Älterer Entwurfsumfang](docs/NATIVE_QUERY_FORM_DESIGN.md).
   Eigene Startformulare sind über **Extras → Projekt-Startoptionen**
   konfigurierbar; beim externen Dateistart werden AutoExec und das
   Startformular nicht ausgeführt. [Native Startoptionen](docs/CLASSIC_INTERFACE.md#native-project-startup-form).
@@ -307,8 +352,8 @@ noch nicht implementierte Access-Formreferenzen, `SetFocus`, `Close` und
 `OpenForm`. Sie läuft **nicht** originalgetreu. Siehe
 [Bridge-Regression](docs/KEKSREZEPTE_BRIDGE_TEST.md).
 
-Ein zweiter umfangreicher Realtest aus **Access 2003 selbst** liegt ebenfalls
-vor: `Kassa_CSE_V2.0.mdb`. Die Windows-Bridge hat **192 Objekte** fehlerfrei
+Ein historischer umfangreicher Realtest aus **Access 2003 selbst** liegt ebenfalls
+vor: `Kassa_CSE_V2.0.mdb`. Die damalige Windows-Bridge hat **192 Objekte** fehlerfrei
 exportiert, alle Hashes wurden überprüft. Auf Linux wurden 47 Formulare,
 9 Berichte, 100 Abfragen, 4 Access-Module und 32 VBA-Dateien importiert.
 Der statische Analyzer erkennt **187 VBA-Prozeduren**, führt beim Import
@@ -333,8 +378,10 @@ sämtliche Zellen einschließlich NULL. Exakte Jet-Typen, Standardwerte und
 OLE-Nutzdaten sind weiterhin nicht allgemein erhalten.
 Details: [Kassen-Regression](docs/KASSA_ACCESS2003_BRIDGE_TEST.md).
 
-Die vom Anwender bereitgestellte MDB-Datei wird **nicht** mit dem Code
-veröffentlicht. Für eigene lokale Regressionstests:
+Die ausdrücklich zur Veröffentlichung freigegebenen synthetischen Testdaten
+liegen getrennt im Testdatensatz-Bereich. Weitere bereitgestellte MDB-Dateien
+werden nicht automatisch mit dem Entwicklungscode veröffentlicht. Für eigene
+lokale Regressionstests:
 
 ```bash
 cmake -S . -B build -DLINACCESS_REAL_MDB_FILE=/pfad/zu/Keksrezepte.mdb

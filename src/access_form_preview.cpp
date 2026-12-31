@@ -334,14 +334,15 @@ public:
         // normally validates the cell on a later edit commit, not Zoom.
         line->setText(result->text);line->setModified(true);return true;
     }
-    bool finishCellEditor(QLineEdit* editor,QTableView* grid) {
+    enum class CellFinish {Unavailable,Refused,Accepted};
+    CellFinish finishCellEditor(QLineEdit* editor,QTableView* grid) {
         if(!editor||!grid||!grid->isVisible()||!editor->isVisible()||!editor->isEnabled()||editor->isReadOnly()||
            !grid->viewport()->isAncestorOf(editor)||editor->property("la_form_datasheet_zoom_open").toBool()||
-           editor->property("la_form_datasheet_f2_commit").toBool())return false;
+           editor->property("la_form_datasheet_f2_commit").toBool())return CellFinish::Unavailable;
         auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
         const auto target=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
         if(!model||!target.isValid()||target.model()!=model||target!=grid->currentIndex()||
-           !(model->flags(target)&Qt::ItemIsEditable))return false;
+           !(model->flags(target)&Qt::ItemIsEditable))return CellFinish::Unavailable;
         const QPointer<QLineEdit> line(editor);const QPointer<QTableView> sheet(grid);
         const auto previous=editor->property("la_form_datasheet_f2_commit");
         editor->setProperty("la_form_datasheet_f2_commit",true);
@@ -350,12 +351,13 @@ public:
         // typed cell-validation path as ordinary delegate editing.
         if(!model->setData(target,editor->text(),Qt::EditRole)) {
             if(line&&sheet&&line->isVisible()&&target.isValid()&&sheet->currentIndex()==target)line->setFocus(Qt::OtherFocusReason);
-            return true;
+            return CellFinish::Refused;
         }
-        if(!sheet||!target.isValid()||sheet->currentIndex()!=target)return true;
+        if(!sheet||!target.isValid()||sheet->currentIndex()!=target)return CellFinish::Refused;
         if(line)emit closeEditor(line,QAbstractItemDelegate::NoHint);
-        if(sheet&&target.isValid()&&sheet->currentIndex()==target)sheet->setFocus(Qt::OtherFocusReason);
-        return true;
+        if(!sheet||!target.isValid()||sheet->currentIndex()!=target)return CellFinish::Refused;
+        sheet->setFocus(Qt::OtherFocusReason);
+        return CellFinish::Accepted;
     }
     // 0: no pending form field (ordinary Qt editor cancellation);
     // 1: the actual pending field was undone; -1: refused/stale.
@@ -376,19 +378,30 @@ public:
         if(sheet&&target.isValid()&&sheet->currentIndex()==target)sheet->setFocus(Qt::OtherFocusReason);
         return true;
     }
-    std::function<bool(QKeyEvent*)> zoomRequested;
+    std::function<bool(QKeyEvent*)> documentKeyRequested;
     bool eventFilter(QObject* watched,QEvent* event) override {
         auto* line=qobject_cast<QLineEdit*>(watched);
         if(line&&(line->property("la_form_datasheet_zoom_open").toBool()||line->property("la_form_datasheet_f2_commit").toBool())&&event->type()==QEvent::FocusOut)
             return false; // The scoped modal or explicit F2 path owns this edit validation.
         if(line&&event->type()==QEvent::KeyPress) {
             auto* key=static_cast<QKeyEvent*>(event);
-            if(key->key()==Qt::Key_F2&&(key->modifiers()&~Qt::KeypadModifier)==Qt::ShiftModifier&&zoomRequested)
-                if(zoomRequested(key))return true; // use ordinary form command/error handling
+            if(key->key()==Qt::Key_F2&&(key->modifiers()&~Qt::KeypadModifier)==Qt::ShiftModifier&&documentKeyRequested)
+                if(documentKeyRequested(key))return true; // use ordinary form command/error handling
             if(key->key()==Qt::Key_F2&&(key->modifiers()&~Qt::KeypadModifier)==Qt::NoModifier)
                 for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())
                     if(auto* grid=qobject_cast<QTableView*>(parent)) {
-                        if(finishCellEditor(line,grid))return true;
+                        if(finishCellEditor(line,grid)!=CellFinish::Unavailable)return true;
+                        break;
+                    }
+            if((key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&(key->modifiers()&~Qt::KeypadModifier)==Qt::ShiftModifier)
+                for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())
+                    if(auto* grid=qobject_cast<QTableView*>(parent)) {
+                        const auto finished=finishCellEditor(line,grid);
+                        if(finished==CellFinish::Accepted) {
+                            if(documentKeyRequested)(void)documentKeyRequested(key);
+                            return true;
+                        }
+                        if(finished==CellFinish::Refused)return true; // do not save any other field after rejected cell validation
                         break;
                     }
             if(key->key()==Qt::Key_Escape&&(key->modifiers()&~Qt::KeypadModifier)==Qt::NoModifier)
@@ -4873,7 +4886,7 @@ void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
     auto* grid=new FormDatasheetView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
     auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);
     auto* datasheetDelegate=new FormDatasheetDelegate(grid);
-    datasheetDelegate->zoomRequested=[this](QKeyEvent* event){return handleDocumentKey(event);};
+    datasheetDelegate->documentKeyRequested=[this](QKeyEvent* event){return handleDocumentKey(event);};
     datasheetDelegate->undoPendingField=[this,grid,datasheetModel](const QPersistentModelIndex& target)->int {
         if(!property("la_form_datasheet_active").toBool()||closed_||closing_||openCancelled_||loading_||navigating_||
            grid->model()!=datasheetModel||target!=grid->currentIndex()||!target.isValid()||target.model()!=datasheetModel||
@@ -8795,7 +8808,30 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
             return true;
         }
         if ((event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) && modifiers==Qt::ShiftModifier) {
-            if (!saveRecord()) status_->setText("Speichern abgebrochen"); return true;
+            QPointer<QTableView> sheet;
+            QString field;QVariant identity;const int record=currentRecordIndex_;
+            if(property("la_form_datasheet_active").toBool()&&record>0&&directTable_) {
+                auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+                auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+                if(grid&&model&&grid->currentIndex().isValid()&&grid->currentIndex().row()==record-1&&
+                   (QApplication::focusWidget()==grid||QApplication::focusWidget()==grid->viewport())) {
+                    sheet=grid;field=model->columnNames().value(grid->currentIndex().column());identity=rowIds_.value(record-1);
+                }
+            }
+            if(!saveRecord()){if(status_)status_->setText("Speichern abgebrochen");return true;}
+            // Saving a physical existing row may refresh the grid model.
+            // Re-select the exact accepted row and field only after proof.
+            if(sheet&&!identity.isNull()&&!field.isEmpty()&&!closed_&&!openCancelled_&&property("la_form_datasheet_active").toBool()&&
+               currentRecordIndex_>0&&rowIds_.value(currentRecordIndex_-1)==identity) {
+                if(auto* model=dynamic_cast<FormDatasheetModel*>(sheet->model())) {
+                    const auto cell=model->index(currentRecordIndex_-1,model->columnNames().indexOf(field));
+                    if(cell.isValid()&&sheet->selectionModel()) {
+                        const QSignalBlocker blocked(sheet->selectionModel());sheet->selectionModel()->setCurrentIndex(cell,QItemSelectionModel::ClearAndSelect);
+                    }
+                }
+                syncFormDatasheetSelection();sheet->setFocus(Qt::OtherFocusReason);
+            }
+            return true;
         }
         if (event->key()==Qt::Key_F9 && modifiers==Qt::ShiftModifier) {
             (void)makePreviewFormObject(*this)->member("Requery",{}); return true;
@@ -9194,6 +9230,10 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
                 if(key->key()==Qt::Key_F2&&modifiers==Qt::ShiftModifier) {
                     if(handleDocumentKey(key)){key->accept();return true;}
+                }
+                if((key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&modifiers==Qt::ShiftModifier&&
+                   property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {
+                    (void)handleDocumentKey(key);key->accept();return true;
                 }
                 if(key->key()==Qt::Key_F2&&modifiers==Qt::NoModifier&&!recordSelected_&&
                    property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {
