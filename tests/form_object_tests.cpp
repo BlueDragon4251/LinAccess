@@ -738,7 +738,39 @@ End
 End
 End
 )FORM";
-    AccessFormPreview preview("Continuous fixed bands",shape,{},db);
+    const QByteArray appearanceCode=R"VBA(
+Public Sub ChangeBandColors()
+    Me.Section(1).BackColor = 65535
+    Me.Controls("HeaderLabel").BackColor = 16711935
+End Sub
+Public Sub EmptyBandCaption()
+    Me.Controls("HeaderLabel").Caption = ""
+End Sub
+Public Sub SetBandCaption()
+    Me.Controls("HeaderLabel").Caption = "X"
+    Me.Controls("HeaderLabel").ForeColor = 0
+    Me.Controls("HeaderLabel").FontBold = False
+    Me.Controls("HeaderLabel").TextAlign = 1
+End Sub
+Public Sub StyleBandCaption()
+    Me.Controls("HeaderLabel").ForeColor = 65280
+    Me.Controls("HeaderLabel").FontBold = True
+    Me.Controls("HeaderLabel").TextAlign = 3
+End Sub
+Public Sub TransparentBandCaption()
+    Me.Controls("HeaderLabel").BackStyle = 0
+End Sub
+Public Sub HideBand()
+    Me.Section(1).Visible = False
+    Me.Section(2).DisplayWhen = 1
+End Sub
+Public Sub ShowBand()
+    Me.Section(1).Visible = True
+    Me.Section(2).DisplayWhen = 2
+    Me.Controls("PrintLabel").DisplayWhen = 2
+End Sub
+)VBA";
+    AccessFormPreview preview("Continuous fixed bands",shape,appearanceCode,db);
     preview.resize(600,380);preview.show();QApplication::processEvents();
     auto* list=preview.findChild<QListView*>("access-form-continuous");
     auto* header=preview.findChild<QWidget*>("access-form-continuous-header");
@@ -765,6 +797,36 @@ End
     assert(header->isHidden()&&footer->isHidden()&&list->isHidden()&&root->member("CurrentView",{}).asNumber()==2);
     assert(preview.canSwitchFormView(0));preview.switchFormView(0);
     assert(header->isVisible()&&footer->isVisible()&&list->isVisible()&&root->member("CurrentRecord",{}).asNumber()==2);
+    // Exercise actual form VBA, not a second style model or mocked call.
+    std::vector<VbaValue> none;
+    const auto run=[&](const QString& name){const auto result=preview.executeProcedure(name,none);assert(result.status==VbaExecutionStatus::Completed);QApplication::processEvents();};
+    auto heading=root->member("Section",{VbaValue::integer(1)}).object;
+    auto ending=root->member("Section",{VbaValue::integer(2)}).object;
+    auto label=root->objectMember("HeaderLabel",{}).object;
+    auto printLabel=root->objectMember("PrintLabel",{}).object;
+    list->horizontalScrollBar()->setValue(0);QApplication::processEvents();
+    const int liveLeft=list->viewport()->geometry().left(),livePart=liveLeft+20+120;
+    const QRect labelRect(livePart,4,40,20);
+    const auto renderedLabel=[&]{return header->grab().toImage().copy(labelRect);};
+    run("ChangeBandColors");
+    assert(heading->member("BackColor",{}).asNumber()==65535&&label->member("BackColor",{}).asNumber()==16711935);
+    assert(pixel(header,liveLeft+5,6)==QColor(Qt::yellow)&&pixel(header,livePart+2,6)==QColor(Qt::magenta));
+    const auto originalGlyphs=renderedLabel();run("EmptyBandCaption");
+    assert(label->member("Caption",{}).asText().empty()&&renderedLabel()!=originalGlyphs);
+    const auto emptyGlyphs=renderedLabel();for(int y=0;y<emptyGlyphs.height();++y)for(int x=0;x<emptyGlyphs.width();++x)assert(emptyGlyphs.pixelColor(x,y)==QColor(Qt::magenta));
+    run("SetBandCaption");const auto unstyled=renderedLabel();assert(unstyled!=emptyGlyphs&&label->member("Caption",{}).asText()=="X");
+    run("StyleBandCaption");assert(renderedLabel()!=unstyled&&label->member("FontBold",{}).boolean&&label->member("TextAlign",{}).asNumber()==3&&label->member("ForeColor",{}).asNumber()==65280);
+    run("TransparentBandCaption");assert(pixel(header,livePart+2,6)==QColor(Qt::yellow));
+    run("HideBand");assert(header->isHidden()&&footer->isHidden()&&list->isVisible()&&!heading->member("Visible",{}).boolean&&ending->member("DisplayWhen",{}).asNumber()==1);
+    assert(root->member("CurrentRecord",{}).asNumber()==2&&!preview.hasUnsavedChanges());
+    assert(preview.canSwitchFormView(2));preview.switchFormView(2);
+    run("ShowBand");
+    assert(header->isHidden()&&footer->isHidden()&&list->isHidden()&&root->member("CurrentView",{}).asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==2);
+    assert(preview.canSwitchFormView(0));preview.switchFormView(0);
+    assert(header->isVisible()&&footer->isVisible()&&heading->member("Visible",{}).boolean&&ending->member("DisplayWhen",{}).asNumber()==2&&printLabel->member("DisplayWhen",{}).asNumber()==2);
+    assert(pixel(header,list->viewport()->geometry().left()+20+20+2,6)==QColor(Qt::blue));
+    assert(root->member("CurrentRecord",{}).asNumber()==2&&!preview.hasUnsavedChanges());
+    int rejected=0;try{heading->assign("DisplayWhen",VbaValue::integer(3));}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==5&&heading->member("DisplayWhen",{}).asNumber()==0);
     assert(preview.close());
     auto printOnly=shape;printOnly.replace("Begin FormFooter\n","Begin FormFooter\nDisplayWhen =1\n");
     AccessFormPreview noFooter("Print-only footer",printOnly,{},db);noFooter.show();QApplication::processEvents();
@@ -775,6 +837,41 @@ End
     assert(fallback.findChild<QListView*>("access-form-continuous")->isHidden()&&fallback.findChild<QLabel*>("access-record-status")->text().contains("Endlosformular"));
     assert(fallback.close());
     assert(query.exec("SELECT ID,Note FROM BandRows ORDER BY ID"));for(int i=1;i<=20;++i){assert(query.next()&&query.value(0).toInt()==i&&query.value(1).toString()==QString("row %1").arg(i));}assert(!query.next());
+
+    query.finish();assert(query.exec("CREATE TABLE BandAmounts(ID INTEGER PRIMARY KEY, Amount CURRENCY_TICKS)"));
+    assert(query.exec("INSERT INTO BandAmounts VALUES(1,12345),(2,-45678)"));
+    const QByteArray amounts=R"FORM(Begin Form
+DefaultView =1
+RecordsetType =2
+RecordSource ="BandAmounts"
+Width =6000
+Begin Section
+Name ="Detail"
+Height =600
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Left =120
+Top =60
+Width =3000
+Height =300
+Format ="0.00"
+End
+End
+End
+)FORM";
+    const QByteArray amountCode=R"VBA(Public Sub ChangeFormat()
+    Me.Controls("Amount").Format = "0.0000"
+End Sub
+)VBA";
+    AccessFormPreview formatted("Continuous numeric format",amounts,amountCode,db);formatted.show();QApplication::processEvents();
+    auto* amountView=formatted.findChild<QListView*>("access-form-continuous");assert(amountView&&amountView->isVisible());
+    const auto amountText=[](qlonglong ticks,const char* mask){return QString::fromStdString(formatAccessTableNumber(VbaValue::currency(ticks),mask,255).asText());};
+    assert(amountView->model()->data(amountView->model()->index(0,0)).toString()==amountText(12345,"0.00"));
+    assert(formatted.executeProcedure("ChangeFormat",none).status==VbaExecutionStatus::Completed);
+    assert(amountView->model()->data(amountView->model()->index(0,0)).toString()==amountText(12345,"0.0000")&&amountView->model()->data(amountView->model()->index(1,0)).toString()==amountText(-45678,"0.0000"));
+    assert(!formatted.hasUnsavedChanges()&&formatted.close());
+    assert(query.exec("SELECT Amount FROM BandAmounts ORDER BY ID")&&query.next()&&query.value(0).toLongLong()==12345&&query.next()&&query.value(0).toLongLong()==-45678&&!query.next());
 }
 
 void testNativeReadOnlyFormDatasheet() {

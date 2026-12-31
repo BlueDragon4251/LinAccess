@@ -634,8 +634,12 @@ public:
             throw linaccess::VbaRuntimeError(438,"Default/Cancel requires a command button");
         }
         if(key=="displaywhen") {
-            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report)throw linaccess::VbaRuntimeError(3251,"Control DisplayWhen is supported for reports");
-            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)return linaccess::VbaValue::byte(definition.displayWhen);
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
+                if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report&&
+                   !(definition.type=="Label"&&preview.canRenderContinuousForm()))
+                    throw linaccess::VbaRuntimeError(3251,"Control DisplayWhen requires a report or static continuous-form label");
+                return linaccess::VbaValue::byte(definition.displayWhen);
+            }
             throw linaccess::VbaRuntimeError(438,"Control DisplayWhen metadata unavailable");
         }
         if (key == "visible") return linaccess::VbaValue::logical(!widget->isHidden());
@@ -944,7 +948,7 @@ public:
                 else if (key=="fontitalic") next.italic=flag;
                 else next.underline=flag;
             }
-            definition.font=std::move(next); preview.applyControlFont(widget,definition); return;
+            definition.font=std::move(next); preview.applyControlFont(widget,definition); preview.refreshContinuousForm(); return;
         }
 
         if (key=="forecolor") {
@@ -956,7 +960,7 @@ public:
             const auto number=linaccess::sqlFieldValue(scalar,"INTEGER").toLongLong();
             if (number<std::numeric_limits<qint32>::min() || number>std::numeric_limits<qint32>::max()) throw linaccess::VbaRuntimeError(6,"ForeColor Long overflow");
             (void)preview.resolveOleColor(static_cast<qint32>(number));
-            definition.foreColor=static_cast<qint32>(number); preview.applyForeColor(widget,definition); return;
+            definition.foreColor=static_cast<qint32>(number); preview.applyForeColor(widget,definition); preview.refreshContinuousForm(); return;
         }
         if (key=="backcolor" || key=="backstyle") {
             auto& definition=alignmentDefinition();
@@ -974,7 +978,7 @@ public:
                 (void)preview.resolveOleColor(static_cast<qint32>(number));
                 definition.backColor=static_cast<qint32>(number);
             }
-            preview.applyControlBackground(widget,definition); return;
+            preview.applyControlBackground(widget,definition); preview.refreshContinuousForm(); return;
         }
         if (key=="textalign") {
             auto& definition=alignmentDefinition();
@@ -986,7 +990,7 @@ public:
             if (number<0 || number>255) throw linaccess::VbaRuntimeError(6,"TextAlign Byte overflow");
             if (number>4) throw linaccess::VbaRuntimeError(5,"Invalid TextAlign setting");
             if (number==4) throw linaccess::VbaRuntimeError(3251,"Distributed text alignment is not implemented");
-            definition.textAlign=static_cast<int>(number); preview.applyTextAlignment(widget,definition); preview.refreshFormDatasheet();return;
+            definition.textAlign=static_cast<int>(number); preview.applyTextAlignment(widget,definition); preview.refreshFormDatasheet();preview.refreshContinuousForm();return;
         }
         if (key=="oldvalue") throw linaccess::VbaRuntimeError(383,"OldValue is read-only");
         if (key=="text") {
@@ -1159,17 +1163,23 @@ public:
             if (value.kind == linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null caption");
             const auto captionText = text(value.asText());
             if(nativeType_=="access.page") {auto* tabs=pageTab();tabs->setTabText(tabs->indexOf(widget),captionText);for(auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0)definition.caption=captionText;}
-            else if (auto* label = qobject_cast<QLabel*>(widget)) label->setText(captionText);
+            else if (auto* label = qobject_cast<QLabel*>(widget)) {label->setText(captionText);preview.refreshContinuousForm();}
             else qobject_cast<QAbstractButton*>(widget)->setText(captionText);
             return;
         }
         if(key=="displaywhen") {
-            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report||preview.reportAggregateCaching_)throw linaccess::VbaRuntimeError(3251,"Control DisplayWhen mutation unavailable in this context");
+            if(preview.reportAggregateCaching_)throw linaccess::VbaRuntimeError(3251,"Control DisplayWhen mutation unavailable in this context");
             const auto scalar=linaccess::scalarVbaValue(value);auto& current=checked();(void)control();
             if(current.reportAggregateCaching_)throw linaccess::VbaRuntimeError(3251,"Control DisplayWhen mutation during rendering unsupported");
             if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null DisplayWhen");
             const int setting=linaccess::sqlFieldValue(scalar,"INTEGER1").toInt();if(setting>2)throw linaccess::VbaRuntimeError(5,"DisplayWhen setting out of range");
             for(auto& definition:current.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
+                if(current.layout_.kind==linaccess::AccessDocumentKind::Form) {
+                    if(definition.type!="Label"||!current.canRenderContinuousForm())
+                        throw linaccess::VbaRuntimeError(3251,"Control DisplayWhen requires a static continuous-form label");
+                    if(definition.displayWhen==setting)return;
+                    definition.displayWhen=setting;current.refreshContinuousForm();return;
+                }
                 if(definition.displayWhen==setting)return;definition.displayWhen=setting;
                 if(current.reportPageView_)current.reportPageView_->setProperty("la_report_pages_valid",false);
                 current.refreshReportPageView();return;
@@ -1230,7 +1240,7 @@ public:
                 definition.format=mask;definition.decimalPlaces=places;
                 {const QSignalBlocker blocked(widget);qobject_cast<QLineEdit*>(widget)->setText(raw);}
                 preview.displayFormattedControl(widget,name_,actual,raw);
-                if(linaccess::nativeRequiredDigitMask(definition.inputMask))preview.applyControlStates();else preview.refreshFormDatasheet();
+                if(linaccess::nativeRequiredDigitMask(definition.inputMask))preview.applyControlStates();else {preview.refreshFormDatasheet();preview.refreshContinuousForm();}
                 if(preview.reportPageView_) preview.reportPageView_->setProperty("la_report_pages_valid",false);
                 preview.refreshReportPageView();return;
             }
@@ -1967,7 +1977,8 @@ public:
             return linaccess::VbaValue::integer(height);
         }
         if(key=="visible"||key=="displaywhen") {
-            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report)throw linaccess::VbaRuntimeError(3251,"Section visibility is supported for reports");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report&&!preview.canRenderContinuousForm())
+                throw linaccess::VbaRuntimeError(3251,"Section visibility requires a report or supported continuous form");
             return key=="visible"?linaccess::VbaValue::logical(preview.layout_.sectionVisible.value(section_,true)):linaccess::VbaValue::byte(preview.layout_.sectionDisplayWhen.value(section_));
         }
         if(key=="canshrink")return linaccess::VbaValue::logical(preview.layout_.sectionCanShrink.value(section_));
@@ -1991,11 +2002,18 @@ public:
         if(preview.reportAggregateCaching_) throw linaccess::VbaRuntimeError(3251,"Section mutation during rendering unsupported");
         const auto scalar=linaccess::scalarVbaValue(value);
         if(key=="visible"||key=="displaywhen") {
-            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report)throw linaccess::VbaRuntimeError(3251,"Section visibility is supported for reports");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Report&&
+               (!(section_=="FormHeader"||section_=="FormFooter")||!preview.canRenderContinuousForm()))
+                throw linaccess::VbaRuntimeError(3251,"Section visibility mutation requires a report or a static continuous-form band");
             if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null section visibility");
             const auto visible=key=="visible"?linaccess::coerceVbaModuleValue(scalar,"boolean").boolean:preview.layout_.sectionVisible.value(section_,true);
             const int display=key=="displaywhen"?linaccess::sqlFieldValue(scalar,"INTEGER1").toInt():preview.layout_.sectionDisplayWhen.value(section_);
             if(display>2)throw linaccess::VbaRuntimeError(5,"DisplayWhen setting out of range");
+            if(preview.layout_.kind==linaccess::AccessDocumentKind::Form) {
+                if(key=="visible")preview.layout_.sectionVisible.insert(section_,visible);
+                else preview.layout_.sectionDisplayWhen.insert(section_,display);
+                preview.refreshContinuousForm();return;
+            }
             if(!visible||display==2) {
                 int force=0;if(section_=="Section")force=preview.layout_.detailForceNewPage;
                 else if(section_=="FormHeader")force=preview.layout_.reportHeaderForceNewPage;
@@ -2067,6 +2085,7 @@ private:
         throw linaccess::VbaRuntimeError(3251,"RepeatSection requires a proven report group header");
     }
     void refresh(AccessFormPreview& preview) {
+        if(preview.layout_.kind==linaccess::AccessDocumentKind::Form) {preview.refreshContinuousForm();return;}
         if(preview.reportPageView_) preview.reportPageView_->setProperty("la_report_pages_valid",false);
         preview.refreshReportPageView();
     }

@@ -1005,6 +1005,10 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
         part.alignment=horizontal|Qt::AlignVCenter;
         if(control.type=="Label") {
             if(!control.controlSource.trimmed().isEmpty())return {};
+            // Caption is a live runtime property; the hidden original
+            // control is the same label whose text VBA reads and writes.
+            const auto* label=qobject_cast<const QLabel*>(widget);if(!label)return {};
+            part.caption=label->text();
             part.foreground=control.foreColor?resolve(*control.foreColor):widget->palette().color(QPalette::WindowText);
             part.background=control.backColor?resolve(*control.backColor):widget->palette().color(QPalette::Window);
         } else {

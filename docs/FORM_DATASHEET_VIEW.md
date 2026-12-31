@@ -642,3 +642,21 @@ continuous-control parity is implied.
 
 References: [Access 2003 Section object](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223139(v=office.11)),
 [DisplayWhen](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195851(v=office.11)).
+
+### Live VBA appearance of continuous forms
+
+The supported continuous-form renderer refreshes from the same live
+control properties used by the normal form: label Caption, font, ForeColor,
+BackColor, BackStyle, TextAlign, and a bound text box's Format and
+DecimalPlaces. Section BackColor likewise repaints the actual band or
+detail. Static label DisplayWhen and header/footer Section Visible and
+DisplayWhen may be changed in the bounded continuous form, including
+while its datasheet is visible. These presentation changes do not
+navigate, requery or save a record. Hiding the detail section, complex
+interactive bands and ordinary single-form section visibility remain
+outside the implemented mutation scope. Printing is not implied by
+setting a print-only property.
+
+References: [Access 2003 Visible](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa663049(v=office.11)),
+[BackColor](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223931(v=office.11)),
+[Caption](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224013(v=office.11)).
