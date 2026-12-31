@@ -2,6 +2,8 @@
 #include "vba_runtime.hpp"
 #include "vba_decimal.hpp"
 #include "access_query.hpp"
+#include "access_table_model.hpp"
+#include "vba_qt_value.hpp"
 #include <QCoreApplication>
 #include <QLocale>
 #include <QSqlQuery>
@@ -380,5 +382,25 @@ int main(int argc,char** argv) {
     assert(installAccessQueryViews(dependencies)==2);
     model.execute(dependencies,"SELECT year FROM parent");
     assert(model.rowCount()==1 && model.data(model.index(0,0)).toString()=="2003");
+    // The real datasheet edit path recognizes a numeric regional Short Date.
+    // The underlying SQL value remains canonical and physical reads remain strict.
+    {
+        QSqlQuery dates(db);assert(dates.exec("CREATE TABLE date_entry_probe(id INTEGER PRIMARY KEY,stamp DATETIME)"));
+        assert(dates.exec("INSERT INTO date_entry_probe VALUES(1,'2003-12-31 18:05:06')"));dates.finish();
+        AccessTableModel table(nullptr,db);table.setEditStrategy(QSqlTableModel::OnManualSubmit);
+        table.setTable("date_entry_probe");assert(table.select());const auto stamp=table.index(0,table.fieldIndex("stamp"));
+        const auto set=[&](const QString& text,const QString& expected){assert(table.setData(stamp,text,Qt::EditRole));assert(stamp.data(Qt::EditRole).toString()==expected);};
+        const auto refuse=[&](const QString& text){const auto previous=stamp.data(Qt::EditRole);assert(!table.setData(stamp,text,Qt::EditRole)&&stamp.data(Qt::EditRole)==previous);};
+        QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+        set("31.12.29","2029-12-31 00:00:00");set("1.1.30","1930-01-01 00:00:00");
+        set("29.2.2024","2024-02-29 00:00:00");refuse("29.2.2023");refuse("12/31/26");refuse("1.1.9");
+        QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+        set("12/31/26","2026-12-31 00:00:00");refuse("31/12/26");
+        set("2026-12-31 18:05:06","2026-12-31 18:05:06");
+        set("1/1/00","2000-01-01 00:00:00");
+        assert(table.submitAll());
+        assert(dates.exec("SELECT stamp FROM date_entry_probe")&&dates.next()&&dates.value(0).toString()=="2000-01-01 00:00:00"&&!dates.next());dates.finish();
+        int physicalError=0;try{(void)qtFieldValue("1/1/00","DATETIME");}catch(const VbaRuntimeError& error){physicalError=error.number;}assert(physicalError==13);
+    }
     QLocale::setDefault(original);
 }

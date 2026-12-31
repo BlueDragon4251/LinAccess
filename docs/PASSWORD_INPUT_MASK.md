@@ -98,3 +98,16 @@ not inferred. This does not yet apply field masks to datasheet editors, newly
 created controls, or programmatic data assignments. ACE imports are unchanged.
 The pinned original Jet4 tables are checked directly against the physical
 field property; this is not an Access 2003 executable behavior reference.
+
+
+## Numeric Short Date datasheet entry
+
+The native datasheet edit lane accepts numeric Short Date input matching the
+current Qt locale's numeric day/month/year order and separator (dot, slash or
+hyphen), with one or two day/month digits and two or four year digits. The
+Access 2003 documented two-digit Short Date boundary is used: 00–29 maps to
+2000–2029, 30–99 to 1930–1999. Invalid calendar dates remain rejected. ISO input
+and the canonical physical date/time representation are unchanged; SQL/DAO
+physical reads and import do not accept new localized representations. This
+is a prerequisite for the original DateTime InputMask, not its enforcement.
+[Access 2003 Date/Time Format reference](https://learn.microsoft.com/en-us/previous-versions/office/aa195898(v=office.11)).

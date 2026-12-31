@@ -375,6 +375,23 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     assert(requiredCount==fields&&zeroCount==(kassa?60:3));
     assert(observedMasks==(kassa?1:0)&&absentMasks==fields-observedMasks);
     std::cout<<"Original physical Jet4 InputMask: source="<<(kassa?"Kassa":"Keks")<<"; present="<<observedMasks<<"; absent="<<absentMasks<<"\n";
+    if(kassa) {
+        // This is the actual DateTime field with the observed InputMask.
+        // Regional date entry is tested independently of mask enforcement;
+        // the original value remains untouched after cancelling the edit.
+        const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+        AccessTableModel model(nullptr,db);model.setEditStrategy(QSqlTableModel::OnManualSubmit);
+        model.setTable("tblPersonal");assert(model.select()&&model.rowCount()==5);
+        const auto index=model.index(0,model.fieldIndex("Geburtsdatum"));assert(index.isValid()&&index.flags().testFlag(Qt::ItemIsEditable));
+        const auto original=index.data(Qt::EditRole);
+        QSqlQuery check(db);assert(check.exec("SELECT count(*) FROM tblPersonal WHERE Geburtsdatum='2024-02-29 00:00:00'")&&check.next());const auto before=check.value(0);check.finish();
+        assert(model.setData(index,"29.2.24",Qt::EditRole)&&index.data(Qt::EditRole).toString()=="2024-02-29 00:00:00");
+        assert(!model.setData(index,"29.2.23",Qt::EditRole)&&index.data(Qt::EditRole).toString()=="2024-02-29 00:00:00");
+        assert(check.exec("SELECT count(*) FROM tblPersonal WHERE Geburtsdatum='2024-02-29 00:00:00'")&&check.next()&&check.value(0)==before);check.finish();
+        model.revertRow(0);assert(index.data(Qt::EditRole)==original);
+        QLocale::setDefault(previousLocale);
+        std::cout<<"Original DateTime field numeric Short Date entry and cancelled edit verified\n";
+    }
     assert(presentationCounts.value("displaycontrol")==(kassa?189:7)&&presentationCounts.value("decimalplaces")==(kassa?161:4));
     for(const auto& key:{QString("rowsourcetype"),QString("rowsource"),QString("boundcolumn"),QString("columncount"),QString("columnheads"),QString("limittolist")})
         assert(presentationCounts.value(key)==(kassa?14:2));

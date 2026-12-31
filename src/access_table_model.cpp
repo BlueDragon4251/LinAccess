@@ -22,11 +22,41 @@
 #include <QScopedValueRollback>
 #include <QSqlQuery>
 #include <QSqlDriver>
+#include <QDate>
+#include <QLocale>
+#include <QRegularExpression>
 #include <algorithm>
 namespace linaccess {
 namespace {
 bool floatingDisplay(const QString& type) { return type!="CURRENCY_REAL" && (type.contains("REAL",Qt::CaseInsensitive) || type.contains("FLOA",Qt::CaseInsensitive) || type.contains("DOUB",Qt::CaseInsensitive)); }
 bool checkedDisplay(const QString& type) { return type=="DECIMAL_EXACT" || type=="CURRENCY_TICKS" || type=="CURRENCY_REAL" || type=="INTEGER1" || type=="INTEGER2" || type=="INTEGER4" || floatingDisplay(type); }
+// Only the interactive datasheet lane accepts a numeric regional Short Date.
+// Keep the ISO-only physical read, import, query and DAO date codec unchanged.
+std::optional<QString> numericShortDateEntry(const QString& input,const QLocale& locale) {
+    static const QRegularExpression datePattern(R"(^([dMy]{1,4})([./-])([dMy]{1,4})([./-])([dMy]{1,4})$)");
+    static const QRegularExpression digits(R"(^[0-9]+$)");
+    const auto pattern=datePattern.match(locale.dateFormat(QLocale::ShortFormat));
+    if(!pattern.hasMatch()||pattern.captured(2)!=pattern.captured(4))return {};
+    const QStringList tokens{pattern.captured(1),pattern.captured(3),pattern.captured(5)};
+    const auto parts=input.trimmed().split(pattern.captured(2));
+    if(parts.size()!=3)return {};
+    int day=0,month=0,year=0;QSet<QChar> seen;
+    for(int i=0;i<3;++i) {
+        const auto token=tokens[i],part=parts[i];const auto kind=token[0];
+        if(seen.contains(kind)||token!=QString(token.size(),kind)||!digits.match(part).hasMatch())return {};
+        seen.insert(kind);
+        if(kind=='y') {
+            if((token.size()!=2&&token.size()!=4)||(part.size()!=2&&part.size()!=4))return {};
+            year=part.toInt();if(part.size()==2)year+=year<30?2000:1900;
+        } else {
+            if(token.size()>2||part.size()>2)return {};
+            if(kind=='d')day=part.toInt();else if(kind=='M')month=part.toInt();else return {};
+        }
+    }
+    const QDate date(year,month,day);
+    if(year<100||!date.isValid())return {};
+    return date.toString(Qt::ISODate);
+}
 QVariant checkedInput(const QString& type,const QVariant& input) {
     const bool emptyNumeric=input.metaType().id()==QMetaType::QString && input.toString().isEmpty()
         && (type=="CURRENCY_REAL" || type=="CURRENCY_TICKS" || type.contains("INT",Qt::CaseInsensitive) || type.contains("REAL",Qt::CaseInsensitive) || type.contains("DATE",Qt::CaseInsensitive));
@@ -108,6 +138,9 @@ QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& input) 
         if(input.metaType()==QMetaType::fromType<NativeGridCurrency>()) return sqlFieldValue(VbaValue::currency(input.value<NativeGridCurrency>().units),type);
         if(replayingHistory_ && (input.metaType().id()==QMetaType::LongLong || input.metaType().id()==QMetaType::Int)) return sqlFieldValue(qtFieldValue(input,type),type);
         return checkedInput(type,input);
+    }
+    if(type.contains("DATE",Qt::CaseInsensitive) && input.metaType().id()==QMetaType::QString) {
+        if(const auto date=numericShortDateEntry(input.toString(),QLocale()))return checkedInput(type,*date);
     }
     if(type!="DECIMAL_EXACT") return checkedInput(type,input);
     const auto shape=decimalTypes_.constFind(record().fieldName(column).toCaseFolded());if(shape==decimalTypes_.cend()) throw VbaRuntimeError(3251,"Decimal column write context is not proven");
