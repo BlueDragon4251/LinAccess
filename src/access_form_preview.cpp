@@ -2766,6 +2766,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     // stored native layout and any later manual page setup.
     if(layout_.kind==linaccess::AccessDocumentKind::Report) {
         auto selection=linaccess::parseAccessReportPrinterSelection(linaccess::decodeVbaSource(source));
+        setProperty("la_access_source_report_printer",QVariant::fromValue(selection));
         // A saved native printer choice is design metadata of this exact
         // authored object, never a name-based replacement for imported data.
         try {

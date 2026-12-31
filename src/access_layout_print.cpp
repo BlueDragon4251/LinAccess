@@ -1183,8 +1183,32 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         } else return controlFailure("ReportControlWidget: Fehlendes Steuerelement.");
     }
     if(layout_.reportPrintLimitations.contains("PageBreak")&&(!pageBreakSupported||breakSections.isEmpty()))return controlFailure("ReportPageBreak: Diese Seitenumbruch-Steuerelemente werden noch nicht vollständig unterstützt.");
+    std::optional<int> explicitDetailHeight;
+    const auto savedSource=property("la_access_source_report_printer");
+    if(savedSource.metaType()==QMetaType::fromType<linaccess::AccessReportPrinterSelection>()) {
+        const auto sourcePrinter=savedSource.value<linaccess::AccessReportPrinterSelection>();
+        if(sourcePrinter.prtMip&&!sourcePrinter.prtMip->defaultSize) {
+            const auto& item=*sourcePrinter.prtMip;
+            // Access 11 explicit Column Size applies to each printed detail,
+            // not the original design or a page-size substitution. The
+            // initial lane proves fixed, single-column, same-width items.
+            if(item.dataOnly||item.itemsAcross!=1||item.rowSpacing!=0||item.itemWidth!=layout_.width||
+               item.itemHeight<=0||item.itemHeight>52500||detailPrint||detailFormat||groupPrint||groupFormat||pageBorder||
+               !growers.isEmpty()||!shrinkers.isEmpty()||layout_.sectionCanShrink.value("Section")||
+               (sourcePrinter.publicDevMode&&sourcePrinter.publicDevMode->scale&&*sourcePrinter.publicDevMode->scale!=100))
+                return controlFailure("ReportItemSize: Explizite Druck-Detailgröße ist in diesem Layout nicht vollständig unterstützt.");
+            const int origin=layout_.sectionOffsets.value("Section");
+            for(const auto& control:layout_.controls)
+                if(control.section=="Section"&&control.visible&&control.displayWhen!=2&&
+                   (control.left<0||qint64(control.left)+control.width>item.itemWidth||control.top<origin||
+                    qint64(control.top)-origin+control.height>item.itemHeight))
+                    return controlFailure("ReportItemSize: Steuerelement passt nicht in die explizite Druck-Detailgröße.");
+            explicitDetailHeight=item.itemHeight;
+        }
+    }
     const auto height=[&](const QString& section) {
-        return sectionOutput(section)?qRound(layout_.sectionHeights.value(section)/15.0):0;
+        const auto twips=section=="Section"&&explicitDetailHeight?*explicitDetailHeight:layout_.sectionHeights.value(section);
+        return sectionOutput(section)?qRound(twips/15.0):0;
     };
     const bool outputDetail=sectionOutput("Section");
     const int detail=height("Section");

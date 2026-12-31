@@ -12,7 +12,7 @@ namespace linaccess {
 inline std::optional<QPageLayout> nativeImportedReportPageLayout(const AccessReportPrinterSelection& selection) {
     if(!selection.prtMip||!selection.publicDevMode)return {};
     const auto& mip=*selection.prtMip;const auto& mode=*selection.publicDevMode;
-    if(mip.dataOnly||!mip.defaultSize||mip.itemsAcross!=1||mip.rowSpacing!=0||
+    if(mip.dataOnly||(!mip.defaultSize&&(mip.itemWidth<=0||mip.itemHeight<=0))||mip.itemsAcross!=1||mip.rowSpacing!=0||
        !mode.orientation||(*mode.orientation!=1&&*mode.orientation!=2)||
        (mode.scale&&*mode.scale!=100))return {};
     const auto media=accessReportPortablePaperSize(mode);

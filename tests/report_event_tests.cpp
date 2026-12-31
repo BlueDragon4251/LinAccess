@@ -3323,7 +3323,8 @@ void testImportedReportPageGeometry() {
     auto scaled=selection;scaled.publicDevMode->scale=90;assert(!nativeImportedReportPageLayout(scaled));
     auto columns=selection;columns.prtMip->itemsAcross=2;assert(!nativeImportedReportPageLayout(columns));
     auto dataOnly=selection;dataOnly.prtMip->dataOnly=true;assert(!nativeImportedReportPageLayout(dataOnly));
-    auto customDetail=selection;customDetail.prtMip->defaultSize=false;assert(!nativeImportedReportPageLayout(customDetail));
+    auto customDetail=selection;customDetail.prtMip->defaultSize=false;assert(nativeImportedReportPageLayout(customDetail));
+    customDetail.prtMip->itemHeight=0;assert(!nativeImportedReportPageLayout(customDetail));
     AccessFormPreview report("Portable imported page",source,{},db);
     report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();
     auto* pages=report.findChild<QPrintPreviewWidget*>("access-report-pages");
@@ -3408,7 +3409,53 @@ void testNativeReportPrinterDesign() {
     assert(report.close());
 }
 
+void testImportedReportFixedItemSize() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","fixed-imported-report-items");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE ItemSizeRows(ID INTEGER PRIMARY KEY, Note TEXT)"));
+    assert(q.exec("INSERT INTO ItemSizeRows VALUES(1,'FIXED_ITEM_FIRST'),(2,'FIXED_ITEM_SECOND'),(3,'FIXED_ITEM_THIRD')"));q.finish();
+    const auto source=[&](int detailWidth,int detailHeight,bool defaultSize) {
+        QByteArray mip(56,'\0'),mode(156,'\0');
+        const auto put32=[](QByteArray& bytes,int at,quint32 value){for(int j=0;j<4;++j)bytes[at+j]=static_cast<char>((value>>(8*j))&255);};
+        const auto put16=[](QByteArray& bytes,int at,unsigned value){bytes[at]=static_cast<char>(value&255);bytes[at+1]=static_cast<char>((value>>8)&255);};
+        const int fields[]{720,720,720,720,0,detailWidth,detailHeight,defaultSize?1:0,1,0,0,1953,1,1};
+        for(int i=0;i<14;++i)put32(mip,i*4,fields[i]);put16(mode,36,156);put32(mode,40,0x1|0x2);put16(mode,44,1);put16(mode,46,9);
+        return QByteArray("Begin Report\nRecordSource =\"SELECT ID,Note FROM ItemSizeRows ORDER BY ID\"\nWidth =5000\nPrtMip = Begin\n0x")+mip.toHex()+"\nEnd\nPrtDevMode = Begin\n0x"+mode.toHex()+"\nEnd\nBegin Section\nHeight =600\nBegin TextBox\nName =\"Note\"\nControlSource =\"Note\"\nLeft =100\nTop =100\nWidth =4000\nHeight =300\nEnd\nEnd\nEnd\n";
+    };
+    QTemporaryDir output;assert(output.isValid());
+    const auto pdf=output.filePath("fixed-items.pdf"),defaultPdf=output.filePath("default-items.pdf");
+    const auto valid=[&](const QString& name,const QByteArray& layout,const QString& path) {
+        AccessFormPreview report(name,layout,{},db);report.show();QApplication::processEvents();
+        auto* pages=report.findChild<QPrintPreviewWidget*>("access-report-pages");auto* view=report.findChild<QWidget*>("access-report-page-view");
+        assert(pages&&view&&view->property("la_page_setup_origin").toString()=="imported_access"&&pages->pageCount()==1);
+        auto* note=report.findChild<QLineEdit*>("access-control-Note");assert(note);const auto geometry=note->geometry();
+        assert(report.exportReportPdf(path)&&note->geometry()==geometry&&report.close());
+    };
+    valid("Explicit fixed items",source(5000,2880,false),pdf);
+    valid("Default design items",source(5000,2880,true),defaultPdf);
+    const auto reader=QStandardPaths::findExecutable("pdftotext");
+    if(!reader.isEmpty()) {
+        const auto positions=[&](const QString& path) {
+            QProcess read;read.start(reader,{"-bbox",path,"-"});assert(read.waitForFinished(10000)&&read.exitCode()==0);
+            const auto text=QString::fromUtf8(read.readAllStandardOutput());
+            QRegularExpression pattern(R"re(<word xMin="[0-9.]+" yMin="([0-9.]+)"[^>]*>FIXED_ITEM_(FIRST|SECOND|THIRD)</word>)re");
+            QMap<QString,double> result;auto rows=pattern.globalMatch(text);while(rows.hasNext()){auto row=rows.next();result.insert(row.captured(2),row.captured(1).toDouble());}assert(result.size()==3);return result;
+        };
+        const auto fixed=positions(pdf),ordinary=positions(defaultPdf);
+        assert(std::abs(fixed["SECOND"]-fixed["FIRST"]-144)<1.2&&std::abs(fixed["THIRD"]-fixed["SECOND"]-144)<1.2);
+        assert(std::abs(ordinary["SECOND"]-ordinary["FIRST"]-30)<1.2&&std::abs(ordinary["THIRD"]-ordinary["SECOND"]-30)<1.2);
+    }
+    const auto failure=[&](const QString& name,const QByteArray& layout) {
+        AccessFormPreview report(name,layout,{},db);const auto path=output.filePath(name+".pdf");
+        assert(!report.exportReportPdf(path)&&!QFile::exists(path)&&report.close());
+    };
+    failure("Clipped detail item",source(5000,200,false));
+    failure("Unproven detail width",source(4000,2880,false));
+    assert(q.exec("SELECT ID,Note FROM ItemSizeRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="FIXED_ITEM_FIRST"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="FIXED_ITEM_SECOND"&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="FIXED_ITEM_THIRD"&&!q.next());q.finish();
+}
+
 void testOpenReport() {
+    testImportedReportFixedItemSize();
     testNativeReportPrinterDesign();
     using linaccess::VbaValue;
     auto db=QSqlDatabase::addDatabase("QSQLITE","open-report-command"); db.setDatabaseName(":memory:"); assert(db.open());

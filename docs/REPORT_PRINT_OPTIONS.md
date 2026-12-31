@@ -71,3 +71,21 @@ saves a named queue and custom 200 x 250 mm paper, reopens the report,
 refuses a differently cased queue, and renders two real PDF pages
 without a print dialog. No physical printing or conversion of imported
 legacy driver/paper settings is claimed; those guards remain intact.
+
+### Explicit imported report detail size
+
+The original Access 2003 [DefaultSize property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195836(v=office.11))
+selects the design detail size or the explicit printed ItemSizeWidth
+and ItemSizeHeight. In the fixed single-column, same-width scope,
+LinAccess now uses the saved explicit detail height for pagination
+without altering the original design coordinates or current data.
+Portable page dimensions still come only from supported DEVMODE
+media; a named driver's unknown media code is not inferred.
+
+The regression renders real data in three details at explicit 2-inch
+increments, verifies the PDF text positions against the ordinary
+design-height output, and refuses item bounds that would clip a
+visible control or an unproven different item width. Dynamic detail
+events, growth/shrink and multi-column layouts are outside this scope.
+No direct legacy output is enabled by this change. Original BON
+paper/driver settings and missing report source data remain separate.
