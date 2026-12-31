@@ -1,3 +1,4 @@
+#include <QHeaderView>
 #include <algorithm>
 #include "native_project_gui_extensions.hpp"
 #include "native_macro_storage.hpp"
@@ -627,6 +628,9 @@ End
         const auto originalWidth=dirtyNote->member("ColumnWidth",{}).asNumber();
         int columnError=0;try{dirtyNote->assign("ColumnWidth",VbaValue::integer(1500));}catch(const VbaRuntimeError& failure){columnError=failure.number;}
         assert(columnError==3251&&dirtyNote->member("ColumnWidth",{}).asNumber()==originalWidth&&form->hasUnsavedChanges());
+        const auto priorHeight=root->member("RowHeight",{}).asNumber();
+        int heightError=0;try{root->assign("RowHeight",VbaValue::integer(450));}catch(const VbaRuntimeError& failure){heightError=failure.number;}
+        assert(heightError==3251&&root->member("RowHeight",{}).asNumber()==priorHeight&&form->hasUnsavedChanges());
         updateMenu();assert(!normal->isEnabled()&&!sheet->isEnabled());
         int error=0;try{commands->member("RunCommand",{VbaValue::integer(281)});}catch(const VbaRuntimeError& failure){error=failure.number;}
         assert(error==2046&&current()==form&&root->member("CurrentView",{}).asNumber()==2&&form->hasUnsavedChanges());
@@ -659,6 +663,40 @@ End
         assert(grid->model()->headerData(0,Qt::Horizontal).toString()=="Amount"&&grid->model()->headerData(2,Qt::Horizontal).toString()=="Custom note"&&root->member("CurrentRecord",{}).asNumber()==2);
         amount->assign("ColumnOrder",VbaValue::integer(3));
         assert(note->member("ColumnOrder",{}).asNumber()==2&&grid->model()->headerData(1,Qt::Horizontal).toString()=="Custom note"&&root->member("CurrentRecord",{}).asNumber()==2&&!form->hasUnsavedChanges());
+        // User-facing Format commands exercise the same live VBA property
+        // path, with point inputs converted to documented twips.
+        auto* formatMenu=window.findChild<QMenu*>("native-format-menu");
+        auto* widthAction=window.findChild<QAction*>("native-form-column-width");
+        auto* heightAction=window.findChild<QAction*>("native-form-row-height");
+        auto* hideAction=window.findChild<QAction*>("native-form-column-hide");
+        auto* unhideAction=window.findChild<QAction*>("native-form-column-unhide");
+        assert(formatMenu&&widthAction&&heightAction&&hideAction&&unhideAction);
+        grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
+        const auto updateFormat=[&]{assert(QMetaObject::invokeMethod(formatMenu,"aboutToShow",Qt::DirectConnection));};
+        updateFormat();assert(widthAction->isEnabled()&&heightAction->isEnabled()&&hideAction->isEnabled()&&!unhideAction->isEnabled());
+        QTimer::singleShot(0,&window,[]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-column-width-dialog");
+            auto* points=dialog->findChild<QDoubleSpinBox*>("native-form-format-points");assert(points);points->setValue(80.0);
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });widthAction->trigger();
+        assert(note->member("ColumnWidth",{}).asNumber()==1600&&grid->columnWidth(1)==107);
+        const int standardRowHeight=grid->verticalHeader()->defaultSectionSize();
+        assert(root->member("RowHeight",{}).asNumber()==-1);root->assign("RowHeight",VbaValue::integer(450));
+        assert(root->member("RowHeight",{}).asNumber()==450&&grid->verticalHeader()->defaultSectionSize()==30);
+        root->assign("RowHeight",VbaValue::logical(true));assert(root->member("RowHeight",{}).asNumber()==-1&&grid->verticalHeader()->defaultSectionSize()==standardRowHeight);
+        QTimer::singleShot(0,&window,[]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-row-height-dialog");
+            dialog->findChild<QDoubleSpinBox*>("native-form-format-points")->setValue(36.0);
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });heightAction->trigger();
+        assert(root->member("RowHeight",{}).asNumber()==720&&grid->verticalHeader()->defaultSectionSize()==48);
+        updateFormat();hideAction->trigger();assert(note->member("ColumnHidden",{}).truthy()&&grid->model()->columnCount()==2);
+        updateFormat();assert(unhideAction->isEnabled());
+        QTimer::singleShot(0,&window,[]{
+            auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(input&&input->objectName()=="native-form-column-unhide-dialog");
+            assert(input->comboBoxItems().contains("Note"));input->setTextValue("Note");input->accept();
+        });unhideAction->trigger();
+        assert(!note->member("ColumnHidden",{}).truthy()&&note->member("ColumnWidth",{}).asNumber()==1600&&grid->model()->columnCount()==3&&root->member("CurrentRecord",{}).asNumber()==2);
         updateMenu();normal->trigger();QApplication::processEvents();
         assert(current()==form&&root->member("CurrentView",{}).asNumber()==1&&root->member("CurrentRecord",{}).asNumber()==2);
     }

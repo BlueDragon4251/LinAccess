@@ -490,3 +490,31 @@ hide/restore and selected row, the unchanged physical data and saved
 form JSON. This is a live presentation lane: persistence of runtime
 design changes, arbitrary controls, direct header dragging/resizing
 and independent Windows font measurements remain open.
+
+## User format commands and row height
+
+The active supported form datasheet exposes Column Width, Row Height,
+Hide Column and Unhide Columns through the native Format menu. These
+are the same current-document property operations as the VBA route,
+not separate writes to the table. The width/height dialogs use points,
+converted to twips; width offers the native default, visible-text fit
+and an explicit numeric size. Hidden columns are listed for
+restoration only when their original width and supported visible
+projection can be proven.
+
+Access 2003 [RowHeight](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196556(v=office.11))
+expresses the form datasheet row height in twips; True selects the
+default for the active font. The native grid remembers its default row
+height before applying a saved or requested explicit setting. Positive
+sizes use the existing twip conversion, and the default restores the
+native default rather than guessing a Windows font metric. Zero height
+and out-of-range native header sizes are refused. The Format actions
+operate on the still-active form/control after any dialog returns,
+and retain the same clean-record and projection boundaries as the
+VBA column setters.
+
+The GUI regression exercises the actual width and row-height dialogs,
+VBA row height and default, hide/restore menu actions, selected row and
+unchanged saved form definition. The exact Windows default font
+metrics, persistent runtime form design edits, multi-column formatting
+and direct header drag/resize remain outside this lane.

@@ -87,6 +87,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QSignalBlocker>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -613,6 +614,65 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     action(objectMenu,"+ Makro", [this] { editMacro(); });
     action(objectMenu,"+ Modul", [this] { editModule(); });
     action(objectMenu,"+ Klasse", [this] { editClass(); });
+    auto* formatMenu=menuBar()->addMenu("&Format");formatMenu->setObjectName("native-format-menu");
+    auto* columnWidth=formatMenu->addAction("Spaltenbreite...");columnWidth->setObjectName("native-form-column-width");
+    auto* rowHeight=formatMenu->addAction("Zeilenhöhe...");rowHeight->setObjectName("native-form-row-height");
+    auto* hideColumn=formatMenu->addAction("Spalte ausblenden");hideColumn->setObjectName("native-form-column-hide");
+    auto* unhideColumn=formatMenu->addAction("Spalten einblenden...");unhideColumn->setObjectName("native-form-column-unhide");
+    const auto updateFormat=[activeForm,columnWidth,rowHeight,hideColumn,unhideColumn] {
+        const auto form=activeForm();const bool available=form&&form->canChangeFormDatasheetPresentation();
+        const bool column=available&&!form->selectedFormDatasheetColumn().isEmpty();
+        columnWidth->setEnabled(column);rowHeight->setEnabled(available);
+        const auto* grid=available?form->findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly):nullptr;
+        hideColumn->setEnabled(column&&grid&&grid->model()&&grid->model()->columnCount()>1);
+        unhideColumn->setEnabled(available&&!form->restorableFormDatasheetColumns().isEmpty());
+    };
+    const auto measureFormat=[this](bool row,double initial)->std::optional<int> {
+        QDialog dialog(this);dialog.setObjectName(row?"native-form-row-height-dialog":"native-form-column-width-dialog");
+        dialog.setWindowTitle(row?"Zeilenhöhe":"Spaltenbreite");auto* layout=new QVBoxLayout(&dialog);
+        auto* mode=new QComboBox(&dialog);mode->setObjectName("native-form-format-mode");
+        mode->addItem("Größe in Punkten",0);mode->addItem("Standardgröße",-1);if(!row)mode->addItem("Optimale Breite",-2);layout->addWidget(mode);
+        auto* points=new QDoubleSpinBox(&dialog);points->setObjectName("native-form-format-points");points->setDecimals(2);
+        points->setRange(0.05,1638.35);points->setValue(qBound(0.05,initial,1638.35));points->setSuffix(" pt");layout->addWidget(points);
+        connect(mode,&QComboBox::currentIndexChanged,&dialog,[mode,points]{points->setEnabled(mode->currentData().toInt()==0);});
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);layout->addWidget(buttons);
+        connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        if(dialog.exec()!=QDialog::Accepted)return {};
+        const int chosen=mode->currentData().toInt();return chosen==0?qRound(points->value()*20.0):chosen;
+    };
+    const auto showFormatError=[this](const linaccess::VbaRuntimeError& error){statusBar()->showMessage(QString::fromUtf8(error.what())+" ("+QString::number(error.number)+")",10000);};
+    connect(columnWidth,&QAction::triggered,this,[activeForm,measureFormat,showFormatError,updateFormat] {
+        const auto form=activeForm();if(!form)return;const auto name=form->selectedFormDatasheetColumn();if(name.isEmpty())return;
+        const auto* grid=form->findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);if(!grid)return;
+        const int pixelWidth=grid->columnWidth(grid->currentIndex().column());const auto width=measureFormat(false,pixelWidth*0.75);
+        if(width&&form&&activeForm()==form&&form->selectedFormDatasheetColumn()==name)try{makePreviewControlObject(*form,name)->assign("ColumnWidth",linaccess::VbaValue::integer(static_cast<std::int16_t>(*width)));}
+        catch(const linaccess::VbaRuntimeError& error){showFormatError(error);}
+        updateFormat();
+    });
+    connect(rowHeight,&QAction::triggered,this,[activeForm,measureFormat,showFormatError,updateFormat] {
+        const auto form=activeForm();if(!form||!form->canChangeFormDatasheetPresentation())return;
+        const auto* grid=form->findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);if(!grid)return;
+        const auto height=measureFormat(true,grid->verticalHeader()->defaultSectionSize()*0.75);
+        if(height&&form&&activeForm()==form)try{makePreviewFormObject(*form)->assign("RowHeight",linaccess::VbaValue::integer(static_cast<std::int16_t>(*height)));}
+        catch(const linaccess::VbaRuntimeError& error){showFormatError(error);}
+        updateFormat();
+    });
+    connect(hideColumn,&QAction::triggered,this,[activeForm,showFormatError,updateFormat] {
+        const auto form=activeForm();if(!form)return;const auto name=form->selectedFormDatasheetColumn();
+        if(!name.isEmpty())try{makePreviewControlObject(*form,name)->assign("ColumnHidden",linaccess::VbaValue::logical(true));}
+        catch(const linaccess::VbaRuntimeError& error){showFormatError(error);}
+        updateFormat();
+    });
+    connect(unhideColumn,&QAction::triggered,this,[this,activeForm,showFormatError,updateFormat] {
+        const auto form=activeForm();if(!form)return;const auto names=form->restorableFormDatasheetColumns();if(names.isEmpty())return;
+        QInputDialog input(this);input.setObjectName("native-form-column-unhide-dialog");input.setWindowTitle("Spalten einblenden");input.setLabelText("Spalte:");
+        input.setComboBoxItems(names);input.setComboBoxEditable(false);input.setTextValue(names.front());
+        if(input.exec()==QDialog::Accepted&&form&&activeForm()==form&&form->restorableFormDatasheetColumns().contains(input.textValue()))
+            try{makePreviewControlObject(*form,input.textValue())->assign("ColumnHidden",linaccess::VbaValue::logical(false));}
+            catch(const linaccess::VbaRuntimeError& error){showFormatError(error);}
+        updateFormat();
+    });
+    updateFormat();connect(formatMenu,&QMenu::aboutToShow,this,updateFormat);
     auto* debugOutput=new QDockWidget("Debug-Ausgabe",this);debugOutput->setObjectName("native-debug-output-dock");debugOutput->setWidget(createNativeDebugOutputView(debugOutput,"native-debug-output"));addDockWidget(Qt::BottomDockWidgetArea,debugOutput);debugOutput->hide();auto* debugOutputAction=debugOutput->toggleViewAction();debugOutputAction->setObjectName("native-debug-output-toggle");viewMenu->addAction(debugOutputAction);
     auto* renameTable=viewMenu->addAction("Tabelle &umbenennen...");renameTable->setObjectName("native-table-rename");
     connect(renameTable,&QAction::triggered,this,[this] {

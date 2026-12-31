@@ -4123,7 +4123,11 @@ void AccessFormPreview::refreshFormDatasheet() {
         grid->setFont(font);
         grid->setShowGrid(layout_.datasheetGridlinesBehavior.value_or(3)==3);
         if(gridColor.isValid())grid->setStyleSheet("QTableView { gridline-color: "+gridColor.name()+"; }");
+        if(!grid->property("la_form_default_row_height").isValid())
+            grid->setProperty("la_form_default_row_height",grid->verticalHeader()->defaultSectionSize());
         if(layout_.datasheetRowHeight.value_or(-1)>0)grid->verticalHeader()->setDefaultSectionSize(pixels(*layout_.datasheetRowHeight));
+        else if(layout_.datasheetRowHeight.value_or(-1)==-1)
+            grid->verticalHeader()->setDefaultSectionSize(grid->property("la_form_default_row_height").toInt());
     }
     const bool changed=model->replace(recordRows_,columns,editableTable&&layout_.allowEdits,editableTable&&layout_.allowAdditions);
     model->setDraft(draftRow,draft,rawFields);
@@ -4134,6 +4138,64 @@ void AccessFormPreview::refreshFormDatasheet() {
     grid->verticalHeader()->setVisible(layout_.recordSelectors);
     setProperty("la_form_datasheet_active",true);
     if(scroll)scroll->hide();grid->show();updateRecordMarker();syncFormDatasheetSelection();
+}
+
+bool AccessFormPreview::canChangeFormDatasheetPresentation() const {
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form||!dataSourceAvailable_||!property("la_form_datasheet_active").toBool()||
+       closed_||closing_||openCancelled_||loading_||navigating_||recordCommandRunning_||formRecordsetEditor_||
+       dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
+       (QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this))return false;
+    const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    if(!grid||!dynamic_cast<const FormDatasheetModel*>(grid->model()))return false;
+    for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())return false;
+    return true;
+}
+
+QString AccessFormPreview::selectedFormDatasheetColumn() const {
+    if(!canChangeFormDatasheetPresentation())return {};
+    const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
+    return model?model->columnNames().value(grid->currentIndex().column()):QString{};
+}
+
+QStringList AccessFormPreview::restorableFormDatasheetColumns() const {
+    if(!canChangeFormDatasheetPresentation())return {};
+    QStringList names;
+    try {
+        const bool editable=formDatasheetEditableCurrent();
+        const auto generated=editable?protectedFormFields():QSet<QString>{};
+        for(int i=0;i<layout_.controls.size();++i) {
+            const auto& c=layout_.controls[i];
+            if(c.type!="TextBox"||!c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0)continue;
+            (void)formDatasheetControlIndex(c.name);
+            auto candidate=layout_;candidate.controls[i].datasheetColumnHidden=false;
+            const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
+            if(projection&&formDatasheetValuesSupported(*projection,recordRows_))names.append(c.name);
+        }
+    } catch(const std::exception&) { return {}; }
+    return names;
+}
+
+linaccess::VbaValue AccessFormPreview::formDatasheetRowHeight() const {
+    using namespace linaccess;
+    if(layout_.kind!=AccessDocumentKind::Form||!property("la_form_datasheet_active").toBool())throw VbaRuntimeError(3251,"RowHeight requires native datasheet view");
+    const int height=layout_.datasheetRowHeight.value_or(-1);
+    if(height==0)throw VbaRuntimeError(3251,"Original zero row height is not supported");
+    return VbaValue::integer(static_cast<std::int16_t>(height));
+}
+
+void AccessFormPreview::setFormDatasheetRowHeight(const linaccess::VbaValue& value) {
+    using namespace linaccess;
+    if(!canChangeFormDatasheetPresentation())throw VbaRuntimeError(3251,"RowHeight requires a stable native datasheet view");
+    if(value.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null RowHeight");
+    const int height=static_cast<int>(coerceVbaModuleValue(value,"integer").asNumber());
+    if(height==0||height<-1)throw VbaRuntimeError(5,"Invalid datasheet row height");
+    auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    auto* header=grid?grid->verticalHeader():nullptr;
+    if(!header||!grid->property("la_form_default_row_height").isValid())throw VbaRuntimeError(3251,"Native default row height unavailable");
+    const int size=height==-1?grid->property("la_form_default_row_height").toInt():pixels(height);
+    if(size<header->minimumSectionSize()||size>header->maximumSectionSize())throw VbaRuntimeError(3251,"Requested row height is outside native header bounds");
+    header->setDefaultSectionSize(size);layout_.datasheetRowHeight=height;
 }
 
 int AccessFormPreview::formDatasheetControlIndex(const QString& name) const {
@@ -4173,14 +4235,11 @@ linaccess::VbaValue AccessFormPreview::formDatasheetColumnProperty(const QString
 void AccessFormPreview::setFormDatasheetColumnProperty(const QString& name,const QString& propertyName,const linaccess::VbaValue& value) {
     using namespace linaccess;
     const int index=formDatasheetControlIndex(name);
-    if(closed_||closing_||openCancelled_||loading_||navigating_||recordCommandRunning_||formRecordsetEditor_||
-       dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
-       (QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this))
-        throw VbaRuntimeError(3251,"Datasheet presentation change requires a stable record buffer");
+    if(!canChangeFormDatasheetPresentation())throw VbaRuntimeError(3251,"Datasheet presentation change requires a stable record buffer");
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
     if(!model)throw VbaRuntimeError(3251,"Active datasheet column model unavailable");
-    for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())throw VbaRuntimeError(3251,"Datasheet column editor is active");
+
     if(value.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null datasheet column property");
     auto candidate=layout_;auto& c=candidate.controls[index];
     const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;

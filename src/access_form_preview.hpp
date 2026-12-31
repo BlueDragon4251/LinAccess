@@ -69,6 +69,9 @@ public:
     bool cancelledByOpen() const { return openCancelled_; }
     bool hasUnsavedChanges() const { return dirty_; }
     bool canSwitchFormView(int view) const;
+    bool canChangeFormDatasheetPresentation() const;
+    QString selectedFormDatasheetColumn() const;
+    QStringList restorableFormDatasheetColumns() const;
     void switchFormView(int view);
     static bool projectIsClosing(const QSqlDatabase& database);
     static bool closeProjectDocuments(const QSqlDatabase& database);
@@ -124,6 +127,8 @@ private:
     bool formDatasheetEditableCurrent() const;
     int formDatasheetControlIndex(const QString& name) const;
     linaccess::VbaValue formDatasheetColumnProperty(const QString& name,const QString& property) const;
+    linaccess::VbaValue formDatasheetRowHeight() const;
+    void setFormDatasheetRowHeight(const linaccess::VbaValue& value);
     void setFormDatasheetColumnProperty(const QString& name,const QString& property,const linaccess::VbaValue& value);
     void refreshFormDatasheet();
     void syncFormDatasheetSelection();
