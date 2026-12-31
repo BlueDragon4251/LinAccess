@@ -30,6 +30,7 @@ class QAction;
 class QLineEdit;
 class QCheckBox;
 class QKeyEvent;
+class QHBoxLayout;
 
 namespace linaccess {
 struct NativeDocumentParameters {QString source;QMap<QString,QVariant> values;};
@@ -67,6 +68,8 @@ public:
     int dataSourceErrorNumber() const { return dataSourceErrorNumber_; }
     bool cancelledByOpen() const { return openCancelled_; }
     bool hasUnsavedChanges() const { return dirty_; }
+    bool canSwitchFormView(int view) const;
+    void switchFormView(int view);
     static bool projectIsClosing(const QSqlDatabase& database);
     static bool closeProjectDocuments(const QSqlDatabase& database);
     static bool closeApplicationDocuments();
@@ -117,6 +120,8 @@ private:
     void refreshTextAlignments();
     void buildControls(QWidget* canvas);
     void loadRecords();
+    void buildFormDatasheet(QHBoxLayout* body);
+    bool formDatasheetEditableCurrent() const;
     void refreshFormDatasheet();
     void syncFormDatasheetSelection();
     void refreshExistingRecords(bool currentOnly=false);

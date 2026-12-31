@@ -2002,6 +2002,7 @@ public:
         if (!commandDocument().saveRecord()) throw linaccess::VbaRuntimeError(2501,"Record save cancelled");
     }
     void refreshRecords() { commandDocument().refreshExistingRecords(); }
+    void switchFormView(int view) { commandDocument().switchFormView(view); }
     void selectCurrentRecord() { commandDocument().selectCurrentRecordForCommand(); }
     void deleteCurrentRecord() { commandDocument().deleteCurrentRecord(); }
     void copyCurrentRecord() { commandDocument().copyCurrentRecord(); }
@@ -2402,7 +2403,8 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         if (args.size()!=1) throw VbaRuntimeError(450,"RunCommand requires one command");
         const auto code=number(args[0]);
         if(host.tableCommand(code)) return {};
-        if (code==18) host.refreshRecords();
+        if (code==281 || code==282) host.switchFormView(code==282?2:0);
+        else if (code==18) host.refreshRecords();
         else if (code==28) host.gotoRecord(5);
         else if (code==30) host.findRecords();
         else if (code==341) host.repeatFind();
@@ -2653,67 +2655,12 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     buildControls(canvas);
     scroll->setWidget(canvas);
     if(layout_.kind==linaccess::AccessDocumentKind::Form) {
-        auto* body=new QHBoxLayout;body->setSpacing(2);
+        auto* body=new QHBoxLayout;body->setSpacing(2);body->setObjectName("access-form-body");
         auto* marker=new QToolButton(this);marker->setObjectName("access-current-record-marker");
         marker->setAccessibleName("Aktuellen Datensatz markieren");marker->setFixedWidth(24);
         marker->setFocusPolicy(Qt::ClickFocus);marker->installEventFilter(this);
         body->addWidget(marker,0,Qt::AlignTop);body->addWidget(scroll,1);
-        if(openingFormView_==2) {
-            auto* grid=new QTableView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
-            auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
-            datasheetModel->editCell=[this](int row,const FormDatasheetModel::Column& column,const QVariant& value) {
-                const bool newCell=layout_.allowAdditions&&currentRecordIndex_==0&&row==recordRows_.size();
-                const bool existingCell=layout_.allowEdits&&row>=0&&row<rowIds_.size()&&row==currentRecordIndex_-1;
-                if(!property("la_form_datasheet_editable").toBool()||!directTable_||!dataSourceAvailable_||(!newCell&&!existingCell)||
-                   loading_||navigating_||closed_||closing_||openCancelled_||recordCommandRunning_||formRecordsetEditor_||
-                   value.metaType().id()!=QMetaType::QString)return false;
-                auto* line=qobject_cast<QLineEdit*>(controls_.value(column.name.toCaseFolded()).data());
-                if(!line||line->isReadOnly()||!line->isEnabled()||value.toString().size()>line->maxLength())return false;
-                const auto text=value.toString();
-                const bool date=column.type=="DATETIME"||column.type=="DATE";
-                const bool numeric=datasheetTypedNumeric(column.type);
-                // Formatted numeric and Date editors retain canonical raw
-                // input separately from the localized presentation.
-                const auto raw=(date||numeric)&&!bufferedTextControls_.contains(column.name)&&formattedControlValues_.contains(column.name.toCaseFolded())?line->property("la_format_raw_text").toString():line->text();
-                if(raw==text)return true; // Untouched blank Null/date-time is not silently rewritten.
-                try {
-                    ensureWritableControl(column.name.toStdString());
-                    rememberControlEdit(line);if(!editOriginals_.contains(column.name))return false;
-                    clearDefaultError(line);bufferedTextControls_.insert(column.name);pendingControls_.insert(column.name);
-                    {
-                        QScopedValueRollback<bool> loading(loading_,true);
-                        setText(line,text,false);line->setProperty("la_null",false);
-                        line->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
-                        line->setProperty("la_digit_mask_user_edit",date);
-                        line->setProperty("la_grid_numeric_edit",numeric);
-                    }
-                    markDirty(column.name,true);
-                    if(closed_||openCancelled_||line->property("la_insert_rejected").toBool()||!dispatchBufferedTextDirty(column.name,line))return false;
-                    if(!commitControl(column.name)){refreshFormDatasheet();return false;}
-                    // Cell validation updates the bound draft, not storage;
-                    // navigation / Save / Undo retain normal form semantics.
-                    updateDirtyFromRecord();refreshFormDatasheet();return true;
-                }catch(const std::exception&){return false;}
-            };
-            grid->setSelectionMode(QAbstractItemView::SingleSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);
-            grid->setSortingEnabled(false);grid->horizontalHeader()->setSectionsMovable(false);
-            grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-            grid->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-            grid->verticalHeader()->setSectionsClickable(true);
-            // Capture row-selector clicks before Qt's default row selection.
-            // The form, not the table widget, owns the active record.
-            grid->viewport()->setObjectName("access-form-datasheet-viewport");
-            grid->verticalHeader()->viewport()->setObjectName("access-form-datasheet-row-selector");
-            grid->installEventFilter(this);grid->viewport()->installEventFilter(this);
-            grid->verticalHeader()->viewport()->installEventFilter(this);
-            grid->hide();body->addWidget(grid,1);
-            connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this,datasheetModel](const QModelIndex& current,const QModelIndex&) {
-                if(!property("la_form_datasheet_active").toBool()||!current.isValid()||loading_||navigating_||closed_||openCancelled_)return;
-                const int target=datasheetModel->isNewRow(current.row())?0:current.row()+1;
-                if(target!=currentRecordIndex_)selectRecord(target);
-                syncFormDatasheetSelection();
-            });
-        }
+        if(openingFormView_==2) buildFormDatasheet(body);
         outer->addLayout(body,1);
         connect(marker,&QToolButton::clicked,this,[this] {
             ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
@@ -4019,6 +3966,64 @@ void AccessFormPreview::applyControlStates() {
     refreshFormDatasheet();
 }
 
+void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
+    if(!body||findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))return;
+    auto* grid=new QTableView(this);grid->setObjectName("access-form-datasheet");grid->setAccessibleName("Formulardatenblatt");
+    auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    datasheetModel->editCell=[this](int row,const FormDatasheetModel::Column& column,const QVariant& value) {
+        const bool newCell=layout_.allowAdditions&&currentRecordIndex_==0&&row==recordRows_.size();
+        const bool existingCell=layout_.allowEdits&&row>=0&&row<rowIds_.size()&&row==currentRecordIndex_-1;
+        if(!property("la_form_datasheet_editable").toBool()||!directTable_||!dataSourceAvailable_||(!newCell&&!existingCell)||
+           loading_||navigating_||closed_||closing_||openCancelled_||recordCommandRunning_||formRecordsetEditor_||
+           value.metaType().id()!=QMetaType::QString)return false;
+        auto* line=qobject_cast<QLineEdit*>(controls_.value(column.name.toCaseFolded()).data());
+        if(!line||line->isReadOnly()||!line->isEnabled()||value.toString().size()>line->maxLength())return false;
+        const auto text=value.toString();
+        const bool date=column.type=="DATETIME"||column.type=="DATE";
+        const bool numeric=datasheetTypedNumeric(column.type);
+        // Formatted numeric and Date editors retain canonical raw
+        // input separately from the localized presentation.
+        const auto raw=(date||numeric)&&!bufferedTextControls_.contains(column.name)&&formattedControlValues_.contains(column.name.toCaseFolded())?line->property("la_format_raw_text").toString():line->text();
+        if(raw==text)return true; // Untouched blank Null/date-time is not silently rewritten.
+        try {
+            ensureWritableControl(column.name.toStdString());
+            rememberControlEdit(line);if(!editOriginals_.contains(column.name))return false;
+            clearDefaultError(line);bufferedTextControls_.insert(column.name);pendingControls_.insert(column.name);
+            {
+                QScopedValueRollback<bool> loading(loading_,true);
+                setText(line,text,false);line->setProperty("la_null",false);
+                line->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
+                line->setProperty("la_digit_mask_user_edit",date);
+                line->setProperty("la_grid_numeric_edit",numeric);
+            }
+            markDirty(column.name,true);
+            if(closed_||openCancelled_||line->property("la_insert_rejected").toBool()||!dispatchBufferedTextDirty(column.name,line))return false;
+            if(!commitControl(column.name)){refreshFormDatasheet();return false;}
+            // Cell validation updates the bound draft, not storage;
+            // navigation / Save / Undo retain normal form semantics.
+            updateDirtyFromRecord();refreshFormDatasheet();return true;
+        }catch(const std::exception&){return false;}
+    };
+    grid->setSelectionMode(QAbstractItemView::SingleSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);
+    grid->setSortingEnabled(false);grid->horizontalHeader()->setSectionsMovable(false);
+    grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    grid->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    grid->verticalHeader()->setSectionsClickable(true);
+    // Capture row-selector clicks before Qt's default row selection.
+    // The form, not the table widget, owns the active record.
+    grid->viewport()->setObjectName("access-form-datasheet-viewport");
+    grid->verticalHeader()->viewport()->setObjectName("access-form-datasheet-row-selector");
+    grid->installEventFilter(this);grid->viewport()->installEventFilter(this);
+    grid->verticalHeader()->viewport()->installEventFilter(this);
+    grid->hide();body->addWidget(grid,1);
+    connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this,datasheetModel](const QModelIndex& current,const QModelIndex&) {
+        if(!property("la_form_datasheet_active").toBool()||!current.isValid()||loading_||navigating_||closed_||openCancelled_)return;
+        const int target=datasheetModel->isNewRow(current.row())?0:current.row()+1;
+        if(target!=currentRecordIndex_)selectRecord(target);
+        syncFormDatasheetSelection();
+    });
+}
+
 void AccessFormPreview::syncFormDatasheetSelection() {
     if(!property("la_form_datasheet_active").toBool())return;
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
@@ -4039,6 +4044,16 @@ void AccessFormPreview::syncFormDatasheetSelection() {
         grid->viewport()->update();
     } else if(grid->currentIndex()!=index)grid->setCurrentIndex(index);
 }
+bool AccessFormPreview::formDatasheetEditableCurrent() const {
+    const bool newSelected=currentRecordIndex_==0&&layout_.allowAdditions;
+    const bool authoredFullQuery=layout_.nativeAuthoredDatasheet&&layout_.nativeQueryFullWrites&&
+        queryWritePredicate_.isEmpty()&&!recordParameters_&&!filterOn_&&!orderByOn_;
+    return directTable_&&(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_||authoredFullQuery)&&!linkedSubform_&&!dataTruncated_&&
+        layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)&&
+        (newSelected||(currentRecordIndex_==0&&recordRows_.isEmpty())||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()))&&rowIds_.size()==recordRows_.size()&&
+        !formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty();
+}
+
 void AccessFormPreview::refreshFormDatasheet() {
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     if(!grid)return;
@@ -4053,12 +4068,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     // normal-form draft by switching back to this read-only presentation.
     if(!dataSourceAvailable_||formRecordsetEditor_){fallback();return;}
     const bool newSelected=currentRecordIndex_==0&&layout_.allowAdditions;
-    const bool authoredFullQuery=layout_.nativeAuthoredDatasheet&&layout_.nativeQueryFullWrites&&
-        queryWritePredicate_.isEmpty()&&!recordParameters_&&!filterOn_&&!orderByOn_;
-    const bool editableTable=directTable_&&(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_||authoredFullQuery)&&!linkedSubform_&&!dataTruncated_&&
-        layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)&&
-        (newSelected||(currentRecordIndex_==0&&recordRows_.isEmpty())||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()))&&rowIds_.size()==recordRows_.size()&&
-        !formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty();
+    const bool editableTable=formDatasheetEditableCurrent();
     const bool draftPending=dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty();
     if((!editableTable&&draftPending)||(editableTable&&!newSelected&&!layout_.allowEdits&&draftPending)){fallback();return;}
     QSet<QString> generated;
@@ -4112,6 +4122,55 @@ void AccessFormPreview::refreshFormDatasheet() {
     grid->verticalHeader()->setVisible(layout_.recordSelectors);
     setProperty("la_form_datasheet_active",true);
     if(scroll)scroll->hide();grid->show();updateRecordMarker();syncFormDatasheetSelection();
+}
+
+bool AccessFormPreview::canSwitchFormView(int view) const {
+    // ViewsAllowed controls the target user view, independently of saved
+    // DefaultView. This intentionally supports the two simple native views
+    // only: no continuous, Pivot or Design view substitution.
+    if((view!=0&&view!=2)||layout_.kind!=linaccess::AccessDocumentKind::Form||
+       (layout_.defaultView!=0&&layout_.defaultView!=2)||!opened_||!isWindow()||isHidden()||isMinimized()||
+       closed_||closing_||openCancelled_||loading_||navigating_||recordCommandRunning_||!dataSourceAvailable_||
+       layout_.dataEntry||layout_.timerInterval>0||!layout_.events.isEmpty()||!subforms_.isEmpty()||linkedSubform_||
+       dataTruncated_||formRecordsetEditor_||formRecordsetDeletedOrdinal_||!recordFieldEdits_.isEmpty()||
+       dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()) return false;
+    const bool datasheet=property("la_form_datasheet_active").toBool();
+    if(datasheet==(view==2)||(view==0&&layout_.viewsAllowed==2)||(view==2&&layout_.viewsAllowed==1))return false;
+    if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))
+        for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())return false;
+    // The form's existing field controls and loaded result must independently
+    // prove the supported datasheet projection. This also ensures that a
+    // switch back does not conceal event-bearing or unsupported controls.
+    try {
+        const bool editable=formDatasheetEditableCurrent();
+        const auto generated=editable?protectedFormFields():QSet<QString>{};
+        const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,false,loadedTotalsSource_,editable,generated,true,2);
+        if(!projection||!formDatasheetValuesSupported(*projection,recordRows_))return false;
+        if(layout_.datasheetGridlinesColor)(void)resolveOleColor(*layout_.datasheetGridlinesColor);
+        return true;
+    } catch(const std::exception&) { return false; }
+}
+
+void AccessFormPreview::switchFormView(int view) {
+    using linaccess::VbaRuntimeError;
+    if(!canSwitchFormView(view))throw VbaRuntimeError(2046,"Requested form view is unavailable");
+    auto* body=findChild<QHBoxLayout*>("access-form-body");if(!body)throw VbaRuntimeError(2046,"Form view container is unavailable");
+    if(view==2)buildFormDatasheet(body);
+    const int priorView=openingFormView_;const bool priorExplicit=explicitDatasheetView_;
+    openingFormView_=view;explicitDatasheetView_=view==2;
+    refreshFormDatasheet();
+    if(property("la_form_datasheet_active").toBool()!=(view==2)) {
+        openingFormView_=priorView;explicitDatasheetView_=priorExplicit;refreshFormDatasheet();
+        throw VbaRuntimeError(2046,"Requested form view is unavailable");
+    }
+    // Same live document, same loaded rows, same native record buffer.
+    // No Requery, Form_Open, Form_Load, navigation or forced save.
+    applyFormNavigationChrome();
+    if(view==2) {
+        if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))grid->setFocus(Qt::OtherFocusReason);
+    } else if(auto* area=findChild<QScrollArea*>("access-form-scroll-area",Qt::FindDirectChildrenOnly)) {
+        area->setFocus(Qt::OtherFocusReason);
+    }
 }
 
 void AccessFormPreview::applyFormNavigationChrome() {

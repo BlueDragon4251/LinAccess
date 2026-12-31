@@ -606,6 +606,62 @@ End
         assert(error==3251);
     }
     check(name,"navigator retained",false);
+    assert(sql.exec("INSERT INTO native_sheet_author(Note,Amount) VALUES('second',98765)"));sql.finish();
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(0)});
+    {
+        auto form=current();const auto root=makePreviewFormObject(*form);
+        auto* menu=window.findChild<QMenu*>("native-view-menu");
+        auto* normal=menu->findChild<QAction*>("native-form-view");auto* sheet=menu->findChild<QAction*>("native-form-datasheet-view");
+        assert(menu&&normal&&sheet);
+        const auto updateMenu=[&]{assert(QMetaObject::invokeMethod(menu,"aboutToShow",Qt::DirectConnection));};
+        updateMenu();assert(!normal->isEnabled()&&sheet->isEnabled());
+        sheet->trigger();QApplication::processEvents();
+        assert(current()==form&&root->member("CurrentView",{}).asNumber()==2&&root->member("DefaultView",{}).asNumber()==2);
+        auto* grid=form->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        auto* gridModel=grid->model();assert(gridModel->rowCount()==3);
+        grid->setCurrentIndex(gridModel->index(1,1));QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&root->item("Note").asText()=="second");
+        assert(gridModel->setData(gridModel->index(1,1),QString("unsaved"),Qt::EditRole)&&form->hasUnsavedChanges());
+        updateMenu();assert(!normal->isEnabled()&&!sheet->isEnabled());
+        int error=0;try{commands->member("RunCommand",{VbaValue::integer(281)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==2046&&current()==form&&root->member("CurrentView",{}).asNumber()==2&&form->hasUnsavedChanges());
+        assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="second"&&sql.value(1).toLongLong()==98765);sql.finish();
+        root->member("Undo",{});assert(!form->hasUnsavedChanges());
+        updateMenu();assert(normal->isEnabled()&&!sheet->isEnabled());
+        const auto formMode=executeVbaProcedure("Sub NormalView()\nApplication.DoCmd.RunCommand acCmdFormView\nEnd Sub","NormalView",host);
+        assert(formMode.status==VbaExecutionStatus::Completed&&current()==form&&root->member("CurrentView",{}).asNumber()==1&&grid->isHidden());
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&root->item("Note").asText()=="second");
+        const auto sheetMode=executeVbaProcedure("Sub SheetView()\nApplication.DoCmd.RunCommand acCmdDatasheetView\nEnd Sub","SheetView",host);
+        assert(sheetMode.status==VbaExecutionStatus::Completed&&current()==form&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+        assert(root->member("CurrentRecord",{}).asNumber()==2&&grid->currentIndex().row()==1&&root->member("DefaultView",{}).asNumber()==2&&!form->hasUnsavedChanges());
+        updateMenu();normal->trigger();QApplication::processEvents();
+        assert(current()==form&&root->member("CurrentView",{}).asNumber()==1&&root->member("CurrentRecord",{}).asNumber()==2);
+    }
+    close();
+    // Independently stored ViewsAllowed applies to the destination view,
+    // including the two asymmetric opening-view combinations.
+    for(const int defaultView:{0,2})for(const int allowed:{0,1,2}) {
+        auto source=legacy;source.replace("DefaultView =0",QByteArray("DefaultView =")+QByteArray::number(defaultView)+"\nViewsAllowed ="+QByteArray::number(allowed));
+        AccessFormPreview imported("Synthetic Access 2003 allowed views",source,{},db,&window);
+        imported.show();QApplication::setActiveWindow(&imported);QApplication::processEvents();
+        const auto root=makePreviewFormObject(imported);
+        assert(root->member("DefaultView",{}).asNumber()==defaultView&&root->member("ViewsAllowed",{}).asNumber()==allowed);
+        assert(root->member("CurrentView",{}).asNumber()==(defaultView==2?2:1));
+        const int target=defaultView==2?0:2;
+        const bool permitted=allowed==0||(target==0?allowed==1:allowed==2);
+        assert(imported.canSwitchFormView(target)==permitted);
+        int error=0;try{imported.switchFormView(target);}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==(permitted?0:2046));
+        assert(root->member("CurrentView",{}).asNumber()==((permitted?target:defaultView)==2?2:1));
+        if(permitted) {
+            assert(imported.canSwitchFormView(defaultView)==(allowed==0));
+            error=0;try{imported.switchFormView(defaultView);}catch(const VbaRuntimeError& failure){error=failure.number;}
+            assert(error==(allowed==0?0:2046));
+            assert(root->member("CurrentView",{}).asNumber()==((allowed==0?defaultView:target)==2?2:1));
+        }
+        assert(root->member("DefaultView",{}).asNumber()==defaultView&&!imported.hasUnsavedChanges()&&imported.close());disposeStoredFormEvents();
+    }
+    assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="second"&&sql.value(1).toLongLong()==98765);sql.finish();
     assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,queryName).value("error").toInt()==0);
     assert(sql.exec("DROP TABLE native_sheet_author"));sql.finish();

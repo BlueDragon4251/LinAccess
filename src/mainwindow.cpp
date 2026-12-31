@@ -575,6 +575,26 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         findNext->setEnabled(view && view->hasFindText() && !QApplication::activeModalWidget());
     });
     auto* viewMenu=menuBar()->addMenu("&Ansicht");viewMenu->setObjectName("native-view-menu");
+    auto* formView=viewMenu->addAction("Formularansicht");formView->setObjectName("native-form-view");
+    auto* datasheetView=viewMenu->addAction("Datenblattansicht");datasheetView->setObjectName("native-form-datasheet-view");
+    const auto activeForm=[this]() -> QPointer<AccessFormPreview> {
+        if(!db_.isOpen()||QApplication::activeModalWidget())return {};
+        const auto* active=activePreviewDocument();
+        for(const auto& candidate:AccessFormPreview::projectDocuments(db_))if(candidate&&candidate==active&&candidate->documentKind()==linaccess::AccessDocumentKind::Form)return candidate;
+        return {};
+    };
+    const auto updateFormView=[activeForm,formView,datasheetView] {
+        const auto form=activeForm();formView->setEnabled(form&&form->canSwitchFormView(0));datasheetView->setEnabled(form&&form->canSwitchFormView(2));
+    };
+    const auto switchView=[this,activeForm,updateFormView](int view) {
+        if(const auto form=activeForm())try{form->switchFormView(view);}
+        catch(const linaccess::VbaRuntimeError& error){statusBar()->showMessage(QString::fromUtf8(error.what())+" ("+QString::number(error.number)+")",10000);}
+        updateFormView();
+    };
+    updateFormView();connect(viewMenu,&QMenu::aboutToShow,this,updateFormView);
+    connect(formView,&QAction::triggered,this,[switchView]{switchView(0);});
+    connect(datasheetView,&QAction::triggered,this,[switchView]{switchView(2);});
+    viewMenu->addSeparator();
     auto* dependencies=viewMenu->addAction("Objektabhängigkeiten anzeigen...");dependencies->setObjectName("native-object-dependencies");
     const auto canDependencies=[this] {const auto* item=explorer_->currentItem();return db_.isOpen() && item && !QApplication::activeModalWidget() && QSet<QString>{"table","query","form","report"}.contains(item->data(0,Qt::UserRole).toString());};
     const auto updateDependencies=[dependencies,canDependencies] {dependencies->setEnabled(canDependencies());};
