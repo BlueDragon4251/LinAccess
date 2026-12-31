@@ -829,3 +829,20 @@ Delete confirmation (both No and Yes). Independent physical reads prove
 all master records and all unrelated child rows remain unchanged.
 Linked current events, imported writable queries and bulk PasteAppend
 remain outside this lane.
+
+### Read-only continuous checkboxes
+
+An otherwise supported read-only continuous detail can repeat a bound
+standalone CheckBox backed by a proven Boolean or integer source with
+observed values 0, -1, 1 or Null. The native row delegate renders each
+actual typed value using the Qt checkbox indicator, rather than a
+formatted text value or the selected record's widget. TripleState
+controls the partial Null indicator on every repeated row, including
+after a live property change. Two-state Null remains visually
+unchecked while its VBA value remains Null.
+
+The regression compares actual viewport crops for checked, unchecked
+and partial states, distinguishes only the correct Null display,
+navigates real records and changes TripleState without dirtying the
+form or changing physical data. Editable continuous CheckBox controls,
+grouped choices and eventful layouts are not enabled by this lane.

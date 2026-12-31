@@ -2622,7 +2622,70 @@ void testNativeCheckboxTripleStateDesign() {
     int refused=0;try{(void)nativeFormControls(invalidControls,{"ID"},{"ID","Flag"},{},"Invalid triple",db,sqliteColumnTypes(db,"DesignTriple"));}catch(const VbaRuntimeError& error){refused=error.number;}assert(refused==3251);
 }
 
+void testReadOnlyContinuousCheckboxes() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","continuous-checkbox-browse");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE CheckRows(ID INTEGER PRIMARY KEY, Flag INTEGER4, BinaryFlag INTEGER4)"));
+    assert(q.exec("INSERT INTO CheckRows VALUES(1,-1,-1),(2,0,0),(3,NULL,NULL)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =1
+RecordsetType =2
+AllowEdits =0
+AllowAdditions =0
+AllowDeletions =0
+RecordSource ="CheckRows"
+Width =6000
+Begin Section
+Height =900
+Begin CheckBox
+Name ="Flag"
+ControlSource ="Flag"
+TripleState =NotDefault
+Left =300
+Top =180
+Width =1400
+Height =450
+End
+Begin CheckBox
+Name ="BinaryFlag"
+ControlSource ="BinaryFlag"
+TripleState =0
+Left =2300
+Top =180
+Width =1400
+Height =450
+End
+End
+End)FORM";
+    AccessFormPreview preview("Continuous checkboxes",source,{},db);
+    preview.resize(900,650);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* list=preview.findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);
+    auto* box=preview.findChild<QCheckBox*>("access-control-Flag");
+    auto* other=preview.findChild<QCheckBox*>("access-control-BinaryFlag");
+    assert(list&&box&&other&&list->isVisible()&&list->model()->rowCount()==3&&list->model()->columnCount()==2);
+    assert(root->item("Flag").asNumber()==-1&&box->checkState()==Qt::Checked&&!box->isVisible());
+    const auto image=list->viewport()->grab().toImage();
+    const auto crop=[&](int row,int x){const auto r=list->visualRect(list->model()->index(row,0));const QRect bounds=QRect(r.topLeft()+QPoint(20+x,12),QSize(80,30));assert(image.rect().contains(bounds));return image.copy(bounds);};
+    const auto yes=crop(0,20),no=crop(1,20),missing=crop(2,20);
+    assert(!yes.isNull()&&yes!=no&&no!=missing&&yes!=missing);
+    assert(crop(0,153)!=crop(1,153)&&crop(1,153)==crop(2,153));
+    const auto sel=[&](int row){const auto r=list->visualRect(list->model()->index(row,0));QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,r.center());QApplication::processEvents();};
+    sel(1);assert(root->member("CurrentRecord",{}).asNumber()==2&&root->item("Flag").asNumber()==0&&box->checkState()==Qt::Unchecked);
+    sel(2);assert(root->member("CurrentRecord",{}).asNumber()==3&&root->item("Flag").kind==VbaValue::Kind::Null&&box->checkState()==Qt::PartiallyChecked&&other->checkState()==Qt::Unchecked);
+    const auto flag=root->objectMember("Flag",{}).object;assert(flag);
+    flag->assign("TripleState",VbaValue::logical(false));QApplication::processEvents();
+    const auto changed=list->viewport()->grab().toImage();const auto stateCrop=[&](const QImage& picture,int row){const auto r=list->visualRect(list->model()->index(row,0));return picture.copy(QRect(r.topLeft()+QPoint(40,12),QSize(80,30)));};
+    assert(stateCrop(changed,1)==stateCrop(changed,2)&&root->item("Flag").kind==VbaValue::Kind::Null&&!preview.hasUnsavedChanges());
+    flag->assign("TripleState",VbaValue::logical(true));QApplication::processEvents();
+    const auto restored=list->viewport()->grab().toImage();assert(stateCrop(restored,1)!=stateCrop(restored,2)&&root->item("Flag").kind==VbaValue::Kind::Null);
+    int denied=0;try{root->assignItem("Flag",VbaValue::integer(0));}catch(const VbaRuntimeError& error){denied=error.number;}assert(denied==2448&&!preview.hasUnsavedChanges());
+    assert(q.exec("SELECT ID,Flag,BinaryFlag FROM CheckRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toInt()==-1&&q.value(2).toInt()==-1&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==0&&q.value(2).toInt()==0&&q.next()&&q.value(0).toInt()==3&&q.value(1).isNull()&&q.value(2).isNull()&&!q.next());q.finish();
+    assert(preview.close());
+}
+
 void testFormObjects() {
+    testReadOnlyContinuousCheckboxes();
     testNativeCheckboxTripleStateDesign();
     testStandaloneCheckboxTripleState();
     testNativeBoundControlTips();

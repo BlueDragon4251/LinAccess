@@ -120,6 +120,7 @@
 #include <QPainter>
 #include <QStylePainter>
 #include <QStyleOptionFrame>
+#include <QStyleOptionButton>
 #include <QTextDocument>
 #include <QAbstractTextDocumentLayout>
 #include <QLineEdit>
@@ -184,6 +185,11 @@ public:
     }
     bool isNewRow(int row) const {return newSlot_&&row==rows_.size();}
     QStringList columnNames() const {QStringList result;for(const auto& column:columns_)result.append(column.name);return result;}
+    QVariant rawValue(int row,int column) const {
+        if(row<0||row>=rowCount()||column<0||column>=columns_.size())return {};
+        const auto field=columns_[column].field;
+        return row==draftRow_?draft_.value(field):isNewRow(row)?QVariant{}:rows_.at(row).value(field);
+    }
     int rowCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:rows_.size()+(newSlot_?1:0);}
     int columnCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:columns_.size();}
     QVariant headerData(int section,Qt::Orientation orientation,int role) const override {
@@ -253,7 +259,7 @@ struct ContinuousFormPart {
     QFont font;
     QColor foreground,background;
     Qt::Alignment alignment{Qt::AlignLeft|Qt::AlignVCenter};
-    bool fill{};
+    bool fill{},checkbox{},tripleState{};
 };
 struct ContinuousStaticBand {
     QVector<ContinuousFormPart> parts;
@@ -294,6 +300,17 @@ public:
             const auto rect=part.rectangle.translated(presentation.markerWidth,0);
             painter->save();painter->setClipRect(rect,Qt::IntersectClip);
             if(part.fill)painter->fillRect(rect,part.background);
+            if(part.checkbox&&model) {
+                const auto raw=model->rawValue(index.row(),part.column);
+                QStyleOptionButton state;state.rect=rect;state.text=part.caption;state.palette=option.palette;
+                state.palette.setColor(QPalette::WindowText,part.foreground);state.palette.setColor(QPalette::ButtonText,part.foreground);
+                state.state=QStyle::State_Enabled|(raw.isNull()?(part.tripleState?QStyle::State_NoChange:QStyle::State_Off):
+                    raw.toLongLong()!=0?QStyle::State_On:QStyle::State_Off);
+                painter->setFont(part.font);
+                const auto* style=option.widget?option.widget->style():QApplication::style();
+                style->drawControl(QStyle::CE_CheckBox,&state,painter,option.widget);
+                painter->restore();continue;
+            }
             if(part.column>=0) {
                 painter->setPen(option.palette.color(QPalette::Mid));painter->drawRect(rect.adjusted(0,0,-1,-1));
             }
@@ -1014,7 +1031,7 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
     staticBand("FormHeader",result.header);staticBand("FormFooter",result.footer);
     QSet<int> fields;
     for(const auto& control:layout.controls) {
-        if(control.type!="Label"&&control.type!="TextBox")return {};
+        if(control.type!="Label"&&control.type!="TextBox"&&control.type!="CheckBox")return {};
         const bool detailControl=control.section=="Section";
         auto* band=control.section=="FormHeader"?&result.header:control.section=="FormFooter"?&result.footer:nullptr;
         if((!detailControl&&(!band||control.type!="Label"))||control.optionGroupIndex>=0||control.tabPageIndex>=0||!control.onClick.isEmpty()||!control.onDblClick.isEmpty()||
@@ -1048,6 +1065,19 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
             if(matches!=1)return {};fields.insert(field);
             const auto type=dataTypes.value(dataColumns[field].toCaseFolded(),columnTypes.value(field));
             if(type.isEmpty()||type.contains("BLOB",Qt::CaseInsensitive)||type.contains("BINARY",Qt::CaseInsensitive)||type.contains("OBJECT",Qt::CaseInsensitive))return {};
+            if(control.type=="CheckBox") {
+                // In this browsing lane use the real typed recordset, not
+                // the formatted display string or the currently selected box.
+                const auto* box=qobject_cast<const QCheckBox*>(widget);
+                const auto storage=type.toUpper();
+                if(result.editable||!box||!QStringList{"BOOLEAN","INTEGER","INT","INTEGER1","INTEGER2","INTEGER4"}.contains(storage))return {};
+                for(const auto& row:rows) {
+                    const auto value=row.value(field);if(value.isNull())continue;
+                    bool valid=false;const auto state=value.toLongLong(&valid);
+                    if(!valid||(state!=-1&&state!=0&&state!=1))return {};
+                }
+                part.checkbox=true;part.tripleState=control.tripleState;part.caption=box->text();
+            }
             if(result.editable) {
                 if(!qobject_cast<const QLineEdit*>(widget))return {};
                 // Writable fields use the same checked typed TextBox
@@ -1059,7 +1089,7 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
             }
             part.column=result.columns.size();part.foreground=control.foreColor?resolve(*control.foreColor):widget->palette().color(QPalette::Text);
             part.background=control.backColor?resolve(*control.backColor):widget->palette().color(QPalette::Base);
-            result.columns.append({field,control.name,dataColumns[field],type,control.format,control.decimalPlaces,-1,control.textAlign,false});
+            result.columns.append({field,control.name,dataColumns[field],type,part.checkbox?QString{}:control.format,control.decimalPlaces,-1,control.textAlign,false});
             if(control.textAlign==0) {
                 const auto t=type.toUpper();
                 if(t.contains("INT")||t.contains("REAL")||t.contains("FLOA")||t.contains("DOUB")||t.contains("NUM")||t.contains("DEC")||t.contains("DATE")||t.contains("CURRENCY"))
