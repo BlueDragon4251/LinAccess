@@ -78,3 +78,10 @@ The same native tab order, field validation and record navigation are reused;
 unsupported mask types and non-flat control layouts do not gain speculative
 AutoTab behavior. Full exact Windows event timing remains open.
 Reference: https://learn.microsoft.com/en-us/office/vba/api/access.textbox.autotab.
+
+The native custom-control designer can save AutoTab=True on an unformatted
+TextBox with the supported digit mask. The optional control metadata is emitted
+only when enabled, so unchanged legacy controls retain their original metadata.
+Older builds may not recognize the newly authored property. The GUI rejects
+AutoTab without a supported mask and genuinely reopens the authored form with
+its next field receiving focus at full user entry.

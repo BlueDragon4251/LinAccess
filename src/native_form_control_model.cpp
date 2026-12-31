@@ -169,6 +169,9 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         };
         const auto flag=[&](const QString& key,bool fallback) {const auto value=object.value(key);if(value.isUndefined()) return fallback;if(!value.isBool()) throw VbaRuntimeError(13,"Native control state requires a Boolean");return value.toBool();};
         const bool visible=flag("visible",true),enabled=flag("enabled",true),locked=flag("locked",false),tabStop=flag("tab_stop",type!="Label" && !page);
+        const bool autoTab=flag("auto_tab",false);
+        if(autoTab&&(type!="TextBox"||!nativeRequiredDigitMask(inputMask)||!format.isEmpty()||source.startsWith('=')))
+            throw VbaRuntimeError(3251,"AutoTab authoring requires a supported digit input mask on an editable TextBox");
         const int tabIndex=integer("tab_index",type=="Label" || page ? 0 : ordinal,0);
         bool hasDefaultReference=false;std::optional<VbaValue> validatedDefault;
         if(!defaultValue.isEmpty()) {
@@ -241,6 +244,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(!defaultValue.isEmpty()) lines<<"            DefaultValue = "+quoted(defaultValue);
         if(!format.isEmpty()) lines<<"            Format = "+quoted(format);
         if(!inputMask.isEmpty()) lines<<"            InputMask = "+quoted(inputMask);
+        if(autoTab)lines<<"            AutoTab = -1";
         if(list) lines<<"            RowSourceType = "+quoted(rowType)<<"            RowSource = "+quoted(rows)
             <<"            ColumnCount = "+QString::number(columns)<<"            BoundColumn = "+QString::number(bound)<<"            ColumnWidths = "+quoted(columnWidths);
         if(list&&object.contains("column_heads"))lines<<"            ColumnHeads = "+QString::number(columnHeads?-1:0);
