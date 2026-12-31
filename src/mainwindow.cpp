@@ -56,6 +56,7 @@
 #include "access_form_preview.hpp"
 #include "native_document_parameter_prompt.hpp"
 #include "native_stored_form.hpp"
+#include "native_bound_date_mask.hpp"
 #include "native_stored_report.hpp"
 #include "vba_module_context.hpp"
 #include "access_form_objects.hpp"
@@ -3796,7 +3797,7 @@ void MainWindow::editForm(const QString& existingName) {
     connect(fields->model(),&QAbstractItemModel::rowsMoved,&dialog,updateGeometry);
     auto populate = [this, fields, source, old,sourceStatus,priorFieldEvents,priorFieldOptions,revision] {
         fields->clear(); sourceStatus->clear(); const auto table=source->currentText(); if(table.isEmpty()) {sourceStatus->setText("Ungebundenes Formular — eigene Steuerelemente und VBA verwenden.");return;}
-        QStringList available;QMap<QString,linaccess::NativeFieldDisplayProperties> display;
+        QStringList available;QMap<QString,linaccess::NativeFieldDisplayProperties> display;QJsonObject inheritedMasks;
         const bool physical=db_.tables(QSql::Tables).contains(table,Qt::CaseInsensitive);
         QString conventionalId;
         try {
@@ -3809,6 +3810,7 @@ void MainWindow::editForm(const QString& existingName) {
             }
             if(!conventionalId.isEmpty()) available.append(conventionalId);
             display=linaccess::nativeDocumentInheritedDisplay(db_,table);
+            if(physical)inheritedMasks=linaccess::nativeInheritedBoundDateMasks(db_,table);
             if(!physical) sourceStatus->setText(linaccess::nativeFormWritableQuery(db_,table) ? "Abfrageformular: standardmäßig schreibgeschützt, Bearbeitung in den Formularoptionen aktivierbar." : "Abfrageformular: schreibgeschützt; deklarierte Parameter werden beim manuellen Öffnen abgefragt.");
             else if(!linaccess::nativeFormWritableTable(db_,table)) sourceStatus->setText("Archiv-Tabelle: schreibgeschützt.");
         } catch(const linaccess::VbaRuntimeError& error) {
@@ -3832,7 +3834,9 @@ void MainWindow::editForm(const QString& existingName) {
             const auto priorFormat=sameSource?old.value("field_formats").toObject().value(field.toCaseFolded()):QJsonValue(QJsonValue::Undefined);
             if(priorFormat.isString()) item->setData(Qt::UserRole+3,priorFormat.toString());
             else if((!sameSource||!previous.contains(field))&&display.value(field.toCaseFolded()).format) item->setData(Qt::UserRole+3,*display.value(field.toCaseFolded()).format);
-            if(sameSource) item->setData(Qt::UserRole+4,priorFieldOptions.value(field.toCaseFolded()).toObject());
+            if(sameSource&&previous.contains(field))item->setData(Qt::UserRole+4,priorFieldOptions.value(field.toCaseFolded()).toObject());
+            else if(inheritedMasks.value(field.toCaseFolded()).isString())
+                item->setData(Qt::UserRole+4,QJsonObject{{"input_mask",inheritedMasks.value(field.toCaseFolded())}});
             const auto priorPlaces=savedFields.contains(field)?priorPrecision.value(field.toCaseFolded()):inheritedPrecision.value(field.toCaseFolded());
             if(priorPlaces.isDouble())item->setData(Qt::UserRole+6,linaccess::nativeDocumentPrecisionValue(priorPlaces));
             item->setFlags(item->flags()|Qt::ItemIsUserCheckable|Qt::ItemIsEditable);

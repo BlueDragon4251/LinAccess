@@ -1,5 +1,6 @@
 #include "access_table_import.hpp"
 #include "access_field_presentation.hpp"
+#include "native_bound_date_mask.hpp"
 #include "access_format.hpp"
 #include "access_form_import.hpp"
 #include "vba_source_codec.hpp"
@@ -376,6 +377,19 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     assert(observedMasks==(kassa?1:0)&&absentMasks==fields-observedMasks);
     std::cout<<"Original physical Jet4 InputMask: source="<<(kassa?"Kassa":"Keks")<<"; present="<<observedMasks<<"; absent="<<absentMasks<<"\n";
     if(kassa) {
+        const auto inherited=nativeInheritedBoundDateMasks(db,"tblPersonal");
+        assert(inherited.size()==1&&inherited.value("geburtsdatum")=="99/99/00;0");
+        const auto generated=nativeStoredForm("original date mask inherited design",QJsonObject{
+            {"table","tblPersonal"},{"fields",QJsonArray{"Geburtsdatum"}},
+            {"field_formats",QJsonObject{{"geburtsdatum","Short Date"}}},
+            {"field_options",QJsonObject{{"geburtsdatum",QJsonObject{{"input_mask",inherited.value("geburtsdatum")}}}}}},db);
+        const auto controlLayout=parseAccessFormLayout(decodeVbaSource(generated.layout));
+        bool inheritedControl=false;
+        for(const auto& control:controlLayout.controls)if(control.name=="Geburtsdatum") {
+            assert(control.type=="TextBox"&&control.inputMask=="99/99/00;0"&&control.format=="Short Date");inheritedControl=true;
+        }
+        assert(inheritedControl);
+        std::cout<<"Original Geburtsdatum: witnessed field InputMask copied into newly authored bound DateTime control\n";
         // This is the actual DateTime field with the observed InputMask.
         // Regional date entry is tested independently of mask enforcement;
         // the original value remains untouched after cancelling the edit.

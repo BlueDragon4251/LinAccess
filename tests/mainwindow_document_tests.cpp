@@ -14,6 +14,7 @@
 #include "vba_module_context.hpp"
 #include "vba_calendar.hpp"
 #include "native_stored_form.hpp"
+#include "native_bound_date_mask.hpp"
 #include "native_stored_report.hpp"
 #include <QDateTime>
 #include <QLocale>
@@ -4832,6 +4833,59 @@ End Sub)VBA");designer->findChild<QPushButton*>("native-form-save")->click();});
             assert(preview->close());dispose();
         }
         assert(window.deleteDatabaseObject(2,"Native date mask design").value("error").toInt()==0);
+        // Synthetic imported field receipt, separate from the independently
+        // hash-checked actual Kassa field in the original corpus test.
+        assert(check.exec("CREATE TABLE IF NOT EXISTS _la_table_schema(table_name TEXT PRIMARY KEY,definition TEXT NOT NULL)"));
+        const auto sourceMask=[&](bool exists) {
+            const QJsonObject presentation=exists?QJsonObject{{"inputmask","99/99/00;0"}}:QJsonObject{};
+            const QJsonArray fields{QJsonObject{{"name","moment"},{"source_type","DATE"},{"source_origin","MDBTOOLS_MYSQL"},
+                {"source_size",0},{"source_display_properties_proven",true},{"source_input_mask_proven",true},{"source_presentation",presentation}}};
+            assert(check.prepare("INSERT OR REPLACE INTO _la_table_schema(table_name,definition) VALUES(?,?)"));
+            check.addBindValue("author_date_mask");check.addBindValue(QString::fromUtf8(QJsonDocument(fields).toJson(QJsonDocument::Compact)));
+            assert(check.exec());check.finish();
+            const auto masks=linaccess::nativeInheritedBoundDateMasks(db,"author_date_mask");
+            assert(exists?(masks.size()==1&&masks.value("moment")=="99/99/00;0"):masks.isEmpty());
+        };
+        sourceMask(true);
+        QTimer::singleShot(0,&window,[&]{
+            auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+            designer->findChild<QLineEdit*>("native-form-name")->setText("Native inherited date mask");
+            designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_date_mask");
+            auto* fields=designer->findChild<QListWidget*>("native-form-fields");bool observed=false;
+            for(int i=0;i<fields->count();++i)if(fields->item(i)->data(Qt::UserRole).toString()=="moment"){
+                observed=fields->item(i)->data(Qt::UserRole+4).toJsonObject().value("input_mask")=="99/99/00;0";
+            }
+            assert(observed);designer->findChild<QPushButton*>("native-form-save")->click();
+        });action(window,"+ Formular")->trigger();
+        const auto savedMask=[&]{
+            return QJsonDocument::fromJson(definition("form","Native inherited date mask")).object()
+                .value("field_options").toObject().value("moment").toObject().value("input_mask").toString();
+        };
+        assert(savedMask()=="99/99/00;0");
+        const auto reopenDesigner=[&](const QString& expected,bool clear) {
+            auto* entry=find("form","Native inherited date mask");explorer->scrollToItem(entry);const auto position=explorer->visualItemRect(entry).center();
+            QTimer::singleShot(0,&window,[&]{
+                auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());assert(menu&&menu->objectName()=="native-explorer-context");
+                auto* design=menu->findChild<QAction*>("navigator-design");assert(design);
+                QTimer::singleShot(0,&window,[&]{
+                    auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-form-designer");
+                    QTimer::singleShot(0,editor,[&]{
+                        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-document-field-dialog");
+                        auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");int row=-1;
+                        for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="moment")row=i;
+                        assert(row>=0);auto* mask=qobject_cast<QComboBox*>(grid->cellWidget(row,7));assert(mask&&mask->currentData().toString()==expected);
+                        if(clear)mask->setCurrentIndex(mask->findData(QString{}));
+                        dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok)->click();
+                    });editor->findChild<QPushButton*>("native-form-field-properties")->click();
+                    editor->findChild<QPushButton*>("native-form-save")->click();
+                });menu->setActiveAction(design);QTest::keyClick(menu,Qt::Key_Return);
+            });
+            assert(QMetaObject::invokeMethod(explorer,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,position)));
+        };
+        sourceMask(false);reopenDesigner("99/99/00;0",true);assert(savedMask().isEmpty());
+        sourceMask(true);reopenDesigner("",false);assert(savedMask().isEmpty());
+        assert(window.deleteDatabaseObject(2,"Native inherited date mask").value("error").toInt()==0);
+        assert(check.exec("DELETE FROM _la_table_schema WHERE table_name='author_date_mask'"));
         assert(check.exec("DROP TABLE author_date_mask"));check.finish();QLocale::setDefault(oldLocale);
     }
     phase("authored: regional bound DateTime mask");

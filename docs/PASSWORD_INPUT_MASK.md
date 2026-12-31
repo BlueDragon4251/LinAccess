@@ -178,3 +178,24 @@ The real native designer test selected the mask together with
 timestamp was retained before editing, typed a valid leap date and
 verified the canonical stored 2024-02-29 date on a second reopen. It
 also rejected the same date mask on the unrelated Text source.
+
+## Inheriting a witnessed DateTime field mask in new controls
+
+Access 2003 documents inheritance of field presentation properties by
+new controls. The native form designer now copies the regional mask
+once when a new bound DateTime TextBox is generated from a direct
+physical table field whose original Jet 4 InputMask was independently
+observed. It does not derive a mask from a date Format, apply an
+unproven property, replace a lookup control, or inject a field mask
+at runtime. The saved form property (including no mask after a clear)
+takes precedence when an existing bound field is reopened or edited,
+even when the physical field presentation changes later.
+
+The exact original Kassa `tblPersonal.Geburtsdatum` field has
+`99/99/00;0` and Short Date Format. The original source test obtains
+the mask through the physical metadata reader, generates a new bound
+TextBox, and verifies its parsed InputMask and Format. This is native
+authoring of the documented inheritance behavior, not an Access 11
+visual or execution oracle.
+
+Reference: [Access 2003 Table Field](https://learn.microsoft.com/en-us/previous-versions/office/aa210714(v=office.11)?redirectedfrom=MSDN).
