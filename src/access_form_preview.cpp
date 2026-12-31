@@ -8821,7 +8821,8 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
             line->insert(text);
             return true;
         }
-        if (event->key()==Qt::Key_Apostrophe && modifiers==Qt::ControlModifier) {
+        const bool insertFieldDefault=event->key()==Qt::Key_Space&&modifiers==(Qt::ControlModifier|Qt::AltModifier);
+        if ((event->key()==Qt::Key_Apostrophe && modifiers==Qt::ControlModifier)||insertFieldDefault) {
             ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
             auto* focus=QApplication::focusWidget();
             auto* line=qobject_cast<QLineEdit*>(focus);
@@ -8843,13 +8844,24 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
                 if(line && controls_.value(control.name.toCaseFolded())==line) { selected=&control; break; }
             if(!selected || selected->type!="TextBox" || layout_.kind!=linaccess::AccessDocumentKind::Form
                 || !directTable_ || !dataSourceAvailable_ || line->isReadOnly() || !line->isEnabled())
-                throw linaccess::VbaRuntimeError(2046,"Copying the previous field is unavailable");
+                throw linaccess::VbaRuntimeError(2046,insertFieldDefault?"Inserting the control default is unavailable":"Copying the previous field is unavailable");
             if(auto* modal=QApplication::activeModalWidget(); modal && modal!=window() && !modal->isAncestorOf(line)) return true;
             ensureWritableControl(selected->name.toStdString());
             const auto column=columnIndex(selected->controlSource,dataColumns_);
-            const auto row=currentRecordIndex_>0 ? currentRecordIndex_-2 : recordRows_.size()-1;
-            if(column<0 || row<0 || row>=recordRows_.size()) throw linaccess::VbaRuntimeError(2046,"No previous bound field is available");
-            const auto value=recordRows_[row][column];
+            if(column<0)throw linaccess::VbaRuntimeError(2046,"No bound field is available");
+            QVariant value;
+            if(insertFieldDefault) {
+                if(selected->defaultValue.trimmed().isEmpty())throw linaccess::VbaRuntimeError(2046,"No explicit control default is available");
+                // Only the existing proven pure default expression path is
+                // used here. References to other controls or unavailable
+                // table defaults are not inferred from a current value.
+                const auto initial=linaccess::nativeControlDefaultLiteral(selected->defaultValue);
+                value=boundFieldSqlValue(initial,dataColumns_[column],dataTypes_.value(dataColumns_[column].toCaseFolded()));
+            } else {
+                const auto row=currentRecordIndex_>0 ? currentRecordIndex_-2 : recordRows_.size()-1;
+                if(row<0||row>=recordRows_.size())throw linaccess::VbaRuntimeError(2046,"No previous bound field is available");
+                value=recordRows_[row][column];
+            }
             if(value.metaType().id()==QMetaType::QByteArray) throw linaccess::VbaRuntimeError(3251,"Copying binary fields is not implemented");
             const auto text=linaccess::qtFieldText(value,dataTypes_.value(dataColumns_[column].toCaseFolded())); const bool null=value.isNull();
             if(text.size()>line->maxLength()) throw linaccess::VbaRuntimeError(3251,"Previous field exceeds the native editor capacity");
@@ -9329,7 +9341,8 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                    property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {
                     (void)handleDocumentKey(key);key->accept();return true;
                 }
-                if(key->key()==Qt::Key_Apostrophe&&modifiers==Qt::ControlModifier&&
+                if(((key->key()==Qt::Key_Apostrophe&&modifiers==Qt::ControlModifier)||
+                    (key->key()==Qt::Key_Space&&modifiers==(Qt::ControlModifier|Qt::AltModifier)))&&
                    property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {
                     (void)handleDocumentKey(key);key->accept();return true;
                 }

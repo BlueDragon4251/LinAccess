@@ -1228,6 +1228,59 @@ void testNativeEnterKeyBehaviorDesign(){
     refused=0;try{(void)nativeFormControls(invalidControls,{"ID"},{"ID","Note","Qty"},{},"Invalid numeric Enter",db,sqliteColumnTypes(db,"EnterDesign"));}catch(const VbaRuntimeError& error){refused=error.number;}assert(refused==3251);
 }
 
+void testNativeInsertFieldDefault(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_default_key_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Qty INTEGER4)"));assert(q.exec("INSERT INTO native_default_key_rows VALUES(1,'first',1),(2,'second',2)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_default_key_rows"
+DefaultView =0
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+DefaultValue ="""preset"""
+Width =3000
+Height =500
+TabIndex =0
+End
+Begin TextBox
+Name ="Qty"
+ControlSource ="Qty"
+DefaultValue ="=2+5"
+Top =600
+Width =3000
+Height =500
+TabIndex =1
+End
+End
+End
+)FORM";
+    const auto physical=[&](const QVariant& note,int qty){assert(q.exec("SELECT ID,Note,Qty FROM native_default_key_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&(note.isNull()?q.value(1).isNull():!q.value(1).isNull()&&q.value(1).toString()==note.toString())&&q.value(2).toInt()==qty&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toInt()==2&&!q.next());q.finish();};
+    {
+        AccessFormPreview form("Native default key form",source,{},db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),no=root->objectMember("Note",{}).object;auto* note=form.findChild<QLineEdit*>("access-control-Note");auto* qty=form.findChild<QLineEdit*>("access-control-Qty");assert(note&&qty);note->setFocus();QApplication::processEvents();
+        const auto key=[&](QWidget* w){w->setFocus();QApplication::processEvents();QTest::keyClick(w,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);QApplication::processEvents();};
+        key(note);assert(note->hasFocus()&&note->text()=="preset"&&form.hasUnsavedChanges());physical(QString("first"),1);
+        QTest::keyClick(note,Qt::Key_Escape);assert(note->text()=="first"&&!form.hasUnsavedChanges());physical(QString("first"),1);
+        key(note);key(qty);assert(qty->text()=="7"&&note->text()=="preset"&&form.hasUnsavedChanges());physical(QString("first"),1);
+        QTest::keyClick(qty,Qt::Key_Return,Qt::ShiftModifier);assert(!form.hasUnsavedChanges());physical(QString("preset"),7);
+        no->assign("DefaultValue",VbaValue::string("Null"));key(note);assert(note->property("la_null").toBool());physical(QString("preset"),7);QTest::keyClick(note,Qt::Key_Return,Qt::ShiftModifier);assert(!form.hasUnsavedChanges());physical({},7);
+        no->assign("DefaultValue",VbaValue::string("\"\""));key(note);assert(note->text().isEmpty()&&!note->property("la_null").toBool());QTest::keyClick(note,Qt::Key_Return,Qt::ShiftModifier);physical(QStringLiteral(""),7);
+        assert(form.close());
+    }
+    {
+        QByteArray sheetSource=source;sheetSource.replace("DefaultView =0","DefaultView =2");sheetSource.replace("ControlSource =\"Note\"","ControlSource =\"Note\"\nColumnOrder =1\nColumnWidth =2400");sheetSource.replace("ControlSource =\"Qty\"","ControlSource =\"Qty\"\nColumnOrder =2\nColumnWidth =2400");
+        AccessFormPreview form("Native default key datasheet",sheetSource,{},db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form);auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        int col=-1;for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()=="Note")col=i;assert(col>=0);
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,col));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);QApplication::processEvents();assert(grid->hasFocus()&&root->item("Note").asText()=="preset"&&form.hasUnsavedChanges());physical(QStringLiteral(""),7);
+        QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);assert(!form.hasUnsavedChanges());physical(QString("preset"),7);
+        auto no=root->objectMember("Note",{}).object;no->assign("DefaultValue",VbaValue::string("[MissingControl]"));QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges()&&root->item("Note").asText()=="preset");physical(QString("preset"),7);
+        assert(form.close());
+    }
+    assert(q.exec("DROP TABLE native_default_key_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2441,6 +2494,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormDatasheetNewlineKey(db);
     testNativeEnterKeyBehavior(db);
     testNativeEnterKeyBehaviorDesign();
+    testNativeInsertFieldDefault(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

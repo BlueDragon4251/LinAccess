@@ -1369,3 +1369,24 @@ recipe TextBox property getters are true, but the original physical
 edit is attempted. The two missing linked subform sources remain
 separately refused. This is a source inventory limitation, not proof
 that the recipe workflow or its memo editing is complete.
+
+
+### Ctrl+Alt+Space inserts an explicit control default
+
+The archived [Access 2003 keyboard reference](https://documentation.help/MS-Office-Access-2003/AccessKeyboardShortcuts.htm)
+lists Ctrl+Alt+Space for inserting the field default. The native direct
+bound text-control path now evaluates the current explicit DefaultValue
+through the existing proven pure expression parser and typed field
+conversion. Both normal Form View and a selected editable native form
+datasheet cell in navigation mode then reuse the existing field-buffer,
+validation and record-save operations. No default is fabricated when
+the control has no explicit supported expression; a reference outside
+this pure evaluation scope is refused without replacing the field.
+
+Native tests exercise a quoted string, an arithmetic integer expression,
+VBA changes to the current DefaultValue, distinct Null and zero-length
+text, field Escape and ordinary save, and the actual datasheet selected
+cell. Independent physical record checks confirm no intermediate write
+and unchanged neighboring record. Table-field default fallback, active
+transient editor behavior, external/control default references and exact
+Access 11.0 event timing remain separate work.
