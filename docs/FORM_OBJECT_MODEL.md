@@ -223,3 +223,12 @@ The existing exact Kassa appearance check now also verifies RecordSelectors
 for all 47 layouts, with live marker visibility on two of those forms.
 Continuous multi-record selectors, datasheet presentation, and pessimistic
 record-lock indicators are not claimed.
+
+The direct bound VBA `Me` scalar property dispatcher now uses the same native
+getters and setters as explicit Form/Report object references for AutoCenter,
+AutoResize, ControlBox, CloseButton, MinMaxButtons, BorderStyle, NavigationButtons,
+RecordSelectors and ScrollBars. Previously the direct `Me` syntax could fall
+through to a nonexistent control despite the object property being implemented.
+Existing design-only restrictions and native navigation validation remain; real
+VBA executes window reads/refusals and navigation changes against actual widgets
+without changing the current record or saved data.

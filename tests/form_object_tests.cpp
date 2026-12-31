@@ -643,12 +643,34 @@ void testNativeDocumentAutoCenter() {
     assert(parseAccessFormLayout(QString::fromUtf8(report)).autoCenter);
     assert(!parseAccessFormLayout(QString::fromUtf8(defaultForm)).autoCenter);
     QMainWindow project;project.setGeometry(120,80,1200,900);project.show();QApplication::processEvents();
+    const QByteArray appearanceCode=R"VBA(Sub ReadAppearance()
+If Not Me.AutoCenter Or Not Me.AutoResize Then Err.Raise 5
+If Not Me.ControlBox Or Not Me.CloseButton Then Err.Raise 5
+If Me.MinMaxButtons<>3 Or Me.BorderStyle<>2 Then Err.Raise 5
+Dim failure As Long
+On Error Resume Next
+Me.AutoCenter=False
+failure=Err.Number
+Err.Clear
+On Error GoTo 0
+If failure<>3251 Or Not Me.AutoCenter Then Err.Raise 5
+On Error Resume Next
+Me.BorderStyle=0
+failure=Err.Number
+Err.Clear
+On Error GoTo 0
+If failure<>3251 Or Me.BorderStyle<>2 Then Err.Raise 5
+End Sub
+)VBA";
     for(const auto& [name,source]:std::vector<std::pair<QString,QByteArray>>{{"Center form",form},{"Center report",report}}) {
-        AccessFormPreview preview(name,source,{},db,&project);
+        AccessFormPreview preview(name,source,appearanceCode,db,&project);
         const auto expected=project.mapToGlobal(project.rect().center())-QPoint(preview.width()/2,preview.height()/2);
         assert((preview.pos()-expected).manhattanLength()<=4);
         auto root=makePreviewFormObject(preview);
         assert(root->objectMember("AutoCenter",{}).truthy());
+        std::vector<VbaValue> none;const auto appearance=preview.executeProcedure("ReadAppearance",none);
+        if(appearance.status!=VbaExecutionStatus::Completed)qWarning("Direct Me appearance error %d, line %d: %s",appearance.errorNumber,appearance.line,appearance.explanation.c_str());
+        assert(appearance.status==VbaExecutionStatus::Completed);
         int error=0;try{root->assign("AutoCenter",VbaValue::logical(false));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
         assert(root->member("AutoCenter",{}).truthy());
         preview.show();QApplication::processEvents();
@@ -689,7 +711,21 @@ End
 )FORM";
     assert(!parseAccessFormLayout(QString::fromUtf8(layout)).navigationButtons);
     assert(parseAccessFormLayout(QString::fromUtf8(layout)).scrollBars==0);
-    AccessFormPreview preview("Native navigation chrome",layout,{},db);
+    const QByteArray navigationCode=R"VBA(Sub AdjustNavigation()
+Me.NavigationButtons=False
+Me.RecordSelectors=False
+Me.ScrollBars=2
+If Me.NavigationButtons Or Me.RecordSelectors Or Me.ScrollBars<>2 Then Err.Raise 5
+On Error Resume Next
+Me.ScrollBars=4
+Dim failure As Long
+failure=Err.Number
+Err.Clear
+On Error GoTo 0
+If failure<>5 Or Me.ScrollBars<>2 Then Err.Raise 5
+End Sub
+)VBA";
+    AccessFormPreview preview("Native navigation chrome",layout,navigationCode,db);
     preview.resize(560,360);preview.show();QApplication::processEvents();
     auto root=makePreviewFormObject(preview);
     auto* selector=preview.findChild<QComboBox*>("access-record-selector",Qt::FindDirectChildrenOnly);
@@ -725,6 +761,10 @@ End
         int failure=0;try{root->assign("ScrollBars",value);}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==expected);assertMode(0);
     }
     int failure=0;try{root->assign("NavigationButtons",VbaValue{});}catch(const VbaRuntimeError& error){failure=error.number;}assert(failure==94&&selector->isVisible());
+    std::vector<VbaValue> none;const auto navigation=preview.executeProcedure("AdjustNavigation",none);
+    if(navigation.status!=VbaExecutionStatus::Completed)qWarning("Direct Me navigation error %d, line %d: %s",navigation.errorNumber,navigation.line,navigation.explanation.c_str());
+    assert(navigation.status==VbaExecutionStatus::Completed&&selector->isHidden()&&marker->isHidden());
+    assertMode(2);assert(selector->currentIndex()==2&&root->item("Label").asText()=="second");
     assert(!preview.hasUnsavedChanges()&&query.exec("SELECT COUNT(*),SUM(ID) FROM NavRows")&&query.next()&&query.value(0).toInt()==2&&query.value(1).toInt()==3);query.finish();
     assert(preview.close());
     AccessFormPreview reopened("Native navigation reopened",layout,{},db);
