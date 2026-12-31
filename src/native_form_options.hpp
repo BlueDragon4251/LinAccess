@@ -77,9 +77,10 @@ inline NativeFormOptions nativeFormOptions(const QJsonValue& value,bool writable
 }
 inline void validateNativeFormOptions(const NativeFormOptions& options,bool writableTable,const NativeSourceView& view,bool writableQuery=false,bool fullQueryWrites=false,bool completeProjection=false,bool entryStartViewProven=false) {
     if(options.defaultView<0||options.defaultView>2)throw VbaRuntimeError(5,"Ungültige Formular-Standardansicht.");
-    if(options.defaultView==1&&(options.dataEntry||(options.recordsetType!=2&&
-        ((options.edits||options.additions||options.deletions)&&!writableTable))))
-        throw VbaRuntimeError(3251,"Endlosformulare unterstützen schreibgeschützte Daten sowie Datensatzänderungen in direkten Tabellen; reine Dateneingabe ist noch nicht unterstützt.");
+    if(options.defaultView==1&&((options.recordsetType!=2&&
+        ((options.edits||options.additions||options.deletions)&&!writableTable))||
+        (options.dataEntry&&(!writableTable||(options.additions&&(view.filterOn||view.orderOn))))))
+        throw VbaRuntimeError(3251,"Endlosformulare unterstützen Datensatzänderungen in direkten Tabellen; reine Dateneingabe benötigt eine direkte Tabelle ohne Startfilter oder Startsortierung.");
     if(options.viewsAllowed<0||options.viewsAllowed>2)throw VbaRuntimeError(5,"Ungültige erlaubte Formularansichten.");
     if(options.scrollBars<0||options.scrollBars>3)throw VbaRuntimeError(5,"Ungültige Formular-Scrollleisten.");
     if(options.minMaxButtons<0||options.minMaxButtons>3)throw VbaRuntimeError(5,"Ungültige Formular-Fensterschaltflächen.");

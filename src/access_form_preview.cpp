@@ -992,8 +992,8 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
     // Access 11 disables Delete Record for existing rows if AllowEdits
     // is false, independently of the saved AllowDeletions flag.
     const bool readOnly=layout.recordsetType==2||(!layout.allowEdits&&!layout.allowAdditions);
-    if(layout.kind!=linaccess::AccessDocumentKind::Form||layout.defaultView!=1||(!readOnly&&!editableProof)||layout.dataEntry||
-       layout.popup||layout.modal||layout.timerInterval>0||!layout.events.isEmpty()||layout.recordSource.trimmed().isEmpty()||
+    if(layout.kind!=linaccess::AccessDocumentKind::Form||layout.defaultView!=1||(!readOnly&&!editableProof)||
+       (layout.dataEntry&&layout.allowAdditions&&!editableProof)||layout.popup||layout.modal||layout.timerInterval>0||!layout.events.isEmpty()||layout.recordSource.trimmed().isEmpty()||
        rows.size()>10000||layout.width<=0||layout.width>30000)return {};
     const int detail=layout.sectionHeights.value("Section",0);
     if(detail<=0||detail>30000||!layout.sectionVisible.value("Section",true)||layout.sectionDisplayWhen.value("Section")==1)return {};
@@ -4271,7 +4271,19 @@ void AccessFormPreview::applyControlStates() {
 }
 
 bool AccessFormPreview::continuousFormEditableCurrent() const {
-    return layout_.defaultView==1&&layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions)&&!layout_.dataEntry&&
+    if(layout_.dataEntry&&layout_.allowAdditions) {
+        // DataEntry membership comes from the same existing form query and
+        // physical insert identities. Only the complete unfiltered,
+        // unordered session rowset is admitted to this presentation.
+        if(filterOn_||orderByOn_||rowIds_.size()!=dataEntryRows_.size())return false;
+        QSet<qlonglong> seen;
+        for(const auto& id:rowIds_) {
+            bool valid=false;const auto physical=id.toLongLong(&valid);
+            if(!valid||!dataEntryRows_.contains(physical)||seen.contains(physical))return false;
+            seen.insert(physical);
+        }
+    }
+    return layout_.defaultView==1&&layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions)&&
         directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!dataTruncated_&&
         layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0&&
         rowIds_.size()==recordRows_.size()&&!formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty()&&

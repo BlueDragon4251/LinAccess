@@ -720,8 +720,8 @@ Changing AllowAdditions on an existing row updates the new-slot
 membership without changing that record. Tests exercise mouse selection,
 actual typed input, default values (including an omitted field), generated
 identity, Undo, an initially empty table, and independent physical reads.
-DataEntry mode, eventful/linked forms and exact Windows rendering remain
-separate scopes. The bounded record-deletion extension is described below.
+Eventful/linked forms and exact Windows rendering remain separate scopes.
+The bounded record-deletion and DataEntry extensions are described below.
 
 References: [Access 2003 AllowAdditions](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223265(v=office.11)),
 [NewRecord](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa172942(v=office.11)),
@@ -743,9 +743,31 @@ the confirmation leaves the source unchanged. Deletion requires both
 AllowEdits and AllowDeletions, consistent with the Access 2003 AllowEdits
 description of the Delete Record command. No unselected record is deleted,
 and the next active record is determined by the ordinary form navigation
-state. Multi-record selection, eventful deletion sequences, DataEntry,
-linked subforms and exact Access clipboard interoperability are not
-covered by this lane.
+state. Multi-record selection, eventful deletion sequences, linked subforms and
+exact Access clipboard interoperability are not covered by this lane.
 
 References: [Access 2003 RecordSelectors](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173228(v=office.11)),
 [AllowEdits](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223291(v=office.11)).
+
+### Continuous DataEntry
+
+A direct-table, event-free continuous form can open in DataEntry mode.
+When AllowAdditions is enabled, the existing form recordset loads only
+rows inserted in the current entry session and a new-record slot. The
+continuous renderer verifies the complete identities of these real
+records before displaying them; it does not run an independent query or
+invent an editable row. The initial blank position uses the existing
+bound controls and defaults. After a successful record save, the
+inserted physical row appears in the repeated detail section along with
+another blank slot. Undo on an unsaved slot does not insert a row.
+
+Setting DataEntry to False uses the existing form transition to reveal
+the complete source. If AllowAdditions is False, the DataEntry flag
+does not hide existing rows. The regression exercises actual keyboard
+entry and the session membership transitions against independent
+physical reads, including unchanged historical rows. The new lane
+does not widen the existing filter/order DataEntry proof or datasheet
+view switching. Query-based or eventful continuous entry remains
+outside the supported scope.
+
+Reference: [Access 2003 DataEntry](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224193(v=office.11)).
