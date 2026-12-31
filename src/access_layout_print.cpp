@@ -845,13 +845,16 @@ void AccessFormPreview::showDocumentPrintDialog(bool asCommand,const linaccess::
         QMessageBox::warning(this,"Drucken",reportOutputFailure(this,"Dieses Dokument konnte nicht vollständig ausgegeben werden."));
     }
 }
-void AccessFormPreview::printReportDirect(const QString& source) {
+void AccessFormPreview::printReportDirect(const linaccess::NativePrintOutArguments* options) {
     using namespace linaccess;
     if(layout_.kind!=AccessDocumentKind::Report||closed_||openCancelled_)
         throw VbaRuntimeError(2501,"Report output unavailable");
     const auto missing=missingReportGroupSettings(layout_);
     if(!missing.isEmpty())throw VbaRuntimeError(3251,missing.toStdString());
-    const auto selection=parseAccessReportPrinterSelection(source);
+    const auto saved=property("la_access_opened_report_printer");
+    if(saved.metaType()!=QMetaType::fromType<AccessReportPrinterSelection>())
+        throw VbaRuntimeError(3251,"Opened report printer selection unavailable");
+    const auto selection=saved.value<AccessReportPrinterSelection>();
     if(selection.kind==AccessReportPrinterKind::Unsupported)
         throw VbaRuntimeError(3251,"Saved report printer selection cannot be established");
     // Selecting a queue is not proof of the old driver's page setup.
@@ -860,6 +863,11 @@ void AccessFormPreview::printReportDirect(const QString& source) {
     if(selection.legacyDriverSettings||selection.legacyPageSettings)
         throw VbaRuntimeError(3251,"Saved Access printer driver or page settings are not yet supported for direct output");
 
+    if(options) {
+        const auto* pages=findChild<QPrintPreviewWidget*>("access-report-pages");
+        if(!pages||pages->pageCount()<1)throw VbaRuntimeError(3251,"PrintOut requires a paginated report");
+        if(options->to>pages->pageCount())throw VbaRuntimeError(5,"PrintOut range exceeds the current report");
+    }
     const auto* backend=nativeReportOutputTestBackend;
     const auto systemDefault=backend?backend->defaultPrinter:QPrinterInfo::defaultPrinterName();
     const auto available=backend?backend->availablePrinters:QPrinterInfo::availablePrinterNames();
@@ -882,6 +890,11 @@ void AccessFormPreview::printReportDirect(const QString& source) {
     }
     if(!applyReportPageLayout(reportPageView_.data(),printer))
         throw VbaRuntimeError(3251,"Report page layout cannot be applied");
+    if(options) {
+        printer.setPrintRange(options->from?QPrinter::PageRange:QPrinter::AllPages);
+        if(options->from)printer.setFromTo(options->from,options->to);
+        printer.setCopyCount(options->copies);printer.setCollateCopies(options->collate);
+    }
     if(vbaExecutionStopRequested())throw VbaExecutionStopped{};
     printer.setDocName(formName_);
     const bool printed=backend?writePdf(printer.outputFileName(),true,&printer):renderReport(printer);

@@ -29,3 +29,25 @@ the guarded print command and PDF text ligature normalization; only this existin
 check was repeated after those fixture corrections. Rendering safeguards and
 actual assertions remain active. No new CTest or
 catalog identity and no printer hardware/Windows/original grouped-output claim.
+
+### Programmatic PrintOut
+
+The [Access 2003 PrintOut method](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa220516(v=office.11))
+uses the active object and explicit range, quality, copy and collation
+arguments. In the supported native report scope, PrintOut now uses the
+same direct printer route as normal OpenReport. It retains the printer
+selection of the current open report, refuses unavailable named queues
+instead of falling back, and applies the validated default/all-pages or
+selected page range, copies and collation to the actual print job. A
+failed output leaves the current report open. The interactive Print
+action is unchanged and still has its ordinary print dialog.
+
+Real standard-module VBA and classic macro tests submit a selected
+second page twice to a synthetic PDF target with no added dialog.
+A named report test checks exact queue identity, invalid range, absent
+and mismatched target refusal, two real PDF pages with the expected
+source marker, and current report/record preservation on simulated
+output failure. Legacy driver/page settings continue to refuse direct
+output until compatible settings are proven. No real paper output,
+other PrintOut object types or additional print quality modes are
+claimed by this lane.

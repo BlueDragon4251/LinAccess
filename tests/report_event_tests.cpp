@@ -68,6 +68,7 @@
 
 void testOpenReport();
 void testImportedReportPageGeometry();
+void testDirectPrintOutTarget();
 
 void testUnicodePrintCase(QSqlDatabase db) {
     QSqlQuery query(db);
@@ -349,6 +350,7 @@ End
 
 void testReportEvents() {
     testImportedReportPageGeometry();
+    testDirectPrintOutTarget();
     testOpenReport();
     auto db = QSqlDatabase::addDatabase("QSQLITE","report-event-tests");
     db.setDatabaseName(":memory:"); assert(db.open());
@@ -2316,7 +2318,7 @@ End Sub
         QTimer::singleShot(0,&paged,[&] {auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog);auto* printer=dialog->printer();printer->setOutputFormat(QPrinter::PdfFormat);printer->setOutputFileName(rangedPdf);printer->setFromTo(3,3);printer->setPrintRange(QPrinter::PageRange);QTimer::singleShot(0,&paged,[] {auto* warning=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(warning);warning->accept();});dialog->QDialog::done(QDialog::Accepted);});
         paged.findChild<QAction*>("access-report-print")->trigger();assert(ranged.open(QIODevice::ReadOnly) && ranged.readAll()==retained);ranged.close();
         // A genuine Access 2003 PrintOut procedure and classic macro act on
-        // the current report, with real print-dialog/PDF output and no printer.
+        // the current report, with direct selected-target output and no dialog.
         using linaccess::VbaValue;
         const auto reportCommands=makePreviewApplicationObject(paged)->member("DoCmd",{}).object;
         linaccess::NativeStandardModuleHost printHost(&paged,db,[]{});
@@ -2324,22 +2326,20 @@ End Sub
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format) VALUES('macro','ClassicPrintReport',?,'source_only','access-saveastext')"));query.addBindValue(macroSource);assert(query.exec());query.finish();
         for(const bool macro:{false,true}) {
             const auto path=output.filePath(macro?"classic-printout.pdf":"vba-printout.pdf");
-            activateReport();bool seen=false;
-            QTimer::singleShot(0,&paged,[&]{
-                auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog);
-                auto* printer=dialog->printer();
-                assert(dialog->printRange()==QAbstractPrintDialog::PageRange && dialog->fromPage()==2 && dialog->toPage()==2);
-                assert(printer->copyCount()==2 && printer->collateCopies());
-                printer->setOutputFormat(QPrinter::PdfFormat);printer->setOutputFileName(path);
-                seen=true;dialog->QDialog::done(QDialog::Accepted);
-            });
+            activateReport();bool seen=false;int prompts=0;QTimer unexpected;
+            QObject::connect(&unexpected,&QTimer::timeout,&paged,[&]{if(auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget())){++prompts;dialog->reject();}});
+            unexpected.start(1);
+            linaccess::ScopedNativeReportOutputTestBackend target({"Test_Default",{"Test_Default"},[&](const QString& name,QPrinter& printer){
+                assert(name=="Test_Default"&&!QApplication::activeModalWidget());
+                printer.setOutputFormat(QPrinter::PdfFormat);printer.setOutputFileName(path);seen=true;
+            }});
             if(macro)reportCommands->member("RunMacro",{VbaValue::string("ClassicPrintReport")});
             else {
                 const auto result=linaccess::executeVbaProcedure("Public Sub PrintCurrent()\nDoCmd.PrintOut acPages, 2, 2, acHigh, Copies:=2, CollateCopies:=True\nEnd Sub","PrintCurrent",printHost);
                 if(result.status!=linaccess::VbaExecutionStatus::Completed)std::cerr<<"PrintOut procedure: "<<result.explanation<<"\n";
                 assert(result.status==linaccess::VbaExecutionStatus::Completed);
             }
-            assert(seen);QFile result(path);assert(result.open(QIODevice::ReadOnly));
+            unexpected.stop();assert(seen&&prompts==0);QFile result(path);assert(result.open(QIODevice::ReadOnly));
             auto matches=pagePattern.globalMatch(QString::fromLatin1(result.readAll()));int pages=0;while(matches.hasNext()){matches.next();++pages;}assert(pages==2);
             if(!reader.isEmpty()){QProcess textReader;textReader.start(reader,{"-layout",path,"-"});assert(textReader.waitForFinished(10000)&&textReader.exitCode()==0);const auto text=QString::fromUtf8(textReader.readAllStandardOutput());assert(text.count("second")==2&&!text.contains("first"));}
         }
@@ -2352,8 +2352,15 @@ End Sub
             {{VbaValue::integer(0),VbaValue::missing(),VbaValue::missing(),VbaValue::missing(),VbaValue::integer(101)},5}}){
             activateReport();int code=0;try{reportCommands->member("PrintOut",failure.first);}catch(const linaccess::VbaRuntimeError& error){code=error.number;}assert(code==failure.second);
         }
-        activateReport();QTimer::singleShot(0,&paged,[]{auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->printRange()==QAbstractPrintDialog::AllPages);assert(dialog->printer()->copyCount()==1&&dialog->printer()->collateCopies());dialog->reject();});
-        int printCancelled=0;try{reportCommands->member("PrintOut",{});}catch(const linaccess::VbaRuntimeError& error){printCancelled=error.number;}assert(printCancelled==2501);
+        activateReport();int printCancelled=0,configured=0;
+        {
+            linaccess::ScopedNativeReportOutputTestBackend target({"Test_Default",{"Test_Default"},[&](const QString& name,QPrinter&){
+                assert(name=="Test_Default"&&!QApplication::activeModalWidget());++configured;
+                throw linaccess::VbaRuntimeError(2501,"Simulated output cancellation");
+            }});
+            try{reportCommands->member("PrintOut",{});}catch(const linaccess::VbaRuntimeError& error){printCancelled=error.number;}
+        }
+        assert(printCancelled==2501&&configured==1);
         assert(paged.findChild<QLineEdit*>("access-control-Name")->text()=="first");
         auto* setupAction=paged.findChild<QAction*>("access-report-page-setup"); assert(setupAction);
         QApplication::setActiveWindow(&paged);
@@ -3230,6 +3237,66 @@ End Sub
     assert(!missingSource.hasDataSource() && !missingSource.eventResult("OnNoData"));
     assert(trace()==QStringList{"open"}); assert(missingSource.close());
 }
+
+void testDirectPrintOutTarget() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","direct-printout-target");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE DirectPrintRows(ID INTEGER PRIMARY KEY, Note TEXT)"));
+    assert(q.exec("INSERT INTO DirectPrintRows VALUES(1,'DIRECT_PAGE_FIRST'),(2,'DIRECT_PAGE_SECOND')"));q.finish();
+    const QJsonObject definition{{"sql","SELECT ID,Note FROM DirectPrintRows ORDER BY ID"},{"title","Direct output"},{"detail_force_new_page",2}};
+    const auto packet=nativeStoredReport("Direct selected printer",definition,db);
+    auto layout=packet.layout;
+    QByteArray printerData(8,'\0');
+    const auto word=[&](int at,unsigned value){printerData[at]=static_cast<char>(value&255);printerData[at+1]=static_cast<char>((value>>8)&255);};
+    word(0,8);printerData.append("driver");printerData.append('\0');
+    word(2,printerData.size());printerData.append("Direct_Receipt");printerData.append('\0');
+    word(4,printerData.size());printerData.append("USB001");printerData.append('\0');word(6,0);
+    layout.replace("Begin Report\n","Begin Report\nPrtDevNames = Begin\n0x"+printerData.toHex()+"\nEnd\n");
+    QMainWindow parent;parent.show();
+    AccessFormPreview report(packet.name,layout,{},db,&parent,false,{},std::nullopt,0,-1,packet.recordSource);
+    report.show();QApplication::setActiveWindow(&report);QApplication::processEvents();assert(report.isActiveWindow());
+    auto* pages=report.findChild<QPrintPreviewWidget*>("access-report-pages");assert(report.hasDataSource()&&pages&&pages->pageCount()==2);
+    const auto commands=makePreviewApplicationObject(report)->member("DoCmd",{}).object;
+    const auto reports=makePreviewReportsObject(report);assert(reports->member("Count",{}).asNumber()==1);
+    const auto root=makePreviewFormObject(report);assert(root->item("Note").asText()=="DIRECT_PAGE_FIRST");
+    QTemporaryDir output;assert(output.isValid());int calls=0,prompts=0;
+    QTimer watchdog;QObject::connect(&watchdog,&QTimer::timeout,&report,[&]{if(auto* dialog=qobject_cast<QPrintDialog*>(QApplication::activeModalWidget())){++prompts;dialog->reject();}});watchdog.start(1);
+    const auto reject=[&](const QStringList& queues,const std::vector<VbaValue>& args,int expected){
+        int error=0;
+        ScopedNativeReportOutputTestBackend target({"Direct_Default",queues,[&](const QString&,QPrinter&){++calls;throw VbaRuntimeError(3251,"Unexpected printer selection");}});
+        try{commands->member("PrintOut",args);}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==expected&&calls==0&&prompts==0&&report.isVisible());
+    };
+    reject({"Direct_Default"},{},3251);
+    reject({"Direct_Default","direct_receipt"},{},3251);
+    reject({"Direct_Default","Direct_Receipt"},{VbaValue::integer(2),VbaValue::integer(3),VbaValue::integer(3)},5);
+    const auto rangePdf=output.filePath("range.pdf");
+    {
+        ScopedNativeReportOutputTestBackend target({"Direct_Default",{"Direct_Default","Direct_Receipt"},[&](const QString& name,QPrinter& printer){
+            assert(name=="Direct_Receipt"&&!QApplication::activeModalWidget());++calls;
+            printer.setOutputFormat(QPrinter::PdfFormat);printer.setOutputFileName(rangePdf);
+        }});
+        NativeStandardModuleHost host(&report,db,[]{});
+        const auto result=executeVbaProcedure("Public Sub PrintSelected()\nDoCmd.PrintOut acPages, 2, 2, acHigh, Copies:=2, CollateCopies:=True\nEnd Sub","PrintSelected",host);
+        assert(result.status==VbaExecutionStatus::Completed);
+    }
+    assert(calls==1&&prompts==0&&reports->member("Count",{}).asNumber()==1&&root->item("Note").asText()=="DIRECT_PAGE_FIRST");
+    const auto markerCount=[&](const QString& path,const QString& wanted,const QString& absent,int count){
+        QFile file(path);assert(file.open(QIODevice::ReadOnly)&&file.read(5)=="%PDF-");const auto bytes=file.readAll();
+        const QRegularExpression pagePattern("/Type\\s*/Page(?:\\s|/|>)");auto matches=pagePattern.globalMatch(QString::fromLatin1(bytes));int total=0;while(matches.hasNext()){matches.next();++total;}assert(total==count);file.close();
+        const auto reader=QStandardPaths::findExecutable("pdftotext");
+        if(!reader.isEmpty()){QProcess text;text.start(reader,{"-layout",path,"-"});assert(text.waitForFinished(10000)&&text.exitCode()==0);const auto value=QString::fromUtf8(text.readAllStandardOutput());assert(value.count(wanted)==count&&!value.contains(absent));}
+    };
+    markerCount(rangePdf,"DIRECT_PAGE_SECOND","DIRECT_PAGE_FIRST",2);
+    int failure=0;
+    {
+        ScopedNativeReportOutputTestBackend target({"Direct_Default",{"Direct_Default","Direct_Receipt"},[&](const QString& name,QPrinter&){assert(name=="Direct_Receipt");++calls;throw VbaRuntimeError(2501,"Simulated output cancellation");}});
+        try{commands->member("PrintOut",{});}catch(const VbaRuntimeError& error){failure=error.number;}
+    }
+    assert(failure==2501&&calls==2&&prompts==0&&reports->member("Count",{}).asNumber()==1&&root->item("Note").asText()=="DIRECT_PAGE_FIRST");
+    watchdog.stop();assert(report.close());
+}
+
 
 void testImportedReportPageGeometry() {
     using namespace linaccess;

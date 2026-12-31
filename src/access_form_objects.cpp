@@ -3035,7 +3035,7 @@ public:
                 QApplication::activeModalWidget())throw linaccess::VbaRuntimeError(2046,"PrintOut requires an active report in this project");
             enterNativeUiExecution();const auto leave=qScopeGuard([]{leaveNativeUiExecution();});
             QScopedValueRollback<bool> printing(active->printingDocument_,true);
-            active->showDocumentPrintDialog(true,&options);
+            active->printReportDirect(&options);
             (void)checked();return {};
         }
         if(key=="transferdatabase"){std::vector<linaccess::VbaValue> values;for(const auto& argument:args){values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}(void)linaccess::nativeTransferDatabase(preview.db_,values);(void)checked();return {};}

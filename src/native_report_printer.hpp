@@ -3,6 +3,7 @@
 #include <QString>
 #include <QStringList>
 #include <optional>
+#include <QMetaType>
 #include "native_report_legacy_paper.hpp"
 
 namespace linaccess {
@@ -53,3 +54,4 @@ inline std::optional<QString> resolveAccessReportPrinter(const AccessReportPrint
 
 AccessReportPrinterSelection parseAccessReportPrinterSelection(const QString& source);
 }
+Q_DECLARE_METATYPE(linaccess::AccessReportPrinterSelection)

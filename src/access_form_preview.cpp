@@ -2728,9 +2728,14 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     linaccess::VbaExecutionScope executionScope;
     // Keep source-derived portable report geometry separate from the
     // stored native layout and any later manual page setup.
-    if(layout_.kind==linaccess::AccessDocumentKind::Report)
-        if(const auto page=linaccess::nativeImportedReportPageLayout(linaccess::parseAccessReportPrinterSelection(linaccess::decodeVbaSource(source))))
+    if(layout_.kind==linaccess::AccessDocumentKind::Report) {
+        const auto selection=linaccess::parseAccessReportPrinterSelection(linaccess::decodeVbaSource(source));
+        // Retain the selected printer state of the opened report. Later
+        // PrintOut must not re-read a changed same-named source definition.
+        setProperty("la_access_opened_report_printer",QVariant::fromValue(selection));
+        if(const auto page=linaccess::nativeImportedReportPageLayout(selection))
             setProperty("la_access_imported_page_layout",QVariant::fromValue(*page));
+    }
     if(requestedFormView!=-1&&(layout_.kind!=linaccess::AccessDocumentKind::Form||embedded||(requestedFormView!=0&&requestedFormView!=3)))
         throw linaccess::VbaRuntimeError(3251,"Unsupported runtime form opening view");
     openingFormView_=requestedFormView<0?layout_.defaultView:requestedFormView==3?2:layout_.defaultView==1?1:0;
@@ -7727,7 +7732,7 @@ void PreviewVbaHost::openProjectDocument(QSqlDatabase database,QWidget* projectW
         // dialog or fall back from a saved named printer to the default.
         const auto close=qScopeGuard([&] { if(!nested->closed_) nested->close(); });
         QScopedValueRollback<bool> printing(nested->printingDocument_,true);
-        nested->printReportDirect(linaccess::decodeVbaSource(form));
+        nested->printReportDirect();
         return;
     }
     // Layout Modal blocks input; acDialog additionally waits below. Keep native

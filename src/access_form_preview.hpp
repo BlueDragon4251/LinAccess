@@ -287,7 +287,7 @@ private:
     bool printingDocument_{};
     void printCurrentDocument();
     void showDocumentPrintDialog(bool asCommand=false,const linaccess::NativePrintOutArguments* options=nullptr);
-    void printReportDirect(const QString& source);
+    void printReportDirect(const linaccess::NativePrintOutArguments* options=nullptr);
     void buildPrintToolbar(QVBoxLayout* layout);
     bool renderLayout(QPrinter& printer);
     bool renderReport(QPrinter& printer);
