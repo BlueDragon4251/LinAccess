@@ -874,6 +874,102 @@ End Sub
     assert(query.exec("SELECT Amount FROM BandAmounts ORDER BY ID")&&query.next()&&query.value(0).toLongLong()==12345&&query.next()&&query.value(0).toLongLong()==-45678&&!query.next());
 }
 
+void testNativeEditableContinuousExistingRows() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-editable-continuous");
+    db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE EditRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Detail TEXT)"));
+    assert(query.exec("INSERT INTO EditRows(Note,Detail) VALUES('one','detail1'),('two','detail2'),('three','detail3')"));
+    assert(query.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));
+    query.finish();
+    const QString name="Editable continuous";
+    NativeFormOptions options{true,false,false,false};options.defaultView=1;
+    const QJsonObject definition{{"table","EditRows"},{"fields",QJsonArray{"ID","Note","Detail"}},{"caption","Editable rows"},{"form_options",options.definition()}};
+    assert(query.exec("CREATE TABLE UnsupportedNumericRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Amount CURRENCY_TICKS)"));query.finish();
+    const QJsonObject unsupported{{"table","UnsupportedNumericRows"},{"fields",QJsonArray{"ID","Amount"}},{"caption","Unsupported writable numeric"},{"form_options",options.definition()}};
+    int rejected=0;try{(void)nativeStoredForm("Numeric continuous",unsupported,db);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+    auto adding=options;adding.additions=true;rejected=0;try{validateNativeFormOptions(adding,true,NativeSourceView{});}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
+    (void)nativeStoredForm(name,definition,db);
+    (void)storeNativeDesign(db,"form",name,definition,std::nullopt);
+    QMainWindow parent;parent.show();
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    auto preview=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db,&parent);
+    assert(preview);preview->resize(900,650);QApplication::setActiveWindow(preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(*preview);
+    auto* list=preview->findChild<QListView*>("access-form-continuous");
+    auto* note=preview->findChild<QLineEdit*>("access-control-Note");
+    auto* id=preview->findChild<QLineEdit*>("access-control-ID");
+    auto* detail=preview->findChild<QLineEdit*>("access-control-Detail");
+    auto* canvas=preview->findChild<QWidget*>("access-form-canvas");
+    assert(list&&note&&id&&detail&&canvas&&list->isVisible());
+    assert(note->parentWidget()==list->viewport()&&detail->parentWidget()==list->viewport()&&id->parentWidget()==list->viewport()&&id->isReadOnly()&&!note->isReadOnly());
+    assert(root->member("CurrentView",{}).asNumber()==1&&root->member("CurrentRecord",{}).asNumber()==1&&list->model()->rowCount()==3);
+    const auto physical=[&](int row)->QString{assert(query.prepare("SELECT Note FROM EditRows WHERE ID=?"));query.addBindValue(row);assert(query.exec()&&query.next());const auto value=query.value(0).toString();query.finish();return value;};
+    QTest::mouseClick(note,Qt::LeftButton);note->selectAll();QTest::keyClicks(note,"changed one");QApplication::processEvents();
+    assert(preview->hasUnsavedChanges()&&root->member("Dirty",{}).boolean&&note->text()=="changed one"&&physical(1)=="one");
+    QTest::keyClick(note,Qt::Key_Tab);QApplication::processEvents();
+    assert(QApplication::focusWidget()==detail&&root->member("CurrentRecord",{}).asNumber()==1&&preview->hasUnsavedChanges()&&physical(1)=="one");
+    const auto first=list->visualRect(list->model()->index(0,0)),second=list->visualRect(list->model()->index(1,0));
+    const auto secondField=note->geometry().center()+second.topLeft()-first.topLeft();
+    assert(first.isValid()&&second.isValid()&&list->viewport()->rect().contains(secondField));
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,secondField);QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==2&&physical(1)=="changed one"&&physical(2)=="two"&&!preview->hasUnsavedChanges());
+    assert(note->text()=="two"&&note->parentWidget()==list->viewport()&&QApplication::focusWidget()==note);
+    note->selectAll();QTest::keyClicks(note,"draft two");QApplication::processEvents();
+    assert(preview->hasUnsavedChanges()&&physical(2)=="two");
+    QTest::keyClick(note,Qt::Key_Escape);QApplication::processEvents();
+    assert(note->text()=="two"&&physical(2)=="two"&&!preview->hasUnsavedChanges());
+    note->selectAll();QTest::keyClicks(note,"saved two");QApplication::processEvents();
+    QTest::keyClick(note,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(physical(2)=="saved two"&&!preview->hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==2);
+    assert(preview->canSwitchFormView(2));preview->switchFormView(2);
+    auto* grid=preview->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&list->isHidden()&&note->parentWidget()==canvas);
+    assert(root->member("CurrentView",{}).asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==2);
+    assert(preview->canSwitchFormView(0));preview->switchFormView(0);
+    assert(note->parentWidget()==list->viewport()&&note->isVisible()&&note->text()=="saved two"&&root->member("CurrentRecord",{}).asNumber()==2);
+    assert(list->model()->rowCount()==3&&!preview->hasUnsavedChanges()&&preview->close());
+    assert(query.exec("SELECT ID,Note,Detail FROM EditRows ORDER BY ID")&&query.next()&&query.value(0).toInt()==1&&query.value(1).toString()=="changed one"&&query.value(2).toString()=="detail1"&&query.next()&&query.value(0).toInt()==2&&query.value(1).toString()=="saved two"&&query.value(2).toString()=="detail2"&&query.next()&&query.value(0).toInt()==3&&query.value(1).toString()=="three"&&query.value(2).toString()=="detail3"&&!query.next());
+
+    query.finish();
+    const QByteArray importedSource=R"FORM(Begin Form
+DefaultView =1
+RecordsetType =0
+AllowEdits =-1
+AllowAdditions =0
+AllowDeletions =0
+RecordSource ="EditRows"
+Width =6000
+Begin Section
+Name ="Detail"
+Height =600
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Left =120
+Top =60
+Width =3000
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview imported("Imported editable continuous",importedSource,{},db,&parent);
+    imported.resize(700,500);imported.show();QApplication::setActiveWindow(&imported);QApplication::processEvents();
+    auto* importedList=imported.findChild<QListView*>("access-form-continuous");
+    auto* importedNote=imported.findChild<QLineEdit*>("access-control-Note");
+    assert(importedList&&importedNote&&importedList->isVisible()&&importedNote->parentWidget()==importedList->viewport()&&!importedNote->isReadOnly());
+    const auto row3=importedList->visualRect(importedList->model()->index(2,0));assert(row3.isValid());
+    QTest::mouseClick(importedList->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(row3.left()+45,row3.top()+12));QApplication::processEvents();
+    auto importedRoot=makePreviewFormObject(imported);
+    assert(importedRoot->member("CurrentRecord",{}).asNumber()==3&&importedNote->text()=="three"&&QApplication::focusWidget()==importedNote);
+    importedNote->selectAll();QTest::keyClicks(importedNote,"imported three");QApplication::processEvents();
+    assert(imported.hasUnsavedChanges()&&physical(3)=="three");
+    QTest::keyClick(importedNote,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(!imported.hasUnsavedChanges()&&physical(3)=="imported three"&&physical(1)=="changed one"&&physical(2)=="saved two"&&imported.close());
+}
+
 void testNativeReadOnlyFormDatasheet() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-readonly-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
@@ -2131,6 +2227,7 @@ void testFormObjects() {
     testNativeNullControlFormat();
     testNativeFormDatasheetMetadata();
     testNativeContinuousStaticBands();
+    testNativeEditableContinuousExistingRows();
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
     testNativeEditableFormDatasheet();

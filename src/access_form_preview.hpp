@@ -132,6 +132,8 @@ private:
     void buildFormDatasheet(QHBoxLayout* body);
     void buildContinuousForm(QHBoxLayout* body);
     bool canRenderContinuousForm() const;
+    bool continuousFormEditableCurrent() const;
+    void positionContinuousEditors();
     void refreshContinuousForm();
     void syncContinuousFormSelection();
     void finishFormDatasheetHeaderGesture(QTableView* grid,const QVariantMap& gesture);

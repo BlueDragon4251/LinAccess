@@ -660,3 +660,26 @@ setting a print-only property.
 References: [Access 2003 Visible](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa663049(v=office.11)),
 [BackColor](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223931(v=office.11)),
 [Caption](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224013(v=office.11)).
+
+## Editing existing records in continuous forms
+
+For a flat, event-free, direct physical table form with AllowEdits enabled
+and AllowAdditions/AllowDeletions disabled, existing plain Text fields
+can now be edited in the continuous layout. The current record uses the
+actual bound TextBox instances rather than a second cell editor; the
+other repeated detail sections display the loaded records. Protected
+AutoNumber or locked controls remain read-only. Focus, pending control
+changes, Escape/Undo, record navigation and explicit Save Record use the
+existing form record buffer and checked physical write path. Switching
+to the datasheet restores the actual control widgets to their original
+canvas before switching back to the same clean record.
+
+The native designer refuses unsupported editable continuous definitions
+with writable non-Text fields, additional controls, bound lookups, input
+masks, or authored events/code instead of saving a form that cannot open
+in this lane. Read-only continuous layouts and existing other form modes
+remain distinct. Record insertion/deletion, numeric/date editing in
+continuous detail, eventful controls, linked subforms and exact Windows
+visual/keyboard parity remain outside this lane. Tests use actual typing,
+Tab focus (without a record save), mouse record navigation, Escape,
+Shift+Enter, view switching and physical-table row comparisons.

@@ -6,6 +6,7 @@
 #include "native_row_source_type.hpp"
 #include "access_query.hpp"
 #include "access_table_import.hpp"
+#include "access_autonumber.hpp"
 #include "native_source_view.hpp"
 #include "native_form_options.hpp"
 #include "native_schema_editor.hpp"
@@ -534,6 +535,28 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     const auto formats=definition.value("field_formats").toObject();
     const auto boundOptions=nativeBoundFieldOptions(definition.value("field_options"),names);
     const auto lookups=nativeBoundFieldLookups(definition.value("field_lookups"),names,database,table);
+    if(options.defaultView==1&&options.recordsetType==0&&options.edits) {
+        // Do not save an authored definition that the initial editable
+        // continuous lane cannot actually represent. Imported designs
+        // remain unmodified and have an explicit unsupported fallback.
+        if(timerInterval>0||!code.trimmed().isEmpty()||!definition.value("controls").toArray().isEmpty()||!lookups.isEmpty())
+            throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare benötigen derzeit einfache gebundene Textfelder ohne zusätzliche Steuerelemente oder Ereignisse.");
+        for(auto it=formEvents.cbegin();it!=formEvents.cend();++it)if(!it.value().isEmpty())
+            throw VbaRuntimeError(3251,"Formularereignisse sind in bearbeitbaren Endlosformularen noch nicht unterstützt.");
+        for(auto it=fieldEvents.cbegin();it!=fieldEvents.cend();++it)for(auto event=it.value().cbegin();event!=it.value().cend();++event)if(!event.value().isEmpty())
+            throw VbaRuntimeError(3251,"Feldereignisse sind in bearbeitbaren Endlosformularen noch nicht unterstützt.");
+        const auto generated=generatedAccessColumns(database,table);
+        const auto types=sqliteColumnTypes(database,table);
+        for(const auto& field:names) {
+            const auto key=field.toCaseFolded(),type=types.value(key).toUpper();
+            const auto properties=boundOptions.value(key).toObject();
+            const bool plain=type=="TEXT"||type.startsWith("VARCHAR")||type.startsWith("CHAR")||type=="CLOB";
+            if(type.isEmpty()||type.contains("BLOB")||type.contains("BINARY")||type.contains("OBJECT")||
+               properties.value("enabled")==QJsonValue(false)||!properties.value("input_mask").toString().isEmpty()||
+               (!generated.contains(key)&&!properties.value("locked").toBool()&&(!plain||!formats.value(key).toString().isEmpty())))
+                throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare unterstützen bestehende einfache Textfelder und gesperrte Werte.");
+        }
+    }
     const auto& precisionFieldTypes=sourceFieldTypes;
     const auto places=nativeDocumentPrecisionCatalog(definition.value("field_decimal_places"),names,precisionFieldTypes);
     for(int index=0;index<names.size();++index) {
