@@ -216,6 +216,7 @@ bool closeWithProjectPreflight(const QString& connection,const std::function<boo
     return accepted;
 }
 int& nativeExecutionDepth() { static thread_local int depth=0; return depth; }
+int& calculatedReferenceEvaluationDepth() { static thread_local int depth=0; return depth; }
 QVector<QPointer<AccessFormPreview>>& pendingFormDisposals() {
     static thread_local QVector<QPointer<AccessFormPreview>> pending; return pending;
 }
@@ -5379,6 +5380,20 @@ linaccess::VbaValue AccessFormPreview::getFieldValue(std::string_view name) cons
         for(const auto& control:layout_.controls)if(control.name.compare(key,Qt::CaseInsensitive)==0) {bound=columnIndex(control.controlSource,dataColumns_)>=0;break;}
         if(bound)throw linaccess::VbaRuntimeError(3167,"Current form record was deleted");
     }
+    // Access 2002+ specifically disallows expressions reading controls
+    // on a read-only form bound to an empty record source (unlike the
+    // Null returned by earlier versions). Keep this narrow scope separate
+    // from direct VBA/DAO property reads and from genuine Null field values.
+    if(calculatedReferenceEvaluationDepth()>0&&layout_.kind==linaccess::AccessDocumentKind::Form&&
+       !layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions&&
+       dataSourceAvailable_&&!layout_.recordSource.trimmed().isEmpty()&&recordRows_.isEmpty()) {
+        for(const auto& control:layout_.controls)
+            if(control.name.compare(key,Qt::CaseInsensitive)==0&&columnIndex(control.controlSource,dataColumns_)>=0)
+                // The exact Access 11 error number is not yet referenced.
+                // Native 3251 marks the unavailable value, not a guessed
+                // Windows error number; IsError must distinguish it from Null.
+                return linaccess::VbaValue::errorValue(3251);
+    }
     if(const auto found=reportRunningValues_.constFind(key.toCaseFolded());found!=reportRunningValues_.cend()) {
         const int row=currentRecordIndex_-1;
         if(row>=0 && row<found->size()) return *(*found)[row];
@@ -5524,6 +5539,7 @@ linaccess::VbaValue AccessFormPreview::calculatedControlValue(const QString& nam
             if(row>=0 && row<recordRows_.size())value=linaccess::evaluateRunningExpression(expression,dataColumns_,dataTypes_,recordRows_[row]);
         } else {
             PreviewVbaHost host(*const_cast<AccessFormPreview*>(this));
+            QScopedValueRollback<int> evaluating(calculatedReferenceEvaluationDepth(),calculatedReferenceEvaluationDepth()+1);
             value=linaccess::evaluateAccessExpression(expression.toUtf8().toStdString(),host);
         }
         if (value.kind==linaccess::VbaValue::Kind::Error) {

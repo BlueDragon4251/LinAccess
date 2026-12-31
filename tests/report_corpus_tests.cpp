@@ -2376,19 +2376,23 @@ void verifyOriginalOpenItemSettlement(QSqlDatabase db,const QString& formName,co
         }
         for(int line:{657,496,503,507}) {
             assert(display.contains(line));const auto state=display.value(line);
-            assert(state.index==0&&state.slotCount==1&&state.null&&state.error==0&&state.kind==static_cast<int>(VbaValue::Kind::Null));
+            assert(state.index==0&&state.slotCount==1&&!state.null&&state.error==0&&state.kind==static_cast<int>(VbaValue::Kind::Number));
         }
         auto afterCursor=childObject->member("Recordset",{}).object;
         assert(afterCursor->member("BOF",{}).truthy()&&afterCursor->member("EOF",{}).truthy());
         event=form.eventResult("control:BAR:Click");
         std::cerr<<"Open-item payment status="<<(event?static_cast<int>(event->status):-1)<<" error="<<(event?event->errorNumber:0)<<" line="<<(event?event->line:0)<<" dialogs="<<unexpected<<'\n';
-        // The source deletes/requeries the basket before building the
-        // earlier-receipt UPDATE from a control calculated from that basket.
-        // Observe the missing value, not a synthetic cached replacement.
-        assert(event&&event->status==VbaExecutionStatus::Error&&event->errorNumber==3075&&event->line==507&&!unexpected);
+        // The source deletes/requeries a read-only basket before building
+        // the earlier-receipt UPDATE. Access 2002+ conversion guidance
+        // distinguishes this unavailable control from a real Null.
+        // The original IIf(IsError(...),-1,...) now supplies its own -1,
+        // not an invented cached receipt. The next native error is the
+        // later journal UPDATE; this is still not a settlement.
+        assert(event&&event->status==VbaExecutionStatus::Error&&event->errorNumber==3146&&event->line==515&&!unexpected);
         const auto missingOldReceipt=root->item("ReNrOP");
         std::cerr<<"Open-item prior receipt kind="<<static_cast<int>(missingOldReceipt.kind)<<'\n';
-        assert(missingOldReceipt.kind==VbaValue::Kind::Null);
+        assert(missingOldReceipt.kind==VbaValue::Kind::Number&&missingOldReceipt.asNumber()==-1);
+        assert(root->item("AnzDSufrmBon").asNumber()==0);
         assert(q.exec("SELECT (SELECT count(*) FROM tblJournal),(SELECT count(*) FROM tblRechnungenDetails),(SELECT count(*) FROM tblRechnungskopf),(SELECT count(*) FROM tblArtikel),(SELECT count(*) FROM tblBon)")&&q.next());
         assert(q.value(0).toLongLong()==journalCount+6&&q.value(1).toLongLong()==detailCount+1&&q.value(2).toLongLong()==headerCount+1&&q.value(3).toLongLong()==articleCount&&q.value(4).toInt()==0);q.finish();
         assert(q.exec("SELECT Summe,gegeben,[zurück],Adressen_ID,PersonalNr,BuTyp FROM tblRechnungskopf WHERE ReNr="+QString::number(number))&&q.next());
@@ -2435,7 +2439,7 @@ void verifyOriginalOpenItemSettlement(QSqlDatabase db,const QString& formName,co
         assert(form.close());
     }
     assert(db.rollback()&&cashRowDigest(db)==original&&tableDigest("tblArtikel")==beforeArticle&&tableDigest("tblOP")==beforeOP&&tableDigest("tblTmpArtNrOP")==beforePool&&tableDigest("tblLtztRe")==beforeLast&&tableDigest("tblBonOP")==beforeBonOP);
-    std::cout<<"Original open-item settlement boundary: barcode and type 4 verified, new payment posted, prior receipt lost after basket clear, old invoice still open; rollback verified\n";
+    std::cout<<"Original open-item settlement boundary: barcode and type 4 verified, new payment posted, source fallback -1 after basket clear, old invoice still open; rollback verified\n";
 }
 
 void verifyOriginalQuickKeyBoundary(QSqlDatabase db,const QString& formName,const QByteArray& definition,const QByteArray& code) {

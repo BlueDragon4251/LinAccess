@@ -70,6 +70,7 @@ void testControlDefaults();
 void testCalendarControlDefaults();
 void testRegionalDateTextDrafts();
 void testRegionalDateMaskForm();
+void testEmptyReadOnlyFormExpressions();
 void testControlDefaultReferences();
 void testControlDefaultInheritance();
 void testTextAlignment();
@@ -1015,6 +1016,7 @@ void testFormEvents() {
     testCalendarControlDefaults();
     testRegionalDateTextDrafts();
     testRegionalDateMaskForm();
+    testEmptyReadOnlyFormExpressions();
     testControlDefaultReferences();
     testControlDefaultInheritance();
     testTextAlignment();
@@ -3450,6 +3452,86 @@ End Sub
     line->setFocus();line->selectAll();QTest::keyClick(line,Qt::Key_Backspace);
     assert(save()&&stored().isNull()&&control->member("Value",{}).kind==VbaValue::Kind::Null);
     assert(preview.close());QLocale::setDefault(previousLocale);
+}
+
+void testEmptyReadOnlyFormExpressions() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","empty-read-only-form-expressions");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE lines(id INTEGER PRIMARY KEY,amount INTEGER)"));
+    assert(sql.exec("INSERT INTO lines VALUES(1,17)"));
+    assert(sql.exec("CREATE TABLE empty_editable(id INTEGER PRIMARY KEY,amount INTEGER)"));
+    assert(sql.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB)"));
+    const QByteArray readOnly=R"FORM(Begin Form
+RecordSource ="lines"
+AllowEdits = NotDefault
+AllowAdditions = NotDefault
+AllowDeletions = NotDefault
+Begin Section
+Begin TextBox
+Name ="number"
+ControlSource ="amount"
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    auto editable=readOnly;editable.replace(R"(RecordSource ="lines")",R"(RecordSource ="empty_editable")");
+    editable.replace("AllowEdits = NotDefault\n","");editable.replace("AllowAdditions = NotDefault\n","");editable.replace("AllowDeletions = NotDefault\n","");
+    for(const auto& entry:QList<QPair<QString,QByteArray>>{{"Closed lines",readOnly},{"Editable lines",editable}}) {
+        assert(sql.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes) VALUES('form',?,?)"));
+        sql.addBindValue(entry.first);sql.addBindValue(entry.second);assert(sql.exec());sql.finish();
+    }
+    const QByteArray parent=R"FORM(Begin Form
+Begin Section
+Begin Subform
+Name ="child"
+SourceObject ="Form.Closed lines"
+Width =2400
+Height =800
+End
+Begin Subform
+Name ="editable"
+SourceObject ="Form.Editable lines"
+Top =900
+Width =2400
+Height =800
+End
+Begin TextBox
+Name ="prior"
+ControlSource ="=IIf(IsError([child].[Form]![number]),-1,[child].[Form]![number])"
+Top =1800
+End
+Begin TextBox
+Name ="flag"
+ControlSource ="=IIf(IsError([child].[Form]![number]),0,1)"
+Top =2100
+End
+Begin TextBox
+Name ="editableValue"
+ControlSource ="=IIf(IsError([editable].[Form]![number]),-1,[editable].[Form]![number])"
+Top =2400
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("empty read-only form expression",parent,{},db);
+    auto root=makePreviewFormObject(preview);
+    auto child=root->objectMember("child",{}).object->member("Form",{}).object;
+    assert(root->item("prior").asNumber()==17&&root->item("flag").asNumber()==1);
+    assert(root->item("editableValue").kind==VbaValue::Kind::Null);
+    // A real Null in a real row remains Null, not an unavailable control.
+    assert(sql.exec("UPDATE lines SET amount=NULL WHERE id=1"));sql.finish();
+    child->member("Requery",{});root->member("Recalc",{});
+    assert(root->item("prior").kind==VbaValue::Kind::Null&&root->item("flag").asNumber()==1);
+    assert(sql.exec("DELETE FROM lines"));sql.finish();child->member("Requery",{});root->member("Recalc",{});
+    assert(root->item("prior").asNumber()==-1&&root->item("flag").asNumber()==0);
+    // The expression-specific boundary is not a guessed direct VBA
+    // control-property error or a change to an editable blank new record.
+    assert(child->item("number").kind==VbaValue::Kind::Null&&root->item("editableValue").kind==VbaValue::Kind::Null);
+    assert(sql.exec("INSERT INTO lines VALUES(2,29)"));sql.finish();child->member("Requery",{});root->member("Recalc",{});
+    assert(root->item("prior").asNumber()==29&&root->item("flag").asNumber()==1);
+    assert(preview.close());
 }
 
 void testCalendarControlDefaults() {

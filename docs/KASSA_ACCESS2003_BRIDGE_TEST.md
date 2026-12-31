@@ -438,3 +438,16 @@ before payment and both true afterward. The original source and all
 physical rollback checks are unchanged. This establishes native timing,
 not the corresponding Access 11 timing, so it does not justify retaining
 a stale invoice identifier or editing the original business logic.
+
+
+### Subsequent read-only empty-form expression correction
+
+The line-507/3075 observation above is historical. The native calculated
+expression lane now distinguishes an unavailable bound control on a read-only
+empty form from Null, based on Microsoft's Access 2002+ conversion guidance.
+The unchanged original `ReNrOP` expression selects -1 and its basket indicator
+selects 0 after the nested Requery. In the exact original workflow the next
+failure is native 3146 at line 515; the previous invoice and journal, generated
+article, OP records and allocator remain unchanged, and the disposable copy
+rolls back. This is still an incomplete settlement. See
+[empty read-only form scope](EMPTY_READ_ONLY_FORM_EXPRESSIONS.md).
