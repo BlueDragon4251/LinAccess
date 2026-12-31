@@ -75,8 +75,8 @@ they are datasheets.
 
 Reference: [Access 2003 CurrentView](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224167(v=office.11)).
 
-The unchanged original Kassa ufrmJournal was independently exercised
-against its pinned test database. The native form displays the first
+The initial read-only presentation milestone independently exercised
+the unchanged original Kassa ufrmJournal against its pinned test database. It displayed the first
 10,000 rows under the existing record-source display limit, matching
 their descending physical IDs, text and exact Currency format output
 against an independent SQL query. The two visible columns are Artikel
@@ -87,5 +87,28 @@ Ordinary direct Text output types are obtained from the query engine's
 per-position physical UI-type metadata, separately from its exact
 numeric transport map, not inferred from observed text.
 The same unchanged subform SourceObject was also exercised inside the
-original frmRegistrierkasse layout; its actual native grid retains 10,000
+original frmRegistrierkasse layout; at that first milestone its actual native grid retained 10,000
 displayed rows and responds to a selected record without a dirty edit.
+
+## Complete bounded read-only query membership
+
+For qualifying read-only form datasheets, a non-direct query source
+retains every record already materialized by the existing query engine,
+rather than discarding records after the ordinary form preview's 10,000
+limit. The same checked column projection determines both the eligibility
+for that complete snapshot and whether to present the datasheet. The
+existing query execution safety limit of 100,000 rows is unchanged.
+Direct-table forms and unsupported or editable query forms retain their
+existing bounded behavior. The grid and current-record navigation use
+the same complete snapshot; no second query, automatic data mutation or
+claim of unlimited Jet cursors is introduced.
+
+The later complete-membership regression independently compared all
+59,960 original ufrmJournal rows, in descending physical ID order,
+with the native grid's text and formatted Currency output. The same
+count is available through the form's RecordsetClone, and selecting
+the final row reads the matching hidden bound ID. The unchanged
+embedded SourceObject in frmRegistrierkasse likewise displays all
+59,960 rows. A separate generated 10,017-row query verifies complete
+read-only membership and record navigation, while an unsupported
+editable query preview still has the original 10,000-row cap.

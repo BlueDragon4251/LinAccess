@@ -158,7 +158,7 @@ public:
     };
     explicit FormDatasheetModel(QObject* parent):QAbstractTableModel(parent){}
     bool replace(const QVector<QVariantList>& rows,const QVector<Column>& columns) {
-        if(rows_==rows&&columns_==columns)return false;
+        if(((rows_.constData()==rows.constData()&&rows_.size()==rows.size())||rows_==rows)&&columns_==columns)return false;
         beginResetModel();rows_=rows;columns_=columns;endResetModel();return true;
     }
     int rowCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:rows_.size();}
@@ -633,6 +633,58 @@ QString eventName(QString name) {
 }
 bool failed(const linaccess::VbaExecutionResult& result) {
     return result.status == linaccess::VbaExecutionStatus::Error || result.status == linaccess::VbaExecutionStatus::Unsupported;
+}
+int columnIndex(QString source,const QStringList& columns);
+// Use one checked projection for both the renderer and complete query
+// membership. A form that does not qualify keeps the original row cap.
+std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
+    const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,
+    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms) {
+    if(layout.kind!=linaccess::AccessDocumentKind::Form||layout.defaultView!=2||layout.allowEdits||layout.allowAdditions||layout.allowDeletions||
+       layout.dataEntry||layout.timerInterval>0||!layout.events.isEmpty()||hasSubforms||
+       (layout.datasheetGridlinesBehavior&&*layout.datasheetGridlinesBehavior!=0&&*layout.datasheetGridlinesBehavior!=3)) return {};
+    struct Ordered {int order,index;bool hidden;FormDatasheetModel::Column column;};
+    QVector<Ordered> ordered;QSet<int> explicitPositions,fieldIndices;
+    for(int i=0;i<layout.controls.size();++i) {
+        const auto& c=layout.controls[i];
+        if(c.type=="Label")continue;
+        if(c.type!="TextBox"||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
+           c.controlSource.startsWith('=')||!c.onClick.isEmpty()||!c.onDblClick.isEmpty()||!c.onChange.isEmpty()||!c.onUndo.isEmpty()||
+           !c.onDirty.isEmpty()||!c.onGotFocus.isEmpty()||!c.onLostFocus.isEmpty()||!c.onExit.isEmpty()||!c.onEnter.isEmpty()||
+           !c.beforeUpdate.isEmpty()||!c.afterUpdate.isEmpty()||!c.onKeyDown.isEmpty()||!c.onKeyPress.isEmpty()||!c.onKeyUp.isEmpty()||
+           !c.onMouseDown.isEmpty()||!c.onMouseMove.isEmpty()||!c.onMouseUp.isEmpty()) return {};
+        const int field=columnIndex(c.controlSource,dataColumns);
+        if(field<0||fieldIndices.contains(field)) return {};fieldIndices.insert(field);
+        const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
+        // The query engine keeps ordinary proven display types separately
+        // from its exact numeric/DAO transport map. Use that per-position
+        // evidence for Text/CHAR fields, never infer from a cell's contents.
+        const auto type=dataTypes.value(dataColumns[field].toCaseFolded(),dataColumnTypes.value(field));
+        int matches=0;for(const auto& name:dataColumns)matches+=name.compare(dataColumns[field],Qt::CaseInsensitive)==0;
+        if(matches!=1)return {};
+        const int order=c.datasheetColumnOrder.value_or(0),width=c.datasheetColumnWidth.value_or(-1);
+        if(order>0&&explicitPositions.contains(order))return {};if(order>0)explicitPositions.insert(order);
+        if(!hidden&&(!c.enabled||!c.inputMask.isEmpty()||c.textAlign==4||type.isEmpty()||width==-2)) return {};
+        QString caption=dataColumns[field];int labels=0;
+        for(const auto& label:layout.controls)if(label.type=="Label"&&label.attachedControlIndex==i&&!label.caption.isEmpty()) {
+            caption=label.caption;++labels;
+        }
+        if(labels>1)return {};
+        ordered.append({order,i,hidden,{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign}});
+    }
+    // Access documents positive saved positions and uses zero for fields
+    // to the right of them. Only accept a complete explicit prefix and
+    // at most one visible unpositioned column; do not invent mixed order.
+    for(int i=1;i<=explicitPositions.size();++i)if(!explicitPositions.contains(i))return {};
+    int unpositionedVisible=0;for(const auto& item:ordered)unpositionedVisible+=!item.hidden&&item.order==0;
+    if(unpositionedVisible>1)return {};
+    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
+        return (a.order?a.order:std::numeric_limits<int>::max())<(b.order?b.order:std::numeric_limits<int>::max());
+    });
+    QVector<FormDatasheetModel::Column> columns;
+    for(const auto& item:ordered)if(!item.hidden)columns.append(item.column);
+    if(columns.isEmpty())return {};
+    return columns;
 }
 // Keep the Jet source in the plan so field types and dependencies survive
 // requery. This also handles names containing spaces or a closing bracket.
@@ -3763,50 +3815,10 @@ void AccessFormPreview::refreshFormDatasheet() {
         setProperty("la_form_datasheet_active",false);grid->hide();model->replace({},{});
         if(scroll)scroll->show();updateRecordMarker();
     };
-    if(layout_.defaultView!=2||!dataSourceAvailable_||layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions||
-       layout_.dataEntry||layout_.timerInterval>0||!layout_.events.isEmpty()||!subforms_.isEmpty()||
-       (layout_.datasheetGridlinesBehavior&&*layout_.datasheetGridlinesBehavior!=0&&*layout_.datasheetGridlinesBehavior!=3)) {fallback();return;}
-    struct Ordered {int order,index;bool hidden;FormDatasheetModel::Column column;};
-    QVector<Ordered> ordered;QSet<int> explicitPositions,fieldIndices;
-    for(int i=0;i<layout_.controls.size();++i) {
-        const auto& c=layout_.controls[i];
-        if(c.type=="Label")continue;
-        if(c.type!="TextBox"||c.section!="Section"||c.optionGroupIndex>=0||c.tabPageIndex>=0||c.controlSource.trimmed().isEmpty()||
-           c.controlSource.startsWith('=')||!c.onClick.isEmpty()||!c.onDblClick.isEmpty()||!c.onChange.isEmpty()||!c.onUndo.isEmpty()||
-           !c.onDirty.isEmpty()||!c.onGotFocus.isEmpty()||!c.onLostFocus.isEmpty()||!c.onExit.isEmpty()||!c.onEnter.isEmpty()||
-           !c.beforeUpdate.isEmpty()||!c.afterUpdate.isEmpty()||!c.onKeyDown.isEmpty()||!c.onKeyPress.isEmpty()||!c.onKeyUp.isEmpty()||
-           !c.onMouseDown.isEmpty()||!c.onMouseMove.isEmpty()||!c.onMouseUp.isEmpty()) {fallback();return;}
-        const int field=columnIndex(c.controlSource,dataColumns_);
-        if(field<0||fieldIndices.contains(field)) {fallback();return;}fieldIndices.insert(field);
-        const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
-        // The query engine keeps ordinary proven display types separately
-        // from its exact numeric/DAO transport map. Use that per-position
-        // evidence for Text/CHAR fields, never infer from a cell's contents.
-        const auto type=dataTypes_.value(dataColumns_[field].toCaseFolded(),dataColumnTypes_.value(field));
-        int matches=0;for(const auto& name:dataColumns_)matches+=name.compare(dataColumns_[field],Qt::CaseInsensitive)==0;
-        if(matches!=1){fallback();return;}
-        const int order=c.datasheetColumnOrder.value_or(0),width=c.datasheetColumnWidth.value_or(-1);
-        if(order>0&&explicitPositions.contains(order)){fallback();return;}if(order>0)explicitPositions.insert(order);
-        if(!hidden&&(!c.enabled||!c.inputMask.isEmpty()||c.textAlign==4||type.isEmpty()||width==-2)) {fallback();return;}
-        QString caption=dataColumns_[field];int labels=0;
-        for(const auto& label:layout_.controls)if(label.type=="Label"&&label.attachedControlIndex==i&&!label.caption.isEmpty()) {
-            caption=label.caption;++labels;
-        }
-        if(labels>1){fallback();return;}
-        ordered.append({order,i,hidden,{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign}});
-    }
-    // Access documents positive saved positions and uses zero for fields
-    // to the right of them. Only accept a complete explicit prefix and
-    // at most one visible unpositioned column; do not invent mixed order.
-    for(int i=1;i<=explicitPositions.size();++i)if(!explicitPositions.contains(i)){fallback();return;}
-    int unpositionedVisible=0;for(const auto& item:ordered)unpositionedVisible+=!item.hidden&&item.order==0;
-    if(unpositionedVisible>1){fallback();return;}
-    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
-        return (a.order?a.order:std::numeric_limits<int>::max())<(b.order?b.order:std::numeric_limits<int>::max());
-    });
-    QVector<FormDatasheetModel::Column> columns;
-    for(const auto& item:ordered)if(!item.hidden)columns.append(item.column);
-    if(columns.isEmpty()){fallback();return;}
+    if(!dataSourceAvailable_){fallback();return;}
+    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty());
+    if(!projection){fallback();return;}
+    const auto& columns=*projection;
     QColor gridColor;try{if(layout_.datasheetGridlinesColor)gridColor=resolveOleColor(*layout_.datasheetGridlinesColor);}
     catch(const linaccess::VbaRuntimeError&){fallback();return;}
     if(!property("la_form_datasheet_active").toBool()) {
@@ -4013,8 +4025,20 @@ void AccessFormPreview::loadRecords() {
                         throw linaccess::VbaRuntimeError(3251,"Ambiguous exact field in control source");
                 }
                 dataColumns_ = result.columns; dataTypes_=result.types; dataColumnTypes_=result.columnTypes;
-                dataTruncated_ = result.rows.size() > 10000;
-                recordRows_ = result.rows.mid(0,10000);
+                // The query engine has already returned a bounded complete
+                // result (at most its 100,000-row execution limit). A proved
+                // read-only datasheet can preserve that existing membership
+                // without requesting or inventing additional rows.
+                bool completeDatasheet=false;
+                if(result.rows.size()>10000 && findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly) &&
+                   formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty())) {
+                    try {
+                        if(layout_.datasheetGridlinesColor)(void)resolveOleColor(*layout_.datasheetGridlinesColor);
+                        completeDatasheet=true;
+                    } catch(const linaccess::VbaRuntimeError&) {}
+                }
+                dataTruncated_ = !completeDatasheet && result.rows.size()>10000;
+                recordRows_ = completeDatasheet?std::move(result.rows):result.rows.mid(0,10000);
                 for (int i = 0; i < recordRows_.size(); ++i)
                     recordSelector_->addItem("Datensatz " + QString::number(i+1));
                 dataSourceAvailable_ = true;

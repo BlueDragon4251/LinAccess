@@ -2905,7 +2905,7 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
             assert(grid->columnWidth(0)==125&&grid->columnWidth(1)==53&&grid->font().pointSize()==7&&grid->showGrid());
             QString amountFormat;for(const auto& control:layout.controls)if(control.name=="Summe")amountFormat=control.format;
             assert(!amountFormat.isEmpty());QSqlQuery independent(db);
-            assert(independent.exec("SELECT ID,Bezeichnung,Summe FROM tblJournal ORDER BY ID DESC LIMIT 10000"));
+            assert(independent.exec("SELECT ID,Bezeichnung,Summe FROM tblJournal ORDER BY ID DESC"));
             QVector<QVariant> ids;int rows=0;while(independent.next()) {
                 ids.append(independent.value(0));assert(rows<model->rowCount());
                 assert(model->data(model->index(rows,0)).toString()==independent.value(1).toString());
@@ -2913,7 +2913,8 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
                 QString expected;if(!amount.isNull())expected=QString::fromStdString(formatAccessTableNumber(qtFieldValue(amount,"CURRENCY_TICKS"),amountFormat.toUtf8().toStdString(),255).asText());
                 assert(model->data(model->index(rows,1)).toString()==expected);
                 ++rows;
-            }independent.finish();assert(rows==model->rowCount()&&rows>1);
+            }independent.finish();assert(rows==model->rowCount()&&rows==59960);
+            auto clone=root->member("RecordsetClone",{}).object;assert(clone->member("RecordCount",{}).asNumber()==rows);
             grid->setCurrentIndex(model->index(rows-1,1));QApplication::processEvents();
             assert(root->member("CurrentRecord",{}).asNumber()==rows&&root->item("ID").asNumber()==ids.last().toLongLong()&&!preview.hasUnsavedChanges());
             assert(preview.close());std::cout<<"Original ufrmJournal datasheet: "<<rows<<" actual rows, two visible columns, hidden bound ID and record navigation verified\n";
@@ -2927,12 +2928,12 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
                 auto* child=dynamic_cast<AccessFormPreview*>(grid->parentWidget());if(!child)continue;
                 auto root=makePreviewFormObject(*child);
                 if(root->member("Name",{}).asText()!="ufrmJournal")continue;
-                ++matched;assert(child->hasDataSource()&&grid->isVisible()&&grid->model()->columnCount()==2&&grid->model()->rowCount()==10000&&root->member("CurrentView",{}).asNumber()==2);
+                ++matched;assert(child->hasDataSource()&&grid->isVisible()&&grid->model()->columnCount()==2&&grid->model()->rowCount()==59960&&root->member("CurrentView",{}).asNumber()==2);
                 grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
                 assert(root->member("CurrentRecord",{}).asNumber()==2&&!child->hasUnsavedChanges());
             }
             assert(matched==1&&parent.close());
-            std::cout<<"Original register embedded journal: native datasheet, 10000 rows, row navigation verified\n";
+            std::cout<<"Original register embedded journal: native datasheet, 59960 rows, row navigation verified\n";
         }
         if(name=="frmArtikel") {
             assert(!automaticSize&&left&&top&&right&&bottom);

@@ -745,6 +745,27 @@ End
     fallback.show();QApplication::processEvents();
     assert(makePreviewFormObject(fallback)->member("CurrentView",{}).asNumber()==1);
     assert(fallback.findChild<QTableView*>("access-form-datasheet")->isHidden()&&fallback.close());
+    // Query-result forms already materialize the complete bounded query.
+    // The proven readonly datasheet retains it; unsupported views retain
+    // the existing 10,000-row cap instead of broadening every form.
+    assert(sql.exec("CREATE TABLE LongRows(ID INTEGER4 PRIMARY KEY,Note TEXT,Amount CURRENCY_TICKS,Secret TEXT)"));
+    assert(sql.exec("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10017) INSERT INTO LongRows SELECT n,'row '||n,n*100,'hidden' FROM seq"));sql.finish();
+    auto longSource=source;longSource.replace("SheetRows","SELECT ID,Note,Amount,Secret FROM LongRows ORDER BY ID");
+    AccessFormPreview complete("Complete bounded query datasheet",longSource,{},db);
+    complete.show();QApplication::processEvents();auto completeRoot=makePreviewFormObject(complete);
+    auto* whole=complete.findChild<QTableView*>("access-form-datasheet");auto* navigation=complete.findChild<QComboBox*>("access-record-selector");
+    assert(whole&&whole->isVisible()&&whole->model()->rowCount()==10017&&navigation&&navigation->count()==10018);
+    auto completeCursor=completeRoot->member("RecordsetClone",{}).object;assert(completeCursor->member("RecordCount",{}).asNumber()==10017);
+    whole->setCurrentIndex(whole->model()->index(10016,1));QApplication::processEvents();
+    assert(completeRoot->member("CurrentRecord",{}).asNumber()==10017&&completeRoot->item("ID").asNumber()==10017);
+    assert(whole->model()->data(whole->model()->index(10016,0)).toString()=="row 10017");
+    assert(!complete.hasUnsavedChanges()&&complete.close());
+    auto unsupported=longSource;unsupported.replace("AllowEdits =NotDefault\n","");
+    AccessFormPreview limited("Unsupported query preview",unsupported,{},db);
+    auto* boundedSelector=limited.findChild<QComboBox*>("access-record-selector");
+    assert(boundedSelector&&boundedSelector->count()==10001&&makePreviewFormObject(limited)->member("CurrentView",{}).asNumber()==1);
+    assert(limited.close());
+
 }
 
 void testNativeSavedWindowSize() {
