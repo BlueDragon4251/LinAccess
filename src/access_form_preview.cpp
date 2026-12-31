@@ -643,11 +643,11 @@ int columnIndex(QString source,const QStringList& columns);
 // membership. A form that does not qualify keeps the original row cap.
 std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,
-    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool groupedSource) {
+    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool totalsSource) {
     // Access Snapshot is inherently read-only, even when the form's
     // individual Allow* properties remain True. Do not equate lack of a
     // native writable-query adapter with an Access Snapshot.
-    const bool readOnly=groupedSource||layout.recordsetType==2||(!layout.allowEdits&&!layout.allowAdditions&&!layout.allowDeletions);
+    const bool readOnly=totalsSource||layout.recordsetType==2||(!layout.allowEdits&&!layout.allowAdditions&&!layout.allowDeletions);
     if(layout.kind!=linaccess::AccessDocumentKind::Form||layout.defaultView!=2||!readOnly||
        layout.dataEntry||layout.timerInterval>0||!layout.events.isEmpty()||hasSubforms||
        (layout.datasheetGridlinesBehavior&&*layout.datasheetGridlinesBehavior!=0&&*layout.datasheetGridlinesBehavior!=3)) return {};
@@ -3841,7 +3841,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     // normal-form draft by switching back to this read-only presentation.
     if(!dataSourceAvailable_||dirty_||insertionStarted_||formRecordsetEditor_||
        !pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()){fallback();return;}
-    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedGroupedSource_);
+    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_);
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_)){fallback();return;}
     const auto& columns=*projection;
     QColor gridColor;try{if(layout_.datasheetGridlinesColor)gridColor=resolveOleColor(*layout_.datasheetGridlinesColor);}
@@ -3981,7 +3981,7 @@ void AccessFormPreview::loadRecords() {
     const int oldIndex = currentRecordIndex_;
     recordSelector_->blockSignals(true);
     recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); dataColumnTypes_.clear(); recordIdentity_.clear(); physicalFormTable_.clear();queryWriteSql_.clear();queryWritePredicate_.clear();queryWriteOrdering_.clear();queryWritePhysicalFields_.clear();queryWriteVisibleFields_.clear();queryWriteVisibleSql_.clear();queryWriteIdentityAlias_.clear();entryFilterSql_.clear();entryFilterIdentityAlias_.clear();entryFilterPhysicalPredicate_.clear();queryWriteSchemaVersion_=0; tableLiteralDefaults_.clear();
-    dataSourceAvailable_ = false; directTable_ = false; dataTruncated_ = false;loadedGroupedSource_=false;
+    dataSourceAvailable_ = false; directTable_ = false; dataTruncated_ = false;loadedTotalsSource_=false;
     loadedPhysicalSchemaVersion_=-1;
     dataSourceErrorNumber_=0;
     const auto source = layout_.recordSource.trimmed();
@@ -4016,7 +4016,7 @@ void AccessFormPreview::loadRecords() {
             if(recordParameters_ && directTable_ && !layout_.nativeQueryUpdateOnly) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
             if (!directTable_ && !layout_.nativeQueryUpdateOnly) {
                 auto plan=linkedSubform_ && !linkedSubform_->querySource.isEmpty()?linaccess::compileAccessQuery(linkedSubform_->querySource):controlSourcePlan(db_,source);const auto loadedSource=plan.source;
-                const bool groupedSource=layout_.kind==linaccess::AccessDocumentKind::Form&&layout_.defaultView==2&&!linkedSubform_&&linaccess::isReadOnlyGroupedFormSource(db_,loadedSource);
+                const auto totalsSource=layout_.kind==linaccess::AccessDocumentKind::Form&&layout_.defaultView==2&&!linkedSubform_ ? linaccess::readOnlyTotalsFormSource(db_,loadedSource):std::nullopt;
                 if(recordParameters_ && plan.source!=recordParameters_->source) throw linaccess::VbaRuntimeError(3420,"Parameterized record source changed");
                 if(linkedSubform_) {
                     const auto& link=*linkedSubform_;
@@ -4050,14 +4050,33 @@ void AccessFormPreview::loadRecords() {
                        && result.types.value(result.columns[column].toCaseFolded())!=type)
                         throw linaccess::VbaRuntimeError(3251,"Ambiguous exact field in control source");
                 }
-                dataColumns_ = result.columns; dataTypes_=result.types; dataColumnTypes_=result.columnTypes;loadedGroupedSource_=groupedSource;
+                dataColumns_ = result.columns; dataTypes_=result.types; dataColumnTypes_=result.columnTypes;
+                loadedTotalsSource_=totalsSource.has_value();
+                if(totalsSource&&!totalsSource->column.isEmpty()) {
+                    const auto type=totalsSource->displayType;
+                    // The declared field proves the display units, but the
+                    // executed result still needs native signed-Long storage
+                    // or Null. Never retype DAO metadata or underlying VBA.
+                    bool valid=type=="INTEGER4"&&result.columns.size()==1&&result.rows.size()<=1&&
+                        result.columns.front().compare(totalsSource->column,Qt::CaseInsensitive)==0&&
+                        (result.columnTypes.value(0).isEmpty()||result.columnTypes.value(0)==type)&&
+                        (result.types.value(result.columns.front().toCaseFolded()).isEmpty()||result.types.value(result.columns.front().toCaseFolded())==type);
+                    for(const auto& row:result.rows) {
+                        if(row.size()!=1){valid=false;break;}
+                        const auto value=row.front();if(value.isNull())continue;
+                        const auto kind=value.metaType().id();bool converted=false;const auto integer=value.toLongLong(&converted);
+                        if((kind!=QMetaType::Int&&kind!=QMetaType::LongLong)||!converted||integer<std::numeric_limits<qint32>::min()||integer>std::numeric_limits<qint32>::max())valid=false;
+                    }
+                    if(valid){dataColumnTypes_.resize(1);dataColumnTypes_[0]=type;}
+                    else loadedTotalsSource_=false;
+                }
                 // The query engine has already returned a bounded complete
                 // result (at most its 100,000-row execution limit). A proved
                 // read-only datasheet can preserve that existing membership
                 // without requesting or inventing additional rows.
                 bool completeDatasheet=false;
                 if(result.rows.size()>10000 && findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)) {
-                    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedGroupedSource_);
+                    const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_);
                     if(projection&&formDatasheetValuesSupported(*projection,result.rows))try {
                         if(layout_.datasheetGridlinesColor)(void)resolveOleColor(*layout_.datasheetGridlinesColor);
                         completeDatasheet=true;

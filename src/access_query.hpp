@@ -141,8 +141,10 @@ std::optional<AccessQueryPlan> compileDirectFormParameter(const QString& source,
 struct AccessSavedProjection {QString relation;QStringList columns;bool groupAll{};};
 // A narrow projection of one named saved query, not arbitrary SQL expansion.
 std::optional<AccessSavedProjection> directSavedProjection(const QString& source);
-// Read-only grouped source, independent of form Allow* flags; loader must refresh and execute the source.
-bool isReadOnlyGroupedFormSource(QSqlDatabase db,const QString& source);
+// Read-only totals source; caller must refresh/execute the source. A nonempty
+// column and displayType witness a single typed aggregate display only.
+struct AccessReadOnlyTotals {QString column,displayType;};
+std::optional<AccessReadOnlyTotals> readOnlyTotalsFormSource(QSqlDatabase db,const QString& source);
 AccessQueryPlan bindSavedProjection(QSqlDatabase db,const AccessSavedProjection& projection,const AccessQueryPlan& inner);
 // Explicitly bind one proven missing field of a nonparameterized original saved SELECT.
 AccessQueryPlan bindMissingSavedProjection(QSqlDatabase db,const AccessSavedProjection& projection,const AccessQueryPlan& inner,const QString& missingField);

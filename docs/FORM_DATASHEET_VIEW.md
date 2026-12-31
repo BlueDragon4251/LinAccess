@@ -192,5 +192,36 @@ The original Kassa `ufrmMaxArtNr` form uses the direct saved
 descending sort. Its single visible number is compared with an independent
 physical maximum below 500000; all original Allow* settings remain True.
 The ordinary INTEGER4 display kind is proved by the result's physical
-field metadata. The separate `Max(...)` receipt-number helper has an
-unproved computed output type and is not included in this milestone.
+field metadata. The separate `Max(...)` receipt-number helper initially had an unproved
+computed output type; see the following bounded display lane.
+
+## Single signed-Long MIN / MAX display
+
+The bounded totals-source rule also accepts a single explicitly aliased
+`MIN(Table.Field)` or `MAX(Table.Field)` over one proven physical Access
+Long field, directly or through one checked qualified saved projection.
+The numeric source declaration must agree with the physical backing; a
+bare SQLite INTEGER, observed numeric result or arbitrary expression is
+not a type witness. The loaded result must have the matching column,
+at most one row, and Null or a native signed integer within the Long
+range. Other numeric kinds, mixed projections and malformed storage do
+not enter this lane. Only the form's display metadata is supplied; query
+DAO field metadata, VBA values and stored source SQL are unchanged.
+
+The original `ufrmqryMaxReNr` uses the pinned `qryMaxReNr` definition.
+The original Access 11 query-metadata export identifies its sole field
+as DAO Long (type 4, size 4), while the prepared physical source and
+source declaration independently prove the Long value domain. The test
+compares the real one-cell display with the physical receipt maximum and
+verifies that the original Allow* flags remain true. No Windows visual
+comparison, arbitrary aggregate type inference or editable datasheet
+behavior is claimed.
+
+Reference: [Microsoft Access SQL MIN / MAX](https://learn.microsoft.com/en-us/office/vba/access/concepts/criteria-expressions/min-max-functions-microsoft-access-sql).
+
+The synthetic requery test exercises a maximum, a negative minimum and
+all-Null data. Deliberately malformed physical Longs (out-of-range and
+fractional) are rejected by the existing query engine with errors 6 and
+13 respectively; the previous datasheet is no longer visible. Correcting
+the test values and requerying restores the one-cell grid, while replacing
+the saved query with an ordinary SELECT removes the totals proof.

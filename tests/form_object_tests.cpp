@@ -817,10 +817,10 @@ void testNativeGroupedFormDatasheet() {
     };
     put(grouped);assert(installAccessQueryViews(db)>=1);
     const QString outer="SELECT [Grouped].[Category] FROM [Grouped]";
-    assert(isReadOnlyGroupedFormSource(db,grouped)&&isReadOnlyGroupedFormSource(db,outer));
-    assert(!isReadOnlyGroupedFormSource(db,"SELECT TOP 1 GroupRows.Category FROM GroupRows ORDER BY GroupRows.Category DESC"));
-    assert(!isReadOnlyGroupedFormSource(db,"SELECT 'GROUP BY' AS Category FROM GroupRows"));
-    assert(!isReadOnlyGroupedFormSource(db,"SELECT GroupRows.ID FROM GroupRows GROUP BY GroupRows.Category"));
+    assert(readOnlyTotalsFormSource(db,grouped)&&readOnlyTotalsFormSource(db,outer));
+    assert(!readOnlyTotalsFormSource(db,"SELECT TOP 1 GroupRows.Category FROM GroupRows ORDER BY GroupRows.Category DESC"));
+    assert(!readOnlyTotalsFormSource(db,"SELECT 'GROUP BY' AS Category FROM GroupRows"));
+    assert(!readOnlyTotalsFormSource(db,"SELECT GroupRows.ID FROM GroupRows GROUP BY GroupRows.Category"));
     const QByteArray source=R"FORM(Begin Form
 DefaultView =2
 RecordSource ="SELECT [Grouped].[Category] FROM [Grouped]"
@@ -846,9 +846,61 @@ End
     put(grouped);root->member("Requery",{});assert(root->member("CurrentView",{}).asNumber()==2&&grid->isVisible()&&root->item("Category").asNumber()==7);
     assert(!preview.hasUnsavedChanges()&&preview.close());
     assert(q.exec("CREATE TABLE main.Grouped(Category INTEGER4)"));q.finish();
-    assert(installAccessQueryViews(db)>=0&&!isReadOnlyGroupedFormSource(db,outer));
+    assert(installAccessQueryViews(db)>=0&&!readOnlyTotalsFormSource(db,outer));
     assert(q.exec("DROP TABLE main.Grouped"));assert(q.exec("CREATE TEMP TABLE GroupRows(Category INTEGER4)"));q.finish();
-    assert(!isReadOnlyGroupedFormSource(db,grouped));
+    assert(!readOnlyTotalsFormSource(db,grouped));
+}
+
+void testNativeLongAggregateFormDatasheet() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-long-aggregate-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE TotalsRows(ID INTEGER PRIMARY KEY,Value INTEGER,TextValue TEXT)"));
+    assert(q.exec("INSERT INTO TotalsRows VALUES(1,9,'9'),(2,-7,'7'),(3,NULL,'5')"));
+    assert(q.exec("CREATE TABLE _la_table_schema(table_name TEXT PRIMARY KEY,definition TEXT NOT NULL)"));
+    q.prepare("INSERT INTO _la_table_schema VALUES('TotalsRows',?)");
+    const QJsonArray fields{QJsonObject{{"name","Value"},{"source_type","INT"}}};
+    q.addBindValue(QString::fromUtf8(QJsonDocument(fields).toJson(QJsonDocument::Compact)));assert(q.exec());q.finish();
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    const QString maximum="SELECT Max(TotalsRows.Value) AS Number FROM TotalsRows;",minimum="SELECT Min(TotalsRows.Value) AS Number FROM TotalsRows;";
+    const QString outer="SELECT [Totals].[Number] FROM [Totals]";
+    const auto put=[&](const QString& sql){q.prepare("INSERT OR REPLACE INTO _la_objects VALUES('query','Totals',?)");q.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql",sql}}).toJson(QJsonDocument::Compact)));assert(q.exec());q.finish();};
+    put(maximum);assert(installAccessQueryViews(db)>=1);
+    const auto direct=readOnlyTotalsFormSource(db,maximum),saved=readOnlyTotalsFormSource(db,outer);
+    assert(direct&&saved&&direct->column=="Number"&&saved->displayType=="INTEGER4");
+    assert(!readOnlyTotalsFormSource(db,"SELECT MAX(TotalsRows.ID) AS Number FROM TotalsRows")); // undeclared SQLite INTEGER
+    assert(!readOnlyTotalsFormSource(db,"SELECT MAX(TotalsRows.TextValue) AS Number FROM TotalsRows"));
+    assert(!readOnlyTotalsFormSource(db,"SELECT SUM(TotalsRows.Value) AS Number FROM TotalsRows"));
+    assert(!readOnlyTotalsFormSource(db,"SELECT MAX(TotalsRows.Value)+1 AS Number FROM TotalsRows"));
+    assert(!readOnlyTotalsFormSource(db,"SELECT [Totals].[Wrong] FROM [Totals]"));
+    const auto result=executeAccessQueryPlan(db,compileAccessQuery(outer),{});assert(result.rows.size()==1&&result.columnTypes.value(0).isEmpty());
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="SELECT [Totals].[Number] FROM [Totals]"
+Begin Section
+Begin TextBox
+Name ="Number"
+ControlSource ="Number"
+ColumnWidth =900
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Long aggregate datasheet",source,{},db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");
+    const auto visible=[&](const QString& expected){assert(grid&&grid->isVisible()&&grid->model()->rowCount()==1&&grid->model()->columnCount()==1&&root->member("CurrentView",{}).asNumber()==2);assert(grid->model()->data(grid->model()->index(0,0)).toString()==expected);assert(!(grid->model()->flags(grid->model()->index(0,0))&Qt::ItemIsEditable));};
+    visible("9");assert(root->item("Number").asNumber()==9&&root->member("AllowEdits",{}).truthy());
+    put(minimum);root->member("Requery",{});visible("-7");assert(root->item("Number").asNumber()==-7);
+    assert(q.exec("UPDATE TotalsRows SET Value=NULL"));q.finish();root->member("Requery",{});visible("");assert(root->item("Number").kind==VbaValue::Kind::Null);
+    // The declaration alone cannot certify malformed native result storage.
+    const auto rejectMalformed=[&](int expected) {
+        bool refused=false;try{root->member("Requery",{});}catch(const VbaRuntimeError& error){assert(error.number==expected);refused=true;}
+        assert(refused&&!preview.hasDataSource()&&grid->isHidden()&&root->member("CurrentView",{}).asNumber()==1);
+    };
+    put(maximum);assert(q.exec("UPDATE TotalsRows SET Value=2147483648 WHERE ID=1"));q.finish();rejectMalformed(6);
+    assert(q.exec("UPDATE TotalsRows SET Value=1.5 WHERE ID=1"));q.finish();rejectMalformed(13);
+    assert(q.exec("UPDATE TotalsRows SET Value=12 WHERE ID=1"));q.finish();root->member("Requery",{});visible("12");
+    put("SELECT TotalsRows.Value AS Number FROM TotalsRows ORDER BY ID");root->member("Requery",{});assert(grid->isHidden()&&root->member("CurrentView",{}).asNumber()==1);
+    assert(!preview.hasUnsavedChanges()&&preview.close());
 }
 
 void testNativeReadOnlyComputedDatasheet() {
@@ -1388,6 +1440,7 @@ void testFormObjects() {
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
     testNativeGroupedFormDatasheet();
+    testNativeLongAggregateFormDatasheet();
     testNativeSavedWindowSize();
     testNativeDocumentAutoCenter();
     testNativeFormNavigationChrome();

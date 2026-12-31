@@ -2921,6 +2921,34 @@ void verifyOriginalFormNavigation(QSqlDatabase db,const QDir& directory,const QJ
         assert(layout.navigationButtons==expectedNav&&layout.recordSelectors==expectedSelectors&&layout.scrollBars==mode);
         ++count;hidden+=!expectedNav;noSelectors+=!expectedSelectors;none+=mode==0;vertical+=mode==2;both+=mode==3;
         const auto name=artifact["name"].toString();
+        if(name=="ufrmqryMaxReNr") {
+            assert(artifact["sha256"].toString()=="599125402ab6abb0b1a4c6bf2cef6c8c2c32393b92fc270a93de4bbd6b426c08");
+            const auto inner=accessQuerySource(db,"qryMaxReNr");const auto sqlHash=QCryptographicHash::hash(inner.toUtf8(),QCryptographicHash::Sha256).toHex();
+            assert(sqlHash=="73de897669a458ee070069b873186315284c0efbed51efc9dc08d9de424a3e32");
+            int metadataMatches=0;
+            for(const auto& item:objects) {
+                const auto metadata=item.toObject();if(metadata["kind"]!="query_metadata")continue;
+                QFile file(directory.filePath(metadata["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
+                assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()=="695e9aff28e3a3de5d567ff2d26e200f3dabb4541378e7265521d2400a6886f9");
+                const auto document=QJsonDocument::fromJson(bytes).object();
+                for(const auto& entry:document["queries"].toArray()) {
+                    const auto query=entry.toObject();if(query["name"]!="qryMaxReNr")continue;
+                    ++metadataMatches;const auto fields=query["fields"].toArray();assert(query["sql_sha256"].toString().toLatin1()==sqlHash&&fields.size()==1&&query["failures"].toArray().isEmpty());
+                    const auto field=fields.at(0).toObject();assert(field["name"]=="MaxvonReNr"&&field["dao_type"].toInt()==4&&field["size"].toInt()==4);
+                }
+            }
+            assert(metadataMatches==1);
+            AccessFormPreview preview(name,bytes,{},db);preview.show();QApplication::processEvents();
+            auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+            QSqlQuery independent(db);assert(independent.exec("SELECT MAX(ReNr) FROM tblRechnungskopf")&&independent.next()&&!independent.value(0).isNull());
+            const auto maximum=independent.value(0).toLongLong();independent.finish();
+            assert(preview.hasDataSource()&&grid&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+            assert(root->member("AllowEdits",{}).truthy()&&root->member("AllowAdditions",{}).truthy()&&root->member("AllowDeletions",{}).truthy());
+            auto* model=grid->model();assert(model->columnCount()==1&&model->rowCount()==1&&grid->columnWidth(0)==60);
+            assert(model->data(model->index(0,0)).toString().toLongLong()==maximum&&root->item("MaxvonReNr").asNumber()==maximum);
+            assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable)&&!preview.hasUnsavedChanges()&&preview.close());
+            std::cout<<"Original receipt-number MAX form: Access 11 DAO Long metadata and native readonly display independently verified\n";
+        }
         if(name=="ufrmMaxArtNr") {
             assert(artifact["sha256"].toString()=="02ae9015cb22ef8b3463d56eeabfb4c4c8ea52570fd70de868bf95611b746f20");
             const auto inner=accessQuerySource(db,"qryArtikelMaxArtNr");

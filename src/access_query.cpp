@@ -4186,68 +4186,94 @@ QString accessQuerySource(QSqlDatabase db, const QString& name,QString* canonica
 // A totals query over one real table cannot be edited in Access, even
 // when the form's Allow* flags are all True. Do not infer this property
 // from native missing write support, TOP by itself, or an arbitrary view.
-bool isReadOnlyGroupedFormSource(QSqlDatabase db,const QString& source) {
+std::optional<AccessReadOnlyTotals> readOnlyTotalsFormSource(QSqlDatabase db,const QString& source) {
     try {
-        const auto grouped=[&](const QString& sql) {
-            const auto refs=nativeSelectSourceReferences(sql);
-            if(!refs||refs->size()!=1)return false;
-            const auto raw=tokenize(sql);
-            const auto word=[&](qsizetype i,const char* value){return i>=0&&i<raw.size()&&raw[i].kind==Token::Word&&raw[i].value.compare(value,Qt::CaseInsensitive)==0;};
-            if(!word(0,"SELECT"))return false;
-            int depth=0;qsizetype group=-1,tail=raw.size();
-            for(qsizetype i=1;i<raw.size();++i) {
-                if(word(i,"JOIN")||word(i,"SELECT"))return false;
-                if(symbol(raw[i],"("))++depth;
-                else if(symbol(raw[i],")"))--depth;
-                else if(!depth&&word(i,"GROUP")&&word(i+1,"BY"))group=i;
-                else if(!depth&&group>=0&&(word(i,"HAVING")||word(i,"ORDER")||symbol(raw[i],";"))) {tail=i;break;}
-            }
-            if(group<0||depth)return false;
-            // No bare non-grouped fields that SQLite could accept but Jet
-            // would reject. Prove a matching qualified SELECT/GROUP list,
-            // optionally preceded by the simple numeric TOP modifier.
-            auto projection=raw.mid(0,tail);
-            if(word(1,"TOP")) {
-                bool valid=false;
-                if(raw.size()<4||raw[2].kind!=Token::Other||raw[2].value.toInt(&valid)<=0||!valid)return false;
-                projection.remove(1,2);
-            }
-            const auto shape=directSavedProjection(renderJetTokens(projection));
-            if(!shape||!shape->groupAll||shape->relation.compare(refs->front(),Qt::CaseInsensitive)!=0)return false;
-            const auto relation=refs->front();
+        const auto physicalTable=[&](const QString& relation) {
             if(relation.startsWith("_la_",Qt::CaseInsensitive)||relation.startsWith("sqlite_",Qt::CaseInsensitive))return false;
             QSqlQuery table(db);
             table.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE "
                           "AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
             table.addBindValue(relation);table.addBindValue(relation);
             if(!table.exec()||!table.next()||table.next())return false;
-            const auto plan=compileAccessQuery(sql);
-            return plan.parameters.isEmpty()&&plan.daoQueryType==0&&plan.makeTable.isEmpty();
+            return true;
         };
-        if(grouped(source))return true;
+        const auto totals=[&](const QString& sql)->std::optional<AccessReadOnlyTotals> {
+            const auto refs=nativeSelectSourceReferences(sql);
+            if(!refs||refs->size()!=1)return {};
+            const auto raw=tokenize(sql);
+            const auto word=[&](qsizetype i,const char* value){return i>=0&&i<raw.size()&&raw[i].kind==Token::Word&&raw[i].value.compare(value,Qt::CaseInsensitive)==0;};
+            if(!word(0,"SELECT"))return {};
+            const auto relation=refs->front();
+            if(!physicalTable(relation))return {};
+            const auto name=[&](qsizetype i){return i>=0&&i<raw.size()&&(raw[i].kind==Token::Word||raw[i].kind==Token::Identifier);};
+            const auto executable=[&] {
+                const auto plan=compileAccessQuery(sql);
+                return plan.parameters.isEmpty()&&plan.daoQueryType==0&&plan.makeTable.isEmpty();
+            };
+            // Exactly one qualified MIN/MAX of a signed Access Long field,
+            // named by an explicit alias. Other calculated expressions,
+            // precision kinds, joins and mixed projections are unsupported.
+            const auto end=raw.size()-(!raw.isEmpty()&&symbol(raw.last(),";")?1:0);
+            if(end==11&&(word(1,"MAX")||word(1,"MIN"))&&symbol(raw[2],"(")&&name(3)&&symbol(raw[4],".")&&name(5)&&
+               symbol(raw[6],")")&&word(7,"AS")&&name(8)&&word(9,"FROM")&&name(10)&&
+               raw[3].value.compare(relation,Qt::CaseInsensitive)==0&&raw[10].value.compare(relation,Qt::CaseInsensitive)==0) {
+                const auto physical=sqliteColumnTypes(db,relation);
+                const auto field=raw[5].value.toCaseFolded();
+                // The imported/managed source declaration supplies the Jet
+                // numeric kind; a bare SQLite INTEGER is not proof of Long.
+                if(numericSourceFields(db,relation,physical).value(field)!="INTEGER4"||!executable())return {};
+                return AccessReadOnlyTotals{raw[8].value,"INTEGER4"};
+            }
+            int depth=0;qsizetype group=-1,tail=raw.size();
+            for(qsizetype i=1;i<raw.size();++i) {
+                if(word(i,"JOIN")||word(i,"SELECT"))return {};
+                if(symbol(raw[i],"("))++depth;
+                else if(symbol(raw[i],")"))--depth;
+                else if(!depth&&word(i,"GROUP")&&word(i+1,"BY"))group=i;
+                else if(!depth&&group>=0&&(word(i,"HAVING")||word(i,"ORDER")||symbol(raw[i],";"))) {tail=i;break;}
+            }
+            if(group<0||depth)return {};
+            // No bare non-grouped fields that SQLite could accept but Jet
+            // would reject. Prove a matching qualified SELECT/GROUP list,
+            // optionally preceded by the simple numeric TOP modifier.
+            auto projection=raw.mid(0,tail);
+            if(word(1,"TOP")) {
+                bool valid=false;
+                if(raw.size()<4||raw[2].kind!=Token::Other||raw[2].value.toInt(&valid)<=0||!valid)return {};
+                projection.remove(1,2);
+            }
+            const auto shape=directSavedProjection(renderJetTokens(projection));
+            if(!shape||!shape->groupAll||shape->relation.compare(refs->front(),Qt::CaseInsensitive)!=0)return {};
+            if(!executable())return {};
+            return AccessReadOnlyTotals{};
+        };
+        if(const auto proof=totals(source))return proof;
         // Exact qualified projection of one saved totals query, as emitted
         // by Access form design. No nested, arbitrary or shadowed sources.
         const auto outer=directSavedProjection(source);
-        if(!outer||outer->groupAll)return false;
+        if(!outer||outer->groupAll)return {};
         QString canonical;bool owned=false;
         const auto inner=accessQuerySource(db,outer->relation,&canonical,&owned);
         const auto* driver=db.driver();
         if(driver->property("la_query_database").toString()!=db.databaseName()||
            !driver->property("la_query_views").toStringList().contains(canonical)||
-           driver->property("la_query_revision").toMap().value("schema").toMap()!=queryViewSchema(db))return false;
+           driver->property("la_query_revision").toMap().value("schema").toMap()!=queryViewSchema(db))return {};
         QSqlQuery view(db);
         view.prepare("SELECT name FROM temp.sqlite_schema WHERE type='view' AND name=? COLLATE NOCASE "
                      "AND NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view'))");
         view.addBindValue(canonical);view.addBindValue(canonical);
-        if(!view.exec()||!view.next()||view.next())return false;
+        if(!view.exec()||!view.next()||view.next())return {};
         if(!owned) {
             // Refuse ambiguous imported identities even if the installer
             // selected one of the source records by its ordering.
             const auto revision=importedQuerySourceRevision(db,canonical);
-            if(!revision||revision->name!=canonical||revision->sql!=inner)return false;
+            if(!revision||revision->name!=canonical||revision->sql!=inner)return {};
         }
-        return grouped(inner);
-    } catch(const std::exception&) {return false;}
+        const auto proof=totals(inner);
+        if(!proof||(!proof->column.isEmpty()&&(outer->columns.size()!=1||
+            outer->columns.front().compare(proof->column,Qt::CaseInsensitive)!=0)))return {};
+        return proof;
+    } catch(const std::exception&) {return {};}
 }
 QMap<QString,QVariant> bindAccessQueryParameters(const AccessQueryPlan& plan, const QMap<QString,QVariant>& values) {
     QMap<QString,QVariant> result;
