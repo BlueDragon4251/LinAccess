@@ -623,6 +623,10 @@ End
         grid->setCurrentIndex(gridModel->index(1,1));QApplication::processEvents();
         assert(root->member("CurrentRecord",{}).asNumber()==2&&root->item("Note").asText()=="second");
         assert(gridModel->setData(gridModel->index(1,1),QString("unsaved"),Qt::EditRole)&&form->hasUnsavedChanges());
+        const auto dirtyNote=root->member("Controls",{VbaValue::string("Note")}).object;
+        const auto originalWidth=dirtyNote->member("ColumnWidth",{}).asNumber();
+        int columnError=0;try{dirtyNote->assign("ColumnWidth",VbaValue::integer(1500));}catch(const VbaRuntimeError& failure){columnError=failure.number;}
+        assert(columnError==3251&&dirtyNote->member("ColumnWidth",{}).asNumber()==originalWidth&&form->hasUnsavedChanges());
         updateMenu();assert(!normal->isEnabled()&&!sheet->isEnabled());
         int error=0;try{commands->member("RunCommand",{VbaValue::integer(281)});}catch(const VbaRuntimeError& failure){error=failure.number;}
         assert(error==2046&&current()==form&&root->member("CurrentView",{}).asNumber()==2&&form->hasUnsavedChanges());
@@ -635,10 +639,31 @@ End
         const auto sheetMode=executeVbaProcedure("Sub SheetView()\nApplication.DoCmd.RunCommand acCmdDatasheetView\nEnd Sub","SheetView",host);
         assert(sheetMode.status==VbaExecutionStatus::Completed&&current()==form&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
         assert(root->member("CurrentRecord",{}).asNumber()==2&&grid->currentIndex().row()==1&&root->member("DefaultView",{}).asNumber()==2&&!form->hasUnsavedChanges());
+        auto note=root->member("Controls",{VbaValue::string("Note")}).object;
+        auto amount=root->member("Controls",{VbaValue::string("Amount")}).object;
+        auto id=root->member("Controls",{VbaValue::string("ID")}).object;
+        assert(note->member("ColumnOrder",{}).asNumber()==2&&amount->member("ColumnOrder",{}).asNumber()==3&&!note->member("ColumnHidden",{}).truthy());
+        note->assign("ColumnWidth",VbaValue::integer(1500));
+        assert(note->member("ColumnWidth",{}).asNumber()==1500&&grid->columnWidth(1)==100);
+        note->assign("ColumnWidth",VbaValue::integer(0));
+        assert(note->member("ColumnHidden",{}).truthy()&&note->member("Visible",{}).truthy()&&grid->model()->columnCount()==2&&root->member("CurrentRecord",{}).asNumber()==2);
+        int widthError=0;try{(void)note->member("ColumnWidth",{});}catch(const VbaRuntimeError& failure){widthError=failure.number;}assert(widthError==3251);
+        note->assign("ColumnHidden",VbaValue::logical(false));
+        assert(!note->member("ColumnHidden",{}).truthy()&&note->member("ColumnWidth",{}).asNumber()==1500&&grid->columnWidth(1)==100);
+        note->assign("ColumnWidth",VbaValue::integer(-1));assert(note->member("ColumnWidth",{}).asNumber()==-1);
+        note->assign("ColumnHidden",VbaValue::logical(true));note->assign("ColumnHidden",VbaValue::logical(false));assert(note->member("ColumnWidth",{}).asNumber()==-1);
+        note->assign("ColumnWidth",VbaValue::integer(-2));
+        const int fitted=note->member("ColumnWidth",{}).asNumber();assert(fitted>0&&grid->columnWidth(1)==fitted/15);
+        amount->assign("ColumnOrder",VbaValue::integer(1));
+        assert(amount->member("ColumnOrder",{}).asNumber()==1&&id->member("ColumnOrder",{}).asNumber()==2&&note->member("ColumnOrder",{}).asNumber()==3);
+        assert(grid->model()->headerData(0,Qt::Horizontal).toString()=="Amount"&&grid->model()->headerData(2,Qt::Horizontal).toString()=="Custom note"&&root->member("CurrentRecord",{}).asNumber()==2);
+        amount->assign("ColumnOrder",VbaValue::integer(3));
+        assert(note->member("ColumnOrder",{}).asNumber()==2&&grid->model()->headerData(1,Qt::Horizontal).toString()=="Custom note"&&root->member("CurrentRecord",{}).asNumber()==2&&!form->hasUnsavedChanges());
         updateMenu();normal->trigger();QApplication::processEvents();
         assert(current()==form&&root->member("CurrentView",{}).asNumber()==1&&root->member("CurrentRecord",{}).asNumber()==2);
     }
     close();
+    sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==definition);sql.finish();
     // Independently stored ViewsAllowed applies to the destination view,
     // including the two asymmetric opening-view combinations.
     for(const int defaultView:{0,2})for(const int allowed:{0,1,2}) {
@@ -668,6 +693,23 @@ End
         const auto root=makePreviewFormObject(popup);assert(popup.isPopupDocument()&&root->member("CurrentView",{}).asNumber()==1&&!popup.canSwitchFormView(2));
         int error=0;try{popup.switchFormView(2);}catch(const VbaRuntimeError& failure){error=failure.number;}
         assert(error==2046&&root->member("CurrentView",{}).asNumber()==1&&popup.close());disposeStoredFormEvents();
+    }
+    {
+        auto source=legacy;source.replace("DefaultView =0","DefaultView =2");source.replace("ColumnOrder =2\nEnd","ColumnOrder =2\nColumnWidth =0\nColumnHidden =NotDefault\nEnd");
+        AccessFormPreview imported("Synthetic Access 2003 historical hidden column",source,{},db,&window);imported.show();QApplication::processEvents();
+        const auto root=makePreviewFormObject(imported);
+        auto* grid=imported.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->columnCount()==2);
+        auto note=root->member("Controls",{VbaValue::string("Note")}).object;
+        auto id=root->member("Controls",{VbaValue::string("ID")}).object;
+        auto amount=root->member("Controls",{VbaValue::string("Amount")}).object;
+        assert(note->member("ColumnHidden",{}).truthy()&&note->member("Visible",{}).truthy());
+        int error=0;try{note->assign("ColumnHidden",VbaValue::logical(false));}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==3251&&note->member("ColumnHidden",{}).truthy()&&grid->model()->columnCount()==2);
+        error=0;try{amount->assign("ColumnOrder",VbaValue::integer(1));}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==3251&&grid->model()->columnCount()==2);
+        id->assign("ColumnHidden",VbaValue::logical(true));assert(id->member("ColumnHidden",{}).truthy()&&grid->model()->columnCount()==1);
+        error=0;try{amount->assign("ColumnHidden",VbaValue::logical(true));}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error==3251&&!amount->member("ColumnHidden",{}).truthy()&&grid->model()->columnCount()==1&&imported.close());disposeStoredFormEvents();
     }
     assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="second"&&sql.value(1).toLongLong()==98765);sql.finish();
     // A native form authored in ordinary Form View still has independently

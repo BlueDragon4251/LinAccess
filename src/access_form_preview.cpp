@@ -174,6 +174,7 @@ public:
         beginResetModel();rows_=rows;columns_=columns;editExisting_=editExisting;newSlot_=newSlot;draftRow_=-1;draft_.clear();draftRaw_.clear();endResetModel();return true;
     }
     bool isNewRow(int row) const {return newSlot_&&row==rows_.size();}
+    QStringList columnNames() const {QStringList result;for(const auto& column:columns_)result.append(column.name);return result;}
     int rowCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:rows_.size()+(newSlot_?1:0);}
     int columnCount(const QModelIndex& parent={}) const override {return parent.isValid()?0:columns_.size();}
     QVariant headerData(int section,Qt::Orientation orientation,int role) const override {
@@ -4133,6 +4134,123 @@ void AccessFormPreview::refreshFormDatasheet() {
     grid->verticalHeader()->setVisible(layout_.recordSelectors);
     setProperty("la_form_datasheet_active",true);
     if(scroll)scroll->hide();grid->show();updateRecordMarker();syncFormDatasheetSelection();
+}
+
+int AccessFormPreview::formDatasheetControlIndex(const QString& name) const {
+    using linaccess::VbaRuntimeError;
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form||!dataSourceAvailable_||!property("la_form_datasheet_active").toBool())
+        throw VbaRuntimeError(3251,"Datasheet control property requires the active native datasheet view");
+    int found=-1;
+    for(int i=0;i<layout_.controls.size();++i) if(layout_.controls[i].name.compare(name,Qt::CaseInsensitive)==0) {
+        if(found>=0)throw VbaRuntimeError(3251,"Ambiguous datasheet control");
+        found=i;
+    }
+    if(found<0)throw VbaRuntimeError(2465,"Datasheet control is unavailable");
+    const auto& c=layout_.controls[found];
+    if((c.type!="TextBox"&&c.type!="CheckBox")||c.controlSource.trimmed().isEmpty()||c.controlSource.startsWith('=')||columnIndex(c.controlSource,dataColumns_)<0)
+        throw VbaRuntimeError(438,"Control has no supported bound datasheet column");
+    return found;
+}
+
+linaccess::VbaValue AccessFormPreview::formDatasheetColumnProperty(const QString& name,const QString& propertyName) const {
+    using namespace linaccess;
+    const auto& c=layout_.controls[formDatasheetControlIndex(name)];
+    const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
+    if(propertyName=="columnhidden")return VbaValue::logical(hidden);
+    if(hidden)throw VbaRuntimeError(3251,"Width or position of a hidden datasheet column is unavailable");
+    if(propertyName=="columnwidth")return VbaValue::integer(static_cast<std::int16_t>(c.datasheetColumnWidth.value_or(-1)));
+    if(propertyName=="columnorder") {
+        const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
+        if(!model)throw VbaRuntimeError(3251,"Active datasheet column model unavailable");
+        const int position=model->columnNames().indexOf(c.name);
+        if(position<0)throw VbaRuntimeError(3251,"Visible datasheet column unavailable");
+        return VbaValue::integer(static_cast<std::int16_t>(position+1));
+    }
+    throw VbaRuntimeError(438,"Unsupported datasheet column property");
+}
+
+void AccessFormPreview::setFormDatasheetColumnProperty(const QString& name,const QString& propertyName,const linaccess::VbaValue& value) {
+    using namespace linaccess;
+    const int index=formDatasheetControlIndex(name);
+    if(closed_||closing_||openCancelled_||loading_||navigating_||recordCommandRunning_||formRecordsetEditor_||
+       dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
+       (QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this))
+        throw VbaRuntimeError(3251,"Datasheet presentation change requires a stable record buffer");
+    auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+    if(!model)throw VbaRuntimeError(3251,"Active datasheet column model unavailable");
+    for(auto* editor:grid->findChildren<QLineEdit*>())if(editor->isVisible())throw VbaRuntimeError(3251,"Datasheet column editor is active");
+    if(value.kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null datasheet column property");
+    auto candidate=layout_;auto& c=candidate.controls[index];
+    const bool hidden=c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0;
+    const auto names=model->columnNames();
+    const auto selected=names.value(grid->currentIndex().column());
+    if(propertyName=="columnhidden") {
+        const bool next=coerceVbaModuleValue(value,"boolean").truthy();
+        if(next==hidden)return;
+        // A saved width of zero describes a hidden field, not evidence of
+        // its prior width. Keep runtime pre-hide widths separately from
+        // visibility and refuse an unproven historical restore.
+        if(!next&&c.datasheetColumnWidth.value_or(-1)==0)throw VbaRuntimeError(3251,"Previous hidden column width is unavailable");
+        c.datasheetColumnHidden=next;
+    } else if(propertyName=="columnwidth") {
+        if(hidden)throw VbaRuntimeError(3251,"Hidden datasheet column width is unavailable");
+        int width=static_cast<int>(coerceVbaModuleValue(value,"integer").asNumber());
+        if(width==-2) {
+            const int position=names.indexOf(c.name);
+            if(position<0||!grid->isVisible())throw VbaRuntimeError(3251,"Visible column fit requires an on-screen datasheet");
+            auto* header=grid->horizontalHeader();const int previousWidth=grid->columnWidth(position),previousPrecision=header->resizeContentsPrecision();
+            const QSignalBlocker blocked(header);header->setResizeContentsPrecision(0);
+            grid->resizeColumnToContents(position);
+            const int fitted=grid->columnWidth(position);
+            grid->setColumnWidth(position,previousWidth);header->setResizeContentsPrecision(previousPrecision);
+            if(fitted<=0||fitted>32767/15)throw VbaRuntimeError(6,"Fitted datasheet width exceeds Integer twips");
+            width=fitted*15;
+        }
+        if(width<-1)throw VbaRuntimeError(5,"Invalid datasheet column width");
+        if(width>0&&(pixels(width)<grid->horizontalHeader()->minimumSectionSize()||pixels(width)>grid->horizontalHeader()->maximumSectionSize()))
+            throw VbaRuntimeError(3251,"Requested width is outside native header bounds");
+        if(width==0)c.datasheetColumnHidden=true;
+        else {c.datasheetColumnWidth=width;c.datasheetColumnHidden=false;}
+    } else if(propertyName=="columnorder") {
+        const int target=static_cast<int>(coerceVbaModuleValue(value,"integer").asNumber());
+        if(hidden||target<1||target>names.size())throw VbaRuntimeError(5,"Invalid visible datasheet position");
+        // Hidden columns have no independent native order witness in this
+        // lane; do not infer their relative positions during a reorder.
+        for(const auto& field:candidate.controls)if((field.type=="TextBox"||field.type=="CheckBox")&&!field.controlSource.trimmed().isEmpty()&&
+            (field.datasheetColumnHidden.value_or(false)||field.datasheetColumnWidth.value_or(-1)==0))
+            throw VbaRuntimeError(3251,"Reordering with hidden columns is not implemented");
+        auto reordered=names;const int old=reordered.indexOf(c.name);
+        if(old<0)throw VbaRuntimeError(3251,"Current datasheet column is missing");
+        if(old==target-1)return;
+        reordered.move(old,target-1);
+        for(int i=0;i<reordered.size();++i) {
+            auto field=std::find_if(candidate.controls.begin(),candidate.controls.end(),[&](const auto& entry){return entry.name==reordered[i];});
+            if(field==candidate.controls.end())throw VbaRuntimeError(3251,"Datasheet order evidence changed");
+            field->datasheetColumnOrder=i+1;
+        }
+    } else throw VbaRuntimeError(438,"Unsupported datasheet column property");
+    // All proposed visible columns must pass the same original physical
+    // projection proof before changing a live view. A newly unhidden
+    // unsupported field or a last-column hide is not silently accepted.
+    const bool editable=formDatasheetEditableCurrent();
+    const auto generated=editable?protectedFormFields():QSet<QString>{};
+    const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
+    if(!projection||!formDatasheetValuesSupported(*projection,recordRows_))throw VbaRuntimeError(3251,"Requested datasheet column arrangement is unsupported");
+    const auto prior=layout_.controls;layout_.controls=std::move(candidate.controls);
+    try {
+        refreshFormDatasheet();
+        if(!property("la_form_datasheet_active").toBool())throw VbaRuntimeError(3251,"Datasheet view is unavailable after the change");
+    } catch(...) {
+        layout_.controls=prior;refreshFormDatasheet();throw;
+    }
+    // Preserve the live record and, where still visible, its active field.
+    const auto column=model->columnNames().indexOf(selected);
+    if(column>=0&&grid->currentIndex().row()>=0) {
+        const QSignalBlocker selection(grid->selectionModel());
+        grid->setCurrentIndex(model->index(grid->currentIndex().row(),column));
+    }
 }
 
 bool AccessFormPreview::canSwitchFormView(int view) const {

@@ -200,6 +200,10 @@ public:
         auto& preview = checked();
         auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="columnwidth"||key=="columnhidden"||key=="columnorder") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"Datasheet column property takes no arguments");
+            return preview.formDatasheetColumnProperty(name_,key);
+        }
         if(key=="controlsource") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"ControlSource takes no arguments");
             // Return the actual current form binding, including empty and
@@ -681,6 +685,11 @@ public:
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="columnwidth"||key=="columnhidden"||key=="columnorder") {
+            const QPointer<QWidget> initial(widget);const auto scalar=linaccess::scalarVbaValue(value);
+            auto& current=checked();if(control()!=initial.data())throw linaccess::VbaRuntimeError(3420,"Control changed during datasheet property evaluation");
+            current.setFormDatasheetColumnProperty(name_,key,scalar);return;
+        }
         if(key=="controlsource") {
             const QPointer<QWidget> initial(widget);
             const auto scalar=linaccess::scalarVbaValue(value);

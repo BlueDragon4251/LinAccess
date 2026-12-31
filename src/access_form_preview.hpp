@@ -122,6 +122,9 @@ private:
     void loadRecords();
     void buildFormDatasheet(QHBoxLayout* body);
     bool formDatasheetEditableCurrent() const;
+    int formDatasheetControlIndex(const QString& name) const;
+    linaccess::VbaValue formDatasheetColumnProperty(const QString& name,const QString& property) const;
+    void setFormDatasheetColumnProperty(const QString& name,const QString& property,const linaccess::VbaValue& value);
     void refreshFormDatasheet();
     void syncFormDatasheetSelection();
     void refreshExistingRecords(bool currentOnly=false);

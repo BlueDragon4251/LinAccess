@@ -463,3 +463,30 @@ An older native normal-form definition without the new option is also
 opened and switched both ways; its stored JSON remains unchanged.
 These additions are scoped implementations rather than completion of
 the broad fixed catalog requirements.
+
+## Live datasheet column properties
+
+Access 2003 documents distinct [ColumnWidth](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224081(v=office.11)),
+[ColumnHidden](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224064(v=office.11))
+and [ColumnOrder](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa224067(v=office.11))
+control properties. The active supported native grid exposes these
+properties through its bound controls. Positive widths are expressed in
+twips, -1 selects the native default, and -2 fits the native visible
+text using Qt's visible-area delegate measurement
+([ResizeContentsPrecision](https://doc.qt.io/qt-6/qheaderview.html#setResizeContentsPrecision)).
+Zero hides a column while retaining its pre-hide width for restoration.
+ColumnHidden remains independent of Form View Visible; a historic
+source width of zero without a prior width cannot be safely unhidden.
+Reordering is limited to complete visible columns with proven current
+positions; hidden-column relative placement is not inferred.
+
+These operations adjust the current native grid, not the physical
+record or underlying form definition. The existing column projection
+and data proofs are checked before changing the view. Dirty drafts,
+active editors, unsupported controls or arrangements (including a
+last-column hide) retain an explicit unsupported boundary rather than
+losing data. The regression checks actual grid width, caption order,
+hide/restore and selected row, the unchanged physical data and saved
+form JSON. This is a live presentation lane: persistence of runtime
+design changes, arbitrary controls, direct header dragging/resizing
+and independent Windows font measurements remain open.
