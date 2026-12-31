@@ -176,6 +176,8 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         const auto flag=[&](const QString& key,bool fallback) {const auto value=object.value(key);if(value.isUndefined()) return fallback;if(!value.isBool()) throw VbaRuntimeError(13,"Native control state requires a Boolean");return value.toBool();};
         const bool visible=flag("visible",true),enabled=flag("enabled",true),locked=flag("locked",false),tabStop=flag("tab_stop",type!="Label" && !page);
         const bool autoTab=flag("auto_tab",false);
+        const bool tripleState=flag("triple_state",false);
+        if(object.contains("triple_state")&&type!="CheckBox")throw VbaRuntimeError(3251,"TripleState authoring requires a standalone CheckBox");
         if(autoTab&&(type!="TextBox"||source.startsWith('=')||
                      (inputMask!="99/99/00;0"&&(!nativeRequiredDigitMask(inputMask)||!format.isEmpty()))))
             throw VbaRuntimeError(3251,"AutoTab authoring requires a supported input mask on an editable TextBox");
@@ -252,6 +254,7 @@ NativeFormControls nativeFormControls(const QJsonValue& definition,const QString
         if(!format.isEmpty()) lines<<"            Format = "+quoted(format);
         if(!inputMask.isEmpty()) lines<<"            InputMask = "+quoted(inputMask);
         if(autoTab)lines<<"            AutoTab = -1";
+        if(type=="CheckBox"&&object.contains("triple_state"))lines<<"            TripleState = "+QString::number(tripleState?-1:0);
         if(list) lines<<"            RowSourceType = "+quoted(rowType)<<"            RowSource = "+quoted(rows)
             <<"            ColumnCount = "+QString::number(columns)<<"            BoundColumn = "+QString::number(bound)<<"            ColumnWidths = "+quoted(columnWidths);
         if(list&&object.contains("column_heads"))lines<<"            ColumnHeads = "+QString::number(columnHeads?-1:0);

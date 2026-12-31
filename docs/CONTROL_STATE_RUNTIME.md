@@ -169,3 +169,14 @@ independent physical reads. It does not assert that a Jet Yes/No
 column accepts Null. Grouped options, standalone option/toggle buttons,
 report rendering and native designer property editing remain outside
 this lane.
+
+### Native checkbox design
+
+The existing form-control designer also exposes TripleState for native
+standalone CheckBox controls. Its Boolean definition is validated and
+emitted as the ordinary Access property; other control types cannot
+save that property through this lane. The test changes the real
+designer checkbox, saves and reloads the exact native definition,
+opens the resulting form and verifies Null presentation. Cancelling
+the designer leaves the prior definition unchanged; switching the
+property back to False preserves the physical Null.

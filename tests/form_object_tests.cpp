@@ -2583,7 +2583,47 @@ End)FORM";
     assert(preview.close());
 }
 
+void testNativeCheckboxTripleStateDesign() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-triplestate-design");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE DesignTriple(ID INTEGER PRIMARY KEY, Flag INTEGER4)"));
+    assert(q.exec("INSERT INTO DesignTriple VALUES(1,NULL),(2,-1),(3,0)"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));q.finish();
+    QJsonArray controls{QJsonObject{{"type","CheckBox"},{"name","CheckFlag"},{"control_source","Flag"},{"left",300},{"top",1400},{"width",2200},{"height",450}},
+                        QJsonObject{{"type","Label"},{"name","CaptionText"},{"caption","Flag"},{"left",300},{"top",2100},{"width",2200},{"height",450}}};
+    auto controller=[&](bool enabled,bool accept) {
+        QTimer::singleShot(0,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog);
+            auto* grid=dialog->findChild<QTableWidget*>("native-form-controls-grid");auto* box=dialog->findChild<QCheckBox*>("native-form-control-triple-state");assert(grid&&box&&grid->rowCount()==2);
+            grid->setCurrentCell(1,1);assert(!box->isEnabled());
+            grid->setCurrentCell(0,1);assert(box->isEnabled()&&box->isChecked()!=enabled);box->setChecked(enabled);
+            auto* buttons=dialog->findChild<QDialogButtonBox*>(QString(),Qt::FindDirectChildrenOnly);assert(buttons);buttons->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+        });
+        return editNativeFormControls(nullptr,controls,{"ID"},{"ID","Flag"},"Native triple",db,sqliteColumnTypes(db,"DesignTriple"));
+    };
+    assert(controller(true,true)&&controls[0].toObject().value("triple_state").toBool()&&!controls[1].toObject().contains("triple_state"));
+    const auto verify=[&](bool expected) {
+        const QJsonObject def{{"table","DesignTriple"},{"fields",QJsonArray{"ID"}},{"controls",controls}};
+        const auto stored=nativeStoredForm("Native triple",def,db);
+        const auto revision=findNativeDocument(db,"form","Native triple");
+        (void)storeNativeDesign(db,"form","Native triple",def,revision);
+        const auto reopened=loadNativeStoredForm(db,"Native triple");assert(reopened&&reopened->layout==stored.layout);
+        AccessFormPreview preview(reopened->name,reopened->layout,reopened->code,db);preview.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);auto obj=root->objectMember("CheckFlag",{}).object;auto* box=preview.findChild<QCheckBox*>("access-control-CheckFlag");
+        assert(obj&&box&&obj->member("TripleState",{}).truthy()==expected&&box->isTristate()==expected&&box->checkState()==(expected?Qt::PartiallyChecked:Qt::Unchecked)&&root->item("CheckFlag").kind==VbaValue::Kind::Null);
+        assert(!preview.hasUnsavedChanges()&&preview.close());
+        assert(q.exec("SELECT ID,Flag FROM DesignTriple ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).isNull()&&q.next()&&q.value(0).toInt()==2&&q.value(1).toInt()==-1&&q.next()&&q.value(0).toInt()==3&&q.value(1).toInt()==0&&!q.next());q.finish();
+    };
+    verify(true);
+    const auto original=controls;assert(!controller(false,false)&&controls==original);
+    assert(controller(false,true)&&controls[0].toObject().contains("triple_state")&&!controls[0].toObject().value("triple_state").toBool());verify(false);
+    auto invalid=controls[1].toObject();invalid.insert("triple_state",true);auto invalidControls=controls;invalidControls[1]=invalid;
+    int refused=0;try{(void)nativeFormControls(invalidControls,{"ID"},{"ID","Flag"},{},"Invalid triple",db,sqliteColumnTypes(db,"DesignTriple"));}catch(const VbaRuntimeError& error){refused=error.number;}assert(refused==3251);
+}
+
 void testFormObjects() {
+    testNativeCheckboxTripleStateDesign();
     testStandaloneCheckboxTripleState();
     testNativeBoundControlTips();
     testNativeControlTipAuthoring();
