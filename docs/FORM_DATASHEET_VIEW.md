@@ -906,3 +906,31 @@ confirm the existing rows, new AutoNumber and hidden default. Invalid
 static configuration and unproved row sources remain outside this
 lane. Linked editable lookup controls, arbitrary dynamic sources and
 eventful layouts are not claimed.
+
+### Continuous static Value List captions
+
+The same genuine ComboBox and repeated caption model also support a
+static Value List backed by a proven text field. The original list
+parser establishes exact text keys and captions; the actual control
+model must match, including the first visible column and, in the
+read-only view, the optional separate heading row. Null remains
+distinct from a quoted empty-text key. Duplicate case-folded keys
+and incompatible or absent bound keys refuse the repeated view.
+
+The editable scope supports the existing effective Access LimitToList
+rule: a hidden bound column automatically limits the control to its
+list, even when the explicit property is false. Real popup choices,
+Undo and physical text writes were tested with the key hidden and
+a different displayed caption, including an empty-text key. The
+original Null record and other physical rows remain unchanged.
+Arbitrary free text, unproved numeric coercion and dynamic callbacks
+are not enabled by this lane.
+
+The repeated mouse regression now includes an actual pointer move
+into the popup before the selection click. Qt's own
+[6.8.2 ComboBox implementation](https://github.com/qt/qtbase/blob/v6.8.2/src/widgets/widgets/qcombobox.cpp)
+intentionally guards the release from opening a popup until its
+double-click timer expires or the pointer moves. Five independent
+combined runs passed with the real move/press/release sequence and
+unchanged selection, save and data assertions. The application does
+not disable or bypass this native popup guard.

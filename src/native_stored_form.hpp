@@ -12,6 +12,7 @@
 #include "native_schema_editor.hpp"
 #include "native_document_precision.hpp"
 #include "native_table_lookup.hpp"
+#include "native_continuous_combo_lookup.hpp"
 #include "vba_runtime.hpp"
 #include "vba_qt_value.hpp"
 #include <QByteArray>
@@ -559,20 +560,21 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
             if(kind=="CheckBox"&&!QStringList{"BOOLEAN","INTEGER2","INTEGER4"}.contains(type))
                 throw VbaRuntimeError(3251,"Endlosformular-Checkbox braucht ein gebundenes Ja/Nein- oder Ganzzahlfeld.");
             if(kind=="ComboBox") {
-                if((type!="INTEGER2"&&type!="INTEGER4"&&type!="TEXT"&&!type.startsWith("VARCHAR(")&&!type.startsWith("CHAR("))||
-                    control.value("row_source_type").toString()!="Table/Query"||control.value("limit_to_list")!=QJsonValue(true)||
-                    control.value("column_heads").toBool()||control.value("bound_column")!=QJsonValue(1))
-                    throw VbaRuntimeError(3251,"Endlosformular-Kombinationsfeld benötigt eine statische Nachschlageliste mit gebundenem Schlüssel.");
-                const QJsonObject presentation{{"displaycontrol",111},{"rowsourcetype","Table/Query"},{"boundcolumn",1},
-                    {"columncount",control.value("column_count")},{"columnheads",false},{"limittolist",true},
-                    {"columnwidths",control.value("column_widths")},{"rowsource",control.value("row_source")}};
-                if(!nativeTableLookup(database,presentation,type))
-                    throw VbaRuntimeError(3251,"Endlosformular-Kombinationsfeld benötigt eine geprüfte physische Nachschlageliste.");
                 AccessVisualControl proof;proof.type="ComboBox";proof.section="Section";proof.controlSource=field;
-                proof.rowSourceType="Table/Query";proof.rowSource=control.value("row_source").toString();
-                proof.columnCount=control.value("column_count").toInt();proof.boundColumn=1;proof.columnWidths=control.value("column_widths").toString();
-                (void)nativeReportComboLookup(database,proof,{field},{type},{});
-
+                proof.rowSourceType=control.value("row_source_type").toString("Table/Query");proof.rowSource=control.value("row_source").toString();
+                proof.columnCount=control.value("column_count").toInt(1);proof.boundColumn=control.value("bound_column").toInt(1);
+                proof.columnWidths=control.value("column_widths").toString();proof.columnHeads=control.value("column_heads").toBool();
+                proof.limitToList=control.value("limit_to_list").toBool();
+                if(!nativeEditableContinuousComboShape(proof,type))
+                    throw VbaRuntimeError(3251,"Endlosformular-Kombinationsfeld benötigt eine statische Nachschlageliste mit gebundenem Schlüssel.");
+                if(proof.rowSourceType=="Table/Query") {
+                    const QJsonObject presentation{{"displaycontrol",111},{"rowsourcetype","Table/Query"},{"boundcolumn",1},
+                        {"columncount",proof.columnCount},{"columnheads",false},{"limittolist",true},
+                        {"columnwidths",proof.columnWidths},{"rowsource",proof.rowSource}};
+                    if(!nativeTableLookup(database,presentation,type))
+                        throw VbaRuntimeError(3251,"Endlosformular-Kombinationsfeld benötigt eine geprüfte physische Nachschlageliste.");
+                }
+                (void)nativeContinuousComboLookup(database,proof,{field},{type},{});
             }
             projected.insert(key);
         }

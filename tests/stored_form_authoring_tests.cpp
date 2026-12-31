@@ -218,6 +218,24 @@ void testReadOnlyContinuousLookup(QSqlDatabase db) {
 }
 
 
+// A real mouse choice moves into the popup before pressing a row.
+// Qt's QComboBox private popup deliberately suppresses opening-click
+// releases until its double-click timer expires or the pointer moves.
+// Test the actual move/press/release sequence, not an instantaneous
+// second click at a synthetic position (Qt 6.8.2 qcombobox.cpp).
+void clickContinuousComboChoice(QComboBox* combo,int row) {
+    auto* popup=qobject_cast<QTreeView*>(combo->view());assert(popup&&popup->isVisible());
+    const auto index=popup->model()->index(row,1);const auto cell=popup->visualRect(index);
+    assert(cell.isValid()&&popup->viewport()->rect().contains(cell.center())&&popup->indexAt(cell.center())==index);
+    QTest::mouseMove(popup->viewport(),QPoint(1,1));
+    QTest::mouseMove(popup->viewport(),cell.center());
+    QTest::qWait(QApplication::doubleClickInterval()+150);
+    QApplication::processEvents();
+    assert(popup->isVisible()&&popup->currentIndex().row()==row);
+    QTest::mouseClick(popup->viewport(),Qt::LeftButton,Qt::NoModifier,cell.center());
+    QApplication::processEvents();assert(!popup->isVisible());
+}
+
 void testEditableContinuousLookup(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -233,7 +251,10 @@ void testEditableContinuousLookup(QSqlDatabase db) {
     const QJsonObject definition{{"table","native_edit_continuous_lookup"},{"title","Editable lookup rows"},{"fields",QJsonArray{"id"}},
         {"controls",QJsonArray{control}},{"form_options",options.definition()}};
     const auto rejectedDesign=[&](QJsonObject changed){auto candidate=definition;candidate.insert("controls",QJsonArray{changed});int error=0;try{(void)nativeStoredForm(name,candidate,db);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);};
-    auto changed=control;changed.insert("limit_to_list",false);rejectedDesign(changed);
+    auto changed=control;changed.insert("limit_to_list",false);
+    auto automaticallyLimited=definition;automaticallyLimited.insert("controls",QJsonArray{changed});
+    (void)nativeStoredForm(name,automaticallyLimited,db); // hidden bound column automatically limits to list
+    changed.insert("column_widths","1800;0");rejectedDesign(changed);
     changed=control;changed.insert("row_source","SELECT id,label FROM native_edit_continuous_choices WHERE id=10");rejectedDesign(changed);
     (void)nativeStoredForm(name,definition,db);(void)storeNativeDesign(db,"form",name,definition,std::nullopt);
     const auto stored=loadNativeStoredForm(db,name);assert(stored);
@@ -249,12 +270,7 @@ void testEditableContinuousLookup(QSqlDatabase db) {
             const auto rect=combo->style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,combo);
             assert(rect.isValid());return rect.center();
         };
-        const auto choose=[&](int row){
-            auto* popup=qobject_cast<QTreeView*>(combo->view());assert(popup&&popup->isVisible());
-            QTest::qWait(QApplication::doubleClickInterval()+20);
-            const auto cell=popup->visualRect(popup->model()->index(row,1));assert(cell.isValid());
-            QTest::mouseClick(popup->viewport(),Qt::LeftButton,Qt::NoModifier,cell.center());QApplication::processEvents();assert(!popup->isVisible());
-        };
+        const auto choose=[&](int row){clickContinuousComboChoice(combo,row);};
         const auto dropdownForRow=[&](int row){
             const int current=root->member("CurrentRecord",{}).asNumber()-1;
             const auto base=rowRect(current);const auto target=rowRect(row);assert(base.isValid()&&target.isValid());
@@ -282,6 +298,68 @@ void testEditableContinuousLookup(QSqlDatabase db) {
     }
     assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native editable continuous lookup'"));
     assert(q.exec("DROP TABLE native_edit_continuous_choices")&&q.exec("DROP TABLE native_edit_continuous_lookup"));q.finish();
+}
+
+void testContinuousValueList(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE native_continuous_value_rows(id INTEGER PRIMARY KEY AUTOINCREMENT,choice TEXT,note TEXT DEFAULT 'kept')"));
+    assert(q.exec("INSERT INTO native_continuous_value_rows(choice) VALUES('A'),('B'),(NULL),('')"));q.finish();
+    const QJsonObject control{{"type","ComboBox"},{"name","ChosenCaption"},{"control_source","choice"},
+        {"row_source_type","Value List"},{"row_source","A;Alpha;B;Beta;\"\";Empty key"},{"column_count",2},{"bound_column",1},
+        {"column_widths","0;1800"},{"limit_to_list",false},{"left",4200},{"top",240},{"width",3300},{"height",420}};
+    const auto definition=[&](QJsonObject picked,bool readonly){
+        NativeFormOptions options;options.recordsetType=readonly?2:0;options.defaultView=1;
+        options.edits=!readonly;options.additions=!readonly;options.deletions=!readonly;
+        return QJsonObject{{"table","native_continuous_value_rows"},{"title","Value List rows"},{"fields",QJsonArray{"id"}},
+            {"controls",QJsonArray{picked}},{"form_options",options.definition()}};
+    };
+    auto headings=control;headings.insert("column_heads",true);headings.insert("row_source","Key;Caption;A;Alpha;B;Beta;\"\";Empty key");
+    const auto readOnly=nativeStoredForm("Value List browse",definition(headings,true),db);
+    (void)storeNativeDesign(db,"form",readOnly.name,definition(headings,true),std::nullopt);
+    {
+        const auto opened=loadNativeStoredForm(db,readOnly.name);assert(opened);
+        AccessFormPreview form(opened->name,opened->layout,opened->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        const auto root=makePreviewFormObject(form),pick=root->objectMember("ChosenCaption",{}).object;
+        auto* list=form.findChild<QListView*>("access-form-continuous");assert(list&&list->isVisible()&&list->model()->rowCount()==4);
+        int column=-1;for(int i=0;i<list->model()->columnCount();++i)if(list->model()->headerData(i,Qt::Horizontal).toString()=="choice")column=i;assert(column>=0);
+        const auto caption=[&](int row){return list->model()->data(list->model()->index(row,column),Qt::DisplayRole).toString();};
+        assert(caption(0)=="Alpha"&&caption(1)=="Beta"&&caption(2).isEmpty()&&caption(3)=="Empty key");
+        list->setFocus();QTest::keyClick(list,Qt::Key_End);QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==4&&pick->member("Value",{}).kind==VbaValue::Kind::Text&&pick->member("Value",{}).asText().empty());
+        assert(pick->member("Column",{VbaValue::integer(1)}).asText()=="Empty key");
+        QTest::keyClick(list,Qt::Key_Up);QApplication::processEvents();
+        assert(root->member("CurrentRecord",{}).asNumber()==3&&pick->member("Value",{}).kind==VbaValue::Kind::Null&&!form.hasUnsavedChanges());
+        assert(form.close());
+    }
+    const auto edit=nativeStoredForm("Value List edit",definition(control,false),db);
+    (void)storeNativeDesign(db,"form",edit.name,definition(control,false),std::nullopt);
+    {
+        const auto opened=loadNativeStoredForm(db,edit.name);assert(opened);
+        AccessFormPreview form(opened->name,opened->layout,opened->code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),pick=root->objectMember("ChosenCaption",{}).object;
+        auto* list=form.findChild<QListView*>("access-form-continuous");auto* combo=form.findChild<QComboBox*>("access-control-ChosenCaption");
+        assert(list&&list->isVisible()&&combo&&combo->isVisible()&&form.property("la_form_continuous_editable").toBool()&&pick->member("LimitToList",{}).truthy());
+        auto openPopup=[&] {
+            QStyleOptionComboBox option;option.initFrom(combo);option.rect=combo->rect();option.editable=true;
+            const auto arrow=combo->style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,combo);
+            assert(arrow.isValid());QTest::mouseClick(combo,Qt::LeftButton,Qt::NoModifier,arrow.center());QApplication::processEvents();
+            assert(combo->view()->isVisible());
+        };
+        auto select=[&](int row){clickContinuousComboChoice(combo,row);};
+        openPopup();select(2);
+        assert(form.hasUnsavedChanges()&&pick->member("Value",{}).kind==VbaValue::Kind::Text&&pick->member("Value",{}).asText().empty()&&combo->currentText()=="Empty key");
+        root->member("Undo",{});QApplication::processEvents();assert(pick->member("Value",{}).asText()=="A"&&!form.hasUnsavedChanges());
+        openPopup();select(1);assert(form.hasUnsavedChanges()&&pick->member("Value",{}).asText()=="B"&&combo->currentText()=="Beta");
+        root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();assert(!form.hasUnsavedChanges());
+        openPopup();select(2);root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();
+        assert(q.exec("SELECT choice,typeof(choice),note FROM native_continuous_value_rows ORDER BY id")&&q.next()&&!q.value(0).isNull()&&q.value(0).toString().isEmpty()&&q.value(1).toString()=="text"&&q.value(2).toString()=="kept"&&q.next()&&q.value(0).toString()=="B"&&q.next()&&q.value(0).isNull()&&q.next()&&!q.value(0).isNull()&&q.value(0).toString().isEmpty()&&!q.next());q.finish();
+        assert(form.close());
+    }
+    auto duplicate=control;duplicate.insert("row_source","A;Alpha;a;Ambiguous");
+    int error=0;try{(void)nativeStoredForm("Bad Value List",definition(duplicate,false),db);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name IN ('Value List browse','Value List edit')"));
+    assert(q.exec("DROP TABLE native_continuous_value_rows"));q.finish();
 }
 
 void testNativeBoundPrefixes(QSqlDatabase db) {
@@ -1365,6 +1443,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeBoundPrefixes(db);
     testReadOnlyContinuousLookup(db);
     testEditableContinuousLookup(db);
+    testContinuousValueList(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

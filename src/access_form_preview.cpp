@@ -26,7 +26,7 @@
 #include "native_report_metadata.hpp"
 #include "native_report_imported_page_layout.hpp"
 #include "native_report_control_geometry.hpp"
-#include "native_report_combo_lookup.hpp"
+#include "native_continuous_combo_lookup.hpp"
 #include "native_report_embedded_raster.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_report_aggregate.hpp"
@@ -1039,7 +1039,7 @@ linaccess::NativeReportLookup continuousComboProof(QSqlDatabase db,const linacce
         const QVector<QVariantList>& rows) {
     QVector<QString> types;for(int i=0;i<dataColumns.size();++i)
         types.append(dataTypes.value(dataColumns[i].toCaseFolded(),columnTypes.value(i)));
-    return linaccess::nativeReportComboLookup(db,control,dataColumns,types,rows);
+    return linaccess::nativeContinuousComboLookup(db,control,dataColumns,types,rows);
 }
 std::optional<QHash<QString,QString>> continuousComboCaptions(const QComboBox& combo,const linaccess::NativeReportLookup& proof) {
     if(!combo.property("la_rows_loaded").toBool()||combo.property("la_rows_error").toInt()||combo.count()>10000)return {};
@@ -1054,12 +1054,6 @@ std::optional<QHash<QString,QString>> continuousComboCaptions(const QComboBox& c
     }
     if(result.size()!=proof.captions.size())return {};
     return result;
-}
-bool continuousEditableComboShape(const linaccess::AccessVisualControl& control,const QString& type) {
-    const auto source=control.rowSourceType.trimmed();
-    return control.type=="ComboBox"&&source.compare("Table/Query",Qt::CaseInsensitive)==0&&
-        control.boundColumn==1&&control.columnCount>=1&&control.columnCount<=3&&!control.columnHeads&&control.limitToList&&
-        (type=="INTEGER2"||type=="INTEGER4"||type=="TEXT"||type.startsWith("VARCHAR(")||type.startsWith("CHAR("));
 }
 std::optional<ContinuousFormPresentation> continuousFormPresentation(
         const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,const QMap<QString,QString>& dataTypes,
@@ -1143,7 +1137,7 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
             std::optional<QHash<QString,QString>> lookupCaptions;
             bool lookupNumeric=false;
             if(control.type=="ComboBox") {
-                if(!database.isOpen()||(result.editable&&!continuousEditableComboShape(control,type.toUpper())))return {};
+                if(!database.isOpen()||(result.editable&&!linaccess::nativeEditableContinuousComboShape(control,type.toUpper())))return {};
                 const auto* combo=qobject_cast<const QComboBox*>(widget);if(!combo)return {};
                 const auto proof=continuousComboProof(database,control,dataColumns,dataTypes,columnTypes,rows);
                 if(proof.recordColumn!=field)return {};
@@ -4621,7 +4615,7 @@ void AccessFormPreview::refreshContinuousForm() {
                 try {
                     if(continuousFormEditableCurrent()) {
                         const int field=columnIndex(control.controlSource,dataColumns_);
-                        if(field<0||!continuousEditableComboShape(control,dataTypes_.value(dataColumns_[field].toCaseFolded(),dataColumnTypes_.value(field)).toUpper()))
+                        if(field<0||!linaccess::nativeEditableContinuousComboShape(control,dataTypes_.value(dataColumns_[field].toCaseFolded(),dataColumnTypes_.value(field)).toUpper()))
                             {fallback();return;}
                     }
                     (void)continuousComboProof(db_,control,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);
