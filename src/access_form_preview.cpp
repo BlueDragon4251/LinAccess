@@ -697,7 +697,7 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
         if(!hidden&&(!c.enabled||!c.inputMask.isEmpty()||c.textAlign==4||width==-2||
                      (type.isEmpty()&&(!c.locked||c.format.isEmpty())))) return {};
         bool editable=false;
-        if(editableExisting) {
+        if(editableExisting&&(layout.allowEdits||layout.allowAdditions)) {
             if(!c.onChange.isEmpty())return {};
             const bool protectedField=generatedFields.contains(dataColumns[field].toCaseFolded());
             // No silent lock of a normally writable column: unsupported
@@ -2569,6 +2569,13 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             grid->setSortingEnabled(false);grid->horizontalHeader()->setSectionsMovable(false);
             grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
             grid->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+            grid->verticalHeader()->setSectionsClickable(true);
+            // Capture row-selector clicks before Qt's default row selection.
+            // The form, not the table widget, owns the active record.
+            grid->viewport()->setObjectName("access-form-datasheet-viewport");
+            grid->verticalHeader()->viewport()->setObjectName("access-form-datasheet-row-selector");
+            grid->installEventFilter(this);grid->viewport()->installEventFilter(this);
+            grid->verticalHeader()->viewport()->installEventFilter(this);
             grid->hide();body->addWidget(grid,1);
             connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this,datasheetModel](const QModelIndex& current,const QModelIndex&) {
                 if(!property("la_form_datasheet_active").toBool()||!current.isValid()||loading_||navigating_||closed_||openCancelled_)return;
@@ -3888,7 +3895,13 @@ void AccessFormPreview::syncFormDatasheetSelection() {
     }
     const auto column=qBound(0,grid->currentIndex().column(),grid->model()->columnCount()-1);
     const auto index=grid->model()->index(row,column);
-    if(grid->currentIndex()!=index)grid->setCurrentIndex(index);
+    if(recordSelected_&&currentRecordIndex_>0) {
+        grid->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+        grid->viewport()->update();
+    } else if(grid->selectionModel()->selectedIndexes().size()>1) {
+        grid->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect);
+        grid->viewport()->update();
+    } else if(grid->currentIndex()!=index)grid->setCurrentIndex(index);
 }
 void AccessFormPreview::refreshFormDatasheet() {
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
@@ -3905,8 +3918,8 @@ void AccessFormPreview::refreshFormDatasheet() {
     if(!dataSourceAvailable_||formRecordsetEditor_){fallback();return;}
     const bool newSelected=currentRecordIndex_==0&&layout_.allowAdditions;
     const bool editableTable=directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&!dataTruncated_&&
-        layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions)&&!layout_.allowDeletions&&
-        (newSelected||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()))&&rowIds_.size()==recordRows_.size()&&
+        layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)&&
+        (newSelected||(currentRecordIndex_==0&&recordRows_.isEmpty())||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()))&&rowIds_.size()==recordRows_.size()&&
         !formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty();
     const bool draftPending=dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty();
     if((!editableTable&&draftPending)||(editableTable&&!newSelected&&!layout_.allowEdits&&draftPending)){fallback();return;}
@@ -7160,6 +7173,60 @@ void AccessFormPreview::keyReleaseEvent(QKeyEvent* event) {
     if (!ownsKeyboardFocus() && dispatchKeyboardEvent(this,event)) event->accept(); else QDialog::keyReleaseEvent(event);
 }
 bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
+    const auto surface=watched->objectName();
+    if(surface=="access-form-datasheet"||surface=="access-form-datasheet-viewport"||surface=="access-form-datasheet-row-selector") {
+        auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        if(!grid||(watched!=grid&&watched!=grid->viewport()&&watched!=grid->verticalHeader()->viewport()))return QDialog::eventFilter(watched,event);
+        // Grid focus isn't a bound control GotFocus. Handle only the
+        // record-selector/record command path here; the delegate retains
+        // its ordinary cell editing and keyboard behavior.
+        if(property("la_form_datasheet_active").toBool()) {
+            if(watched==grid->verticalHeader()->viewport()&&event->type()==QEvent::MouseButtonPress) {
+                const auto* mouse=static_cast<QMouseEvent*>(event);
+                if(mouse->button()==Qt::LeftButton) {
+                    const int row=grid->verticalHeader()->logicalIndexAt(mouse->position().toPoint());
+                    auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
+                    if(model&&row>=0&&row<model->rowCount()) {
+                        ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                        clearRecordSelection();
+                        try {
+                            if(model->isNewRow(row))selectRecord(0);
+                            else {
+                                const auto identity=directTable_?rowIds_.value(row):QVariant{};
+                                selectRecord(row+1);
+                                // A dirty row can refuse navigation; never
+                                // mark the wrong record after a failed save.
+                                const bool same=directTable_ ? currentRecordIndex_>0&&!identity.isNull()&&rowIds_.value(currentRecordIndex_-1)==identity : currentRecordIndex_==row+1;
+                                if(!same) {syncFormDatasheetSelection();event->accept();return true;}
+                                selectCurrentRecordForCommand();
+                            }
+                        }catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Datensatz nicht markiert ("+QString::number(error.number)+").");}
+                        catch(const std::exception&){if(status_)status_->setText("Datensatz nicht markiert.");}
+                        syncFormDatasheetSelection();
+                        if(!closed_&&!openCancelled_)grid->setFocus(Qt::OtherFocusReason);
+                    }
+                    event->accept();return true;
+                }
+            }
+            if(watched==grid->viewport()&&event->type()==QEvent::MouseButtonPress)clearRecordSelection();
+            if(watched==grid&&event->type()==QEvent::KeyPress) {
+                auto* key=static_cast<QKeyEvent*>(event);
+                const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+                const bool recordShortcut=(key->key()==Qt::Key_Minus&&modifiers==Qt::ControlModifier)||
+                    (key->key()==Qt::Key_Plus&&(modifiers==Qt::ControlModifier||modifiers==(Qt::ControlModifier|Qt::ShiftModifier)))||
+                    (key->key()==Qt::Key_Equal&&modifiers==(Qt::ControlModifier|Qt::ShiftModifier));
+                if(recordShortcut||(recordSelected_&&((key->key()==Qt::Key_Delete&&modifiers==Qt::NoModifier)||
+                   (key->key()==Qt::Key_C&&modifiers==Qt::ControlModifier)))) {
+                    (void)handleDocumentKey(key);event->accept();return true;
+                }
+                if(recordSelected_&&key->key()==Qt::Key_Escape&&modifiers==Qt::NoModifier) {
+                    clearRecordSelection();event->accept();return true;
+                }
+                if(recordSelected_&&key->key()!=Qt::Key_Control&&key->key()!=Qt::Key_Shift&&key->key()!=Qt::Key_Alt)clearRecordSelection();
+            }
+        }
+        return QDialog::eventFilter(watched,event);
+    }
     if (auto* document=dynamic_cast<AccessFormPreview*>(watched); document && document!=this
         && (event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease)) return QDialog::eventFilter(watched,event);
     // The canvas is filtered exclusively for its blank-area action.

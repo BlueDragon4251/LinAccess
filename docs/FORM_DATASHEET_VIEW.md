@@ -235,8 +235,8 @@ and additions/deletions disabled. Plain visible bound text boxes can be
 edited; explicitly locked controls and generated fields remain read-only.
 Unsupported writable field types, input masks, formats, complex controls
 or policies retain the established Form View rather than silently
-presenting an incomplete edit capability. The full Access datasheet
-deletion, focus and control-event model is still open; the bounded new-record lane is described below.
+presenting an incomplete edit capability. The full Access datasheet focus and control-event model is still open;
+the bounded new-record and deletion lanes are described below.
 
 The native cell editor sends its committed text through the existing
 bound-control draft, dirty and validation paths. The current record's
@@ -275,9 +275,40 @@ checks unchanged storage before saving, the generated key and default
 field, failed/undone insertion, selection without insertion, additions
 with existing records locked and a completely empty source. Exact visual
 record-selector and simultaneous blank-row timing, general new-field
-editors, deletion and imported writable query forms remain outside this
-lane.
+editors and imported writable query forms remain outside this lane.
+The bounded record selection and deletion lane is described below.
 
 Access 2003 references: [NewRecord](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa172942(v=office.11)),
 [DefaultValue](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195837(v=office.11)),
 [AllowAdditions](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223265(v=office.11)).
+
+## Record selector, copy and deletion
+
+The bounded native table lane also supports record selection and deletion
+through the datasheet's vertical record selector. A persisted row click
+first uses the existing form's navigation and save logic and checks its
+actual identity. A failed dirty-row save must not select a different
+record. The real form record selection is shown across the row; clicking a
+cell or pressing Escape clears it. The virtual new-record `*` row is not
+a deletable persisted record.
+
+Delete on a selected row, the existing Ctrl+- record shortcut, and
+Ctrl+C on a selected row dispatch the same native form record commands
+used by Form View. Ctrl++ likewise uses the existing New Record command.
+There is no independent grid SQL deletion or clipboard implementation.
+The existing transaction, source identity, foreign-key checks and native
+confirmation with default No are retained; declining confirmation restores
+the record. A failed validation or reference constraint leaves the
+original row present. If additions are disabled, deleting the last row
+leaves a genuine empty datasheet.
+
+The Access 2003 [AllowDeletions](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223285(v=office.11))
+and [AllowEdits](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223291(v=office.11))
+properties govern deletion: the latter specifically disables Delete Record
+when False. Both must permit deletion. Merely enabling AllowDeletions on
+an existing read-only form does not enable edits or deletion. The test
+covers selection, existing typed record copy, FK refusal, cancel/accept,
+both policy refusals, ordinary cells and the new-record row not becoming
+record selections, blocked dirty navigation and the empty result.
+Multi-record selection, arbitrary event/focus and editor shortcut parity,
+and imported writable query forms remain outside this bounded lane.

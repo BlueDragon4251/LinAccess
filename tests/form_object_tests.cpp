@@ -8,9 +8,11 @@
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
 #include "access_format.hpp"
+#include "native_access_warnings.hpp"
 #include <QLineEdit>
 #include <QScrollArea>
 #include <QClipboard>
+#include <QMimeData>
 #include <QTest>
 #include <QLabel>
 #include <QComboBox>
@@ -743,8 +745,13 @@ End
     // datasheet. The unsupported writable-grid lane must not prohibit the
     // existing native property transition or conceal an editable form.
     for(const auto* property:{"AllowEdits","AllowAdditions","AllowDeletions"}) {
-        root->assign(property,VbaValue::logical(true));
-        assert(root->member(property,{}).truthy()&&root->member("CurrentView",{}).asNumber()==1&&grid->isHidden()&&canvas->isVisible());
+        root->assign(property,VbaValue::logical(true));assert(root->member(property,{}).truthy());
+        if(QString::fromLatin1(property)=="AllowDeletions") {
+            // No cell editor is required when AllowEdits stays false;
+            // Access 2003 also disables Delete Record in this policy.
+            assert(root->member("CurrentView",{}).asNumber()==2&&grid->isVisible()&&canvas->isHidden());
+            assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable));
+        }else assert(root->member("CurrentView",{}).asNumber()==1&&grid->isHidden()&&canvas->isVisible());
         root->assign(property,VbaValue::logical(false));
         assert(!root->member(property,{}).truthy()&&root->member("CurrentView",{}).asNumber()==2&&grid->isVisible()&&canvas->isHidden());
     }
@@ -942,6 +949,74 @@ End
     assert(count()==0&&empty.hasUnsavedChanges());auto* emptySave=empty.findChild<QPushButton*>("access-save-record");assert(emptySave&&emptySave->isEnabled());QTest::mouseClick(emptySave,Qt::LeftButton);QApplication::processEvents();
     assert(count()==1&&!empty.hasUnsavedChanges()&&emptyGrid->model()->rowCount()==2&&!emptyRoot->member("NewRecord",{}).truthy());
     assert(q.exec("SELECT ID,Note,Other FROM AddRows")&&q.next()&&q.value(0).toLongLong()==4&&q.value(1).toString()=="empty"&&q.value(2).toString()=="other");q.finish();assert(empty.close());
+}
+
+void testNativeDeletableFormDatasheet() {
+    using namespace linaccess;
+    const bool previousWarnings=nativeWarningsEnabled();setNativeWarningsEnabled(true);
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-deletable-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("PRAGMA foreign_keys=ON"));
+    assert(q.exec("CREATE TABLE DeleteRows(ID INTEGER PRIMARY KEY AUTOINCREMENT,Note TEXT CHECK(length(Note)<=8))"));
+    assert(q.exec("CREATE TABLE DeleteRefs(Parent INTEGER REFERENCES DeleteRows(ID) ON DELETE RESTRICT)"));
+    assert(q.exec("INSERT INTO DeleteRows VALUES(1,'first'),(2,'second'),(3,'third')"));assert(q.exec("INSERT INTO DeleteRefs VALUES(2)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="DeleteRows"
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =2
+ColumnWidth =1800
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Native deletable datasheet",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    const auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->verticalHeader()->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+    auto* model=grid->model();assert(model->rowCount()==4&&model->columnCount()==2);
+    const auto count=[&]{assert(q.exec("SELECT count(*) FROM DeleteRows")&&q.next());const auto n=q.value(0).toInt();q.finish();return n;};
+    const auto select=[&](int row){auto* header=grid->verticalHeader();QTest::mouseClick(header->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(header->viewport()->width()/2,header->sectionViewportPosition(row)+header->sectionSize(row)/2));QApplication::processEvents();};
+    const auto rowSelected=[&](int row){const auto selected=grid->selectionModel()->selectedIndexes();return selected.size()==model->columnCount()&&std::all_of(selected.begin(),selected.end(),[&](const auto& cell){return cell.row()==row;});};
+    bool expectDialog=false,seen=false,unexpected=false;QMessageBox::StandardButton answer=QMessageBox::No;
+    QTimer responder;QObject::connect(&responder,&QTimer::timeout,&preview,[&]{auto* dialog=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());if(!dialog)return;if(dialog->objectName()!="access-delete-confirm"||!expectDialog)unexpected=true;seen=true;assert(dialog->defaultButton()==dialog->button(QMessageBox::No));dialog->button(expectDialog?answer:QMessageBox::No)->click();});responder.start(1);
+    const auto press=[&](bool confirmation=false,QMessageBox::StandardButton decision=QMessageBox::No){expectDialog=confirmation;answer=decision;seen=false;grid->setFocus();QTest::keyClick(grid,Qt::Key_Delete);QApplication::processEvents();assert(!unexpected&&seen==confirmation);expectDialog=false;};
+    select(1);assert(rowSelected(1)&&root->item("ID").asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);const auto* clipboard=QApplication::clipboard()->mimeData();
+    assert(clipboard&&clipboard->hasFormat("application/x-linaccess-record-v1")&&clipboard->text()=="ID\tNote\n2\tsecond"&&count()==3);
+    press();assert(count()==3&&root->item("ID").asNumber()==2&&rowSelected(1)); // FK restriction
+    select(0);assert(rowSelected(0)&&root->item("ID").asNumber()==1);press(true,QMessageBox::No);assert(count()==3&&model->rowCount()==4&&root->item("ID").asNumber()==1);
+    select(0);assert(rowSelected(0));press(true,QMessageBox::Yes);assert(count()==2&&model->rowCount()==3&&root->item("ID").asNumber()==2);
+    select(1);assert(rowSelected(1)&&root->item("ID").asNumber()==3);
+    root->assign("AllowDeletions",VbaValue::logical(false));select(1);press();assert(count()==2);
+    root->assign("AllowDeletions",VbaValue::logical(true));root->assign("AllowEdits",VbaValue::logical(false));select(1);press();assert(count()==2&&!(model->flags(model->index(1,1))&Qt::ItemIsEditable));
+    root->assign("AllowEdits",VbaValue::logical(true));select(1);assert(rowSelected(1));
+    // Selecting an ordinary cell clears the record selection; Escape
+    // cancels any cell editor triggered by typing and no row is removed.
+    QTest::mouseClick(grid->viewport(),Qt::LeftButton,Qt::NoModifier,grid->visualRect(model->index(1,1)).center());QApplication::processEvents();assert(!rowSelected(1));
+    QTest::keyClick(grid,Qt::Key_Delete);QApplication::processEvents();if(auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());editor&&grid->isAncestorOf(editor))QTest::keyClick(editor,Qt::Key_Escape);
+    assert(count()==2&&!unexpected);root->member("Undo",{});
+    grid->setFocus();QTest::keyClick(grid,Qt::Key_Plus,Qt::ControlModifier);QApplication::processEvents();
+    assert(root->member("NewRecord",{}).truthy()&&grid->currentIndex().row()==model->rowCount()-1&&count()==2);
+    select(model->rowCount()-1);assert(root->member("NewRecord",{}).truthy()&&!rowSelected(model->rowCount()-1));press();if(auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());editor&&grid->isAncestorOf(editor))QTest::keyClick(editor,Qt::Key_Escape);assert(count()==2&&!unexpected);root->member("Undo",{});
+    // Dirty invalid draft must block selecting a different row for delete.
+    grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();assert(root->item("ID").asNumber()==2);
+    assert(model->setData(model->index(0,1),QString("too-long!"),Qt::EditRole)&&preview.hasUnsavedChanges());
+    select(1);assert(root->item("ID").asNumber()==2&&preview.hasUnsavedChanges()&&!rowSelected(0)&&!rowSelected(1)&&count()==2);root->member("Undo",{});
+    // When additions are disabled, deleting the final persisted row
+    // leaves a real empty datasheet, not a substitute form layout.
+    assert(q.exec("DELETE FROM DeleteRefs"));q.finish();root->assign("AllowAdditions",VbaValue::logical(false));
+    grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();assert(root->item("ID").asNumber()==3&&!rowSelected(1));
+    expectDialog=true;answer=QMessageBox::Yes;seen=false;grid->setFocus();QTest::keyClick(grid,Qt::Key_Minus,Qt::ControlModifier);QApplication::processEvents();expectDialog=false;
+    assert(seen&&!unexpected&&count()==1&&model->rowCount()==1&&grid->isVisible());
+    select(0);press(true,QMessageBox::Yes);assert(count()==0&&model->rowCount()==0&&grid->isVisible()&&preview.hasDataSource()&&root->member("CurrentView",{}).asNumber()==2);
+    responder.stop();assert(preview.close());setNativeWarningsEnabled(previousWarnings);
 }
 
 void testNativeGroupedFormDatasheet() {
@@ -1582,6 +1657,7 @@ void testFormObjects() {
     testNativeReadOnlyComputedDatasheet();
     testNativeEditableFormDatasheet();
     testNativeAddableFormDatasheet();
+    testNativeDeletableFormDatasheet();
     testNativeGroupedFormDatasheet();
     testNativeLongAggregateFormDatasheet();
     testNativeSavedWindowSize();
