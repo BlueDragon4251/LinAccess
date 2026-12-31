@@ -1181,3 +1181,27 @@ and accept with an existing uncommitted draft, independent SQL checks
 inside and after the modal, ordinary editor Escape and Enter, subsequent
 record save, and rejection of an intervening record change. No separate
 record writer or additional confirmation dialog is introduced.
+
+
+### F2 navigation and editing in actual native form datasheet cells
+
+The mirrored [Access 2003 keyboard reference](https://documentation.help/MS-Office-Access-2003/AccessKeyboardShortcuts.htm)
+describes F2 as toggling navigation and edit mode. The former native
+form sheet opened the generic Qt editor with all text selected; a second
+F2 did not leave the editor. For editable native delegate text/typed
+fields, F2 now opens the real cell editor with an insertion point and
+closes it on a second F2 through the normal cell validation path. The
+current record and field remain selected when editing succeeds.
+The cell change is a bound form draft, not an immediate physical
+record save. Protected fields do not open editable controls.
+
+Rejected typed input must retain the actual visible cell editor, rather
+than shifting focus to the hidden Form View control. A repeated F2 on
+the same invalid pending raw value still calls normal validation; text
+equality is not treated as successful acceptance. Once the value is
+corrected, F2 returns to the same grid cell, and ordinary record save
+persists the accepted fields. Tests cover a text append with the actual
+caret, repeated invalid numeric input, corrected numeric input, an
+AutoNumber field and independent physical records before and after the
+actual save. Exact Windows caret positions, general field-cancel and
+reentrant event behavior remain open.

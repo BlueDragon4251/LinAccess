@@ -334,15 +334,44 @@ public:
         // normally validates the cell on a later edit commit, not Zoom.
         line->setText(result->text);line->setModified(true);return true;
     }
+    bool finishCellEditor(QLineEdit* editor,QTableView* grid) {
+        if(!editor||!grid||!grid->isVisible()||!editor->isVisible()||!editor->isEnabled()||editor->isReadOnly()||
+           !grid->viewport()->isAncestorOf(editor)||editor->property("la_form_datasheet_zoom_open").toBool()||
+           editor->property("la_form_datasheet_f2_commit").toBool())return false;
+        auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
+        const auto target=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+        if(!model||!target.isValid()||target.model()!=model||target!=grid->currentIndex()||
+           !(model->flags(target)&Qt::ItemIsEditable))return false;
+        const QPointer<QLineEdit> line(editor);const QPointer<QTableView> sheet(grid);
+        const auto previous=editor->property("la_form_datasheet_f2_commit");
+        editor->setProperty("la_form_datasheet_f2_commit",true);
+        const auto committing=qScopeGuard([line,previous]{if(line)line->setProperty("la_form_datasheet_f2_commit",previous);});
+        // F2 leaves the same field's edit mode through the same actual
+        // typed cell-validation path as ordinary delegate editing.
+        if(!model->setData(target,editor->text(),Qt::EditRole)) {
+            if(line&&sheet&&line->isVisible()&&target.isValid()&&sheet->currentIndex()==target)line->setFocus(Qt::OtherFocusReason);
+            return true;
+        }
+        if(!sheet||!target.isValid()||sheet->currentIndex()!=target)return true;
+        if(line)emit closeEditor(line,QAbstractItemDelegate::NoHint);
+        if(sheet&&target.isValid()&&sheet->currentIndex()==target)sheet->setFocus(Qt::OtherFocusReason);
+        return true;
+    }
     std::function<bool(QKeyEvent*)> zoomRequested;
     bool eventFilter(QObject* watched,QEvent* event) override {
         auto* line=qobject_cast<QLineEdit*>(watched);
-        if(line&&line->property("la_form_datasheet_zoom_open").toBool()&&event->type()==QEvent::FocusOut)
-            return false; // Do not let the generic delegate commit on our modal focus change.
+        if(line&&(line->property("la_form_datasheet_zoom_open").toBool()||line->property("la_form_datasheet_f2_commit").toBool())&&event->type()==QEvent::FocusOut)
+            return false; // The scoped modal or explicit F2 path owns this edit validation.
         if(line&&event->type()==QEvent::KeyPress) {
             auto* key=static_cast<QKeyEvent*>(event);
             if(key->key()==Qt::Key_F2&&(key->modifiers()&~Qt::KeypadModifier)==Qt::ShiftModifier&&zoomRequested)
                 if(zoomRequested(key))return true; // use ordinary form command/error handling
+            if(key->key()==Qt::Key_F2&&(key->modifiers()&~Qt::KeypadModifier)==Qt::NoModifier)
+                for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())
+                    if(auto* grid=qobject_cast<QTableView*>(parent)) {
+                        if(finishCellEditor(line,grid))return true;
+                        break;
+                    }
         }
         return QStyledItemDelegate::eventFilter(watched,event);
     }
@@ -4847,7 +4876,16 @@ void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
         // Formatted numeric and Date editors retain canonical raw
         // input separately from the localized presentation.
         const auto raw=(date||numeric)&&!bufferedTextControls_.contains(column.name)&&formattedControlValues_.contains(column.name.toCaseFolded())?line->property("la_format_raw_text").toString():line->text();
-        if(raw==text)return true; // Untouched blank Null/date-time is not silently rewritten.
+        if(raw==text) {
+            // Untouched blank Null/date-time is not silently rewritten.
+            // A previously refused typed draft still needs its ordinary
+            // validation; equality with the buffered text is not acceptance.
+            if(pendingControls_.contains(column.name)) {
+                if(!commitControl(column.name)){refreshFormDatasheet();return false;}
+                updateDirtyFromRecord();refreshFormDatasheet();
+            }
+            return true;
+        }
         try {
             ensureWritableControl(column.name.toStdString());
             rememberControlEdit(line);if(!editOriginals_.contains(column.name))return false;
@@ -6516,18 +6554,31 @@ bool AccessFormPreview::commitControl(const QString& name) {
         if (control.name.compare(name,Qt::CaseInsensitive) != 0) continue;
         QScopedValueRollback<QString> updating(updatingControl_,control.name);
         if(auto* line=qobject_cast<QLineEdit*>(controls_.value(control.name.toCaseFolded()).data())) {
+            const auto focusInvalidText=[&]{
+                if(property("la_form_datasheet_active").toBool()) {
+                    auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+                    if(grid&&grid->isVisible()&&grid->currentIndex().isValid()&&grid->model()->headerData(grid->currentIndex().column(),Qt::Horizontal,Qt::UserRole).toString().compare(control.name,Qt::CaseInsensitive)==0) {
+                        for(auto* editor:grid->viewport()->findChildren<QLineEdit*>())
+                            if(editor->isVisible()&&editor->isEnabled()&&editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>()==grid->currentIndex()) {
+                                editor->setFocus(Qt::OtherFocusReason);return;
+                            }
+                        grid->setFocus(Qt::OtherFocusReason);return;
+                    }
+                }
+                line->setFocus();
+            };
             const int digits=line->property("la_required_digit_count").toInt();
             const int capacity=line->property("la_digit_mask_capacity").toInt();
             if(digits&&line->property("la_digit_mask_user_edit").toBool()&&!linaccess::nativeRequiredDigitMaskComplete(line->text(),digits,capacity)) {
                 if(status_)status_->setText(digits==capacity?QString("Eingabemaske: %1 Ziffern erforderlich.").arg(digits):
                     QString("Eingabemaske: %1 bis %2 Ziffern erforderlich.").arg(digits).arg(capacity));
-                line->setFocus();return false;
+                focusInvalidText();return false;
             }
             if(bufferedTextControls_.contains(name))try {
                 (void)manualTypedFormDraft(line,control.inputMask);
             }catch(const linaccess::VbaRuntimeError& error) {
                 if(status_)status_->setText(QString::fromUtf8(error.what()));
-                line->setFocus();return false;
+                focusInvalidText();return false;
             }
         }
         // Reject unlisted user input before BeforeUpdate/AfterUpdate. Native
@@ -9108,6 +9159,20 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
                 if(key->key()==Qt::Key_F2&&modifiers==Qt::ShiftModifier) {
                     if(handleDocumentKey(key)){key->accept();return true;}
+                }
+                if(key->key()==Qt::Key_F2&&modifiers==Qt::NoModifier&&!recordSelected_&&
+                   property("la_form_datasheet_active").toBool()&&!formDatasheetHasTransientEditor(*grid)) {
+                    const QPersistentModelIndex target(grid->currentIndex());
+                    if(target.isValid()&&(target.flags()&Qt::ItemIsEditable)&&target.row()==(currentRecordIndex_==0?recordRows_.size():currentRecordIndex_-1)) {
+                        grid->edit(target);
+                        for(auto* line:grid->viewport()->findChildren<QLineEdit*>())
+                            if(line->isVisible()&&line->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>()==target) {
+                                // Enter Edit mode with an insertion point, not
+                                // the entire field automatically selected.
+                                line->setCursorPosition(line->text().size());
+                                key->accept();return true;
+                            }
+                    }
                 }
                 const bool openLookup=(key->key()==Qt::Key_F4&&modifiers==Qt::NoModifier)||(key->key()==Qt::Key_Down&&modifiers==Qt::AltModifier);
                 const bool refreshLookup=key->key()==Qt::Key_F9&&modifiers==Qt::NoModifier;
