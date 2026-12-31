@@ -1326,3 +1326,26 @@ record commands, and reopen table/query projections with unrelated
 physical fields and neighboring records unchanged. Existing source
 text is never globally converted. Other Enter-key behavior, control
 masks and full Access 11.0 event timing remain open.
+
+
+### Imported EnterKeyBehavior and live TextBox property
+
+Access 2003 defines this read/write Boolean for form text boxes. The
+source importer now retains the inherited control style and explicit
+instance setting independently; the live form TextBox exposes
+EnterKeyBehavior to VBA. When true, ordinary Enter in a proven plain
+editable bound text control uses the established CRLF insertion path
+in normal Form View and in the active native datasheet cell editor.
+Changing it at runtime takes effect on the actual field; false keeps
+the prior native Enter navigation path. Ctrl+Enter remains independent.
+
+Tests cover inherited true and explicit false, live property changes,
+normal form and active datasheet editing, Escape and ordinary save with
+independent physical row checks. Exact original Access 11.0 handoff
+metadata tests hash-check every form source and verify two enabled
+TextBoxes in Kassa's `ufrm_tblSF_GF`, and four in the Keks nutrient and
+recipe forms. The missing nutrient source is not reconstructed. These
+are original property declarations, not a claim that the original
+forms' complete event or save behavior is proven. Authoring the property
+through the native designer, masked/unbound cases and global Move
+after Enter options remain separate work.

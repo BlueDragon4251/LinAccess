@@ -684,6 +684,12 @@ public:
                     return linaccess::VbaValue::logical(definition.tripleState);
             throw linaccess::VbaRuntimeError(438,"Standalone checkbox required");
         }
+        if(key=="enterkeybehavior") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"EnterKeyBehavior takes no arguments");
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||!qobject_cast<QLineEdit*>(widget))throw linaccess::VbaRuntimeError(438,"Form TextBox required");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.type=="TextBox")return linaccess::VbaValue::logical(definition.enterKeyBehavior);
+            throw linaccess::VbaRuntimeError(438,"Form TextBox required");
+        }
         if(key=="autotab") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"AutoTab takes no arguments");
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||!qobject_cast<QLineEdit*>(widget))throw linaccess::VbaRuntimeError(3251,"AutoTab adapter requires a form TextBox");
@@ -1391,6 +1397,14 @@ public:
                     return;
                 }
             throw linaccess::VbaRuntimeError(438,"Standalone checkbox required");
+        }
+        if(key=="enterkeybehavior") {
+            if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||!qobject_cast<QLineEdit*>(widget))throw linaccess::VbaRuntimeError(438,"Form TextBox required");
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null EnterKeyBehavior");
+            const auto enabled=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
+            for(auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0&&definition.type=="TextBox") {definition.enterKeyBehavior=enabled;return;}
+            throw linaccess::VbaRuntimeError(438,"Form TextBox required");
         }
         if(key=="autotab") {
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||!qobject_cast<QLineEdit*>(widget))throw linaccess::VbaRuntimeError(3251,"AutoTab adapter requires a form TextBox");

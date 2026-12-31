@@ -43,6 +43,7 @@ struct AccessVisualControl {
     QString validationText;
     QString inputMask;
     bool autoTab{};
+    bool enterKeyBehavior{};
     bool tripleState{};
     QString format;
     int decimalPlaces{255};

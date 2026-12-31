@@ -379,14 +379,16 @@ public:
         return true;
     }
     std::function<bool(QKeyEvent*)> documentKeyRequested;
+    std::function<bool(const QPersistentModelIndex&)> newlineOnEnter;
     bool eventFilter(QObject* watched,QEvent* event) override {
         auto* line=qobject_cast<QLineEdit*>(watched);
         if(line&&(line->property("la_form_datasheet_zoom_open").toBool()||line->property("la_form_datasheet_f2_commit").toBool())&&event->type()==QEvent::FocusOut)
             return false; // The scoped modal or explicit F2 path owns this edit validation.
         if(line&&event->type()==QEvent::KeyPress) {
             auto* key=static_cast<QKeyEvent*>(event);
+            const auto keyModifiers=key->modifiers()&~Qt::KeypadModifier;
             if((key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&
-               (key->modifiers()&~Qt::KeypadModifier)==Qt::ControlModifier) {
+               (keyModifiers==Qt::ControlModifier||(keyModifiers==Qt::NoModifier&&newlineOnEnter&&newlineOnEnter(line->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>())))) {
                 for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())
                     if(auto* grid=qobject_cast<QTableView*>(parent)) {
                         auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
@@ -4917,6 +4919,14 @@ void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
     auto* datasheetModel=new FormDatasheetModel(grid);grid->setModel(datasheetModel);
     auto* datasheetDelegate=new FormDatasheetDelegate(grid);
     datasheetDelegate->documentKeyRequested=[this](QKeyEvent* event){return handleDocumentKey(event);};
+    datasheetDelegate->newlineOnEnter=[this,grid,datasheetModel](const QPersistentModelIndex& cell){
+        if(!property("la_form_datasheet_active").toBool()||closed_||closing_||openCancelled_||loading_||navigating_||
+           grid->model()!=datasheetModel||!cell.isValid()||cell.model()!=datasheetModel||cell!=grid->currentIndex()||
+           (datasheetModel->isNewRow(cell.row())?0:cell.row()+1)!=currentRecordIndex_)return false;
+        const auto name=datasheetModel->columnNames().value(cell.column());
+        for(const auto& control:layout_.controls)if(control.type=="TextBox"&&control.name==name)return control.enterKeyBehavior;
+        return false;
+    };
     datasheetDelegate->undoPendingField=[this,grid,datasheetModel](const QPersistentModelIndex& target)->int {
         if(!property("la_form_datasheet_active").toBool()||closed_||closing_||openCancelled_||loading_||navigating_||
            grid->model()!=datasheetModel||target!=grid->currentIndex()||!target.isValid()||target.model()!=datasheetModel||
@@ -8765,7 +8775,13 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
             (void)dispatchPreviewDocumentCommand(*this,"runcommand",{linaccess::VbaValue::numeric(223)}); return true;
         }
         if(event->key()==Qt::Key_F2 && modifiers==Qt::ShiftModifier) return zoomFocusedText();
-        if((event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter)&&modifiers==Qt::ControlModifier) {
+        const bool normalNewline=[&]{
+            if(modifiers!=Qt::NoModifier||(event->key()!=Qt::Key_Return&&event->key()!=Qt::Key_Enter))return false;
+            auto* line=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+            for(const auto& control:layout_.controls)if(line&&control.type=="TextBox"&&controls_.value(control.name.toCaseFolded())==line)return control.enterKeyBehavior;
+            return false;
+        }();
+        if((event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter)&&(modifiers==Qt::ControlModifier||normalNewline)) {
             ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
             auto* line=qobject_cast<QLineEdit*>(QApplication::focusWidget());
             const linaccess::AccessVisualControl* selected=nullptr;

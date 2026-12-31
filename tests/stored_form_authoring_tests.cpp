@@ -1135,6 +1135,63 @@ void testNativeFormDatasheetNewlineKey(QSqlDatabase db) {
     assert(q.exec("DELETE FROM main._la_objects WHERE kind='form' AND name='Native refresh keys datasheet'"));assert(q.exec("DROP TABLE native_sheet_refresh_rows"));q.finish();
 }
 
+void testNativeEnterKeyBehavior(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_enter_behavior_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Other TEXT)"));assert(q.exec("INSERT INTO native_enter_behavior_rows VALUES(1,'first','one'),(2,'second','two')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_enter_behavior_rows"
+DefaultView =0
+Begin TextBox
+EnterKeyBehavior = NotDefault
+End
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Width =3000
+Height =500
+TabIndex =0
+End
+Begin TextBox
+Name ="Other"
+ControlSource ="Other"
+Top =600
+Width =3000
+Height =500
+EnterKeyBehavior =0
+TabIndex =1
+End
+End
+End
+)FORM";
+    auto parsed=parseAccessFormLayout(QString::fromUtf8(source));assert(parsed.controls.size()==2&&parsed.controls[0].name=="Note"&&parsed.controls[0].enterKeyBehavior&&!parsed.controls[1].enterKeyBehavior);
+    const auto physical=[&](const QString& wanted){assert(q.exec("SELECT ID,Note,Other FROM native_enter_behavior_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()==wanted&&q.value(2).toString()=="one"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toString()=="two"&&!q.next());q.finish();};
+    {
+        AccessFormPreview form("Native Enter behavior form",source,{},db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),no=root->objectMember("Note",{}).object,other=root->objectMember("Other",{}).object;assert(no->member("EnterKeyBehavior",{}).truthy()&&!other->member("EnterKeyBehavior",{}).truthy());
+        auto* note=form.findChild<QLineEdit*>("access-control-Note");assert(note);note->setFocus();QApplication::processEvents();note->setCursorPosition(note->text().size());
+        QTest::keyClick(note,Qt::Key_Return);QApplication::processEvents();assert(note->hasFocus()&&note->text()=="first\r\n"&&form.hasUnsavedChanges());physical("first");
+        QTest::keyClick(note,Qt::Key_Escape);assert(note->text()=="first"&&!form.hasUnsavedChanges());physical("first");
+        no->assign("EnterKeyBehavior",VbaValue::logical(false));assert(!no->member("EnterKeyBehavior",{}).truthy());note->setFocus();QApplication::processEvents();QTest::keyClick(note,Qt::Key_Return);QApplication::processEvents();assert(note->text()=="first"&&!form.hasUnsavedChanges());physical("first");
+        no->assign("EnterKeyBehavior",VbaValue::logical(true));note->setFocus();QApplication::processEvents();note->setCursorPosition(note->text().size());QTest::keyClick(note,Qt::Key_Enter);QTest::keyClick(note,Qt::Key_Return,Qt::ShiftModifier);assert(!form.hasUnsavedChanges());physical("first\r\n");
+        assert(form.close());
+    }
+    {
+        QByteArray sheetSource=source;sheetSource.replace("DefaultView =0","DefaultView =2");sheetSource.replace("ControlSource =\"Note\"","ControlSource =\"Note\"\nColumnOrder =1\nColumnWidth =2400");sheetSource.replace("ControlSource =\"Other\"","ControlSource =\"Other\"\nColumnOrder =2\nColumnWidth =2400");
+        AccessFormPreview form("Native Enter behavior datasheet",sheetSource,{},db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form),no=root->objectMember("Note",{}).object;assert(no->member("EnterKeyBehavior",{}).truthy());
+        auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        int col=-1;for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()=="Note")col=i;assert(col>=0);
+        const auto open=[&]{grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,col));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));return editor;};
+        auto* editor=open();QTest::keyClick(editor,Qt::Key_Return);assert(editor->hasFocus()&&editor->text()=="first\r\n\r\n"&&!form.hasUnsavedChanges());physical("first\r\n");
+        QTest::keyClick(editor,Qt::Key_Escape);assert(!form.hasUnsavedChanges());physical("first\r\n");
+        no->assign("EnterKeyBehavior",VbaValue::logical(false));editor=open();QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical("first\r\n");
+        no->assign("EnterKeyBehavior",VbaValue::logical(true));editor=open();QTest::keyClick(editor,Qt::Key_Return);QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical("first\r\n\r\n");
+        assert(form.close());
+    }
+    assert(q.exec("DROP TABLE native_enter_behavior_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2346,6 +2403,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormDatasheetRepeatPrevious(db);
     testNativeFormDatasheetClockKeys(db);
     testNativeFormDatasheetNewlineKey(db);
+    testNativeEnterKeyBehavior(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

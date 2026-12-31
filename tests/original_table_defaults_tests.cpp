@@ -270,6 +270,27 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     }
 
     assert(root.value("access_version").toString().startsWith("11")&&root.value("format")=="linaccess-access11-inventory-v1"&&root.value("source_sha256").toString().toLatin1()==sha);
+    {
+        // Every original form is read from the exact selected Access 11
+        // handoff, with its independent manifest byte hash. A missing
+        // original nutrient table is not reconstructed by this metadata test.
+        QDir bridge(QFileInfo(mdb).dir().filePath("bridge"));QFile manifest(bridge.filePath("manifest.json"));assert(manifest.open(QIODevice::ReadOnly));
+        const auto info=QJsonDocument::fromJson(manifest.readAll()).object();
+        assert(info["access"].toObject()["version"].toString()=="11.0"&&info["source"].toObject()["sha256"].toString().toLatin1().toLower()==sha);
+        QMap<QString,QSet<QString>> expected,observed;
+        if(kassa)expected.insert("ufrm_tblSF_GF",{"EAN","Bezeichnung"});
+        else {expected.insert("2_frm_Nährwerte_Eingabe_Neu",{"Lebensmittel (100g)"});expected.insert("3_frm_Rezepte",{"Anleitung","Anmerkungen","Anleitung1"});}
+        int forms=0,controls=0;
+        for(const auto& item:info["objects"].toArray()) {
+            const auto entry=item.toObject();if(entry["kind"].toString()!="form")continue;
+            const QString name=entry["name"].toString();QFile file(bridge.filePath(entry["file"].toString()));assert(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();
+            assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==entry["sha256"].toString().toLatin1().toLower());
+            const auto layout=parseAccessFormLayout(decodeVbaSource(bytes));++forms;
+            for(const auto& control:layout.controls)if(control.enterKeyBehavior){assert(control.type=="TextBox"&&!control.controlSource.isEmpty());observed[name].insert(control.name);++controls;}
+        }
+        assert(forms==(kassa?47:4)&&controls==(kassa?2:4)&&observed==expected);
+        std::cout<<"Original EnterKeyBehavior: source="<<(kassa?"Kassa":"Keks")<<"; forms="<<forms<<"; enabled text controls="<<controls<<"\n";
+    }
     // Access11 inventory does not include InputMask. Independently read the
     // physical Jet4 field property on the exact same pinned MDB, without
     // claiming a Windows DAO reference for its Type/Inherited semantics.
