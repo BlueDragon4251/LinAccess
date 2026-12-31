@@ -144,6 +144,11 @@ std::optional<AccessSavedProjection> directSavedProjection(const QString& source
 AccessQueryPlan bindSavedProjection(QSqlDatabase db,const AccessSavedProjection& projection,const AccessQueryPlan& inner);
 // Explicitly bind one proven missing field of a nonparameterized original saved SELECT.
 AccessQueryPlan bindMissingSavedProjection(QSqlDatabase db,const AccessSavedProjection& projection,const AccessQueryPlan& inner,const QString& missingField);
+// Bounded original DISTINCTROW wrapper comparing its declared VALUE parameter
+// with one missing field from a direct saved projection.
+struct AccessMissingProjectionFilter {AccessSavedProjection projection;QString parameter,missing,alias;};
+std::optional<AccessMissingProjectionFilter> directMissingProjectionFilter(const QString& source);
+AccessQueryPlan bindMissingProjectionFilter(const AccessMissingProjectionFilter& filter,const AccessQueryPlan& boundProjection,const AccessQueryPlan& original);
 // Bind an already-known native recordset schema; no result-value type inference.
 AccessQueryPlan compileAccessFindCriteria(const QString& criteria,const QMap<QString,QString>& fieldTypes);
 // Resolves compiled action metadata against the live writable destination.

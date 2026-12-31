@@ -259,3 +259,32 @@ physical AnmeldeID, or prove Access 11 executed result types.
 The metadata-only tests still verify nine of twelve bindable parameter
 identities; the two additional exact native projection cases require
 their physical source and are tested separately.
+
+## Compound original missing-field equality filter
+
+The exact Access 2003 logout subform query with a declared VALUE parameter,
+a single `DISTINCTROW *` derived direct saved projection, and a single
+equality to its missing field now accepts both original parameters
+independently. The raw Jet tokens must match this narrow shape, and the
+same source/field/physical proof used by the one-layer missing projection
+must succeed. The generated bound inner SELECT is filtered by the
+original declared VALUE parameter, using an independent SQL binding.
+No implicit parameter is filled from the declared one; both must be
+explicitly assigned. The compiled single-source filter is read-only and
+does not synthesize a physical AnmeldeID or edit either saved query.
+
+The actual `~sq_cfrm_Arbeitszeiterfassung~sq_cufrm_qry_AbmeldeJournal`
+test compared all 65 physical logout records, including dates, when
+explicit synthetic Text parameters match. Supplying only either parameter
+refuses execution, different Text and Null combinations produce no
+matching rows, a previously opened cursor stays independent, and a
+same-name physical shadow invalidates the missing binding without
+changing the declared parameter. The original Access 11 pre-execution
+field remains Type 9, Size 101 and empty origin. Nonmatching compound
+token shapes are refused. This verifies the bounded native result,
+not an Access 11 execution receipt, automatic linked-form parameter
+resolution, every VALUE coercion or arbitrary DISTINCTROW semantics.
+The Kassa metadata-only test remains nine of twelve bindable parameter
+identities; all three formerly missing qualified parameter instances
+are now explicitly bindable when the specific verified physical source
+is present, with their actual native output comparisons separately tested.

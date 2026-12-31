@@ -2920,16 +2920,21 @@ public:
             auto executionPlan=plan_;auto executionValues=values_;
             if(!originalOverrideValues_.isEmpty()) {
                 const auto infos=parameterInfo();
-                if(infos.size()!=1||!infos.front().originalOverride||originalOverrideValues_.size()!=1||
-                   !originalOverrideValues_.contains(infos.front().name.toCaseFolded())||
-                   infos.front().bindingIdentity!=originalOverrideIdentity_)
+                QVector<QueryParameterInfo> overrides;
+                for(const auto& info:infos)if(info.originalOverride)overrides.append(info);
+                if(overrides.size()!=1||originalOverrideValues_.size()!=1||
+                   !originalOverrideValues_.contains(overrides.front().name.toCaseFolded())||
+                   overrides.front().bindingIdentity!=originalOverrideIdentity_)
                     throw VbaRuntimeError(3251,"DAO: Explicit original parameter evidence changed");
-                const auto overridePlan=originalParameterBindingPlan(infos.front().name);
+                const auto& original=overrides.front();
+                const auto overridePlan=infos.size()==1?originalParameterBindingPlan(original.name):originalCompoundBindingPlan(original.name);
                 if(!overridePlan||overridePlan->identity!=originalOverrideIdentity_)throw VbaRuntimeError(3251,"DAO: Original parameter binding unavailable");
                 executionPlan=overridePlan->projection?bindSavedProjection(db_,*overridePlan->projection,overridePlan->inner):overridePlan->inner;
                 readOnly |= overridePlan->readOnlyProjection;
-                executionValues.clear();
-                executionValues.insert(executionPlan.parameters.front().name.toCaseFolded(),originalOverrideValues_.value(infos.front().name.toCaseFolded()));
+                if(executionPlan.parameters.isEmpty()||executionPlan.parameters.size()!=infos.size())
+                    throw VbaRuntimeError(3251,"DAO: Explicit original parameter plan changed");
+                if(infos.size()==1)executionValues.clear();
+                executionValues.insert(executionPlan.parameters.front().name.toCaseFolded(),originalOverrideValues_.value(original.name.toCaseFolded()));
             }
             auto cursor=std::make_shared<Recordset>(db_,executionPlan.sql,mode==4,bindAccessQueryParameters(executionPlan,executionValues),executionPlan,mode,readOnly);
             cursor->retainQueryDefinition(source_);
@@ -3282,6 +3287,27 @@ private:
             return OriginalParameterBindingPlan{execution,{},bindingIdentity,true};
         }catch(const std::exception&){return {};}
     }
+    std::optional<OriginalParameterBindingPlan> originalCompoundBindingPlan(const QString& parameterName) const {
+        if(!importedIdentity_||owned_||planFailure_||plan_.daoQueryType!=0||plan_.parameters.size()!=1)return {};
+        const auto identity=importedQueryIdentity(db_,name_,source_);
+        if(!identity||identity->sourceHash!=importedIdentity_->sourceHash||identity->sqlHash!=importedIdentity_->sqlHash)return {};
+        const auto parameters=provenImportedQueryParameters(db_,name_,source_,*identity);
+        const auto fields=provenImportedQueryFields(db_,name_,source_,*identity);
+        const auto filter=directMissingProjectionFilter(source_);
+        if(!parameters||parameters->size()!=2||parameters->at(0).type!=10||parameters->at(1).type!=10||
+           parameters->at(0).name!=plan_.parameters.front().name||parameters->at(1).name!=parameterName||
+           !fields||!filter||filter->parameter!=parameters->at(0).name||fields->size()!=filter->projection.columns.size()||
+           filter->projection.relation.contains('.')||filter->projection.relation.startsWith("_la_",Qt::CaseInsensitive)||
+           filter->projection.relation.startsWith("sqlite_",Qt::CaseInsensitive)||
+           parameterName.compare("["+filter->projection.relation+"].["+filter->missing+"]",Qt::CaseInsensitive)!=0)return {};
+        try {
+            auto binding=originalSavedMissingProjectionPlan(filter->projection,*fields,*identity,parameterName);
+            if(!binding||binding->projection||!binding->readOnlyProjection)return {};
+            binding->inner=bindMissingProjectionFilter(*filter,binding->inner,plan_);
+            binding->identity+=":compound";
+            return binding;
+        }catch(const std::exception&){return {};}
+    }
     QVector<QueryParameterInfo> parameterInfo() const {
         QVector<QueryParameterInfo> compiled;
         for(const auto& parameter:plan_.parameters)compiled.append({parameter.name,compiledParameterType(parameter.type),true,false});
@@ -3312,7 +3338,17 @@ private:
                     if(match==original->end()||match->bindable){reconciled=false;break;}
                     match->bindable=true;
                 }
-                if(reconciled)return *original;
+                if(reconciled) {
+                    if(!owned_&&compiled.size()==1&&original->size()==2) {
+                        auto& candidate=original->back();
+                        if(!candidate.bindable&&candidate.type==10) {
+                            if(const auto binding=originalCompoundBindingPlan(candidate.name)) {
+                                candidate.bindable=true;candidate.originalOverride=true;candidate.bindingIdentity=binding->identity;
+                            }
+                        }
+                    }
+                    return *original;
+                }
                 // Unsupported/mismatching evidence must not displace a usable
                 // compiler binding or change its conversion contract.
             }

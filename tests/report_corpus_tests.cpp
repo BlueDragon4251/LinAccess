@@ -1594,6 +1594,91 @@ void verifyOriginalMissingSavedProjection(QSqlDatabase db) {
     assert(def->member("SQL",{}).asText()==source&&inner->member("SQL",{}).asText()==innerSource);
     std::cout<<"Original saved logout projection: explicit Text parameter, all "<<seen.size()<<" matching rows, dates and source predicate retained; stale shadow refused\n";
 }
+void verifyOriginalCompoundMissingProjection(QSqlDatabase db) {
+    using namespace linaccess;
+    auto database=makeDaoDatabase(db);
+    const auto name=VbaValue::string("~sq_cfrm_Arbeitszeiterfassung~sq_cufrm_qry_AbmeldeJournal");
+    auto def=database->member("QueryDefs",{name}).object;
+    const auto source=def->member("SQL",{}).asText();
+    const auto shape=directMissingProjectionFilter(QString::fromStdString(source));
+    assert(shape&&shape->parameter=="__AnmeldeID"&&shape->missing=="AnmeldeID"&&
+           shape->projection.relation=="qry_tblAbmeldeJournal"&&shape->projection.columns.size()==7);
+    auto changed=QString::fromStdString(source);changed.replace("DISTINCTROW","DISTINCT");
+    assert(!directMissingProjectionFilter(changed));
+    changed=QString::fromStdString(source);changed.replace("WHERE (","WHERE NOT (");
+    assert(!directMissingProjectionFilter(changed));
+    auto parameters=def->member("Parameters",{}).object;
+    assert(parameters->member("Count",{}).asNumber()==2);
+    auto explicitParam=parameters->item("__AnmeldeID").object;
+    auto missingParam=parameters->item("[qry_tblAbmeldeJournal].[AnmeldeID]").object;
+    assert(explicitParam->member("Type",{}).asNumber()==10&&missingParam->member("Type",{}).asNumber()==10);
+    auto field=def->member("Fields",{VbaValue::string("AnmeldeID")}).object;
+    const auto fieldSize=field->member("Size",{}).asNumber();
+    assert(fieldSize==101&&field->member("Type",{}).asNumber()==9&&field->member("SourceField",{}).asText().empty()&&
+           field->member("SourceTable",{}).asText().empty());
+    const auto refusal=[&](const std::shared_ptr<VbaObject>& query){
+        int error=0;try{(void)query->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+        return error;
+    };
+    const auto value=VbaValue::string("LA_Test 'Ö'");
+    explicitParam->assign("Value",value);
+    assert(refusal(def)==3061); // the independently missing field is not inferred
+    auto independentDatabase=makeDaoDatabase(db);
+    auto onlyMissing=independentDatabase->member("QueryDefs",{name}).object;
+    assert(onlyMissing!=def);
+    onlyMissing->member("Parameters",{VbaValue::string("[qry_tblAbmeldeJournal].[AnmeldeID]")}).object->assign("Value",value);
+    assert(refusal(onlyMissing)==3061);onlyMissing->member("Close",{});
+    missingParam->assign("Value",value);
+    QSqlQuery check(db);QMap<qlonglong,QVariantList> expected;
+    assert(check.exec("SELECT JournalID,PersonalNr,Bediener,Zeitpunkt,Zeit,Status FROM tblAnmeldeJournal WHERE Status='abgemeldet'"));
+    while(check.next()) {
+        QVariantList row;for(int i=0;i<6;++i)row.append(check.value(i));
+        const auto key=row.front().toLongLong();assert(!expected.contains(key));expected.insert(key,row);
+    }
+    assert(!check.lastError().isValid()&&expected.size()==65);check.finish();
+    const QStringList labels{"JournalID","AnmeldeID","PersonalNr","Bediener","Zeitpunkt","Zeit","Status"};
+    auto cursor=def->member("OpenRecordset",{VbaValue::integer(2)}).object;
+    assert(!cursor->member("Updatable",{}).truthy());
+    const auto fields=cursor->member("Fields",{}).object;
+    assert(fields->member("Count",{}).asNumber()==labels.size());
+    for(int i=0;i<labels.size();++i)
+        assert(fields->member("Item",{VbaValue::integer(i)}).object->member("Name",{}).asText()==labels[i].toStdString());
+    QSet<qlonglong> seen;
+    while(!cursor->member("EOF",{}).truthy()) {
+        const auto key=static_cast<qlonglong>(cursor->item("JournalID").asNumber());
+        assert(expected.contains(key)&&!seen.contains(key));seen.insert(key);
+        for(int i=0;i<labels.size();++i) {
+            const auto v=cursor->item(labels[i].toStdString());
+            if(i==1){assert(v.kind==VbaValue::Kind::Text&&v.asText()==value.asText());continue;}
+            const auto& ref=expected[key][i==0?0:i-1];
+            if(ref.isNull())assert(v.kind==VbaValue::Kind::Null);
+            else if(i==0||i==2)assert(v.asNumber()==ref.toDouble());
+            else if(i==4) {
+                const auto date=qtFieldValue(ref,"DATETIME");
+                assert(v.kind==date.kind&&v.kind==VbaValue::Kind::Date&&v.asNumber()==date.asNumber());
+            }else assert(v.asText()==ref.toString().toStdString());
+        }
+        cursor->member("MoveNext",{});
+    }
+    assert(seen.size()==expected.size());cursor->member("MoveFirst",{});
+    const auto empty=[&]{
+        auto other=def->member("OpenRecordset",{VbaValue::integer(4)}).object;
+        assert(other->member("EOF",{}).truthy());other->member("Close",{});
+    };
+    explicitParam->assign("Value",VbaValue::string("LA_no_match"));empty();
+    explicitParam->assign("Value",VbaValue{});empty();
+    missingParam->assign("Value",VbaValue{});empty();
+    assert(cursor->item("AnmeldeID").asText()==value.asText());
+    cursor->member("Close",{});
+    assert(def->member("SQL",{}).asText()==source&&field->member("Type",{}).asNumber()==9&&
+           field->member("Size",{}).asNumber()==fieldSize);
+    assert(check.exec("SAVEPOINT compound_missing_projection_shadow"));
+    assert(check.exec("CREATE TABLE main.[qry_tblAbmeldeJournal](JournalID INTEGER,AnmeldeID TEXT)"));
+    int stale=0;try{(void)missingParam->member("Value",{});}catch(const VbaRuntimeError& error){stale=error.number;}
+    assert(stale==3420&&refusal(def)==3251&&explicitParam->member("Value",{}).kind==VbaValue::Kind::Null);
+    assert(check.exec("ROLLBACK TO compound_missing_projection_shadow")&&check.exec("RELEASE compound_missing_projection_shadow"));
+    std::cout<<"Original compound logout projection: explicit VALUE and missing Text bound independently, all "<<seen.size()<<" matching rows, mismatch and Null produce no rows; stale shadow refused\n";
+}
 void verifyOriginalDirectFormParameter(QSqlDatabase db,AccessFormPreview* liveForm=nullptr) {
     using namespace linaccess;
     // QueryDef uses the exact original SQL and exported parameter identity;
@@ -2937,7 +3022,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();
     }
     assert(!definition.isEmpty()&&!code.isEmpty()&&linaccess::installAccessQueryViews(db)>0);
-    const auto original=cashRowDigest(db);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
+    const auto original=cashRowDigest(db);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalCompoundMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
     {
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();

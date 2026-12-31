@@ -3661,6 +3661,67 @@ AccessQueryPlan bindMissingSavedProjection(QSqlDatabase db,const AccessSavedProj
     wrapper.parameters=binding.parameters;wrapper.daoQueryType=0;
     return wrapper;
 }
+std::optional<AccessMissingProjectionFilter> directMissingProjectionFilter(const QString& source) {
+    try {
+        // Expand only the existing Jet bracketed SELECT syntax into tokens,
+        // not an arbitrary SQL expression grammar or a substring replacement.
+        auto tokens=tokenize(source,false,true);
+        if(!tokens.isEmpty()&&symbol(tokens.last(),";"))tokens.removeLast();
+        qsizetype at=0;
+        const auto word=[&](const QString& wanted){
+            if(at>=tokens.size()||tokens[at].kind!=Token::Word||tokens[at].value.compare(wanted,Qt::CaseInsensitive)!=0)return false;
+            ++at;return true;
+        };
+        const auto punctuation=[&](const char* wanted){
+            if(at>=tokens.size()||!symbol(tokens[at],wanted))return false;
+            ++at;return true;
+        };
+        const auto name=[&]()->QString{
+            if(at>=tokens.size()||(tokens[at].kind!=Token::Word&&tokens[at].kind!=Token::Identifier))return {};
+            return tokens[at++].value;
+        };
+        AccessMissingProjectionFilter result;
+        if(!word("PARAMETERS"))return {};
+        result.parameter=name();
+        if(result.parameter.isEmpty()||!word("VALUE")||!punctuation(";")||!word("SELECT")||
+           !word("DISTINCTROW")||!punctuation("*")||!word("FROM")||!punctuation("(")||!word("SELECT"))return {};
+        QSet<QString> seen;
+        for(;;) {
+            const auto relation=name();if(relation.isEmpty()||!punctuation("."))return {};
+            if(result.projection.relation.isEmpty())result.projection.relation=relation;
+            if(relation!=result.projection.relation)return {};
+            const auto column=name();if(column.isEmpty()||seen.contains(column.toCaseFolded()))return {};
+            seen.insert(column.toCaseFolded());result.projection.columns.append(column);
+            if(!punctuation(","))break;
+        }
+        if(!word("FROM")||name()!=result.projection.relation||!punctuation(")")||!word("AS"))return {};
+        result.alias=name();
+        if(result.alias.isEmpty()||!word("WHERE")||!punctuation("(")||name()!=result.parameter||!punctuation("="))return {};
+        result.missing=name();
+        if(result.missing.isEmpty()||!result.projection.columns.contains(result.missing)||
+           !punctuation(")")||at!=tokens.size())return {};
+        return result;
+    }catch(const std::exception&){return {};}
+}
+AccessQueryPlan bindMissingProjectionFilter(const AccessMissingProjectionFilter& filter,const AccessQueryPlan& boundProjection,const AccessQueryPlan& original) {
+    // The already witnessed inner plan carries exactly one new Text bind.
+    // Retain the original explicit VALUE conversion and the compiled
+    // single-source equality predicate, with independent parameter names.
+    if(original.daoQueryType!=0||original.parameters.size()!=1||original.parameters.front().name!=filter.parameter||
+       original.parameters.front().type!="value"||!original.parameters.front().direct||original.parameters.front().likePattern||
+       boundProjection.daoQueryType!=0||boundProjection.parameters.size()!=1||
+       boundProjection.parameters.front().type!="text"||boundProjection.parameters.front().name.compare(filter.parameter,Qt::CaseInsensitive)==0||
+       boundProjection.resultTypes.size()!=filter.projection.columns.size())
+        throw VbaRuntimeError(3251,"DAO: Compound original projection binding unsupported");
+    auto result=boundProjection;
+    auto explicitParameter=original.parameters.front();explicitParameter.binding=":la_projection_filter_1";
+    if(explicitParameter.binding==result.parameters.front().binding)
+        throw VbaRuntimeError(3251,"DAO: Compound projection binding collision");
+    result.sql="SELECT * FROM ("+boundProjection.sql+") AS "+identifier(filter.alias)+
+        " WHERE ("+explicitParameter.binding+" = "+identifier(filter.missing)+")";
+    result.parameters.append(explicitParameter);
+    return result;
+}
 AccessQueryPlan filterAccessQueryPlan(QSqlDatabase db,const AccessQueryPlan& untyped,const QString& criteria) {
     const auto source=resolveCurrencyQuery(db,untyped);
     if (criteria.trimmed().isEmpty()) return source;
