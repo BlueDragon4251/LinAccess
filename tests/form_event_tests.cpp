@@ -69,6 +69,7 @@ void testCheckboxClose();
 void testControlDefaults();
 void testCalendarControlDefaults();
 void testRegionalDateTextDrafts();
+void testRegionalDateMaskForm();
 void testControlDefaultReferences();
 void testControlDefaultInheritance();
 void testTextAlignment();
@@ -1013,6 +1014,7 @@ void testFormEvents() {
     testControlDefaults();
     testCalendarControlDefaults();
     testRegionalDateTextDrafts();
+    testRegionalDateMaskForm();
     testControlDefaultReferences();
     testControlDefaultInheritance();
     testTextAlignment();
@@ -3361,6 +3363,90 @@ End Sub
     type("12/31/29");assert(save()&&stored().toString()=="2029-12-31 00:00:00");
     int error=0;try{control->assign("Value",VbaValue::string("12/31/26"));}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==13);
     assert(stored().toString()=="2029-12-31 00:00:00");
+    line->setFocus();line->selectAll();QTest::keyClick(line,Qt::Key_Backspace);
+    assert(save()&&stored().isNull()&&control->member("Value",{}).kind==VbaValue::Kind::Null);
+    assert(preview.close());QLocale::setDefault(previousLocale);
+}
+
+void testRegionalDateMaskForm() {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","regional-date-mask-form");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE records(id INTEGER PRIMARY KEY,stamp DATETIME)"));
+    assert(sql.exec("INSERT INTO records VALUES(1,'1901-01-02 12:34:56')"));
+    assert(sql.exec("CREATE TABLE trace(event TEXT,typed TEXT,day TEXT)"));sql.finish();
+    const QByteArray layout=R"FORM(Begin Form
+RecordSource ="records"
+Begin Section
+Begin TextBox
+Name ="editor"
+ControlSource ="stamp"
+InputMask ="99/99/00;0"
+BeforeUpdate ="[Event Procedure]"
+AfterUpdate ="[Event Procedure]"
+Width =2500
+Height =300
+End
+Begin TextBox
+Name ="mirror"
+ControlSource ="stamp"
+Top =400
+Width =2500
+Height =300
+End
+Begin TextBox
+Name ="unbound"
+Top =800
+Width =2500
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub editor_BeforeUpdate(Cancel As Integer)
+CurrentDb.Execute "INSERT INTO trace VALUES('before','" & Me.editor.Text & "','" & Nz(Format(Me.editor.Value,"yyyy-mm-dd"),"NULL") & "')"
+If Me.Tag="block" Then Cancel=1
+End Sub
+Sub editor_AfterUpdate()
+CurrentDb.Execute "INSERT INTO trace VALUES('after','','" & Nz(Format(Me.editor.Value,"yyyy-mm-dd"),"NULL") & "')"
+End Sub
+)VBA";
+    AccessFormPreview preview("regional date mask",layout,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* line=preview.findChild<QLineEdit*>("access-control-editor");assert(line);line->setFocus();QApplication::processEvents();
+    const auto control=root->objectMember("editor",{}).object;
+    const auto stored=[&]{assert(sql.exec("SELECT stamp FROM records WHERE id=1")&&sql.next());const auto value=sql.value(0);sql.finish();return value;};
+    const auto dateText=[&]{return vbaDateText(control->member("Value",{}).asNumber());};
+    const auto type=[&](const QString& text){line->setFocus();line->selectAll();QTest::keyClicks(line,text);};
+    const auto save=[&]{try{root->assign("Dirty",VbaValue::logical(false));return true;}catch(const VbaRuntimeError& error){if(error.number!=2501)throw;return false;}};
+    assert(!line->isReadOnly()&&line->validator()&&line->text()=="02.01.01"&&dateText()=="1901-01-02 12:34:56");
+    assert(!preview.hasUnsavedChanges()&&save()&&stored().toString()=="1901-01-02 12:34:56");
+    line->selectAll();line->insert("29.2.2024");
+    assert(line->text()=="02.01.01"&&!preview.hasUnsavedChanges());
+    type("29.2.24");assert(line->text()=="29.2.24"&&dateText()=="1901-01-02 12:34:56");
+    root->assign("Tag",VbaValue::string("block"));
+    assert(!save()&&line->text()=="29.2.24"&&stored().toString()=="1901-01-02 12:34:56");
+    assert(sql.exec("SELECT typed,day FROM trace WHERE event='before'")&&sql.next()&&sql.value(0).toString()=="29.2.24"&&sql.value(1).toString()=="2024-02-29"&&!sql.next());sql.finish();
+    root->assign("Tag",VbaValue::string(""));assert(save()&&stored().toString()=="2024-02-29 00:00:00"&&dateText()=="2024-02-29");
+    assert(vbaDateText(root->item("mirror").asNumber())=="2024-02-29");
+    type("29.2.23");assert(!save()&&stored().toString()=="2024-02-29 00:00:00"&&line->text()=="29.2.23");
+    type("1.2.2");assert(!line->hasAcceptableInput()&&!save()&&stored().toString()=="2024-02-29 00:00:00");
+    type("1.1.30");assert(save()&&stored().toString()=="1930-01-01 00:00:00");
+    // Programmatic Text bypasses an input mask, but must not change the
+    // old Value until control validation. Full century/time are retained.
+    line->setFocus();control->assign("Text",VbaValue::string("1902-03-04 11:22:33"));
+    assert(control->member("Text",{}).asText()=="1902-03-04 11:22:33"&&dateText()=="1930-01-01");
+    assert(save()&&stored().toString()=="1902-03-04 11:22:33"&&dateText()=="1902-03-04 11:22:33");
+    control->assign("InputMask",VbaValue::string(""));
+    assert(!line->validator()&&line->text()=="1902-03-04 11:22:33"&&!preview.hasUnsavedChanges());
+    control->assign("InputMask",VbaValue::string("99/99/00;0"));
+    assert(line->validator()&&line->text()=="04.03.02"&&dateText()=="1902-03-04 11:22:33"&&!preview.hasUnsavedChanges());
+    int error=0;try{root->objectMember("unbound",{}).object->assign("InputMask",VbaValue::string("99/99/00;0"));}
+    catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+    control->assign("InputMask",VbaValue::string("99/99/00;0"));
+    assert(line->text()=="03/04/02"&&dateText()=="1902-03-04 11:22:33");
+    type("2/29/24");assert(save()&&stored().toString()=="2024-02-29 00:00:00");
     line->setFocus();line->selectAll();QTest::keyClick(line,Qt::Key_Backspace);
     assert(save()&&stored().isNull()&&control->member("Value",{}).kind==VbaValue::Kind::Null);
     assert(preview.close());QLocale::setDefault(previousLocale);

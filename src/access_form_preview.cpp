@@ -83,6 +83,7 @@
 #include <QEventLoop>
 #include <QScopedValueRollback>
 #include <QValidator>
+#include <QRegularExpressionValidator>
 #include "native_required_digit_mask.hpp"
 #include <QScopeGuard>
 #include <QSignalBlocker>
@@ -260,6 +261,18 @@ public:
 private:
     QLineEdit* editor_;
     int digits_,capacity_;
+};
+class RegionalDateMaskValidator final : public QRegularExpressionValidator {
+public:
+    RegionalDateMaskValidator(QLineEdit* editor,const linaccess::NumericShortDateLayout& layout)
+        :QRegularExpressionValidator(QRegularExpression(
+            "(?:[0-9]{1,2}"+QRegularExpression::escape(layout.separator)+"[0-9]{1,2}"+
+            QRegularExpression::escape(layout.separator)+"[0-9]{2})?"),editor),editor_(editor) {setLocale(QLocale());}
+    State validate(QString& text,int& position) const override {
+        if(editor_->property("la_digit_mask_programmatic").toBool())return Acceptable;
+        return QRegularExpressionValidator::validate(text,position);
+    }
+private:QLineEdit* editor_;
 };
 class AccessTextBox : public QLineEdit {
 public:
@@ -682,17 +695,20 @@ linaccess::VbaValue selectedRowValue(QWidget* widget,const QVariant& value) {
     return linaccess::qtFieldValue(value,type);
 }
 
-// Only actual user-edited, unmasked date TextBoxes participate. The
+// Only actual user-edited DateTime TextBoxes in the supported lanes participate. The
 // original physical codec and programmatic VBA Text/Value paths are not
 // broadened. Keep the buffered Text separate from its typed Date value.
-std::optional<linaccess::VbaValue> manualDateDraft(QWidget* widget,bool unmasked) {
+std::optional<linaccess::VbaValue> manualDateDraft(QWidget* widget,const QString& mask) {
     auto* line=qobject_cast<QLineEdit*>(widget);
-    if(!unmasked||!line||!line->property("la_digit_mask_user_edit").toBool())return {};
+    if(!line||!line->property("la_digit_mask_user_edit").toBool())return {};
+    const bool dateMask=mask=="99/99/00;0"&&line->property("la_short_date_mask").toBool();
+    if(!mask.isEmpty()&&!dateMask)return {};
     const auto type=line->property("la_sql_type").toString();
     if(!type.contains("DATE",Qt::CaseInsensitive))return {};
     const auto text=line->text();
     if(text.isEmpty())return linaccess::VbaValue{};
-    const auto canonical=linaccess::numericShortDateEntry(text,QLocale());
+    const auto canonical=linaccess::numericShortDateEntry(text,QLocale(),dateMask);
+    if(dateMask&&!canonical)throw linaccess::VbaRuntimeError(13,"Eingabemaske: gültiges Datum mit zweistelligem Jahr erforderlich.");
     return linaccess::qtFieldValue(canonical.value_or(text),type);
 }
 QString textOf(QWidget* editor) {
@@ -3564,13 +3580,35 @@ void AccessFormPreview::applyControlStates() {
             const auto sqlType=line->property("la_sql_type").toString().toUpper();
             const bool textBinding=!bound||sqlType.contains("TEXT")||sqlType.contains("CHAR");
             const bool digitMask=requiredDigits>0&&control.type=="TextBox"&&layout_.kind==linaccess::AccessDocumentKind::Form&&control.format.isEmpty()&&textBinding;
-            const bool unsupportedMask=!control.inputMask.isEmpty()&&!password&&!digitMask;
+            const auto dateLayout=linaccess::numericShortDateLayout(QLocale());
+            const bool dateMask=control.inputMask=="99/99/00;0"&&control.type=="TextBox"&&
+                layout_.kind==linaccess::AccessDocumentKind::Form&&boundColumn>=0&&sqlType.contains("DATE")&&
+                dateLayout&&dateLayout->yearLast();
+            const bool previouslyDateMask=line->property("la_short_date_mask").toBool();
+            const bool unsupportedMask=!control.inputMask.isEmpty()&&!password&&!digitMask&&!dateMask;
+            auto* previousDate=dynamic_cast<const RegionalDateMaskValidator*>(line->validator());
+            if(previousDate&&(!dateMask||previousDate->locale()!=QLocale())) {
+                line->setValidator(nullptr);const_cast<RegionalDateMaskValidator*>(previousDate)->deleteLater();previousDate=nullptr;
+            }
             auto* previous=dynamic_cast<const RequiredDigitMaskValidator*>(line->validator());
             const int capacity=digitMask?static_cast<int>(control.inputMask.size()):0;
             if(previous&&(!digitMask||previous->digits()!=requiredDigits||previous->capacity()!=capacity)) {
                 line->setValidator(nullptr);const_cast<RequiredDigitMaskValidator*>(previous)->deleteLater();previous=nullptr;
             }
             if(digitMask&&!previous)line->setValidator(new RequiredDigitMaskValidator(line,requiredDigits,capacity));
+            if(dateMask&&!previousDate)line->setValidator(new RegionalDateMaskValidator(line,*dateLayout));
+            line->setProperty("la_short_date_mask",dateMask);
+            if(previouslyDateMask&&!dateMask&&!pendingControls_.contains(control.name)&&
+               !line->property("la_format_owned_value").toBool()) {
+                if(const auto prior=formattedControlValues_.take(control.name.toCaseFolded())) {
+                    const QSignalBlocker blocked(line);setText(line,line->property("la_format_raw_text").toString(),prior->kind==linaccess::VbaValue::Kind::Null);
+                }
+                line->setProperty("la_short_date_edit_text",QVariant{});
+            }
+            if(dateMask&&!pendingControls_.contains(control.name)&&!formattedControlValues_.contains(control.name.toCaseFolded())) {
+                try {const auto actual=getFieldValue(control.name.toStdString());displayFormattedControl(line,control.name,actual,textOf(line));}
+                catch(const linaccess::VbaRuntimeError& error){line->setProperty("la_format_error",error.number);}
+            }
             line->setProperty("la_required_digit_count",digitMask?requiredDigits:0);
             line->setProperty("la_digit_mask_capacity",capacity);
             line->setProperty("la_access_auto_tab",control.autoTab);
@@ -4388,7 +4426,7 @@ void AccessFormPreview::loadBoundControl(const linaccess::AccessVisualControl& c
     widget->setProperty("la_sql_type",type);
     widget->setProperty("la_sql_field",index>=0 ? dataColumns_[index] : QString{});
     setText(widget,linaccess::qtFieldText(value,type),value.isNull()); widget->setProperty("la_null",value.isNull());
-    if(control.type=="TextBox" && (!control.format.isEmpty() || widget->property("la_format_owned_value").toBool())) displayFormattedControl(widget,control.name,linaccess::qtFieldValue(value,type),linaccess::qtFieldText(value,type));
+    if(control.type=="TextBox" && (!control.format.isEmpty() || widget->property("la_format_owned_value").toBool() || widget->property("la_short_date_mask").toBool())) displayFormattedControl(widget,control.name,linaccess::qtFieldValue(value,type),linaccess::qtFieldText(value,type));
     widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
 }
 
@@ -4608,7 +4646,7 @@ bool AccessFormPreview::commitControl(const QString& name) {
                 line->setFocus();return false;
             }
             if(bufferedTextControls_.contains(name))try {
-                (void)manualDateDraft(line,control.inputMask.isEmpty());
+                (void)manualDateDraft(line,control.inputMask);
             }catch(const linaccess::VbaRuntimeError& error) {
                 if(status_)status_->setText(QString::fromUtf8(error.what()));
                 line->setFocus();return false;
@@ -4700,7 +4738,7 @@ bool AccessFormPreview::commitControl(const QString& name) {
                 // A BeforeUpdate procedure may have changed Text or undone
                 // the draft. Re-read the actual user draft, never replay the
                 // earlier candidate, and do not dispatch another Change.
-                if(const auto date=manualDateDraft(widget.data(),control.inputMask.isEmpty())) {
+                if(const auto date=manualDateDraft(widget.data(),control.inputMask)) {
                     const auto raw=linaccess::sqlFieldValue(*date,widget->property("la_sql_type").toString());
                     const QSignalBlocker blocked(widget.data());QScopedValueRollback<bool> loading(loading_,true);
                     setText(widget.data(),raw.toString(),raw.isNull());
@@ -5313,7 +5351,7 @@ void AccessFormPreview::setField(std::string_view name, std::optional<std::strin
     if (!widget) throw std::runtime_error("Unbekanntes Access-Control: " + std::string(name));
     if(qobject_cast<QTabWidget*>(widget)){setFieldValue(name,value?linaccess::VbaValue::string(*value):linaccess::VbaValue{});return;}
     if(auto* list=dynamic_cast<AccessListBox*>(widget); list && list->multiSelectMode()) throw linaccess::VbaRuntimeError(3251,"Set multi-selection through Selected, not Value");
-    bool formatApplicable=layout_.kind==linaccess::AccessDocumentKind::Report || widget->property("la_format_owned_value").toBool();
+    bool formatApplicable=layout_.kind==linaccess::AccessDocumentKind::Report || widget->property("la_format_owned_value").toBool() || widget->property("la_short_date_mask").toBool();
     for(const auto& definition:layout_.controls) if(definition.name.compare(QString::fromUtf8(name.data(),name.size()),Qt::CaseInsensitive)==0) formatApplicable|=!definition.format.isEmpty();
     std::optional<linaccess::VbaValue> formatValue;
     if(formatApplicable && qobject_cast<QLineEdit*>(widget)) formatValue=value ? linaccess::qtFieldValue(QString::fromUtf8(value->data(),value->size()),widget->property("la_sql_type").toString()) : linaccess::VbaValue{};
@@ -5366,7 +5404,7 @@ linaccess::VbaValue AccessFormPreview::getFieldValue(std::string_view name) cons
     }
     if(validatingControl_.compare(key,Qt::CaseInsensitive)==0&&bufferedTextControls_.contains(validatingControl_)) {
         for(const auto& control:layout_.controls)if(control.name.compare(key,Qt::CaseInsensitive)==0) {
-            if(const auto date=manualDateDraft(widget,control.inputMask.isEmpty()))return *date;
+            if(const auto date=manualDateDraft(widget,control.inputMask))return *date;
             break;
         }
     }
@@ -5408,7 +5446,7 @@ linaccess::VbaValue AccessFormPreview::getFieldValue(std::string_view name) cons
 void AccessFormPreview::refreshFormattedControl(const QString& name) {
     QPointer<QWidget> widget=controls_.value(name.toCaseFolded());
     if(!widget || !qobject_cast<QLineEdit*>(widget.data()) || pendingControls_.contains(name) || updatingControl_.compare(name,Qt::CaseInsensitive)==0) return;
-    bool applicable=widget->property("la_format_owned_value").toBool();for(const auto& control:layout_.controls) if(control.name.compare(name,Qt::CaseInsensitive)==0) applicable|=!control.format.isEmpty();
+    bool applicable=widget->property("la_format_owned_value").toBool()||widget->property("la_short_date_mask").toBool();for(const auto& control:layout_.controls) if(control.name.compare(name,Qt::CaseInsensitive)==0) applicable|=!control.format.isEmpty();
     if(!applicable) return;
     try {
         const auto actual=getFieldValue(name.toStdString());
@@ -5430,12 +5468,23 @@ void AccessFormPreview::displayFormattedControl(QWidget* widget,const QString& n
     for(const auto& control:layout_.controls) if(control.name.compare(name,Qt::CaseInsensitive)==0) {
         if(control.type!="TextBox") return;
         const bool owns=layout_.kind==linaccess::AccessDocumentKind::Report || control.controlSource.trimmed().startsWith('=') || !control.format.isEmpty() || widget->property("la_format_owned_value").toBool();
-        if(!owns) return;
-        widget->setProperty("la_format_owned_value",true);
+        const bool maskDate=widget->property("la_short_date_mask").toBool();
+        if(!owns&&!maskDate) return;
+        if(owns)widget->setProperty("la_format_owned_value",true);
         if(!control.format.isEmpty()) widget->setProperty("la_format_ever_set",true);
         auto editing=raw;
         if(widget->property("la_format_ever_set").toBool() && value.kind==linaccess::VbaValue::Kind::Number) editing=QString::number(value.number,'g',std::numeric_limits<double>::max_digits10);
         widget->setProperty("la_format_raw_text",editing);
+        // Keep the canonical raw value for mirrors and restoration. Only
+        // the transient masked editor shows the two-digit Short Date.
+        if(maskDate) {
+            const auto locale=linaccess::numericShortDateLayout(QLocale());
+            if(locale&&locale->yearLast()&&value.kind==linaccess::VbaValue::Kind::Date) {
+                const auto date=QDate::fromString(linaccess::sqlFieldValue(value,"DATETIME").toString().left(10),Qt::ISODate);
+                if(date.isValid())editing=locale->display(date);
+            } else if(value.kind==linaccess::VbaValue::Kind::Null)editing.clear();
+            widget->setProperty("la_short_date_edit_text",editing);
+        } else widget->setProperty("la_short_date_edit_text",QVariant{});
         formattedControlValues_.insert(key,std::make_shared<linaccess::VbaValue>(value));
         const auto* line=qobject_cast<QLineEdit*>(widget);
         const QSignalBlocker blocked(widget);
@@ -6789,7 +6838,8 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     }
     if (event->type()==QEvent::FocusIn) {
         if(auto* line=qobject_cast<QLineEdit*>(watched);line && !line->isReadOnly() && !line->property("la_default_error").toInt()) for(const auto& control:layout_.controls) if(controls_.value(control.name.toCaseFolded()).data()==line && formattedControlValues_.contains(control.name.toCaseFolded())) {
-            const QSignalBlocker blocked(line);line->setText(line->property("la_format_raw_text").toString());break;
+            const QSignalBlocker blocked(line);
+            line->setText(line->property(line->property("la_short_date_mask").toBool()?"la_short_date_edit_text":"la_format_raw_text").toString());break;
         }
         if (watched!=recordSelector_&&watched->objectName()!="access-current-record-marker") clearRecordSelection();
         rememberControlEdit(watched);

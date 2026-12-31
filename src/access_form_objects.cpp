@@ -1,6 +1,7 @@
 #include <cmath>
 #include "native_control_lock.hpp"
 #include "native_required_digit_mask.hpp"
+#include "access_date_entry.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
 #include "native_report_grouping.hpp"
@@ -1239,7 +1240,11 @@ public:
             const auto scalar=linaccess::scalarVbaValue(value);
             if (scalar.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null InputMask");
             const auto mask=text(scalar.asText());
-            if (!mask.isEmpty() && mask.compare("Password",Qt::CaseInsensitive)!=0 && !linaccess::nativeRequiredDigitMask(mask)) throw linaccess::VbaRuntimeError(3251,"InputMask pattern unsupported");
+            const auto dateLayout=linaccess::numericShortDateLayout(QLocale());
+            const bool dateMask=mask=="99/99/00;0"&&preview.layout_.kind==linaccess::AccessDocumentKind::Form&&
+                widget->property("la_sql_type").toString().contains("DATE",Qt::CaseInsensitive)&&
+                !widget->property("la_sql_field").toString().isEmpty()&&dateLayout&&dateLayout->yearLast();
+            if (!mask.isEmpty() && mask.compare("Password",Qt::CaseInsensitive)!=0 && !linaccess::nativeRequiredDigitMask(mask)&&!dateMask) throw linaccess::VbaRuntimeError(3251,"InputMask pattern unsupported");
             for (auto& definition:preview.layout_.controls) if (definition.name.compare(name_,Qt::CaseInsensitive)==0) { definition.inputMask=mask; preview.applyControlStates(); return; }
         }
         if (key=="tabindex") {

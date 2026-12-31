@@ -141,3 +141,19 @@ physical date changes. After accepted control validation the draft is
 normalized to the existing ISO physical/date codec, including Null for
 an empty optional date. Programmatic Value/Text, other field types,
 unsupported masks and physical reads remain on their previous paths.
+
+
+## Explicit DateTime mask on a form TextBox
+
+A bound DateTime TextBox with the literal mask `99/99/00;0` supports the
+same limited numeric date grammar in day-first or month-first, year-last
+locales. Imported mask metadata or the equivalent writable VBA InputMask
+property enables it; the default physical field mask is not silently copied
+onto a control. When editing, a cached typed Date retains the original
+century and time while the date-only regional text is shown. Outside editing
+the explicit Format property retains its usual display precedence. Actual
+keyboard drafts use the two-digit year boundary and calendar validation;
+BeforeUpdate can inspect the original draft and cancel, and programmatic
+Text/Value assignments bypass the mask. No automatic placeholder insertion,
+selection parity, other date-mask patterns or form mask clock shortcuts
+are claimed.
