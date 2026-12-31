@@ -193,9 +193,11 @@ public:
     }
     bool isNewRow(int row) const {return newSlot_&&row==rows_.size();}
     QStringList columnNames() const {QStringList result;for(const auto& column:columns_)result.append(column.name);return result;}
+    bool lookupColumn(const QModelIndex& index) const {
+        return index.isValid()&&index.model()==this&&index.row()>=0&&index.row()<rowCount()&&index.column()>=0&&index.column()<columns_.size()&&columns_[index.column()].lookup;
+    }
     bool lookupEditor(const QModelIndex& index) const {
-        return index.isValid()&&index.model()==this&&index.row()>=0&&index.row()<rowCount()&&index.column()>=0&&index.column()<columns_.size()&&
-            columns_[index.column()].lookup&&columns_[index.column()].editable&&(isNewRow(index.row())||editExisting_);
+        return lookupColumn(index)&&columns_[index.column()].editable&&(isNewRow(index.row())||editExisting_);
     }
     QVariant rawValue(int row,int column) const {
         if(row<0||row>=rowCount()||column<0||column>=columns_.size())return {};
@@ -299,6 +301,10 @@ class FormDatasheetView final : public QTableView {
 public:
     using QTableView::QTableView;
     std::function<void()> positionEditor;
+    void moveLookupFocus(bool forward) {
+        const auto next=moveCursor(forward?MoveNext:MovePrevious,Qt::NoModifier);
+        if(next.isValid()){setCurrentIndex(next);scrollTo(currentIndex());}
+    }
 protected:
     void scrollContentsBy(int dx,int dy) override {QTableView::scrollContentsBy(dx,dy);if(positionEditor)positionEditor();}
     void resizeEvent(QResizeEvent* event) override {QTableView::resizeEvent(event);if(positionEditor)positionEditor();}
@@ -4094,11 +4100,6 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                     if (!commitControl(name)) return;
                 }
                 if (!closed_ && !openCancelled_) (void)runControlBinding(name,"Click",binding);
-                // The record may already be dirty from another cell. A
-                // successfully committed native lookup still changes its
-                // projected draft caption; don't wait for row navigation.
-                if(!closed_&&!openCancelled_&&property("la_form_datasheet_active").toBool()&&combo->property("la_sheet_lookup_home").isValid())
-                    refreshFormDatasheet();
             });
         } else if (auto* box = qobject_cast<QCheckBox*>(widget);box && control.optionGroupIndex<0) {
             connect(box,&QCheckBox::stateChanged,this,[this,name,widget](int state) {
@@ -6580,7 +6581,12 @@ bool AccessFormPreview::commitControl(const QString& name) {
             const auto result = runControlBinding(control.name,"AfterUpdate",control.afterUpdate);
             if (failed(result)) return false;
         }
-        if(!closed_ && !openCancelled_) {const auto widget=controls_.value(control.name.toCaseFolded());if(widget && !widget->hasFocus()) {QScopedValueRollback<QString> release(updatingControl_,QString{});refreshFormattedControl(control.name);}}
+        if(!closed_ && !openCancelled_) {const auto widget=controls_.value(control.name.toCaseFolded());if(widget && !widget->hasFocus()) {QScopedValueRollback<QString> release(updatingControl_,QString{});refreshFormattedControl(control.name);}
+            // Every successfully validated lookup, including typed text
+            // committed on Tab/focus-out while the record is already
+            // dirty, must update its projected draft caption.
+            if(control.type=="ComboBox"&&property("la_form_datasheet_active").toBool())refreshFormDatasheet();
+        }
     }
     return true;
 }
@@ -7593,6 +7599,29 @@ void AccessFormPreview::setFieldValue(std::string_view name,const linaccess::Vba
 bool AccessFormPreview::requeryFocusedListControl() {
     const auto* focus=QApplication::focusWidget();
     if (!focus) return false;
+    if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);grid&&property("la_form_datasheet_active").toBool()) {
+        auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());const auto selected=grid->currentIndex();
+        if(model&&model->lookupColumn(selected)&&!recordSelected_&&(model->isNewRow(selected.row())?0:selected.row()+1)==currentRecordIndex_) {
+            const int record=currentRecordIndex_;const auto field=model->columnNames().value(selected.column());
+            QPointer<QComboBox> actual=qobject_cast<QComboBox*>(controls_.value(field.toCaseFolded()).data());
+            const bool actualFocus=actual&&actual->parentWidget()==grid->viewport()&&(focus==actual||focus==actual->lineEdit());
+            if(focus==grid||focus==grid->viewport()||actualFocus) {
+                const auto identity=record>0&&directTable_?rowIds_.value(record-1):QVariant{};
+                requeryControl(field.toStdString());
+                if(!closed_&&!openCancelled_&&property("la_form_datasheet_active").toBool()&&currentRecordIndex_==record&&
+                   (record==0||!directTable_||(!identity.isNull()&&rowIds_.value(record-1)==identity))) {
+                    const int row=record==0?static_cast<int>(recordRows_.size()):record-1;
+                    const int col=model->columnNames().indexOf(field);const auto cell=model->index(row,col);
+                    if(model->lookupColumn(cell)) {
+                        const QSignalBlocker blocked(grid->selectionModel());grid->selectionModel()->setCurrentIndex(cell,QItemSelectionModel::ClearAndSelect);
+                    }
+                    syncFormDatasheetSelection();
+                    if(actualFocus&&actual&&actual->isVisible()&&actual->parentWidget()==grid->viewport())actual->setFocus(Qt::OtherFocusReason);
+                }
+                return true;
+            }
+        }
+    }
     for (const auto& control:layout_.controls) {
         auto* widget=controls_.value(control.name.toCaseFolded()).data();
         const auto* combo=qobject_cast<QComboBox*>(widget);
@@ -8983,6 +9012,23 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             if(watched==grid&&event->type()==QEvent::KeyPress) {
                 auto* key=static_cast<QKeyEvent*>(event);
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+                const bool openLookup=(key->key()==Qt::Key_F4&&modifiers==Qt::NoModifier)||(key->key()==Qt::Key_Down&&modifiers==Qt::AltModifier);
+                const bool refreshLookup=key->key()==Qt::Key_F9&&modifiers==Qt::NoModifier;
+                if((openLookup||refreshLookup)&&property("la_form_datasheet_active").toBool()&&!recordSelected_) {
+                    auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());const auto cell=grid->currentIndex();
+                    if(model&&model->lookupColumn(cell)&&(model->isNewRow(cell.row())?0:cell.row()+1)==currentRecordIndex_) {
+                        if(refreshLookup) {(void)handleDocumentKey(key);key->accept();return true;}
+                        if(model->lookupEditor(cell)) {
+                            const auto field=model->columnNames().value(cell.column());
+                            positionFormDatasheetLookupEditor();
+                            auto* combo=dynamic_cast<AccessComboBox*>(controls_.value(field.toCaseFolded()).data());
+                            if(combo&&combo->parentWidget()==grid->viewport()&&combo->isVisible()&&combo->isEnabled()&&!combo->property("la_access_input_readonly").toBool()) {
+                                combo->setFocus(Qt::ShortcutFocusReason);combo->showPopup();
+                            }
+                            key->accept();return true;
+                        }
+                    }
+                }
                 if(key->key()==Qt::Key_S&&modifiers==Qt::ControlModifier&&property("la_native_layout_revision").isValid()) {
                     (void)handleDocumentKey(key);key->accept();return true;
                 }
@@ -9038,6 +9084,27 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     if ((event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease)
         && dispatchKeyboardEvent(watched,static_cast<QKeyEvent*>(event))) { event->accept(); return true; }
     if (event->type()==QEvent::KeyPress && !prepareComboAutoExpandInput(watched,static_cast<QKeyEvent*>(event))) { event->accept(); return true; }
+    if(event->type()==QEvent::KeyPress&&property("la_form_datasheet_active").toBool()) {
+        auto* key=static_cast<QKeyEvent*>(event);const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+        const bool tab=(key->key()==Qt::Key_Tab||key->key()==Qt::Key_Backtab)&&(modifiers==Qt::NoModifier||modifiers==Qt::ShiftModifier);
+        if(tab) {
+            auto* combo=dynamic_cast<AccessComboBox*>(watched);
+            if(!combo&&qobject_cast<QLineEdit*>(watched))combo=dynamic_cast<AccessComboBox*>(watched->parent());
+            auto* grid=dynamic_cast<FormDatasheetView*>(findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly));
+            auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;const auto cell=grid?grid->currentIndex():QModelIndex{};
+            if(combo&&grid&&model&&model->lookupEditor(cell)&&combo->parentWidget()==grid->viewport()&&!combo->view()->isVisible()&&
+                (model->isNewRow(cell.row())?0:cell.row()+1)==currentRecordIndex_) {
+                const auto field=model->columnNames().value(cell.column());
+                if(controls_.value(field.toCaseFolded()).data()==combo) {
+                    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                    if(commitControl(field)&&!closed_&&!openCancelled_) {
+                        grid->setFocus(Qt::TabFocusReason);grid->moveLookupFocus(key->key()==Qt::Key_Tab&&modifiers!=Qt::ShiftModifier);
+                    }
+                    key->accept();return true;
+                }
+            }
+        }
+    }
     if (event->type()==QEvent::KeyPress && handleDocumentKey(static_cast<QKeyEvent*>(event))) { event->accept(); return true; }
     if (event->type()==QEvent::KeyPress) {
         const auto* key=static_cast<QKeyEvent*>(event); const auto modifiers=key->modifiers() & ~Qt::KeypadModifier;

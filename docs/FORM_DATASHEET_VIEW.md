@@ -1039,3 +1039,26 @@ from Null, restoring the original Form View, new-record defaults and
 AutoNumber, normal save and independent physical reads. Arbitrary
 editable lists, expression/callback sources, and complete keyboard and
 Access rendering equivalence remain separate.
+
+### Keyboard use of native datasheet lookup cells
+
+The archived [Access 2003 keyboard help](https://documentation.help/MS-Office-Access-2003/AccessKeyboardShortcuts.htm)
+(also corroborated by [Microsoft's keyboard reference](https://support.microsoft.com/en-us/accessibility/access/keyboard-shortcuts-for-access))
+describes F4 and Alt+Down for opening the list, F9 for refreshing a lookup,
+and Tab/Shift+Tab for field navigation. These shortcuts now route the
+selected proved lookup cell to its actual native ComboBox. The popup
+handles real keyboard selection and Escape. Tab from the real overlay
+validates its own control before moving through the grid's normal
+next/previous cell, not a separate form-tab order or SQL writer.
+
+A valid typed unique caption becomes the actual bound key on control
+commit and updates the projected draft immediately, including when a
+row is already dirty. Invalid text remains in the editable control for
+correction or Undo and refuses the Tab move without changing storage.
+F9 on the selected grid cell or its real active ComboBox preserves the
+same accepted physical record/new slot and field selection after a
+successful lookup refresh. Existing form-level Shift+F9 behavior is
+unchanged. Tests use actual key events, native list choice and cancellation,
+Tab/Backtab, invalid and valid text, and F9 from both focuses while
+independent physical rows remain unchanged. Other control key/event
+modes, full keyboard equivalence and exact Windows rendering remain open.
