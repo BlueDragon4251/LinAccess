@@ -1,3 +1,4 @@
+#include <QCheckBox>
 #include <QPrintPreviewWidget>
 #include "native_report_printer.hpp"
 #include "native_report_direct_output.hpp"
@@ -3322,6 +3323,28 @@ End Sub
     });
     timer.start(0);makePreviewApplicationObject(caller)->member("DoCmd",{}).object->member("RunCommand",{VbaValue::integer(179)});timer.stop();
     assert(zoomSeen&&root->item("ID").asNumber()==id&&root->member("CurrentRecord",{}).asNumber()==59960&&!preview.hasUnsavedChanges());
+    // Find a genuinely existing journal label whose first exact occurrence
+    // is far into the materialized recordset, not in the old 10,000 row cap.
+    assert(check.exec("SELECT ID, Bezeichnung FROM tblJournal ORDER BY ID DESC"));
+    QSet<QString> seen;QString sought;qlonglong targetId=0;int targetRow=-1;
+    for(int row=0;check.next();++row) {
+        const auto label=check.value(1).toString();
+        if(!label.isEmpty()&&!seen.contains(label)) {
+            seen.insert(label);
+            if(row>=10000&&row<59959){sought=label;targetId=check.value(0).toLongLong();targetRow=row;break;}
+        }
+    }
+    check.finish();assert(targetRow>=10000&&!sought.isEmpty());
+    QApplication::setActiveWindow(&preview);grid->setFocus();grid->setCurrentIndex(model->index(0,0));QApplication::processEvents();assert(grid->hasFocus());
+    QTest::keyClick(grid,Qt::Key_F,Qt::ControlModifier);QApplication::processEvents();
+    auto* dialog=preview.findChild<QDialog*>("access-find-dialog");assert(dialog&&dialog->isVisible());
+    auto* scope=dialog->findChild<QComboBox*>("access-find-field");auto* match=dialog->findChild<QComboBox*>("access-find-match");
+    auto* sensitive=dialog->findChild<QCheckBox*>("access-find-case");auto* text=dialog->findChild<QLineEdit*>("access-find-text");
+    auto* next=dialog->findChild<QPushButton*>("access-find-next");assert(scope&&match&&sensitive&&text&&next&&scope->currentData().toString()=="Bezeichnung");
+    match->setCurrentIndex(1);sensitive->setChecked(true);text->setText(sought);next->click();QApplication::processEvents();
+    assert(root->item("ID").asNumber()==targetId&&root->member("CurrentRecord",{}).asNumber()==targetRow+1&&grid->currentIndex()==model->index(targetRow,0)&&!preview.hasUnsavedChanges());
+    text->setText("linaccess-original-journal-nonmatch-7dfab0f1");next->click();assert(root->item("ID").asNumber()==targetId&&grid->currentIndex()==model->index(targetRow,0)&&!preview.hasUnsavedChanges());
+    dialog->reject();
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
 }

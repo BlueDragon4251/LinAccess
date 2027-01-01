@@ -1430,6 +1430,17 @@ physical form datasheet now initializes the Find dialog to that field.
 A successful search selects its actual visible matching cell, preserving
 the modeless dialog's focus and normal record validation. An unsuccessful
 search leaves the current record and cell unchanged. The native test uses
-two editable visible fields and independent physical reads. Read-only
-query-form search expansion, live editor search text and exact Windows
-Access 2003 search-dialog behavior remain separate work.
+two editable visible fields and independent physical reads.
+
+The same native Find path now handles complete verified read-only query
+form datasheets using their existing DAO snapshot bookmarks rather than
+assuming writable physical row identities. Field search uses the query
+executor’s independently established per-position type when an ordinary
+projected field has no transport-map entry; ambiguous names are refused.
+The original Kassa journal
+test searches for an actual exact label whose first occurrence lies after
+the previous 10,000-row cap and compares the selected form record against
+independent SQL. A missing match leaves the selection and physical records
+unchanged. This does not enable edits or inserts to read-only queries.
+Live editor search text and exact Windows Access 2003 search-dialog
+behavior remain separate work.

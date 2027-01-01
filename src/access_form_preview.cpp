@@ -8474,16 +8474,36 @@ void AccessFormPreview::undoKeyboardEdit() {
     }
     if (dirty_ || insertionStarted_) (void)undoFormEdit();
 }
+namespace {
+bool readOnlyFindDatasheet(const QWidget& form) {
+    if(!form.property("la_form_datasheet_active").toBool()||form.property("la_form_datasheet_editable").toBool())return false;
+    const auto* grid=form.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    return grid&&grid->isVisible()&&dynamic_cast<const FormDatasheetModel*>(grid->model())&&!formDatasheetHasTransientEditor(*grid);
+}
+QString formFindType(int column,const QStringList& names,const QMap<QString,QString>& transport,
+                     const QVector<QString>& projectedTypes,bool direct) {
+    if(column<0||column>=names.size())return {};
+    const auto name=names[column];
+    if(!direct) {
+        // Only the query executor's per-position physical type is proof for
+        // ordinary projected text/number fields. Ambiguous names cannot
+        // be assigned a type from a different projected column.
+        if(std::count_if(names.cbegin(),names.cend(),[&](const auto& other){return other.compare(name,Qt::CaseInsensitive)==0;})!=1)return {};
+    }
+    return transport.value(name.toCaseFolded(),direct?QString{}:projectedTypes.value(column));
+}
+}
 void AccessFormPreview::openFindDialog() {
     using linaccess::VbaRuntimeError;
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
-    if(layout_.kind!=linaccess::AccessDocumentKind::Form || !directTable_ || !dataSourceAvailable_ || dataTruncated_)
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form || (!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)) || !dataSourceAvailable_ || dataTruncated_)
         throw VbaRuntimeError(3251,"Die Suche ist für diese Datenquelle nicht verfügbar.");
     if(!commitControls() || closed_ || openCancelled_) return;
     if(findDialog_ && findDialog_->isVisible()) { findDialog_->raise(); findDialog_->activateWindow(); return; }
     QStringList searchFields; QMap<QString,QString> typedHints;
-    for(const auto& name:dataColumns_) {
-        const auto type=dataTypes_.value(name.toCaseFolded());
+    for(int col=0;col<dataColumns_.size();++col) {
+        const auto& name=dataColumns_[col];
+        const auto type=formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,directTable_);
         if(linaccess::nativeFindFieldKind(type)==linaccess::NativeFindFieldKind::Unsupported) continue;
         searchFields<<name;
         if(!linaccess::nativeFindTextType(type)) typedHints.insert(name,linaccess::nativeFindInputHint(type));
@@ -8555,7 +8575,8 @@ void AccessFormPreview::openFindDialog() {
     connect(next,&QPushButton::clicked,dialog,[self,guarded,query,scope,match,sensitive,direction,formatted,wildcards,initialField,initialControl,result] {
         if(!self || !guarded || self->closed_ || self->openCancelled_) return;
         try {
-            const auto field=scope->currentData().toString(),type=self->dataTypes_.value(field.toCaseFolded());
+            const auto field=scope->currentData().toString();
+            const auto type=formFindType(columnIndex(field,self->dataColumns_),self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_);
             std::optional<linaccess::VbaValue> sought;
             if(!formatted->isChecked() && !wildcards->isChecked() && !field.isEmpty() && !linaccess::nativeFindTextType(type)) sought=linaccess::nativeFindInput(query->text(),type);
             const auto text=sought ? linaccess::nativeFindValueText(*sought) : query->text();
@@ -8568,7 +8589,7 @@ void AccessFormPreview::openFindDialog() {
 QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin,bool requireValidation,int direction,std::optional<linaccess::VbaValue> sought,bool formatted,QString formatControl,bool wildcards) {
     using linaccess::VbaRuntimeError;
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
-    if(closed_ || openCancelled_ || layout_.kind!=linaccess::AccessDocumentKind::Form || !directTable_ || !dataSourceAvailable_ || dataTruncated_)
+    if(closed_ || openCancelled_ || layout_.kind!=linaccess::AccessDocumentKind::Form || (!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)) || !dataSourceAvailable_ || dataTruncated_)
         throw VbaRuntimeError(3251,"Die Suche ist für diese Datenquelle nicht verfügbar.");
     if(origin<0 || origin>2 || direction<0 || direction>2) throw VbaRuntimeError(5,"Ungültiger Suchbeginn oder Suchrichtung.");
     if(formatted && (text.size()>16*1024*1024 || text.contains(QChar(0)) || !text.isValidUtf16())) throw VbaRuntimeError(3251,"Formatted search text is not representable");
@@ -8595,15 +8616,17 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
         for(const auto& control:self->layout_.controls) {
             const int column=columnIndex(control.controlSource,self->dataColumns_);const auto widget=self->controls_.value(control.name.toCaseFolded());
             if(control.type!="TextBox" || !control.visible || !widget || !widget->isVisibleTo(self.data()) || !qobject_cast<QLineEdit*>(widget.data()) || column<0 || (!field.isEmpty() && self->dataColumns_[column].compare(field,Qt::CaseInsensitive)!=0) || (!formatControl.isEmpty() && control.name.compare(formatControl,Qt::CaseInsensitive)!=0)) continue;
-            if(linaccess::nativeFindFieldKind(self->dataTypes_.value(self->dataColumns_[column].toCaseFolded()))==linaccess::NativeFindFieldKind::Unsupported) continue;
+            if(linaccess::nativeFindFieldKind(formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_))==linaccess::NativeFindFieldKind::Unsupported) continue;
             columns<<column;masks<<control.format;decimalPlaces<<control.decimalPlaces;controls<<control.name;precise<<widget->property("la_format_ever_set").toBool();echoes<<qobject_cast<QLineEdit*>(widget.data())->echoMode();
         }
     } else for(int column=0;column<self->dataColumns_.size();++column) {
-        const auto& name=self->dataColumns_[column];const auto type=self->dataTypes_.value(name.toCaseFolded());
+        const auto& name=self->dataColumns_[column];const auto type=formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_);
         if((field.isEmpty() || name.compare(field,Qt::CaseInsensitive)==0) && (sought ? linaccess::nativeFindSupports(*sought,type) : linaccess::nativeFindTextType(type))) columns<<column;
     }
     if(columns.isEmpty()) throw VbaRuntimeError(3265,"Das Suchfeld ist nicht mehr verfügbar.");
-    const bool virtualRow=self->currentRecordIndex_==0 && self->layout_.allowAdditions;
+    if(!self->directTable_&&(!readOnlyFindDatasheet(*self)||self->dirty_||self->insertionStarted_))
+        throw VbaRuntimeError(3251,"Read-only FindRecord projection changed");
+    const bool virtualRow=self->directTable_&&self->currentRecordIndex_==0 && self->layout_.allowAdditions;
     const int count=self->recordRows_.size()+(virtualRow ? 1 : 0);
     if(!count) { return "Keine Datensätze vorhanden."; }
     const int current=self->currentRecordIndex_>0 ? self->currentRecordIndex_-1 : virtualRow ? count-1 : 0;
@@ -8630,10 +8653,10 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
                     value=pending.kind==linaccess::VbaValue::Kind::Null ? QVariant{} : QVariant(QString::fromStdString(pending.asText())); break;
                 }
             }
-            if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && self->dataTypes_.value(self->dataColumns_[column].toCaseFolded())!="DECIMAL_EXACT")) continue;
+            if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_)!="DECIMAL_EXACT")) continue;
             auto candidate=value.toString();
             if(formatted) {
-                const auto type=self->dataTypes_.value(self->dataColumns_[column].toCaseFolded());const auto actual=editedValue ? *editedValue : linaccess::qtFieldValue(value,type);
+                const auto type=formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_);const auto actual=editedValue ? *editedValue : linaccess::qtFieldValue(value,type);
                 if(actual.kind==linaccess::VbaValue::Kind::Null) continue;
                 candidate=!masks[selection].isEmpty() ? QString::fromStdString(linaccess::formatAccessTableNumber(actual,masks[selection].toStdString(),decimalPlaces[selection]).asText()) : precise[selection] && actual.kind==linaccess::VbaValue::Kind::Number ? QString::number(actual.number,'g',std::numeric_limits<double>::max_digits10) : linaccess::qtFieldText(editedValue ? self->boundFieldSqlValue(actual,self->dataColumns_[column],type) : value,type);
             }
@@ -8645,14 +8668,30 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
             const auto cs=caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
             bool matches=false;
             if(sought) {
-                const auto typed=editedValue ? *editedValue : linaccess::qtFieldValue(value,self->dataTypes_.value(self->dataColumns_[column].toCaseFolded()));
+                const auto typed=editedValue ? *editedValue : linaccess::qtFieldValue(value,formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_));
                 matches=typed.kind!=linaccess::VbaValue::Kind::Null && linaccess::nativeFindEqual(linaccess::normalizeNativeFindValue(typed),*sought);
             } else matches=linaccess::nativeFindTextMatches(candidate,text,mode,caseSensitive,wildcards);
             if(matches) { found=row;foundField=self->dataColumns_[column];if(formatted)foundControl=controls[selection];break; }
         }
     }
     if(found<0) { return "Keine Übereinstimmung gefunden."; }
-    if(found!=current) {
+    if(found!=current&&!self->directTable_) {
+        // A read-only query has no writable physical row id. Its real
+        // loaded DAO snapshot has opaque per-row bookmarks instead. Reuse
+        // the existing checked bookmark navigation rather than treating an
+        // ordinal as a database key or fabricating a writable record.
+        try {
+            const auto snapshot=self->recordsetSnapshot();
+            const auto bookmark=linaccess::daoBookmarkAt(snapshot,found);
+            self->selectStoredBookmark(bookmark);
+            if(!self||self->closed_||self->openCancelled_||self->dirty_||
+               self->recordsetSnapshot()!=snapshot||self->currentRecordIndex_!=found+1)
+                throw VbaRuntimeError(2501,"FindRecord snapshot target changed");
+        } catch(const VbaRuntimeError&) {
+            if(requireValidation)throw;
+            return "Suche durch Formularnavigation abgebrochen.";
+        }
+    } else if(found!=current) {
         const auto id=self->rowIds_[found];
         if(!self->saveRecord() || !self || self->closed_ || self->openCancelled_) {
             if(requireValidation) throw VbaRuntimeError(2501,"FindRecord record save cancelled");
