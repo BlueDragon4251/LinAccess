@@ -207,3 +207,63 @@ jobs:
           name: linaccess-${{ matrix.label }}
           path: linaccess-*.deb
           if-no-files-found: error
+
+  # Explicit development milestone only. Reuse packages from this exact run;
+  # no second build, publication, paid runner, or private fixture transfer.
+  clean_install:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/development/access-compatibility' && contains(github.event.head_commit.message, '[clean-install]')
+    needs: [powershell_syntax, ubuntu, debian]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            artifact: linaccess-ubuntu-24-04
+          - image: debian:bookworm
+            artifact: linaccess-debian-12
+          - image: debian:trixie
+            artifact: linaccess-debian-13
+    container: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: candidate
+      - name: Install exact package using only declared runtime dependencies
+        run: |
+          set -euo pipefail
+          mapfile -t packages < <(find candidate -maxdepth 1 -type f -name 'linaccess-*.deb')
+          [[ ${#packages[@]} -eq 1 ]]
+          package=$(realpath "${packages[0]}")
+          sha256sum "$package"
+          apt-get -o Acquire::Retries=4 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=4 install -y --no-install-recommends "$package"
+          [[ -z $(dpkg --audit) ]]
+          [[ $(dpkg-query -W -f='${db:Status-Abbrev}' linaccess) == 'ii ' ]]
+          for development in build-essential gcc g++ cmake qt6-base-dev mdbtools-dev; do
+            if dpkg-query -W -f='${db:Status-Abbrev}' "$development" 2>/dev/null | grep -q '^ii'; then
+              echo "Unexpected development dependency: $development" >&2; exit 1
+            fi
+          done
+          for binary in /usr/bin/linaccess /usr/lib/linaccess/linaccess-mdb-metadata; do
+            ldd "$binary" | tee /tmp/linaccess-libraries.log
+            if grep -Fq 'not found' /tmp/linaccess-libraries.log; then exit 1; fi
+          done
+          QT_QPA_PLATFORM=offscreen /usr/bin/linaccess --check-sql-backend
+          /usr/lib/linaccess/linaccess-mdb-metadata --version
+      - name: Install only independent GUI test utilities
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=4 install -y --no-install-recommends ca-certificates git xvfb xauth x11-utils python3
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Open real installed GUI with isolated profile and verify source integrity
+        run: xvfb-run -a ./scripts/check-installed-project-gui.sh /usr/bin/linaccess

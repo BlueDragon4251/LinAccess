@@ -140,3 +140,24 @@ runner (325/436/345 s and 296/381/331 s in Ubuntu/Debian 12/Debian 13
 order); cache reuse improved, but wall-clock speed is not an isolated
 single-variable comparison. All 49 tests and installed-package checks
 passed on all three distributions in those measured runs.
+
+### Independent clean-install milestone
+
+A development-branch commit whose message contains `[clean-install]` also runs
+three independent package-install checks after the ordinary four CI jobs have
+passed. Each check starts in a fresh matching Ubuntu 24.04, Debian 12 or
+Debian 13 container and downloads only its native DEB from that exact workflow
+run. It records the package SHA-256, installs it with APT and
+`--no-install-recommends`, verifies the package status and dynamic libraries, and
+runs the installed backend checks before installing any test tools. The
+separate Xvfb check then opens a real native project with a clean profile and
+checks that the file and synthetic rows remain unchanged. No compiler, Qt
+headers, build artifacts, original fixtures or private user files are required
+in this environment. No extra package upload or publication is performed.
+
+This is a deliberately opt-in milestone, not an additional build matrix on
+every commit. A successful result confirms the declared runtime dependencies
+and a mapped installed GUI in these clean containers, not a physical Linux
+desktop, original Access 2003 output parity, or a release authorization. The
+ordinary authored-project GUI, original-data and package-content checks remain
+mandatory and unchanged.
