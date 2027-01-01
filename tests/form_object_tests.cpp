@@ -1563,6 +1563,9 @@ End Sub
 Sub Note_AfterUpdate()
 Me.Tag=Me.Tag & "A"
 End Sub
+Public Sub PasteViaVba()
+DoCmd.RunCommand acCmdPaste
+End Sub
 )VBA";
     AccessFormPreview preview("Paste events",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
     // Bound control callbacks still use the established normal Form
@@ -1576,7 +1579,14 @@ End Sub
     assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="first");q.finish();
     QTest::keyClick(note,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
     assert(!preview.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DCBA");
-    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="pasted");q.finish();assert(preview.close());
+    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="pasted");q.finish();
+    root->assign("Tag",VbaValue::string(""));note->setFocus();note->selectAll();QApplication::processEvents();
+    QApplication::clipboard()->setText("via VBA");std::vector<VbaValue> args;const auto viaVba=preview.executeProcedure("PasteViaVba",args);
+    assert(viaVba.status==VbaExecutionStatus::Completed&&preview.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DC"&&note->text()=="via VBA");
+    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="pasted");q.finish();
+    QTest::keyClick(note,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DCBA");
+    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="via VBA");q.finish();assert(preview.close());
 }
 
 void testNativeAddableFormDatasheet() {
@@ -2029,6 +2039,17 @@ End
     select(3);paste("first\t31.12.2026 13:15:00\t1,0");
     assert(preview.hasUnsavedChanges()&&physical()==changed);
     QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical()==baseline);
+    // Ordinary selected field and real F2 editor use the same VBA
+    // command, without requiring an explicit selected rectangle.
+    grid->setCurrentIndex(grid->model()->index(0,0));grid->setFocus();QApplication::processEvents();
+    QApplication::clipboard()->setText("vba field");
+    assert(preview.executeProcedure("PasteRange",noArgs).status==VbaExecutionStatus::Completed&&preview.hasUnsavedChanges()&&root->item("Note").asText()=="vba field"&&physical()==baseline);
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical()==baseline);
+    QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+    editor->selectAll();QApplication::clipboard()->setText("vba editor");
+    assert(preview.executeProcedure("PasteRange",noArgs).status==VbaExecutionStatus::Completed&&editor->text()=="vba editor");
+    QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(preview.hasUnsavedChanges()&&root->item("Note").asText()=="vba editor"&&physical()==baseline);
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical()==baseline);
     assert(preview.close());QLocale::setDefault(previousLocale);
 }
 

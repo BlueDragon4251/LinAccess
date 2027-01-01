@@ -9942,11 +9942,46 @@ void AccessFormPreview::keyReleaseEvent(QKeyEvent* event) {
 }
 int AccessFormPreview::pasteCurrentFormRectangle() {
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    if(closed_||closing_||openCancelled_)return 2046;
+    const auto* focus=QApplication::focusWidget();
+    if(auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());editor&&isAncestorOf(editor)) {
+        const auto* mime=QApplication::clipboard()->mimeData();
+        bool owned=false;
+        for(auto it=controls_.cbegin();it!=controls_.cend();++it)if(it.value().data()==editor){owned=true;break;}
+        if(!owned&&grid&&grid->isVisible()&&grid->isAncestorOf(editor)) {
+            const auto target=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+            owned=target.isValid()&&target.model()==grid->model()&&target==grid->currentIndex();
+        }
+        if(!owned||editor->isReadOnly()||!editor->isEnabled()||!mime||!mime->hasText()||
+            !mime->text().isValidUtf16()||mime->text().contains(QChar::Null))return 2046;
+        // The real editor owns its text change and Access bound-control
+        // notifications; this command must not bypass or duplicate them.
+        ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+        const QPointer<AccessFormPreview> guarded=this;
+        editor->paste();
+        return guarded&&!closed_&&!openCancelled_?0:2501;
+    }
     if(!grid||!grid->isVisible()||!property("la_form_datasheet_active").toBool()||
-        !grid->selectionModel()||formDatasheetHasTransientEditor(*grid)||
-        (QApplication::focusWidget()!=grid&&QApplication::focusWidget()!=grid->viewport()))return 2046;
+        !grid->selectionModel()||formDatasheetHasTransientEditor(*grid)||(focus!=grid&&focus!=grid->viewport()))return 2046;
     const auto pasteRect=grid->property("la_form_extend_selection").toMap();
-    if(!pasteRect.value("selected").toBool())return 2046;
+    if(!pasteRect.value("selected").toBool()) {
+        // Ordinary navigation-mode paste uses the existing checked
+        // single-field buffer, including the current virtual new row.
+        if(recordSelected_||grid->property("la_form_column_anchor").isValid()||!pasteRect.isEmpty())return 2046;
+        const auto* mime=QApplication::clipboard()->mimeData();
+        auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());const auto cell=grid->currentIndex();
+        if(!mime||!mime->hasText()||mime->hasFormat(linaccess::nativeGridMime)||mime->hasFormat(linaccess::nativeRecordMime)||
+           !model||!cell.isValid()||
+           !((currentRecordIndex_>0&&cell.row()+1==currentRecordIndex_)||(currentRecordIndex_==0&&model->isNewRow(cell.row())))||
+           !(model->flags(cell)&Qt::ItemIsEditable)||!model->navigationPasteColumn(cell))return 2046;
+        const auto text=mime->text();
+        if(!text.isValidUtf16()||text.contains(QChar::Null)||text.contains('\t')||text.contains('\r')||text.contains('\n'))return 13;
+        ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+        const QPointer<AccessFormPreview> guarded=this;
+        const bool ok=model->setData(cell,text,Qt::EditRole);
+        if(!ok&&guarded&&!closed_&&status_)status_->setText("Feld konnte nicht eingefügt werden.");
+        return ok&&guarded&&!closed_&&!openCancelled_?0:2501;
+    }
     const auto refuse=[&](int error){if(status_)status_->setText("Feldbereich konnte nicht eingefügt werden.");return error;};
     const auto* mime=QApplication::clipboard()->mimeData();
     const bool typed=mime&&mime->hasFormat(linaccess::nativeGridMime);
@@ -10587,21 +10622,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                 if(key->key()==Qt::Key_V&&modifiers==Qt::ControlModifier&&
                     !recordSelected_&&!grid->property("la_form_column_anchor").isValid()&&
                     !grid->property("la_form_extend_selection").isValid()&&!formDatasheetHasTransientEditor(*grid)) {
-                    const auto* mime=QApplication::clipboard()->mimeData();
-                    auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());const auto cell=grid->currentIndex();
-                    if(mime&&mime->hasText()&&!mime->hasFormat(linaccess::nativeGridMime)&&!mime->hasFormat(linaccess::nativeRecordMime)&&
-                        model&&cell.isValid()&&
-                        ((currentRecordIndex_>0&&cell.row()+1==currentRecordIndex_)||
-                         (currentRecordIndex_==0&&model->isNewRow(cell.row())))&&
-                        (model->flags(cell)&Qt::ItemIsEditable)&&model->navigationPasteColumn(cell)) {
-                        const auto text=mime->text();
-                        if(text.isValidUtf16()&&!text.contains(QChar::Null)&&!text.contains('\t')&&!text.contains('\r')&&!text.contains('\n')) {
-                            ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
-                            const QPointer<AccessFormPreview> guarded=this;
-                            if(!model->setData(cell,text,Qt::EditRole)&&guarded&&!closed_&&status_)
-                                status_->setText("Feld konnte nicht eingefügt werden.");
-                        }
-                    }
+                    (void)pasteCurrentFormRectangle();
                     key->accept();return true;
                 }
                 // Access 2003 column selection in navigation mode.

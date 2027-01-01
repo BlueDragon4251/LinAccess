@@ -492,10 +492,16 @@ remain distinct. The explicitly selected current-record rectangle
 also supports the Access 2003 built-in VBA command
 `DoCmd.RunCommand acCmdPaste` (191), using the identical checked
 keyboard paste path. Actual VBA procedures verify plain and typed
-clipboard success with ordinary record Save, missing selection
-unavailability and malformed shape refusal. The ordinary active editor
-and other unselected contexts are not routed through this rectangle
-command. Access 2003's precise partial-error behavior,
+clipboard success with ordinary record Save, missing matching selection
+for a typed block and malformed shape refusal. The command also handles
+an ordinary focused writable datasheet field through the same single-field
+buffer as Ctrl+V, or a supported actual focused TextBox editor (including
+F2 and ordinary Form View) through its native paste operation. The
+eventful original-style Form View test verifies actual Dirty/Change
+during VBA paste and BeforeUpdate/AfterUpdate on Save; a grid editor
+test verifies the draft and Undo. Unavailable or readonly focus is
+refused, and a typed range without an explicit matching rectangle is
+not interpreted as an ordinary field. Access 2003's precise partial-error behavior,
 multi-record paste, external Windows typed clipboard and eventful native
 grid presentation remain separate. See
 [Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)) and
