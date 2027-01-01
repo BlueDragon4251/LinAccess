@@ -77,6 +77,8 @@ public:
     void runFormDatasheetEditCommand(int command);
     bool canRunFormTextFilterCommand(int command,QLineEdit* editor) const;
     void runFormTextFilterCommand(int command,QLineEdit* editor);
+    bool canRunFormTextRecordCommand(int command,QLineEdit* editor) const;
+    void runFormTextRecordCommand(int command,QLineEdit* editor);
     QLineEdit* clipboardTextEditor(QWidget* candidate) const;
     bool canRunFormTextEditCommand(int command,QLineEdit* editor) const;
     void runFormTextEditCommand(int command,QLineEdit* editor);
@@ -223,6 +225,7 @@ private:
     void runFormDatasheetFilterCommand(int command);
     QPair<bool,bool> savedFormFilterSortState() const;
     void changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor=nullptr);
+    int normalFormRecordColumn(QLineEdit* editor) const;
     int normalFormFilterColumn(QLineEdit* editor) const;
     QString normalFormSelectionFilterCriterion(QLineEdit* editor,bool exclude) const;
     void sortCurrentFormDatasheet(bool descending);

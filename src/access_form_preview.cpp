@@ -10386,15 +10386,14 @@ QLineEdit* AccessFormPreview::clipboardTextEditor(QWidget* candidate) const {
     return nullptr;
 }
 
-int AccessFormPreview::normalFormFilterColumn(QLineEdit* editor) const {
-    // Ordinary, clean, direct physical Form View only. The eventful and
+int AccessFormPreview::normalFormRecordColumn(QLineEdit* editor) const {
+    // Ordinary direct physical single Form View only. The eventful and
     // editable-query paths need their own Access reference sequence.
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||openingFormView_!=0||
-       property("la_form_datasheet_active").toBool()||!directTable_||!dataSourceAvailable_||!layout_.allowFilters||
+       property("la_form_datasheet_active").toBool()||!directTable_||!dataSourceAvailable_||
        !subforms_.isEmpty()||linkedSubform_||layout_.nativeQueryUpdateOnly||layout_.dataEntry||recordParameters_||pendingNamedFilter_||
        dataTruncated_||!linaccess::nativeFormRangeEventFree(layout_,true)||layout_.timerInterval>0||closed_||closing_||openCancelled_||loading_||navigating_||
-       recordCommandRunning_||formRecordsetEditor_||dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||
-       !recordFieldEdits_.isEmpty()||recordSelected_||!editor||clipboardTextEditor(editor)!=editor||!editor->isEnabled()||
+       recordCommandRunning_||formRecordsetEditor_||saving_||recordSelected_||!editor||clipboardTextEditor(editor)!=editor||!editor->isEnabled()||
        editor->echoMode()!=QLineEdit::Normal||!editor->inputMask().isEmpty()||
        (QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this))return -1;
     // Native authored forms include ordinary unbound New/Save buttons.
@@ -10412,6 +10411,11 @@ int AccessFormPreview::normalFormFilterColumn(QLineEdit* editor) const {
         return col;
     }
     return -1;
+}
+
+int AccessFormPreview::normalFormFilterColumn(QLineEdit* editor) const {
+    if(!layout_.allowFilters||dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())return -1;
+    return normalFormRecordColumn(editor);
 }
 
 QString AccessFormPreview::normalFormSelectionFilterCriterion(QLineEdit* editor,bool exclude) const {
@@ -10453,6 +10457,43 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
         changeFormDatasheetFilterSort(false,false,true,editor);
         setProperty("la_form_removed_filter_sort",previous);
     }
+}
+
+bool AccessFormPreview::canRunFormTextRecordCommand(int command,QLineEdit* editor) const {
+    const int column=normalFormRecordColumn(editor);if(column<0)return false;
+    if(command==208||command==277||command==93||command==144)return canRunFormTextFilterCommand(command,editor);
+    const int rows=recordRows_.size();
+    const bool current=currentRecordIndex_>=1&&currentRecordIndex_<=rows&&currentRecordIndex_<=rowIds_.size()&&!rowIds_.value(currentRecordIndex_-1).isNull();
+    if(command==163||command==164)return current;
+    if(command>=65&&command<=68) {
+        if(rows==0)return false;
+        if(command==65)return currentRecordIndex_>0&&(currentRecordIndex_<rows||layout_.allowAdditions);
+        if(command==66)return currentRecordIndex_==0||currentRecordIndex_>1;
+        return true;
+    }
+    if(command==28)return layout_.allowAdditions;
+    if(command==97)return (currentRecordIndex_==0?layout_.allowAdditions:layout_.allowEdits)&&
+        (dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty());
+    if(command==223)return current&&layout_.allowEdits&&layout_.allowDeletions&&!dirty_&&!insertionStarted_&&
+        pendingControls_.isEmpty()&&bufferedTextControls_.isEmpty()&&recordFieldEdits_.isEmpty();
+    return false;
+}
+
+void AccessFormPreview::runFormTextRecordCommand(int command,QLineEdit* editor) {
+    if(activePreviewDocument()!=this||!canRunFormTextRecordCommand(command,editor))
+        throw linaccess::VbaRuntimeError(2046,"Form record command is unavailable");
+    if(command==208||command==277||command==93||command==144){runFormTextFilterCommand(command,editor);return;}
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    if(command==163||command==164) {
+        const int col=normalFormRecordColumn(editor);
+        if(col<0)throw linaccess::VbaRuntimeError(2046,"Sorting requires an active bound field control");
+        auto name=dataColumns_[col];name.replace(']',"]]");setOrderState('['+name+']'+(command==164?" DESC":" ASC"),true);return;
+    }
+    if(command>=65&&command<=68){const int actions[]{1,0,2,3};navigateFormRecord(actions[command-65],1);return;}
+    if(command==28){navigateFormRecord(5,1);return;}
+    if(command==97){if(!saveRecord())throw linaccess::VbaRuntimeError(2501,"Record save cancelled");return;}
+    if(command==223){deleteCurrentRecord();return;}
+    throw linaccess::VbaRuntimeError(2046,"Unsupported Form View command");
 }
 
 bool AccessFormPreview::canRunFormTextEditCommand(int command,QLineEdit* editor) const {

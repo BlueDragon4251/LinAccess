@@ -645,8 +645,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             try {
                 if(target->textMenu) {
                     const auto editor=linaccess::nativeEditFocusedFormText(form,this,target->textMenu);
-                    if(!editor||editor!=target->textEditor||!form->canRunFormTextFilterCommand(code,editor))return;
-                    form->runFormTextFilterCommand(code,editor);
+                    if(!editor||editor!=target->textEditor||!form->canRunFormTextRecordCommand(code,editor))return;
+                    form->runFormTextRecordCommand(code,editor);
                 } else {
                     if(!form->canRunFormDatasheetEditCommand(code))return;
                     form->runFormDatasheetEditCommand(code);
@@ -1090,7 +1090,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         } else if(form) {
             if(auto* editor=linaccess::nativeEditFocusedFormText(form,this,recordsMenu)) {
                 recordTarget->formScope=true;recordTarget->form=form;recordTarget->textEditor=editor;recordTarget->textMenu=recordsMenu;
-                for(const auto& item:recordCommands)item.first->setEnabled(form->canRunFormTextFilterCommand(item.second,editor));
+                for(const auto& item:recordCommands)item.first->setEnabled(form->canRunFormTextRecordCommand(item.second,editor));
             }
         } else if(!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this)&&activeDataPage_&&
             tabs_->currentWidget()==activeDataPage_&&!QApplication::activeModalWidget()) {

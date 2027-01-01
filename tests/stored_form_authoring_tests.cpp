@@ -3430,6 +3430,38 @@ End Sub
         assert(form->close());disposeStoredFormEvents();
         assert(sql.prepare("DELETE FROM native_sheet_author WHERE ID=?"));sql.addBindValue(appendedId);assert(sql.exec()&&sql.numRowsAffected()==1);sql.finish();
     }
+    phase("authored datasheet record menu and append");
+    // The same actually authored form explicitly opened in ordinary Form
+    // View must expose the established record lifecycle through its menu.
+    commands->member("OpenForm",{VbaValue::string(name.toStdString())});
+    {
+        auto form=current();auto root=makePreviewFormObject(*form);assert(root->member("CurrentView",{}).asNumber()==1);
+        auto* note=form->findChild<QLineEdit*>("access-control-Note");auto* amount=form->findChild<QLineEdit*>("access-control-Amount");assert(note&&amount&&note->isVisible());
+        auto* records=window.findChild<QMenu*>("native-records-menu");assert(records);
+        auto* descending=records->findChild<QAction*>("native-sort-descending");auto* first=records->findChild<QAction*>("native-record-first");auto* next=records->findChild<QAction*>("native-record-next");auto* previous=records->findChild<QAction*>("native-record-previous");auto* last=records->findChild<QAction*>("native-record-last");auto* add=records->findChild<QAction*>("native-record-new");auto* save=records->findChild<QAction*>("native-record-save");auto* del=records->findChild<QAction*>("native-record-delete");assert(descending&&first&&next&&previous&&last&&add&&save&&del);
+        const auto refresh=[&]{assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+        const auto focus=[&]{QApplication::setActiveWindow(form);note->setFocus();QApplication::processEvents();assert(note->hasFocus());refresh();};
+        const auto physical=[&]{QVector<QVariantList> rows;assert(sql.exec("SELECT ID,Note,Amount FROM native_sheet_author ORDER BY ID"));while(sql.next())rows.append({sql.value(0),sql.value(1),sql.value(2)});sql.finish();return rows;};
+        const auto before=physical();assert(before.size()==2);root->assign("OrderByOn",VbaValue::logical(false));
+        focus();const auto anchor=root->item("ID").asNumber();assert(descending->isEnabled());amount->setFocus();QApplication::processEvents();descending->trigger();assert(!root->member("OrderByOn",{}).truthy());
+        focus();descending->trigger();assert(root->member("OrderByOn",{}).truthy()&&root->item("ID").asNumber()==anchor);
+        assert(sql.exec("SELECT ID FROM native_sheet_author ORDER BY Note DESC")&&sql.next());const auto firstId=sql.value(0).toLongLong();assert(sql.next());const auto lastId=sql.value(0).toLongLong();assert(!sql.next());sql.finish();
+        focus();assert(first->isEnabled());first->trigger();assert(root->item("ID").asNumber()==firstId);
+        focus();assert(next->isEnabled());next->trigger();assert(root->item("ID").asNumber()==lastId);
+        focus();assert(previous->isEnabled());previous->trigger();assert(root->item("ID").asNumber()==firstId);
+        focus();assert(last->isEnabled());last->trigger();assert(root->item("ID").asNumber()==lastId);
+        root->assign("AllowAdditions",VbaValue::logical(false));focus();assert(!add->isEnabled());root->assign("AllowAdditions",VbaValue::logical(true));
+        focus();assert(add->isEnabled()&&!save->isEnabled());add->trigger();assert(root->member("NewRecord",{}).truthy());
+        focus();note->selectAll();QTest::keyClicks(note,"normal-menu-created");QApplication::processEvents();refresh();assert(form->hasUnsavedChanges()&&save->isEnabled()&&!del->isEnabled()&&physical()==before);
+        save->trigger();QApplication::processEvents();assert(!form->hasUnsavedChanges()&&!root->member("NewRecord",{}).truthy()&&root->item("Note").asText()=="normal-menu-created");
+        const auto newId=root->item("ID").asNumber();assert(newId!=firstId&&newId!=lastId&&physical().size()==before.size()+1);
+        root->assign("AllowDeletions",VbaValue::logical(false));focus();assert(!del->isEnabled());root->assign("AllowDeletions",VbaValue::logical(true));
+        focus();assert(del->isEnabled());const bool previousWarnings=nativeWarningsEnabled();setNativeWarningsEnabled(true);const auto restoreWarnings=qScopeGuard([&]{setNativeWarningsEnabled(previousWarnings);});
+        bool confirmed=false;QTimer responder;QObject::connect(&responder,&QTimer::timeout,&window,[&]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());box&&box->objectName()=="access-delete-confirm"){confirmed=true;box->button(QMessageBox::Yes)->click();}});
+        responder.start(1);del->trigger();responder.stop();QApplication::processEvents();assert(confirmed&&physical()==before&&!form->hasUnsavedChanges());
+        assert(form->close());disposeStoredFormEvents();
+    }
+    phase("authored normal form record menu lifecycle");
     assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,queryName).value("error").toInt()==0);
     assert(sql.exec("DROP TABLE native_sheet_author"));sql.finish();
