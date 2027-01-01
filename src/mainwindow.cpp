@@ -1071,6 +1071,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* ascending=sortMenu->addAction("Aufsteigend");ascending->setObjectName("native-sort-ascending");
     auto* descending=sortMenu->addAction("Absteigend");descending->setObjectName("native-sort-descending");
     auto* filterMenu=recordsMenu->addMenu("Filter");
+    auto* filterByForm=filterMenu->addAction("Formularbasierter Filter");filterByForm->setObjectName("native-filter-by-form");
     auto* filterSelection=filterMenu->addAction("Auswahlbasierter Filter");filterSelection->setObjectName("native-filter-selection");
     auto* filterExclude=filterMenu->addAction("Auswahlausschließender Filter");filterExclude->setObjectName("native-filter-exclude-selection");
     auto* applyFilter=recordsMenu->addAction("Filter/Sortierung anwenden");applyFilter->setObjectName("native-filter-apply");
@@ -1085,7 +1086,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* saveRecord=recordsMenu->addAction("Datensatz speichern");saveRecord->setObjectName("native-record-save");
     auto* deleteRecord=recordsMenu->addAction("Datensatz löschen");deleteRecord->setObjectName("native-record-delete");
     auto recordTarget=std::make_shared<MenuDocumentTarget>();
-    const QVector<QPair<QAction*,int>> recordCommands{{ascending,163},{descending,164},{filterSelection,208},{filterExclude,277},{applyFilter,93},{removeFilter,144},{first,67},{previous,66},{next,65},{last,68},
+    const QVector<QPair<QAction*,int>> recordCommands{{ascending,163},{descending,164},{filterByForm,207},{filterSelection,208},{filterExclude,277},{applyFilter,93},{removeFilter,144},{first,67},{previous,66},{next,65},{last,68},
         {newRecord,28},{saveRecord,97},{deleteRecord,223}};
     for(const auto& item:recordCommands)item.first->setEnabled(false);
     const auto updateRecords=[this,recordsMenu,activeDataForm,recordTarget,recordCommands] {

@@ -1837,6 +1837,59 @@ End Sub
     partialCommands->member("ShowAllRecords",{});popup=contextMenu();input=inputOf(popup);input->setText("X; DELETE FROM normal_partial_filter_probe");QTest::keyClick(input,Qt::Key_Return);QApplication::processEvents();assert(popup&&popup->isVisible()&&partialCount()==6&&!partialRoot->member("FilterOn",{}).truthy());popup->close();QApplication::processEvents();disposeStoredFormEvents();
     assert(partial->close());disposeStoredFormEvents();assert(q.exec("SELECT COUNT(*) FROM normal_partial_filter_probe")&&q.next()&&q.value(0).toInt()==6);q.finish();assert(q.exec("DROP TABLE normal_partial_filter_probe"));q.finish();
 
+    // Real initial Filter By Form view copies the form control positions
+    // and edits independent criteria on Look For / Or tabs, not records.
+    assert(q.exec("CREATE TABLE normal_filter_by_form_probe(ID INTEGER PRIMARY KEY, Note TEXT, Amount CURRENCY_TICKS)"));
+    assert(q.exec("INSERT INTO normal_filter_by_form_probe VALUES(1,'Alpha',100000),(2,'Alpha',200000),(3,'Beta',100000),(4,'Gamma',300000),(5,'Beta',250000)"));q.finish();
+    const QByteArray byFormSource=R"FORM(Begin Form
+RecordSource ="normal_filter_by_form_probe"
+DefaultView =0
+Width =6000
+Begin Section
+Height =1800
+Begin Label
+Name ="NoteLabel"
+Caption ="Note"
+Left =0
+Top =0
+Width =1500
+Height =400
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Left =1800
+Top =0
+Width =3500
+Height =400
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Left =1800
+Top =650
+Width =3500
+Height =400
+End
+End
+End
+)FORM";
+    auto* byForm=AccessFormPreview::showDocument(AccessDocumentKind::Form,"Filter by Form witness",byFormSource,{},db,&window);assert(byForm);byForm->show();QApplication::setActiveWindow(byForm);QApplication::processEvents();
+    auto byRoot=makePreviewFormObject(*byForm);auto byCommands=makePreviewApplicationObject(*byForm)->member("DoCmd",{}).object;auto* byNote=byForm->findChild<QLineEdit*>("access-control-Note");auto* byAmount=byForm->findChild<QLineEdit*>("access-control-Amount");auto* byAction=records->findChild<QAction*>("native-filter-by-form");assert(byNote&&byAmount&&byAction);
+    const auto byRefresh=[&]{QApplication::setActiveWindow(byForm);byNote->setFocus();QApplication::processEvents();assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    const auto byCount=[&]{return byRoot->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+    const auto interact=[&](bool initial,bool accept){QTimer::singleShot(0,&window,[&,initial,accept]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form");auto* tabs=dialog->findChild<QTabWidget*>("access-filter-by-form-tabs");assert(tabs&&tabs->count()>=2);
+        auto* findNote=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-note");auto* findAmount=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-amount");auto* orNote=tabs->widget(1)->findChild<QLineEdit*>("access-filter-by-form-note");auto* orAmount=tabs->widget(1)->findChild<QLineEdit*>("access-filter-by-form-amount");assert(findNote&&findAmount&&orNote&&orAmount);
+        assert(findAmount->geometry().topLeft()-findNote->geometry().topLeft()==byAmount->mapTo(byForm,QPoint{})-byNote->mapTo(byForm,QPoint{}));
+        if(initial){assert(findNote->text().isEmpty()&&findAmount->text().isEmpty()&&orNote->text().isEmpty()&&orAmount->text().isEmpty());findNote->setText("Al*");findAmount->setText("<15");orNote->setText("Beta");orAmount->setText(">20");assert(tabs->count()==3);}
+        else {assert(findNote->text()=="Al*"&&findAmount->text()=="<15"&&orNote->text()=="Beta"&&orAmount->text()==">20");orAmount->setText(">30");}
+        if(accept)dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();else dialog->reject();});};
+    byRefresh();assert(byAction->isEnabled()&&byCount()==5);interact(true,true);byAction->trigger();assert(byCount()==2&&byRoot->member("FilterOn",{}).truthy()&&byRoot->item("ID").asNumber()==1);
+    byRefresh();assert(byAction->isEnabled());interact(false,false);byAction->trigger();assert(byCount()==2&&byRoot->member("FilterOn",{}).truthy());
+    byRefresh();interact(false,true);byCommands->member("RunCommand",{VbaValue::integer(207)});assert(byCount()==1&&byRoot->item("ID").asNumber()==1);
+    byCommands->member("ShowAllRecords",{});byRoot->assign("Filter",VbaValue::string("[Note]='Beta'"));byRefresh();assert(!byAction->isEnabled());
+    assert(byForm->close());disposeStoredFormEvents();assert(q.exec("SELECT COUNT(*),SUM(Amount) FROM normal_filter_by_form_probe")&&q.next()&&q.value(0).toInt()==5&&q.value(1).toLongLong()==950000);q.finish();assert(q.exec("DROP TABLE normal_filter_by_form_probe"));q.finish();
+
 }
 
 void testNativeFormReplaceAllGrid(QSqlDatabase db) {
