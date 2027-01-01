@@ -1553,7 +1553,7 @@ End Sub
     assert(QMetaObject::invokeMethod(queryEditMenu,"aboutToShow",Qt::DirectConnection));
     auto* queryMenuCopy=queryEditMenu->findChild<QAction*>("edit-copy"); auto* queryMenuAll=queryEditMenu->findChild<QAction*>("edit-select-all");
     assert(queryMenuCopy && queryMenuCopy->isEnabled() && queryMenuAll && queryMenuAll->isEnabled());
-    assert(!queryEditMenu->findChild<QAction*>("edit-paste")->isEnabled() && !queryEditMenu->findChild<QAction*>("edit-cut")->isEnabled());
+    assert(!queryEditMenu->findChild<QAction*>("edit-paste")->isEnabled() && !queryEditMenu->findChild<QAction*>("edit-cut")->isEnabled() && !queryEditMenu->findChild<QAction*>("edit-paste-append")->isEnabled());
     QApplication::clipboard()->setText("query-menu-sentinel"); queryMenuCopy->trigger(); assert(QApplication::clipboard()->text()=="1.25");
     queryMenuAll->trigger(); assert(queryView->selectionModel()->selectedIndexes().size()==6);
     queryView->setCurrentIndex(queryView->model()->index(0,1));
@@ -2199,6 +2199,14 @@ End Sub
     assert(appended.value("handled").toBool() && appended.value("error").toInt()==0 && model->rowCount()==beforeAppend+1 && model->data(model->index(beforeAppend,1),Qt::EditRole).toString()=="appended-range");
     assert(model->canUndoBlock());const auto undone=window.dispatchTableCommand(292);assert(undone.value("error").toInt()==0 && model->rowCount()==beforeAppend && model->canRedoBlock());
     const auto redone=window.dispatchTableCommand(199);assert(redone.value("error").toInt()==0 && model->rowCount()==beforeAppend+1 && model->canUndoBlock());
+    model->revertAll();
+
+    // The main Edit menu invokes the same bounded append buffer as VBA.
+    table->setCurrentIndex(model->index(0,1));QApplication::clipboard()->setText("menu-appended-range");
+    refreshEdit();assert(editAction("paste-append")->isEnabled());editAction("paste-append")->trigger();
+    assert(model->isDirty()&&model->rowCount()==beforeAppend+1&&model->data(model->index(beforeAppend,1),Qt::EditRole).toString()=="menu-appended-range");
+    assert(query.exec("SELECT count(*) FROM shortcut_records")&&query.next()&&query.value(0).toInt()==beforeAppend);query.finish();
+    refreshEdit();assert(editAction("undo")->isEnabled());editAction("undo")->trigger();assert(model->rowCount()==beforeAppend&&!model->isDirty());
     model->revertAll();
 
     QTest::keyClick(table,Qt::Key_A,Qt::ControlModifier); assert(table->selectionModel()->selectedIndexes().size()==model->rowCount()*model->columnCount());

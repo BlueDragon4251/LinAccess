@@ -23,3 +23,8 @@ MIME is refused explicitly rather than inserting its textual header as data.
 Pasting over unrelated drafts, typed binary MIME, arbitrary regional input masks
 and full Access range undo remain open under
 F340. This does not close F340 or establish Windows clipboard equivalence.
+
+The main Edit menu also exposes the existing native append operation. Its
+enablement uses the same table append capability as the context menu, and
+its invocation keeps the same pending-row and undo behavior. Read-only
+query views do not acquire a new write path.

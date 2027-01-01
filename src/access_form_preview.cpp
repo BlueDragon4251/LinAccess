@@ -2667,6 +2667,10 @@ public:
     void deleteCurrentRecord() { datasheetCommandDocument().deleteCurrentRecord(); }
     void copyCurrentRecord() { datasheetCommandDocument().copyCurrentRecord(); }
     void pasteAppendRecord() { datasheetCommandDocument().pasteAppendRecord(); }
+    void cutSelectedText() {
+        const auto error=datasheetCommandDocument().cutFocusedFormText();
+        if(error)throw linaccess::VbaRuntimeError(error,"Cut is unavailable in the active text editor");
+    }
     void pasteCurrentRectangle() {
         const auto error=datasheetCommandDocument().pasteCurrentFormRectangle();
         if(error)throw linaccess::VbaRuntimeError(error,"Paste is unavailable or the selected form fields refused the clipboard");
@@ -3105,6 +3109,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         else if (code==50) host.selectCurrentRecord();
         else if (code==109) host.selectAllFormRecords();
         else if (code==223) host.deleteCurrentRecord();
+        else if (code==189) host.cutSelectedText();
         else if (code==190) host.copyCurrentRecord();
         else if (code==191) host.pasteCurrentRectangle();
         else if (code==292) host.undoDatasheetRecord();
@@ -10141,6 +10146,19 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
         }
         return false;
     }
+    if(command==38) {
+        if(!directTable_||!layout_.allowAdditions||linkedSubform_||partialDatasheetQuery_||
+           dataTruncated_||loading_||navigating_||saving_)return false;
+        for(const auto* event:{"beforeinsert","afterinsert","beforeupdate","afterupdate","ondirty"})
+            if(!layout_.events.value(event).trimmed().isEmpty())return false;
+        const auto* mime=QApplication::clipboard()->mimeData();if(!mime)return false;
+        const bool record=mime->hasFormat(linaccess::nativeRecordMime),block=mime->hasFormat(linaccess::nativeGridMime);
+        if(record&&block)return false;
+        if(record||block)return true;
+        // External append requires a header and records, not an ordinary
+        // text value. Detailed type/field checks remain in PasteAppend.
+        return mime->hasText()&&(mime->text().contains('\n')||mime->text().contains('\r'));
+    }
     if(command==190)return selected&&grid->selectionModel()->hasSelection()&&!dirty_&&currentRecordIndex_>0&&currentRecordIndex_<=recordRows_.size();
     if(command==109) {
         const bool editable=property("la_form_datasheet_editable").toBool();
@@ -10205,6 +10223,7 @@ void AccessFormPreview::runFormDatasheetEditCommand(int command) {
     if(command==29){openReplaceDialog();return;}
     if(command==341){repeatFind(true);return;}
     if(command==190){copyCurrentRecord();return;}
+    if(command==38){pasteAppendRecord();return;}
     if(command==191) {
         const auto error=pasteCurrentFormRectangle(true);
         if(error)throw linaccess::VbaRuntimeError(error,"Form datasheet paste failed");
@@ -10214,19 +10233,39 @@ void AccessFormPreview::runFormDatasheetEditCommand(int command) {
     throw linaccess::VbaRuntimeError(2046,"Unsupported form datasheet edit command");
 }
 
+QLineEdit* AccessFormPreview::focusedClipboardTextEditor() const {
+    if(closed_||closing_||openCancelled_)return nullptr;
+    auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+    if(!editor||!isAncestorOf(editor)||!editor->isVisible())return nullptr;
+    for(auto it=controls_.cbegin();it!=controls_.cend();++it)
+        if(it.value().data()==editor)return editor;
+    const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    if(grid&&grid->isVisible()&&grid->isAncestorOf(editor)) {
+        const auto target=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+        if(target.isValid()&&target.model()==grid->model()&&target==grid->currentIndex())return editor;
+    }
+    return nullptr;
+}
+
+int AccessFormPreview::cutFocusedFormText() {
+    auto* editor=focusedClipboardTextEditor();
+    if(!editor||editor->isReadOnly()||!editor->isEnabled()||
+       editor->echoMode()!=QLineEdit::Normal||!editor->hasSelectedText())return 2046;
+    // Keep the text editor's own native edit buffer and field event path.
+    // No implicit SaveRecord or record-range deletion is performed.
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    const QPointer<AccessFormPreview> guarded=this;
+    editor->cut();
+    return guarded&&!closed_&&!openCancelled_?0:2501;
+}
+
 int AccessFormPreview::pasteCurrentFormRectangle(bool menuTarget) {
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     if(closed_||closing_||openCancelled_)return 2046;
     const auto* focus=QApplication::focusWidget();
     if(auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());!menuTarget&&editor&&isAncestorOf(editor)) {
         const auto* mime=QApplication::clipboard()->mimeData();
-        bool owned=false;
-        for(auto it=controls_.cbegin();it!=controls_.cend();++it)if(it.value().data()==editor){owned=true;break;}
-        if(!owned&&grid&&grid->isVisible()&&grid->isAncestorOf(editor)) {
-            const auto target=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
-            owned=target.isValid()&&target.model()==grid->model()&&target==grid->currentIndex();
-        }
-        if(!owned||editor->isReadOnly()||!editor->isEnabled()||!mime||!mime->hasText()||
+        if(focusedClipboardTextEditor()!=editor||editor->isReadOnly()||!editor->isEnabled()||!mime||!mime->hasText()||
             !mime->text().isValidUtf16()||mime->text().contains(QChar::Null))return 2046;
         // The real editor owns its text change and Access bound-control
         // notifications; this command must not bypass or duplicate them.

@@ -1597,6 +1597,9 @@ End Sub
 Public Sub PasteViaVba()
 DoCmd.RunCommand acCmdPaste
 End Sub
+Public Sub CutViaVba()
+DoCmd.RunCommand acCmdCut
+End Sub
 )VBA";
     AccessFormPreview preview("Paste events",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
     // Bound control callbacks still use the established normal Form
@@ -1617,7 +1620,17 @@ End Sub
     assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="pasted");q.finish();
     QTest::keyClick(note,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
     assert(!preview.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DCBA");
-    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="via VBA");q.finish();assert(preview.close());
+    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="via VBA");q.finish();
+    root->assign("Tag",VbaValue::string(""));note->setFocus();note->setSelection(4,3);QApplication::processEvents();
+    QApplication::clipboard()->setText("sentinel");
+    const auto viaCut=preview.executeProcedure("CutViaVba",args);
+    assert(viaCut.status==VbaExecutionStatus::Completed&&preview.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DC"&&note->text()=="via "&&QApplication::clipboard()->text()=="VBA");
+    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="via VBA");q.finish();
+    note->deselect();const auto refused=preview.executeProcedure("CutViaVba",args);
+    assert(refused.errorNumber==2046&&note->text()=="via "&&root->member("Tag",{}).asText()=="DC"&&QApplication::clipboard()->text()=="VBA");
+    QTest::keyClick(note,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DCBA");
+    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="via ");q.finish();assert(preview.close());
 }
 
 void testNativeAddableFormDatasheet() {

@@ -183,6 +183,8 @@ private:
     void selectAllFormRecordsForCommand();
     void deleteCurrentRecord();
     void copyCurrentRecord();
+    QLineEdit* focusedClipboardTextEditor() const;
+    int cutFocusedFormText();
     int pasteCurrentFormRectangle(bool menuTarget=false);
     void pasteAppendRecord();
     void clearRecordSelection();

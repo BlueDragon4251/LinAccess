@@ -40,3 +40,19 @@ in output. This is no independent Windows Access result comparison.
 Full clipboard interoperability, multiple records, external TSV import, complete
 insertion events, all conversions/defaults/constraints, writable query sources,
 complete counter semantics, Access clipboard formats and rendering remain open.
+
+## Main Edit menu and selected editor text
+
+The main Edit menu's Paste Append action dispatches to the same checked
+form-record append operation for the active supported form datasheet. It is
+unavailable with additions disabled, an insertion/update event pipeline,
+an unproved linked/partial source or a transient editor. A complete selected
+record can be copied via the menu and appended with a new generated counter;
+its original physical row and Currency ticks remain unchanged.
+
+RunCommand acCmdCut (189) now invokes the actual active owned text editor's
+selected-text cut operation (not whole-record or whole-field deletion).
+In a bound normal form, Dirty and Change execute in the native draft;
+BeforeUpdate and AfterUpdate execute on ordinary record save. No selection,
+read-only or masked editors are refused without modifying the clipboard.
+This does not establish general Access range-cut or clipboard format parity.

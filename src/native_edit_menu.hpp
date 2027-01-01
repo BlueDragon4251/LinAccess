@@ -44,6 +44,7 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
         {"cut","&Ausschneiden\tStrg+X",Qt::Key_X,Qt::ControlModifier},
         {"copy","&Kopieren\tStrg+C",Qt::Key_C,Qt::ControlModifier},
         {"paste","&Einfügen\tStrg+V",Qt::Key_V,Qt::ControlModifier},
+        {"paste-append","Datensätze &anfügen",Qt::Key_unknown,Qt::NoModifier},
         {"delete","&Löschen\tEntf",Qt::Key_Delete,Qt::NoModifier},
         {"select-all","&Alles markieren\tStrg+A",Qt::Key_A,Qt::ControlModifier}
     };
@@ -57,7 +58,7 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
                 const auto form=activeForm?activeForm():QPointer<AccessFormPreview>{};
                 if(!form||form!=*formTarget)return;
                 const auto id=QByteArray(command.id);
-                const int code=id=="copy"?190:id=="paste"?191:id=="select-all"?109:id=="undo"?292:0;
+                const int code=id=="copy"?190:id=="paste"?191:id=="paste-append"?38:id=="select-all"?109:id=="undo"?292:0;
                 if(!code||!form->canRunFormDatasheetEditCommand(code))return;
                 try{form->runFormDatasheetEditCommand(code);}
                 catch(const VbaRuntimeError& error) {
@@ -68,6 +69,10 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
             }
             QPointer<QWidget> receiver=*target;
             if(!receiver || !owner->isAncestorOf(receiver) || !receiver->isEnabled()) return;
+            if(QByteArray(command.id)=="paste-append") {
+                if(auto* table=dynamic_cast<AccessTableView*>(receiver.data());table&&table->canAppendRecords())table->pasteSelection(true);
+                return;
+            }
             QKeyEvent press(QEvent::KeyPress,command.key,command.modifiers);
             QApplication::sendEvent(receiver,&press);
             if(receiver) { QKeyEvent release(QEvent::KeyRelease,command.key,command.modifiers); QApplication::sendEvent(receiver,&release); }
@@ -83,7 +88,7 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
                 for(auto* action:menu->actions()) {
                     const auto id=action->objectName();
                     if(!id.startsWith("edit-"))continue;
-                    const int code=id=="edit-copy"?190:id=="edit-paste"?191:id=="edit-select-all"?109:id=="edit-undo"?292:0;
+                    const int code=id=="edit-copy"?190:id=="edit-paste"?191:id=="edit-paste-append"?38:id=="edit-select-all"?109:id=="edit-undo"?292:0;
                     action->setEnabled(code&&form->canRunFormDatasheetEditCommand(code));
                 }
                 return;
@@ -91,7 +96,7 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
         }
         if(!focus || !menu->isAncestorOf(focus)) *target=focus && owner->isAncestorOf(focus) ? focus : nullptr;
         auto* widget=target->data();
-        bool readable=false,writable=false,selection=false,undo=false,redo=false,content=false,forward=false,tablePaste=false,tableCut=false,rangeUndo=false,rangeRedo=false;
+        bool readable=false,writable=false,selection=false,undo=false,redo=false,content=false,forward=false,tablePaste=false,tableAppend=false,tableCut=false,rangeUndo=false,rangeRedo=false;
         if(auto* line=qobject_cast<QLineEdit*>(widget)) {
             readable=line->echoMode()==QLineEdit::Normal; writable=!line->isReadOnly();
             selection=line->hasSelectedText(); undo=line->isUndoAvailable(); redo=line->isRedoAvailable();
@@ -108,7 +113,7 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
         if(auto* table=dynamic_cast<AccessTableView*>(widget);table && table->model()) {
             readable=true; selection=table->selectionModel() && table->selectionModel()->hasSelection();
             content=table->model()->rowCount()>0 && table->model()->columnCount()>0;
-            tablePaste=table->canPasteSelection();tableCut=table->canCutSelection();
+            tablePaste=table->canPasteSelection();tableAppend=table->canAppendRecords();tableCut=table->canCutSelection();
             if(auto* model=qobject_cast<AccessTableModel*>(table->model())) {rangeUndo=model->canUndoBlock();rangeRedo=model->canRedoBlock();}
         }
         if(auto* query=dynamic_cast<NativeQueryView*>(widget);query && query->model()) {
@@ -121,6 +126,7 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
             const bool enabled=id=="edit-undo" ? (writable && undo) || rangeUndo : id=="edit-redo" ? (writable && redo) || rangeRedo
                 : id=="edit-copy" ? readable && selection : id=="edit-cut" ? (readable && writable && selection) || tableCut
                 : id=="edit-paste" ? (writable || tablePaste) && clipboard && clipboard->hasText()
+                : id=="edit-paste-append" ? tableAppend
                 : id=="edit-delete" ? writable && (selection || forward) : id=="edit-select-all" && content;
             action->setEnabled(widget && widget->isEnabled() && enabled);
         }

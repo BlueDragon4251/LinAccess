@@ -3333,7 +3333,26 @@ End Sub
         assert(confirmed&&!form->hasUnsavedChanges());
         assert(sql.exec("SELECT count(*) FROM native_sheet_author")&&sql.next()&&sql.value(0).toInt()==before);sql.finish();
         assert(sql.prepare("SELECT count(*) FROM native_sheet_author WHERE ID=?"));sql.addBindValue(newId);assert(sql.exec()&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
+        // Copy an actual selected record (including the typed Currency)
+        // and append it through the real Edit menu. Its counter is generated
+        // independently; the existing physical record is not overwritten.
+        QApplication::setActiveWindow(form);grid->setCurrentIndex(grid->model()->index(0,noteColumn()));grid->setFocus();QApplication::processEvents();
+        const auto sourceId=root->item("ID").asNumber();const auto sourceNote=root->item("Note").asText();const auto sourceAmount=root->item("Amount").currencyUnits;
+        auto* edit=window.findChild<QMenu*>("native-edit-menu");auto* append=edit->findChild<QAction*>("edit-paste-append");auto* copy=edit->findChild<QAction*>("edit-copy");assert(edit&&append&&copy);
+        const auto updateEdit=[&]{assert(QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection));};
+        QApplication::clipboard()->setText("ordinary text");updateEdit();assert(!append->isEnabled());
+        commands->member("RunCommand",{VbaValue::integer(50)});updateEdit();assert(copy->isEnabled());copy->trigger();
+        assert(QApplication::clipboard()->mimeData()->hasFormat(nativeRecordMime));updateEdit();assert(append->isEnabled());
+        root->assign("AllowAdditions",VbaValue::logical(false));updateEdit();assert(!append->isEnabled());
+        root->assign("AllowAdditions",VbaValue::logical(true));grid->setFocus();QApplication::processEvents();updateEdit();assert(append->isEnabled());
+        append->trigger();QApplication::processEvents();
+        const auto appendedId=root->item("ID").asNumber();assert(appendedId>newId&&appendedId!=sourceId&&!form->hasUnsavedChanges());
+        assert(root->item("Note").asText()==sourceNote&&root->item("Amount").currencyUnits==sourceAmount);
+        assert(sql.exec("SELECT count(*) FROM native_sheet_author")&&sql.next()&&sql.value(0).toInt()==before+1);sql.finish();
+        assert(sql.prepare("SELECT Note,Amount FROM native_sheet_author WHERE ID=?"));sql.addBindValue(sourceId);assert(sql.exec()&&sql.next()&&sql.value(0).toString().toStdString()==sourceNote&&sql.value(1).toLongLong()==sourceAmount);sql.finish();
+        assert(sql.prepare("SELECT Note,Amount FROM native_sheet_author WHERE ID=?"));sql.addBindValue(appendedId);assert(sql.exec()&&sql.next()&&sql.value(0).toString().toStdString()==sourceNote&&sql.value(1).toLongLong()==sourceAmount);sql.finish();
         assert(form->close());disposeStoredFormEvents();
+        assert(sql.prepare("DELETE FROM native_sheet_author WHERE ID=?"));sql.addBindValue(appendedId);assert(sql.exec()&&sql.numRowsAffected()==1);sql.finish();
     }
     assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,queryName).value("error").toInt()==0);
