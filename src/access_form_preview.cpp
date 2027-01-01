@@ -10256,25 +10256,32 @@ void AccessFormPreview::changeFormDatasheetFilterSort(bool filterEnabled,bool so
 }
 
 bool AccessFormPreview::canRunFormAdvancedCriteria() const {
-    // Initial direct physical form lane. Do not silently skip a form's
-    // Filter/ApplyFilter callback or parse an arbitrary previous expression.
     if(!directTable_||!dataSourceAvailable_||!layout_.allowFilters||layout_.nativeQueryUpdateOnly||layout_.dataEntry||recordParameters_||
        pendingNamedFilter_||linkedSubform_||!subforms_.isEmpty()||dataTruncated_||layout_.timerInterval>0||closed_||closing_||openCancelled_||
-       dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
-       !layout_.events.value("onfilter").trimmed().isEmpty()||!layout_.events.value("onapplyfilter").trimmed().isEmpty())return false;
+       dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())return false;
+    const auto filterBinding=layout_.events.value("onfilter").trimmed(),applyBinding=layout_.events.value("onapplyfilter").trimmed();
+    const auto valid=[&](const QString& binding,const char* procedure){return binding.isEmpty()||(eventProcedure(binding)&&!vba_.trimmed().isEmpty()&&
+        linaccess::validateVbaProcedure(vba_.toUtf8().toStdString(),procedure).status!=linaccess::VbaExecutionStatus::ProcedureMissing);};
+    if(!valid(filterBinding,"Form_Filter")||!valid(applyBinding,"Form_ApplyFilter"))return false;
     if(filter_.trimmed().isEmpty()&&orderBy_.trimmed().isEmpty())return true;
     const auto state=property("la_form_advanced_filter_state").toMap();
-    return state.value("source").toString()==layout_.recordSource&&state.value("schema").toLongLong()==loadedPhysicalSchemaVersion_&&
-        state.value("filter").toString()==filter_&&state.value("order").toString()==orderBy_;
+    const bool saved=state.value("source").toString()==layout_.recordSource&&state.value("schema").toLongLong()==loadedPhysicalSchemaVersion_;
+    // An OnFilter procedure may explicitly clear an unrelated prior
+    // filter, but no arbitrary OrderBy reconstruction is inferred.
+    return (orderBy_.trimmed().isEmpty()||(saved&&state.value("order").toString()==orderBy_))&&
+        (!filterBinding.isEmpty()||filter_.trimmed().isEmpty()||(saved&&state.value("filter").toString()==filter_));
 }
 void AccessFormPreview::runFormAdvancedCriteria(QLineEdit* normalEditor) {
     using namespace linaccess;
     const QPointer<QLineEdit> editor=normalEditor;
     const QPointer<QTableView> sheet=normalEditor?nullptr:findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     if(!canRunFormAdvancedCriteria()||(!editor&&!sheet))throw VbaRuntimeError(2046,"Advanced form filter unavailable");
+    // A Filter/ApplyFilter callback can change presentation or the proposal.
+    // The anchor deliberately proves source/row identity, not current focus.
     const auto capture=[&] {
-        if(!canRunFormAdvancedCriteria()||activePreviewDocument()!=this||
-           (normalEditor?(!editor||normalFormFilterColumn(editor)<0):(!sheet||!supportsFormDatasheetFilterCommand())))return QVariantMap{};
+        if(closed_||closing_||openCancelled_||!directTable_||!dataSourceAvailable_||!layout_.allowFilters||linkedSubform_||!subforms_.isEmpty()||
+           dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||activePreviewDocument()!=this||
+           (normalEditor?(!editor||property("la_form_datasheet_active").toBool()):(!sheet||!sheet->isVisible())))return QVariantMap{};
         QSqlQuery schema(db_);if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)return QVariantMap{};
         const auto rowId=currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()?rowIds_[currentRecordIndex_-1]:QVariant{};
         return QVariantMap{{"database",db_.databaseName()},{"connection",db_.connectionName()},{"source",layout_.recordSource},{"table",physicalFormTable_},
@@ -10284,6 +10291,28 @@ void AccessFormPreview::runFormAdvancedCriteria(QLineEdit* normalEditor) {
     const auto before=capture();if(before.isEmpty())throw VbaRuntimeError(3420,"Advanced form filter source unavailable");
     const auto* initialModel=sheet?dynamic_cast<FormDatasheetModel*>(sheet->model()):nullptr;
     const auto selected=initialModel?initialModel->columnNames().value(sheet->currentIndex().column()):QString{};
+    auto initialFilter=filter_;
+    const auto filterBinding=layout_.events.value("onfilter").trimmed();
+    if(!filterBinding.isEmpty()) {
+        setProperty("la_user_filter_proposal",initialFilter);
+        const auto restore=qScopeGuard([this]{setProperty("la_user_filter_proposal",QVariant{});});
+        std::vector<VbaValue> args{VbaValue::integer(0),VbaValue::integer(1)};
+        const auto outcome=runBoundEvent(filterBinding,"Form_Filter",&args);eventResults_.insert("onfilter",outcome);
+        if(outcome.status!=VbaExecutionStatus::Completed)throw VbaRuntimeError(outcome.errorNumber?outcome.errorNumber:3251,"Advanced Filter event failed");
+        if(args.front().kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Filter cancellation");
+        if(outcome.cancelled||args.front().truthy())throw VbaRuntimeError(2501,"Advanced Filter event cancelled");
+        if(capture()!=before)throw VbaRuntimeError(3420,"Advanced filter target changed during Filter event");
+        initialFilter=property("la_user_filter_proposal").toString();
+    }
+    const auto saved=property("la_form_advanced_filter_state").toMap();
+    const bool savedSource=saved.value("source").toString()==layout_.recordSource&&saved.value("schema").toLongLong()==loadedPhysicalSchemaVersion_;
+    if(!initialFilter.trimmed().isEmpty()&&(!savedSource||saved.value("filter").toString()!=initialFilter||saved.value("order").toString()!=orderBy_))
+        throw VbaRuntimeError(3251,"Advanced filter cannot reconstruct the previous expression");
+    if(!orderBy_.trimmed().isEmpty()&&(!savedSource||saved.value("order").toString()!=orderBy_))
+        throw VbaRuntimeError(3251,"Advanced filter cannot reconstruct the previous sort");
+    QVariantList entries;
+    if(!initialFilter.trimmed().isEmpty()||!orderBy_.trimmed().isEmpty())entries=saved.value("columns").toList();
+    if(initialFilter.trimmed().isEmpty())for(auto& entry:entries){auto column=entry.toMap();column["criteria"]=QStringList{};entry=column;}
     QVector<NativeAdvancedFilterField> fields;
     for(int col=0;col<dataColumns_.size();++col) {
         const auto field=dataColumns_[col],type=formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true).toUpper();
@@ -10292,24 +10321,28 @@ void AccessFormPreview::runFormAdvancedCriteria(QLineEdit* normalEditor) {
         if(nativeFindFieldKind(type)==NativeFindFieldKind::Unsupported)continue;
         fields.append({field,col,nativeCriteriaDaoType(type),true});
     }
-    const auto saved=property("la_form_advanced_filter_state").toMap();
-    const auto entries=filter_.trimmed().isEmpty()&&orderBy_.trimmed().isEmpty()?QVariantList{}:saved.value("columns").toList();
-    const auto result=nativeAdvancedFilterWindow(this,formName_,fields,entries);
+    const bool boundApply=!layout_.events.value("onapplyfilter").trimmed().isEmpty();
+    const auto result=nativeAdvancedFilterWindow(this,formName_,fields,entries,boundApply);
     if(capture()!=before)throw VbaRuntimeError(3420,"Advanced form filter source changed");
-    if(!result.applied)return;
+    if(!result.applied) {
+        if(boundApply)(void)prepareUserFilterEvent(result.valid?result.filter:initialFilter,2,capture);
+        return;
+    }
     QStringList order;for(const auto key:result.sort) {
         auto field=dataColumns_.value(key.first);if(field.isEmpty())throw VbaRuntimeError(3420,"Advanced form sort field changed");
         field.replace(']',"]]");
         order.append("["+field+"]"+(key.second==Qt::DescendingOrder?" DESC":" ASC"));
     }
     const auto orderText=order.join(", ");
-    changeFormDatasheetFilterSort(!result.filter.isEmpty(),!orderText.isEmpty(),result.filter.isEmpty(),editor,result.filter,orderText);
+    const auto actual=boundApply?prepareUserFilterEvent(result.filter,result.filter.isEmpty()&&orderText.isEmpty()?0:1,capture):result.filter;
+    changeFormDatasheetFilterSort(!actual.isEmpty(),!orderText.isEmpty(),actual.isEmpty(),editor,actual,orderText);
     setProperty("la_form_removed_filter_sort",QVariant{});
-    if(filter_==result.filter&&orderBy_==orderText)setProperty("la_form_advanced_filter_state",QVariantMap{{"source",layout_.recordSource},{"schema",loadedPhysicalSchemaVersion_},{"filter",filter_},{"order",orderBy_},{"columns",result.columns}});
+    if(actual==result.filter&&filter_==result.filter&&orderBy_==orderText)setProperty("la_form_advanced_filter_state",QVariantMap{{"source",layout_.recordSource},{"schema",loadedPhysicalSchemaVersion_},{"filter",filter_},{"order",orderBy_},{"columns",result.columns}});
     else setProperty("la_form_advanced_filter_state",QVariant{});
     if(sheet&&!closed_&&!openCancelled_&&currentRecordIndex_>0&&!selected.isEmpty())
         if(auto* live=dynamic_cast<FormDatasheetModel*>(sheet->model())){const int column=live->columnNames().indexOf(selected);if(column>=0&&!sheet->isColumnHidden(column)){const auto cell=live->index(currentRecordIndex_-1,column);if(cell.isValid()){sheet->setCurrentIndex(cell);sheet->scrollTo(cell);}}}
 }
+
 void AccessFormPreview::runFormDatasheetFilterCommand(int command) {
     if(command==207||command==99){runFormTextFilterCommand(command,nullptr);return;}
     if(!supportsFormDatasheetFilterCommand())throw linaccess::VbaRuntimeError(2046,"Selection filter unavailable");

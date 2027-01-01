@@ -8,13 +8,13 @@
 
 namespace linaccess {
 struct NativeAdvancedFilterField {QString name;int column{},type{};bool sortable{};};
-struct NativeAdvancedFilterResult {bool applied{};QString filter;QVector<QPair<int,Qt::SortOrder>> sort;QVariantList columns;};
+struct NativeAdvancedFilterResult {bool applied{},valid{};QString filter;QVector<QPair<int,Qt::SortOrder>> sort;QVariantList columns;};
 // A bounded Access-style QBE design grid for physical table datasheets.
 // Each horizontal conjunction is an AND; successive criteria rows are OR.
 // Sort is independent of predicates; distinct physical sort keys are
 // ordered left to right and applied atomically with the typed filter.
 inline NativeAdvancedFilterResult nativeAdvancedFilterWindow(QWidget* owner,const QString& title,
-    const QVector<NativeAdvancedFilterField>& fields,const QVariantList& saved) {
+    const QVector<NativeAdvancedFilterField>& fields,const QVariantList& saved,bool compileOnClose=false) {
     constexpr int width=8,alternatives=8,rows=2+alternatives;
     if(!owner||fields.isEmpty()||fields.size()>128||saved.size()>width)throw VbaRuntimeError(3251,"Advanced Filter/Sort scope unavailable");
     QSet<int> physical;QSet<QString> names;
@@ -53,8 +53,7 @@ inline NativeAdvancedFilterResult nativeAdvancedFilterWindow(QWidget* owner,cons
     auto* buttons=new QDialogButtonBox(&dialog);auto* apply=buttons->addButton("Filter/Sortierung anwenden",QDialogButtonBox::AcceptRole);apply->setObjectName("access-advanced-filter-apply");auto* close=buttons->addButton("Schließen",QDialogButtonBox::RejectRole);layout->addWidget(buttons);
     NativeAdvancedFilterResult result;
     QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
-    QObject::connect(apply,&QPushButton::clicked,&dialog,[&] {
-        try {
+    const auto compile=[&] {
             NativeAdvancedFilterResult next;
             QVector<QStringList> terms(alternatives);
             int last=-1;QVariantList state;QSet<int> sortKeys;
@@ -82,9 +81,14 @@ inline NativeAdvancedFilterResult nativeAdvancedFilterWindow(QWidget* owner,cons
             }
             QStringList disjunction;for(const auto& row:terms)if(!row.isEmpty())disjunction.append("("+row.join(" AND ")+")");
             next.filter=disjunction.join(" OR ");if(next.filter.size()>32768)throw VbaRuntimeError(3251,"Advanced criteria exceed bounds");
-            while(state.size()>last+1)state.removeLast();next.columns=state;result=std::move(next);dialog.accept();
-        }catch(const VbaRuntimeError& problem){error->setText("Kriterien oder Sortierung nicht unterstützt ("+QString::number(problem.number)+").");}
+            while(state.size()>last+1)state.removeLast();next.columns=state;next.valid=true;return next;
+    };
+    QObject::connect(apply,&QPushButton::clicked,&dialog,[&] {
+        try{result=compile();dialog.accept();}
+        catch(const VbaRuntimeError& problem){error->setText("Kriterien oder Sortierung nicht unterstützt ("+QString::number(problem.number)+").");}
     });
-    result.applied=dialog.exec()==QDialog::Accepted;return result;
+    result.applied=dialog.exec()==QDialog::Accepted;
+    if(!result.applied&&compileOnClose)try{result=compile();}catch(const VbaRuntimeError&){result.valid=false;}
+    return result;
 }
 }

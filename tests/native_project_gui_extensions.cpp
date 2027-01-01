@@ -215,7 +215,7 @@ void testNativeTypedSelectionFilters(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='Typed selection readonly'"));assert(sql.exec("DROP TABLE typed_filter_rows"));sql.finish();
 }
 
-void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
+void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     using namespace linaccess;
     // Use the real native designer's Decimal declaration instead of
     // synthesizing unverified field precision/scale metadata.
@@ -472,6 +472,7 @@ End
     precision->setFocus();normalCommands->member("RunCommand",{VbaValue::integer(144)});assert(count()==3&&normalRoot->item("id").asNumber()==1);
     stamp->setFocus();stamp->deselect();QApplication::processEvents();assert(stamp->hasFocus());normalCommands->member("RunCommand",{VbaValue::integer(277)});assert(count()==1&&normalRoot->item("id").asNumber()==2);
     stamp->setFocus();normalCommands->member("RunCommand",{VbaValue::integer(144)});assert(count()==3&&normal.close()&&digest()==before);
+    phase("typed table/query and form selection filters");
     // Actual direct physical Form View and Datasheet View share the QBE
     // grid, not a table substitution. Verify source criteria and OrderBy
     // are applied as one overlay, with no writes, and restore them together.
@@ -502,6 +503,40 @@ End
         focus();cmds->member("RunCommand",{VbaValue::integer(144)});assert(count()==3&&!root->member("FilterOn",{}).truthy()&&!root->member("OrderByOn",{}).truthy());
         focus();cmds->member("RunCommand",{VbaValue::integer(93)});assert(count()==2&&root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy());
         cmds->member("RunCommand",{VbaValue::integer(67)});assert(root->item("id").asNumber()==3&&!advancedPreview.hasUnsavedChanges()&&advancedPreview.close()&&digest()==before);
+    }
+    phase("advanced filter in ordinary direct normal/datasheet forms");
+    // Event-bound form windows: Access 2003 explicitly uses FilterType=1,
+    // ApplyType=2 on close, and exposes the draft predicate before applying.
+    const QByteArray eventCode=R"VBA(Sub Form_Filter(Cancel As Integer, FilterType As Integer)
+Me.Tag="F" & CStr(FilterType)
+If Me.Caption="deny-open" Then Cancel=True
+If Me.Caption="clear" Then Me.Filter=""
+End Sub
+Sub Form_ApplyFilter(Cancel As Integer, ApplyType As Integer)
+Me.Tag=Me.Tag & "A" & CStr(ApplyType) & "|" & Me.Filter
+If Me.Caption="deny-apply" Then Cancel=True
+If Me.Caption="amend" And ApplyType=acApplyFilter Then Me.Filter="[id]=2"
+End Sub
+)VBA";
+    for(bool datasheet:{false,true}) {
+        auto eventSource=datasheet?source:normalSource;eventSource.replace("RecordSource =","OnFilter =\"[Event Procedure]\"\nOnApplyFilter =\"[Event Procedure]\"\nRecordSource =");
+        AccessFormPreview form(datasheet?"Advanced event datasheet":"Advanced event normal",eventSource,eventCode,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form);auto cmds=makePreviewApplicationObject(form)->member("DoCmd",{}).object;
+        auto* table=form.findChild<QTableView*>("access-form-datasheet");auto* edit=form.findChild<QLineEdit*>("access-control-precise");
+        const auto focus=[&]{if(datasheet){assert(table&&table->isVisible());table->setCurrentIndex(table->model()->index(0,1));table->setFocus();}
+            else{assert(edit&&edit->isVisible());edit->setFocus();edit->deselect();}QApplication::setActiveWindow(&form);QApplication::processEvents();};
+        const auto count=[&]{return root->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+        const auto command=[&](int expected=0){int error=0;try{cmds->member("RunCommand",{VbaValue::integer(99)});}catch(const VbaRuntimeError& result){error=result.number;}assert(error==expected);};
+        const auto tag=[&]{return root->member("Tag",{}).asText();};
+        root->assign("Caption",VbaValue::string("deny-open"));focus();command(2501);assert(tag()=="F1"&&count()==3);
+        root->assign("Caption",VbaValue::string("allow"));focus();advancedFormDialog(true,false);command();assert(tag().starts_with("F1A2|")&&tag().find("money")!=std::string::npos&&count()==3&&!root->member("FilterOn",{}).truthy()&&!root->member("OrderByOn",{}).truthy());
+        root->assign("Caption",VbaValue::string("deny-apply"));focus();advancedFormDialog(true,true);command(2501);assert(tag().starts_with("F1A1|")&&count()==3&&!root->member("FilterOn",{}).truthy()&&!root->member("OrderByOn",{}).truthy());
+        root->assign("Filter",VbaValue::string("[id]=3"));root->assign("Caption",VbaValue::string("clear"));focus();advancedFormDialog(true,true);command();assert(tag().starts_with("F1A1|")&&count()==2&&root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy());
+        cmds->member("RunCommand",{VbaValue::integer(67)});assert(root->item("id").asNumber()==2);
+        root->assign("Caption",VbaValue::string("allow"));focus();advancedFormDialog(false,false);command();assert(tag().starts_with("F1A2|")&&count()==2);
+        root->assign("Caption",VbaValue::string("amend"));focus();advancedFormDialog(false,true);command();assert(tag().starts_with("F1A1|")&&count()==1&&root->item("id").asNumber()==2&&root->member("OrderByOn",{}).truthy());
+        focus();cmds->member("RunCommand",{VbaValue::integer(144)});assert(tag().find("A0|")!=std::string::npos&&count()==3&&!root->member("FilterOn",{}).truthy()&&!root->member("OrderByOn",{}).truthy());
+        assert(!form.hasUnsavedChanges()&&form.close()&&digest()==before);
     }
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='Typed value kinds readonly'"));sql.finish();
     dao->member("TableDefs",{}).object->member("Delete",{VbaValue::string("typed_selection_values")});
@@ -1391,7 +1426,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     phase("native control commands and form record fields");
     testNativeProjectFilters(window,db);
     testNativeTypedSelectionFilters(window,db);phase("typed physical table and read-only query selection filters");
-    testNativeSelectionValueKinds(window,db);phase("typed value selection and exclusion");
+    testNativeSelectionValueKinds(window,db,phase);phase("event-bound advanced form filters");
     testNativeWindowStateCommands(window,db);
     testNativeMoveSize(window,db);
     testNativeMacroContinuations(window,db);
