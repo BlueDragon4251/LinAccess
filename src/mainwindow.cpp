@@ -997,24 +997,49 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* sortMenu=recordsMenu->addMenu("Sortieren");
     auto* ascending=sortMenu->addAction("Aufsteigend");ascending->setObjectName("native-sort-ascending");
     auto* descending=sortMenu->addAction("Absteigend");descending->setObjectName("native-sort-descending");
-    auto sortTarget=std::make_shared<MenuDocumentTarget>();
-    ascending->setEnabled(false);descending->setEnabled(false);
-    const auto updateSort=[this,recordsMenu,activeDataForm,sortTarget,ascending,descending] {
-        *sortTarget={};bool enabled=false;
+    auto* gotoMenu=recordsMenu->addMenu("Gehe zu");
+    auto* first=gotoMenu->addAction("Erster Datensatz");first->setObjectName("native-record-first");
+    auto* previous=gotoMenu->addAction("Vorheriger Datensatz");previous->setObjectName("native-record-previous");
+    auto* next=gotoMenu->addAction("Nächster Datensatz");next->setObjectName("native-record-next");
+    auto* last=gotoMenu->addAction("Letzter Datensatz");last->setObjectName("native-record-last");
+    auto* newRecord=gotoMenu->addAction("Neuer Datensatz");newRecord->setObjectName("native-record-new");
+    recordsMenu->addSeparator();
+    auto* saveRecord=recordsMenu->addAction("Datensatz speichern");saveRecord->setObjectName("native-record-save");
+    auto* deleteRecord=recordsMenu->addAction("Datensatz löschen");deleteRecord->setObjectName("native-record-delete");
+    auto recordTarget=std::make_shared<MenuDocumentTarget>();
+    const QVector<QPair<QAction*,int>> recordCommands{{ascending,163},{descending,164},{first,67},{previous,66},{next,65},{last,68},
+        {newRecord,28},{saveRecord,97},{deleteRecord,223}};
+    for(const auto& item:recordCommands)item.first->setEnabled(false);
+    const auto updateRecords=[this,recordsMenu,activeDataForm,recordTarget,recordCommands] {
+        *recordTarget={};
+        for(const auto& item:recordCommands)item.first->setEnabled(false);
         if(const auto form=activeDataForm();form&&linaccess::nativeEditFocusedFormGrid(form,this,recordsMenu)) {
-            sortTarget->formScope=true;sortTarget->form=form;enabled=form->canRunFormDatasheetEditCommand(163);
+            recordTarget->formScope=true;recordTarget->form=form;
+            for(const auto& item:recordCommands)item.first->setEnabled(form->canRunFormDatasheetEditCommand(item.second));
         } else if(!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this)&&activeDataPage_&&
             tabs_->currentWidget()==activeDataPage_&&!QApplication::activeModalWidget()) {
             for(auto* candidate:activeDataPage_->findChildren<QTableView*>())if(auto* table=dynamic_cast<linaccess::AccessTableView*>(candidate)) {
-                if(table->model()&&table->currentIndex().isValid()){enabled=true;sortTarget->page=activeDataPage_;}
+                if(auto* model=qobject_cast<linaccess::AccessTableModel*>(table->model())) {
+                    recordTarget->page=activeDataPage_;
+                    const auto cell=table->currentIndex();const bool valid=cell.isValid();
+                    for(const auto& item:recordCommands) {
+                        const int code=item.second;bool enabled=false;
+                        if(code==163||code==164)enabled=valid;
+                        else if(code==67||code==68)enabled=model->rowCount()>0;
+                        else if(code==66)enabled=valid&&cell.row()>0;
+                        else if(code==65)enabled=valid&&(cell.row()+1<model->rowCount()||model->canFetchMore(QModelIndex{}));
+                        else if(code==28)enabled=!model->isReadOnly();
+                        else if(code==97)enabled=!model->isReadOnly()&&model->isDirty();
+                        else if(code==223)enabled=!model->isReadOnly()&&valid;
+                        item.first->setEnabled(enabled);
+                    }
+                }
                 break;
             }
         }
-        ascending->setEnabled(enabled);descending->setEnabled(enabled);
     };
-    connect(recordsMenu,&QMenu::aboutToShow,this,updateSort);
-    connect(ascending,&QAction::triggered,this,[invokeDataMenu,sortTarget]{invokeDataMenu(sortTarget,163);});
-    connect(descending,&QAction::triggered,this,[invokeDataMenu,sortTarget]{invokeDataMenu(sortTarget,164);});
+    connect(recordsMenu,&QMenu::aboutToShow,this,updateRecords);
+    for(const auto& item:recordCommands)connect(item.first,&QAction::triggered,this,[invokeDataMenu,recordTarget,code=item.second]{invokeDataMenu(recordTarget,code);});
     auto* toolsMenu=menuBar()->addMenu("E&xtras");
     auto* capabilities=toolsMenu->addAction("Kompatibilität und Ausführungsbeobachtungen…");capabilities->setObjectName("project-capabilities");connect(capabilities,&QAction::triggered,this,[this] {if(hasProject()) showNativeCapabilityReport(this,db_);});
     auto* startupOptions=toolsMenu->addAction("Projekt-Startoptionen...");startupOptions->setObjectName("native-project-startup");

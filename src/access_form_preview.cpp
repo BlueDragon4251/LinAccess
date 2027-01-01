@@ -3703,6 +3703,10 @@ void AccessFormPreview::navigateDataRecord(QSqlDatabase database,QWidget* contex
         if(active && !active->closed_ && !active->closing_ && !active->openCancelled_ && !active->isHidden()
             && projectKey(active->db_)==projectKey(database) && (!caller || caller->opened_ || projectContext)) {
             selected=active;
+            // Only default acActiveDataObject navigation follows the
+            // actual focused, proved read-only embedded datasheet. An
+            // explicitly named form or acDataForm target keeps its scope.
+            if(type==-1)if(auto* child=active->focusedReadOnlyDatasheetChild(QApplication::focusWidget()))selected=child;
         } else if(caller && !projectContext && (type==-1 || !caller->opened_)) {
             // Form initialization can issue a default command before the form takes focus.
             selected=invokingForm;
@@ -10101,6 +10105,26 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
     const bool selected=recordSelected_||columnSelected||rectangle.value("selected").toBool();
     const auto cell=grid->currentIndex();
     if(command==292)return (dirty_||insertionStarted_)&&!loading_&&!navigating_&&!saving_;
+    if(command>=65&&command<=68) {
+        if(dataTruncated_||recordRows_.isEmpty()||loading_||navigating_||saving_)return false;
+        const int rows=recordRows_.size();
+        if(command==65)return currentRecordIndex_>0&&(currentRecordIndex_<rows||
+            (directTable_&&layout_.allowAdditions&&model->isNewRow(rows)));
+        if(command==66)return currentRecordIndex_==0||currentRecordIndex_>1;
+        return true;
+    }
+    if(command==28)return directTable_&&layout_.allowAdditions&&!dataTruncated_&&
+        model->isNewRow(recordRows_.size())&&!loading_&&!navigating_&&!saving_;
+    if(command==97)return directTable_&&(layout_.allowEdits||layout_.allowAdditions)&&
+        (dirty_||insertionStarted_)&&!loading_&&!navigating_&&!saving_;
+    if(command==223) {
+        if(!directTable_||!layout_.allowEdits||!layout_.allowDeletions||dataTruncated_||dirty_||insertionStarted_||
+           loading_||navigating_||saving_||columnSelected||rectangle.value("selected").toBool()||
+           currentRecordIndex_<1||currentRecordIndex_>rowIds_.size()||rowIds_.value(currentRecordIndex_-1).isNull())return false;
+        if(grid->property("la_form_record_tail").isValid()||grid->property("la_form_record_all").toBool())
+            return recordSelected_&&property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_);
+        return true;
+    }
     if(command==163||command==164)return !currentFormDatasheetSortField().isEmpty();
     if(command==30) {
         if(dataTruncated_||(!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)))return false;
@@ -10172,6 +10196,10 @@ void AccessFormPreview::runFormDatasheetEditCommand(int command) {
         throw linaccess::VbaRuntimeError(2046,"Form datasheet edit command is unavailable");
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     if(command==292){if(!undoFormEdit())throw linaccess::VbaRuntimeError(2501,"Form Undo cancelled");return;}
+    if(command>=65&&command<=68){const int actions[]{1,0,2,3};navigateFormRecord(actions[command-65],1);return;}
+    if(command==28){navigateFormRecord(5,1);return;}
+    if(command==97){if(!saveRecord())throw linaccess::VbaRuntimeError(2501,"Record save cancelled");return;}
+    if(command==223){deleteCurrentRecord();return;}
     if(command==163||command==164){sortCurrentFormDatasheet(command==164);return;}
     if(command==30){openFindDialog(true);return;}
     if(command==29){openReplaceDialog();return;}

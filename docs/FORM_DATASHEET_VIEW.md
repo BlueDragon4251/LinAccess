@@ -547,6 +547,20 @@ frmRegistrierkasse/ufrmJournal layout integration and a real native main-window
 menu regression exercise the separate parent/child focus and unchanged parent.
 See [Access 2003 ActiveForm](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223199(v=office.11))
 and [ActiveDatasheet](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223196(v=office.11)).
+GoToControl and default acActiveDataObject GoToRecord now follow this same
+focused read-only embedded datasheet. Explicitly named form targets and
+ActiveForm remain separate. Existing native record navigation and validation
+also back Records > Go To (First, Previous, Next, Last, New), Save Record and
+Delete Record on supported focused navigation-mode native datasheets.
+Read-only data is never offered New, Save or Delete; the existing delete
+warning/rollback policy remains unchanged. Actual original journal
+navigation checks the hidden field refusal, final and absolute record
+positions, and named unbound parent refusal. The actual authored GUI test
+adds/saves/deletes a disposable native record through menu actions, and
+two read-only table/embedded contexts verify the disabled writes.
+Transient editor, arbitrary query and complete Windows menu/event behavior
+remain separate. See [Access 2003 GoToControl](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa212412(v=office.11))
+and [GoToRecord](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa212415(v=office.11)).
 See Microsoft's
 [Access 2003 OrderBy property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173175(v=office.11))
 and [Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)).

@@ -14,6 +14,7 @@
 #include "vba_calendar.hpp"
 #include "native_stored_form.hpp"
 #include "native_form_controls.hpp"
+#include "native_access_warnings.hpp"
 #include "native_document_catalog.hpp"
 #include "native_stored_report.hpp"
 #include <QDateTime>
@@ -2467,7 +2468,7 @@ void exerciseAuthoredCalendarDefaults(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("DROP TABLE native_default_dates"));sql.finish();
 }
 
-void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db) {
+void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     using namespace linaccess;
     QSqlQuery sql(db);assert(sql.exec("CREATE TABLE native_sheet_author(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Amount CURRENCY_TICKS)"));
     assert(sql.exec("INSERT INTO native_sheet_author(Note,Amount) VALUES('before',123456)"));sql.finish();
@@ -2524,6 +2525,7 @@ void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db) {
     const auto queryName=QString("Native authored query datasheet");
     sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('form',?,?)");sql.addBindValue(queryName);sql.addBindValue(QString::fromUtf8(QJsonDocument(qdefinition).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
     check(queryName,"query",true);check(queryName,"reopened",true);
+    phase("authored direct and query datasheet persistence");
     // The navigator chooses saved DefaultView; VBA OpenForm has its own
     // documented view argument, including omitted acNormal.
     linaccess::NativeStandardModuleHost host(&window,db,[]{});
@@ -2638,6 +2640,7 @@ End Sub
         assert(error==3251);
     }
     check(name,"navigator retained",false);
+    phase("authored form opening views and runtime properties");
     assert(sql.exec("INSERT INTO native_sheet_author(Note,Amount) VALUES('second',98765)"));sql.finish();
     commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(0)});
     {
@@ -2916,6 +2919,7 @@ End Sub
     }
     close();
     sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(name);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==definition);sql.finish();
+    phase("authored form sheet menus and selection/layout gestures");
     // Object-layout saving remains independent of the physical record
     // buffer. Use the actual native authored form and DoCmd.Close modes.
     const auto physicalBeforeLayout=read();
@@ -3093,6 +3097,7 @@ End Sub
         assert(persistedHeight()==600&&!form->hasUnsavedChanges()&&read().first=="keyboard record commit"&&root->member("RowHeight",{}).asNumber()==750);
         close();assert(persistedHeight()==600&&read().first=="keyboard record commit");
     }
+    phase("authored form layout save, discard and record commit");
     // Independently stored ViewsAllowed applies to the destination view,
     // including the two asymmetric opening-view combinations.
     for(const int defaultView:{0,2})for(const int allowed:{0,1,2}) {
@@ -3292,6 +3297,44 @@ End Sub
     sql.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?");sql.addBindValue(continuousName);assert(sql.exec()&&sql.next()&&QJsonDocument::fromJson(sql.value(0).toByteArray()).object()==continuousDefinition);sql.finish();
     assert(window.deleteDatabaseObject(2,continuousName).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,restrictedName).value("error").toInt()==0);
+    phase("authored continuous form and restricted view configurations");
+    // Actual authored direct-table sheet, existing record menu paths for
+    // new record, normal Save validation and the native deletion warning.
+    commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    {
+        auto form=current();auto root=makePreviewFormObject(*form);auto* grid=form->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        const auto noteColumn=[&](){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()=="Note")return i;return -1;};
+        assert(noteColumn()>=0);QApplication::setActiveWindow(form);grid->setCurrentIndex(grid->model()->index(0,noteColumn()));grid->setFocus();QApplication::processEvents();
+        auto* records=window.findChild<QMenu*>("native-records-menu");
+        auto* add=records->findChild<QAction*>("native-record-new");
+        auto* save=records->findChild<QAction*>("native-record-save");
+        auto* del=records->findChild<QAction*>("native-record-delete");assert(records&&add&&save&&del);
+        assert(sql.exec("SELECT count(*) FROM native_sheet_author")&&sql.next());const int before=sql.value(0).toInt();sql.finish();
+        assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&add->isEnabled()&&!save->isEnabled());
+        add->trigger();QApplication::processEvents();assert(root->member("NewRecord",{}).truthy());
+        auto cell=grid->model()->index(grid->model()->rowCount()-1,noteColumn());
+        grid->setCurrentIndex(cell);grid->setFocus();QApplication::processEvents();
+        assert(grid->model()->setData(cell,QString("menu-created-record"),Qt::EditRole)&&form->hasUnsavedChanges());
+        assert(sql.exec("SELECT count(*) FROM native_sheet_author")&&sql.next()&&sql.value(0).toInt()==before);sql.finish();
+        assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&save->isEnabled()&&!del->isEnabled());
+        save->trigger();QApplication::processEvents();
+        assert(!form->hasUnsavedChanges()&&!root->member("NewRecord",{}).truthy()&&root->item("Note").asText()=="menu-created-record");
+        assert(sql.exec("SELECT ID FROM native_sheet_author WHERE Note='menu-created-record'")&&sql.next());
+        const auto newId=sql.value(0).toLongLong();assert(newId==root->item("ID").asNumber()&&!sql.next());sql.finish();
+        assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&del->isEnabled());
+        const bool previousWarnings=nativeWarningsEnabled();setNativeWarningsEnabled(true);
+        const auto restoreWarnings=qScopeGuard([&]{setNativeWarningsEnabled(previousWarnings);});
+        bool confirmed=false;QTimer responder;QObject::connect(&responder,&QTimer::timeout,&window,[&]{
+            if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());box&&box->objectName()=="access-delete-confirm"){
+                confirmed=true;box->button(QMessageBox::Yes)->click();
+            }
+        });
+        responder.start(1);del->trigger();responder.stop();QApplication::processEvents();
+        assert(confirmed&&!form->hasUnsavedChanges());
+        assert(sql.exec("SELECT count(*) FROM native_sheet_author")&&sql.next()&&sql.value(0).toInt()==before);sql.finish();
+        assert(sql.prepare("SELECT count(*) FROM native_sheet_author WHERE ID=?"));sql.addBindValue(newId);assert(sql.exec()&&sql.next()&&sql.value(0).toInt()==0);sql.finish();
+        assert(form->close());disposeStoredFormEvents();
+    }
     assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     assert(window.deleteDatabaseObject(2,queryName).value("error").toInt()==0);
     assert(sql.exec("DROP TABLE native_sheet_author"));sql.finish();
@@ -3373,10 +3416,30 @@ End
     auto* replace=edit->findChild<QAction*>("table-replace");
     assert(edit&&records&&descending&&search&&copy&&all&&paste&&replace);
     grid->setCurrentIndex(grid->model()->index(1,0));grid->setFocus();QApplication::processEvents();assert(grid->hasFocus());
+    NativeStandardModuleHost navigationHost(&window,db,[]{});
+    const auto navigation=navigationHost.applicationObject()->member("DoCmd",{}).object;
+    navigation->member("GoToControl",{VbaValue::string("Amount")});assert(grid->currentIndex().column()==1&&childRoot->item("ID").asNumber()==2);
+    navigation->member("GoToRecord",{VbaValue::integer(-1),VbaValue::string(""),VbaValue::integer(2)});
+    assert(childRoot->item("ID").asNumber()==1&&childRoot->member("CurrentRecord",{}).asNumber()==1);
+    navigation->member("GoToRecord",{VbaValue::integer(-1),VbaValue::string(""),VbaValue::integer(3)});
+    assert(childRoot->item("ID").asNumber()==2&&childRoot->member("CurrentRecord",{}).asNumber()==2);
+    navigation->member("GoToControl",{VbaValue::string("Note")});assert(grid->currentIndex().column()==0);
     assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&descending->isEnabled());
     descending->trigger();QApplication::processEvents();
     assert(childRoot->item("ID").asNumber()==2&&childRoot->member("CurrentRecord",{}).asNumber()==1&&
         grid->model()->data(grid->model()->index(0,0)).toString()=="second"&&!parentRoot->member("OrderByOn",{}).truthy());
+    auto* last=records->findChild<QAction*>("native-record-last");
+    auto* previous=records->findChild<QAction*>("native-record-previous");
+    auto* next=records->findChild<QAction*>("native-record-next");
+    auto* add=records->findChild<QAction*>("native-record-new");
+    auto* save=records->findChild<QAction*>("native-record-save");
+    auto* del=records->findChild<QAction*>("native-record-delete");
+    assert(last&&previous&&next&&add&&save&&del);
+    assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&last->isEnabled()&&next->isEnabled()&&
+        !previous->isEnabled()&&!add->isEnabled()&&!save->isEnabled()&&!del->isEnabled());
+    last->trigger();QApplication::processEvents();assert(childRoot->item("ID").asNumber()==1&&childRoot->member("CurrentRecord",{}).asNumber()==2);
+    assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&previous->isEnabled()&&!next->isEnabled());
+    previous->trigger();assert(childRoot->item("ID").asNumber()==2&&childRoot->member("CurrentRecord",{}).asNumber()==1);
     assert(QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection)&&search->isEnabled()&&!paste->isEnabled()&&!replace->isEnabled());
     search->trigger();QApplication::processEvents();
     auto* dialog=child->findChild<QDialog*>("access-find-dialog");assert(dialog&&dialog->isVisible());
@@ -3400,12 +3463,13 @@ End
 }
 
 }
-void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
-    exerciseAuthoredDatasheet(window,db);
-    exerciseEmbeddedDatasheetMenus(window,db);
+void exerciseStoredForm(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
+    exerciseAuthoredDatasheet(window,db,phase);phase("authored form record menu actions");
+    exerciseEmbeddedDatasheetMenus(window,db);phase("embedded form menu actions and navigation");
     exerciseFormResize(db);
     exerciseAuthoredKeysAndDeletion(window,db);
     exerciseAuthoredCalendarDefaults(window,db);
+    phase("authored form keys, deletion and calendar defaults");
     testNativeBoundPrefixes(db);
     testReadOnlyContinuousLookup(db);
     testEditableContinuousLookup(db);
@@ -3416,6 +3480,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testLockedDatasheetLookup(db);
     testEditableDatasheetLookup(db);
     testDatasheetLookupKeyboard(db);
+    phase("stored form lookup and checkbox interactions");
     testDatasheetControlFocus(db);
     testDatasheetSelectionProperties(db);
     testLongNativeFormDatasheetEditor(db);
@@ -3429,6 +3494,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormDatasheetNewlineKey(db);
     testNativeEnterKeyBehavior(db);
     testNativeEnterKeyBehaviorDesign();
+    phase("stored form datasheet editor keyboard and focus");
     testNativeInsertFieldDefault(db);
     testNativePhysicalFieldDefault(db);
     testNativeActiveFormShortcuts(db);
@@ -3443,6 +3509,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormReplaceScopeView(db);
     for(const auto& surface:QStringList{"form","form-sheet","table","query"})testNativeBlankFind(db,surface);
     for(const auto& surface:QStringList{"form","form-sheet","table"})testNativeFormattedNullFind(db,surface);
+    phase("stored form search and replace interactions");
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

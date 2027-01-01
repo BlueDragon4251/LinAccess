@@ -767,14 +767,19 @@ public:
                     }
                     return found;
                 };
+                const QPointer<AccessFormPreview> active=activePreviewDocument();
+                // A proved, already focused read-only child shares its
+                // main form's active window, but not its current cell.
+                const bool focusedChild=active&&active->focusedReadOnlyDatasheetChild(QApplication::focusWidget())==&preview;
                 if(!grid||!grid->isVisible()||!widget->isEnabled()||fieldIndex()<0||preview.closed_||preview.closing_||preview.openCancelled_||
-                   (activePreviewDocument()&&activePreviewDocument()!=&preview))
+                   (active&&active!=&preview&&!focusedChild))
                     throw linaccess::VbaRuntimeError(2110,"Control cannot receive datasheet focus");
                 const int record=preview.currentRecordIndex_;const auto identity=record>0&&preview.directTable_?preview.rowIds_.value(record-1):QVariant{};
                 const QPointer<QWidget> guarded=widget;const QPointer<QTableView> sheet=grid;
                 if(!preview.commitControls())throw linaccess::VbaRuntimeError(2110,"Control validation prevents datasheet focus change");
                 if(!guarded||!sheet||preview.closed_||preview.openCancelled_||preview.closing_||!preview.property("la_form_datasheet_active").toBool()||
-                   preview.currentRecordIndex_!=record||(record>0&&preview.directTable_&&(identity.isNull()||preview.rowIds_.value(record-1)!=identity)))
+                   preview.currentRecordIndex_!=record||(record>0&&preview.directTable_&&(identity.isNull()||preview.rowIds_.value(record-1)!=identity))||
+                   (focusedChild&&(!active||activePreviewDocument()!=active||active->focusedReadOnlyDatasheetChild(QApplication::focusWidget())!=&preview)))
                     throw linaccess::VbaRuntimeError(2110,"Datasheet record changed during focus validation");
                 preview.clearRecordSelection();
                 // Release the former real overlay focus before moving its
@@ -3503,8 +3508,10 @@ public:
                 }
                 throw linaccess::VbaRuntimeError(2046,"GoToControl requires an active native document");
             }
-            auto& target=preview.opened_ && active && !active->closed_ && !active->openCancelled_
+            auto& activeTarget=preview.opened_ && active && !active->closed_ && !active->openCancelled_
                 && active->db_.connectionName()==preview.db_.connectionName() && active->db_.databaseName()==preview.db_.databaseName() ? *active : preview;
+            auto* child=activeTarget.focusedReadOnlyDatasheetChild(QApplication::focusWidget());
+            auto& target=child?*child:activeTarget;
             makePreviewFormObject(target)->member("Controls",{linaccess::VbaValue::string(bytes(requested))}).object->member("SetFocus",{});
             auto* widget=target.controls_.value(requested.toCaseFolded()).data();
             if (auto* editor=qobject_cast<QLineEdit*>(widget)) editor->selectAll();

@@ -111,7 +111,7 @@ struct sqlite3;
 struct sqlite3_context;
 struct sqlite3_value;
 
-void exerciseStoredForm(MainWindow& window,QSqlDatabase db);
+void exerciseStoredForm(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase);
 void exerciseVisualQueryDesigner(MainWindow& window,QSqlDatabase db);
 void exerciseDesignerClose(MainWindow& window,QSqlDatabase db);
 void exerciseNativeDebugOutput(MainWindow& window,QSqlDatabase db);
@@ -1736,6 +1736,18 @@ End Sub
     readonlyAsc->trigger();assert(readonlyModel->index(0,0).data().toInt()==1&&readonlyView->currentIndex().row()==0&&!readonlyModel->isDirty());
     assert(QMetaObject::invokeMethod(readonlyRecords,"aboutToShow",Qt::DirectConnection)&&readonlyDesc->isEnabled());
     readonlyDesc->trigger();assert(readonlyModel->index(0,0).data().toInt()==2&&readonlyView->currentIndex().row()==1&&!readonlyModel->isDirty());
+    auto* readonlyFirst=readonlyRecords->findChild<QAction*>("native-record-first");
+    auto* readonlyNext=readonlyRecords->findChild<QAction*>("native-record-next");
+    auto* readonlyPrevious=readonlyRecords->findChild<QAction*>("native-record-previous");
+    auto* readonlyNew=readonlyRecords->findChild<QAction*>("native-record-new");
+    auto* readonlySave=readonlyRecords->findChild<QAction*>("native-record-save");
+    auto* readonlyDelete=readonlyRecords->findChild<QAction*>("native-record-delete");
+    assert(readonlyFirst&&readonlyNext&&readonlyPrevious&&readonlyNew&&readonlySave&&readonlyDelete);
+    assert(QMetaObject::invokeMethod(readonlyRecords,"aboutToShow",Qt::DirectConnection)&&readonlyFirst->isEnabled()&&readonlyPrevious->isEnabled()&&
+        !readonlyNext->isEnabled()&&!readonlyNew->isEnabled()&&!readonlySave->isEnabled()&&!readonlyDelete->isEnabled());
+    readonlyFirst->trigger();assert(readonlyView->currentIndex().row()==0);
+    assert(QMetaObject::invokeMethod(readonlyRecords,"aboutToShow",Qt::DirectConnection)&&readonlyNext->isEnabled());
+    readonlyNext->trigger();assert(readonlyView->currentIndex().row()==1&&!readonlyModel->isDirty());
     assert(unchanged.exec("SELECT value,flag FROM command_readonly WHERE id=1") && unchanged.next() && unchanged.value(0).toDouble()==1.25 && unchanged.value(1).toInt()==-1); unchanged.finish();
     assert(mixed->executeProcedure("AddTableRecord",selectArguments).errorNumber==2448 && !readonlyModel->isDirty());
     readonlyView->clearSelection();
@@ -6782,7 +6794,7 @@ int main(int argc,char** argv) {
     exerciseScalarRelationDesigner(window,8);
     exerciseScalarRelationDesigner(window,20);
     phase("scalar relation designer cases");
-    exerciseStoredForm(window,db);
+    exerciseStoredForm(window,db,phase);
     phase("stored form layouts and controls");
     exerciseStoredReport(window,db);phase("before-table-wizard");
     {

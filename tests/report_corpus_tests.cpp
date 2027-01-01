@@ -3659,6 +3659,31 @@ void verifyOriginalEmbeddedJournalFocus(QSqlDatabase db,const QDir& directory,co
     assert(screen->member("ActiveForm",{}).object->member("Name",{}).asText()=="frmRegistrierkasse");
     auto active=screen->member("ActiveDatasheet",{}).object;
     assert(active->member("Name",{}).asText()=="ufrmJournal"&&active->member("SelTop",{}).asNumber()==30000);
+    // Default navigation follows the actual focused datasheet, while the
+    // named unbound register remains the explicitly addressed main form.
+    commands->member("GoToControl",{VbaValue::string("Bezeichnung")});
+    assert(grid->currentIndex().column()==0&&grid->hasFocus()&&childRoot->item("ID").asNumber()==anchor);
+    int controlError=0;try{commands->member("GoToControl",{VbaValue::string("ID")});}catch(const VbaRuntimeError& error){controlError=error.number;}
+    assert(controlError==2110&&grid->currentIndex().column()==0&&childRoot->item("ID").asNumber()==anchor);
+    QSqlQuery navigation(db);assert(navigation.exec("SELECT ID FROM tblJournal ORDER BY ID DESC LIMIT 1 OFFSET 59959")&&navigation.next());
+    const auto lastId=navigation.value(0).toLongLong();navigation.finish();
+    commands->member("GoToRecord",{VbaValue::integer(-1),VbaValue::string(""),VbaValue::integer(3)});
+    assert(childRoot->member("CurrentRecord",{}).asNumber()==59960&&childRoot->item("ID").asNumber()==lastId&&grid->currentIndex().column()==0);
+    commands->member("RunCommand",{VbaValue::integer(67)});
+    assert(childRoot->member("CurrentRecord",{}).asNumber()==1&&grid->currentIndex().row()==0);
+    commands->member("RunCommand",{VbaValue::integer(65)});
+    assert(childRoot->member("CurrentRecord",{}).asNumber()==2);
+    commands->member("RunCommand",{VbaValue::integer(66)});
+    assert(childRoot->member("CurrentRecord",{}).asNumber()==1);
+    commands->member("GoToRecord",{VbaValue::integer(-1),VbaValue::string(""),VbaValue::integer(4),VbaValue::longInteger(30000)});
+    assert(childRoot->member("CurrentRecord",{}).asNumber()==30000&&childRoot->item("ID").asNumber()==anchor);
+    int namedError=0,newError=0;
+    try{commands->member("GoToRecord",{VbaValue::integer(2),VbaValue::string("frmRegistrierkasse"),VbaValue::integer(3)});}catch(const VbaRuntimeError& error){namedError=error.number;}
+    try{commands->member("RunCommand",{VbaValue::integer(28)});}catch(const VbaRuntimeError& error){newError=error.number;}
+    assert(namedError!=0&&newError==2046&&childRoot->item("ID").asNumber()==anchor&&
+        parentRoot->member("Tag",{}).asText()==parentTag&&!parent.hasUnsavedChanges()&&!child->hasUnsavedChanges());
+    commands->member("GoToControl",{VbaValue::string("Summe")});
+    assert(grid->currentIndex().column()==1&&childRoot->item("ID").asNumber()==anchor);
     commands->member("RunCommand",{VbaValue::integer(164)});QApplication::processEvents();
     assert(childRoot->item("ID").asNumber()==anchor&&childRoot->member("OrderByOn",{}).truthy()&&grid->currentIndex().column()==1&&
         parentRoot->member("OrderBy",{}).asText()==parentOrder&&parentRoot->member("Tag",{}).asText()==parentTag);
@@ -3695,6 +3720,7 @@ void verifyOriginalEmbeddedJournalFocus(QSqlDatabase db,const QDir& directory,co
     assert(parentRoot->member("OrderBy",{}).asText()==parentOrder&&!child->hasUnsavedChanges()&&!parent.hasUnsavedChanges());
     assert(parent.close());
     std::cout<<"Original register embedded journal: focused ActiveDatasheet, sort, FindRecord, Copy, SelectAll and read-only action refusal verified without parent changes\n";
+    std::cout<<"Original register embedded journal navigation: visible control, first/next/previous/last, record 30000 and named parent refusal verified\n";
 }
 
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
