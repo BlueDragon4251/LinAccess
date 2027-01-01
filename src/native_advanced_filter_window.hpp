@@ -8,12 +8,11 @@
 
 namespace linaccess {
 struct NativeAdvancedFilterField {QString name;int column{},type{};bool sortable{};};
-struct NativeAdvancedFilterResult {bool applied{};QString filter;QPair<int,Qt::SortOrder> sort{-1,Qt::AscendingOrder};QVariantList columns;};
+struct NativeAdvancedFilterResult {bool applied{};QString filter;QVector<QPair<int,Qt::SortOrder>> sort;QVariantList columns;};
 // A bounded Access-style QBE design grid for physical table datasheets.
 // Each horizontal conjunction is an AND; successive criteria rows are OR.
-// Sort is independent of predicates; one field is supported by the current
-// table's atomic filter/sort controller. Additional sort fields are refused,
-// not silently ignored.
+// Sort is independent of predicates; distinct physical sort keys are
+// ordered left to right and applied atomically with the typed filter.
 inline NativeAdvancedFilterResult nativeAdvancedFilterWindow(QWidget* owner,const QString& title,
     const QVector<NativeAdvancedFilterField>& fields,const QVariantList& saved) {
     constexpr int width=8,alternatives=8,rows=2+alternatives;
@@ -58,7 +57,7 @@ inline NativeAdvancedFilterResult nativeAdvancedFilterWindow(QWidget* owner,cons
         try {
             NativeAdvancedFilterResult next;
             QVector<QStringList> terms(alternatives);
-            int last=-1;QVariantList state;
+            int last=-1;QVariantList state;QSet<int> sortKeys;
             for(int col=0;col<columns.size();++col) {
                 const auto& column=columns[col];const int physicalColumn=column.field->currentData().toInt(),sort=column.sort->currentData().toInt();
                 QStringList criteria;bool hasCriterion=false;
@@ -70,8 +69,8 @@ inline NativeAdvancedFilterResult nativeAdvancedFilterWindow(QWidget* owner,cons
                     if(found==fields.cend())throw VbaRuntimeError(3420,"Advanced filter field changed");
                     last=col;
                     if(sort>=0) {
-                        if(!found->sortable||next.sort.first>=0)throw VbaRuntimeError(3251,"Multiple or unsupported sort fields");
-                        next.sort={physicalColumn,static_cast<Qt::SortOrder>(sort)};
+                        if(!found->sortable||sortKeys.contains(physicalColumn))throw VbaRuntimeError(3251,"Duplicate or unsupported sort field");
+                        sortKeys.insert(physicalColumn);next.sort.append({physicalColumn,static_cast<Qt::SortOrder>(sort)});
                     }
                     if(hasCriterion&&!found->type)throw VbaRuntimeError(3251,"Unsupported criteria field");
                     for(int i=0;i<criteria.size();++i)if(!criteria[i].isEmpty()) {

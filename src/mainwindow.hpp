@@ -77,7 +77,7 @@ private:
     bool finishActiveDataEditors();
     void installDatasheetFilter(QWidget* page,QBoxLayout* layout);
     QVariantMap filterDatasheetInternal(const QString& criteria,bool clear,const QString& named,
-        std::optional<QPair<int,Qt::SortOrder>> requestedSort=std::nullopt);
+        std::optional<QVector<QPair<int,Qt::SortOrder>>> requestedSort=std::nullopt);
 
     bool activateDataPage(QWidget* page);
     QWidget* findOpenTable(const QString& name) const;

@@ -211,6 +211,18 @@ QString nativeDataSelectionFilter(QWidget* page,bool exclude=false) {
         return linaccess::nativeSelectionFilterCriterion(field,type,raw,page->property("la_datasheet_filter").toString(),exclude);
     }catch(const std::exception&){return {};}
 }
+QVariantList nativeSortVariant(const QVector<QPair<int,Qt::SortOrder>>& ordering) {
+    QVariantList result;for(const auto& item:ordering)result.append(QVariantMap{{"column",item.first},{"order",int(item.second)}});return result;
+}
+QVector<QPair<int,Qt::SortOrder>> nativeSortFromVariant(const QVariantList& value) {
+    QVector<QPair<int,Qt::SortOrder>> result;QSet<int> seen;
+    if(value.size()>10)throw linaccess::VbaRuntimeError(3251,"Saved sort ordering exceeds bounds");
+    for(const auto& item:value) {
+        const auto map=item.toMap();bool colOk=false,orderOk=false;const int column=map.value("column").toInt(&colOk),order=map.value("order").toInt(&orderOk);
+        if(!colOk||!orderOk||column<0||seen.contains(column)||(order!=int(Qt::AscendingOrder)&&order!=int(Qt::DescendingOrder)))throw linaccess::VbaRuntimeError(3420,"Saved sort ordering invalid");
+        seen.insert(column);result.append({column,static_cast<Qt::SortOrder>(order)});
+    }return result;
+}
 bool canRunNativeDataFilterCommand(QWidget* page,int command) {
     if(command==207&&page&&page->property("la_editable_query").toBool()) {
         if(!nativeEditableQueryCriteriaReady(page))return false;
@@ -229,8 +241,8 @@ bool canRunNativeDataFilterCommand(QWidget* page,int command) {
     if(command==99) {
         if(page->property("la_project_object_kind").toString()!="table"||!model||model->tableName()!=page->property("la_project_object_name").toString())return false;
         if(filter.trimmed().isEmpty())return true;
-        const auto prior=page->property("la_advanced_filter_state").toMap();const auto sort=model->nativeSortState();
-        return prior.value("filter").toString()==filter&&prior.value("table").toString()==model->tableName()&&prior.value("sort_column").toInt()==sort.first&&prior.value("sort_order").toInt()==int(sort.second);
+        const auto prior=page->property("la_advanced_filter_state").toMap();const auto sort=model->nativeSortOrdering();
+        return prior.value("filter").toString()==filter&&prior.value("table").toString()==model->tableName()&&prior.value("sort").toList()==nativeSortVariant(sort);
     }
     if(command==207) {
         if(page->property("la_project_object_kind").toString()=="query"&&!page->property("la_editable_query").toBool()&&page->property("la_query_data_mode").toInt()==2&&page->property("la_datasheet_query_parameters").toMap().isEmpty()) {
@@ -243,7 +255,7 @@ bool canRunNativeDataFilterCommand(QWidget* page,int command) {
     }
     if(command==144)return !filter.isEmpty()||(model&&model->nativeSortState().first>=0);
     if(command==93)return filter.isEmpty()&&(!page->property("la_datasheet_last_filter").toString().isEmpty()||
-        (model&&page->property("la_datasheet_last_sort_column").isValid()&&page->property("la_datasheet_last_sort_column").toInt()>=0));
+        (model&&!page->property("la_datasheet_last_sort").toList().isEmpty()));
     return false;
 }
 QVariantMap tableCommandFailure(int number,const QString& description) {
@@ -1719,7 +1731,7 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
             const auto schemaVersion=[&]{QSqlQuery q(db_);if(!q.exec("PRAGMA main.schema_version")||!q.next())throw VbaRuntimeError(3420,"Cannot validate advanced filter schema generation");return q.value(0).toLongLong();};
             const auto version=schemaVersion();const auto generation=property("la_project_generation");
             if(model->database().connectionName()!=connection||model->database().databaseName()!=database)throw VbaRuntimeError(3420,"Advanced filter database changed");
-            const auto initial=page->property("la_datasheet_filter").toString();const auto order=model->nativeSortState();
+            const auto initial=page->property("la_datasheet_filter").toString();const auto order=model->nativeSortOrdering();
             const auto prior=page->property("la_advanced_filter_state").toMap();
             QVector<NativeAdvancedFilterField> fields;const auto record=model->record();
             for(int i=0;i<record.count();++i) {
@@ -1728,23 +1740,23 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
                 fields.append({record.fieldName(i),i,type,true});
             }
             QVariantList saved;
-            if(prior.value("filter").toString()==initial&&prior.value("table").toString()==name&&prior.value("sort_column").toInt()==order.first&&prior.value("sort_order").toInt()==int(order.second)) {
+            if(prior.value("filter").toString()==initial&&prior.value("table").toString()==name&&prior.value("sort").toList()==nativeSortVariant(order)) {
                 if(prior.value("schema").toString()!=schema||prior.value("schema_version").toLongLong()!=version)throw VbaRuntimeError(3420,"Saved advanced filter schema changed");
                 saved=prior.value("columns").toList();
             } else if(!initial.trimmed().isEmpty())throw VbaRuntimeError(3251,"Previous filter cannot be reconstructed as a native design grid");
-            else if(order.first>=0) {
-                const auto it=std::find_if(fields.cbegin(),fields.cend(),[&](const auto& field){return field.column==order.first;});
+            else for(const auto& key:order) {
+                const auto it=std::find_if(fields.cbegin(),fields.cend(),[&](const auto& field){return field.column==key.first;});
                 if(it==fields.cend())throw VbaRuntimeError(3251,"Current sort field unavailable in advanced filter");
-                saved.append(QVariantMap{{"column",order.first},{"field",it->name},{"sort",int(order.second)},{"criteria",QStringList{}}});
+                saved.append(QVariantMap{{"column",key.first},{"field",it->name},{"sort",int(key.second)},{"criteria",QStringList{}}});
             }
             const auto result=nativeAdvancedFilterWindow(this,name,fields,saved);
             if(!result.applied)return {{ "handled",true},{"error",0}};
             if(!self||!page||!table||!model||!db_.isOpen()||db_.databaseName()!=database||db_.connectionName()!=connection||property("la_project_generation")!=generation||
                activeDataPage_!=page||tabs_->currentWidget()!=page||table->model()!=model||model->tableName()!=name||!nativeDataFilterReady(page)||
-               page->property("la_datasheet_filter").toString()!=initial||model->nativeSortState()!=order||editableSourceSchema(db_,name)!=schema||schemaVersion()!=version)
+               page->property("la_datasheet_filter").toString()!=initial||model->nativeSortOrdering()!=order||editableSourceSchema(db_,name)!=schema||schemaVersion()!=version)
                 throw VbaRuntimeError(3420,"Advanced filter source changed");
             const auto applied=filterDatasheetInternal(result.filter,result.filter.isEmpty(),{},result.sort);
-            if(page&&applied.value("error").toInt()==0)page->setProperty("la_advanced_filter_state",QVariantMap{{"filter",result.filter},{"table",name},{"schema",schema},{"schema_version",version},{"sort_column",result.sort.first},{"sort_order",int(result.sort.second)},{"columns",result.columns}});
+            if(page&&applied.value("error").toInt()==0)page->setProperty("la_advanced_filter_state",QVariantMap{{"filter",result.filter},{"table",name},{"schema",schema},{"schema_version",version},{"sort",nativeSortVariant(result.sort)},{"columns",result.columns}});
             return applied;
         }catch(const VbaRuntimeError& error){return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}
         catch(const std::exception&){return tableCommandFailure(3146,"Spezialfilter/Sortierung fehlgeschlagen.");}
@@ -1832,19 +1844,20 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
         }
         if(command==144) {
             const auto previous=page->property("la_datasheet_filter").toString();
-            const auto order=model?std::optional(model->nativeSortState()):std::nullopt;
-            const auto result=filterDatasheetInternal({},true,{},model?std::optional(qMakePair(-1,Qt::AscendingOrder)):std::nullopt);
+            const auto order=model?std::optional(model->nativeSortOrdering()):std::nullopt;
+            const auto result=filterDatasheetInternal({},true,{},model?std::optional(QVector<QPair<int,Qt::SortOrder>>{}):std::nullopt);
             if(page&&result.value("error").toInt()==0) {
                 page->setProperty("la_datasheet_last_filter",previous);
-                page->setProperty("la_datasheet_last_sort_column",order?QVariant(order->first):QVariant{});
-                page->setProperty("la_datasheet_last_sort_order",order?QVariant(static_cast<int>(order->second)):QVariant{});
+                page->setProperty("la_datasheet_last_sort",order?QVariant(nativeSortVariant(*order)):QVariant{});
             }
             return result;
         }
         const auto criteria=page->property("la_datasheet_last_filter").toString();
-        std::optional<QPair<int,Qt::SortOrder>> restore;
-        if(model&&page->property("la_datasheet_last_sort_column").isValid())
-            restore=qMakePair(page->property("la_datasheet_last_sort_column").toInt(),static_cast<Qt::SortOrder>(page->property("la_datasheet_last_sort_order").toInt()));
+        std::optional<QVector<QPair<int,Qt::SortOrder>>> restore;
+        if(model&&page->property("la_datasheet_last_sort").isValid()) {
+            try{restore=nativeSortFromVariant(page->property("la_datasheet_last_sort").toList());}
+            catch(const linaccess::VbaRuntimeError& error){return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}
+        }
         return filterDatasheetInternal(criteria,criteria.trimmed().isEmpty(),{},restore);
     }
     if(command==32) return setupDatasheetPage();
@@ -2008,7 +2021,7 @@ QVariantMap MainWindow::filterDatasheetNamed(const QString& named,const QString&
     return filterDatasheetInternal(criteria,false,named);
 }
 
-QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool clear,const QString& named,std::optional<QPair<int,Qt::SortOrder>> requestedSort) {
+QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool clear,const QString& named,std::optional<QVector<QPair<int,Qt::SortOrder>>> requestedSort) {
     const QPointer<MainWindow> self=this;const QPointer<QWidget> page=activeDataPage_;
     if(!db_.isOpen() || queryExecutionDepth_ || datasheetOutputActive_ || QApplication::activeModalWidget() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return tableCommandFailure(2046,"Kein aktives Datenblatt zum Filtern verfügbar.");
     const QPointer<QTableView> view=page->findChild<QTableView*>();if(!view) return tableCommandFailure(2046,"Datenblattansicht ist nicht verfügbar.");const auto generation=property("la_project_generation");const auto identity=db_.databaseName();
@@ -2136,11 +2149,11 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
             const auto sourceError=validateEditableQuerySource(page,model);if(!sourceError.isEmpty()) return sourceError;if(model->isDirty()) return tableCommandFailure(2501,"Datenblattänderungen vor dem Filterwechsel speichern oder verwerfen.");
             verifyNamedTarget();
             const auto base=page->property("la_datasheet_base_filter").toString();const auto desired=base.isEmpty() ? compiled : compiled.isEmpty() ? base : "("+base+") AND ("+compiled+")";const auto previous=model->filter();const int previousRow=view->currentIndex().row();
-            const auto previousSort=model->nativeSortState();
+            const auto previousSort=model->nativeSortOrdering();
             const bool changingSort=requestedSort&&*requestedSort!=previousSort;
             if(requestedSort&&page->property("la_project_object_kind").toString()!="table")
                 return tableCommandFailure(3251,"Sortierungswechsel erfordert eine physische Tabelle.");
-            if(changingSort&&!model->prepareFilterSort(requestedSort->first,requestedSort->second))return tableModelFailure(model,3251);
+            if(changingSort&&!model->prepareFilterSort(*requestedSort))return tableModelFailure(model,3251);
             if(previous!=desired || !model->query().isActive() || changingSort) {
                 ++queryExecutionDepth_;const auto finished=qScopeGuard([self] {if(self) --self->queryExecutionDepth_;});
                 const auto selectFilter=[&](const QString& sql) {
@@ -2152,7 +2165,7 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
                 if(!selectFilter(desired)) return tableCommandFailure(2501,"Datenblatt wurde beim Filtern geschlossen.");
                 if(model->lastError().isValid()) {
                     const auto message=model->lastError().text().toCaseFolded();auto failure=tableModelFailure(model,message.contains("syntax error")||message.contains("incomplete input")?3075:3146);
-                    if(changingSort&&!model->prepareFilterSort(previousSort.first,previousSort.second))return tableModelFailure(model,3146);
+                    if(changingSort&&!model->prepareFilterSort(previousSort))return tableModelFailure(model,3146);
                     if(!selectFilter(previous))return tableCommandFailure(2501,"Datenblatt wurde beim Wiederherstellen geschlossen.");
                     if(model->lastError().isValid())failure["description"]=failure.value("description").toString()+" Der vorherige Filter konnte nicht wiederhergestellt werden.";
                     else if(previousRow>=0&&previousRow<model->rowCount()&&column<model->columnCount())view->setCurrentIndex(model->index(previousRow,column));
@@ -2161,7 +2174,7 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
             }
             if(changingSort) {
                 const QSignalBlocker indicator(table->horizontalHeader());
-                table->horizontalHeader()->setSortIndicator(requestedSort->first,requestedSort->second);
+                table->horizontalHeader()->setSortIndicator(requestedSort->isEmpty()?-1:requestedSort->front().first,requestedSort->isEmpty()?Qt::AscendingOrder:requestedSort->front().second);
             }
         } else {
             if(requestedSort)return tableCommandFailure(3251,"Abfrage-Sortierungswechsel nicht unterstützt.");
@@ -2180,7 +2193,7 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
         page->setProperty("la_datasheet_filter",filter);
         if(!filter.isEmpty()) {
             page->setProperty("la_datasheet_last_filter",filter);
-            if(!requestedSort){page->setProperty("la_datasheet_last_sort_column",QVariant{});page->setProperty("la_datasheet_last_sort_order",QVariant{});}
+            if(!requestedSort){page->setProperty("la_datasheet_last_sort",QVariant{});}
         }
         if(view->model()->rowCount() && view->model()->columnCount()) view->setCurrentIndex(view->model()->index(0,qMin(column,view->model()->columnCount()-1)));if(!alive()) return tableCommandFailure(2501,"Datenblatt wurde während der Auswahl geschlossen.");return {{"handled",true},{"error",0}};
     }catch(const linaccess::VbaRuntimeError& error) {return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}catch(const linaccess::VbaExecutionStopped&) {return tableCommandFailure(2501,"Filtern wurde beendet.");}catch(const std::exception& error) {return tableCommandFailure(3146,QString::fromUtf8(error.what()));}

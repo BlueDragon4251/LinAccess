@@ -45,6 +45,12 @@ public:
     bool setQueryColumnAliases(const QMap<int,QString>& aliases);
     bool setSourceSort(const QVector<QPair<int,Qt::SortOrder>>& ordering);
     QPair<int,Qt::SortOrder> nativeSortState() const { return {sortColumn_,sortOrder_}; }
+    QVector<QPair<int,Qt::SortOrder>> nativeSortOrdering() const {
+        if(!advancedSort_.isEmpty())return advancedSort_;
+        if(!sourceSort_.isEmpty())return sourceSort_;
+        return sortColumn_<0?QVector<QPair<int,Qt::SortOrder>>{}:QVector<QPair<int,Qt::SortOrder>>{{sortColumn_,sortOrder_}};
+    }
+    bool prepareFilterSort(const QVector<QPair<int,Qt::SortOrder>>& ordering);
     bool prepareFilterSort(int column,Qt::SortOrder order);
     void setSort(int column,Qt::SortOrder order) override;
     void sort(int column,Qt::SortOrder order=Qt::AscendingOrder) override;
@@ -102,7 +108,7 @@ private:
     QMap<int,QString> queryAliases_;
     QSet<QString> generated_,nativeOwnedFields_;
     int metadataError_{};
-    QVector<QPair<int,Qt::SortOrder>> sourceSort_;
+    QVector<QPair<int,Qt::SortOrder>> sourceSort_,advancedSort_;
     int sortColumn_{-1};
     Qt::SortOrder sortOrder_{Qt::AscendingOrder};
     bool protectSort_{};

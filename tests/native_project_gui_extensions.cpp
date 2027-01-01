@@ -307,9 +307,10 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
             field(0)->setCurrentIndex(field(0)->findData(5));sort(0)->setCurrentIndex(sort(0)->findData(-1));criterion(0,0)->setText(">1.2345");
             field(1)->setCurrentIndex(field(1)->findData(2));criterion(1,0)->setText("False");
             field(2)->setCurrentIndex(field(2)->findData(0));sort(2)->setCurrentIndex(sort(2)->findData(int(Qt::DescendingOrder)));criterion(2,1)->setText("1");
-            // Multiple order keys are not silently reduced to one.
-            sort(0)->setCurrentIndex(sort(0)->findData(int(Qt::AscendingOrder)));submit->click();assert(dialog->isVisible());
-            sort(0)->setCurrentIndex(sort(0)->findData(-1));
+            // Duplicate physical order keys remain unsupported rather than
+            // silently conflicting. Multiple distinct keys are valid.
+            field(3)->setCurrentIndex(field(3)->findData(0));sort(3)->setCurrentIndex(sort(3)->findData(int(Qt::AscendingOrder)));submit->click();assert(dialog->isVisible());
+            sort(3)->setCurrentIndex(sort(3)->findData(-1));field(3)->setCurrentIndex(field(3)->findData(-1));
         }else {
             assert(field(0)->currentData().toInt()==5&&criterion(0,0)->text()==">1.2345"&&field(1)->currentData().toInt()==2&&criterion(1,0)->text()=="False");
             assert(field(2)->currentData().toInt()==0&&sort(2)->currentData().toInt()==int(Qt::DescendingOrder)&&criterion(2,1)->text()=="1");criterion(2,1)->setText("3");
@@ -325,6 +326,32 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
     commands->member("RunCommand",{VbaValue::integer(144)});assert(displayed()==QSet<int>({1,2,3}));
     commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[id]=1")});refresh();assert(!advanced->isEnabled());commands->member("RunCommand",{VbaValue::integer(144)});
     assert(!model->isDirty()&&digest()==before);commands->member("Close",{VbaValue::integer(0),VbaValue::string("typed_selection_values")});
+    // Actual tied records demonstrate that the second ordering key is
+    // used, not just stored as metadata next to the first sort.
+    assert(sql.exec("CREATE TABLE advanced_order_rows(id INTEGER PRIMARY KEY,bucket INTEGER,val INTEGER)"));
+    assert(sql.exec("INSERT INTO advanced_order_rows VALUES(1,1,1),(4,1,1),(2,2,1),(3,2,1),(5,2,0)"));sql.finish();
+    commands->member("OpenTable",{VbaValue::string("advanced_order_rows")});page=tabs->currentWidget();view=page->findChild<QTableView*>();model=qobject_cast<AccessTableModel*>(view->model());assert(model&&model->rowCount()==5);
+    const auto ordered=[&]{QVector<int> result;for(int r=0;r<model->rowCount();++r)result.append(model->record(r).value("id").toInt());return result;};
+    const QVector<QPair<int,Qt::SortOrder>> expectedSort{{1,Qt::AscendingOrder},{0,Qt::DescendingOrder}};
+    const auto multi=[&](bool initial){QTimer::singleShot(0,&window,[&,initial]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-advanced-filter");
+        const auto field=[&](int col){return dialog->findChild<QComboBox*>("advanced-field-"+QString::number(col));};
+        const auto sort=[&](int col){return dialog->findChild<QComboBox*>("advanced-sort-"+QString::number(col));};
+        auto* criteria=dialog->findChild<QLineEdit*>("advanced-criterion-2-0");assert(criteria);
+        if(initial){field(0)->setCurrentIndex(field(0)->findData(1));sort(0)->setCurrentIndex(sort(0)->findData(int(Qt::AscendingOrder)));
+            field(1)->setCurrentIndex(field(1)->findData(0));sort(1)->setCurrentIndex(sort(1)->findData(int(Qt::DescendingOrder)));
+            field(2)->setCurrentIndex(field(2)->findData(2));criteria->setText("1");dialog->findChild<QPushButton*>("access-advanced-filter-apply")->click();
+        }else {assert(field(0)->currentData().toInt()==1&&sort(0)->currentData().toInt()==int(Qt::AscendingOrder)&&field(1)->currentData().toInt()==0&&sort(1)->currentData().toInt()==int(Qt::DescendingOrder)&&criteria->text()=="1");dialog->reject();}
+    });};
+    select(1,0);refresh();assert(advanced->isEnabled());multi(true);advanced->trigger();
+    assert(ordered()==QVector<int>({4,1,3,2})&&model->nativeSortOrdering()==expectedSort&&!model->isDirty());
+    select(1,0);multi(false);commands->member("RunCommand",{VbaValue::integer(99)});assert(ordered()==QVector<int>({4,1,3,2}));
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(model->rowCount()==5&&model->nativeSortOrdering().isEmpty());
+    commands->member("RunCommand",{VbaValue::integer(93)});assert(ordered()==QVector<int>({4,1,3,2})&&model->nativeSortOrdering()==expectedSort);
+    select(4,0);refresh();auto* ascending=records->findChild<QAction*>("native-sort-ascending");assert(ascending&&ascending->isEnabled());ascending->trigger();
+    assert((ordered()==QVector<int>({1,2,3,4})&&model->nativeSortOrdering()==QVector<QPair<int,Qt::SortOrder>>({{0,Qt::AscendingOrder}})));
+    assert(sql.exec("SELECT COUNT(*) FROM advanced_order_rows")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();
+    commands->member("Close",{VbaValue::integer(0),VbaValue::string("advanced_order_rows")});
     // Read-only query result transports exact Decimal as canonical text,
     // yet the menu must still form an exact typed predicate.
     sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue("Typed value kinds readonly");

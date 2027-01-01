@@ -129,7 +129,7 @@ QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& input) 
 }
 void AccessTableModel::setTable(const QString& table) {
     if(saving_ || changing_) { (void)reject(2501); return; }
-    queryAliases_.clear();sourceSort_.clear();clearBlockHistory();dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear(); refreshedObservations_.clear(); QSqlTableModel::setTable(table); (void)refreshTypes();
+    queryAliases_.clear();sourceSort_.clear();advancedSort_.clear();clearBlockHistory();dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear(); refreshedObservations_.clear(); QSqlTableModel::setTable(table); (void)refreshTypes();
 }
 bool AccessTableModel::select() {
     if(saving_ || changing_) return reject(2501);
@@ -139,7 +139,7 @@ bool AccessTableModel::select() {
 }
 void AccessTableModel::clear() {
     if(saving_ || changing_) { (void)reject(2501); return; }
-    queryAliases_.clear();sourceSort_.clear();clearBlockHistory();refreshedObservations_.clear();QSqlTableModel::clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();lookupDefinitions_.clear();lookups_.clear();unavailableLookups_.clear(); dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear();
+    queryAliases_.clear();sourceSort_.clear();advancedSort_.clear();clearBlockHistory();refreshedObservations_.clear();QSqlTableModel::clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();lookupDefinitions_.clear();lookups_.clear();unavailableLookups_.clear(); dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear();
 }
 QVector<QPersistentModelIndex> AccessTableModel::rowAnchors(const QSet<int>& rows) const {
     QVector<QPersistentModelIndex> result; result.reserve(rows.size());
@@ -466,22 +466,36 @@ bool AccessTableModel::setSourceSort(const QVector<QPair<int,Qt::SortOrder>>& or
     sourceSort_=ordering;sortColumn_=ordering.front().first;sortOrder_=ordering.front().second;
     QSqlTableModel::setSort(sortColumn_,sortOrder_);return true;
 }
-bool AccessTableModel::prepareFilterSort(int column,Qt::SortOrder order) {
-    // A native physical-table view may prepare order and filter together
-    // without an intermediate SELECT or any implicit draft submission.
+bool AccessTableModel::prepareFilterSort(const QVector<QPair<int,Qt::SortOrder>>& ordering) {
+    // All keys are validated before changing model state. This is only
+    // called for actual physical tables, never to rewrite a query's source ORDER BY.
     if(saving_||changing_||isDirty()||!sourceSort_.isEmpty())return reject(2501);
-    if(column< -1||column>=columnCount()||(order!=Qt::AscendingOrder&&order!=Qt::DescendingOrder)||
-       (column>=0&&attachmentCounts_.contains(record().fieldName(column).toCaseFolded())))return reject(3251);
-    sortColumn_=column;sortOrder_=order;QSqlTableModel::setSort(column,order);return true;
+    if(ordering.size()>10)return reject(3251);
+    QSet<int> unique;
+    for(const auto& item:ordering) {
+        const auto column=item.first,order=int(item.second);
+        if(column<0||column>=columnCount()||unique.contains(column)||(order!=int(Qt::AscendingOrder)&&order!=int(Qt::DescendingOrder))||
+           attachmentCounts_.contains(record().fieldName(column).toCaseFolded()))return reject(3251);
+        unique.insert(column);
+    }
+    advancedSort_=ordering.size()>1?ordering:QVector<QPair<int,Qt::SortOrder>>{};
+    sortColumn_=ordering.isEmpty()?-1:ordering.front().first;sortOrder_=ordering.isEmpty()?Qt::AscendingOrder:ordering.front().second;
+    QSqlTableModel::setSort(sortColumn_,sortOrder_);return true;
+}
+bool AccessTableModel::prepareFilterSort(int column,Qt::SortOrder order) {
+    if(column< -1||(order!=Qt::AscendingOrder&&order!=Qt::DescendingOrder))return reject(3251);
+    return prepareFilterSort(column<0?QVector<QPair<int,Qt::SortOrder>>{}:QVector<QPair<int,Qt::SortOrder>>{{column,order}});
 }
 void AccessTableModel::setSort(int column,Qt::SortOrder order) {
+    advancedSort_.clear();
     if(!sourceSort_.isEmpty() && sourceSort_.front()!=qMakePair(column,order)) sourceSort_.clear();
     QSqlTableModel::setSort(column,order);
 }
 QString AccessTableModel::orderByClause() const {
-    if(sourceSort_.isEmpty()) return QSqlTableModel::orderByClause();
+    const auto& ordering=advancedSort_.isEmpty()?sourceSort_:advancedSort_;
+    if(ordering.isEmpty()) return QSqlTableModel::orderByClause();
     QStringList terms;const auto* driver=database().driver();
-    for(const auto& item:sourceSort_) terms.push_back(driver->escapeIdentifier(tableName(),QSqlDriver::TableName)+"."+driver->escapeIdentifier(record().fieldName(item.first),QSqlDriver::FieldName)+(item.second==Qt::DescendingOrder ? " DESC" : " ASC"));
+    for(const auto& item:ordering) terms.push_back(driver->escapeIdentifier(tableName(),QSqlDriver::TableName)+"."+driver->escapeIdentifier(record().fieldName(item.first),QSqlDriver::FieldName)+(item.second==Qt::DescendingOrder ? " DESC" : " ASC"));
     return "ORDER BY "+terms.join(',');
 }
 void AccessTableModel::sort(int column,Qt::SortOrder order) {
@@ -492,7 +506,7 @@ void AccessTableModel::sort(int column,Qt::SortOrder order) {
     if(column>=0 && column<columnCount() && attachmentCounts_.contains(record().fieldName(column).toCaseFolded())) {
         reject(3251);emit sortRestored(sortColumn_,sortOrder_);return;
     }
-    sortColumn_=column; sortOrder_=order; QSqlTableModel::sort(column,order);
+    advancedSort_.clear();sortColumn_=column; sortOrder_=order; QSqlTableModel::sort(column,order);
 }
 bool AccessTableModel::isSearchableColumn(int column) const {
     return column>=0 && column<columnCount() && !metadataError_ && !attachmentCounts_.contains(record().fieldName(column).toCaseFolded()) && nativeFindFieldKind(columnType(column))!=NativeFindFieldKind::Unsupported;
