@@ -85,7 +85,9 @@ void AccessFormPreview::copyCurrentRecord() {
             if(columnSelected&&(currentRank<firstColumn||currentRank>lastColumn))continue;
             columns.append(column);labels.append(tabCell(model->headerData(column,Qt::Horizontal,Qt::UserRole).toString()));
         }
-        if(columnSelected&&(property("la_form_datasheet_editable").toBool()||
+        if(columnSelected&&(dataTruncated_||
+            (property("la_form_datasheet_editable").toBool()&&
+             (!property("la_form_multi_delete_capable").toBool()||!linaccess::nativeFormMultiDeleteEventFree(layout_)))||
             firstColumn<0||lastColumn>=rank||columns.size()!=lastColumn-firstColumn+1||
             selection->selectedIndexes().size()!=qint64(last-first+1)*columns.size()))
             throw VbaRuntimeError(3251,"Unproven column clipboard selection");

@@ -5139,7 +5139,10 @@ void AccessFormPreview::syncFormDatasheetSelection() {
         grid->setProperty("la_form_extend_selection",QVariant{});
     }
     const auto columnAnchor=grid->property("la_form_column_anchor");
-    if(!recordSelected_&&columnAnchor.isValid()&&!property("la_form_datasheet_editable").toBool()&&currentRecordIndex_>0) {
+    if(!recordSelected_&&columnAnchor.isValid()&&currentRecordIndex_>0&&
+        (!property("la_form_datasheet_editable").toBool()||
+         (property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_)))&&
+        !dirty_&&!dataTruncated_) {
         QVector<int> visible;
         for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
             const int logical=grid->horizontalHeader()->logicalIndex(visual);
@@ -5155,6 +5158,10 @@ void AccessFormPreview::syncFormDatasheetSelection() {
             grid->selectionModel()->select(columns,QItemSelectionModel::ClearAndSelect);
             grid->viewport()->update();return;
         }
+    }
+    if(columnAnchor.isValid()) {
+        // A permission/view change may invalidate the editable range
+        // without resetting the model; retire the explicit selection.
         grid->setProperty("la_form_column_anchor",QVariant{});
         grid->setProperty("la_form_column_tail",QVariant{});
     }
@@ -10219,6 +10226,10 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     (!directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions))&&
                     !dirty_&&!dataTruncated_&&!formDatasheetHasTransientEditor(*grid)&&currentRecordIndex_>0&&
                     currentRecordIndex_<=recordRows_.size();
+                const bool columnRangeContext=columnContext||
+                    (property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_)&&
+                     !dirty_&&!dataTruncated_&&!formDatasheetHasTransientEditor(*grid)&&currentRecordIndex_>0&&
+                     currentRecordIndex_<=recordRows_.size());
                 auto extend=grid->property("la_form_extend_selection").toMap();
                 if(key->key()==Qt::Key_F8&&modifiers==Qt::NoModifier&&columnContext) {
                     if(extend.isEmpty()||extend.value("programmatic").toBool()) {
@@ -10277,7 +10288,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     if(key->key()==Qt::Key_Escape&&modifiers==Qt::NoModifier){clearRecordSelection();key->accept();return true;}
                 }
                 if(!extend.isEmpty()&&key->key()!=Qt::Key_Control&&key->key()!=Qt::Key_Shift&&key->key()!=Qt::Key_Alt)clearRecordSelection();
-                if(key->key()==Qt::Key_Space&&modifiers==Qt::ControlModifier&&columnContext) {
+                if(key->key()==Qt::Key_Space&&modifiers==Qt::ControlModifier&&columnRangeContext) {
                     if(columnSelected)clearRecordSelection();
                     else {
                         clearRecordSelection();
@@ -10297,7 +10308,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     }
                     key->accept();return true;
                 }
-                if(columnSelected&&columnContext&&modifiers==Qt::ShiftModifier&&(key->key()==Qt::Key_Left||key->key()==Qt::Key_Right)) {
+                if(columnSelected&&columnRangeContext&&modifiers==Qt::ShiftModifier&&(key->key()==Qt::Key_Left||key->key()==Qt::Key_Right)) {
                     int visible=0;for(int column=0;column<grid->model()->columnCount();++column)if(!grid->isColumnHidden(column))++visible;
                     if(visible>0) {
                         const int anchor=grid->property("la_form_column_anchor").toInt();

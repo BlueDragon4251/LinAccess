@@ -329,8 +329,15 @@ actual current record, reports its real SelTop/Left/Height/Width, and
 copies only the selected visible columns with headings. The original
 Kassa journal's 59,960 rendered amounts were copied and checked, including
 range extension/shrink and cancellation via Ctrl+Space, Esc, SelWidth=0
-or navigation. The source rows remained unchanged. In the complete
-read-only navigation lane, F8 also opens the Extend state (EXT indicator),
+or navigation. The source rows remained unchanged. The bounded complete
+ordinary editable direct-table form lane also supports Ctrl+Space and
+Shift+Left/Right for selecting and copying visible stored columns; the
+virtual new row is excluded. Its typed clipboard retains exact Currency
+units and Null versus zero-length text, including an expanded two-column
+selection. Escape or loss of the proved range context clears the
+selection without changing the current record or saving a draft. This
+scope covers selection and copy, not column deletion or range editing.
+In the complete read-only navigation lane, F8 also opens the Extend state (EXT indicator),
 plain arrow keys extend the actual visible cell rectangle, Shift+F8
 undoes the previous extension, and Esc or record navigation exits the
 mode. Ctrl+C copies the selected rectangle as cell text without treating
