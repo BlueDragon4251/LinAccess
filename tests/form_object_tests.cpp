@@ -1854,6 +1854,91 @@ End
 }
 
 
+void testNativeTypedRectanglePaste() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-typed-rectangle-paste");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);
+    for(const auto table:{"TypedSource","TypedTarget"})assert(q.exec(QString("CREATE TABLE %1(ID INTEGER PRIMARY KEY AUTOINCREMENT,Missing TEXT,EmptyText TEXT,Amount CURRENCY_TICKS,Stamp DATETIME,Octet INTEGER1)").arg(table)));
+    assert(q.exec("INSERT INTO TypedSource(Missing,EmptyText,Amount,Stamp,Octet) VALUES(NULL,'',9007199254740991,'2026-12-30 14:25:36',255)"));
+    assert(q.exec("INSERT INTO TypedTarget(Missing,EmptyText,Amount,Stamp,Octet) VALUES('before',NULL,10000,'2027-01-02 07:30:05',1)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="TypedSource"
+Begin Section
+Begin TextBox
+Name ="Missing"
+ControlSource ="Missing"
+ColumnOrder =1
+ColumnWidth =1500
+End
+Begin TextBox
+Name ="EmptyText"
+ControlSource ="EmptyText"
+ColumnOrder =2
+ColumnWidth =1500
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+ColumnOrder =3
+ColumnWidth =1500
+End
+Begin TextBox
+Name ="Stamp"
+ControlSource ="Stamp"
+ColumnOrder =4
+ColumnWidth =2400
+End
+Begin TextBox
+Name ="Octet"
+ControlSource ="Octet"
+ColumnOrder =5
+ColumnWidth =1200
+End
+End
+End
+)FORM";
+    const auto physical=[&](QString table){
+        assert(q.exec("SELECT Missing,EmptyText,Amount,Stamp,Octet FROM "+table)&&q.next());
+        const QVariantList result{q.value(0),q.value(1),q.value(2),q.value(3),q.value(4)};assert(!q.next());q.finish();return result;
+    };
+    const auto expected=physical("TypedSource");const auto before=physical("TypedTarget");
+    AccessFormPreview original("Copy typed rectangle",source,{},db);original.resize(900,600);original.show();QApplication::setActiveWindow(&original);QApplication::processEvents();
+    auto* a=original.findChild<QTableView*>("access-form-datasheet");assert(a&&a->isVisible());
+    a->setCurrentIndex(a->model()->index(0,0));a->setFocus();QApplication::processEvents();
+    QTest::keyClick(a,Qt::Key_Space,Qt::ControlModifier);for(int n=0;n<4;++n)QTest::keyClick(a,Qt::Key_Right,Qt::ShiftModifier);
+    QTest::keyClick(a,Qt::Key_C,Qt::ControlModifier);
+    const auto* mime=QApplication::clipboard()->mimeData();assert(mime&&mime->hasFormat(nativeGridMime)&&!mime->hasFormat(nativeRecordMime));
+    const auto payload=mime->data(nativeGridMime);const auto plain=mime->text();
+    QStringList names;const auto copied=nativeGridDecodeBlock(payload,&names);
+    assert((names==QStringList{"Missing","EmptyText","Amount","Stamp","Octet"})&&copied.size()==1&&copied[0][0].isNull()&&!copied[0][1].isNull()&&copied[0][1].toString().isEmpty()&&copied[0][2].value<NativeGridCurrency>().units==9007199254740991LL);
+    auto destSource=source;destSource.replace("TypedSource","TypedTarget");
+    AccessFormPreview dest("Paste typed rectangle",destSource,{},db);dest.resize(900,600);dest.show();QApplication::setActiveWindow(&dest);QApplication::processEvents();
+    auto root=makePreviewFormObject(dest);auto* grid=dest.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+    const auto select=[&]{
+        grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,0));QApplication::processEvents();
+        QTest::keyClick(grid,Qt::Key_F8);for(int n=0;n<4;++n)QTest::keyClick(grid,Qt::Key_Right);
+        assert(root->member("SelHeight",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==5);
+    };
+    auto altered=nativeClipboardObject(payload);auto alteredNames=altered.value("fields").toArray();alteredNames[0]="Other";
+    altered.insert("fields",alteredNames);auto* wrong=new QMimeData;wrong->setText(plain);
+    wrong->setData(nativeGridMime,QJsonDocument(altered).toJson(QJsonDocument::Compact));QApplication::clipboard()->setMimeData(wrong);
+    select();QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();assert(!dest.hasUnsavedChanges()&&physical("TypedTarget")==before);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    auto overflow=nativeClipboardObject(payload);auto overflowRows=overflow.value("rows").toArray();auto overflowCells=overflowRows[0].toArray();
+    overflowCells[4]=QJsonObject{{"kind","integer"},{"value","256"}};overflowRows[0]=overflowCells;overflow.insert("rows",overflowRows);
+    auto* badValue=new QMimeData;badValue->setText(plain);badValue->setData(nativeGridMime,QJsonDocument(overflow).toJson(QJsonDocument::Compact));QApplication::clipboard()->setMimeData(badValue);
+    select();QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();assert(!dest.hasUnsavedChanges()&&physical("TypedTarget")==before);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    auto* restored=new QMimeData;restored->setText(plain);restored->setData(nativeGridMime,payload);QApplication::clipboard()->setMimeData(restored);
+    select();QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(dest.hasUnsavedChanges()&&root->item("Missing").kind==VbaValue::Kind::Null&&root->item("EmptyText").kind==VbaValue::Kind::Text&&root->item("EmptyText").asText().empty()&&root->item("Amount").currencyUnits==9007199254740991LL&&root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Octet").asNumber()==255&&physical("TypedTarget")==before);
+    QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    const auto saved=physical("TypedTarget");
+    assert(!dest.hasUnsavedChanges()&&saved==expected&&saved[0].isNull()&&!saved[1].isNull()&&saved[1].toString().isEmpty()&&saved[4].toInt()==255&&physical("TypedSource")==expected);
+    assert(dest.close()&&original.close());
+}
+
 void testNativeSingleRecordRectanglePaste() {
     using namespace linaccess;
     const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
@@ -3387,6 +3472,7 @@ void testFormObjects() {
     testNativeTypedFormRangeClipboard();
     testNativeMultiColumnHeaderMove();
     testNativeSingleRecordRectanglePaste();
+    testNativeTypedRectanglePaste();
     testNativeDateFormDatasheet();
     testNativePartialQueryDatasheet();
     testNativeNumericFormDatasheet();

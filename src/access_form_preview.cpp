@@ -10461,13 +10461,14 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     !formDatasheetHasTransientEditor(*grid)) {
                     const auto refuse=[&]{if(status_)status_->setText("Feldbereich konnte nicht eingefügt werden.");};
                     const auto* mime=QApplication::clipboard()->mimeData();
+                    const bool typed=mime&&mime->hasFormat(linaccess::nativeGridMime);
                     auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
                     const bool programmatic=pasteRect.value("programmatic").toBool();
                     const int top=programmatic?pasteRect.value("rectTop").toInt():qMin(pasteRect.value("row").toInt(),pasteRect.value("endRow").toInt());
                     const int left=programmatic?pasteRect.value("rectLeft").toInt():qMin(pasteRect.value("column").toInt(),pasteRect.value("endColumn").toInt());
                     const int height=programmatic?pasteRect.value("rectHeight").toInt():qAbs(pasteRect.value("row").toInt()-pasteRect.value("endRow").toInt())+1;
                     const int width=programmatic?pasteRect.value("rectWidth").toInt():qAbs(pasteRect.value("column").toInt()-pasteRect.value("endColumn").toInt())+1;
-                    if(!model||!mime||!mime->hasText()||mime->hasFormat(linaccess::nativeGridMime)||mime->hasFormat(linaccess::nativeRecordMime)||
+                    if(!model||!mime||(!typed&&!mime->hasText())||mime->hasFormat(linaccess::nativeRecordMime)||
                        !property("la_form_column_range_capable").toBool()||!linaccess::nativeFormColumnRangeEventFree(layout_)||
                        !canChangeFormDatasheetPresentation()||recordSelected_||grid->property("la_form_column_anchor").isValid()||
                        dataTruncated_||top<0||top>=recordRows_.size()||top+1!=currentRecordIndex_||height!=1||left<0||width<1||width>255||
@@ -10475,9 +10476,15 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                         refuse();key->accept();return true;
                     }
                     const auto text=mime->text();
-                    QStringList incoming,fields;QSet<int> physicalFields;QVector<int> visible;
-                    bool valid=text.size()<=4*1024*1024&&text.isValidUtf16()&&!text.contains(QChar::Null);
-                    if(valid)try {
+                    QStringList incoming,fields,typedNames,physicalNames,types;QSet<int> physicalFields;QVector<int> visible;
+                    QVector<QVariant> typedRow,typedStorage;std::vector<linaccess::VbaValue> typedValues;
+                    bool valid=typed||(text.size()<=4*1024*1024&&text.isValidUtf16()&&!text.contains(QChar::Null));
+                    if(typed)try {
+                        const auto rows=linaccess::nativeGridDecodeBlock(mime->data(linaccess::nativeGridMime),&typedNames);
+                        valid=rows.size()==1&&rows.front().size()==width&&typedNames.size()==width;
+                        if(valid)typedRow=rows.front();
+                    }catch(const std::exception&){valid=false;}
+                    else if(valid)try {
                         const auto utf8=text.toUtf8();const auto rows=linaccess::parseTsvDetailed(std::string_view(utf8.constData(),utf8.size()));
                         valid=rows.size()==1&&rows.front().size()==static_cast<std::size_t>(width);
                         if(valid)for(const auto& part:rows.front()) {
@@ -10503,9 +10510,33 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                         }
                         if(!valid||field<0||physicalFields.contains(field)){valid=false;break;}
                         physicalFields.insert(field);fields.append(name);
+                        const auto physical=dataColumns_.at(field);physicalNames.append(physical);
+                        const auto type=dataTypes_.value(physical.toCaseFolded());types.append(type);
+                        if(typed)try {
+                            const int offset=col-left;const auto& raw=typedRow.at(offset);
+                            if(typedNames.value(offset).compare(physical,Qt::CaseInsensitive)!=0)
+                                throw linaccess::VbaRuntimeError(13,"Typed rectangle field name mismatch");
+                            linaccess::VbaValue value;
+                            if(raw.isNull())value=linaccess::VbaValue{};
+                            else if(type=="CURRENCY_TICKS"&&raw.metaType()==QMetaType::fromType<linaccess::NativeGridCurrency>())
+                                value=linaccess::VbaValue::currency(raw.value<linaccess::NativeGridCurrency>().units);
+                            else if((type=="INTEGER1"||type=="INTEGER2"||type=="INTEGER4")&&raw.metaType().id()==QMetaType::LongLong)
+                                value=linaccess::qtFieldValue(raw,type);
+                            else if((type=="DATE"||type=="DATETIME")&&raw.metaType().id()==QMetaType::QString)
+                                value=linaccess::qtFieldValue(raw,type);
+                            else if((type=="TEXT"||type.startsWith("VARCHAR")||type.startsWith("CHAR")||type=="CLOB")&&raw.metaType().id()==QMetaType::QString)
+                                value=linaccess::VbaValue::string(raw.toString().toUtf8().toStdString());
+                            else throw linaccess::VbaRuntimeError(13,"Typed rectangle field storage mismatch");
+                            const auto storage=boundFieldSqlValue(value,physical,type);
+                            if(raw.isNull()!=storage.isNull()||(!raw.isNull()&&
+                                ((type=="CURRENCY_TICKS"&&storage.toLongLong()!=raw.value<linaccess::NativeGridCurrency>().units)||
+                                 (type!="CURRENCY_TICKS"&&storage!=raw))))
+                                throw linaccess::VbaRuntimeError(13,"Typed rectangle would change source value");
+                            typedValues.push_back(std::move(value));typedStorage.append(storage);
+                        }catch(const std::exception&){valid=false;break;}
                     }
                     const auto identity=rowIds_.value(top);
-                    if(!valid||identity.isNull()||fields.size()!=width||incoming.size()!=width){refuse();key->accept();return true;}
+                    if(!valid||identity.isNull()||fields.size()!=width||(typed?typedValues.size()!=static_cast<std::size_t>(width):incoming.size()!=width)){refuse();key->accept();return true;}
                     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
                     const QPointer<AccessFormPreview> guarded=this;const QPointer<QTableView> sheet=grid;const QPointer<FormDatasheetModel> guardedModel=model;
                     const auto sameRecord=[&]{
@@ -10516,9 +10547,16 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     for(int i=0;i<fields.size();++i) {
                         if(!sameRecord()){valid=false;break;}
                         const auto index=guardedModel->index(top,guardedModel->columnNames().indexOf(fields[i]));
-                        if(!index.isValid()||!(guardedModel->flags(index)&Qt::ItemIsEditable)||!guardedModel->navigationPasteColumn(index)||
-                           !guardedModel->setData(index,incoming[i],Qt::EditRole)){valid=false;break;}
+                        if(!index.isValid()||!(guardedModel->flags(index)&Qt::ItemIsEditable)||!guardedModel->navigationPasteColumn(index)){valid=false;break;}
+                        if(typed)try {
+                            setFieldValue(fields[i].toUtf8().toStdString(),typedValues[i]);
+                            if(!sameRecord()){valid=false;break;}
+                            const auto actual=boundFieldSqlValue(getFieldValue(fields[i].toUtf8().toStdString()),physicalNames[i],types[i]);
+                            if(actual.isNull()!=typedStorage[i].isNull()||actual!=typedStorage[i]){valid=false;break;}
+                        }catch(const std::exception&){valid=false;break;}
+                        else if(!guardedModel->setData(index,incoming[i],Qt::EditRole)){valid=false;break;}
                     }
+                    if(valid&&typed&&sameRecord())refreshFormDatasheet();
                     if(!valid&&sameRecord()) {
                         (void)undoFormEdit();if(guarded&&!closed_)refuse();
                     }

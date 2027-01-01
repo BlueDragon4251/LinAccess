@@ -466,11 +466,20 @@ field buffer; no SQL write occurs before the ordinary record save. The
 native test verifies exact Text, Austrian Date/Time and Currency edits,
 physical rows untouched until Save, restoration by Undo, and a rejected
 second-field date rolling back the newly staged record. A locked field,
-mismatched shape, empty value, typed record/grid clipboard or multiline
-cell is refused by this scoped route. The existing active editor and
-single-field navigation paste remain distinct. Access 2003's precise
-partial-error behavior, typed/Null/empty range transfer, multi-record
-paste and eventful native grid presentation remain separate. See
+mismatched shape, empty plain value or multiline plain cell is refused
+by the plain TSV route. A separate one-row native typed grid clipboard
+with matching physical field names preserves Null versus zero-length
+text, exact Currency ticks, Date/Time and checked native integer types.
+It validates representability and round-trips the actual buffered field
+values before any ordinary record save. A real direct-form source copy
+and target paste verify Null/empty separately, 9,007,199,254,740,991
+Currency ticks, a canonical date and Byte 255; incorrect field names
+and Byte overflow are refused without modifying rows. The single-record
+append clipboard MIME remains distinct and is not pasted into this
+rectangle. Existing active editor and single-field navigation paste
+remain distinct. Access 2003's precise partial-error behavior,
+multi-record paste, external Windows typed clipboard and eventful native
+grid presentation remain separate. See
 [Access 2003 copy data](https://documentation.help/MS-Office-Access-2003/acdecCopyMoveDataS.htm).
 
 ## Date/Time cells in the same record buffer
