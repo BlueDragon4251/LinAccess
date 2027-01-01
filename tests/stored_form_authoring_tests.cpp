@@ -1690,7 +1690,7 @@ End Sub
     auto* edit=window.findChild<QMenu*>("native-edit-menu");auto* findAction=edit->findChild<QAction*>("table-find");auto* replaceAction=edit->findChild<QAction*>("table-replace");assert(edit&&findAction&&replaceAction);
     const auto refresh=[&]{QApplication::setActiveWindow(menuForm);menuNote->setFocus();QApplication::processEvents();assert(menuNote->hasFocus()&&QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection));};
     refresh();menuNote->selectAll();assert(QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection)&&findAction->isEnabled()&&replaceAction->isEnabled());
-    auto* records=window.findChild<QMenu*>("native-records-menu");assert(records&&QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));assert(!records->findChild<QAction*>("native-filter-selection")->isEnabled());
+    auto* records=window.findChild<QMenu*>("native-records-menu");assert(records&&QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));assert(records->findChild<QAction*>("native-filter-selection")->isEnabled());
     refresh();menuNote->selectAll();findAction->trigger();QApplication::processEvents();auto* find=menuForm->findChild<QDialog*>("access-find-dialog");assert(find&&find->isVisible());
     auto* findText=find->findChild<QLineEdit*>("access-find-text");auto* findField=find->findChild<QComboBox*>("access-find-field");auto* findButton=find->findChild<QPushButton*>("access-find-next");assert(findText&&findField&&findButton&&findText->text()=="first"&&findField->currentData()=="Note");
     findText->setText("updated");findButton->click();assert(menuRoot->item("Note").asText()=="updated");find->reject();disposeStoredFormEvents();
@@ -1710,6 +1710,55 @@ End Sub
     refreshRecords();menuRoot->assign("Tag",VbaValue::string(""));menuNote->setCursorPosition(menuNote->text().size());QTest::keyClick(menuNote,Qt::Key_Backspace);refreshRecords();assert(navSave->isEnabled());navSave->trigger();QApplication::processEvents();
     assert(menuRoot->item("Note").asText()=="menu-updated"&&menuRoot->member("Tag",{}).asText()=="DCBA"&&!menuForm->hasUnsavedChanges());
     assert(menuForm->close());disposeStoredFormEvents();assert(q.exec("SELECT Note,Other FROM native_form_view_replace ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()=="menu-updated"&&q.value(1).toString()=="target"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_view_replace"));
+}
+
+void testNativeFormUserFiltersWithCurrent(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE normal_event_filter_probe(ID INTEGER PRIMARY KEY, Note TEXT)"));assert(q.exec("INSERT INTO normal_event_filter_probe VALUES(1,'same'),(2,'other'),(3,'same')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="normal_event_filter_probe"
+DefaultView =0
+OnCurrent ="[Event Procedure]"
+OnFilter ="[Event Procedure]"
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Width =3000
+Height =500
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Form_Current()
+Me.Tag=Me.Tag & "C"
+End Sub
+Sub Form_Filter(Cancel As Integer, FilterType As Integer)
+Me.Tag=Me.Tag & "F"
+End Sub
+)VBA";
+    auto* form=AccessFormPreview::showDocument(AccessDocumentKind::Form,"Eventful selection filter",source,code,db,&window);assert(form);
+    form->show();QApplication::setActiveWindow(form);QApplication::processEvents();auto root=makePreviewFormObject(*form);auto* note=form->findChild<QLineEdit*>("access-control-Note");auto* records=window.findChild<QMenu*>("native-records-menu");assert(note&&records);
+    auto* select=records->findChild<QAction*>("native-filter-selection");auto* exclude=records->findChild<QAction*>("native-filter-exclude-selection");auto* remove=records->findChild<QAction*>("native-filter-remove");auto* apply=records->findChild<QAction*>("native-filter-apply");assert(select&&exclude&&remove&&apply);
+    const auto refresh=[&]{QApplication::setActiveWindow(form);note->setFocus();note->deselect();QApplication::processEvents();assert(note->hasFocus()&&QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    const auto count=[&]{return root->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+    assert(count()==3&&root->item("ID").asNumber()==1);root->assign("OrderBy",VbaValue::string("[ID] DESC"));root->assign("OrderByOn",VbaValue::logical(true));root->assign("Tag",VbaValue::string(""));
+    refresh();assert(select->isEnabled());select->trigger();assert(count()==2&&root->item("ID").asNumber()==1&&root->member("OrderByOn",{}).truthy()&&root->member("Tag",{}).asText()=="C");
+    refresh();assert(remove->isEnabled());remove->trigger();assert(count()==3&&!root->member("FilterOn",{}).truthy()&&!root->member("OrderByOn",{}).truthy()&&root->member("Tag",{}).asText()=="CC");
+    refresh();assert(apply->isEnabled());apply->trigger();assert(count()==2&&root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&root->member("Tag",{}).asText()=="CCC");
+    refresh();remove->trigger();assert(count()==3&&root->item("ID").asNumber()==1&&root->member("Tag",{}).asText()=="CCCC");
+    refresh();assert(exclude->isEnabled());exclude->trigger();assert(count()==1&&root->item("ID").asNumber()==2&&root->member("Tag",{}).asText()=="CCCCC");
+    assert(form->close());disposeStoredFormEvents();
+    // A real ApplyFilter binding is still a separate callback contract;
+    // do not silently bypass it through a user's selection command.
+    auto boundSource=source;boundSource.replace("OnFilter =", "OnApplyFilter =\"[Event Procedure]\"\nOnFilter =");
+    auto boundCode=code+QByteArray("\nSub Form_ApplyFilter(Cancel As Integer, ApplyType As Integer)\nMe.Tag=Me.Tag & \"A\"\nEnd Sub\n");
+    auto* bound=AccessFormPreview::showDocument(AccessDocumentKind::Form,"Selection with ApplyFilter event",boundSource,boundCode,db,&window);assert(bound);bound->show();QApplication::setActiveWindow(bound);QApplication::processEvents();
+    auto boundRoot=makePreviewFormObject(*bound);auto* boundNote=bound->findChild<QLineEdit*>("access-control-Note");assert(boundNote);boundNote->setFocus();QApplication::processEvents();assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&!select->isEnabled());
+    boundRoot->assign("Tag",VbaValue::string(""));auto commands=makePreviewApplicationObject(*bound)->member("DoCmd",{}).object;
+    commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[Note] = 'same'")});assert(boundRoot->member("FilterOn",{}).truthy()&&boundRoot->member("Tag",{}).asText()=="C");
+    commands->member("ShowAllRecords",{});assert(!boundRoot->member("FilterOn",{}).truthy()&&boundRoot->member("Tag",{}).asText()=="CC");
+    assert(bound->close());disposeStoredFormEvents();assert(q.exec("SELECT ID,Note FROM normal_event_filter_probe ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="same"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="other"&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="same"&&!q.next());q.finish();assert(q.exec("DROP TABLE normal_event_filter_probe"));q.finish();
 }
 
 void testNativeFormReplaceAllGrid(QSqlDatabase db) {
@@ -3687,6 +3736,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db,const std::function<v
     testNativeActiveFormFindGrid(db);
     testNativeFormReplaceGrid(db);
     testNativeFormViewReplace(window,db);
+    testNativeFormUserFiltersWithCurrent(window,db);
     testNativeFormReplaceAllGrid(db);
     testNativeFormViewReplaceAll(db);
     testNativeFormReplaceScopeGrid(db);

@@ -10437,8 +10437,12 @@ int AccessFormPreview::normalFormRecordColumn(QLineEdit* editor) const {
 }
 
 int AccessFormPreview::normalFormFilterColumn(QLineEdit* editor) const {
-    if(!layout_.allowFilters||dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())return -1;
-    return normalFormRecordColumn(editor);
+    if(!layout_.allowFilters||dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
+       !layout_.events.value("onapplyfilter").trimmed().isEmpty())return -1;
+    // Access 2003 Filter is a filter-window event, not the selection
+    // command. With no ApplyFilter binding, the existing typed controller
+    // already executes the ordinary Current callback after its clean reload.
+    return normalFormSearchColumn(editor);
 }
 
 QString AccessFormPreview::normalFormSelectionFilterCriterion(QLineEdit* editor,bool exclude) const {
@@ -10483,13 +10487,13 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
 }
 
 bool AccessFormPreview::canRunFormTextRecordCommand(int command,QLineEdit* editor) const {
+    if(command==208||command==277||command==93||command==144)return canRunFormTextFilterCommand(command,editor);
     const bool search=command==29||command==30||command==341;
     // These are already supported by the ordinary form record controller,
     // including its bound save, navigation and delete event sequence. The
     // separate user Filter/Sort event pipeline remains outside this lane.
     const bool lifecycle=(command>=65&&command<=68)||command==28||command==97||command==223;
     const int column=(search||lifecycle)?normalFormSearchColumn(editor):normalFormRecordColumn(editor);if(column<0)return false;
-    if(command==208||command==277||command==93||command==144)return canRunFormTextFilterCommand(command,editor);
     const int rows=recordRows_.size();
     const bool current=currentRecordIndex_>=1&&currentRecordIndex_<=rows&&currentRecordIndex_<=rowIds_.size()&&!rowIds_.value(currentRecordIndex_-1).isNull();
     if(command==163||command==164)return current;
