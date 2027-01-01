@@ -337,14 +337,27 @@ units and Null versus zero-length text, including an expanded two-column
 selection. Escape or loss of the proved range context clears the
 selection without changing the current record or saving a draft. This
 scope covers selection and copy, not column deletion or range editing.
+The proof is independent of permission to delete records, and permits
+unbound command buttons whose callbacks are absent from the datasheet.
+Bound control/form callbacks remain outside this lane. Losing the proved
+editable context clears selection; merely disabling record deletion does
+not. The separate row-range deletion proof is unchanged. The integrated
+native authored form test uses its actual generated buttons and verifies
+the first click and subsequent drag-to-reorder.
 A plain left click in a visible header interior now selects that column
 in both proved lanes, focuses the clicked field and retains the current
 stored record. It uses the same range and copy path as Ctrl+Space. A
-resize-grip click, double-click, or a movement beyond the drag threshold
-is not treated as a selection click. Existing width/order gestures remain
-separate. Native editable and snapshot tests verify the actual header
-click, copied data, unchanged width/order, and cancellation of a
-drag that returns to the start.
+resize-grip click or double-click remains separate. Dragging from an
+unselected header now extends or shrinks the contiguous visible column
+selection, without changing column order, including a return to the
+starting column. A subsequent drag of an already selected single column
+uses the existing checked reordering path. Moving a selected multi-column
+block is not yet supported; it must not reorder only one member. The
+editable and snapshot tests verify real header selection and clipboard
+values, and the editable test verifies selection during dragging, exact
+typed range copy, unchanged width/order, and the multi-column move
+refusal. The original Access 2003 help distinguishes selection and moving
+a previously selected column: [Move a column (MDB)](https://documentation.help/MS-Office-Access-2003/achowMoveFieldsInTablesDesignViewS.htm).
 In both the complete read-only navigation lane and the bounded ordinary
 editable direct-table lane, F8 also opens the Extend state (EXT indicator),
 plain arrow keys extend the actual visible stored-cell rectangle, Shift+F8

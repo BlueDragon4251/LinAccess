@@ -1899,9 +1899,26 @@ End
     QStringList clickedFields;const auto clickedRows=nativeGridDecodeBlock(QApplication::clipboard()->mimeData()->data(nativeGridMime),&clickedFields);
     assert(clickedFields==QStringList{"Amount"}&&clickedRows.size()==2&&clickedRows[0][0].value<NativeGridCurrency>().units==12345);
     QTest::keyClick(grid,Qt::Key_Escape);assert(root->member("SelHeight",{}).asNumber()==0);
+    // Access selects adjacent columns on the first drag, rather than
+    // moving an unselected heading on that first press.
+    QTest::mousePress(columnViewport,Qt::LeftButton,Qt::NoModifier,columnPoint(0));
+    const auto dragTo=[&](int column){const auto point=columnPoint(column);QMouseEvent motion(QEvent::MouseMove,QPointF(point),QPointF(columnViewport->mapToGlobal(point)),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(columnViewport,&motion);};
+    dragTo(1);assert(root->member("SelTop",{}).asNumber()==1&&root->member("SelLeft",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==2);
+    assert(columnHeader->visualIndex(0)==0&&columnHeader->visualIndex(1)==1&&root->member("CurrentRecord",{}).asNumber()==2);
+    dragTo(0);assert(root->member("SelWidth",{}).asNumber()==1);
+    dragTo(1);QTest::mouseRelease(columnViewport,Qt::LeftButton,Qt::NoModifier,columnPoint(1));QApplication::processEvents();
+    assert(root->member("SelWidth",{}).asNumber()==2&&grid->selectionModel()->selectedIndexes().size()==4);
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);QStringList dragFields;const auto dragRows=nativeGridDecodeBlock(QApplication::clipboard()->mimeData()->data(nativeGridMime),&dragFields);
+    assert((dragFields==QStringList{"Note","Amount"})&&dragRows.size()==2&&!dragRows[0][0].isNull()&&dragRows[1][0].isNull()&&dragRows[1][1].value<NativeGridCurrency>().units==-25000);
+    // The existing one-column layout mover must not accidentally
+    // reorder one member of a selected multi-column block.
+    QTest::mousePress(columnViewport,Qt::LeftButton,Qt::NoModifier,columnPoint(1));dragTo(0);
+    QTest::mouseRelease(columnViewport,Qt::LeftButton,Qt::NoModifier,columnPoint(0));QApplication::processEvents();
+    assert(columnHeader->visualIndex(0)==0&&columnHeader->visualIndex(1)==1&&root->member("SelWidth",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_Escape);
     const auto origin=columnPoint(1);
-    // A movement above the drag threshold, even if it returns to its
-    // starting position, is not a plain header selection.
+    // A first selection drag that returns to the start selects just
+    // that original column; it must not reorder the stored layout.
     QTest::mousePress(columnViewport,Qt::LeftButton,Qt::NoModifier,origin);
     const auto moved=origin+QPoint(QApplication::startDragDistance()+1,0);
     for(const auto point:{moved,origin}) {
@@ -1909,7 +1926,8 @@ End
         QApplication::sendEvent(columnViewport,&motion);
     }
     QTest::mouseRelease(columnViewport,Qt::LeftButton,Qt::NoModifier,origin);QApplication::processEvents();
-    assert(root->member("SelHeight",{}).asNumber()==0&&columnHeader->sectionSize(1)==priorWidth&&columnHeader->visualIndex(1)==1);
+    assert(root->member("SelHeight",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==1&&columnHeader->sectionSize(1)==priorWidth&&columnHeader->visualIndex(1)==1);
+    QTest::keyClick(grid,Qt::Key_Escape);
     const auto grip=QPoint(columnHeader->sectionViewportPosition(1)+priorWidth-1,origin.y());
     QTest::mouseClick(columnViewport,Qt::LeftButton,Qt::NoModifier,grip);QApplication::processEvents();
     assert(root->member("SelHeight",{}).asNumber()==0&&columnHeader->sectionSize(1)==priorWidth);
@@ -1944,8 +1962,11 @@ End
     assert(root->member("SelHeight",{}).asNumber()==0&&root->member("CurrentRecord",{}).asNumber()==2&&!original.hasUnsavedChanges());
     QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier);assert(root->member("SelWidth",{}).asNumber()==1);
     root->assign("AllowDeletions",VbaValue::logical(false));QApplication::processEvents();
-    assert(root->member("SelHeight",{}).asNumber()==0&&root->member("CurrentRecord",{}).asNumber()==2);
+    assert(root->member("SelHeight",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==1);
     root->assign("AllowDeletions",VbaValue::logical(true));QApplication::processEvents();
+    root->assign("AllowEdits",VbaValue::logical(false));QApplication::processEvents();
+    assert(root->member("SelHeight",{}).asNumber()==0&&root->member("CurrentRecord",{}).asNumber()==2);
+    root->assign("AllowEdits",VbaValue::logical(true));QApplication::processEvents();
     assert(root->member("SelHeight",{}).asNumber()==0&&!original.hasUnsavedChanges());
     grid->setCurrentIndex(grid->model()->index(0,0));QApplication::processEvents();
     // Explicit F8 rectangle is independent of a column or record range.
@@ -1965,8 +1986,8 @@ End
     assert(invalidRange==5&&root->member("SelHeight",{}).asNumber()==1&&!original.hasUnsavedChanges());
     root->assign("SelWidth",VbaValue::integer(0));assert(root->member("SelHeight",{}).asNumber()==0);
     QTest::keyClick(grid,Qt::Key_F8);QTest::keyClick(grid,Qt::Key_Right);
-    root->assign("AllowDeletions",VbaValue::logical(false));QApplication::processEvents();assert(root->member("SelHeight",{}).asNumber()==0);
-    root->assign("AllowDeletions",VbaValue::logical(true));QApplication::processEvents();assert(root->member("SelHeight",{}).asNumber()==0&&!original.hasUnsavedChanges());
+    root->assign("AllowEdits",VbaValue::logical(false));QApplication::processEvents();assert(root->member("SelHeight",{}).asNumber()==0);
+    root->assign("AllowEdits",VbaValue::logical(true));QApplication::processEvents();assert(root->member("SelHeight",{}).asNumber()==0&&!original.hasUnsavedChanges());
     QTest::keyClick(grid,Qt::Key_A,Qt::ControlModifier);assert(root->member("SelHeight",{}).asNumber()==2);
     QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
     const auto* mime=QApplication::clipboard()->mimeData();assert(mime&&mime->hasFormat(nativeGridMime)&&!mime->hasFormat(nativeRecordMime));

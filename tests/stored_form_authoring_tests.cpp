@@ -2830,6 +2830,9 @@ End Sub
         const QPoint from(header->sectionViewportPosition(1)+grid->columnWidth(1)/2,top);
         const QPoint to(header->sectionViewportPosition(0)+qMax(3,grid->columnWidth(0)/4),top);
         assert(header->viewport()->rect().contains(from)&&header->viewport()->rect().contains(to));
+        // Access moves a selected column on a subsequent drag.
+        QTest::mouseClick(header->viewport(),Qt::LeftButton,Qt::NoModifier,from);QApplication::processEvents();
+        assert(root->member("SelWidth",{}).asNumber()==1&&root->member("SelLeft",{}).asNumber()==2);
         QTest::mousePress(header->viewport(),Qt::LeftButton,Qt::NoModifier,from);
         QTest::mouseMove(header->viewport(),from-QPoint(16,0),10);
         QTest::mouseMove(header->viewport(),to,10);

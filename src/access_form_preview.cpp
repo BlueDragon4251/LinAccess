@@ -5115,7 +5115,7 @@ void AccessFormPreview::syncFormDatasheetSelection() {
     const auto extend=grid->property("la_form_extend_selection").toMap();
     if(!recordSelected_&&!extend.isEmpty()&&currentRecordIndex_>0&&
         (!property("la_form_datasheet_editable").toBool()||
-         (property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_)))&&
+         (property("la_form_column_range_capable").toBool()&&linaccess::nativeFormColumnRangeEventFree(layout_)))&&
         !dirty_&&!dataTruncated_) {
         QVector<int> visible;
         for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
@@ -5146,7 +5146,7 @@ void AccessFormPreview::syncFormDatasheetSelection() {
     const auto columnAnchor=grid->property("la_form_column_anchor");
     if(!recordSelected_&&columnAnchor.isValid()&&currentRecordIndex_>0&&
         (!property("la_form_datasheet_editable").toBool()||
-         (property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_)))&&
+         (property("la_form_column_range_capable").toBool()&&linaccess::nativeFormColumnRangeEventFree(layout_)))&&
         !dirty_&&!dataTruncated_) {
         QVector<int> visible;
         for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
@@ -5217,7 +5217,7 @@ void AccessFormPreview::refreshFormDatasheet() {
         if(!extend.isEmpty()&&status_&&status_->text()=="EXT")status_->setText(extend.value("status").toString());
         grid->setProperty("la_form_extend_selection",QVariant{});
         grid->setProperty("la_form_column_anchor",QVariant{});grid->setProperty("la_form_column_tail",QVariant{});
-        setProperty("la_form_datasheet_active",false);setProperty("la_form_datasheet_editable",false);setProperty("la_form_multi_delete_capable",false);positionFormDatasheetLookupEditor();grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->hide();model->replace({},{});
+        setProperty("la_form_datasheet_active",false);setProperty("la_form_datasheet_editable",false);setProperty("la_form_multi_delete_capable",false);setProperty("la_form_column_range_capable",false);positionFormDatasheetLookupEditor();grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->hide();model->replace({},{});
         if(scroll)scroll->show();updateRecordMarker();
     };
     // Existing form edit policy remains mutable. Never conceal a pending
@@ -5300,6 +5300,10 @@ void AccessFormPreview::refreshFormDatasheet() {
         !layout_.nativeQueryUpdateOnly&&!layout_.nativeQueryFullWrites&&!layout_.dataEntry&&!linkedSubform_&&!filterOn_&&!orderByOn_&&!dataTruncated_&&
         layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0&&
         !recordIdentity_.isEmpty()&&linaccess::nativeFormMultiDeleteEventFree(layout_));
+    setProperty("la_form_column_range_capable",editableTable&&directTable_&&layout_.allowEdits&&
+        !layout_.nativeQueryUpdateOnly&&!layout_.nativeQueryFullWrites&&!layout_.dataEntry&&!linkedSubform_&&!filterOn_&&!orderByOn_&&!dataTruncated_&&
+        layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0&&
+        !recordIdentity_.isEmpty()&&linaccess::nativeFormColumnRangeEventFree(layout_));
     if(changed) {
         const auto extend=grid->property("la_form_extend_selection").toMap();
         if(!extend.isEmpty()&&status_&&status_->text()=="EXT")status_->setText(extend.value("status").toString());
@@ -5357,7 +5361,7 @@ void AccessFormPreview::finishFormDatasheetHeaderGesture(QTableView* grid,const 
         const int logical=gesture.value("pressed").toInt();
         const bool rangeContext=(!property("la_form_datasheet_editable").toBool()&&
               (!directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions)))||
-              (property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_));
+              (property("la_form_column_range_capable").toBool()&&linaccess::nativeFormColumnRangeEventFree(layout_));
         if(!gesture.value("click").toBool()||!rangeContext||!canChangeFormDatasheetPresentation()||
             dataTruncated_||currentRecordIndex_<=0||currentRecordIndex_>recordRows_.size()||
             currentRecordIndex_!=gesture.value("record").toInt()||recordRows_.size()>1000000||
@@ -9970,6 +9974,46 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
         auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
         if(!grid||watched!=grid->horizontalHeader()->viewport())return QDialog::eventFilter(watched,event);
         auto* header=grid->horizontalHeader();auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
+        const auto rankOf=[&](int logical) {
+            int rank=0;
+            for(int visual=0;visual<header->count();++visual) {
+                const int column=header->logicalIndex(visual);if(grid->isColumnHidden(column))continue;
+                if(column==logical)return rank;
+                ++rank;
+            }
+            return -1;
+        };
+        const auto canSelectColumns=[&] {
+            return model&&canChangeFormDatasheetPresentation()&&!dataTruncated_&&currentRecordIndex_>0&&
+                currentRecordIndex_<=recordRows_.size()&&recordRows_.size()<=1000000&&
+                ((!property("la_form_datasheet_editable").toBool()&&
+                  (!directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions)))||
+                 (property("la_form_column_range_capable").toBool()&&linaccess::nativeFormColumnRangeEventFree(layout_)));
+        };
+        const auto selecting=watched->property("la_form_header_selection_drag").toMap();
+        if(!selecting.isEmpty()) {
+            const auto stop=[&]{watched->setProperty("la_form_header_selection_drag",QVariant{});};
+            if(event->type()==QEvent::Hide||event->type()==QEvent::UngrabMouse||event->type()==QEvent::Leave||
+                event->type()==QEvent::MouseButtonPress||event->type()==QEvent::MouseButtonDblClick)stop();
+            else if(event->type()==QEvent::MouseButtonRelease) {
+                const auto* mouse=static_cast<QMouseEvent*>(event);
+                if(mouse->button()==Qt::LeftButton){stop();event->accept();return true;}
+            } else if(event->type()==QEvent::MouseMove) {
+                const auto* mouse=static_cast<QMouseEvent*>(event);
+                if(!canSelectColumns()||!mouse->buttons().testFlag(Qt::LeftButton)||
+                   currentRecordIndex_!=selecting.value("record").toInt()||header->offset()!=selecting.value("offset").toInt()||
+                   grid->property("la_form_header_serial").toULongLong()!=selecting.value("serial").toULongLong()||
+                   !grid->property("la_form_column_anchor").isValid()||
+                   grid->property("la_form_column_anchor").toInt()!=selecting.value("anchor").toInt())stop();
+                else if(!selecting.value("blockMove").toBool()) {
+                    const int end=rankOf(header->logicalIndexAt(mouse->position().toPoint()));
+                    if(end>=0&&qint64(qAbs(end-selecting.value("anchor").toInt())+1)*recordRows_.size()<=1000000) {
+                        grid->setProperty("la_form_column_tail",end);syncFormDatasheetSelection();
+                    }
+                }
+                event->accept();return true;
+            }
+        }
         if(event->type()==QEvent::MouseButtonPress||event->type()==QEvent::MouseButtonDblClick) {
             const auto* mouse=static_cast<QMouseEvent*>(event);
             if(mouse->button()!=Qt::LeftButton)return QDialog::eventFilter(watched,event);
@@ -9980,6 +10024,42 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             const auto serial=grid->property("la_form_header_serial").toULongLong()+1;grid->setProperty("la_form_header_serial",serial);
             const auto names=model->columnNames();const int logical=header->logicalIndexAt(mouse->position().toPoint());
             if(logical<0||logical>=names.size())return QDialog::eventFilter(watched,event);
+            const auto pick=mouse->position().toPoint();const int sectionLeft=header->sectionViewportPosition(logical);
+            const int gripMargin=qMax(2,header->style()->pixelMetric(QStyle::PM_HeaderGripMargin,nullptr,header));
+            const bool interior=event->type()==QEvent::MouseButtonPress&&mouse->modifiers()==Qt::NoModifier&&
+                pick.x()-sectionLeft>gripMargin&&sectionLeft+header->sectionSize(logical)-pick.x()>gripMargin;
+            const int rank=rankOf(logical);
+            if(interior&&rank>=0&&canSelectColumns()) {
+                const auto oldAnchor=grid->property("la_form_column_anchor");const int tail=grid->property("la_form_column_tail").toInt();
+                const bool already=oldAnchor.isValid()&&rank>=qMin(oldAnchor.toInt(),tail)&&rank<=qMax(oldAnchor.toInt(),tail);
+                if(already&&oldAnchor.toInt()!=tail) {
+                    // Moving a multi-column block is not yet a proved
+                    // layout operation. Never reorder just one member.
+                    watched->setProperty("la_form_header_selection_drag",QVariantMap{{"anchor",oldAnchor},{"record",currentRecordIndex_},{"offset",header->offset()},{"serial",serial},{"blockMove",true}});
+                    event->accept();return true;
+                }
+                if(!already) {
+                    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                    const QPointer<AccessFormPreview> guarded=this;const QPointer<QTableView> sheet=grid;const QPointer<FormDatasheetModel> guardedModel=model;
+                    const int record=currentRecordIndex_;
+                    const auto stable=[&]{return guarded&&sheet&&guardedModel&&sheet->model()==guardedModel&&canSelectColumns()&&
+                        currentRecordIndex_==record&&sheet->property("la_form_header_serial").toULongLong()==serial;};
+                    grid->setFocus(Qt::MouseFocusReason);
+                    if(stable()) {
+                        clearRecordSelection();
+                        if(stable()) {
+                            {const QSignalBlocker blocked(grid->selectionModel());grid->selectionModel()->setCurrentIndex(
+                                model->index(record-1,logical),QItemSelectionModel::ClearAndSelect);}
+                            grid->setProperty("la_form_column_anchor",rank);grid->setProperty("la_form_column_tail",rank);
+                            watched->setProperty("la_form_header_selection_drag",QVariantMap{{"anchor",rank},{"record",record},{"offset",header->offset()},{"serial",serial}});
+                            syncFormDatasheetSelection();
+                        }
+                    }
+                    event->accept();return true;
+                }
+                // A subsequent drag of an already selected single
+                // column uses the existing checked layout gesture.
+            }
             if(event->type()==QEvent::MouseButtonDblClick) {
                 // A double-click at the drag handle is the Access Best Fit
                 // path, using the same proven native visible-text command.
@@ -10279,7 +10359,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     !dirty_&&!dataTruncated_&&!formDatasheetHasTransientEditor(*grid)&&currentRecordIndex_>0&&
                     currentRecordIndex_<=recordRows_.size();
                 const bool storedRangeContext=columnContext||
-                    (property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_)&&
+                    (property("la_form_column_range_capable").toBool()&&linaccess::nativeFormColumnRangeEventFree(layout_)&&
                      !dirty_&&!dataTruncated_&&!formDatasheetHasTransientEditor(*grid)&&currentRecordIndex_>0&&
                      currentRecordIndex_<=recordRows_.size());
                 auto extend=grid->property("la_form_extend_selection").toMap();

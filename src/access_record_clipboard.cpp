@@ -46,7 +46,7 @@ void AccessFormPreview::copyCurrentRecord() {
     if(extend.value("selected").toBool()) {
         if(!datasheet||!property("la_form_datasheet_active").toBool()||
             (property("la_form_datasheet_editable").toBool()&&
-             (!property("la_form_multi_delete_capable").toBool()||!linaccess::nativeFormMultiDeleteEventFree(layout_)))||
+             (!property("la_form_column_range_capable").toBool()||!linaccess::nativeFormColumnRangeEventFree(layout_)))||
             recordSelected_||columnSelected||dirty_||dataTruncated_||currentRecordIndex_!=extend.value("row").toInt()+1)
             throw VbaRuntimeError(3251,"Unproven Extend selection");
         const auto text=linaccess::nativeGridClipboardText(*datasheet,[&](const QModelIndex& cell) {
@@ -70,9 +70,10 @@ void AccessFormPreview::copyCurrentRecord() {
         const bool all=columnSelected||grid->property("la_form_record_all").toBool();
         const int first=all?0:qMin(anchor,tail),last=all?int(recordRows_.size())-1:qMax(anchor,tail);
         auto* model=grid->model();auto* selection=grid->selectionModel();
+        const bool typedRange=columnSelected?property("la_form_column_range_capable").toBool():property("la_form_multi_delete_capable").toBool();
         if(!property("la_form_datasheet_active").toBool()||
             ((property("la_form_datasheet_editable").toBool()||(directTable_&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)))&&
-             !property("la_form_multi_delete_capable").toBool())||
+             !typedRange)||
             dirty_||!model||!selection||first<0||last>=recordRows_.size()||last>=model->rowCount()||
             qint64(last-first+1)*model->columnCount()>1000000)
             throw VbaRuntimeError(3251,"Unproven multiple-record clipboard selection");
@@ -89,7 +90,7 @@ void AccessFormPreview::copyCurrentRecord() {
         }
         if(columnSelected&&(dataTruncated_||
             (property("la_form_datasheet_editable").toBool()&&
-             (!property("la_form_multi_delete_capable").toBool()||!linaccess::nativeFormMultiDeleteEventFree(layout_)))||
+             (!property("la_form_column_range_capable").toBool()||!linaccess::nativeFormColumnRangeEventFree(layout_)))||
             firstColumn<0||lastColumn>=rank||columns.size()!=lastColumn-firstColumn+1||
             selection->selectedIndexes().size()!=qint64(last-first+1)*columns.size()))
             throw VbaRuntimeError(3251,"Unproven column clipboard selection");
@@ -114,7 +115,7 @@ void AccessFormPreview::copyCurrentRecord() {
         // text control to its actual physical column before also publishing
         // the existing typed multi-row MIME. Never infer a query/alias type
         // from the displayed value or include an undisplayed bound column.
-        if(property("la_form_multi_delete_capable").toBool()&&directTable_&&!dataTruncated_&&
+        if(typedRange&&directTable_&&!dataTruncated_&&
             last-first+1<=1000&&columns.size()<=255) {
             try {
                 checkPhysicalRecordSource();
