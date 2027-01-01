@@ -311,6 +311,16 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
     select(1,1);refresh();assert(byForm->isEnabled());queryCriteria(false,false);byForm->trigger();assert(displayed()==QSet<int>({1,3}));
     select(1,1);queryCriteria(false,true);commands->member("RunCommand",{VbaValue::integer(207)});assert(displayed()==QSet<int>({2,3}));
     commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==3);
+    // The true read-only result context menu must keep the actual field
+    // when Tab replaces the model, not reuse its now-invalid old index.
+    const auto queryPopup=[&](bool stale){QTimer::singleShot(0,&window,[&,stale]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());assert(menu&&menu->objectName()=="native-query-context-menu");QPointer<QLineEdit> input=menu->findChild<QLineEdit*>("native-query-filter-for-input");assert(input&&input->isVisible());QTest::mouseClick(input,Qt::LeftButton);QApplication::processEvents();assert(input->hasFocus());
+        if(stale){input->setText("1");view->setCurrentIndex(view->model()->index(1,1));QApplication::processEvents();if(input&&menu->isVisible())QTest::keyClick(input,Qt::Key_Return);return;}
+        const QPointer<QAbstractItemModel> original=view->model();input->setText("<3");QTest::keyClick(input,Qt::Key_Tab);QApplication::processEvents();assert(menu->isVisible()&&input&&input->hasFocus()&&view->model()!=original&&displayed()==QSet<int>({1,2})&&view->currentIndex().column()==0);
+        input->setText(">1");QTest::keyClick(input,Qt::Key_Return);
+    });const auto pos=view->visualRect(view->currentIndex()).center();QContextMenuEvent e(QContextMenuEvent::Mouse,pos,view->viewport()->mapToGlobal(pos));QApplication::sendEvent(view->viewport(),&e);QApplication::processEvents();};
+    select(1,0);queryPopup(false);assert(displayed()==QSet<int>({2})&&view->currentIndex().column()==0&&digest()==before);
+    commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==3);
+    select(1,0);queryPopup(true);assert(view->model()->rowCount()==3&&page->property("la_datasheet_filter").toString().isEmpty()&&digest()==before);
     commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[precise] = CDec('9007199254740993.0001')")});
     assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==1);
     commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==3);

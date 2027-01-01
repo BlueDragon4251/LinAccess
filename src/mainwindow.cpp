@@ -235,6 +235,22 @@ QString editableSourceSchema(QSqlDatabase db,const QString& table) {
     if(!schema.exec() || !schema.next()) throw linaccess::VbaRuntimeError(3251,"Die Quelltabelle ist nicht mehr verfügbar.");
     return schema.value(0).toString();
 }
+struct NativeReadOnlyCriteriaProof {QString object,source,table,schema;QStringList fields,types;qint64 version{};bool operator==(const NativeReadOnlyCriteriaProof&)const=default;};
+NativeReadOnlyCriteriaProof nativeReadOnlyCriteriaProof(QSqlDatabase db,QWidget* page,linaccess::AccessQueryModel* model) {
+    using namespace linaccess;
+    if(!page||!model||page->property("la_project_object_kind").toString()!="query"||page->property("la_editable_query").toBool()||page->property("la_query_data_mode").toInt()!=2||!page->property("la_datasheet_query_parameters").toMap().isEmpty())throw VbaRuntimeError(3251,"Query criteria require an unparameterized read-only result");
+    NativeReadOnlyCriteriaProof proof;proof.object=page->property("la_project_object_name").toString();proof.source=page->property("la_datasheet_query_source").toString();
+    if(proof.object.isEmpty()||proof.source.isEmpty()||accessQuerySource(db,proof.object)!=proof.source)throw VbaRuntimeError(3420,"Saved query changed while its data result is open");
+    QVector<AccessQueryColumn> projection;proof.table=editableAccessQueryTable(db,proof.source,nullptr,nullptr,&projection);
+    const auto record=db.record(proof.table);const auto types=sqliteColumnTypes(db,proof.table);QSet<QString> seen;
+    if(projection.size()!=model->columnCount()||projection.isEmpty())throw VbaRuntimeError(3251,"Query criteria require an exact physical field projection");
+    for(int i=0;i<projection.size();++i) {
+        const auto& col=projection[i];if(col.column<0||col.column>=record.count()||!col.alias.isEmpty())throw VbaRuntimeError(3251,"Query criteria require unaliased physical fields");
+        const auto field=record.fieldName(col.column);const auto key=field.toCaseFolded();if(field.isEmpty()||seen.contains(key)||model->headerData(i,Qt::Horizontal,Qt::DisplayRole).toString()!=field)throw VbaRuntimeError(3420,"Query result field identity changed");
+        seen.insert(key);proof.fields.append(field);proof.types.append(types.value(key).toUpper());
+    }
+    proof.schema=editableSourceSchema(db,proof.table);QSqlQuery q(db);if(!q.exec("PRAGMA main.schema_version")||!q.next())throw VbaRuntimeError(3420,"Cannot validate query source schema generation");proof.version=q.value(0).toLongLong();return proof;
+}
 QVariantMap validateEditableQuerySource(QWidget* page,linaccess::AccessTableModel* model) {
     if(!page || !page->property("la_editable_query").toBool()) return {};
     try {
@@ -1524,6 +1540,61 @@ QVariantMap MainWindow::loadQueryDocument(const QString& name,int view,int mode,
         const QPointer<QWidget> registered=document;
         tagProjectObject(document,this,db_,"query",canonical); document->setProperty("la_project_object_scope","tab");
         document->setProperty("la_query_data_mode",2);document->setProperty("la_datasheet_query_source",source);document->setProperty("la_datasheet_query_parameters",parameters);installDatasheetFilter(document,layout);
+        table->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(table,&QWidget::customContextMenuRequested,document,[self=QPointer<MainWindow>(this),page=QPointer<QWidget>(document),view=QPointer<linaccess::NativeQueryView>(table)](const QPoint& point) {
+            using namespace linaccess;
+            if(!self||!page||!view||self->activeDataPage_!=page||self->tabs_->currentWidget()!=page||activePreviewDocument()||!AccessFormPreview::databaseWindowActive(self)||!view->selectionModel())return;
+            const auto clicked=view->indexAt(point);if(clicked.isValid()&&!view->selectionModel()->isSelected(clicked))view->setCurrentIndex(clicked);
+            QMenu menu;menu.setObjectName("native-query-context-menu");QObject::connect(view,&QObject::destroyed,&menu,&QMenu::close);
+            const QPointer<QMenu> popup=&menu;
+            auto* copy=menu.addAction("&Kopieren");copy->setEnabled(view->selectionModel()->hasSelection());QObject::connect(copy,&QAction::triggered,&menu,[self,view]{try{if(view)view->copySelection();}catch(const VbaRuntimeError& error){if(self)self->statusBar()->showMessage(QString::fromUtf8(error.what()),10000);}});
+            try {
+                auto* model=dynamic_cast<AccessQueryModel*>(view->model());const auto proof=nativeReadOnlyCriteriaProof(self->db_,page,model);
+                const auto cell=view->currentIndex();const auto field=proof.fields.value(cell.column());const auto daoType=nativeCriteriaDaoType(proof.types.value(cell.column()));
+                if(daoType&&!field.isEmpty()&&!nativeDataSelectionFilter(page,false).isEmpty()) {
+                    const auto database=self->db_.databaseName(),connection=self->db_.connectionName();const auto generation=self->property("la_project_generation");
+                    const auto snapshot=[self,page,view,proof,field,database,connection,generation]() -> QVariantMap {
+                        if(!self||!page||!view||self->activeDataPage_!=page||self->tabs_->currentWidget()!=page||activePreviewDocument()||!AccessFormPreview::databaseWindowActive(self)||
+                           !self->db_.isOpen()||self->db_.databaseName()!=database||self->db_.connectionName()!=connection||self->property("la_project_generation")!=generation||!nativeDataFilterReady(page)||nativeDataSelectionFilter(page,false).isEmpty())return {};
+                        try{auto* model=dynamic_cast<AccessQueryModel*>(view->model());if(nativeReadOnlyCriteriaProof(self->db_,page,model)!=proof)return {};
+                            const auto cell=view->currentIndex();if(!cell.isValid()||proof.fields.value(cell.column())!=field)return {};QVariantList raw;for(int i=0;i<model->columnCount();++i)raw.append(model->data(model->index(cell.row(),i),Qt::EditRole));
+                            return {{"row",cell.row()},{"column",cell.column()},{"values",raw},{"filter",page->property("la_datasheet_filter")}};
+                        }catch(const std::exception&){return {};}
+                    };
+                    auto recorded=std::make_shared<QVariantMap>(snapshot());auto anchor=std::make_shared<QPersistentModelIndex>(cell);
+                    if(!recorded->isEmpty()) {
+                        const auto valid=[snapshot,recorded,anchor,view]{return view&&anchor->isValid()&&view->currentIndex()==*anchor&&snapshot()==*recorded;};
+                        menu.addSeparator();
+                        for(const auto& item:QVector<QPair<int,QString>>{{208,"Auswahlbasierter Filter"},{277,"Auswahlausschließender Filter"},{144,"Filter/Sortierung entfernen"}}) {
+                            auto* action=menu.addAction(item.second);action->setObjectName("query-context-filter-"+QString::number(item.first));action->setEnabled(canRunNativeDataFilterCommand(page,item.first));
+                            QObject::connect(action,&QAction::triggered,&menu,[self,valid,code=item.first]{if(self&&valid()){const auto r=self->dispatchTableCommand(code);if(r.value("error").toInt())self->statusBar()->showMessage(r.value("description").toString(),10000);}});
+                        }
+                        auto* entry=new QWidgetAction(&menu);auto* row=new QWidget(&menu);auto* layout=new QHBoxLayout(row);layout->setContentsMargins(8,3,8,3);auto* label=new QLabel("Filtern nach:",row);auto* input=new NativeFilterForInput(row);input->setObjectName("native-query-filter-for-input");input->setAccessibleName("Filtern nach");input->setMaxLength(8192);label->setBuddy(input);layout->addWidget(label);layout->addWidget(input);entry->setDefaultWidget(row);menu.addAction(entry);
+                        const QPointer<NativeFilterForInput> expression=input;
+                        input->submit=[self,page,view,valid,snapshot,recorded,anchor,popup,expression,field,daoType](bool close) {
+                            if(!self||!popup||!expression)return;if(!valid()){popup->close();return;}
+                            try {
+                                const auto term=QString::fromStdString(nativeBuildCriteria({VbaValue::string(field.toStdString()),VbaValue::integer(daoType),VbaValue::string(expression->text().toStdString())}).asText());
+                                const auto prior=recorded->value("filter").toString();const auto proposed=prior.trimmed().isEmpty()?term:"("+prior+") AND ("+term+")";
+                                if(proposed.size()>32768)throw VbaRuntimeError(3251,"Filter criteria too large");
+                                const int column=recorded->value("column").toInt();const auto result=self->filterDatasheetInternal(proposed,false,{});
+                                if(!self||!popup||!expression||!view||!page)return;
+                                if(const auto error=result.value("error").toInt())throw VbaRuntimeError(error,result.value("description").toString().toStdString());
+                                // The result model was replaced by the real query
+                                // executor. Confirm a fresh model/cell proof.
+                                if(view->currentIndex().isValid()&&column>=0&&column<view->model()->columnCount()&&!view->isColumnHidden(column))view->setCurrentIndex(view->model()->index(view->currentIndex().row(),column));
+                                if(close){popup->close();return;}
+                                *anchor=QPersistentModelIndex(view->currentIndex());*recorded=snapshot();if(recorded->isEmpty()||!anchor->isValid()){popup->close();return;}
+                                expression->clear();expression->setFocus();
+                            }catch(const VbaRuntimeError& error){if(self)self->statusBar()->showMessage("Filter nicht angewendet ("+QString::number(error.number)+").",10000);}
+                            catch(const std::exception&){if(self)self->statusBar()->showMessage("Filter nicht angewendet.",10000);}
+                        };
+                    }
+                }
+            }catch(const std::exception&) {/* Unproven result retains the read-only copy menu. */}
+            if(view)menu.exec(view->viewport()->mapToGlobal(point));
+        });
+
         for(const auto key:{QKeySequence(Qt::ControlModifier|Qt::Key_W),QKeySequence(Qt::ControlModifier|Qt::Key_F4)}) {
             auto* close=new QShortcut(key,document); close->setContext(Qt::WidgetWithChildrenShortcut);
             connect(close,&QShortcut::activated,document,[this,document] { const int index=tabs_->indexOf(document); if(index>=0) emit tabs_->tabCloseRequested(index); });
@@ -1591,22 +1662,10 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
         const QPointer<AccessQueryModel> model=view?dynamic_cast<AccessQueryModel*>(view->model()):nullptr;
         if(!model||!view)return tableCommandFailure(2046,"Schreibgeschützte Abfrageansicht nicht verfügbar.");
         const auto database=db_.databaseName(),connection=db_.connectionName();const auto generation=property("la_project_generation");
-        struct Proof {QString object,source,table,schema;QStringList fields,types;qint64 version{};bool operator==(const Proof&)const=default;};
-        const auto resolve=[&]() -> Proof {
+        const auto resolve=[&]() -> NativeReadOnlyCriteriaProof {
             if(!self||!page||!view||!model||view->model()!=model||!db_.isOpen()||db_.databaseName()!=database||db_.connectionName()!=connection||property("la_project_generation")!=generation||
-               activeDataPage_!=page||tabs_->currentWidget()!=page||activePreviewDocument()||!AccessFormPreview::databaseWindowActive(this)||
-               !nativeDataFilterReady(page)||page->property("la_editable_query").toBool()||page->property("la_query_data_mode").toInt()!=2||!page->property("la_datasheet_query_parameters").toMap().isEmpty())throw VbaRuntimeError(3420,"Query filter document changed");
-            Proof proof;proof.object=page->property("la_project_object_name").toString();proof.source=page->property("la_datasheet_query_source").toString();
-            if(proof.object.isEmpty()||proof.source.isEmpty()||accessQuerySource(db_,proof.object)!=proof.source)throw VbaRuntimeError(3420,"Saved query changed while its data result is open");
-            QVector<AccessQueryColumn> projection;proof.table=editableAccessQueryTable(db_,proof.source,nullptr,nullptr,&projection);
-            const auto record=db_.record(proof.table);const auto types=sqliteColumnTypes(db_,proof.table);QSet<QString> seen;
-            if(projection.size()!=model->columnCount()||projection.isEmpty())throw VbaRuntimeError(3251,"Query criteria require an exact physical field projection");
-            for(int i=0;i<projection.size();++i) {
-                const auto& col=projection[i];if(col.column<0||col.column>=record.count()||!col.alias.isEmpty())throw VbaRuntimeError(3251,"Query criteria require unaliased physical fields");
-                const auto field=record.fieldName(col.column);const auto key=field.toCaseFolded();if(field.isEmpty()||seen.contains(key)||model->headerData(i,Qt::Horizontal,Qt::DisplayRole).toString()!=field)throw VbaRuntimeError(3420,"Query result field identity changed");
-                seen.insert(key);proof.fields.append(field);proof.types.append(types.value(key).toUpper());
-            }
-            proof.schema=editableSourceSchema(db_,proof.table);QSqlQuery q(db_);if(!q.exec("PRAGMA main.schema_version")||!q.next())throw VbaRuntimeError(3420,"Cannot validate query source schema generation");proof.version=q.value(0).toLongLong();return proof;
+               activeDataPage_!=page||tabs_->currentWidget()!=page||activePreviewDocument()||!AccessFormPreview::databaseWindowActive(this)||!nativeDataFilterReady(page))throw VbaRuntimeError(3420,"Query filter document changed");
+            return nativeReadOnlyCriteriaProof(db_,page,model);
         };
         try {
             const auto proof=resolve();const auto initial=page->property("la_datasheet_filter").toString();const auto savedState=page->property("la_query_filter_by_form_state").toMap();
