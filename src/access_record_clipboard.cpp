@@ -95,21 +95,28 @@ void AccessFormPreview::copyCurrentRecord() {
                 if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)
                     throw VbaRuntimeError(3420,"Clipboard source schema changed");
                 schema.finish();
-                QVector<int> physical;QJsonArray names;QSet<int> seen;
+                QVector<int> physical;QJsonArray names;QStringList physicalLabels;QSet<int> seen;
                 for(int column:columns) {
                     const auto name=model->headerData(column,Qt::Horizontal,Qt::UserRole).toString();
                     int field=-1;const linaccess::AccessVisualControl* control=nullptr;
                     for(const auto& item:layout_.controls)if(item.name.compare(name,Qt::CaseInsensitive)==0) {
                         if(control)throw VbaRuntimeError(3251,"Ambiguous clipboard control");control=&item;
                     }
-                    if(!control||control->type!="TextBox"||control->controlSource.trimmed().compare(name,Qt::CaseInsensitive)!=0)
+                    if(!control||control->type!="TextBox")
                         throw VbaRuntimeError(3251,"Clipboard field binding is not proved");
-                    for(int i=0;i<dataColumns_.size();++i) if(dataColumns_[i].compare(name,Qt::CaseInsensitive)==0) {
+                    auto binding=control->controlSource.trimmed();
+                    if(binding.startsWith('[')&&binding.endsWith(']'))binding=binding.mid(1,binding.size()-2).replace("]]","]");
+                    if(binding.isEmpty()||binding.startsWith('='))
+                        throw VbaRuntimeError(3251,"Clipboard field binding is not proved");
+                    // The visible control name is not necessarily the
+                    // physical field name. Resolve its direct ControlSource,
+                    // not the attached label or the displayed value.
+                    for(int i=0;i<dataColumns_.size();++i) if(dataColumns_[i].compare(binding,Qt::CaseInsensitive)==0) {
                         if(field>=0)throw VbaRuntimeError(3251,"Ambiguous clipboard field");field=i;
                     }
                     if(field<0||seen.contains(field)||dataTypes_.value(dataColumns_[field].toCaseFolded()).isEmpty())
                         throw VbaRuntimeError(3251,"Clipboard physical field is not proved");
-                    seen.insert(field);physical.append(field);names.append(dataColumns_[field]);
+                    seen.insert(field);physical.append(field);names.append(dataColumns_[field]);physicalLabels.append(tabCell(dataColumns_[field]));
                 }
                 QJsonArray rows;
                 for(int row=first;row<=last;++row) {
@@ -126,7 +133,9 @@ void AccessFormPreview::copyCurrentRecord() {
                 }
                 const auto data=QJsonDocument(QJsonObject{{"version",1},{"fields",names},{"rows",rows},{"form_range",true}}).toJson(QJsonDocument::Compact);
                 if(data.size()>linaccess::nativeGridMimeLimit)throw VbaRuntimeError(3035,"Typed clipboard exceeds its native limit");
-                auto* mime=new QMimeData;mime->setText(text);mime->setData(linaccess::nativeGridMime,data);
+                const auto namedText=physicalLabels.join('\t')+text.mid(labels.join('\t').size());
+                if(namedText.size()>4*1024*1024)throw VbaRuntimeError(3035,"Named clipboard text exceeds its native limit");
+                auto* mime=new QMimeData;mime->setText(namedText);mime->setData(linaccess::nativeGridMime,data);
                 QApplication::clipboard()->setMimeData(mime);return;
             }catch(const VbaRuntimeError&) {
                 // A proven display rectangle remains useful for external
@@ -220,19 +229,23 @@ void AccessFormPreview::pasteAppendRecord() {
     }
     metadata.finish();
     // Only the explicit native range format may omit an unbound target
-    // field with a proved physical literal default. Existing generic/single
+    // field with a proved physical literal default or nullable no-default. Existing generic/single
     // record clipboard formats retain their previous complete-field checks.
-    QMap<QString,QString> physicalDefaults;
+    QMap<QString,QString> physicalDefaults;QSet<QString> physicalNullableWithoutDefault;
     const bool defaultOmissions=formRange&&directTable_&&!layout_.nativeQueryUpdateOnly&&!layout_.nativeQueryFullWrites&&
         !linkedSubform_&&!layout_.dataEntry&&!filterOn_&&!orderByOn_&&!dataTruncated_&&!dirty_&&
         layout_.recordSource.trimmed().compare(table,Qt::CaseInsensitive)==0&&linaccess::nativeFormMultiDeleteEventFree(layout_);
     if(defaultOmissions) {
         QSqlQuery defaults(db_);
-        if(!defaults.prepare("SELECT name,dflt_value FROM pragma_table_xinfo(?,'main') WHERE hidden=0 AND dflt_value IS NOT NULL"))
+        if(!defaults.prepare("SELECT name,dflt_value,\"notnull\" FROM pragma_table_xinfo(?,'main') WHERE hidden=0 AND pk=0"))
             throw VbaRuntimeError(3146,"Clipboard destination defaults unavailable");
         defaults.addBindValue(table);
         if(!defaults.exec())throw VbaRuntimeError(3146,"Clipboard destination defaults unavailable");
-        while(defaults.next())physicalDefaults.insert(defaults.value(0).toString().toCaseFolded(),defaults.value(1).toString().trimmed());
+        while(defaults.next()) {
+            const auto field=defaults.value(0).toString().toCaseFolded();
+            if(!defaults.value(1).isNull())physicalDefaults.insert(field,defaults.value(1).toString().trimmed());
+            else if(defaults.value(2).toInt()==0)physicalNullableWithoutDefault.insert(field);
+        }
     }
     const auto generated=linaccess::generatedAccessColumns(db_,table);
     QStringList columns,placeholders;QVector<QVariantList> values(block.rows.size());
@@ -250,8 +263,12 @@ void AccessFormPreview::pasteAppendRecord() {
                 if(binding.compare(column,Qt::CaseInsensitive)==0){unbound=false;break;}
             }
             const auto field=fieldMetadata.value(name);
-            if(!defaultOmissions||!unbound||literal.isEmpty()||!literalDefault.match(literal).hasMatch()||
-                (hasFieldMetadata&&(!field["has_default"].toBool()||field["default_sql"].toString().trimmed()!=literal)))
+            const bool literalProved=!literal.isEmpty()&&literalDefault.match(literal).hasMatch()&&
+                (!hasFieldMetadata||(field["has_default"].toBool()&&field["default_sql"].toString().trimmed()==literal));
+            const bool nullProved=physicalNullableWithoutDefault.contains(name)&&
+                (!hasFieldMetadata||(field["required"].isBool()&&!field["required"].toBool()&&
+                    field["has_default"].isBool()&&!field["has_default"].toBool()&&field["primary_key_order"].toInt()==0));
+            if(!defaultOmissions||!unbound||(!literalProved&&!nullProved))
                 throw VbaRuntimeError(3265,"Clipboard column unavailable");
             continue;
         }

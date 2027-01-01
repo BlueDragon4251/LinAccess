@@ -1815,17 +1815,41 @@ End
     auto requiredCommands=makePreviewApplicationObject(required)->member("DoCmd",{}).object;
     int error=0;try{requiredCommands->member("RunCommand",{VbaValue::numeric(38)});}catch(const VbaRuntimeError& failure){error=failure.number;}
     assert(error==3265&&q.exec("SELECT count(*) FROM CopyRequired")&&q.next()&&q.value(0).toInt()==0);q.finish();assert(required.close());
-    // Different control identity is explicitly text-only until the native
-    // bound-name mapping is proved for this route.
+    // A renamed control still resolves its unique direct physical
+    // ControlSource, not the control name or display caption.
     auto aliasSource=source;aliasSource.replace("Name =\"Note\"","Name =\"DisplayedNote\"");
     AccessFormPreview alias("Copy alias",aliasSource,{},db);alias.show();QApplication::setActiveWindow(&alias);QApplication::processEvents();
     auto* aliasGrid=alias.findChild<QTableView*>("access-form-datasheet");assert(aliasGrid&&aliasGrid->isVisible());
     aliasGrid->setFocus();aliasGrid->setCurrentIndex(aliasGrid->model()->index(0,0));QApplication::processEvents();
     QTest::keyClick(aliasGrid,Qt::Key_A,Qt::ControlModifier);assert(makePreviewFormObject(alias)->member("SelHeight",{}).asNumber()==2);
+
     QTest::keyClick(aliasGrid,Qt::Key_C,Qt::ControlModifier);
-    assert(QApplication::clipboard()->mimeData()->hasText()&&!QApplication::clipboard()->mimeData()->hasFormat(nativeGridMime)&&
-        !QApplication::clipboard()->mimeData()->hasFormat(nativeRecordMime));
-    assert(alias.close()&&original.close());
+    const auto* aliasMime=QApplication::clipboard()->mimeData();
+    const bool aliasTyped=aliasMime&&aliasMime->hasFormat(nativeGridMime);
+    if(aliasTyped) {
+        QStringList aliasFields;const auto aliasRows=nativeGridDecodeBlock(aliasMime->data(nativeGridMime),&aliasFields);
+        assert(aliasFields==fields&&aliasRows.size()==2&&!aliasRows[0][0].isNull()&&aliasRows[0][0].toString().isEmpty()&&aliasRows[1][0].isNull()&&aliasRows[0][1].value<NativeGridCurrency>().units==12345&&aliasRows[1][1].value<NativeGridCurrency>().units==-25000&&aliasMime->text().startsWith("Note\tAmount\n"));
+    }
+    assert(alias.close());
+    // Separate actual nullable-destination check using original unaliased
+    // native copy so one missing feature cannot mask the other.
+    QApplication::setActiveWindow(&original);root->member("Requery",{});QApplication::processEvents();grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,0));QApplication::processEvents();
+    QTest::keyClick(grid,Qt::Key_A,Qt::ControlModifier);QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->mimeData()->hasFormat(nativeGridMime));
+    assert(q.exec("CREATE TABLE CopyNullable(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Amount CURRENCY_TICKS, Internal TEXT)"));q.finish();
+    auto nullableSource=source;nullableSource.replace("CopySource","CopyNullable");
+    AccessFormPreview nullable("Copy nullable",nullableSource,{},db);nullable.show();QApplication::setActiveWindow(&nullable);QApplication::processEvents();
+    auto nullableCommands=makePreviewApplicationObject(nullable)->member("DoCmd",{}).object;
+    error=0;try{nullableCommands->member("RunCommand",{VbaValue::numeric(38)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+    const bool nullableCopied=error==0;
+    if(nullableCopied) {
+        assert(q.exec("SELECT ID,Note,Amount,Internal FROM CopyNullable ORDER BY ID"));
+        assert(q.next()&&q.value(0).toInt()==1&&!q.value(1).isNull()&&q.value(1).toString().isEmpty()&&q.value(2).toLongLong()==12345&&q.value(3).isNull());
+        assert(q.next()&&q.value(0).toInt()==2&&q.value(1).isNull()&&q.value(2).toLongLong()==-25000&&q.value(3).isNull()&&!q.next());q.finish();
+    }
+    assert(aliasTyped&&nullableCopied);
+    assert(nullable.close()&&original.close());
+
 }
 
 void testNativeDateFormDatasheet() {
