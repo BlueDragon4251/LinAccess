@@ -318,8 +318,24 @@ and complete Select All on the proved rowset (including the original
 also supports adjacent persisted-record ranges and selecting all stored
 records via Ctrl+A, Ctrl+Shift+Space or acCmdSelectAllRecords. Shift+Space
 marks a record, Shift+Up/Down extends or reduces the range, and Ctrl+C
-copies visible fields and headings as external text. The virtual new-record
-slot is excluded even when the complete stored rowset is selected and deleted. The actual selection is reflected in SelTop/SelHeight/SelWidth.
+copies visible fields and headings as external text. A bounded complete
+ordinary direct-table range with uniquely matching visible physical field
+names also carries the existing native typed grid clipboard. This preserves
+the distinction between Null and zero-length text and exact Currency units.
+Paste Append into a supported direct event-free form matches those field
+names, omits generated counters, and allows an omitted unbound destination
+field only when its physical literal default is proved (and agrees with
+available table metadata). A missing required/defaultless field still
+refuses the append; ambiguous aliases remain text-only. Existing generic
+and single-record clipboard contracts stay unchanged. The verified native
+test copies two visible fields into a separate table, preserves both
+Currency values and Null/empty text, and leaves the destination's omitted
+literal default and the source rows intact. Complete Windows clipboard and
+dynamic/default override semantics are not claimed. References:
+[Access 2003 copy data](https://documentation.help/MS-Office-Access-2003/acdecCopyMoveDataS.htm)
+and [DefaultValue](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195837(v=office.11)).
+The virtual new-record slot is excluded even when the complete stored
+rowset is selected and deleted. The actual selection is reflected in SelTop/SelHeight/SelWidth.
 The editable range Delete/RunCommand uses one transaction with exact
 observed physical values and identity per selected row. A conflict or
 foreign-key restriction on a later selected row rolls back earlier deletes.

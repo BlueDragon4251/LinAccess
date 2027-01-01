@@ -1,4 +1,5 @@
 #include "access_form_preview.hpp"
+#include "native_form_multi_delete_scope.hpp"
 #include "dao_database.hpp"
 #include "access_autonumber.hpp"
 #include "csv.hpp"
@@ -81,6 +82,57 @@ void AccessFormPreview::copyCurrentRecord() {
             text+='\n';text+=values.join('\t');
             if(text.size()>4*1024*1024)throw VbaRuntimeError(3035,"Clipboard text exceeds its native limit");
         }
+        // Preserve the plain-text clipboard in all supported ranges.
+        // On a bounded complete direct form, independently map each visible
+        // text control to its actual physical column before also publishing
+        // the existing typed multi-row MIME. Never infer a query/alias type
+        // from the displayed value or include an undisplayed bound column.
+        if(property("la_form_multi_delete_capable").toBool()&&directTable_&&!dataTruncated_&&
+            last-first+1<=1000&&columns.size()<=255) {
+            try {
+                checkPhysicalRecordSource();
+                QSqlQuery schema(db_);
+                if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)
+                    throw VbaRuntimeError(3420,"Clipboard source schema changed");
+                schema.finish();
+                QVector<int> physical;QJsonArray names;QSet<int> seen;
+                for(int column:columns) {
+                    const auto name=model->headerData(column,Qt::Horizontal,Qt::UserRole).toString();
+                    int field=-1;const linaccess::AccessVisualControl* control=nullptr;
+                    for(const auto& item:layout_.controls)if(item.name.compare(name,Qt::CaseInsensitive)==0) {
+                        if(control)throw VbaRuntimeError(3251,"Ambiguous clipboard control");control=&item;
+                    }
+                    if(!control||control->type!="TextBox"||control->controlSource.trimmed().compare(name,Qt::CaseInsensitive)!=0)
+                        throw VbaRuntimeError(3251,"Clipboard field binding is not proved");
+                    for(int i=0;i<dataColumns_.size();++i) if(dataColumns_[i].compare(name,Qt::CaseInsensitive)==0) {
+                        if(field>=0)throw VbaRuntimeError(3251,"Ambiguous clipboard field");field=i;
+                    }
+                    if(field<0||seen.contains(field)||dataTypes_.value(dataColumns_[field].toCaseFolded()).isEmpty())
+                        throw VbaRuntimeError(3251,"Clipboard physical field is not proved");
+                    seen.insert(field);physical.append(field);names.append(dataColumns_[field]);
+                }
+                QJsonArray rows;
+                for(int row=first;row<=last;++row) {
+                    if(recordRows_.at(row).size()!=dataColumns_.size())throw VbaRuntimeError(3251,"Clipboard source row changed");
+                    QJsonArray cells;
+                    for(int field:physical) {
+                        auto value=recordRows_.at(row).at(field);
+                        const auto type=dataTypes_.value(dataColumns_[field].toCaseFolded());
+                        if(!value.isNull()&&type=="DECIMAL_EXACT")
+                            value=QString::fromStdString(linaccess::qtFieldValue(value,type).asText());
+                        cells.append(linaccess::nativeGridEncode(value,type));
+                    }
+                    rows.append(cells);
+                }
+                const auto data=QJsonDocument(QJsonObject{{"version",1},{"fields",names},{"rows",rows},{"form_range",true}}).toJson(QJsonDocument::Compact);
+                if(data.size()>linaccess::nativeGridMimeLimit)throw VbaRuntimeError(3035,"Typed clipboard exceeds its native limit");
+                auto* mime=new QMimeData;mime->setText(text);mime->setData(linaccess::nativeGridMime,data);
+                QApplication::clipboard()->setMimeData(mime);return;
+            }catch(const VbaRuntimeError&) {
+                // A proven display rectangle remains useful for external
+                // copy even when its native physical typing is unavailable.
+            }
+        }
         QApplication::clipboard()->setText(text);return;
     }
     if (!saveRecord()) throw VbaRuntimeError(2501,"Copy save cancelled");
@@ -130,6 +182,7 @@ void AccessFormPreview::pasteAppendRecord() {
     const bool recordMime=mime->hasFormat(linaccess::nativeRecordMime),gridMime=mime->hasFormat(linaccess::nativeGridMime);
     if(recordMime && gridMime) throw VbaRuntimeError(2046,"Ambiguous native clipboard formats");
     const bool external=!recordMime&&!gridMime;
+    const bool formRange=gridMime&&linaccess::nativeClipboardObject(mime->data(linaccess::nativeGridMime)).value("form_range")==QJsonValue(true);
     linaccess::NativeClipboardBlock block;
     if(recordMime) block=linaccess::nativeRecordDecode(mime->data(linaccess::nativeRecordMime));
     else if(gridMime) block.rows=linaccess::nativeGridDecodeBlock(mime->data(linaccess::nativeGridMime),&block.fields);
@@ -154,19 +207,54 @@ void AccessFormPreview::pasteAppendRecord() {
     for (const auto& candidate:db_.tables()) if (candidate.compare(physicalFormTable_,Qt::CaseInsensitive)==0) { table=candidate; break; }
     if (table.isEmpty()) throw VbaRuntimeError(3078,"Append table unavailable");
     checkPhysicalRecordSource();
-    QSet<QString> counters;
+    QSet<QString> counters;QMap<QString,QJsonObject> fieldMetadata;
+    bool hasFieldMetadata=false;
     QSqlQuery metadata(db_); metadata.prepare("SELECT definition FROM main._la_table_schema WHERE table_name=?"); metadata.addBindValue(table);
-    if (metadata.exec() && metadata.next())
-        for (const auto& field:QJsonDocument::fromJson(metadata.value(0).toByteArray()).array())
-            if (field.toObject()["auto_number"].toBool()) counters.insert(field.toObject()["name"].toString().toCaseFolded());
+    if (metadata.exec() && metadata.next()) {
+        hasFieldMetadata=true;
+        for (const auto& value:QJsonDocument::fromJson(metadata.value(0).toByteArray()).array()) {
+            const auto field=value.toObject();const auto name=field["name"].toString().toCaseFolded();
+            if(field["auto_number"].toBool())counters.insert(name);
+            fieldMetadata.insert(name,field);
+        }
+    }
     metadata.finish();
+    // Only the explicit native range format may omit an unbound target
+    // field with a proved physical literal default. Existing generic/single
+    // record clipboard formats retain their previous complete-field checks.
+    QMap<QString,QString> physicalDefaults;
+    const bool defaultOmissions=formRange&&directTable_&&!layout_.nativeQueryUpdateOnly&&!layout_.nativeQueryFullWrites&&
+        !linkedSubform_&&!layout_.dataEntry&&!filterOn_&&!orderByOn_&&!dataTruncated_&&!dirty_&&
+        layout_.recordSource.trimmed().compare(table,Qt::CaseInsensitive)==0&&linaccess::nativeFormMultiDeleteEventFree(layout_);
+    if(defaultOmissions) {
+        QSqlQuery defaults(db_);
+        if(!defaults.prepare("SELECT name,dflt_value FROM pragma_table_xinfo(?,'main') WHERE hidden=0 AND dflt_value IS NOT NULL"))
+            throw VbaRuntimeError(3146,"Clipboard destination defaults unavailable");
+        defaults.addBindValue(table);
+        if(!defaults.exec())throw VbaRuntimeError(3146,"Clipboard destination defaults unavailable");
+        while(defaults.next())physicalDefaults.insert(defaults.value(0).toString().toCaseFolded(),defaults.value(1).toString().trimmed());
+    }
     const auto generated=linaccess::generatedAccessColumns(db_,table);
     QStringList columns,placeholders;QVector<QVariantList> values(block.rows.size());
     for (const auto& column:dataColumns_) {
         const auto name=column.toCaseFolded();
         if (counters.contains(name) && !generated.contains(name)) throw VbaRuntimeError(3251,"Counter generation for this column unsupported");
         if (generated.contains(name)) continue;
-        if (!source.contains(name)) throw VbaRuntimeError(3265,"Clipboard column unavailable");
+        if (!source.contains(name)) {
+            const auto literal=physicalDefaults.value(name);
+            static const QRegularExpression literalDefault("^(?:'([^']|'')*'|[+-]?[0-9]+(?:\\.[0-9]+)?|NULL)$",QRegularExpression::CaseInsensitiveOption);
+            bool unbound=true;
+            for(const auto& control:layout_.controls) {
+                auto binding=control.controlSource.trimmed();
+                if(binding.startsWith('[')&&binding.endsWith(']'))binding=binding.mid(1,binding.size()-2);
+                if(binding.compare(column,Qt::CaseInsensitive)==0){unbound=false;break;}
+            }
+            const auto field=fieldMetadata.value(name);
+            if(!defaultOmissions||!unbound||literal.isEmpty()||!literalDefault.match(literal).hasMatch()||
+                (hasFieldMetadata&&(!field["has_default"].toBool()||field["default_sql"].toString().trimmed()!=literal)))
+                throw VbaRuntimeError(3265,"Clipboard column unavailable");
+            continue;
+        }
         const auto type=dataTypes_.value(name);
         for(int row=0;row<block.rows.size();++row) {
             auto value=block.rows[row][source.value(name)];

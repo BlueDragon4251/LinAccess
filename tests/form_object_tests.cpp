@@ -1,3 +1,4 @@
+#include "native_grid_mime.hpp"
 #include <QJsonDocument>
 #include <QTableWidget>
 #include <QDialogButtonBox>
@@ -1748,6 +1749,73 @@ End
     responder.stop();assert(preview.close());setNativeWarningsEnabled(previousWarnings);
 }
 
+
+void testNativeTypedFormRangeClipboard() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-typed-form-range-clipboard");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE CopySource(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Amount CURRENCY_TICKS, Internal TEXT)"));
+    assert(q.exec("INSERT INTO CopySource VALUES(1,'',12345,'source secret'),(2,NULL,-25000,'source other')"));
+    assert(q.exec("CREATE TABLE CopyDestination(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Amount CURRENCY_TICKS, Internal TEXT DEFAULT 'dest default')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="CopySource"
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =1
+ColumnWidth =1800
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+ColumnOrder =2
+ColumnWidth =1200
+End
+End
+End
+)FORM";
+    AccessFormPreview original("Copy source",source,{},db);original.show();QApplication::setActiveWindow(&original);QApplication::processEvents();
+    auto root=makePreviewFormObject(original);auto* grid=original.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->columnCount()==2);
+    grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,0));QApplication::processEvents();
+    QTest::keyClick(grid,Qt::Key_A,Qt::ControlModifier);assert(root->member("SelHeight",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    const auto* mime=QApplication::clipboard()->mimeData();assert(mime&&mime->hasFormat(nativeGridMime)&&!mime->hasFormat(nativeRecordMime));
+    QStringList fields;const auto rows=nativeGridDecodeBlock(mime->data(nativeGridMime),&fields);
+    assert((fields==QStringList{"Note","Amount"})&&rows.size()==2&&rows[0].size()==2&&rows[1].size()==2);
+    assert(!rows[0][0].isNull()&&rows[0][0].toString().isEmpty()&&rows[1][0].isNull());
+    assert(rows[0][1].value<NativeGridCurrency>().units==12345&&rows[1][1].value<NativeGridCurrency>().units==-25000);
+    auto destSource=source;destSource.replace("CopySource","CopyDestination");
+    AccessFormPreview destination("Copy destination",destSource,{},db);destination.show();QApplication::setActiveWindow(&destination);QApplication::processEvents();
+    auto commands=makePreviewApplicationObject(destination)->member("DoCmd",{}).object;
+    commands->member("RunCommand",{VbaValue::numeric(38)});
+    assert(q.exec("SELECT ID,Note,Amount,Internal FROM CopyDestination ORDER BY ID"));
+    assert(q.next()&&q.value(0).toInt()==1&&!q.value(1).isNull()&&q.value(1).toString().isEmpty()&&q.value(2).toLongLong()==12345&&q.value(3).toString()=="dest default");
+    assert(q.next()&&q.value(0).toInt()==2&&q.value(1).isNull()&&q.value(2).toLongLong()==-25000&&q.value(3).toString()=="dest default"&&!q.next());q.finish();
+    assert(q.exec("SELECT count(*) FROM CopySource WHERE (ID=1 AND Note='' AND Amount=12345 AND Internal='source secret') OR (ID=2 AND Note IS NULL AND Amount=-25000 AND Internal='source other')")&&q.next()&&q.value(0).toInt()==2);q.finish();
+    assert(destination.close());
+    // An omitted required field without a proved default must not be
+    // populated from the unrelated hidden source value or silently ignored.
+    assert(q.exec("CREATE TABLE CopyRequired(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Amount CURRENCY_TICKS, Internal TEXT NOT NULL)"));q.finish();
+    auto requiredSource=source;requiredSource.replace("CopySource","CopyRequired");
+    AccessFormPreview required("Copy required",requiredSource,{},db);required.show();QApplication::setActiveWindow(&required);QApplication::processEvents();
+    auto requiredCommands=makePreviewApplicationObject(required)->member("DoCmd",{}).object;
+    int error=0;try{requiredCommands->member("RunCommand",{VbaValue::numeric(38)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+    assert(error==3265&&q.exec("SELECT count(*) FROM CopyRequired")&&q.next()&&q.value(0).toInt()==0);q.finish();assert(required.close());
+    // Different control identity is explicitly text-only until the native
+    // bound-name mapping is proved for this route.
+    auto aliasSource=source;aliasSource.replace("Name =\"Note\"","Name =\"DisplayedNote\"");
+    AccessFormPreview alias("Copy alias",aliasSource,{},db);alias.show();QApplication::setActiveWindow(&alias);QApplication::processEvents();
+    auto* aliasGrid=alias.findChild<QTableView*>("access-form-datasheet");assert(aliasGrid&&aliasGrid->isVisible());
+    aliasGrid->setFocus();aliasGrid->setCurrentIndex(aliasGrid->model()->index(0,0));QApplication::processEvents();
+    QTest::keyClick(aliasGrid,Qt::Key_A,Qt::ControlModifier);assert(makePreviewFormObject(alias)->member("SelHeight",{}).asNumber()==2);
+    QTest::keyClick(aliasGrid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->mimeData()->hasText()&&!QApplication::clipboard()->mimeData()->hasFormat(nativeGridMime)&&
+        !QApplication::clipboard()->mimeData()->hasFormat(nativeRecordMime));
+    assert(alias.close()&&original.close());
+}
+
 void testNativeDateFormDatasheet() {
     using namespace linaccess;
     const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
@@ -2868,6 +2936,7 @@ void testFormObjects() {
     testNativeAddableFormDatasheet();
     testNativeDeletableFormDatasheet();
     testNativeMultipleDeleteFormDatasheet();
+    testNativeTypedFormRangeClipboard();
     testNativeDateFormDatasheet();
     testNativePartialQueryDatasheet();
     testNativeNumericFormDatasheet();
