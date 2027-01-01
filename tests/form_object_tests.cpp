@@ -1628,6 +1628,99 @@ End
     responder.stop();assert(preview.close());setNativeWarningsEnabled(previousWarnings);
 }
 
+void testNativeMultipleDeleteFormDatasheet() {
+    using namespace linaccess;
+    const bool previousWarnings=nativeWarningsEnabled();setNativeWarningsEnabled(true);
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-multiple-delete-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("PRAGMA foreign_keys=ON"));
+    assert(q.exec("CREATE TABLE DeleteRows(ID INTEGER PRIMARY KEY AUTOINCREMENT,Note TEXT CHECK(length(Note)<=8))"));
+    assert(q.exec("CREATE TABLE DeleteRefs(Parent INTEGER REFERENCES DeleteRows(ID) ON DELETE RESTRICT)"));
+    assert(q.exec("INSERT INTO DeleteRows VALUES(1,'first'),(2,'second'),(3,'third')"));assert(q.exec("INSERT INTO DeleteRefs VALUES(2)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="DeleteRows"
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =2
+ColumnWidth =1800
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Native multiple-delete datasheet",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    const auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->verticalHeader()->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+    auto* model=grid->model();assert(model->rowCount()==4&&model->columnCount()==2);
+    const auto count=[&]{assert(q.exec("SELECT count(*) FROM DeleteRows")&&q.next());const auto n=q.value(0).toInt();q.finish();return n;};
+    const auto select=[&](int row){auto* header=grid->verticalHeader();QTest::mouseClick(header->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(header->viewport()->width()/2,header->sectionViewportPosition(row)+header->sectionSize(row)/2));QApplication::processEvents();};
+
+    const auto selectFirstTwo=[&]{
+        grid->setFocus();select(0);QTest::keyClick(grid,Qt::Key_Down,Qt::ShiftModifier);
+        assert(root->member("SelTop",{}).asNumber()==1&&root->member("SelHeight",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==2);
+        assert(grid->selectionModel()->selectedIndexes().size()==4&&root->item("ID").asNumber()==1);
+    };
+    const auto ids=[&]{QVector<int> result;assert(q.exec("SELECT ID FROM DeleteRows ORDER BY ID"));while(q.next())result.append(q.value(0).toInt());q.finish();return result;};
+    const QVector<int> original{1,2,3};
+    auto commands=makePreviewApplicationObject(preview)->member("DoCmd",{}).object;
+    selectFirstTwo();assert(ids()==original);
+    QApplication::clipboard()->setText("old clipboard");
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text()=="ID\tNote\n1\tfirst\n2\tsecond"&&ids()==original);
+    // The second row's foreign key refuses deletion. The first must not
+    // be silently deleted. No confirmation is introduced before a valid batch.
+    int error=0;try{commands->member("RunCommand",{VbaValue::numeric(223)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+    assert(error==3200&&ids()==original&&count()==3);
+    assert(q.exec("DELETE FROM DeleteRefs"));q.finish();
+    // A changed second row must also roll back any earlier delete.
+    assert(q.exec("UPDATE DeleteRows SET Note='changed' WHERE ID=2"));q.finish();
+    selectFirstTwo();error=0;try{commands->member("RunCommand",{VbaValue::numeric(223)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+    assert(error==3197&&ids()==original&&count()==3);
+    assert(q.exec("SELECT Note FROM DeleteRows WHERE ID=2")&&q.next()&&q.value(0).toString()=="changed");q.finish();
+    assert(q.exec("UPDATE DeleteRows SET Note='second' WHERE ID=2"));q.finish();
+    selectFirstTwo();
+    bool seen=false;int dialogs=0;QMessageBox::StandardButton answer=QMessageBox::No;
+    QTimer responder;QObject::connect(&responder,&QTimer::timeout,&preview,[&]{
+        if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            assert(box->objectName()=="access-delete-confirm");++dialogs;seen=true;box->button(answer)->click();
+        }
+    });responder.start(1);
+    error=0;try{commands->member("RunCommand",{VbaValue::numeric(223)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+    assert(seen&&dialogs==1&&ids()==original&&error==2501);
+    selectFirstTwo();answer=QMessageBox::Yes;
+    grid->setFocus();QTest::keyClick(grid,Qt::Key_Minus,Qt::ControlModifier);QApplication::processEvents();
+    const QVector<int> remaining{3};
+    assert(dialogs==2&&ids()==remaining&&count()==1&&root->item("ID").asNumber()==3&&!preview.hasUnsavedChanges());
+    // Existing SetWarnings control suppresses the confirmation for a
+    // valid subsequent batch, with no additional product-side dialog.
+    assert(q.exec("INSERT INTO DeleteRows VALUES(4,'four'),(5,'five')"));q.finish();
+    const QVector<int> newIds{3,4,5};
+    const auto selectLastTwo=[&]{root->member("Requery",{});QApplication::processEvents();
+        grid->setFocus();select(1);QTest::keyClick(grid,Qt::Key_Down,Qt::ShiftModifier);
+        assert(root->member("SelHeight",{}).asNumber()==2);};
+    setNativeWarningsEnabled(false);
+    // A cascade or SQL trigger is a separate side-effect/confirmation
+    // path; do not silently delete related records or change other rows.
+    assert(q.exec("CREATE TABLE CascadeRefs(Parent INTEGER REFERENCES DeleteRows(ID) ON DELETE CASCADE)"));
+    assert(q.exec("INSERT INTO CascadeRefs VALUES(4)"));q.finish();
+    selectLastTwo();error=0;try{commands->member("RunCommand",{VbaValue::numeric(223)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+    assert(error==3251&&ids()==newIds&&q.exec("SELECT Parent FROM CascadeRefs")&&q.next()&&q.value(0).toInt()==4);q.finish();
+    assert(q.exec("DROP TABLE CascadeRefs"));
+    assert(q.exec("CREATE TRIGGER DeleteSideEffect AFTER DELETE ON DeleteRows BEGIN UPDATE DeleteRows SET Note='oops' WHERE ID=3; END"));q.finish();
+    selectLastTwo();error=0;try{commands->member("RunCommand",{VbaValue::numeric(223)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+    assert(error==3251&&ids()==newIds&&q.exec("SELECT Note FROM DeleteRows WHERE ID=3")&&q.next()&&q.value(0).toString()=="third");q.finish();
+    assert(q.exec("DROP TRIGGER DeleteSideEffect"));q.finish();
+    selectLastTwo();QTest::keyClick(grid,Qt::Key_Delete);QApplication::processEvents();
+    assert(dialogs==2&&ids()==remaining&&count()==1&&!preview.hasUnsavedChanges());
+    responder.stop();assert(preview.close());setNativeWarningsEnabled(previousWarnings);
+}
+
 void testNativeDateFormDatasheet() {
     using namespace linaccess;
     const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
@@ -2747,6 +2840,7 @@ void testFormObjects() {
     testNativeEditableFormDatasheet();
     testNativeAddableFormDatasheet();
     testNativeDeletableFormDatasheet();
+    testNativeMultipleDeleteFormDatasheet();
     testNativeDateFormDatasheet();
     testNativePartialQueryDatasheet();
     testNativeNumericFormDatasheet();

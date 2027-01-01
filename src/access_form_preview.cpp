@@ -41,6 +41,7 @@
 #include <QStyle>
 #include <QStyleOptionComboBox>
 #include "access_form_preview.hpp"
+#include "native_form_multi_delete_scope.hpp"
 #include "native_document_parameter_prompt.hpp"
 #include "access_form_objects.hpp"
 #include "native_access_cursor.hpp"
@@ -5099,7 +5100,7 @@ void AccessFormPreview::syncFormDatasheetSelection() {
         grid->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
         const auto tail=grid->property("la_form_record_tail");
         const bool all=grid->property("la_form_record_all").toBool();
-        if((all||tail.isValid())&&!property("la_form_datasheet_editable").toBool()&&
+        if((all||tail.isValid())&&(!property("la_form_datasheet_editable").toBool()||property("la_form_multi_delete_capable").toBool())&&
             (all||(tail.toInt()>=0&&tail.toInt()<recordRows_.size()))) {
             const int first=all?0:qMin(row,tail.toInt()),last=all?int(recordRows_.size())-1:qMax(row,tail.toInt());
             grid->selectionModel()->select(QItemSelection(grid->model()->index(first,0),grid->model()->index(last,grid->model()->columnCount()-1)),QItemSelectionModel::ClearAndSelect);
@@ -5137,7 +5138,7 @@ void AccessFormPreview::refreshFormDatasheet() {
         cancelRowGesture();
         grid->setProperty("la_form_header_serial",grid->property("la_form_header_serial").toULongLong()+1);grid->setProperty("la_form_pending_gesture",QVariant{});grid->horizontalHeader()->viewport()->setProperty("la_form_header_gesture",QVariant{});
         grid->horizontalHeader()->setSectionsMovable(false);grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-        setProperty("la_form_datasheet_active",false);setProperty("la_form_datasheet_editable",false);positionFormDatasheetLookupEditor();grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->hide();model->replace({},{});
+        setProperty("la_form_datasheet_active",false);setProperty("la_form_datasheet_editable",false);setProperty("la_form_multi_delete_capable",false);positionFormDatasheetLookupEditor();grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->hide();model->replace({},{});
         if(scroll)scroll->show();updateRecordMarker();
     };
     // Existing form edit policy remains mutable. Never conceal a pending
@@ -5216,6 +5217,10 @@ void AccessFormPreview::refreshFormDatasheet() {
     model->setDraft(draftRow,draft,rawFields);
     grid->setEditTriggers(editableTable?QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed:QAbstractItemView::NoEditTriggers);
     setProperty("la_form_datasheet_editable",editableTable);
+    setProperty("la_form_multi_delete_capable",editableTable&&directTable_&&layout_.allowEdits&&layout_.allowDeletions&&
+        !layout_.nativeQueryUpdateOnly&&!layout_.nativeQueryFullWrites&&!layout_.dataEntry&&!linkedSubform_&&!filterOn_&&!orderByOn_&&!dataTruncated_&&
+        layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0&&
+        !recordIdentity_.isEmpty()&&linaccess::nativeFormMultiDeleteEventFree(layout_));
     if(changed) {
         grid->setProperty("la_form_record_tail",QVariant{});
         grid->setProperty("la_form_record_all",QVariant{});
@@ -10093,8 +10098,9 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     key->accept();return true;
                 }
                 if(recordSelected_&&modifiers==Qt::ShiftModifier&&(key->key()==Qt::Key_Up||key->key()==Qt::Key_Down)&&
-                    !formDatasheetHasTransientEditor(*grid)&&!property("la_form_datasheet_editable").toBool()&&
-                    (!directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions))&&
+                    !formDatasheetHasTransientEditor(*grid)&&
+                    ((!property("la_form_datasheet_editable").toBool()&&(!directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions)))||
+                     (property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_)))&&
                     !dirty_&&!dataTruncated_&&currentRecordIndex_>0&&currentRecordIndex_<=recordRows_.size()) {
                     // Anchor the actual current record. The selected endpoint
                     // is view state, not record navigation or a dirty buffer.

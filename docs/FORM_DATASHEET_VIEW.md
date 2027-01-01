@@ -312,8 +312,28 @@ an existing read-only form does not enable edits or deletion. The test
 covers selection, existing typed record copy, FK refusal, cancel/accept,
 both policy refusals, ordinary cells and the new-record row not becoming
 record selections, blocked dirty navigation and the empty result.
-Multi-record selection, arbitrary event/focus and editor shortcut parity,
-and imported writable query forms remain outside this bounded lane.
+Read-only form datasheets now support adjacent full-record keyboard ranges
+and complete Select All on the proved rowset (including the original
+59,960-row Kassa journal). The bounded event-free direct table lane
+also supports adjacent persisted-record ranges. Shift+Space marks a
+record, Shift+Up/Down extends or reduces the range, and Ctrl+C copies
+visible fields and headings as external text. The new-record slot is
+excluded. The actual selection is reflected in SelTop/SelHeight/SelWidth.
+The editable range Delete/RunCommand uses one transaction with exact
+observed physical values and identity per selected row. A conflict or
+foreign-key restriction on a later selected row rolls back earlier deletes.
+The existing native record warning is shown once for a valid group when
+warnings are enabled; refusing it restores all rows. With warnings disabled
+no extra dialog is added. A successful group deletion leaves the following
+record as current. This path is limited to 1,000 records, complete ordinary
+direct tables with no form/control callbacks, filters, linked or projected
+query sources, SQL triggers or cascading referential delete actions.
+The original eventful and linked paths retain their existing single-record
+semantics. Access 2003 documents separate per-record Delete callbacks and
+a BeforeDelConfirm after all selected records
+([Access 2003 BeforeDelConfirm](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211249(v=office.11)));
+the complete multi-record event order, exact Windows confirmation
+behavior and imported writable query forms remain outside this lane.
 
 ## Date/Time cells in the same record buffer
 

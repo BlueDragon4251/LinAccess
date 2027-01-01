@@ -1,4 +1,5 @@
 #include "access_form_preview.hpp"
+#include "native_form_multi_delete_scope.hpp"
 #include "dao_database.hpp"
 #include "native_observed_record.hpp"
 #include "vba_qt_value.hpp"
@@ -122,6 +123,130 @@ void AccessFormPreview::deleteCurrentRecord() {
     using linaccess::VbaRuntimeError; using linaccess::VbaValue;
     if (recordCommandRunning_ || layout_.kind!=linaccess::AccessDocumentKind::Form || !layout_.allowDeletions || !layout_.allowEdits || !directTable_ || !dataSourceAvailable_ || currentRecordIndex_<1 || currentRecordIndex_>rowIds_.size())
         throw VbaRuntimeError(2046,"Record deletion unavailable");
+    if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);grid&&
+        (grid->property("la_form_record_tail").isValid()||grid->property("la_form_record_all").toBool())) {
+        // Do not turn a selected range into a single-record deletion.
+        // Access 2003's per-record event sequence is a separate path;
+        // support only the proven ordinary direct-table event-free case.
+        auto* model=grid->model();auto* selection=grid->selectionModel();
+        const int anchor=currentRecordIndex_-1,tail=grid->property("la_form_record_tail").toInt();
+        const bool all=grid->property("la_form_record_all").toBool();
+        const int first=all?0:qMin(anchor,tail),last=all?int(recordRows_.size())-1:qMax(anchor,tail);
+        if(!recordSelected_||!property("la_form_multi_delete_capable").toBool()||
+            !property("la_form_datasheet_active").toBool()||!grid->isVisible()||
+            dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
+            dataTruncated_||layout_.nativeQueryUpdateOnly||layout_.nativeQueryFullWrites||linkedSubform_||layout_.dataEntry||
+            filterOn_||orderByOn_||formRecordsetEditor_||!linaccess::nativeFormMultiDeleteEventFree(layout_)||
+            layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)!=0||
+            recordIdentity_.isEmpty()||!model||!selection||rowIds_.size()!=recordRows_.size()||
+            first<0||last>=recordRows_.size()||last>=model->rowCount()||model->columnCount()<1||last-first+1<2)
+            throw VbaRuntimeError(3251,"Multiple-record deletion source unavailable");
+        if(last-first+1>1000||qint64(last-first+1)*model->columnCount()>1000000)
+            throw VbaRuntimeError(3035,"Multiple-record deletion exceeds supported bounds");
+        if(selection->selectedIndexes().size()!=qint64(last-first+1)*model->columnCount())
+            throw VbaRuntimeError(3251,"Multiple-record selection is not complete");
+        for(int row=first;row<=last;++row)for(int col=0;col<model->columnCount();++col)
+            if(!selection->isSelected(model->index(row,col))||grid->isRowHidden(row))
+                throw VbaRuntimeError(3251,"Multiple-record selection is not complete");
+        QScopedValueRollback<bool> running(recordCommandRunning_,true);
+        const auto oldId=rowIds_[anchor];const auto oldTable=physicalFormTable_,oldIdentity=recordIdentity_;
+        const auto snapshot=recordsetSnapshot_;
+        const auto fields=dataColumns_;QStringList physicalFields;
+        for(const auto& field:fields)physicalFields.append(identifier(physicalFormField(field)));
+        QVector<QVariant> ids;QVector<QVariantList> observedRows;
+        for(int row=first;row<=last;++row) {
+            const auto key=rowIds_.at(row);
+            if(key.isNull()||ids.contains(key)||recordRows_.at(row).size()!=fields.size())
+                throw VbaRuntimeError(3251,"Multiple-record identity unavailable");
+            ids.append(key);observedRows.append(recordRows_.at(row));
+        }
+        checkPhysicalRecordSource();
+        QSqlQuery sql(db_);
+        if(!sql.exec("PRAGMA main.schema_version")||!sql.next()||sql.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)
+            throw VbaRuntimeError(3420,"Multiple-record source schema changed");
+        sql.finish();
+        // Access 2003 may warn about related records when a cascade is
+        // configured. Do not reuse the simpler warning for unproved
+        // cascading or SQL-trigger side effects in this bounded path.
+        if(!sql.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=? COLLATE NOCASE UNION ALL "
+                        "SELECT 1 FROM temp.sqlite_schema WHERE type='trigger' AND tbl_name=? COLLATE NOCASE LIMIT 1"))
+            throw VbaRuntimeError(3146,"Multiple-record trigger proof unavailable");
+        sql.addBindValue(oldTable);sql.addBindValue(oldTable);
+        if(!sql.exec())throw VbaRuntimeError(3146,"Multiple-record trigger proof unavailable");
+        if(sql.next())throw VbaRuntimeError(3251,"Triggered multiple-record deletion is unsupported");
+        sql.finish();
+        if(!sql.prepare("SELECT 1 FROM main.sqlite_schema AS s, pragma_foreign_key_list(s.name,'main') AS f "
+                        "WHERE s.type='table' AND f.[table]=? COLLATE NOCASE AND f.on_delete NOT IN ('NO ACTION','RESTRICT') LIMIT 1"))
+            throw VbaRuntimeError(3146,"Multiple-record relationship proof unavailable");
+        sql.addBindValue(oldTable);
+        if(!sql.exec())throw VbaRuntimeError(3146,"Multiple-record relationship proof unavailable");
+        if(sql.next())throw VbaRuntimeError(3251,"Cascading multiple-record deletion is unsupported");
+        sql.finish();
+        static unsigned long long batchSequence=0;
+        const auto savepoint="linaccess_delete_group_"+QString::number(++batchSequence);
+        if(!sql.exec("SAVEPOINT "+savepoint))throw VbaRuntimeError(3146,"Multiple-record deletion transaction unavailable");
+        bool released=false,displayed=false;
+        const auto restore=[&] {
+            loadRecords();const int index=rowIds_.indexOf(oldId)+1;
+            const QSignalBlocker blocked(recordSelector_);
+            recordSelector_->setCurrentIndex(index);currentRecordIndex_=index;loadRecord();recordsetSnapshot_=snapshot;
+        };
+        const auto rollback=qScopeGuard([&]{
+            if(released)return;
+            QSqlQuery undo(db_);(void)undo.exec("ROLLBACK TO "+savepoint);(void)undo.exec("RELEASE "+savepoint);
+            if(displayed)restore();
+        });
+        for(int row=0;row<ids.size();++row) {
+            QVariantList values;
+            const auto criteria=identifier(oldIdentity)+"=?"+linaccess::observedRecordPredicate(physicalFields,observedRows.at(row),values);
+            if(!sql.prepare("DELETE FROM main."+identifier(oldTable)+" WHERE "+criteria))
+                throw VbaRuntimeError(3146,"Multiple-record deletion preparation failed");
+            sql.addBindValue(ids.at(row));for(const auto& value:values)sql.addBindValue(value);
+            {
+                linaccess::SqliteExecutionBudget budget(db_);
+                if(!sql.exec()) {
+                    const auto message=sql.lastError().text().toCaseFolded();
+                    throw VbaRuntimeError(message.contains("foreign key")?3200:message.contains("interrupted")?3035:3146,"Multiple-record deletion failed");
+                }
+            }
+            if(sql.numRowsAffected()!=1) {
+                sql.finish();QSqlQuery current(db_);
+                if(!current.prepare("SELECT 1 FROM main."+identifier(oldTable)+" WHERE "+identifier(oldIdentity)+"=?"))
+                    throw VbaRuntimeError(3146,"Delete conflict check failed");
+                current.addBindValue(ids.at(row));
+                if(!current.exec())throw VbaRuntimeError(3146,"Delete conflict check failed");
+                if(current.next())throw VbaRuntimeError(3197,"Record changed before deletion; Requery required");
+                if(current.lastError().isValid())throw VbaRuntimeError(3146,"Delete conflict check failed");
+                throw VbaRuntimeError(3021,"Record no longer available");
+            }
+            sql.finish();
+        }
+        displayed=true;loadRecords();
+        if(!dataSourceAvailable_||physicalFormTable_!=oldTable||recordIdentity_!=oldIdentity)
+            throw VbaRuntimeError(3420,"Multiple-record source could not reload");
+        {
+            const QSignalBlocker blocked(recordSelector_);
+            const int index=qMin(first+1,int(recordRows_.size()));
+            recordSelector_->setCurrentIndex(index);currentRecordIndex_=index;loadRecord();
+        }
+        // The existing single-record path likewise uses a native warning
+        // after staging and a savepoint rollback for a declined deletion.
+        if(linaccess::nativeWarningsEnabled()) {
+            QMessageBox confirmation(QMessageBox::Question,"LinAccess",QString("%1 Datensätze löschen?").arg(ids.size()),QMessageBox::Yes|QMessageBox::No,this);
+            confirmation.setObjectName("access-delete-confirm");confirmation.setTextFormat(Qt::PlainText);confirmation.setDefaultButton(QMessageBox::No);
+            if(confirmation.exec()!=QMessageBox::Yes) {
+                if(!sql.exec("ROLLBACK TO "+savepoint)||!sql.exec("RELEASE "+savepoint))
+                    throw VbaRuntimeError(3146,"Multiple-record deletion rollback failed");
+                released=true;restore();throw VbaRuntimeError(2501,"Record deletion cancelled");
+            }
+        }
+        checkPhysicalRecordSource();
+        if(!sql.exec("RELEASE "+savepoint))throw VbaRuntimeError(3146,"Multiple-record deletion commit failed");
+        released=true;
+        for(const auto& key:ids)dataEntryRows_.remove(key.toLongLong());
+        if(snapshot&&!dataTruncated_){linaccess::refreshDaoSnapshot(snapshot,dataColumns_,dataTypes_,recordRows_,rowIds_);recordsetSnapshot_=snapshot;}
+        return;
+    }
     for(const auto* property:{"ondelete","beforedelconfirm","afterdelconfirm"}) {
         const auto binding=layout_.events.value(property).trimmed();
         if(!binding.isEmpty() && binding.compare("[Event Procedure]",Qt::CaseInsensitive)!=0)

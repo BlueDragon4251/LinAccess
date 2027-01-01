@@ -46,15 +46,16 @@ void AccessFormPreview::copyCurrentRecord() {
     if (layout_.kind!=linaccess::AccessDocumentKind::Form || !dataSourceAvailable_ || currentRecordIndex_<1 || currentRecordIndex_>recordRows_.size())
         throw VbaRuntimeError(2046,"Record copy unavailable");
     if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);grid&&(grid->property("la_form_record_tail").isValid()||grid->property("la_form_record_all").toBool())) {
-        // The supported multiple-record selection is read-only. Copy the
-        // visible values with their field names, never hidden physical
+        // Copy the supported multiple-record selection as visible values
+        // with their field names, never hidden physical
         // fields or a misleading single-record typed clipboard block.
         const int anchor=currentRecordIndex_-1,tail=grid->property("la_form_record_tail").toInt();
         const bool all=grid->property("la_form_record_all").toBool();
         const int first=all?0:qMin(anchor,tail),last=all?int(recordRows_.size())-1:qMax(anchor,tail);
         auto* model=grid->model();auto* selection=grid->selectionModel();
-        if(!property("la_form_datasheet_active").toBool()||property("la_form_datasheet_editable").toBool()||
-            (directTable_&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions))||
+        if(!property("la_form_datasheet_active").toBool()||
+            ((property("la_form_datasheet_editable").toBool()||(directTable_&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)))&&
+             !property("la_form_multi_delete_capable").toBool())||
             dirty_||!model||!selection||first<0||last>=recordRows_.size()||last>=model->rowCount()||
             qint64(last-first+1)*model->columnCount()>1000000)
             throw VbaRuntimeError(3251,"Unproven multiple-record clipboard selection");
