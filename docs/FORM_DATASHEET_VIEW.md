@@ -389,6 +389,22 @@ a BeforeDelConfirm after all selected records
 the complete multi-record event order, exact Windows confirmation
 behavior and imported writable query forms remain outside this lane.
 
+## Paste into a selected plain-text field
+
+Ctrl+V in navigation mode on a supported editable stored TextBox cell
+accepts plain single-line clipboard text through the existing cell edit
+and control validation pipeline. The physical record remains unchanged
+until the ordinary save/navigation action, and Escape can undo the draft.
+A locked field, a tab-separated block or a typed record/grid clipboard is
+not interpreted as a single text field. The normal active cell editor
+continues to handle its own paste. Native tests verify draft, undo,
+navigation save, locked-field refusal, block refusal and editor paste.
+An eventful imported control still uses its existing normal Form View
+fallback; its actual Dirty/Change/BeforeUpdate/AfterUpdate route was
+regression-tested. Multi-cell paste, numeric/date navigation paste and
+eventful native grid presentation remain separate. See
+[Access 2003 copy data](https://documentation.help/MS-Office-Access-2003/acdecCopyMoveDataS.htm).
+
 ## Date/Time cells in the same record buffer
 
 The bounded editable-table lane admits a declared Date/Time field with

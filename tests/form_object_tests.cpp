@@ -1475,6 +1475,34 @@ End
         auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
         editor->selectAll();QTest::keyClicks(editor,text);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
     };
+
+    grid->setCurrentIndex(model->index(0,1));grid->setFocus();QApplication::processEvents();
+    QApplication::clipboard()->setText("pasted");
+    QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&physical(1).toString()=="first"&&model->data(model->index(0,1)).toString()=="pasted");
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&physical(1).toString()=="first"&&model->data(model->index(0,1)).toString()=="first");
+    grid->setCurrentIndex(model->index(0,2));grid->setFocus();QApplication::processEvents();
+    QApplication::clipboard()->setText("blocked");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&root->item("LockedText").asText()=="locked1"&&physical(1).toString()=="first");
+    grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();grid->setFocus();
+    QApplication::clipboard()->setText("one\ttwo");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);
+    assert(!preview.hasUnsavedChanges()&&physical(1).toString()=="first");
+    auto* block=new QMimeData;block->setText("unrelated");block->setData(nativeGridMime,"{}");QApplication::clipboard()->setMimeData(block);
+    QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);
+    assert(!preview.hasUnsavedChanges()&&physical(1).toString()=="first");
+    QApplication::clipboard()->setText("saved");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);
+    assert(preview.hasUnsavedChanges()&&physical(1).toString()=="first");
+    grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&physical(1).toString()=="saved"&&root->member("CurrentRecord",{}).asNumber()==2);
+    edit(0,"first");grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&physical(1).toString()=="first");
+    grid->setCurrentIndex(model->index(0,1));grid->setFocus();QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+    auto* pasteEditor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(pasteEditor&&grid->isAncestorOf(pasteEditor));
+    pasteEditor->selectAll();QApplication::clipboard()->setText("editor");QTest::keyClick(pasteEditor,Qt::Key_V,Qt::ControlModifier);
+    QTest::keyClick(pasteEditor,Qt::Key_Return);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&physical(1).toString()=="first"&&model->data(model->index(0,1)).toString()=="editor");
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges());
     edit(0,"draft");assert(preview.hasUnsavedChanges()&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
     assert(root->item("Note").asText()=="draft"&&model->data(model->index(0,1)).toString()=="draft"&&physical(1).toString()=="first");
     assert(root->member("Dirty",{}).truthy()&&root->objectMember("Note",{}).object->member("OldValue",{}).asText()=="first");
@@ -1497,6 +1525,58 @@ End
     root->assign("AllowEdits",VbaValue::logical(false));assert(grid->isVisible()&&!(model->flags(model->index(2,1))&Qt::ItemIsEditable));
     root->assign("AllowEdits",VbaValue::logical(true));assert(grid->isVisible()&&(model->flags(model->index(2,1))&Qt::ItemIsEditable));
     assert(!preview.hasUnsavedChanges()&&preview.close());
+}
+
+
+void testNativePasteEventfulFormDatasheet() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-paste-eventful-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE PasteEvents(ID INTEGER PRIMARY KEY, Note TEXT)"));assert(q.exec("INSERT INTO PasteEvents VALUES(1,'first'),(2,'second')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="PasteEvents"
+AllowAdditions =NotDefault
+AllowDeletions =NotDefault
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+OnDirty ="[Event Procedure]"
+OnChange ="[Event Procedure]"
+BeforeUpdate ="[Event Procedure]"
+AfterUpdate ="[Event Procedure]"
+ColumnOrder =1
+ColumnWidth =1800
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Note_Dirty(Cancel As Integer)
+Me.Tag=Me.Tag & "D"
+End Sub
+Sub Note_Change()
+Me.Tag=Me.Tag & "C"
+End Sub
+Sub Note_BeforeUpdate(Cancel As Integer)
+Me.Tag=Me.Tag & "B"
+End Sub
+Sub Note_AfterUpdate()
+Me.Tag=Me.Tag & "A"
+End Sub
+)VBA";
+    AccessFormPreview preview("Paste events",source,code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    // Bound control callbacks still use the established normal Form
+    // View rather than claiming unsupported eventful grid presentation.
+    auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");
+    auto* note=preview.findChild<QLineEdit*>("access-control-Note");
+    assert((!grid||grid->isHidden())&&note&&note->isVisible()&&root->member("CurrentView",{}).asNumber()==1);
+    note->setFocus();note->selectAll();QApplication::processEvents();
+    QApplication::clipboard()->setText("pasted");QTest::keyClick(note,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DC"&&note->text()=="pasted");
+    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="first");q.finish();
+    QTest::keyClick(note,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DCBA");
+    assert(q.exec("SELECT Note FROM PasteEvents WHERE ID=1")&&q.next()&&q.value(0).toString()=="pasted");q.finish();assert(preview.close());
 }
 
 void testNativeAddableFormDatasheet() {
@@ -2969,6 +3049,7 @@ void testFormObjects() {
     testNativeReadOnlyFormDatasheet();
     testNativeReadOnlyComputedDatasheet();
     testNativeEditableFormDatasheet();
+    testNativePasteEventfulFormDatasheet();
     testNativeAddableFormDatasheet();
     testNativeDeletableFormDatasheet();
     testNativeMultipleDeleteFormDatasheet();

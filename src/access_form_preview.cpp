@@ -42,6 +42,9 @@
 #include <QStyleOptionComboBox>
 #include "access_form_preview.hpp"
 #include "native_form_multi_delete_scope.hpp"
+#include "native_grid_mime.hpp"
+#include <QClipboard>
+#include <QMimeData>
 #include "native_document_parameter_prompt.hpp"
 #include "access_form_objects.hpp"
 #include "native_access_cursor.hpp"
@@ -10175,6 +10178,27 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             if(watched==grid&&event->type()==QEvent::KeyPress) {
                 auto* key=static_cast<QKeyEvent*>(event);
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+                // In navigation mode a single selected TextBox field can
+                // receive plain clipboard text through the existing edit
+                // buffer, not a second SQL writer or immediate record save.
+                if(key->key()==Qt::Key_V&&modifiers==Qt::ControlModifier&&
+                    !recordSelected_&&!grid->property("la_form_column_anchor").isValid()&&
+                    !grid->property("la_form_extend_selection").isValid()&&!formDatasheetHasTransientEditor(*grid)) {
+                    const auto* mime=QApplication::clipboard()->mimeData();
+                    auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());const auto cell=grid->currentIndex();
+                    if(mime&&mime->hasText()&&!mime->hasFormat(linaccess::nativeGridMime)&&!mime->hasFormat(linaccess::nativeRecordMime)&&
+                        model&&cell.isValid()&&currentRecordIndex_>0&&cell.row()+1==currentRecordIndex_&&
+                        (model->flags(cell)&Qt::ItemIsEditable)&&model->plainTextColumn(cell)) {
+                        const auto text=mime->text();
+                        if(text.isValidUtf16()&&!text.contains(QChar::Null)&&!text.contains('\t')&&!text.contains('\r')&&!text.contains('\n')) {
+                            ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                            const QPointer<AccessFormPreview> guarded=this;
+                            if(!model->setData(cell,text,Qt::EditRole)&&guarded&&!closed_&&status_)
+                                status_->setText("Feld konnte nicht eingefügt werden.");
+                        }
+                    }
+                    key->accept();return true;
+                }
                 // Access 2003 column selection in navigation mode.
                 // Keep it independent of record selection/deletion and
                 // the active record in this complete read-only lane.
