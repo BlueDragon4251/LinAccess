@@ -43,6 +43,7 @@
 #include "access_form_preview.hpp"
 #include "native_form_multi_delete_scope.hpp"
 #include "native_grid_mime.hpp"
+#include "csv.hpp"
 #include <QClipboard>
 #include <QMimeData>
 #include "native_document_parameter_prompt.hpp"
@@ -10452,6 +10453,77 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             if(watched==grid&&event->type()==QEvent::KeyPress) {
                 auto* key=static_cast<QKeyEvent*>(event);
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+                // A proved, explicitly selected single-record rectangle
+                // can receive matching plain TSV through the same checked
+                // form field buffer. No separate SQL writer or save.
+                const auto pasteRect=grid->property("la_form_extend_selection").toMap();
+                if(key->key()==Qt::Key_V&&modifiers==Qt::ControlModifier&&pasteRect.value("selected").toBool()&&
+                    !formDatasheetHasTransientEditor(*grid)) {
+                    const auto refuse=[&]{if(status_)status_->setText("Feldbereich konnte nicht eingefügt werden.");};
+                    const auto* mime=QApplication::clipboard()->mimeData();
+                    auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());
+                    const bool programmatic=pasteRect.value("programmatic").toBool();
+                    const int top=programmatic?pasteRect.value("rectTop").toInt():qMin(pasteRect.value("row").toInt(),pasteRect.value("endRow").toInt());
+                    const int left=programmatic?pasteRect.value("rectLeft").toInt():qMin(pasteRect.value("column").toInt(),pasteRect.value("endColumn").toInt());
+                    const int height=programmatic?pasteRect.value("rectHeight").toInt():qAbs(pasteRect.value("row").toInt()-pasteRect.value("endRow").toInt())+1;
+                    const int width=programmatic?pasteRect.value("rectWidth").toInt():qAbs(pasteRect.value("column").toInt()-pasteRect.value("endColumn").toInt())+1;
+                    if(!model||!mime||!mime->hasText()||mime->hasFormat(linaccess::nativeGridMime)||mime->hasFormat(linaccess::nativeRecordMime)||
+                       !property("la_form_column_range_capable").toBool()||!linaccess::nativeFormColumnRangeEventFree(layout_)||
+                       !canChangeFormDatasheetPresentation()||recordSelected_||grid->property("la_form_column_anchor").isValid()||
+                       dataTruncated_||top<0||top>=recordRows_.size()||top+1!=currentRecordIndex_||height!=1||left<0||width<1||width>255||
+                       grid->selectionModel()->selectedIndexes().size()!=width) {
+                        refuse();key->accept();return true;
+                    }
+                    const auto text=mime->text();
+                    QStringList incoming,fields;QSet<int> physicalFields;QVector<int> visible;
+                    bool valid=text.size()<=4*1024*1024&&text.isValidUtf16()&&!text.contains(QChar::Null);
+                    if(valid)try {
+                        const auto utf8=text.toUtf8();const auto rows=linaccess::parseTsvDetailed(std::string_view(utf8.constData(),utf8.size()));
+                        valid=rows.size()==1&&rows.front().size()==static_cast<std::size_t>(width);
+                        if(valid)for(const auto& part:rows.front()) {
+                            const auto cell=QString::fromUtf8(part.value.data(),part.value.size());
+                            // A plain nonempty field is unambiguous in this
+                            // lane. Empty/Null and multiline transport are
+                            // separate typed clipboard requirements.
+                            if(cell.isEmpty()||cell.contains(QChar::Null)||cell.contains('\r')||cell.contains('\n')||cell.contains('\t')) {valid=false;break;}
+                            incoming.append(cell);
+                        }
+                    }catch(const std::exception&){valid=false;}
+                    for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
+                        const int logical=grid->horizontalHeader()->logicalIndex(visual);if(!grid->isColumnHidden(logical))visible.append(logical);
+                    }
+                    if(left+width>visible.size())valid=false;
+                    if(valid)for(int col=left;col<left+width;++col) {
+                        const auto index=model->index(top,visible[col]);const auto name=model->columnNames().value(visible[col]);
+                        if(!grid->selectionModel()->isSelected(index)||!(model->flags(index)&Qt::ItemIsEditable)||!model->navigationPasteColumn(index)) {valid=false;break;}
+                        int field=-1;
+                        for(const auto& control:layout_.controls)if(control.name==name) {
+                            if(field>=0||control.type!="TextBox"){valid=false;break;}
+                            field=columnIndex(control.controlSource,dataColumns_);
+                        }
+                        if(!valid||field<0||physicalFields.contains(field)){valid=false;break;}
+                        physicalFields.insert(field);fields.append(name);
+                    }
+                    const auto identity=rowIds_.value(top);
+                    if(!valid||identity.isNull()||fields.size()!=width||incoming.size()!=width){refuse();key->accept();return true;}
+                    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                    const QPointer<AccessFormPreview> guarded=this;const QPointer<QTableView> sheet=grid;const QPointer<FormDatasheetModel> guardedModel=model;
+                    const auto sameRecord=[&]{
+                        return guarded&&sheet&&guardedModel&&sheet->model()==guardedModel&&!closed_&&!openCancelled_&&
+                            currentRecordIndex_==top+1&&rowIds_.value(top)==identity&&property("la_form_column_range_capable").toBool();
+                    };
+                    clearRecordSelection();
+                    for(int i=0;i<fields.size();++i) {
+                        if(!sameRecord()){valid=false;break;}
+                        const auto index=guardedModel->index(top,guardedModel->columnNames().indexOf(fields[i]));
+                        if(!index.isValid()||!(guardedModel->flags(index)&Qt::ItemIsEditable)||!guardedModel->navigationPasteColumn(index)||
+                           !guardedModel->setData(index,incoming[i],Qt::EditRole)){valid=false;break;}
+                    }
+                    if(!valid&&sameRecord()) {
+                        (void)undoFormEdit();if(guarded&&!closed_)refuse();
+                    }
+                    key->accept();return true;
+                }
                 // In navigation mode a single selected TextBox field can
                 // receive plain clipboard text through the existing edit
                 // buffer, not a second SQL writer or immediate record save.

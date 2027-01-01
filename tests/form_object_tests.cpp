@@ -1854,6 +1854,80 @@ End
 }
 
 
+void testNativeSingleRecordRectanglePaste() {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-single-record-rectangle-paste");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE PasteRows(ID INTEGER PRIMARY KEY AUTOINCREMENT,Note TEXT,Stamp DATETIME,Amount CURRENCY_TICKS,LockedText TEXT)"));
+    assert(q.exec("INSERT INTO PasteRows(Note,Stamp,Amount,LockedText) VALUES('first','2026-12-31 13:15:00',10000,'locked'),('second','2027-01-02 07:30:05',25000,'other')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="PasteRows"
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =1
+ColumnWidth =1500
+End
+Begin TextBox
+Name ="Stamp"
+ControlSource ="Stamp"
+Format ="General Date"
+ColumnOrder =2
+ColumnWidth =2400
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+ColumnOrder =3
+ColumnWidth =1200
+End
+Begin TextBox
+Name ="LockedText"
+ControlSource ="LockedText"
+Locked =NotDefault
+ColumnOrder =4
+ColumnWidth =1500
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Paste current record rectangle",source,{},db);preview.resize(900,600);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->columnCount()==4);
+    const auto physical=[&]{
+        QVector<QVariantList> rows;assert(q.exec("SELECT Note,Stamp,Amount,LockedText FROM PasteRows ORDER BY ID"));
+        while(q.next())rows.append(QVariantList{q.value(0),q.value(1),q.value(2),q.value(3)});q.finish();return rows;
+    };
+    const auto baseline=physical();assert(baseline.size()==2);
+    const auto select=[&](int width) {
+        grid->setCurrentIndex(grid->model()->index(0,0));grid->setFocus();QApplication::processEvents();
+        QTest::keyClick(grid,Qt::Key_F8);
+        for(int i=1;i<width;++i)QTest::keyClick(grid,Qt::Key_Right);
+        assert(root->member("SelTop",{}).asNumber()==1&&root->member("SelHeight",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==width);
+    };
+    const auto paste=[&](const QString& text){QApplication::clipboard()->setText(text);QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();};
+    select(2);root->assign("SelWidth",VbaValue::integer(1));assert(root->member("SelWidth",{}).asNumber()==1);
+    paste("single draft");assert(preview.hasUnsavedChanges()&&root->item("Note").asText()=="single draft"&&physical()==baseline);
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical()==baseline);
+    select(3);paste("new note\t30.12.2026 14:25:36\t7,5");
+    assert(preview.hasUnsavedChanges()&&root->item("Note").asText()=="new note"&&root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Amount").kind==VbaValue::Kind::Currency&&root->item("Amount").currencyUnits==75000&&physical()==baseline);
+    QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    const auto changed=physical();assert(!preview.hasUnsavedChanges()&&changed.size()==2&&changed[0][0].toString()=="new note"&&changed[0][1].toString()=="2026-12-30 14:25:36"&&changed[0][2].toLongLong()==75000&&changed[0][3]==baseline[0][3]&&changed[1]==baseline[1]);
+    select(3);paste("must undo\t31.02.2027\t9,5");assert(!preview.hasUnsavedChanges()&&root->item("Note").asText()=="new note"&&physical()==changed);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    select(4);paste("no\t30.12.2026 14:25:36\t8,5\tchange locked");assert(!preview.hasUnsavedChanges()&&physical()==changed);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    select(3);paste("too few\t7,5");assert(!preview.hasUnsavedChanges()&&physical()==changed);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    select(3);paste("must not change\t\t7,5");assert(!preview.hasUnsavedChanges()&&physical()==changed);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    select(3);paste("first\t31.12.2026 13:15:00\t1,0");
+    assert(preview.hasUnsavedChanges()&&physical()==changed);
+    QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical()==baseline);
+    assert(preview.close());QLocale::setDefault(previousLocale);
+}
+
 void testNativeMultiColumnHeaderMove() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-multi-column-header-move");db.setDatabaseName(":memory:");assert(db.open());
@@ -3312,6 +3386,7 @@ void testFormObjects() {
     testNativeMultipleDeleteFormDatasheet();
     testNativeTypedFormRangeClipboard();
     testNativeMultiColumnHeaderMove();
+    testNativeSingleRecordRectanglePaste();
     testNativeDateFormDatasheet();
     testNativePartialQueryDatasheet();
     testNativeNumericFormDatasheet();

@@ -390,7 +390,7 @@ record. Release preserves the selection for plain-text copy without
 headings, and Escape clears it. The native four-field test and the exact
 original journal regression exercise these actual mouse paths.
 Unselected rectangle initialization, repeated F8 word/field/record/all
-escalation and writing to cell ranges remain separate. References:
+escalation and multi-record rectangle writing remain separate. References:
 [Access 2003 keyboard help](https://documentation.help/MS-Office-Access-2003/AccessKeyboardShortcuts.htm),
 [SelHeight](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196575(v=office.11)),
 [SelTop](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196580(v=office.11))
@@ -458,8 +458,19 @@ The current virtual new-record slot also accepts this same single-field
 paste. Native tests verify text and regional Date/Time drafts, restoring
 literal defaults with Escape without inserting a record, a valid saved
 date with a generated ID, an invalid date draft, and add-only editing.
-The multi-cell clipboard block remains outside this single-field path.
-Multi-cell paste and eventful native grid presentation remain separate. See
+The distinct explicit current-record rectangle route accepts a matching
+one-row plain TSV selection of one or more visible, ordinary writable
+TextBox fields in a clean proved direct-table form. It validates shape,
+physical bindings and editability first, then uses the existing checked
+field buffer; no SQL write occurs before the ordinary record save. The
+native test verifies exact Text, Austrian Date/Time and Currency edits,
+physical rows untouched until Save, restoration by Undo, and a rejected
+second-field date rolling back the newly staged record. A locked field,
+mismatched shape, empty value, typed record/grid clipboard or multiline
+cell is refused by this scoped route. The existing active editor and
+single-field navigation paste remain distinct. Access 2003's precise
+partial-error behavior, typed/Null/empty range transfer, multi-record
+paste and eventful native grid presentation remain separate. See
 [Access 2003 copy data](https://documentation.help/MS-Office-Access-2003/acdecCopyMoveDataS.htm).
 
 ## Date/Time cells in the same record buffer
