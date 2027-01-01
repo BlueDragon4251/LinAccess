@@ -216,8 +216,8 @@ private:
     bool commitControl(const QString& control);
     bool commitControls();
     bool zoomFocusedText();
-    void openFindDialog(bool menuTarget=false);
-    void openReplaceDialog();
+    void openFindDialog(bool menuTarget=false,QLineEdit* normalEditor=nullptr);
+    void openReplaceDialog(QLineEdit* normalEditor=nullptr);
     std::optional<ReadOnlySortAnchor> readOnlyQuerySortAnchor() const;
     QString currentFormDatasheetSortField() const;
     bool supportsFormDatasheetFilterCommand() const;

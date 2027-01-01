@@ -676,6 +676,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             replaceTable->setEnabled(form->canRunFormDatasheetEditCommand(29));
             findNext->setEnabled(form->canRunFormDatasheetEditCommand(341));
             return;
+        } else if(form) {
+            auto* editor=linaccess::nativeEditFocusedFormText(form,this,editMenu);
+            searchTarget->formScope=true;searchTarget->form=form;searchTarget->textEditor=editor;searchTarget->textMenu=editMenu;
+            findTable->setEnabled(form->canRunFormTextRecordCommand(30,editor));
+            replaceTable->setEnabled(form->canRunFormTextRecordCommand(29,editor));
+            findNext->setEnabled(form->canRunFormTextRecordCommand(341,editor));
+            return;
         }
         linaccess::AccessTableView* view=nullptr;
         if(!activePreviewDocument() && AccessFormPreview::databaseWindowActive(this) && activeDataPage_ && tabs_->currentWidget()==activeDataPage_)

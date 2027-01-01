@@ -8714,11 +8714,15 @@ QString formFindType(int column,const QStringList& names,const QMap<QString,QStr
     return transport.value(name.toCaseFolded(),direct?QString{}:projectedTypes.value(column));
 }
 }
-void AccessFormPreview::openFindDialog(bool menuTarget) {
+void AccessFormPreview::openFindDialog(bool menuTarget,QLineEdit* normalEditor) {
     using linaccess::VbaRuntimeError;
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
     if(layout_.kind!=linaccess::AccessDocumentKind::Form || (!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)) || !dataSourceAvailable_ || dataTruncated_)
         throw VbaRuntimeError(3251,"Die Suche ist für diese Datenquelle nicht verfügbar.");
+    const QPointer<QLineEdit> requestedEditor=normalEditor;
+    if(normalEditor&&(activePreviewDocument()!=this||normalFormRecordColumn(normalEditor)<0))
+        throw VbaRuntimeError(2046,"The selected form field is no longer available");
+    const auto requestedText=requestedEditor?requestedEditor->selectedText():QString{};
     QString activeSelectedText,activeSelectedControl;
     if(property("la_form_datasheet_active").toBool()&&!recordSelected_) {
         auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
@@ -8741,6 +8745,7 @@ void AccessFormPreview::openFindDialog(bool menuTarget) {
         }
     }
     if(!commitControls() || closed_ || openCancelled_) return;
+    if(normalEditor&&(!requestedEditor||activePreviewDocument()!=this||normalFormRecordColumn(requestedEditor)<0))return;
     if(findDialog_ && findDialog_->isVisible()) { findDialog_->raise(); findDialog_->activateWindow(); return; }
     QStringList searchFields; QMap<QString,QString> typedHints;
     for(int col=0;col<dataColumns_.size();++col) {
@@ -8752,7 +8757,7 @@ void AccessFormPreview::openFindDialog(bool menuTarget) {
     }
     if(searchFields.isEmpty()) throw VbaRuntimeError(3251,"Keine durchsuchbaren Felder vorhanden.");
     QString initialField,initialText,initialControl;
-    const auto* focus=QApplication::focusWidget();
+    const QWidget* focus=requestedEditor?requestedEditor.data():QApplication::focusWidget();
     if(property("la_form_datasheet_active").toBool()&&!recordSelected_) {
         auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
         auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
@@ -8779,7 +8784,7 @@ void AccessFormPreview::openFindDialog(bool menuTarget) {
         if(widget!=focus && (!combo || combo->lineEdit()!=focus)) continue;
         const auto column=columnIndex(control.controlSource,dataColumns_);
         if(column>=0 && searchFields.contains(dataColumns_[column])) {initialField=dataColumns_[column];initialControl=control.name;}
-        if(const auto* line=qobject_cast<const QLineEdit*>(focus); line && line->echoMode()==QLineEdit::Normal) initialText=line->selectedText();
+        if(const auto* line=qobject_cast<const QLineEdit*>(focus); line && line->echoMode()==QLineEdit::Normal) initialText=requestedEditor?requestedText:line->selectedText();
         break;
     }
     auto* dialog=new QDialog(this); findDialog_=dialog;
@@ -8854,7 +8859,7 @@ QVector<FormBulkTextEdit> checkedFormBulkPlan(const QVector<QVariantList>& rows,
     return edits;
 }
 }
-void AccessFormPreview::openReplaceDialog() {
+void AccessFormPreview::openReplaceDialog(QLineEdit* normalEditor) {
     using linaccess::VbaRuntimeError;
     ++nativeExecutionDepth();const auto execution=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     if(!property("la_form_datasheet_active").toBool()) {
@@ -8862,9 +8867,12 @@ void AccessFormPreview::openReplaceDialog() {
            !layout_.allowEdits||currentRecordIndex_<1||recordSelected_||!subforms_.isEmpty()||linkedSubform_)
             throw VbaRuntimeError(2046,"Ersetzen erfordert ein bearbeitbares gebundenes Formular.");
         QPointer<AccessFormPreview> self(this);
-        QPointer<QLineEdit> focus=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+        if(normalEditor&&(activePreviewDocument()!=this||normalFormRecordColumn(normalEditor)<0))
+            throw VbaRuntimeError(2046,"The selected form field is no longer available");
+        QPointer<QLineEdit> focus=normalEditor?normalEditor:qobject_cast<QLineEdit*>(QApplication::focusWidget());
         const auto initialText=focus&&focus->echoMode()==QLineEdit::Normal?focus->selectedText():QString{};
         if(!commitControls()||closed_||openCancelled_)return;
+        if(normalEditor&&(!focus||activePreviewDocument()!=this||normalFormRecordColumn(focus)<0))return;
         if(auto* existing=findChild<QDialog*>("access-form-replace-dialog",Qt::FindDirectChildrenOnly);existing&&existing->isVisible()) {
             if(existing->property("la_replace_view")=="form"){existing->raise();existing->activateWindow();return;}
             existing->reject();
@@ -10465,6 +10473,14 @@ bool AccessFormPreview::canRunFormTextRecordCommand(int command,QLineEdit* edito
     const int rows=recordRows_.size();
     const bool current=currentRecordIndex_>=1&&currentRecordIndex_<=rows&&currentRecordIndex_<=rowIds_.size()&&!rowIds_.value(currentRecordIndex_-1).isNull();
     if(command==163||command==164)return current;
+    if(command==30)return rows>0;
+    if(command==341)return !findState_.text.isEmpty();
+    if(command==29) {
+        if(!current||!layout_.allowEdits||editor->isReadOnly()||!linaccess::nativeFindTextType(dataTypes_.value(dataColumns_[column].toCaseFolded())))return false;
+        for(const auto& control:layout_.controls)if(control.type=="TextBox"&&controls_.value(control.name.toCaseFolded()).data()==editor)
+            return control.visible&&control.format.isEmpty()&&control.inputMask.isEmpty();
+        return false;
+    }
     if(command>=65&&command<=68) {
         if(rows==0)return false;
         if(command==65)return currentRecordIndex_>0&&(currentRecordIndex_<rows||layout_.allowAdditions);
@@ -10493,6 +10509,9 @@ void AccessFormPreview::runFormTextRecordCommand(int command,QLineEdit* editor) 
     if(command==28){navigateFormRecord(5,1);return;}
     if(command==97){if(!saveRecord())throw linaccess::VbaRuntimeError(2501,"Record save cancelled");return;}
     if(command==223){deleteCurrentRecord();return;}
+    if(command==30){openFindDialog(true,editor);return;}
+    if(command==29){openReplaceDialog(editor);return;}
+    if(command==341){repeatFind(true);return;}
     throw linaccess::VbaRuntimeError(2046,"Unsupported Form View command");
 }
 
