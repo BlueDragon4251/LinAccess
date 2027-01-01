@@ -164,18 +164,23 @@ QString quoteSql(QString name) {
     name.replace('"', "\"\"");
     return '"' + name + '"';
 }
+bool nativeEditableQueryCriteriaReady(QWidget* page);
 QTableView* nativeDataFilterView(QWidget* page) {
     if(!page)return nullptr;
     const auto kind=page->property("la_project_object_kind").toString();
     if(kind=="table") {
         for(auto* candidate:page->findChildren<QTableView*>())
             if(auto* table=dynamic_cast<linaccess::AccessTableView*>(candidate))return table;
-    } else if(kind=="query"&&!page->property("la_editable_query").toBool())
+    } else if(kind=="query") {
+        if(page->property("la_editable_query").toBool())
+            return dynamic_cast<linaccess::AccessTableView*>(page->findChild<QTableView*>("native-editable-query-view"));
         return dynamic_cast<linaccess::NativeQueryView*>(page->findChild<QTableView*>("native-query-view"));
+    }
     return nullptr;
 }
 bool nativeDataFilterReady(QWidget* page) {
     auto* view=nativeDataFilterView(page);if(!view||!view->isVisible()||!view->isEnabled())return false;
+    if(page->property("la_editable_query").toBool())return nativeEditableQueryCriteriaReady(page);
     if(auto* table=dynamic_cast<linaccess::AccessTableView*>(view)) {
         const auto* model=qobject_cast<linaccess::AccessTableModel*>(table->model());
         return model&&!model->isDirty()&&!table->hasActiveCellEditor();
@@ -205,7 +210,6 @@ QString nativeDataSelectionFilter(QWidget* page,bool exclude=false) {
         return linaccess::nativeSelectionFilterCriterion(field,type,raw,page->property("la_datasheet_filter").toString(),exclude);
     }catch(const std::exception&){return {};}
 }
-bool nativeEditableQueryCriteriaReady(QWidget* page);
 bool canRunNativeDataFilterCommand(QWidget* page,int command) {
     if(command==207&&page&&page->property("la_editable_query").toBool()) {
         if(!nativeEditableQueryCriteriaReady(page))return false;
@@ -214,6 +218,9 @@ bool canRunNativeDataFilterCommand(QWidget* page,int command) {
         return filter.trimmed().isEmpty()||(prior.value("filter").toString()==filter&&prior.value("source")==page->property("la_editable_query_source")&&prior.value("object")==page->property("la_project_object_name"));
     }
     if(!nativeDataFilterReady(page))return false;
+    // Removing or restoring a user's sort is not the same as clearing
+    // an editable query overlay. Retain the proven query ordering route.
+    if(page->property("la_editable_query").toBool()&&(command==93||command==144))return false;
     if(command==208||command==277)return !nativeDataSelectionFilter(page,command==277).isEmpty();
     const auto filter=page->property("la_datasheet_filter").toString();
     auto* table=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
@@ -3803,15 +3810,20 @@ int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,con
     });
     table->setContextMenuExtension([self=QPointer<MainWindow>(this),page=QPointer<QWidget>(page),table=QPointer<linaccess::AccessTableView>(table),model=QPointer<linaccess::AccessTableModel>(model)](QMenu& menu) {
         using namespace linaccess;
-        if(!self||!page||!table||!model||page->property("la_project_object_kind").toString()!="table"||!nativeDataFilterReady(page)||nativeDataSelectionFilter(page,false).isEmpty())return;
+        if(!self||!page||!table||!model||!nativeDataFilterReady(page)||nativeDataSelectionFilter(page,false).isEmpty())return;
+        const bool editable=page->property("la_editable_query").toBool();
+        if(!editable&&page->property("la_project_object_kind").toString()!="table")return;
+        std::optional<NativeQueryCriteriaProof> proof;
+        if(editable)try{proof=nativeEditableQueryCriteriaProof(self->db_,page,table,model);}catch(const std::exception&){return;}
         const auto cell=table->currentIndex();const auto field=model->record(cell.row()).fieldName(cell.column());const auto daoType=nativeCriteriaDaoType(model->fieldSqlType(cell.column()).toUpper());if(!daoType)return;
         const auto name=model->tableName(),database=self->db_.databaseName(),connection=self->db_.connectionName();const auto generation=self->property("la_project_generation");
         const auto schema=[self,name]()->QVariantMap{if(!self||!self->db_.isOpen())return {};try{QSqlQuery q(self->db_);if(!q.exec("PRAGMA main.schema_version")||!q.next())return {};return {{"schema",editableSourceSchema(self->db_,name)},{"version",q.value(0)}};}catch(const std::exception&){return {};}};
         const auto initialSchema=schema();if(initialSchema.isEmpty())return;
-        const auto snapshot=[self,page,table,model,name,database,connection,generation,schema,initialSchema,field]() -> QVariantMap {
+        const auto snapshot=[self,page,table,model,name,database,connection,generation,schema,initialSchema,field,proof]() -> QVariantMap {
             if(!self||!page||!table||!model||self->activeDataPage_!=page||self->tabs_->currentWidget()!=page||table->model()!=model||activePreviewDocument()||!AccessFormPreview::databaseWindowActive(self)||
                !self->db_.isOpen()||self->db_.databaseName()!=database||self->db_.connectionName()!=connection||self->property("la_project_generation")!=generation||model->tableName()!=name||
                !nativeDataFilterReady(page)||schema()!=initialSchema||nativeDataSelectionFilter(page,false).isEmpty())return {};
+            if(proof)try{if(nativeEditableQueryCriteriaProof(self->db_,page,table,model)!=*proof)return {};}catch(const std::exception&){return {};}
             const auto cell=table->currentIndex();const auto record=model->record(cell.row());if(record.fieldName(cell.column())!=field)return {};
             QVariantList raw;for(int i=0;i<record.count();++i)raw.append(model->QSqlTableModel::data(model->index(cell.row(),i),Qt::EditRole));
             return {{"row",cell.row()},{"column",cell.column()},{"values",raw},{"filter",page->property("la_datasheet_filter")}};
@@ -3821,6 +3833,7 @@ int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,con
         const auto valid=[snapshot,recorded,anchor,table]{return table&&anchor->isValid()&&table->currentIndex()==*anchor&&snapshot()==*recorded;};
         menu.addSeparator();
         for(const auto& item:QVector<QPair<int,QString>>{{208,"Auswahlbasierter Filter"},{277,"Auswahlausschließender Filter"},{144,"Filter/Sortierung entfernen"}}) {
+            if(editable&&item.first==144)continue;
             auto* action=menu.addAction(item.second);action->setObjectName("datasheet-context-filter-"+QString::number(item.first));action->setEnabled(canRunNativeDataFilterCommand(page,item.first));
             QObject::connect(action,&QAction::triggered,&menu,[self,valid,code=item.first]{if(self&&valid()){const auto r=self->dispatchTableCommand(code);if(r.value("error").toInt())self->statusBar()->showMessage(r.value("description").toString(),10000);}});
         }

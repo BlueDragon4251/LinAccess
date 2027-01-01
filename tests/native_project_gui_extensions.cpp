@@ -342,6 +342,14 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
     select(1,5);criteriaView(false,true);commands->member("RunCommand",{VbaValue::integer(207)});
     assert(view->model()==model&&displayed()==QSet<int>({2})&&page->property("la_datasheet_base_filter")==base&&digest()==before);
     commands->member("ShowAllRecords",{});assert(displayed()==QSet<int>({1,2})&&view->model()==model&&!model->isDirty());
+    // Same native writable grid shortcut input, now with an exact query
+    // source proof instead of merely a table name. The model stays writable.
+    select(1,5);contextPopup(false);assert(displayed()==QSet<int>({2})&&view->model()==model&&view->currentIndex().column()==5&&page->property("la_datasheet_base_filter")==base&&digest()==before);
+    commands->member("ShowAllRecords",{});assert(displayed()==QSet<int>({1,2}));
+    select(1,5);contextPopup(true);assert(displayed()==QSet<int>({1,2})&&page->property("la_datasheet_filter").toString().isEmpty());
+    select(1,5);refresh();assert(filter->isEnabled()&&exclude->isEnabled());filter->trigger();assert(displayed()==QSet<int>({1})&&view->model()==model&&digest()==before);
+    commands->member("ShowAllRecords",{});select(1,5);refresh();exclude->trigger();assert(displayed()==QSet<int>({2})&&digest()==before);
+    commands->member("ShowAllRecords",{});assert(displayed()==QSet<int>({1,2})&&page->property("la_datasheet_base_filter")==base&&!model->isDirty());
     // Change the saved query while the criteria window is open. Its old
     // field/source proof must not authorize applying the new criterion.
     select(1,5);refresh();assert(byForm->isEnabled());
