@@ -2019,7 +2019,16 @@ public:
             else preview.cancelLiveRecordsetEdit();
             return {};
         }
-        if (key=="clone" || key=="recordcount" || key=="bookmarkable") return snapshot->member(name,arguments);
+        if(key=="clone") {
+            // DAO Clone is another cursor over the same proven source, not
+            // an extra read-only result. Reuse precisely the existing form
+            // RecordsetClone write eligibility and independent edit buffer.
+            auto clone=snapshot->member(name,arguments);
+            if(PreviewWritableCloneObject::eligible(preview))
+                return linaccess::VbaValue::reference(std::make_shared<PreviewWritableCloneObject>(&preview,snapshot,clone.object));
+            return clone;
+        }
+        if (key=="recordcount" || key=="bookmarkable") return snapshot->member(name,arguments);
         if (key=="bookmark") {
             if (!arguments.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected bookmark arguments");
             if(preview.formRecordsetDeletedOrdinal_)throw linaccess::VbaRuntimeError(3167,"Current form Recordset row was deleted");

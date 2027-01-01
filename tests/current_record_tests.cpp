@@ -265,6 +265,17 @@ r.Fields("label").Value="VBA clone saved"
 r.Update
 r.Close
 End Sub
+Sub LiveCloneEditViaVba()
+Dim r As DAO.Recordset
+Set r=Me.Recordset.Clone
+If Not r.Updatable Then Err.Raise 5
+r.FindFirst "id=3"
+r.Edit
+r!qty=31
+r.Fields("label").Value="VBA live clone saved"
+r.Update
+r.Close
+End Sub
 )VBA";
     AccessFormPreview form("Writable independent clone",source,code,db);form.show();QApplication::processEvents();
     auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object,second=root->member("RecordsetClone",{}).object;
@@ -296,6 +307,17 @@ End Sub
     root->member("Refresh",{});assert(clone->item("qty").asNumber()==24&&root->item("id").asNumber()==1);
     std::vector<VbaValue> args;const auto execution=form.executeProcedure("CloneEditViaVba",args);assert(execution.status==VbaExecutionStatus::Completed);
     verify(3,30,"VBA clone saved");assert(root->item("id").asNumber()==1&&live->member("Bookmark",{}).bytes==liveBookmark.bytes);
+    auto liveClone=live->member("Clone",{}).object;
+    assert(liveClone->member("Updatable",{}).truthy()&&liveClone!=live);
+    liveClone->member("FindFirst",{VbaValue::string("id=2")});
+    auto nested=liveClone->member("Clone",{}).object;nested->member("FindFirst",{VbaValue::string("id=2")});
+    liveClone->member("Edit",{});liveClone->assignItem("qty",VbaValue::longInteger(25));
+    assert(nested->item("qty").asNumber()==24&&live->item("id").asNumber()==1);
+    liveClone->member("Update",{});verify(2,25,"clone pending");
+    assert(nested->item("qty").asNumber()==25&&second->item("qty").asNumber()==25&&live->member("Bookmark",{}).bytes==liveBookmark.bytes);
+    liveClone->member("Close",{});assert(nested->item("qty").asNumber()==25);nested->member("Close",{});
+    const auto liveExecution=form.executeProcedure("LiveCloneEditViaVba",args);assert(liveExecution.status==VbaExecutionStatus::Completed);
+    verify(3,31,"VBA live clone saved");assert(root->item("id").asNumber()==1&&live->member("Bookmark",{}).bytes==liveBookmark.bytes);
     clone->assign("Bookmark",liveBookmark);clone->member("Edit",{});clone->assignItem("qty",VbaValue::longInteger(11));clone->member("Update",{});
     assert(root->item("qty").asNumber()==11&&live->item("qty").asNumber()==11);verify(1,11,"first");
     root->member("Requery",{});error(3420,[&]{clone->member("Edit",{});});assert(clone->item("qty").asNumber()==11);
@@ -993,6 +1015,14 @@ End Sub
     assert(root->item("Key").asNumber()==1&&live->member("Bookmark",{}).bytes==liveBookmark.bytes&&clone->member("Bookmark",{}).bytes==cloneBookmark.bytes&&clone->item("Cost").currencyUnits==9007199254740996LL);
     std::vector<VbaValue> args;assert(form.executeProcedure("CloneQueryEdit",args).status==VbaExecutionStatus::Completed);
     verify(9007199254740998LL,"VBA query clone");assert(root->item("Key").asNumber()==1&&clone->item("Cost").currencyUnits==9007199254740998LL);
+    auto derived=live->member("Clone",{}).object;assert(derived->member("Updatable",{}).truthy());
+    derived->member("FindFirst",{VbaValue::string("Key=2")});
+    error(3251,[&]{derived->member("AddNew",{});});error(2046,[&]{derived->member("Delete",{});});
+    derived->member("Edit",{});derived->assignItem("Count",VbaValue::longInteger(1));
+    error(3251,[&]{derived->member("Update",{});});verify(9007199254740998LL,"VBA query clone");
+    derived->assignItem("Count",VbaValue::longInteger(7));derived->assignItem("Cost",VbaValue::currency(9007199254740997LL));derived->member("Update",{});
+    verify(9007199254740997LL,"VBA query clone");assert(clone->item("Cost").currencyUnits==9007199254740997LL&&live->member("Bookmark",{}).bytes==liveBookmark.bytes);
+    derived->member("Close",{});
     assert(other.exec("SELECT qty,amount,note,hidden FROM query_clone WHERE id=3")&&other.next()&&other.value(0).toInt()==1&&other.value(1).toInt()==1&&other.value(2).toString()=="outside"&&other.value(3).toString()=="C");other.finish();
     clone->member("Close",{});assert(form.close());
     // Complete physical projection with an active form filter/order uses
