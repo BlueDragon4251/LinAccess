@@ -472,6 +472,37 @@ End
     precision->setFocus();normalCommands->member("RunCommand",{VbaValue::integer(144)});assert(count()==3&&normalRoot->item("id").asNumber()==1);
     stamp->setFocus();stamp->deselect();QApplication::processEvents();assert(stamp->hasFocus());normalCommands->member("RunCommand",{VbaValue::integer(277)});assert(count()==1&&normalRoot->item("id").asNumber()==2);
     stamp->setFocus();normalCommands->member("RunCommand",{VbaValue::integer(144)});assert(count()==3&&normal.close()&&digest()==before);
+    // Actual direct physical Form View and Datasheet View share the QBE
+    // grid, not a table substitution. Verify source criteria and OrderBy
+    // are applied as one overlay, with no writes, and restore them together.
+    const auto advancedFormDialog=[&](bool initial,bool apply){QTimer::singleShot(0,&window,[&,initial,apply]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-advanced-filter");
+        const auto field=[&](int col){return dialog->findChild<QComboBox*>("advanced-field-"+QString::number(col));};
+        const auto sort=[&](int col){return dialog->findChild<QComboBox*>("advanced-sort-"+QString::number(col));};
+        const auto criterion=[&](int col,int row){return dialog->findChild<QLineEdit*>("advanced-criterion-"+QString::number(col)+"-"+QString::number(row));};
+        if(initial){assert(field(0)->findText("money")>=0&&field(1)->findText("id")>=0);field(0)->setCurrentIndex(field(0)->findText("money"));criterion(0,0)->setText(">1.2345");
+            field(1)->setCurrentIndex(field(1)->findText("id"));sort(1)->setCurrentIndex(sort(1)->findData(int(Qt::DescendingOrder)));criterion(1,1)->setText("1");}
+        else {assert(field(0)->currentText()=="money"&&criterion(0,0)->text()==">1.2345"&&field(1)->currentText()=="id"&&sort(1)->currentData().toInt()==int(Qt::DescendingOrder)&&criterion(1,1)->text()=="1");criterion(1,1)->setText("3");}
+        if(apply)dialog->findChild<QPushButton*>("access-advanced-filter-apply")->click();else dialog->reject();
+    });};
+    for(bool datasheet:{false,true}) {
+        AccessFormPreview advancedPreview(datasheet?"Advanced datasheet form":"Advanced normal form",datasheet?source:normalSource,{},db,&window);
+        advancedPreview.show();QApplication::setActiveWindow(&advancedPreview);QApplication::processEvents();
+        auto root=makePreviewFormObject(advancedPreview);auto cmds=makePreviewApplicationObject(advancedPreview)->member("DoCmd",{}).object;
+        auto* table=advancedPreview.findChild<QTableView*>("access-form-datasheet");auto* edit=advancedPreview.findChild<QLineEdit*>("access-control-precise");
+        const auto focus=[&]{if(datasheet){assert(table&&table->isVisible()&&table->model()->rowCount()>0);table->setCurrentIndex(table->model()->index(0,1));table->setFocus();}
+            else{assert(edit&&edit->isVisible());edit->setFocus();edit->deselect();}QApplication::setActiveWindow(&advancedPreview);QApplication::processEvents();};
+        const auto count=[&]{return root->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+        focus();assert(count()==3);advancedFormDialog(true,true);assert(executeVbaProcedure("Sub AdvancedFormFilter()\nDoCmd.RunCommand acCmdAdvancedFilterSort\nEnd Sub","AdvancedFormFilter",host).status==VbaExecutionStatus::Completed);
+        assert(count()==2&&root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&root->member("OrderBy",{}).asText().find("DESC")!=std::string::npos);
+        cmds->member("RunCommand",{VbaValue::integer(67)});assert(root->item("id").asNumber()==2);
+        focus();advancedFormDialog(false,false);cmds->member("RunCommand",{VbaValue::integer(99)});assert(count()==2);
+        focus();advancedFormDialog(false,true);cmds->member("RunCommand",{VbaValue::integer(99)});assert(count()==2);
+        cmds->member("RunCommand",{VbaValue::integer(67)});assert(root->item("id").asNumber()==3);
+        focus();cmds->member("RunCommand",{VbaValue::integer(144)});assert(count()==3&&!root->member("FilterOn",{}).truthy()&&!root->member("OrderByOn",{}).truthy());
+        focus();cmds->member("RunCommand",{VbaValue::integer(93)});assert(count()==2&&root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy());
+        cmds->member("RunCommand",{VbaValue::integer(67)});assert(root->item("id").asNumber()==3&&!advancedPreview.hasUnsavedChanges()&&advancedPreview.close()&&digest()==before);
+    }
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='Typed value kinds readonly'"));sql.finish();
     dao->member("TableDefs",{}).object->member("Delete",{VbaValue::string("typed_selection_values")});
 }

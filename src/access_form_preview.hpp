@@ -224,7 +224,9 @@ private:
     QString currentFormDatasheetFilterCriterion(bool exclude=false) const;
     void runFormDatasheetFilterCommand(int command);
     QPair<bool,bool> savedFormFilterSortState() const;
-    void changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor=nullptr,const std::optional<QString>& replacementFilter={});
+    void changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor=nullptr,const std::optional<QString>& replacementFilter={},const std::optional<QString>& replacementOrder={});
+    bool canRunFormAdvancedCriteria() const;
+    void runFormAdvancedCriteria(QLineEdit* normalEditor);
     int normalFormSearchColumn(QLineEdit* editor) const;
     QVariantMap normalFormSearchContext(QLineEdit* editor) const;
     int normalFormRecordColumn(QLineEdit* editor) const;
