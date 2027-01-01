@@ -2,6 +2,7 @@
 #include <QThread>
 #include "artifact_execution_observer.hpp"
 #include "access_query.hpp"
+#include "native_physical_table_filter.hpp"
 #include "native_sql_class_like.hpp"
 #include "access_autonumber.hpp"
 #include "access_table_import.hpp"
@@ -5226,14 +5227,39 @@ static AccessQueryResult executeAccessQueryPlanObserved(QSqlDatabase db, const A
     if (query.lastError().isValid()) failAccessQuery(query);
     return result;
 }
-QString accessWhereClause(const QString& criteria) {
+static QString checkedAccessFilterText(const QString& criteria) {
     const auto value=criteria.trimmed();if(value.isEmpty()) return {};
     if(value.size()>32768 || !value.isValidUtf16() || value.contains(QChar(0))) throw VbaRuntimeError(5,"Invalid filter expression text");
     const QSet<QString> forbidden{"SELECT","FROM","JOIN","GROUP","HAVING","ORDER","LIMIT","OFFSET","UNION","INTERSECT","EXCEPT","WITH","RETURNING","INTO","PARAMETERS","PIVOT","TRANSFORM"};
     for(const auto& token:tokenize(value)) if(symbol(token,";") || (token.kind==Token::Word && forbidden.contains(token.value.toUpper()))) throw VbaRuntimeError(3251,"Filter subqueries and additional clauses are unsupported");
-    const auto plan=compileAccessQuery("SELECT * FROM [__la_filter_source] WHERE ("+value+")");const auto tokens=tokenize(plan.sql,true);
+    return value;
+}
+static QString checkedFilterPredicate(const AccessQueryPlan& plan) {
+    const auto tokens=tokenize(plan.sql,true);
     if(tokens.size()<6 || tokens[4].kind!=Token::Word || tokens[4].value.compare("WHERE",Qt::CaseInsensitive)!=0 || !plan.parameters.isEmpty() || !plan.makeTable.isEmpty()) throw VbaRuntimeError(3251,"Filter expression could not be compiled");
     return renderJetTokens(tokens.mid(5));
+}
+QString accessWhereClause(const QString& criteria) {
+    const auto value=checkedAccessFilterText(criteria);if(value.isEmpty())return {};
+    return checkedFilterPredicate(compileAccessQuery("SELECT * FROM [__la_filter_source] WHERE ("+value+")"));
+}
+
+QString accessPhysicalTableWhereClause(QSqlDatabase db,const QString& table,
+    const QStringList& modelColumns,const QMap<QString,QString>& modelTypes,const QString& criteria) {
+    const auto value=checkedAccessFilterText(criteria);if(value.isEmpty())return {};
+    const auto canonical=accessDirectOrderQualifier(db,table,modelColumns);
+    if(canonical.isEmpty())throw VbaRuntimeError(3420,"Physical table filter source unavailable or changed");
+    const auto types=sqliteColumnTypes(db,canonical);
+    if(types!=modelTypes||types.size()!=modelColumns.size())throw VbaRuntimeError(3420,"Physical table filter field types changed; reopen the table");
+    QMap<QString,QString> fields=types;
+    for(const auto& column:modelColumns) {
+        const auto key=column.toCaseFolded();
+        if(!types.contains(key))throw VbaRuntimeError(3420,"Physical table filter field unavailable");
+        fields.insert(canonical.toCaseFolded()+'.'+key,types.value(key));
+    }
+    // A fixed scalar projection provides a verified prefix. Only the typed
+    // WHERE expression is returned to the native table's filter controller.
+    return checkedFilterPredicate(compileCurrencyQuery("SELECT 1 FROM [__la_filter_source] WHERE ("+value+")",fields));
 }
 
 QString accessScalarDomainExpression(const QString& expression,bool deterministicOnly) {

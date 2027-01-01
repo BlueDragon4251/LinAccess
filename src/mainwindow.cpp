@@ -35,6 +35,8 @@
 #include "native_datasheet_page_store.hpp"
 #include "native_report_page_setup.hpp"
 #include "native_query_view.hpp"
+#include "native_physical_table_filter.hpp"
+#include "native_selection_filter.hpp"
 #include "native_input_box.hpp"
 #include "native_index_designer.hpp"
 #include "native_field_designer.hpp"
@@ -158,6 +160,58 @@ void tagProjectObject(QWidget* widget,QObject* owner,const QSqlDatabase& databas
 QString quoteSql(QString name) {
     name.replace('"', "\"\"");
     return '"' + name + '"';
+}
+QTableView* nativeDataFilterView(QWidget* page) {
+    if(!page)return nullptr;
+    const auto kind=page->property("la_project_object_kind").toString();
+    if(kind=="table") {
+        for(auto* candidate:page->findChildren<QTableView*>())
+            if(auto* table=dynamic_cast<linaccess::AccessTableView*>(candidate))return table;
+    } else if(kind=="query"&&!page->property("la_editable_query").toBool())
+        return dynamic_cast<linaccess::NativeQueryView*>(page->findChild<QTableView*>("native-query-view"));
+    return nullptr;
+}
+bool nativeDataFilterReady(QWidget* page) {
+    auto* view=nativeDataFilterView(page);if(!view||!view->isVisible()||!view->isEnabled())return false;
+    if(auto* table=dynamic_cast<linaccess::AccessTableView*>(view)) {
+        const auto* model=qobject_cast<linaccess::AccessTableModel*>(table->model());
+        return model&&!model->isDirty()&&!table->hasActiveCellEditor();
+    }
+    return dynamic_cast<linaccess::AccessQueryModel*>(view->model())&&!page->property("la_datasheet_query_source").toString().isEmpty();
+}
+QString nativeDataSelectionFilter(QWidget* page) {
+    if(!nativeDataFilterReady(page))return {};
+    auto* view=nativeDataFilterView(page);const auto cell=view->currentIndex();
+    if(!cell.isValid()||view->isColumnHidden(cell.column())||view->isRowHidden(cell.row())||!view->selectionModel())return {};
+    const auto selected=view->selectionModel()->selectedIndexes();
+    if(selected.size()>1||(!selected.isEmpty()&&selected.front()!=cell))return {};
+    QString field,type;QVariant raw;QStringList columns;
+    try {
+        if(auto* table=dynamic_cast<linaccess::AccessTableView*>(view)) {
+            const auto* model=qobject_cast<linaccess::AccessTableModel*>(table->model());
+            if(!model||!model->isStoredRecord(cell.row())||!model->isSearchableColumn(cell.column()))return {};
+            const auto record=model->record(cell.row());
+            for(int i=0;i<record.count();++i)columns.append(record.fieldName(i));
+            field=record.fieldName(cell.column());type=model->fieldSqlType(cell.column());raw=model->QSqlTableModel::data(cell,Qt::EditRole);
+        } else {
+            const auto* model=dynamic_cast<linaccess::AccessQueryModel*>(view->model());if(!model)return {};
+            for(int i=0;i<model->columnCount();++i)columns.append(model->headerData(i,Qt::Horizontal).toString());
+            field=columns.value(cell.column());type=model->fieldSqlType(cell.column());raw=model->data(cell,Qt::EditRole);
+        }
+        if(std::count_if(columns.cbegin(),columns.cend(),[&](const auto& name){return name.compare(field,Qt::CaseInsensitive)==0;})!=1)return {};
+        return linaccess::nativeSelectionFilterCriterion(field,type,raw,page->property("la_datasheet_filter").toString());
+    }catch(const std::exception&){return {};}
+}
+bool canRunNativeDataFilterCommand(QWidget* page,int command) {
+    if(!nativeDataFilterReady(page))return false;
+    if(command==208)return !nativeDataSelectionFilter(page).isEmpty();
+    const auto filter=page->property("la_datasheet_filter").toString();
+    auto* table=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
+    const auto* model=table?qobject_cast<linaccess::AccessTableModel*>(table->model()):nullptr;
+    if(command==144)return !filter.isEmpty()||(model&&model->nativeSortState().first>=0);
+    if(command==93)return filter.isEmpty()&&(!page->property("la_datasheet_last_filter").toString().isEmpty()||
+        (model&&page->property("la_datasheet_last_sort_column").isValid()&&page->property("la_datasheet_last_sort_column").toInt()>=0));
+    return false;
 }
 QVariantMap tableCommandFailure(int number,const QString& description) {
     return {{"handled",true},{"error",number},{"description",description}};
@@ -592,8 +646,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             catch(const linaccess::VbaRuntimeError& error){statusBar()->showMessage(QString::fromUtf8(error.what())+" ("+QString::number(error.number)+")",10000);}
             return;
         }
-        if(target->page&&target->page==activeDataPage_&&tabs_->currentWidget()==target->page&&!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this))
-            (void)dispatchTableCommand(code);
+        if(target->page&&target->page==activeDataPage_&&tabs_->currentWidget()==target->page&&!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this)) {
+            const auto result=dispatchTableCommand(code);
+            if((code==208||code==93||code==144)&&result.value("error").toInt())
+                statusBar()->showMessage(result.value("description").toString()+" ("+result.value("error").toString()+")",10000);
+        }
     };
     editMenu->addSeparator();
     auto* findTable=editMenu->addAction("&Suchen...\tStrg+F"); findTable->setObjectName("table-find"); findTable->setEnabled(false);
@@ -1028,7 +1085,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                     const auto cell=table->currentIndex();const bool valid=cell.isValid();
                     for(const auto& item:recordCommands) {
                         const int code=item.second;bool enabled=false;
-                        if(code==163||code==164)enabled=valid;
+                        if(code==208||code==93||code==144)enabled=canRunNativeDataFilterCommand(activeDataPage_,code);
+                        else if(code==163||code==164)enabled=valid;
                         else if(code==67||code==68)enabled=model->rowCount()>0;
                         else if(code==66)enabled=valid&&cell.row()>0;
                         else if(code==65)enabled=valid&&(cell.row()+1<model->rowCount()||model->canFetchMore(QModelIndex{}));
@@ -1039,6 +1097,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                     }
                 }
                 break;
+            }
+            if(!recordTarget->page&&nativeDataFilterReady(activeDataPage_)) {
+                recordTarget->page=activeDataPage_;
+                for(const auto& item:recordCommands)
+                    if(item.second==208||item.second==93||item.second==144)
+                        item.first->setEnabled(canRunNativeDataFilterCommand(activeDataPage_,item.second));
             }
         }
     };
@@ -1485,6 +1549,32 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
     const QPointer<QWidget> page=activeDataPage_;
     if(!db_.isOpen() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return {};
     if(QApplication::activeModalWidget()) return tableCommandFailure(2046,"Tabellenbefehl ist durch ein modales Fenster blockiert.");
+    if(command==208||command==93||command==144) {
+        if(!canRunNativeDataFilterCommand(page,command))return tableCommandFailure(2046,"Filterbefehl ist für diese Auswahl nicht verfügbar.");
+        auto* table=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
+        const auto* model=table?qobject_cast<linaccess::AccessTableModel*>(table->model()):nullptr;
+        if(command==208) {
+            const auto criteria=nativeDataSelectionFilter(page);
+            if(criteria.isEmpty())return tableCommandFailure(2046,"Kein unterstützter vollständiger Feldwert ausgewählt.");
+            return filterDatasheetInternal(criteria,false,{});
+        }
+        if(command==144) {
+            const auto previous=page->property("la_datasheet_filter").toString();
+            const auto order=model?std::optional(model->nativeSortState()):std::nullopt;
+            const auto result=filterDatasheetInternal({},true,{},model?std::optional(qMakePair(-1,Qt::AscendingOrder)):std::nullopt);
+            if(page&&result.value("error").toInt()==0) {
+                page->setProperty("la_datasheet_last_filter",previous);
+                page->setProperty("la_datasheet_last_sort_column",order?QVariant(order->first):QVariant{});
+                page->setProperty("la_datasheet_last_sort_order",order?QVariant(static_cast<int>(order->second)):QVariant{});
+            }
+            return result;
+        }
+        const auto criteria=page->property("la_datasheet_last_filter").toString();
+        std::optional<QPair<int,Qt::SortOrder>> restore;
+        if(model&&page->property("la_datasheet_last_sort_column").isValid())
+            restore=qMakePair(page->property("la_datasheet_last_sort_column").toInt(),static_cast<Qt::SortOrder>(page->property("la_datasheet_last_sort_order").toInt()));
+        return filterDatasheetInternal(criteria,criteria.trimmed().isEmpty(),{},restore);
+    }
     if(command==32) return setupDatasheetPage();
     if(command==340) return outputDatasheet(false);
     if(command==54) return previewDatasheet();
@@ -1646,7 +1736,7 @@ QVariantMap MainWindow::filterDatasheetNamed(const QString& named,const QString&
     return filterDatasheetInternal(criteria,false,named);
 }
 
-QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool clear,const QString& named) {
+QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool clear,const QString& named,std::optional<QPair<int,Qt::SortOrder>> requestedSort) {
     const QPointer<MainWindow> self=this;const QPointer<QWidget> page=activeDataPage_;
     if(!db_.isOpen() || queryExecutionDepth_ || datasheetOutputActive_ || QApplication::activeModalWidget() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return tableCommandFailure(2046,"Kein aktives Datenblatt zum Filtern verfügbar.");
     const QPointer<QTableView> view=page->findChild<QTableView*>();if(!view) return tableCommandFailure(2046,"Datenblattansicht ist nicht verfügbar.");const auto generation=property("la_project_generation");const auto identity=db_.databaseName();
@@ -1752,18 +1842,49 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
             filter=filter.isEmpty() ? namedCriteria : "("+namedCriteria+") AND ("+filter+")";
         }
         if(!clear && filter.isEmpty()) return tableCommandFailure(5,"Filterbedingung fehlt.");
-        const auto compiled=linaccess::accessWhereClause(filter);const int column=qMax(0,view->currentIndex().column());
+        const int column=qMax(0,view->currentIndex().column());
         if(auto* table=dynamic_cast<linaccess::AccessTableView*>(view.data())) {
-            const QPointer<linaccess::AccessTableModel> model=qobject_cast<linaccess::AccessTableModel*>(table->model());if(!model) return tableCommandFailure(3251,"Tabellenmodell ist nicht verfügbar.");if(!table->finishEditing() || !alive() || !model) return tableCommandFailure(2501,"Filterwechsel wurde abgebrochen.");const auto sourceError=validateEditableQuerySource(page,model);if(!sourceError.isEmpty()) return sourceError;if(model->isDirty()) return tableCommandFailure(2501,"Datenblattänderungen vor dem Filterwechsel speichern oder verwerfen.");
+            const QPointer<linaccess::AccessTableModel> model=qobject_cast<linaccess::AccessTableModel*>(table->model());if(!model) return tableCommandFailure(3251,"Tabellenmodell ist nicht verfügbar.");
+            QString compiled;
+            if(page->property("la_project_object_kind").toString()=="table") {
+                QStringList fields;QMap<QString,QString> types;const auto record=model->record();
+                for(int i=0;i<record.count();++i){const auto name=record.fieldName(i);fields.append(name);types.insert(name.toCaseFolded(),model->fieldSqlType(i));}
+                compiled=linaccess::accessPhysicalTableWhereClause(db_,model->tableName(),fields,types,filter);
+            } else compiled=linaccess::accessWhereClause(filter);
+            if(!table->finishEditing() || !alive() || !model) return tableCommandFailure(2501,"Filterwechsel wurde abgebrochen.");
+            const auto sourceError=validateEditableQuerySource(page,model);if(!sourceError.isEmpty()) return sourceError;if(model->isDirty()) return tableCommandFailure(2501,"Datenblattänderungen vor dem Filterwechsel speichern oder verwerfen.");
             verifyNamedTarget();
             const auto base=page->property("la_datasheet_base_filter").toString();const auto desired=base.isEmpty() ? compiled : compiled.isEmpty() ? base : "("+base+") AND ("+compiled+")";const auto previous=model->filter();const int previousRow=view->currentIndex().row();
-            if(previous!=desired || !model->query().isActive()) {
+            const auto previousSort=model->nativeSortState();
+            const bool changingSort=requestedSort&&*requestedSort!=previousSort;
+            if(requestedSort&&page->property("la_project_object_kind").toString()!="table")
+                return tableCommandFailure(3251,"Sortierungswechsel erfordert eine physische Tabelle.");
+            if(changingSort&&!model->prepareFilterSort(requestedSort->first,requestedSort->second))return tableModelFailure(model,3251);
+            if(previous!=desired || !model->query().isActive() || changingSort) {
                 ++queryExecutionDepth_;const auto finished=qScopeGuard([self] {if(self) --self->queryExecutionDepth_;});
-                const auto selectFilter=[&](const QString& sql) {const bool automatic=model->query().isActive();model->setFilter(sql);if(!alive() || !model) return false;if(!automatic) (void)model->select();return alive() && model;};
+                const auto selectFilter=[&](const QString& sql) {
+                    const bool automatic=model->query().isActive();
+                    if(changingSort&&sql==model->filter()) (void)model->select();
+                    else {model->setFilter(sql);if(!alive()||!model)return false;if(!automatic)(void)model->select();}
+                    return alive()&&model;
+                };
                 if(!selectFilter(desired)) return tableCommandFailure(2501,"Datenblatt wurde beim Filtern geschlossen.");
-                if(model->lastError().isValid()) {const auto message=model->lastError().text().toCaseFolded();auto failure=tableModelFailure(model,message.contains("syntax error") || message.contains("incomplete input") ? 3075 : 3146);if(!selectFilter(previous)) return tableCommandFailure(2501,"Datenblatt wurde beim Wiederherstellen geschlossen.");if(model->lastError().isValid()) failure["description"]=failure.value("description").toString()+" Der vorherige Filter konnte nicht wiederhergestellt werden.";else if(previousRow>=0 && previousRow<model->rowCount() && column<model->columnCount()) view->setCurrentIndex(model->index(previousRow,column));return failure;}
+                if(model->lastError().isValid()) {
+                    const auto message=model->lastError().text().toCaseFolded();auto failure=tableModelFailure(model,message.contains("syntax error")||message.contains("incomplete input")?3075:3146);
+                    if(changingSort&&!model->prepareFilterSort(previousSort.first,previousSort.second))return tableModelFailure(model,3146);
+                    if(!selectFilter(previous))return tableCommandFailure(2501,"Datenblatt wurde beim Wiederherstellen geschlossen.");
+                    if(model->lastError().isValid())failure["description"]=failure.value("description").toString()+" Der vorherige Filter konnte nicht wiederhergestellt werden.";
+                    else if(previousRow>=0&&previousRow<model->rowCount()&&column<model->columnCount())view->setCurrentIndex(model->index(previousRow,column));
+                    return failure;
+                }
+            }
+            if(changingSort) {
+                const QSignalBlocker indicator(table->horizontalHeader());
+                table->horizontalHeader()->setSortIndicator(requestedSort->first,requestedSort->second);
             }
         } else {
+            if(requestedSort)return tableCommandFailure(3251,"Abfrage-Sortierungswechsel nicht unterstützt.");
+            (void)linaccess::accessWhereClause(filter);
             const auto source=page->property("la_datasheet_query_source").toString();if(source.isEmpty() || !dynamic_cast<linaccess::AccessQueryModel*>(view->model())) return tableCommandFailure(3251,"Abfragequelle ist nicht verfügbar.");
             verifyNamedTarget();
             auto replacement=std::make_unique<linaccess::AccessQueryModel>();++queryExecutionDepth_;const auto finished=qScopeGuard([self] {if(self) --self->queryExecutionDepth_;});replacement->executeFiltered(db_,source,page->property("la_datasheet_query_parameters").toMap(),filter);if(!alive()) return tableCommandFailure(2501,"Abfrage wurde beim Filtern geschlossen.");
@@ -1771,7 +1892,13 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
             if(hasName && !fieldsMatch(replacement.get(),namedTarget->fields))return tableCommandFailure(3420,"Abfrageergebnis besitzt nicht mehr die bestätigten Felder.");
             const QPointer<QAbstractItemModel> previous=view->model();auto* model=replacement.release();model->setParent(page);view->setModel(model);if(previous) previous->deleteLater();if(!alive()) return tableCommandFailure(2501,"Abfrage wurde beim Ergebnisaustausch geschlossen.");
         }
-        if(!alive()) return tableCommandFailure(2501,"Datenblatt wurde beim Filtern geschlossen.");page->setProperty("la_datasheet_filter",filter);if(view->model()->rowCount() && view->model()->columnCount()) view->setCurrentIndex(view->model()->index(0,qMin(column,view->model()->columnCount()-1)));if(!alive()) return tableCommandFailure(2501,"Datenblatt wurde während der Auswahl geschlossen.");return {{"handled",true},{"error",0}};
+        if(!alive()) return tableCommandFailure(2501,"Datenblatt wurde beim Filtern geschlossen.");
+        page->setProperty("la_datasheet_filter",filter);
+        if(!filter.isEmpty()) {
+            page->setProperty("la_datasheet_last_filter",filter);
+            if(!requestedSort){page->setProperty("la_datasheet_last_sort_column",QVariant{});page->setProperty("la_datasheet_last_sort_order",QVariant{});}
+        }
+        if(view->model()->rowCount() && view->model()->columnCount()) view->setCurrentIndex(view->model()->index(0,qMin(column,view->model()->columnCount()-1)));if(!alive()) return tableCommandFailure(2501,"Datenblatt wurde während der Auswahl geschlossen.");return {{"handled",true},{"error",0}};
     }catch(const linaccess::VbaRuntimeError& error) {return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}catch(const linaccess::VbaExecutionStopped&) {return tableCommandFailure(2501,"Filtern wurde beendet.");}catch(const std::exception& error) {return tableCommandFailure(3146,QString::fromUtf8(error.what()));}
 }
 

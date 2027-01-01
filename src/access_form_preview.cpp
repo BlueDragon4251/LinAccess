@@ -58,6 +58,7 @@
 #include "native_cell_zoom.hpp"
 #include "native_tab_style.hpp"
 #include "native_find_value.hpp"
+#include "native_selection_filter.hpp"
 #include "native_table_find.hpp"
 #include "native_text_replace.hpp"
 #include "native_find_record_arguments.hpp"
@@ -10144,28 +10145,7 @@ QString AccessFormPreview::currentFormDatasheetFilterCriterion() const {
             if(!type.isEmpty()&&type!=physicalType)return {};
             type=physicalType;
         }catch(const std::exception&){return {};}
-        const auto kind=linaccess::nativeFindFieldKind(type);
-        const auto raw=recordRows_[currentRecordIndex_-1].value(col);
-        field.replace(']',"]]");
-        const auto identifier='['+field+']';
-        if(kind==linaccess::NativeFindFieldKind::Unsupported)return {};
-        if(raw.isNull())return identifier+" IS NULL";
-        QString literal;
-        if(kind==linaccess::NativeFindFieldKind::Text&&raw.metaType().id()==QMetaType::QString) {
-            auto value=raw.toString();
-            if(value.size()>8192||!value.isValidUtf16()||value.contains(QChar::Null)||value.contains('\r')||value.contains('\n'))return {};
-            value.replace("'","''");literal="'"+value+"'";
-        } else if(type=="CURRENCY_TICKS"&&raw.metaType().id()==QMetaType::LongLong) {
-            // Give the Jet compiler an exact typed Currency operand.
-            // A bare fractional SQL literal would be Double/unknown.
-            literal="CCur('"+QString::fromStdString(linaccess::VbaValue::currency(raw.toLongLong()).asText())+"')";
-        } else if(type.contains("INT")&&(raw.metaType().id()==QMetaType::Int||raw.metaType().id()==QMetaType::LongLong)) {
-            const auto number=raw.toLongLong();if(number< -2147483648LL||number>2147483647LL)return {};
-            literal=QString::number(number);
-        } else return {};
-        const auto condition=identifier+" = "+literal;
-        const auto combined=filterOn_&&!filter_.trimmed().isEmpty()?"("+filter_+") AND ("+condition+")":condition;
-        return combined.size()<=32768?combined:QString{};
+        return linaccess::nativeSelectionFilterCriterion(field,type,recordRows_[currentRecordIndex_-1].value(col),filterOn_?filter_:QString{});
     }
     return {};
 }

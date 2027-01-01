@@ -44,6 +44,8 @@ public:
     bool isReadOnly() const { return readOnly_ || snapshotReadOnly_; }
     bool setQueryColumnAliases(const QMap<int,QString>& aliases);
     bool setSourceSort(const QVector<QPair<int,Qt::SortOrder>>& ordering);
+    QPair<int,Qt::SortOrder> nativeSortState() const { return {sortColumn_,sortOrder_}; }
+    bool prepareFilterSort(int column,Qt::SortOrder order);
     void setSort(int column,Qt::SortOrder order) override;
     void sort(int column,Qt::SortOrder order=Qt::AscendingOrder) override;
     void protectNextSort() { protectSort_=true; }

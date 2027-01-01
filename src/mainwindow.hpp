@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QVariantMap>
 #include <QSet>
+#include <optional>
 
 class QDialog;
 class QTabWidget;
@@ -75,7 +76,9 @@ private:
     QVariantMap outputDatasheetInternal(int mode,const QString& path);
     bool finishActiveDataEditors();
     void installDatasheetFilter(QWidget* page,QBoxLayout* layout);
-    QVariantMap filterDatasheetInternal(const QString& criteria,bool clear,const QString& named);
+    QVariantMap filterDatasheetInternal(const QString& criteria,bool clear,const QString& named,
+        std::optional<QPair<int,Qt::SortOrder>> requestedSort=std::nullopt);
+
     bool activateDataPage(QWidget* page);
     QWidget* findOpenTable(const QString& name) const;
     QWidget* findOpenQuery(const QString& name) const;

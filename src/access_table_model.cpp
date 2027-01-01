@@ -466,6 +466,14 @@ bool AccessTableModel::setSourceSort(const QVector<QPair<int,Qt::SortOrder>>& or
     sourceSort_=ordering;sortColumn_=ordering.front().first;sortOrder_=ordering.front().second;
     QSqlTableModel::setSort(sortColumn_,sortOrder_);return true;
 }
+bool AccessTableModel::prepareFilterSort(int column,Qt::SortOrder order) {
+    // A native physical-table view may prepare order and filter together
+    // without an intermediate SELECT or any implicit draft submission.
+    if(saving_||changing_||isDirty()||!sourceSort_.isEmpty())return reject(2501);
+    if(column< -1||column>=columnCount()||(order!=Qt::AscendingOrder&&order!=Qt::DescendingOrder)||
+       (column>=0&&attachmentCounts_.contains(record().fieldName(column).toCaseFolded())))return reject(3251);
+    sortColumn_=column;sortOrder_=order;QSqlTableModel::setSort(column,order);return true;
+}
 void AccessTableModel::setSort(int column,Qt::SortOrder order) {
     if(!sourceSort_.isEmpty() && sourceSort_.front()!=qMakePair(column,order)) sourceSort_.clear();
     QSqlTableModel::setSort(column,order);

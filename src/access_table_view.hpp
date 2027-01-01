@@ -302,6 +302,7 @@ public:
         } catch(const VbaRuntimeError& error) { return fail(error.number,QString::fromUtf8(error.what())); }
         catch(const std::exception& error) { return fail(3146,QString::fromUtf8(error.what())); }
     }
+    bool hasActiveCellEditor() const {return activeEditor()!=nullptr;}
     bool hasPendingEditor() const {
         auto* editor=activeEditor(); if(!editor) return false;
         const auto property=editor->metaObject()->userProperty();

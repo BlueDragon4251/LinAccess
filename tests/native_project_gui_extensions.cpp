@@ -28,6 +28,7 @@
 #include <QEvent>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPrintPreviewWidget>
 #include <QPushButton>
@@ -154,6 +155,61 @@ End Sub)VBA","ChangeUnboundRecordField",host);if(run.status!=linaccess::VbaExecu
     commands->member("GoToRecord",{VbaValue::integer(2),VbaValue::string("RecordFieldsForm"),VbaValue::integer(5)});assert(field->scalarValue().number==7);field->assign("Value",VbaValue::integer(8));note->assign("Value",VbaValue::string("new field row"));root->assign("Dirty",VbaValue::logical(false));assert(sql.exec("SELECT hidden,note FROM record_field_rows WHERE id=3") && sql.next() && sql.value(0).toInt()==8 && sql.value(1).toString()=="new field row");sql.finish();commands->member("GoToRecord",{VbaValue::integer(2),VbaValue::string("RecordFieldsForm"),VbaValue::integer(2)});assert(field->scalarValue().number==27 && note->scalarValue().asText()=="Änderung");
     assert(form.close());error=0;try {field->assign("Value",VbaValue::integer(100));}catch(const linaccess::VbaRuntimeError& failure) {error=failure.number;}assert(error==2450);
     assert(sql.exec("CREATE VIEW record_field_readonly AS SELECT hidden,note FROM record_field_rows"));auto readonlySource=source;readonlySource.replace("record_field_rows","record_field_readonly");AccessFormPreview readonly("RecordFieldsReadonly",readonlySource,{},db,&window);auto readonlyRoot=makePreviewFormObject(readonly);assert(readonlyRoot->objectItem("hidden").object->scalarValue().number==27);error=0;try {readonlyRoot->assignItem("hidden",VbaValue::integer(100));}catch(const linaccess::VbaRuntimeError& failure) {error=failure.number;}assert(error==2448 && !readonlyRoot->member("Dirty",{}).boolean);assert(readonly.close());
+}
+
+void testNativeTypedSelectionFilters(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE typed_filter_rows(id INTEGER PRIMARY KEY, label TEXT, amount CURRENCY_TICKS)"));
+    assert(sql.exec("INSERT INTO typed_filter_rows VALUES(1,'O''Reilly*',12345),(2,'Other',12346),(3,'O''ReillyX',12345),(4,'Large exact',9007199254740992),(5,'Adjacent exact',9007199254740993),(6,NULL,NULL)"));sql.finish();
+    sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue("Typed selection readonly");
+    sql.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql","SELECT id,label,amount FROM typed_filter_rows ORDER BY id DESC"}}).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    NativeStandardModuleHost host(&window,db,[]{});auto commands=host.applicationObject()->member("DoCmd",{}).object;
+    commands->member("OpenTable",{VbaValue::string("typed_filter_rows")});
+    auto* tabs=window.findChild<QTabWidget*>();auto* page=tabs->currentWidget();auto* view=page->findChild<QTableView*>();auto* model=qobject_cast<AccessTableModel*>(view->model());
+    assert(tabs&&page&&view&&model&&model->rowCount()==6);
+    const auto apply=[&](QString text){commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string(text.toStdString())});};
+    // This old path silently returned zero rows for two valid Currency
+    // values. High adjacent ticks also must not compare through Double.
+    model->sort(0,Qt::DescendingOrder);apply("[amount] = CCur('1.2345')");
+    assert(model->rowCount()==2&&model->QSqlTableModel::data(model->index(0,2),Qt::EditRole).toLongLong()==12345&&model->QSqlTableModel::data(model->index(1,2),Qt::EditRole).toLongLong()==12345);
+    commands->member("ShowAllRecords",{});assert(model->rowCount()==6);
+    apply("[typed_filter_rows].[amount] = CCur('900719925474.0992')");
+    assert(model->rowCount()==1&&model->record(0).value("id").toInt()==4);
+    commands->member("ShowAllRecords",{});assert(model->rowCount()==6);
+    auto* records=window.findChild<QMenu*>("native-records-menu");assert(records);
+    auto* filter=records->findChild<QAction*>("native-filter-selection");auto* remove=records->findChild<QAction*>("native-filter-remove");auto* reapply=records->findChild<QAction*>("native-filter-apply");assert(filter&&remove&&reapply);
+    const auto refresh=[&]{assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    const auto byId=[&](int id,int column){
+        for(int row=0;row<view->model()->rowCount();++row)if(view->model()->index(row,0).data().toInt()==id){
+            const auto cell=view->model()->index(row,column);view->setCurrentIndex(cell);view->selectionModel()->select(cell,QItemSelectionModel::ClearAndSelect);
+            QApplication::setActiveWindow(&window);view->setFocus();QApplication::processEvents();return;
+        }assert(false);
+    };
+    byId(1,2);refresh();assert(filter->isEnabled());filter->trigger();QApplication::processEvents();
+    assert(model->rowCount()==2&&model->record(0).value("id").toInt()==3&&model->record(1).value("id").toInt()==1&&!model->isDirty());
+    byId(1,1);assert(executeVbaProcedure("Sub SelectionFilter()\nDoCmd.RunCommand acCmdFilterBySelection\nEnd Sub","SelectionFilter",host).status==VbaExecutionStatus::Completed);
+    assert(model->rowCount()==1&&model->record(0).value("id").toInt()==1&&page->property("la_datasheet_filter").toString().contains(" AND "));
+    refresh();assert(remove->isEnabled());remove->trigger();QApplication::processEvents();
+    assert(model->rowCount()==6&&model->nativeSortState().first==-1&&page->property("la_datasheet_filter").toString().isEmpty());
+    refresh();assert(reapply->isEnabled());reapply->trigger();QApplication::processEvents();
+    assert(model->rowCount()==1&&model->record(0).value("id").toInt()==1&&model->nativeSortState()==qMakePair(0,Qt::DescendingOrder));
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(model->rowCount()==6);
+    byId(6,2);refresh();assert(filter->isEnabled());filter->trigger();assert(model->rowCount()==1&&model->record(0).value("id").toInt()==6);
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(model->rowCount()==6);
+    byId(1,2);view->selectionModel()->select(model->index(view->currentIndex().row(),1),QItemSelectionModel::Select);refresh();assert(!filter->isEnabled());
+    assert(!model->isDirty());commands->member("Close",{VbaValue::integer(0),VbaValue::string("typed_filter_rows")});
+    // Real read-only query result: the same field-value and toolbar routes
+    // use its actual typed projection, never an editable backing model.
+    commands->member("OpenQuery",{VbaValue::string("Typed selection readonly"),VbaValue::integer(0),VbaValue::integer(2)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view&&view->model()->rowCount()==6);
+    byId(3,2);refresh();assert(filter->isEnabled());filter->trigger();QApplication::processEvents();
+    assert(view->model()->rowCount()==2&&view->model()->index(0,0).data().toInt()==3&&view->model()->index(1,0).data().toInt()==1&&!(view->model()->flags(view->model()->index(0,2))&Qt::ItemIsEditable));
+    refresh();assert(remove->isEnabled());remove->trigger();assert(view->model()->rowCount()==6);
+    refresh();assert(reapply->isEnabled());reapply->trigger();assert(view->model()->rowCount()==2);
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(view->model()->rowCount()==6);
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("Typed selection readonly")});
+    assert(sql.exec("SELECT count(*),sum(amount=12345),sum(amount IS NULL),sum(amount=9007199254740992),sum(amount=9007199254740993) FROM typed_filter_rows")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==2&&sql.value(2).toInt()==1&&sql.value(3).toInt()==1&&sql.value(4).toInt()==1);sql.finish();
+    assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='Typed selection readonly'"));assert(sql.exec("DROP TABLE typed_filter_rows"));sql.finish();
 }
 
 void testNativeProjectFilters(MainWindow& window,QSqlDatabase db) {
@@ -1039,6 +1095,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeFormRecordFields(window,db);
     phase("native control commands and form record fields");
     testNativeProjectFilters(window,db);
+    testNativeTypedSelectionFilters(window,db);phase("typed physical table and read-only query selection filters");
     testNativeWindowStateCommands(window,db);
     testNativeMoveSize(window,db);
     testNativeMacroContinuations(window,db);

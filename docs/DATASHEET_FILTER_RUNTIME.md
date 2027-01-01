@@ -92,3 +92,25 @@ ShowAllRecords, read-only original WHERE/descending order, empty
 intersection, retained result on stale query and Requery. Tests also
 retain explicit-criteria filtering of partial and parameterized results
 while named filters on those models refuse.
+
+## Selection filters in native physical tables and read-only query results
+
+Physical-table predicates now compile using the actual ordered main-table
+fields and current checked model types. This avoids comparing a Currency
+storage tick directly with an Access currency number, and uses the existing
+typed Jet predicate compiler. Temporary shadows, changed field identities or
+unsupported physical types cannot be silently assigned a predicate domain.
+The old untyped comparison returned zero rows for two matching Currency
+values; the new regression checks both ordinary values and adjacent exact
+high-magnitude ticks, including a qualified field reference.
+
+Records menu selection filtering and RunCommand 208 use one complete
+visible stored field in a clean physical table or read-only query result.
+The actual value, not its display format, supplies the literal. Multiple
+cells and open cell editors are not guessed to be whole-field selections.
+The existing filter controller combines active criteria, preserves query
+read-only status, and never rewrites data. Apply/Remove Filter/Sort commands
+93/144 retain the last runtime predicate; a physical table's native sort is
+removed and can be reapplied together with its filter using the existing
+checked read pipeline. This excludes editable-query projections, partial
+text selections and the full Windows Access event/persistence oracle.
