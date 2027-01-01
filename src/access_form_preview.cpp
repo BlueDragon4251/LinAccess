@@ -8491,7 +8491,27 @@ void AccessFormPreview::openFindDialog() {
     if(searchFields.isEmpty()) throw VbaRuntimeError(3251,"Keine durchsuchbaren Felder vorhanden.");
     QString initialField,initialText,initialControl;
     const auto* focus=QApplication::focusWidget();
+    if(property("la_form_datasheet_active").toBool()&&!recordSelected_) {
+        auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+        if(grid&&model&&grid->isVisible()&&(focus==grid||focus==grid->viewport())&&!formDatasheetHasTransientEditor(*grid)) {
+            const auto selected=grid->currentIndex();
+            if(selected.isValid()&&!grid->isColumnHidden(selected.column())&&
+               (model->isNewRow(selected.row())?0:selected.row()+1)==currentRecordIndex_) {
+                const auto name=model->columnNames().value(selected.column());
+                for(const auto& control:layout_.controls) {
+                    if(control.name!=name)continue;
+                    const auto column=columnIndex(control.controlSource,dataColumns_);
+                    if(column>=0&&searchFields.contains(dataColumns_[column])) {
+                        initialField=dataColumns_[column];initialControl=control.name;
+                    }
+                    break;
+                }
+            }
+        }
+    }
     for(const auto& control:layout_.controls) {
+        if(!initialField.isEmpty())break;
         auto* widget=controls_.value(control.name.toCaseFolded()).data(); const auto* combo=qobject_cast<QComboBox*>(widget);
         if(widget!=focus && (!combo || combo->lineEdit()!=focus)) continue;
         const auto column=columnIndex(control.controlSource,dataColumns_);
@@ -8591,7 +8611,7 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
     const int start=origin==1 ? 0 : current+((origin==2 || search->advance) ? step : 0);
     if((formatted || wildcards) && static_cast<qint64>(count)*columns.size()>1000000) throw VbaRuntimeError(3251,"Formatted search exceeds its native cell bound");
     QElapsedTimer clock;clock.start();
-    int found=-1;
+    int found=-1;QString foundField,foundControl;
     for(int offset=0;offset<count && found<0;++offset) {
         if((formatted || wildcards) && clock.hasExpired(5000)) throw VbaRuntimeError(3035,"Formatted search exceeds its native time bound");
         const qint64 candidateRow=static_cast<qint64>(start)+static_cast<qint64>(step)*offset;
@@ -8628,7 +8648,7 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
                 const auto typed=editedValue ? *editedValue : linaccess::qtFieldValue(value,self->dataTypes_.value(self->dataColumns_[column].toCaseFolded()));
                 matches=typed.kind!=linaccess::VbaValue::Kind::Null && linaccess::nativeFindEqual(linaccess::normalizeNativeFindValue(typed),*sought);
             } else matches=linaccess::nativeFindTextMatches(candidate,text,mode,caseSensitive,wildcards);
-            if(matches) { found=row; break; }
+            if(matches) { found=row;foundField=self->dataColumns_[column];if(formatted)foundControl=controls[selection];break; }
         }
     }
     if(found<0) { return "Keine Übereinstimmung gefunden."; }
@@ -8647,6 +8667,35 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
         if(!self || self->closed_ || self->currentRecordIndex_<1 || self->rowIds_.value(self->currentRecordIndex_-1)!=id) {
             if(requireValidation) throw VbaRuntimeError(2501,"FindRecord navigation cancelled by form event");
             return "Suche durch Formularereignis abgebrochen.";
+        }
+    }
+    // Select the actual matching visible bound column, not merely its row.
+    // The modeless Find dialog keeps keyboard focus and hidden fields are
+    // never made visible as a side effect of a search.
+    if(self->property("la_form_datasheet_active").toBool()) {
+        auto* grid=self->findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+        if(grid&&model&&grid->isVisible()&&grid->selectionModel()&&!formDatasheetHasTransientEditor(*grid)) {
+            const auto names=model->columnNames();
+            const auto row=self->currentRecordIndex_==0?static_cast<int>(self->recordRows_.size()):self->currentRecordIndex_-1;
+            const int fieldIndex=columnIndex(foundField,self->dataColumns_);
+            for(int col=0;col<names.size()&&fieldIndex>=0;++col) {
+                if(grid->isColumnHidden(col))continue;
+                const auto control=std::find_if(self->layout_.controls.cbegin(),self->layout_.controls.cend(),[&](const auto& c) {
+                    return c.name==names[col]&&(foundControl.isEmpty()||foundControl==c.name)&&
+                        columnIndex(c.controlSource,self->dataColumns_)==fieldIndex;
+                });
+                if(control==self->layout_.controls.cend())continue;
+                const auto cell=model->index(row,col);
+                if(cell.isValid()) {
+                    self->clearRecordSelection();
+                    const QSignalBlocker blocked(grid->selectionModel());
+                    grid->selectionModel()->setCurrentIndex(cell,QItemSelectionModel::ClearAndSelect);
+                    grid->scrollTo(cell);
+                }
+                break;
+            }
+            self->syncFormDatasheetSelection();
         }
     }
     search->advance=true;

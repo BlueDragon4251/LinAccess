@@ -1421,3 +1421,15 @@ refused reference and numeric conversion, and independent physical reads
 before ordinary Shift+Enter. Fallback through aliased/linked forms,
 external/control default references, other control kinds and exact
 Access 11.0 event timing remain separate work.
+
+
+## Find from the actual form datasheet cell
+
+Ctrl+F from a selected visible bound cell in the existing searchable
+physical form datasheet now initializes the Find dialog to that field.
+A successful search selects its actual visible matching cell, preserving
+the modeless dialog's focus and normal record validation. An unsuccessful
+search leaves the current record and cell unchanged. The native test uses
+two editable visible fields and independent physical reads. Read-only
+query-form search expansion, live editor search text and exact Windows
+Access 2003 search-dialog behavior remain separate work.
