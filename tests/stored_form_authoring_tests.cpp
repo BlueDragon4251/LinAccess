@@ -1,4 +1,6 @@
 #include <QStandardItemModel>
+#include <QContextMenuEvent>
+#include <QMenu>
 #include <QHeaderView>
 #include <algorithm>
 #include "native_project_gui_extensions.hpp"
@@ -1822,6 +1824,17 @@ End Sub
     selectPart(6,4);assert(select->isEnabled());select->trigger();assert(partialCount()==2&&partialRoot->member("Filter",{}).asText()=="[Note] LIKE '*tail*'");
     partialCommands->member("ShowAllRecords",{});selectPart(0,2);assert(exclude->isEnabled());exclude->trigger();assert(partialCount()==3&&partialRoot->member("Filter",{}).asText()=="[Note] NOT LIKE 'Al*'");
     partialCommands->member("ShowAllRecords",{});partialCommands->member("GoToRecord",{VbaValue::missing(),VbaValue::missing(),VbaValue::integer(3)});assert(partialRoot->item("ID").asNumber()==6);selectPart(0,2);assert(!select->isEnabled()&&!exclude->isEnabled());
+    // The real bound field shortcut menu has the original Filter For lane:
+    // Enter applies/closes, Tab applies and accepts another criterion.
+    partialCommands->member("GoToRecord",{VbaValue::missing(),VbaValue::missing(),VbaValue::integer(2)});assert(partialRoot->item("ID").asNumber()==1);
+    const auto contextMenu=[&]{QApplication::setActiveWindow(partial);partialNote->setFocus();partialNote->deselect();QApplication::processEvents();
+        QContextMenuEvent event(QContextMenuEvent::Mouse,QPoint(3,3),partialNote->mapToGlobal(QPoint(3,3)));QApplication::sendEvent(partialNote,&event);QApplication::processEvents();
+        auto* menu=partialNote->findChild<QMenu*>("access-form-filter-context");assert(menu&&menu->isVisible());return QPointer<QMenu>(menu);};
+    const auto inputOf=[&](QMenu* menu){auto* input=menu->findChild<QLineEdit*>("access-form-filter-for-input");assert(input&&input->isVisible());QTest::mouseClick(input,Qt::LeftButton);QApplication::processEvents();assert(input->hasFocus());return QPointer<QLineEdit>(input);};
+    partialRoot->assign("Caption",VbaValue::string("deny"));partialRoot->assign("Tag",VbaValue::string(""));auto popup=contextMenu();auto input=inputOf(popup);input->setText("Al*");QTest::keyClick(input,Qt::Key_Return);QApplication::processEvents();assert((!popup||!popup->isVisible())&&partialCount()==6&&!partialRoot->member("FilterOn",{}).truthy()&&partialTag().contains("LIKE 'Al*'"));disposeStoredFormEvents();
+    partialRoot->assign("Caption",VbaValue::string("allow"));popup=contextMenu();input=inputOf(popup);input->setText("Al*");QTest::keyClick(input,Qt::Key_Tab);QApplication::processEvents();assert(popup&&popup->isVisible()&&input&&input->hasFocus()&&partialCount()==2&&partialRoot->member("FilterOn",{}).truthy());
+    input->setText("<>alphabet");QTest::keyClick(input,Qt::Key_Return);QApplication::processEvents();assert((!popup||!popup->isVisible())&&partialCount()==1&&partialRoot->item("ID").asNumber()==1);disposeStoredFormEvents();
+    partialCommands->member("ShowAllRecords",{});popup=contextMenu();input=inputOf(popup);input->setText("X; DELETE FROM normal_partial_filter_probe");QTest::keyClick(input,Qt::Key_Return);QApplication::processEvents();assert(popup&&popup->isVisible()&&partialCount()==6&&!partialRoot->member("FilterOn",{}).truthy());popup->close();QApplication::processEvents();disposeStoredFormEvents();
     assert(partial->close());disposeStoredFormEvents();assert(q.exec("SELECT COUNT(*) FROM normal_partial_filter_probe")&&q.next()&&q.value(0).toInt()==6);q.finish();assert(q.exec("DROP TABLE normal_partial_filter_probe"));q.finish();
 
 }

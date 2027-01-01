@@ -59,6 +59,10 @@
 #include "native_tab_style.hpp"
 #include "native_find_value.hpp"
 #include "native_selection_filter.hpp"
+#include "native_build_criteria.hpp"
+#include <QContextMenuEvent>
+#include <QMenu>
+#include <QWidgetAction>
 #include "native_table_find.hpp"
 #include "native_text_replace.hpp"
 #include "native_find_record_arguments.hpp"
@@ -786,6 +790,22 @@ public:
         return QRegularExpressionValidator::validate(text,position);
     }
 private:QLineEdit* editor_;
+};
+class AccessFilterForInput final : public QLineEdit {
+public:
+    using QLineEdit::QLineEdit;
+    std::function<void(bool)> submit;
+protected:
+    bool event(QEvent* event) override {
+        if(event->type()==QEvent::KeyPress) {
+            auto* key=static_cast<QKeyEvent*>(event);
+            const auto mods=key->modifiers()&~Qt::KeypadModifier;
+            if(mods==Qt::NoModifier&&(key->key()==Qt::Key_Tab||key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)) {
+                const bool close=key->key()!=Qt::Key_Tab;const auto apply=submit;event->accept();if(apply)apply(close);return true;
+            }
+        }
+        return QLineEdit::event(event);
+    }
 };
 class AccessTextBox : public QLineEdit {
 public:
@@ -10812,6 +10832,66 @@ int AccessFormPreview::pasteCurrentFormRectangle(bool menuTarget) {
 
 bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     const auto surface=watched->objectName();
+    // Access 2003's Filter For field is part of the bound control's
+    // shortcut menu, not a second filter editor or a record write.
+    if(event->type()==QEvent::ContextMenu&&activePreviewDocument()==this) {
+        auto* editor=qobject_cast<QLineEdit*>(watched);const int col=normalFormFilterColumn(editor);
+        if(col>=0&&currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()&&!rowIds_[currentRecordIndex_-1].isNull()) {
+            const auto type=formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true).toUpper();
+            int daoType=0;switch(linaccess::nativeFindFieldKind(type)) {
+                case linaccess::NativeFindFieldKind::Text:daoType=10;break;
+                case linaccess::NativeFindFieldKind::Currency:daoType=5;break;
+                case linaccess::NativeFindFieldKind::Date:daoType=8;break;
+                case linaccess::NativeFindFieldKind::Boolean:daoType=1;break;
+                case linaccess::NativeFindFieldKind::Number:
+                    if(type=="INTEGER1"||type=="TINYINT")daoType=2;
+                    else if(type=="INTEGER2"||type=="SMALLINT")daoType=3;
+                    else if(type=="INTEGER4"||type=="INTEGER"||type=="INT"||type=="LONG")daoType=4;
+                    break;
+                default:break;
+            }
+            const auto context=normalFormSearchContext(editor);
+            if(daoType&&!context.isEmpty()) {
+                const QPointer<QLineEdit> target=editor;
+                const QPointer<AccessFormPreview> document=this;
+                auto* menu=editor->createStandardContextMenu();menu->setParent(editor,menu->windowFlags());menu->setAttribute(Qt::WA_DeleteOnClose);menu->setObjectName("access-form-filter-context");menu->addSeparator();
+                const QPointer<QMenu> popup=menu;auto recorded=std::make_shared<QVariantMap>(context);
+                const auto valid=[this,target,document,recorded]{return document&&target&&activePreviewDocument()==this&&normalFormFilterColumn(target)>=0&&normalFormSearchContext(target)==*recorded;};
+                for(const auto& item:QVector<QPair<int,QString>>{{208,"Auswahlbasierter Filter"},{277,"Auswahlausschließender Filter"},{144,"Filter/Sortierung entfernen"}}) {
+                    auto* action=menu->addAction(item.second);action->setEnabled(canRunFormTextFilterCommand(item.first,editor));
+                    action->setObjectName("access-context-filter-"+QString::number(item.first));
+                    connect(action,&QAction::triggered,this,[this,valid,target,command=item.first] {
+                        if(!valid())return;try{runFormTextFilterCommand(command,target);}catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Filter nicht angewendet ("+QString::number(error.number)+").");}
+                    });
+                }
+                auto* entry=new QWidgetAction(menu);auto* row=new QWidget(menu);auto* layout=new QHBoxLayout(row);layout->setContentsMargins(8,3,8,3);
+                auto* label=new QLabel("Filtern nach:",row);auto* input=new AccessFilterForInput(row);input->setObjectName("access-form-filter-for-input");input->setAccessibleName("Filtern nach");input->setMaxLength(8192);label->setBuddy(input);layout->addWidget(label);layout->addWidget(input);entry->setDefaultWidget(row);menu->addAction(entry);
+                const QPointer<AccessFilterForInput> expression=input;
+                input->submit=[this,valid,target,document,popup,expression,recorded,daoType](bool close) {
+                    if(!document||!popup||!expression)return;
+                    if(!valid()){popup->close();return;}
+                    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                    try {
+                        const int column=normalFormFilterColumn(target);if(column<0)throw linaccess::VbaRuntimeError(2046,"Filter For field unavailable");
+                        const auto criterion=QString::fromStdString(linaccess::nativeBuildCriteria({linaccess::VbaValue::string(dataColumns_[column].toStdString()),linaccess::VbaValue::integer(daoType),linaccess::VbaValue::string(expression->text().toStdString())}).asText());
+                        const auto proposed=filterOn_&&!filter_.trimmed().isEmpty()?"("+filter_+") AND ("+criterion+")":criterion;
+                        if(proposed.size()>32768)throw linaccess::VbaRuntimeError(3251,"Filter criteria too large");
+                        if(!layout_.events.value("onapplyfilter").trimmed().isEmpty())
+                            runUserFilterEventCommand(208,proposed,[this,target]{return target?normalFormSearchContext(target):QVariantMap{};},target);
+                        else {setFilterState(proposed,true);setProperty("la_form_removed_filter_sort",QVariant{});}
+                        if(!document||!popup||!expression)return;
+                        if(close||!target||closed_){popup->close();return;}
+                        *recorded=normalFormSearchContext(target);if(recorded->isEmpty()){popup->close();return;}
+                        expression->clear();expression->setFocus();
+                    }catch(const linaccess::VbaRuntimeError& error) {
+                        if(document&&status_)status_->setText("Filter nicht angewendet ("+QString::number(error.number)+").");
+                        if(popup&&close&&(error.number==2501||error.number==3420||error.number==2046))popup->close();
+                    }catch(const std::exception&){if(document&&status_)status_->setText("Filter nicht angewendet.");}
+                };
+                menu->popup(static_cast<QContextMenuEvent*>(event)->globalPos());event->accept();return true;
+            }
+        }
+    }
     if(surface=="access-form-continuous"||surface=="access-form-continuous-viewport") {
         auto* list=findChild<QListView*>("access-form-continuous",Qt::FindDirectChildrenOnly);
         if(!list||(watched!=list&&watched!=list->viewport())||!property("la_form_continuous_active").toBool())return QDialog::eventFilter(watched,event);
