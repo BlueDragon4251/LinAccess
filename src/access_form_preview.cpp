@@ -8498,6 +8498,27 @@ void AccessFormPreview::openFindDialog() {
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
     if(layout_.kind!=linaccess::AccessDocumentKind::Form || (!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)) || !dataSourceAvailable_ || dataTruncated_)
         throw VbaRuntimeError(3251,"Die Suche ist für diese Datenquelle nicht verfügbar.");
+    QString activeSelectedText,activeSelectedControl;
+    if(property("la_form_datasheet_active").toBool()&&!recordSelected_) {
+        auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+        auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+        auto* delegate=grid?dynamic_cast<FormDatasheetDelegate*>(grid->itemDelegate()):nullptr;
+        if(grid&&editor&&model&&delegate&&grid->viewport()->isAncestorOf(editor)) {
+            const auto cell=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+            if(cell.isValid()&&cell.model()==model&&cell==grid->currentIndex()&&
+               (model->isNewRow(cell.row())?0:cell.row()+1)==currentRecordIndex_) {
+                activeSelectedControl=model->columnNames().value(cell.column());
+                if(editor->echoMode()==QLineEdit::Normal)activeSelectedText=editor->selectedText();
+                // Accept the ordinary field edit first, never force a
+                // physical SaveRecord just to open Find. A refused edit
+                // retains its real transient editor and no dialog opens.
+                const QPointer<QTableView> sheet(grid);
+                if(delegate->finishCellEditor(editor,grid)!=FormDatasheetDelegate::CellFinish::Accepted)return;
+                if(!sheet||closed_||openCancelled_||!cell.isValid()||cell!=sheet->currentIndex())return;
+            }
+        }
+    }
     if(!commitControls() || closed_ || openCancelled_) return;
     if(findDialog_ && findDialog_->isVisible()) { findDialog_->raise(); findDialog_->activateWindow(); return; }
     QStringList searchFields; QMap<QString,QString> typedHints;
@@ -8524,6 +8545,7 @@ void AccessFormPreview::openFindDialog() {
                     const auto column=columnIndex(control.controlSource,dataColumns_);
                     if(column>=0&&searchFields.contains(dataColumns_[column])) {
                         initialField=dataColumns_[column];initialControl=control.name;
+                        if(activeSelectedControl==control.name)initialText=activeSelectedText;
                     }
                     break;
                 }

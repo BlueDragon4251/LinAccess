@@ -1442,8 +1442,7 @@ test searches for an actual exact label whose first occurrence lies after
 the previous 10,000-row cap and compares the selected form record against
 independent SQL. A missing match leaves the selection and physical records
 unchanged. This does not enable edits or inserts to read-only queries.
-Live editor search text and exact Windows Access 2003 search-dialog
-behavior remain separate work.
+Exact Windows Access 2003 search-dialog behavior remains separate work.
 
 
 Formatted Find in the actual native form datasheet uses the visible
@@ -1454,3 +1453,12 @@ A separate editable native form searches a locked integer displayed with
 leading zeroes and checks no-match and untouched physical rows. The
 existing search bounds remain in force. Lookup, CheckBox, Null display
 literals and live transient editor behavior are not inferred by this lane.
+
+
+Ctrl+F from an actual transient form datasheet TextBox editor preserves
+the selected text and the selected bound field through the ordinary
+field-edit acceptance step. It does not force a physical record save.
+Native tests check the unchanged selected substring, a modified pending
+field, independent physical reads and the ordinary Escape record undo.
+A refused numeric edit keeps its actual editor and unsaved input, with
+no Find dialog or physical write; Escape restores the original value.

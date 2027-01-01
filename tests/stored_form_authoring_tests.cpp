@@ -1475,6 +1475,87 @@ End
     assert(q.exec("SELECT Note,Other,Qty FROM native_formatted_find_grid ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.value(2).toInt()==7&&q.next()&&q.value(0).toString()=="second"&&q.value(1).toString()=="target"&&q.value(2).toInt()==45&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&q.value(2).toInt()==99&&!q.next());q.finish();assert(q.exec("DROP TABLE native_formatted_find_grid"));
 }
 
+void testNativeActiveFormFindGrid(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_active_find_grid(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Other TEXT, Qty INTEGER4)"));assert(q.exec("INSERT INTO native_active_find_grid VALUES(1,'first','one',7),(2,'second','target',45),(3,'third','another',99)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_active_find_grid"
+DefaultView =2
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =1
+ColumnWidth =2400
+Width =3000
+Height =500
+TabIndex =0
+End
+Begin TextBox
+Name ="Other"
+ControlSource ="Other"
+ColumnOrder =2
+ColumnWidth =2400
+Top =600
+Width =3000
+Height =500
+TabIndex =1
+End
+Begin TextBox
+Name ="Qty"
+ControlSource ="Qty"
+ColumnOrder =3
+ColumnWidth =2400
+Top =1200
+Width =3000
+Height =500
+TabIndex =2
+End
+End
+End
+)FORM";
+    AccessFormPreview form("Find form datasheet",source,{},db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto root=makePreviewFormObject(form);auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+    const auto column=[&](QString name){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()==name)return i;return -1;};const int note=column("Note"),other=column("Other"),qty=column("Qty");assert(note>=0&&other>=0&&qty>=0);
+    grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,note));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F,Qt::ControlModifier);QApplication::processEvents();
+    auto* dialog=form.findChild<QDialog*>("access-find-dialog");assert(dialog&&dialog->isVisible());auto* field=dialog->findChild<QComboBox*>("access-find-field");auto* query=dialog->findChild<QLineEdit*>("access-find-text");auto* next=dialog->findChild<QPushButton*>("access-find-next");assert(field&&query&&next);
+    assert(field->currentData().toString()=="Note");
+    field->setCurrentIndex(field->findData(QString("Other")));query->setText("target");query->setFocus();next->click();QApplication::processEvents();assert(query->hasFocus());
+    assert(grid->currentIndex()==grid->model()->index(1,other)&&root->member("CurrentRecord",{}).asNumber()==2&&root->member("SelLeft",{}).asNumber()==other+1&&!form.hasUnsavedChanges());
+    field->setCurrentIndex(field->findData(QString("Note")));query->setText("second");next->click();assert(grid->currentIndex()==grid->model()->index(1,note)&&!form.hasUnsavedChanges());
+    query->setText("not present");next->click();assert(grid->currentIndex()==grid->model()->index(1,note)&&!form.hasUnsavedChanges());
+    dialog->reject();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+    QApplication::setActiveWindow(&form);grid->setFocus();grid->setCurrentIndex(grid->model()->index(1,note));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);
+    auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->viewport()->isAncestorOf(editor)&&editor->text()=="second");
+    editor->setSelection(1,3);assert(editor->selectedText()=="eco");
+    QTest::keyClick(editor,Qt::Key_F,Qt::ControlModifier);QApplication::processEvents();
+    auto* active=form.findChild<QDialog*>("access-find-dialog");assert(active&&active->isVisible());
+    auto* activeField=active->findChild<QComboBox*>("access-find-field");auto* activeQuery=active->findChild<QLineEdit*>("access-find-text");
+    assert(activeField&&activeQuery&&activeField->currentData().toString()=="Note"&&activeQuery->text()=="eco"&&!form.hasUnsavedChanges());
+    active->reject();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+    QApplication::setActiveWindow(&form);grid->setFocus();grid->setCurrentIndex(grid->model()->index(1,note));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);
+    editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->viewport()->isAncestorOf(editor));
+    editor->selectAll();QTest::keyClicks(editor,"changed");editor->setSelection(1,3);
+    QTest::keyClick(editor,Qt::Key_F,Qt::ControlModifier);QApplication::processEvents();
+    active=form.findChild<QDialog*>("access-find-dialog");assert(active&&active->isVisible());
+    activeField=active->findChild<QComboBox*>("access-find-field");activeQuery=active->findChild<QLineEdit*>("access-find-text");
+    assert(activeField&&activeQuery&&activeField->currentData().toString()=="Note"&&activeQuery->text()=="han"&&form.hasUnsavedChanges()&&root->item("Note").asText()=="changed");
+    assert(q.exec("SELECT Note FROM native_active_find_grid WHERE ID=2")&&q.next()&&q.value(0).toString()=="second"&&!q.next());q.finish();
+    active->reject();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+    QApplication::setActiveWindow(&form);grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_Escape);
+    assert(!form.hasUnsavedChanges()&&root->item("Note").asText()=="second");
+    grid->setFocus();grid->setCurrentIndex(grid->model()->index(1,qty));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);
+    editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->viewport()->isAncestorOf(editor));
+    editor->selectAll();QTest::keyClicks(editor,"bad");assert(editor->text()=="bad");
+    QTest::keyClick(editor,Qt::Key_F,Qt::ControlModifier);QApplication::processEvents();
+    assert(editor->isVisible()&&editor->hasFocus()&&editor->text()=="bad"&&!form.findChild<QDialog*>("access-find-dialog"));
+    assert(q.exec("SELECT Qty FROM native_active_find_grid WHERE ID=2")&&q.next()&&q.value(0).toInt()==45&&!q.next());q.finish();
+    QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();
+    assert(!form.hasUnsavedChanges()&&root->item("Qty").asNumber()==45);
+    assert(form.close());
+    assert(q.exec("SELECT Note,Other,Qty FROM native_active_find_grid ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.value(2).toInt()==7&&q.next()&&q.value(0).toString()=="second"&&q.value(1).toString()=="target"&&q.value(2).toInt()==45&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&q.value(2).toInt()==99&&!q.next());q.finish();assert(q.exec("DROP TABLE native_active_find_grid"));
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2693,6 +2774,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeActiveFormShortcuts(db);
     testNativeFormFindGrid(db);
     testNativeFormattedFormFindGrid(db);
+    testNativeActiveFormFindGrid(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));
