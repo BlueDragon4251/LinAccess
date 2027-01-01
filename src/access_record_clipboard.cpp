@@ -102,31 +102,40 @@ void AccessFormPreview::copyCurrentRecord() {
             return datasheet->model()->data(cell,Qt::DisplayRole).toString();
         });
         // Preserve the plain cell-only clipboard for all rectangles.
-        // On a single stored row of a proved direct writable form, also
-        // attach the exact native field values so a matching rectangle
-        // paste can preserve Null, empty text and Currency units.
+        // On a bounded stored-row rectangle of a proved direct writable
+        // form, also attach exact native field values for matching
+        // rectangle paste or the existing named PasteAppend path.
         if(property("la_form_column_range_capable").toBool()&&linaccess::nativeFormColumnRangeEventFree(layout_)&&directTable_)try {
             auto* model=datasheet->model();auto* selection=datasheet->selectionModel();
             if(!model||!selection)throw VbaRuntimeError(3251,"No visible source selection");
             const auto selected=selection->selectedIndexes();
-            if(selected.isEmpty()||selected.size()>255)throw VbaRuntimeError(3251,"Unproved single-row clipboard selection");
-            const int row=selected.front().row();
-            if(row<0||row>=recordRows_.size()||row>=rowIds_.size()||rowIds_.value(row).isNull())
-                throw VbaRuntimeError(3251,"Unproved stored clipboard row");
-            for(const auto& cell:selected)if(cell.row()!=row||datasheet->isColumnHidden(cell.column()))
-                throw VbaRuntimeError(3251,"Clipboard rectangle contains other rows or hidden fields");
+            if(selected.isEmpty()||selected.size()>255000)throw VbaRuntimeError(3251,"Unproved stored clipboard selection");
+            int first=selected.front().row(),last=first;
+            for(const auto& cell:selected) {
+                if(datasheet->isColumnHidden(cell.column())||datasheet->isRowHidden(cell.row()))
+                    throw VbaRuntimeError(3251,"Clipboard rectangle contains hidden fields or rows");
+                first=qMin(first,cell.row());last=qMax(last,cell.row());
+            }
+            if(first<0||last>=recordRows_.size()||last>=rowIds_.size()||last-first+1>1000)
+                throw VbaRuntimeError(3251,"Unproved stored clipboard rows");
             QVector<int> columns;
             for(int visual=0;visual<datasheet->horizontalHeader()->count();++visual) {
                 const int column=datasheet->horizontalHeader()->logicalIndex(visual);
-                if(!datasheet->isColumnHidden(column)&&selection->isSelected(model->index(row,column)))columns.append(column);
+                if(!datasheet->isColumnHidden(column)&&selection->isSelected(model->index(first,column)))columns.append(column);
             }
-            if(columns.size()!=selected.size())throw VbaRuntimeError(3251,"Unproved single-row clipboard fields");
-            const auto [data,labels]=encodeTypedRange(model,columns,row,row);
+            if(columns.isEmpty()||columns.size()>255||qint64(last-first+1)*columns.size()!=selected.size())
+                throw VbaRuntimeError(3251,"Unproved stored clipboard fields");
+            for(int row=first;row<=last;++row) {
+                if(rowIds_.value(row).isNull())throw VbaRuntimeError(3251,"Unproved stored clipboard row identity");
+                for(int column:columns)if(!selection->isSelected(model->index(row,column)))
+                    throw VbaRuntimeError(3251,"Unproved clipboard rectangle cells");
+            }
+            const auto data=encodeTypedRange(model,columns,first,last).first;
             auto* mime=new QMimeData;mime->setText(text);mime->setData(linaccess::nativeGridMime,data);
             QApplication::clipboard()->setMimeData(mime);return;
         }catch(const VbaRuntimeError&) {
             // Keep the already proved displayed text when native physical
-            // typing is unavailable or the range spans multiple rows.
+            // typing is unavailable or the range exceeds its bound.
         }
         QApplication::clipboard()->setText(text);return;
     }

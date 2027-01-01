@@ -2233,7 +2233,10 @@ End
     const auto rendered=[&](int row,int column){return grid->model()->data(grid->model()->index(row,column),Qt::DisplayRole).toString();};
     QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
     assert(QApplication::clipboard()->text()==rendered(0,0)+"\t"+rendered(0,1)+"\r\n"+rendered(1,0)+"\t"+rendered(1,1));
-    assert(!QApplication::clipboard()->mimeData()->hasFormat(nativeRecordMime)&&!QApplication::clipboard()->mimeData()->hasFormat(nativeGridMime));
+    const auto* rectMime=QApplication::clipboard()->mimeData();assert(rectMime->hasFormat(nativeGridMime)&&!rectMime->hasFormat(nativeRecordMime));
+    const auto rectPayload=rectMime->data(nativeGridMime);const auto rectText=rectMime->text();
+    QStringList rectNames;const auto rectRows=nativeGridDecodeBlock(rectPayload,&rectNames);
+    assert((rectNames==QStringList{"Note","Amount"})&&rectRows.size()==2&&!rectRows[0][0].isNull()&&rectRows[0][0].toString().isEmpty()&&rectRows[1][0].isNull()&&rectRows[0][1].value<NativeGridCurrency>().units==12345&&rectRows[1][1].value<NativeGridCurrency>().units==-25000);
     QTest::keyClick(grid,Qt::Key_F8,Qt::ShiftModifier);
     assert(root->member("SelWidth",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==1);
     root->assign("SelTop",VbaValue::integer(2));root->assign("SelWidth",VbaValue::integer(1));root->assign("SelLeft",VbaValue::integer(2));
@@ -2261,6 +2264,14 @@ End
     assert(q.next()&&q.value(0).toInt()==2&&q.value(1).isNull()&&q.value(2).toLongLong()==-25000&&q.value(3).toString()=="dest default"&&!q.next());q.finish();
     assert(q.exec("SELECT count(*) FROM CopySource WHERE (ID=1 AND Note='' AND Amount=12345 AND Internal='source secret') OR (ID=2 AND Note IS NULL AND Amount=-25000 AND Internal='source other')")&&q.next()&&q.value(0).toInt()==2);q.finish();
     assert(destination.close());
+    assert(q.exec("CREATE TABLE CopyRectangle(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Amount CURRENCY_TICKS, Internal TEXT DEFAULT 'rect default')"));q.finish();
+    auto rectangleSource=source;rectangleSource.replace("CopySource","CopyRectangle");
+    AccessFormPreview rectangleDestination("Paste copied rectangle",rectangleSource,{},db);rectangleDestination.show();QApplication::setActiveWindow(&rectangleDestination);QApplication::processEvents();
+    auto* rectangleClipboard=new QMimeData;rectangleClipboard->setData(nativeGridMime,rectPayload);rectangleClipboard->setText(rectText);QApplication::clipboard()->setMimeData(rectangleClipboard);
+    makePreviewApplicationObject(rectangleDestination)->member("DoCmd",{}).object->member("RunCommand",{VbaValue::numeric(38)});
+    assert(q.exec("SELECT ID,Note,Amount,Internal FROM CopyRectangle ORDER BY ID"));
+    assert(q.next()&&q.value(0).toInt()==1&&!q.value(1).isNull()&&q.value(1).toString().isEmpty()&&q.value(2).toLongLong()==12345&&q.value(3).toString()=="rect default");
+    assert(q.next()&&q.value(0).toInt()==2&&q.value(1).isNull()&&q.value(2).toLongLong()==-25000&&q.value(3).toString()=="rect default"&&!q.next());q.finish();assert(rectangleDestination.close());
     // An omitted required field without a proved default must not be
     // populated from the unrelated hidden source value or silently ignored.
     assert(q.exec("CREATE TABLE CopyRequired(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Amount CURRENCY_TICKS, Internal TEXT NOT NULL)"));q.finish();
