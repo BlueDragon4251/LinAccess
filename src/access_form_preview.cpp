@@ -5353,7 +5353,40 @@ void AccessFormPreview::finishFormDatasheetHeaderGesture(QTableView* grid,const 
         newOrder.append(names[logical]);newWidths.append(grid->columnWidth(i));
         if(newWidths.back()!=oldWidths[i]) {changedWidth=i;++changes;}
     }
-    if(newOrder==oldOrder&&changes==0)return;
+    if(newOrder==oldOrder&&changes==0) {
+        const int logical=gesture.value("pressed").toInt();
+        const bool rangeContext=(!property("la_form_datasheet_editable").toBool()&&
+              (!directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions)))||
+              (property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_));
+        if(!gesture.value("click").toBool()||!rangeContext||!canChangeFormDatasheetPresentation()||
+            dataTruncated_||currentRecordIndex_<=0||currentRecordIndex_>recordRows_.size()||
+            currentRecordIndex_!=gesture.value("record").toInt()||recordRows_.size()>1000000||
+            logical<0||logical>=names.size()||grid->isColumnHidden(logical))return;
+        int rank=0;
+        for(int visual=0;visual<header->count();++visual) {
+            const int column=header->logicalIndex(visual);if(grid->isColumnHidden(column))continue;
+            if(column==logical) {
+                ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                const QPointer<AccessFormPreview> guarded=this;const QPointer<QTableView> sheet=grid;
+                const QPointer<FormDatasheetModel> guardedModel=model;
+                const auto stable=[&] {
+                    return guarded&&sheet&&guardedModel&&sheet->model()==guardedModel&&canChangeFormDatasheetPresentation()&&
+                        currentRecordIndex_==gesture.value("record").toInt()&&
+                        sheet->property("la_form_header_serial").toULongLong()==gesture.value("serial").toULongLong();
+                };
+                grid->setFocus(Qt::MouseFocusReason);
+                if(!stable())return;
+                clearRecordSelection();
+                if(!stable())return;
+                {const QSignalBlocker blocked(grid->selectionModel());grid->selectionModel()->setCurrentIndex(
+                    model->index(currentRecordIndex_-1,logical),QItemSelectionModel::ClearAndSelect);}
+                grid->setProperty("la_form_column_anchor",rank);grid->setProperty("la_form_column_tail",rank);
+                syncFormDatasheetSelection();return;
+            }
+            ++rank;
+        }
+        return;
+    }
     // QHeaderView moves visual sections during a drag. Restore the exact
     // prior visual state first; the existing native property command then
     // validates and commits the requested change to the actual model.
@@ -9964,12 +9997,26 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             }
             QStringList order;QVariantList widths;
             for(int i=0;i<names.size();++i){order.append(names.value(header->logicalIndex(i)));widths.append(grid->columnWidth(i));}
-            watched->setProperty("la_form_header_gesture",QVariantMap{{"names",names},{"order",order},{"widths",widths},{"pressed",logical},{"record",currentRecordIndex_},{"serial",serial}});
+            const auto point=mouse->position().toPoint();const int left=header->sectionViewportPosition(logical);
+            const int margin=qMax(2,header->style()->pixelMetric(QStyle::PM_HeaderGripMargin,nullptr,header));
+            const bool click=event->type()==QEvent::MouseButtonPress&&mouse->modifiers()==Qt::NoModifier&&
+                point.x()-left>margin&&left+header->sectionSize(logical)-point.x()>margin;
+            watched->setProperty("la_form_header_gesture",QVariantMap{{"names",names},{"order",order},{"widths",widths},{"pressed",logical},{"record",currentRecordIndex_},{"serial",serial},{"click",click},{"origin",point}});
+        } else if(event->type()==QEvent::MouseMove) {
+            auto gesture=watched->property("la_form_header_gesture").toMap();const auto* mouse=static_cast<QMouseEvent*>(event);
+            if(gesture.value("click").toBool()&&(!mouse->buttons().testFlag(Qt::LeftButton)||
+                (mouse->position().toPoint()-gesture.value("origin").toPoint()).manhattanLength()>=QApplication::startDragDistance())) {
+                gesture.insert("click",false);watched->setProperty("la_form_header_gesture",gesture);
+            }
         } else if(event->type()==QEvent::MouseButtonRelease) {
             const auto* mouse=static_cast<QMouseEvent*>(event);
             if(mouse->button()==Qt::LeftButton) {
-                const auto gesture=watched->property("la_form_header_gesture").toMap();watched->setProperty("la_form_header_gesture",QVariant{});
+                auto gesture=watched->property("la_form_header_gesture").toMap();watched->setProperty("la_form_header_gesture",QVariant{});
                 if(!gesture.isEmpty()) {
+                    const auto point=mouse->position().toPoint();
+                    if(gesture.value("click").toBool()&&(header->logicalIndexAt(point)!=gesture.value("pressed").toInt()||
+                       (point-gesture.value("origin").toPoint()).manhattanLength()>=QApplication::startDragDistance()||
+                       mouse->modifiers()!=Qt::NoModifier))gesture.insert("click",false);
                     grid->setProperty("la_form_pending_gesture",gesture);
                     const QPointer<AccessFormPreview> self=this;const QPointer<QTableView> sheet=grid;
                     QTimer::singleShot(0,this,[self,sheet,gesture]{if(self&&sheet)self->finishFormDatasheetHeaderGesture(sheet,gesture);});

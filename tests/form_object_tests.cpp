@@ -1886,6 +1886,47 @@ End
     // Select a visible column on the same editable source, not a row.
     grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
     assert(root->member("CurrentRecord",{}).asNumber()==2);
+    auto* columnHeader=grid->horizontalHeader();
+    auto* columnViewport=columnHeader->viewport();
+    const auto columnPoint=[&](int column){return QPoint(columnHeader->sectionViewportPosition(column)+columnHeader->sectionSize(column)/2,columnViewport->height()/2);};
+    const int priorWidth=columnHeader->sectionSize(1);
+    grid->setCurrentIndex(grid->model()->index(1,0));QApplication::processEvents();
+    // Click a header interior without moving/resizing the header.
+    QTest::mouseClick(columnViewport,Qt::LeftButton,Qt::NoModifier,columnPoint(1));QApplication::processEvents();
+    assert(root->member("SelTop",{}).asNumber()==1&&root->member("SelLeft",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==1);
+    assert(columnHeader->sectionSize(1)==priorWidth&&columnHeader->visualIndex(1)==1&&grid->currentIndex().column()==1&&root->member("CurrentRecord",{}).asNumber()==2&&!original.hasUnsavedChanges());
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    QStringList clickedFields;const auto clickedRows=nativeGridDecodeBlock(QApplication::clipboard()->mimeData()->data(nativeGridMime),&clickedFields);
+    assert(clickedFields==QStringList{"Amount"}&&clickedRows.size()==2&&clickedRows[0][0].value<NativeGridCurrency>().units==12345);
+    QTest::keyClick(grid,Qt::Key_Escape);assert(root->member("SelHeight",{}).asNumber()==0);
+    const auto origin=columnPoint(1);
+    // A movement above the drag threshold, even if it returns to its
+    // starting position, is not a plain header selection.
+    QTest::mousePress(columnViewport,Qt::LeftButton,Qt::NoModifier,origin);
+    const auto moved=origin+QPoint(QApplication::startDragDistance()+1,0);
+    for(const auto point:{moved,origin}) {
+        QMouseEvent motion(QEvent::MouseMove,QPointF(point),QPointF(columnViewport->mapToGlobal(point)),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(columnViewport,&motion);
+    }
+    QTest::mouseRelease(columnViewport,Qt::LeftButton,Qt::NoModifier,origin);QApplication::processEvents();
+    assert(root->member("SelHeight",{}).asNumber()==0&&columnHeader->sectionSize(1)==priorWidth&&columnHeader->visualIndex(1)==1);
+    const auto grip=QPoint(columnHeader->sectionViewportPosition(1)+priorWidth-1,origin.y());
+    QTest::mouseClick(columnViewport,Qt::LeftButton,Qt::NoModifier,grip);QApplication::processEvents();
+    assert(root->member("SelHeight",{}).asNumber()==0&&columnHeader->sectionSize(1)==priorWidth);
+    {
+        auto snapshotSource=source;snapshotSource.replace("DefaultView =2\n","DefaultView =2\nRecordsetType =2\nAllowEdits =NotDefault\nAllowAdditions =NotDefault\nAllowDeletions =NotDefault\n");
+        AccessFormPreview frozen("Readonly header copy",snapshotSource,{},db);frozen.show();QApplication::setActiveWindow(&frozen);QApplication::processEvents();
+        const auto frozenRoot=makePreviewFormObject(frozen);auto* frozenGrid=frozen.findChild<QTableView*>("access-form-datasheet");
+        assert(frozenGrid&&frozenGrid->isVisible()&&frozenGrid->model()->rowCount()==2);
+        auto* frozenHeader=frozenGrid->horizontalHeader();auto* frozenViewport=frozenHeader->viewport();
+        frozenGrid->setCurrentIndex(frozenGrid->model()->index(1,0));QApplication::processEvents();
+        QTest::mouseClick(frozenViewport,Qt::LeftButton,Qt::NoModifier,QPoint(frozenHeader->sectionViewportPosition(1)+frozenHeader->sectionSize(1)/2,frozenViewport->height()/2));QApplication::processEvents();
+        assert(frozenRoot->member("SelHeight",{}).asNumber()==2&&frozenRoot->member("SelLeft",{}).asNumber()==2&&frozenRoot->member("CurrentRecord",{}).asNumber()==2&&!frozen.hasUnsavedChanges());
+        QTest::keyClick(frozenGrid,Qt::Key_C,Qt::ControlModifier);
+        assert(QApplication::clipboard()->text().startsWith("Amount\n")&&!QApplication::clipboard()->mimeData()->hasFormat(nativeRecordMime));
+        assert(frozen.close());
+    }
+    QApplication::setActiveWindow(&original);grid->setCurrentIndex(grid->model()->index(1,1));grid->setFocus();QApplication::processEvents();
     QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier);
     assert(root->member("SelTop",{}).asNumber()==1&&root->member("SelLeft",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==1);
     assert(grid->selectionModel()->selectedIndexes().size()==2&&root->member("CurrentRecord",{}).asNumber()==2&& !grid->selectionModel()->isSelected(grid->model()->index(2,1)));

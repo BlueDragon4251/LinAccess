@@ -337,6 +337,14 @@ units and Null versus zero-length text, including an expanded two-column
 selection. Escape or loss of the proved range context clears the
 selection without changing the current record or saving a draft. This
 scope covers selection and copy, not column deletion or range editing.
+A plain left click in a visible header interior now selects that column
+in both proved lanes, focuses the clicked field and retains the current
+stored record. It uses the same range and copy path as Ctrl+Space. A
+resize-grip click, double-click, or a movement beyond the drag threshold
+is not treated as a selection click. Existing width/order gestures remain
+separate. Native editable and snapshot tests verify the actual header
+click, copied data, unchanged width/order, and cancellation of a
+drag that returns to the start.
 In both the complete read-only navigation lane and the bounded ordinary
 editable direct-table lane, F8 also opens the Extend state (EXT indicator),
 plain arrow keys extend the actual visible stored-cell rectangle, Shift+F8
