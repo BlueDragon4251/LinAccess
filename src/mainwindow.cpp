@@ -166,6 +166,7 @@ QString quoteSql(QString name) {
     return '"' + name + '"';
 }
 bool nativeEditableQueryCriteriaReady(QWidget* page);
+bool nativeEditableQueryOrderingReady(QWidget* page);
 bool nativeReadOnlyQueryCriteriaReady(QWidget* page,QSqlDatabase db);
 QTableView* nativeDataFilterView(QWidget* page) {
     if(!page)return nullptr;
@@ -234,19 +235,25 @@ bool canRunNativeDataFilterCommand(QWidget* page,int command) {
     if(!nativeDataFilterReady(page))return false;
     // Removing or restoring a user's sort is not the same as clearing
     // an editable query overlay. Retain the proven query ordering route.
-    if(page->property("la_editable_query").toBool()&&(command==93||command==144))return false;
+    if(page->property("la_editable_query").toBool()&&(command==93||command==144)) {
+        if(!nativeEditableQueryOrderingReady(page))return false;
+        const auto filter=page->property("la_datasheet_filter").toString();
+        if(command==144)return !filter.isEmpty()||!page->property("la_query_sort").toList().isEmpty();
+        return filter.isEmpty()&&(!page->property("la_datasheet_last_filter").toString().isEmpty()||!page->property("la_datasheet_last_sort").toList().isEmpty());
+    }
     if(command==208||command==277)return !nativeDataSelectionFilter(page,command==277).isEmpty();
     const auto filter=page->property("la_datasheet_filter").toString();
     auto* table=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
     const auto* model=table?qobject_cast<linaccess::AccessTableModel*>(table->model()):nullptr;
     if(command==99) {
-        if(page->property("la_project_object_kind").toString()=="query"&&!page->property("la_editable_query").toBool()) {
+        if(page->property("la_project_object_kind").toString()=="query") {
+            const bool editable=page->property("la_editable_query").toBool();
             const auto db=QSqlDatabase::database(page->property("la_project_object_connection").toString(),false);
-            if(!nativeReadOnlyQueryCriteriaReady(page,db))return false;
+            if(editable?!nativeEditableQueryOrderingReady(page):!nativeReadOnlyQueryCriteriaReady(page,db))return false;
             if(filter.trimmed().isEmpty())return true;
             const auto prior=page->property("la_query_advanced_state").toMap();
             return prior.value("filter").toString()==filter&&prior.value("object")==page->property("la_project_object_name")&&
-                prior.value("source")==page->property("la_datasheet_query_source")&&prior.value("sort").toList()==page->property("la_query_sort").toList();
+                prior.value("source")==page->property(editable?"la_editable_query_source":"la_datasheet_query_source")&&prior.value("sort").toList()==page->property("la_query_sort").toList();
         }
         if(page->property("la_project_object_kind").toString()!="table"||!model||model->tableName()!=page->property("la_project_object_name").toString())return false;
         if(filter.trimmed().isEmpty())return true;
@@ -277,7 +284,7 @@ QString editableSourceSchema(QSqlDatabase db,const QString& table) {
     if(!schema.exec() || !schema.next()) throw linaccess::VbaRuntimeError(3251,"Die Quelltabelle ist nicht mehr verfügbar.");
     return schema.value(0).toString();
 }
-struct NativeQueryCriteriaProof {QString object,source,table,schema;QStringList fields,types;qint64 version{};bool operator==(const NativeQueryCriteriaProof&)const=default;};
+struct NativeQueryCriteriaProof {QString object,source,table,schema;QStringList fields,types;QVector<QPair<int,Qt::SortOrder>> baseSort;qint64 version{};bool operator==(const NativeQueryCriteriaProof&)const=default;};
 NativeQueryCriteriaProof nativeReadOnlyCriteriaProof(QSqlDatabase db,QWidget* page,linaccess::AccessQueryModel* model) {
     using namespace linaccess;
     if(!page||!model||page->property("la_project_object_kind").toString()!="query"||page->property("la_editable_query").toBool()||page->property("la_query_data_mode").toInt()!=2||!page->property("la_datasheet_query_parameters").toMap().isEmpty())throw VbaRuntimeError(3251,"Query criteria require an unparameterized read-only result");
@@ -294,7 +301,7 @@ NativeQueryCriteriaProof nativeReadOnlyCriteriaProof(QSqlDatabase db,QWidget* pa
     proof.schema=editableSourceSchema(db,proof.table);QSqlQuery q(db);if(!q.exec("PRAGMA main.schema_version")||!q.next())throw VbaRuntimeError(3420,"Cannot validate query source schema generation");proof.version=q.value(0).toLongLong();return proof;
 }
 QVariantMap nativeQuerySortProofState(const NativeQueryCriteriaProof& proof) {
-    return {{"object",proof.object},{"source",proof.source},{"table",proof.table},{"schema",proof.schema},{"version",proof.version},{"fields",proof.fields},{"types",proof.types}};
+    return {{"object",proof.object},{"source",proof.source},{"table",proof.table},{"schema",proof.schema},{"version",proof.version},{"fields",proof.fields},{"types",proof.types},{"base_sort",nativeSortVariant(proof.baseSort)}};
 }
 QString nativeQueryOrderText(const NativeQueryCriteriaProof& proof,const QVector<QPair<int,Qt::SortOrder>>& ordering) {
     QSet<int> seen;QStringList terms;
@@ -322,7 +329,7 @@ NativeQueryCriteriaProof nativeEditableQueryCriteriaProof(QSqlDatabase db,QWidge
     proof.object=page->property("la_project_object_name").toString();proof.source=page->property("la_editable_query_source").toString();
     if(proof.object.isEmpty()||proof.source.isEmpty()||accessQuerySource(db,proof.object)!=proof.source)throw VbaRuntimeError(3420,"Saved query changed while its editable result is open");
     QString base;QVector<AccessQueryColumn> projection;
-    proof.table=editableAccessQueryTable(db,proof.source,&base,nullptr,&projection);
+    proof.table=editableAccessQueryTable(db,proof.source,&base,&proof.baseSort,&projection);
     const auto physical=db.record(proof.table),record=model->record();const auto types=sqliteColumnTypes(db,proof.table);
     if(proof.table!=model->tableName()||base!=page->property("la_datasheet_base_filter").toString()||projection.isEmpty()||projection.size()!=physical.count()||
        physical.count()!=record.count()||record.count()!=model->columnCount())throw VbaRuntimeError(3420,"Editable query base or fields changed");
@@ -342,6 +349,17 @@ bool nativeEditableQueryCriteriaReady(QWidget* page) {
     auto* model=view?qobject_cast<linaccess::AccessTableModel*>(view->model()):nullptr;
     if(!view||!view->isVisible()||!view->isEnabled()||!model||model->isDirty()||view->hasActiveCellEditor())return false;
     try{(void)nativeEditableQueryCriteriaProof(model->database(),page,view,model);return true;}catch(const std::exception&){return false;}
+}
+bool nativeEditableQueryOrderingReady(QWidget* page) {
+    if(!nativeEditableQueryCriteriaReady(page))return false;
+    auto* view=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
+    auto* model=view?qobject_cast<linaccess::AccessTableModel*>(view->model()):nullptr;
+    try{
+        const auto proof=nativeEditableQueryCriteriaProof(model->database(),page,view,model);
+        const auto overlay=nativeSortFromVariant(page->property("la_query_sort").toList());
+        if(!overlay.isEmpty()&&page->property("la_query_sort_proof").toMap()!=nativeQuerySortProofState(proof))return false;
+        return model->nativeSortOrdering()==(overlay.isEmpty()?proof.baseSort:overlay);
+    }catch(const std::exception&){return false;}
 }
 QVariantMap validateEditableQuerySource(QWidget* page,linaccess::AccessTableModel* model) {
     if(!page || !page->property("la_editable_query").toBool()) return {};
@@ -1580,6 +1598,8 @@ QVariantMap MainWindow::loadQueryDocument(const QString& name,int view,int mode,
                     return tableCommandFailure(3251,"Geänderte Definitionen geöffneter bearbeitbarer Abfragen sind noch nicht implementiert.");
                 const auto key=canonical.toCaseFolded(); executingQueries_.insert(key); ++queryExecutionDepth_;
                 const auto finished=qScopeGuard([self,key] { if(self) { self->executingQueries_.remove(key); --self->queryExecutionDepth_; } });
+                if(!refreshing->property("la_query_sort").toList().isEmpty()&&!nativeEditableQueryOrderingReady(refreshing))
+                    return tableCommandFailure(3420,"Gespeicherte Abfrage-Sortierung wurde geändert.");
                 return requeryTableDataPage(refreshing);
             }
             const int error=showTable(table,false,false,canonical,source);
@@ -1767,19 +1787,21 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
     const QPointer<QWidget> page=activeDataPage_;
     if(!db_.isOpen() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return {};
     if(QApplication::activeModalWidget()) return tableCommandFailure(2046,"Tabellenbefehl ist durch ein modales Fenster blockiert.");
-    if(command==99&&page->property("la_project_object_kind").toString()=="query"&&!page->property("la_editable_query").toBool()) {
+    if(command==99&&page->property("la_project_object_kind").toString()=="query") {
         if(!canRunNativeDataFilterCommand(page,command))return tableCommandFailure(2046,"Spezialfilter für diese Abfrage nicht verfügbar.");
         using namespace linaccess;
+        const bool editable=page->property("la_editable_query").toBool();
         const QPointer<MainWindow> self=this;const QPointer<QTableView> view=nativeDataFilterView(page);
-        const QPointer<AccessQueryModel> model=view?dynamic_cast<AccessQueryModel*>(view->model()):nullptr;
+        const QPointer<QAbstractItemModel> model=view?view->model():nullptr;
         if(!model||!view)return tableCommandFailure(2046,"Abfrageansicht nicht verfügbar.");
         const auto database=db_.databaseName(),connection=db_.connectionName();const auto generation=property("la_project_generation");
         const auto resolve=[&] {
             if(!self||!page||!view||!model||view->model()!=model||!db_.isOpen()||db_.databaseName()!=database||db_.connectionName()!=connection||
                property("la_project_generation")!=generation||activeDataPage_!=page||tabs_->currentWidget()!=page||
-               activePreviewDocument()||!AccessFormPreview::databaseWindowActive(this)||!nativeDataFilterReady(page))
+               activePreviewDocument()||!AccessFormPreview::databaseWindowActive(this)||(editable?!nativeEditableQueryOrderingReady(page):!nativeReadOnlyQueryCriteriaReady(page,db_)))
                 throw VbaRuntimeError(3420,"Advanced query filter result changed");
-            return nativeReadOnlyCriteriaProof(db_,page,model);
+            if(editable)return nativeEditableQueryCriteriaProof(db_,page,dynamic_cast<AccessTableView*>(view.data()),qobject_cast<AccessTableModel*>(model.data()));
+            return nativeReadOnlyCriteriaProof(db_,page,dynamic_cast<AccessQueryModel*>(model.data()));
         };
         try {
             const auto proof=resolve();const auto initial=page->property("la_datasheet_filter").toString();
@@ -1933,8 +1955,9 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
         if(command==144) {
             const auto previous=page->property("la_datasheet_filter").toString();
             const auto previousProof=page->property("la_query_sort_proof");
-            std::optional<QVector<QPair<int,Qt::SortOrder>>> order=model?std::optional(model->nativeSortOrdering()):std::nullopt;
-            if(!model&&!page->property("la_query_sort").toList().isEmpty()) {
+            const bool editable=page->property("la_editable_query").toBool();
+            std::optional<QVector<QPair<int,Qt::SortOrder>>> order=model&&!editable?std::optional(model->nativeSortOrdering()):std::nullopt;
+            if(editable||(!model&&!page->property("la_query_sort").toList().isEmpty())) {
                 try{order=nativeSortFromVariant(page->property("la_query_sort").toList());}
                 catch(const linaccess::VbaRuntimeError& error){return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}
             }
@@ -1942,7 +1965,7 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
             if(page&&result.value("error").toInt()==0) {
                 page->setProperty("la_datasheet_last_filter",previous);
                 page->setProperty("la_datasheet_last_sort",order?QVariant(nativeSortVariant(*order)):QVariant{});
-                if(!model)page->setProperty("la_query_last_sort_proof",previousProof);
+                if(!model||editable)page->setProperty("la_query_last_sort_proof",previousProof);
             }
             return result;
         }
@@ -1950,8 +1973,10 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
         std::optional<QVector<QPair<int,Qt::SortOrder>>> restore;
         if(page->property("la_datasheet_last_sort").isValid()) {
             try{restore=nativeSortFromVariant(page->property("la_datasheet_last_sort").toList());
-                if(!model&&!restore->isEmpty()) {
-                    auto* view=nativeDataFilterView(page);const auto proof=nativeReadOnlyCriteriaProof(db_,page,view?dynamic_cast<linaccess::AccessQueryModel*>(view->model()):nullptr);
+                if((!model||page->property("la_editable_query").toBool())&&!restore->isEmpty()) {
+                    auto* view=nativeDataFilterView(page);
+                    const auto proof=model?nativeEditableQueryCriteriaProof(db_,page,dynamic_cast<linaccess::AccessTableView*>(view),const_cast<linaccess::AccessTableModel*>(model)):
+                        nativeReadOnlyCriteriaProof(db_,page,view?dynamic_cast<linaccess::AccessQueryModel*>(view->model()):nullptr);
                     if(page->property("la_query_last_sort_proof").toMap()!=nativeQuerySortProofState(proof))throw linaccess::VbaRuntimeError(3420,"Saved query sort source changed");
                 }}
             catch(const linaccess::VbaRuntimeError& error){return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}
@@ -2247,11 +2272,22 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
             const auto sourceError=validateEditableQuerySource(page,model);if(!sourceError.isEmpty()) return sourceError;if(model->isDirty()) return tableCommandFailure(2501,"Datenblattänderungen vor dem Filterwechsel speichern oder verwerfen.");
             verifyNamedTarget();
             const auto base=page->property("la_datasheet_base_filter").toString();const auto desired=base.isEmpty() ? compiled : compiled.isEmpty() ? base : "("+base+") AND ("+compiled+")";const auto previous=model->filter();const int previousRow=view->currentIndex().row();
-            const auto previousSort=model->nativeSortOrdering();
-            const bool changingSort=requestedSort&&*requestedSort!=previousSort;
-            if(requestedSort&&page->property("la_project_object_kind").toString()!="table")
-                return tableCommandFailure(3251,"Sortierungswechsel erfordert eine physische Tabelle.");
-            if(changingSort&&!model->prepareFilterSort(*requestedSort))return tableModelFailure(model,3251);
+            const auto previousSort=model->nativeSortOrdering();const bool editable=page->property("la_editable_query").toBool();
+            const auto previousOverlay=editable?nativeSortFromVariant(page->property("la_query_sort").toList()):QVector<QPair<int,Qt::SortOrder>>{};
+            std::optional<NativeQueryCriteriaProof> sortProof;QVector<QPair<int,Qt::SortOrder>> nextOverlay,desiredSort;
+            if(editable&&(requestedSort||!previousOverlay.isEmpty())) {
+                if(!nativeEditableQueryOrderingReady(page))return tableCommandFailure(3420,"Bearbeitbare Abfrage-Sortierung wurde geändert.");
+                sortProof=nativeEditableQueryCriteriaProof(db_,page,table,model);
+                nextOverlay=requestedSort?*requestedSort:previousOverlay;
+                (void)nativeQueryOrderText(*sortProof,nextOverlay);
+                desiredSort=nextOverlay.isEmpty()?sortProof->baseSort:nextOverlay;
+            }else if(requestedSort) {
+                if(page->property("la_project_object_kind").toString()!="table")return tableCommandFailure(3251,"Sortierungswechsel erfordert eine bewiesene physische Quelle.");
+                desiredSort=*requestedSort;
+            }
+            const bool changingSort=(requestedSort||sortProof)&&desiredSort!=previousSort;
+            if(changingSort&&!(sortProof?model->prepareQueryFilterSort(nextOverlay,sortProof->baseSort):model->prepareFilterSort(desiredSort)))
+                return tableModelFailure(model,3251);
             if(previous!=desired || !model->query().isActive() || changingSort) {
                 ++queryExecutionDepth_;const auto finished=qScopeGuard([self] {if(self) --self->queryExecutionDepth_;});
                 const auto selectFilter=[&](const QString& sql) {
@@ -2263,7 +2299,7 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
                 if(!selectFilter(desired)) return tableCommandFailure(2501,"Datenblatt wurde beim Filtern geschlossen.");
                 if(model->lastError().isValid()) {
                     const auto message=model->lastError().text().toCaseFolded();auto failure=tableModelFailure(model,message.contains("syntax error")||message.contains("incomplete input")?3075:3146);
-                    if(changingSort&&!model->prepareFilterSort(previousSort))return tableModelFailure(model,3146);
+                    if(changingSort&&!(sortProof?model->prepareQueryFilterSort(previousOverlay,sortProof->baseSort):model->prepareFilterSort(previousSort)))return tableModelFailure(model,3146);
                     if(!selectFilter(previous))return tableCommandFailure(2501,"Datenblatt wurde beim Wiederherstellen geschlossen.");
                     if(model->lastError().isValid())failure["description"]=failure.value("description").toString()+" Der vorherige Filter konnte nicht wiederhergestellt werden.";
                     else if(previousRow>=0&&previousRow<model->rowCount()&&column<model->columnCount())view->setCurrentIndex(model->index(previousRow,column));
@@ -2272,7 +2308,13 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
             }
             if(changingSort) {
                 const QSignalBlocker indicator(table->horizontalHeader());
-                table->horizontalHeader()->setSortIndicator(requestedSort->isEmpty()?-1:requestedSort->front().first,requestedSort->isEmpty()?Qt::AscendingOrder:requestedSort->front().second);
+                table->horizontalHeader()->setSortIndicator(desiredSort.isEmpty()?-1:desiredSort.front().first,desiredSort.isEmpty()?Qt::AscendingOrder:desiredSort.front().second);
+            }
+            if(sortProof&&page) {
+                if(!alive()||nativeEditableQueryCriteriaProof(db_,page,table,model)!=*sortProof||model->nativeSortOrdering()!=desiredSort)
+                    return tableCommandFailure(3420,"Bearbeitbare Abfrage-Sortierquelle hat sich geändert.");
+                page->setProperty("la_query_sort",nativeSortVariant(nextOverlay));
+                page->setProperty("la_query_sort_proof",nextOverlay.isEmpty()?QVariant{}:QVariant(nativeQuerySortProofState(*sortProof)));
             }
         } else {
             const auto previousOrdering=page->property("la_query_sort").toList();
@@ -4053,6 +4095,7 @@ int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,con
         const auto key=queryName.toCaseFolded(); if(!key.isEmpty()) executingQueries_.insert(key); ++queryExecutionDepth_;
         const auto finished=qScopeGuard([self,key] { if(self) { if(!key.isEmpty()) self->executingQueries_.remove(key); --self->queryExecutionDepth_; } });
         if(!sourceSort.isEmpty()) table->horizontalHeader()->setSortIndicator(sourceSort.front().first,sourceSort.front().second);
+        else if(!queryName.isEmpty())table->horizontalHeader()->setSortIndicator(-1,Qt::AscendingOrder);
         table->setSortingEnabled(true);
     }
     if(!alive()) return 2501;

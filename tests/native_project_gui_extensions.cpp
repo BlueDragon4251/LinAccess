@@ -381,6 +381,27 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db,const std:
     commands->member("RunCommand",{VbaValue::integer(93)});assert(readOrder()==QVector<int>({4,1,3,2}));
     assert(sql.exec("SELECT COUNT(*) FROM advanced_order_rows")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();
     commands->member("Close",{VbaValue::integer(1),VbaValue::string("Advanced ordered read-only")});
+    phase("table and readonly query advanced ordering");
+    // Same exact tied physical source, but this time the actual writable
+    // complete saved-query grid. Base ORDER BY and user order are distinct.
+    sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue("Advanced ordered editable");
+    sql.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql","SELECT * FROM advanced_order_rows WHERE val=1 ORDER BY id ASC"}}).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    commands->member("OpenQuery",{VbaValue::string("Advanced ordered editable"),VbaValue::integer(0),VbaValue::integer(1)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>("native-editable-query-view");assert(view);model=qobject_cast<AccessTableModel*>(view->model());assert(model&&!model->isReadOnly());
+    const QVector<QPair<int,Qt::SortOrder>> baseSort{{0,Qt::AscendingOrder}};const auto orderedBase=page->property("la_datasheet_base_filter");
+    assert(ordered()==QVector<int>({1,2,3,4})&&model->nativeSortOrdering()==baseSort&&!orderedBase.toString().isEmpty());
+    focusRead();assert(advanced->isEnabled());advancedRead(true);advanced->trigger();
+    assert(view->model()==model&&ordered()==QVector<int>({4,3,2})&&model->nativeSortOrdering()==expectedSort&&page->property("la_datasheet_base_filter")==orderedBase);
+    commands->member("Requery",{});assert(view->model()==model&&ordered()==QVector<int>({4,3,2})&&model->nativeSortOrdering()==expectedSort);
+    focusRead();assert(advanced->isEnabled());advancedRead(false);commands->member("RunCommand",{VbaValue::integer(99)});assert(ordered()==QVector<int>({4,3,2}));
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(ordered()==QVector<int>({1,2,3,4})&&model->nativeSortOrdering()==baseSort);
+    commands->member("RunCommand",{VbaValue::integer(93)});assert(ordered()==QVector<int>({4,3,2})&&model->nativeSortOrdering()==expectedSort);
+    commands->member("ShowAllRecords",{});assert(ordered()==QVector<int>({4,1,3,2})&&model->nativeSortOrdering()==expectedSort);
+    focusRead();commands->member("RunCommand",{VbaValue::integer(144)});assert(ordered()==QVector<int>({1,2,3,4})&&model->nativeSortOrdering()==baseSort);
+    commands->member("RunCommand",{VbaValue::integer(93)});assert(ordered()==QVector<int>({4,1,3,2})&&model->nativeSortOrdering()==expectedSort);
+    assert(page->property("la_datasheet_base_filter")==orderedBase&&!model->isDirty());
+    assert(sql.exec("SELECT COUNT(*) FROM advanced_order_rows")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("Advanced ordered editable")});
     // Read-only query result transports exact Decimal as canonical text,
     // yet the menu must still form an exact typed predicate.
     sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue("Typed value kinds readonly");

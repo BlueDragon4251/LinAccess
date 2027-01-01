@@ -51,6 +51,7 @@ public:
         return sortColumn_<0?QVector<QPair<int,Qt::SortOrder>>{}:QVector<QPair<int,Qt::SortOrder>>{{sortColumn_,sortOrder_}};
     }
     bool prepareFilterSort(const QVector<QPair<int,Qt::SortOrder>>& ordering);
+    bool prepareQueryFilterSort(const QVector<QPair<int,Qt::SortOrder>>& ordering,const QVector<QPair<int,Qt::SortOrder>>& base);
     bool prepareFilterSort(int column,Qt::SortOrder order);
     void setSort(int column,Qt::SortOrder order) override;
     void sort(int column,Qt::SortOrder order=Qt::AscendingOrder) override;

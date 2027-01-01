@@ -482,6 +482,24 @@ bool AccessTableModel::prepareFilterSort(const QVector<QPair<int,Qt::SortOrder>>
     sortColumn_=ordering.isEmpty()?-1:ordering.front().first;sortOrder_=ordering.isEmpty()?Qt::AscendingOrder:ordering.front().second;
     QSqlTableModel::setSort(sortColumn_,sortOrder_);return true;
 }
+bool AccessTableModel::prepareQueryFilterSort(const QVector<QPair<int,Qt::SortOrder>>& ordering,const QVector<QPair<int,Qt::SortOrder>>& base) {
+    // The caller has proved the current complete saved-query projection
+    // and its original ORDER BY. Keep that base separate from the overlay.
+    if(saving_||changing_||isDirty())return reject(2501);
+    const auto valid=[&](const QVector<QPair<int,Qt::SortOrder>>& keys){
+        if(keys.size()>10)return false;QSet<int> seen;
+        for(const auto& item:keys){
+            if(item.first<0||item.first>=columnCount()||seen.contains(item.first)||(item.second!=Qt::AscendingOrder&&item.second!=Qt::DescendingOrder)||
+               attachmentCounts_.contains(record().fieldName(item.first).toCaseFolded()))return false;
+            seen.insert(item.first);
+        }return true;
+    };
+    if(!valid(ordering)||!valid(base))return reject(3251);
+    sourceSort_=base;advancedSort_=ordering;
+    const auto& effective=advancedSort_.isEmpty()?sourceSort_:advancedSort_;
+    sortColumn_=effective.isEmpty()?-1:effective.front().first;sortOrder_=effective.isEmpty()?Qt::AscendingOrder:effective.front().second;
+    QSqlTableModel::setSort(sortColumn_,sortOrder_);return true;
+}
 bool AccessTableModel::prepareFilterSort(int column,Qt::SortOrder order) {
     if(column< -1||(order!=Qt::AscendingOrder&&order!=Qt::DescendingOrder))return reject(3251);
     return prepareFilterSort(column<0?QVector<QPair<int,Qt::SortOrder>>{}:QVector<QPair<int,Qt::SortOrder>>{{column,order}});
