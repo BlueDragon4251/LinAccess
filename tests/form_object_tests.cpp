@@ -1,3 +1,4 @@
+#include <QMouseEvent>
 #include "native_grid_mime.hpp"
 #include <QJsonDocument>
 #include <QTableWidget>
@@ -1670,6 +1671,17 @@ End
     const auto ids=[&]{QVector<int> result;assert(q.exec("SELECT ID FROM DeleteRows ORDER BY ID"));while(q.next())result.append(q.value(0).toInt());q.finish();return result;};
     const QVector<int> original{1,2,3};
     auto commands=makePreviewApplicationObject(preview)->member("DoCmd",{}).object;
+    // A real drag through the row-selector viewport extends the stored
+    // range, but hovering over the virtual new-record slot cannot add it.
+    auto* header=grid->verticalHeader();auto* selector=header->viewport();
+    const auto point=[&](int row){return QPoint(selector->width()/2,header->sectionViewportPosition(row)+header->sectionSize(row)/2);};
+    QTest::mousePress(selector,Qt::LeftButton,Qt::NoModifier,point(0));
+    const auto move=[&](int row){const auto where=point(row);QMouseEvent event(QEvent::MouseMove,QPointF(where),QPointF(selector->mapToGlobal(where)),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(selector,&event);};
+    move(1);assert(root->member("SelHeight",{}).asNumber()==2);
+    move(3);assert(root->member("SelHeight",{}).asNumber()==2&&!grid->selectionModel()->isSelected(model->index(3,0)));
+    QTest::mouseRelease(selector,Qt::LeftButton,Qt::NoModifier,point(3));QApplication::processEvents();
+    assert(root->item("ID").asNumber()==1&&root->member("SelHeight",{}).asNumber()==2&&ids()==original);
+    QTest::keyClick(grid,Qt::Key_Escape);
     selectFirstTwo();assert(ids()==original);
     QApplication::clipboard()->setText("old clipboard");
     QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);

@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QToolButton>
 #include <QTableView>
+#include <QHeaderView>
 #include <QListView>
 #include <QMessageBox>
 #include <QScopedValueRollback>
@@ -91,6 +92,7 @@ void AccessFormPreview::clearRecordSelection() {
     if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)) {
         grid->setProperty("la_form_record_tail",QVariant{});
         grid->setProperty("la_form_record_all",QVariant{});
+        grid->verticalHeader()->viewport()->setProperty("la_form_record_drag",QVariant{});
     }
     if (!recordSelected_) return;
     recordSelected_=false; recordSelector_->setStyleSheet({});updateRecordMarker();syncFormDatasheetSelection();
@@ -114,6 +116,7 @@ void AccessFormPreview::selectCurrentRecordForCommand() {
     if(grid) {
         grid->setProperty("la_form_record_tail",QVariant{});
         grid->setProperty("la_form_record_all",QVariant{});
+        grid->verticalHeader()->viewport()->setProperty("la_form_record_drag",QVariant{});
     }
     recordSelected_=true;
     recordSelector_->setStyleSheet("QComboBox { background-color: palette(highlight); color: palette(highlighted-text); }");

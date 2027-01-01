@@ -3439,6 +3439,26 @@ End Sub
     assert(root->member("SelHeight",{}).asNumber()==59960);
     grid->setCurrentIndex(model->index(29998,1));QApplication::processEvents();
     assert(root->member("CurrentRecord",{}).asNumber()==29999&&root->member("SelHeight",{}).asNumber()==0&&!preview.hasUnsavedChanges());
+
+    grid->scrollTo(model->index(29999,0),QAbstractItemView::PositionAtTop);QApplication::processEvents();
+    auto* header=grid->verticalHeader();auto* selector=header->viewport();assert(header->isVisible());
+    const auto point=[&](int row){return QPoint(selector->width()/2,header->sectionViewportPosition(row)+header->sectionSize(row)/2);};
+    const auto start=point(29999),last=point(30001),middle=point(30000);
+    assert(selector->rect().contains(start)&&selector->rect().contains(last)&&selector->rect().contains(middle));
+    QTest::mousePress(selector,Qt::LeftButton,Qt::NoModifier,start);QApplication::processEvents();
+    assert(root->member("SelTop",{}).asNumber()==30000&&root->member("SelHeight",{}).asNumber()==1);
+    const auto move=[&](QPoint where,Qt::MouseButtons buttons){
+        QMouseEvent moveEvent(QEvent::MouseMove,QPointF(where),QPointF(selector->mapToGlobal(where)),Qt::NoButton,buttons,Qt::NoModifier);QApplication::sendEvent(selector,&moveEvent);
+    };
+    move(last,Qt::LeftButton);
+    assert(root->member("SelTop",{}).asNumber()==30000&&root->member("SelHeight",{}).asNumber()==3&&grid->selectionModel()->selectedIndexes().size()==6);
+    move(middle,Qt::LeftButton);
+    assert(root->member("SelHeight",{}).asNumber()==2);
+    QTest::mouseRelease(selector,Qt::LeftButton,Qt::NoModifier,middle);QApplication::processEvents();
+    assert(root->member("SelHeight",{}).asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==30000);
+    move(last,Qt::NoButton);assert(root->member("SelHeight",{}).asNumber()==2);
+    grid->setFocus();QTest::keyClick(grid,Qt::Key_Escape);
+    assert(root->member("SelHeight",{}).asNumber()==0&&!preview.hasUnsavedChanges());
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
 }

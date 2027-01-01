@@ -317,8 +317,13 @@ and complete Select All on the proved rowset (including the original
 59,960-row Kassa journal). The bounded event-free direct table lane
 also supports adjacent persisted-record ranges and selecting all stored
 records via Ctrl+A, Ctrl+Shift+Space or acCmdSelectAllRecords. Shift+Space
-marks a record, Shift+Up/Down extends or reduces the range, and Ctrl+C
-copies visible fields and headings as external text. A bounded complete
+marks a record, Shift+Up/Down extends or reduces the range, and dragging
+from a visible record selector extends or reduces the stored-record
+range. The row-height resize grip remains separate; release or a changed
+view context ends the drag, and the virtual new record is never selected.
+This visible-header drag is verified on the original journal and the
+bounded editable table lane. Ctrl+C copies visible fields and headings
+as external text. A bounded complete
 ordinary direct-table range with uniquely matching visible physical field
 names also carries the existing native typed grid clipboard. This preserves
 the distinction between Null and zero-length text and exact Currency units.
