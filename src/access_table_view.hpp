@@ -853,6 +853,13 @@ protected:
             }
             event->accept(); return;
         }
+        if(event->key()==Qt::Key_Space&&selectionModifiers==(Qt::ControlModifier|Qt::AltModifier)) {
+            if(auto* typed=qobject_cast<AccessTableModel*>(model());typed&&!activeEditor()) {
+                const auto target=currentIndex();
+                if(target.isValid()&&!isRowHidden(target.row())&&!isColumnHidden(target.column()))(void)typed->insertExplicitDefault(target);
+            }
+            event->accept();return;
+        }
         if(event->key()==Qt::Key_Apostrophe && selectionModifiers==Qt::ControlModifier) {
             if(auto* typed=qobject_cast<AccessTableModel*>(model());typed && finishEditing()) {
                 const auto target=currentIndex();

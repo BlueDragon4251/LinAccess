@@ -1387,6 +1387,21 @@ Native tests exercise a quoted string, an arithmetic integer expression,
 VBA changes to the current DefaultValue, distinct Null and zero-length
 text, field Escape and ordinary save, and the actual datasheet selected
 cell. Independent physical record checks confirm no intermediate write
-and unchanged neighboring record. Table-field default fallback, active
-transient editor behavior, external/control default references and exact
+and unchanged neighboring record. A directly bound native physical form
+field with no explicit control default now uses an independently checked
+explicit table-field default. The native table and editable projected
+query navigation paths use the same physical field-default proof and
+ordinary pending edit/row save. An absent Field.DefaultValue is not
+replaced by the storage backend's implicit Boolean value or a generated
+counter. Source metadata and TEMP shadow checks remain authoritative.
+
+Tests exercise actual table and query alias cells with text, integer,
+zero-length text, Null, exact Currency ticks and DateTime. Physical SQL
+checks prove the intended values reach the correct record only after
+normal SaveRecord, and generated ID and no-default cells are unchanged.
+The direct form fallback is separately tested with Escape and Save.
+The exact original Kassa/Keks field-default inventories check explicit
+and absent declarations across representative DAO types without
+inventing values. Active transient editor behavior, fallback through
+aliased/linked forms, external/control default references and exact
 Access 11.0 event timing remain separate work.

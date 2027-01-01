@@ -7505,6 +7505,20 @@ QMap<QString,QVariant> nativeTableLiteralDefaults(QSqlDatabase database,const QS
     if(shadow.next()) throw VbaRuntimeError(3251,"Native defaults have a TEMP shadow"); shadow.finish();
     return literalDefaultValues(database,readTableSchemaColumns(database,canonical));
 }
+std::optional<QVariant> nativeTableExplicitFieldDefault(QSqlDatabase database,const QString& table,const QString& field) {
+    workspaceState(database)->check();
+    if(table.isEmpty()||field.isEmpty()||!nativeTableNames(database).contains(table,Qt::CaseInsensitive))return {};
+    QSqlQuery shadow(database);shadow.prepare("SELECT 1 FROM temp.sqlite_schema WHERE type IN ('table','view') AND (name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE)");shadow.addBindValue(table);
+    if(!shadow.exec())queryFailure(shadow);if(shadow.next())throw VbaRuntimeError(3251,"Native defaults have a TEMP shadow");shadow.finish();
+    const auto columns=readTableSchemaColumns(database,table);QVector<TableSchemaColumn> selected;
+    for(const auto& column:columns)if(column.name.compare(field,Qt::CaseInsensitive)==0)selected.append(column);
+    if(selected.size()!=1)return {};
+    const auto expression=nativeFieldDefaultExpression(selected.first());
+    if(!expression||expression->isEmpty())return {};
+    const auto values=literalDefaultValues(database,selected,true);const auto key=field.toCaseFolded();
+    if(!values.contains(key))throw VbaRuntimeError(3251,"Explicit field default does not have proven scalar storage");
+    return values.value(key);
+}
 static QMap<QString,QVariant> nativeTableBufferedDefaults(QSqlDatabase database,const QString& table,bool calculated) {
     workspaceState(database)->check();if(!nativeTableNames(database).contains(table,Qt::CaseInsensitive)) return {};
     QSqlQuery shadow(database);shadow.prepare("SELECT 1 FROM temp.sqlite_schema WHERE type IN ('table','view') AND (name=? COLLATE NOCASE OR name='_la_table_schema' COLLATE NOCASE)");shadow.addBindValue(table);if(!shadow.exec()) queryFailure(shadow);if(shadow.next()) throw VbaRuntimeError(3251,"Native Date defaults have a TEMP shadow");shadow.finish();

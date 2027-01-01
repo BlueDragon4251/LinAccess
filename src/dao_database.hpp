@@ -13,6 +13,9 @@ namespace linaccess {
 // never opened for writing. Database must refer to the LinAccess project copy.
 // Immutable literal defaults from a real main-schema table; never runs generators.
 QMap<QString,QVariant> nativeTableLiteralDefaults(QSqlDatabase database,const QString& table);
+// An explicitly declared, proven physical field default. An engaged Null
+// differs from an absent or unsupported default. Never reserves a counter.
+std::optional<QVariant> nativeTableExplicitFieldDefault(QSqlDatabase database,const QString& table,const QString& field);
 // Bounded standalone native physical table clone, including stored values and allocator.
 QString copyNativeTable(QSqlDatabase database,const QString& source,const QString& destination);
 // Bounded Access 2003 delimited text transfer, shared by VBA/macro/GUI.

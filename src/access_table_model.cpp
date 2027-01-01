@@ -720,6 +720,22 @@ bool AccessTableModel::repeatPreviousValue(const QModelIndex& target) {
         return setData(target,raw.isNull() ? QVariant{} : QVariant(clipboardText(source)),Qt::EditRole);
     } catch(const VbaRuntimeError& error) { return reject(error.number); }
 }
+bool AccessTableModel::insertExplicitDefault(const QModelIndex& target) {
+    if(saving_||changing_)return reject(2501);
+    if(isReadOnly())return reject(2448);
+    if(editStrategy()!=OnManualSubmit)return reject(3251);
+    if(!target.isValid()||target.model()!=this||!flags(target).testFlag(Qt::ItemIsEditable))return reject(2448);
+    try {
+        const auto initial=nativeTableExplicitFieldDefault(database(),tableName(),record().fieldName(target.column()));
+        if(!initial)return reject(2046);
+        if(initial->isNull())return setData(target,QVariant{},Qt::EditRole);
+        const auto type=columnType(target.column());
+        if((initial->metaType().id()==QMetaType::QByteArray&&type!="DECIMAL_EXACT")||type.contains("BLOB",Qt::CaseInsensitive))return reject(3251);
+        const auto scalar=qtFieldValue(*initial,type);
+        const QVariant text=scalar.kind==VbaValue::Kind::Number?QVariant(QString::number(scalar.number,'g',std::numeric_limits<double>::max_digits10)):QVariant(QString::fromStdString(scalar.asText()));
+        return setData(target,text,Qt::EditRole);
+    }catch(const VbaRuntimeError& error){return reject(error.number);}
+}
 bool AccessTableModel::setDataBlock(const QModelIndex& first,const QVector<QVector<QString>>& values) {
     if(!first.isValid() || first.model()!=this) return reject(5);
     return setDataBlock(first.row(),first.column(),values);

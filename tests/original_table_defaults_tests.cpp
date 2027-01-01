@@ -298,6 +298,7 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
     std::unique_ptr<MdbHandle,decltype(&mdb_close)> raw(mdb_open(path.constData(),MDB_NOFLAGS),&mdb_close);
     assert(raw&&raw->f->jet_version==MDB_VER_JET4);
     int observedMasks=0,absentMasks=0;
+    QSet<int> explicitKeyTypes,absentKeyTypes;bool implicitKeyRefused=false;
     auto dao=makeDaoDatabase(db);int tables=0,fields=0,explicitDefaults=0,empty=0,unavailableEmpty=0,implicitBoolean=0,requiredCount=0,zeroCount=0;QMap<QString,int> presentationCounts;
     for(const auto& item:root.value("tables").toArray()){
         const auto t=item.toObject();assert(!t.value("linked").toBool());++tables;const auto name=t.value("name").toString();
@@ -382,16 +383,26 @@ void verifyOriginalTableDefaultInventory(QSqlDatabase db,const QString& mdb) {
                 try{assert(field->member("DefaultValue",{}).asText().empty());++empty;}
                 catch(const VbaRuntimeError& error){assert(error.number==3251);++unavailableEmpty;}
                 if(type==1&&defaults.contains(key)){assert(!qtFieldValue(defaults.value(key),types.value(key)).truthy());++implicitBoolean;}
+                if(!absentKeyTypes.contains(type)||(type==1&&defaults.contains(key)&&!implicitKeyRefused)) {
+                    assert(!nativeTableExplicitFieldDefault(db,name,fieldName));absentKeyTypes.insert(type);
+                    if(type==1&&defaults.contains(key))implicitKeyRefused=true;
+                }
             } else {
                 ++explicitDefaults;
                 assert(QString::fromStdString(field->member("DefaultValue",{}).asText())==source);
                 assert(defaults.contains(key));
                 assert(equalDefault(expectedDefault(db,source,type),qtFieldValue(defaults.value(key),types.value(key))));
+                if(!explicitKeyTypes.contains(type)) {
+                    const auto value=nativeTableExplicitFieldDefault(db,name,fieldName);assert(value.has_value());
+                    assert(equalDefault(expectedDefault(db,source,type),qtFieldValue(*value,types.value(key))));explicitKeyTypes.insert(type);
+                }
             }
         }
     }
     assert(tables==(kassa?29:2)&&fields==(kassa?316:9)&&explicitDefaults==(kassa?81:1));
     assert(implicitBoolean==(kassa?15:0)&&unavailableEmpty==0&&empty==fields-explicitDefaults);
+    assert(!explicitKeyTypes.isEmpty()&&!absentKeyTypes.isEmpty()&&implicitKeyRefused==kassa);
+    std::cout<<"Original explicit field defaults: source="<<(kassa?"Kassa":"Keks")<<"; typed="<<explicitKeyTypes.size()<<"; absent="<<absentKeyTypes.size()<<"; implicit-boolean-refused="<<(implicitKeyRefused?1:0)<<"\n";
     std::cout<<"Original table defaults: source="<<(kassa?"Kassa":"Keks")<<"; tables="<<tables<<"; fields="<<fields<<"; explicit="<<explicitDefaults<<"; empty="<<empty<<"; empty-unavailable="<<unavailableEmpty<<"; implicit-boolean="<<implicitBoolean<<"\n";
     std::cout<<"Original form snapshot field metadata: source="<<(kassa?"Kassa":"Keks")<<"; verified fields="<<fields<<"; unsupported validation refused\n";
     assert(requiredCount==fields&&zeroCount==(kassa?60:3));

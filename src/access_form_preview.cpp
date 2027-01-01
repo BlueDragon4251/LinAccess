@@ -8851,12 +8851,19 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
             if(column<0)throw linaccess::VbaRuntimeError(2046,"No bound field is available");
             QVariant value;
             if(insertFieldDefault) {
-                if(selected->defaultValue.trimmed().isEmpty())throw linaccess::VbaRuntimeError(2046,"No explicit control default is available");
-                // Only the existing proven pure default expression path is
-                // used here. References to other controls or unavailable
-                // table defaults are not inferred from a current value.
-                const auto initial=linaccess::nativeControlDefaultLiteral(selected->defaultValue);
-                value=boundFieldSqlValue(initial,dataColumns_[column],dataTypes_.value(dataColumns_[column].toCaseFolded()));
+                if(selected->defaultValue.trimmed().isEmpty()) {
+                    if(physicalFormTable_.isEmpty()||layout_.nativeQueryUpdateOnly||linkedSubform_||layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)!=0)
+                        throw linaccess::VbaRuntimeError(2046,"No explicit control default is available on this source");
+                    checkPhysicalRecordSource();
+                    const auto initial=linaccess::nativeTableExplicitFieldDefault(db_,physicalFormTable_,dataColumns_[column]);
+                    if(!initial)throw linaccess::VbaRuntimeError(2046,"No explicit table field default is available");
+                    value=*initial;
+                } else {
+                    // Only the existing pure control-default expression
+                    // evaluator is used; external references are not guessed.
+                    const auto initial=linaccess::nativeControlDefaultLiteral(selected->defaultValue);
+                    value=boundFieldSqlValue(initial,dataColumns_[column],dataTypes_.value(dataColumns_[column].toCaseFolded()));
+                }
             } else {
                 const auto row=currentRecordIndex_>0 ? currentRecordIndex_-2 : recordRows_.size()-1;
                 if(row<0||row>=recordRows_.size())throw linaccess::VbaRuntimeError(2046,"No previous bound field is available");

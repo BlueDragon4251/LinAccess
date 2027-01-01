@@ -54,6 +54,7 @@ public:
     QString clipboardText(const QModelIndex& index) const;
     QString formattedText(const QModelIndex& index) const;
     bool repeatPreviousValue(const QModelIndex& target);
+    bool insertExplicitDefault(const QModelIndex& target);
     bool setDataBlock(const QModelIndex& first,const QVector<QVector<QString>>& values);
     bool setDataBlock(int firstRow,int firstColumn,const QVector<QVector<QString>>& values);
     bool isPasteColumn(int column,bool binary=false) const;

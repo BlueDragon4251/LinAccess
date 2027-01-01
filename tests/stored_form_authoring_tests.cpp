@@ -1281,6 +1281,43 @@ End
     assert(q.exec("DROP TABLE native_default_key_rows"));q.finish();
 }
 
+void testNativePhysicalFieldDefault(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_physical_default_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT DEFAULT 'preset', Qty INTEGER4 DEFAULT 7)"));assert(q.exec("INSERT INTO native_physical_default_rows VALUES(1,'first',1),(2,'second',2)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_physical_default_rows"
+DefaultView =0
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+Width =3000
+Height =500
+TabIndex =0
+End
+Begin TextBox
+Name ="Qty"
+ControlSource ="Qty"
+Top =600
+Width =3000
+Height =500
+TabIndex =1
+End
+End
+End
+)FORM";
+    {
+        AccessFormPreview form("Native default key form",source,{},db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form);auto* note=form.findChild<QLineEdit*>("access-control-Note");assert(note);note->setFocus();QApplication::processEvents();
+        const auto physical=[&](const QString& text,int qty){assert(q.exec("SELECT ID,Note,Qty FROM native_physical_default_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()==text&&q.value(2).toInt()==qty&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toInt()==2&&!q.next());q.finish();};
+        QTest::keyClick(note,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);QApplication::processEvents();assert(note->hasFocus()&&note->text()=="preset"&&form.hasUnsavedChanges());physical("first",1);
+        QTest::keyClick(note,Qt::Key_Escape);assert(!form.hasUnsavedChanges()&&note->text()=="first");physical("first",1);
+        QTest::keyClick(note,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);auto* qty=form.findChild<QLineEdit*>("access-control-Qty");qty->setFocus();QApplication::processEvents();QTest::keyClick(qty,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);assert(qty->text()=="7"&&note->text()=="preset"&&form.hasUnsavedChanges());physical("first",1);
+        QTest::keyClick(qty,Qt::Key_Return,Qt::ShiftModifier);assert(!form.hasUnsavedChanges());physical("preset",7);assert(form.close());
+    }
+    assert(q.exec("DROP TABLE native_physical_default_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2495,6 +2532,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeEnterKeyBehavior(db);
     testNativeEnterKeyBehaviorDesign();
     testNativeInsertFieldDefault(db);
+    testNativePhysicalFieldDefault(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));
