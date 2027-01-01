@@ -5108,7 +5108,11 @@ void AccessFormPreview::syncFormDatasheetSelection() {
         }
         const int anchorRow=extend.value("row").toInt(),endRow=extend.value("endRow").toInt();
         const int anchorColumn=extend.value("column").toInt(),endColumn=extend.value("endColumn").toInt();
-        const int top=qMin(anchorRow,endRow),bottom=qMax(anchorRow,endRow),left=qMin(anchorColumn,endColumn),right=qMax(anchorColumn,endColumn);
+        const bool programmatic=extend.value("programmatic").toBool();
+        const int top=programmatic?extend.value("rectTop").toInt():qMin(anchorRow,endRow);
+        const int bottom=programmatic?top+extend.value("rectHeight").toInt()-1:qMax(anchorRow,endRow);
+        const int left=programmatic?extend.value("rectLeft").toInt():qMin(anchorColumn,endColumn);
+        const int right=programmatic?left+extend.value("rectWidth").toInt()-1:qMax(anchorColumn,endColumn);
         if(anchorRow==row&&top>=0&&bottom<recordRows_.size()&&left>=0&&right<visible.size()&&
             qint64(bottom-top+1)*(right-left+1)<=1000000) {
             QItemSelection cells;
@@ -10181,7 +10185,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     currentRecordIndex_<=recordRows_.size();
                 auto extend=grid->property("la_form_extend_selection").toMap();
                 if(key->key()==Qt::Key_F8&&modifiers==Qt::NoModifier&&columnContext) {
-                    if(extend.isEmpty()) {
+                    if(extend.isEmpty()||extend.value("programmatic").toBool()) {
                         clearRecordSelection();
                         int rank=0;
                         for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
@@ -10201,7 +10205,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     key->accept();return true;
                 }
                 if(!extend.isEmpty()&&columnContext) {
-                    if(modifiers==Qt::NoModifier&&(key->key()==Qt::Key_Left||key->key()==Qt::Key_Right||key->key()==Qt::Key_Up||key->key()==Qt::Key_Down)) {
+                    if(!extend.value("programmatic").toBool()&&modifiers==Qt::NoModifier&&(key->key()==Qt::Key_Left||key->key()==Qt::Key_Right||key->key()==Qt::Key_Up||key->key()==Qt::Key_Down)) {
                         QVector<int> visible;
                         for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
                             const int logical=grid->horizontalHeader()->logicalIndex(visual);if(!grid->isColumnHidden(logical))visible.append(logical);
@@ -10221,7 +10225,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                         }
                         key->accept();return true;
                     }
-                    if(key->key()==Qt::Key_F8&&modifiers==Qt::ShiftModifier) {
+                    if(!extend.value("programmatic").toBool()&&key->key()==Qt::Key_F8&&modifiers==Qt::ShiftModifier) {
                         auto history=extend.value("history").toList();
                         if(!history.isEmpty()) {
                             const auto previous=history.takeLast().toMap();

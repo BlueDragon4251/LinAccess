@@ -2770,7 +2770,35 @@ public:
             const auto scalar=linaccess::scalarVbaValue(value);if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null selection property");
             const auto number=linaccess::coerceVbaModuleValue(scalar,"long").asNumber();
             if((key=="selheight"||key=="selwidth")&&number==0){preview.clearRecordSelection();return;}
-            throw linaccess::VbaRuntimeError(3251,"Changing arbitrary datasheet selection rectangles is unsupported");
+            auto* grid=preview.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+            auto extend=grid?grid->property("la_form_extend_selection").toMap():QVariantMap{};
+            const auto* focus=QApplication::focusWidget();
+            if(!grid||!grid->isVisible()||!grid->model()||!grid->selectionModel()||
+                (focus!=grid&&focus!=grid->viewport())||preview.recordSelected_||grid->property("la_form_column_anchor").isValid()||
+                preview.property("la_form_datasheet_editable").toBool()||preview.dataTruncated_||preview.dirty_||
+                !extend.value("selected").toBool()||preview.currentRecordIndex_!=extend.value("row").toInt()+1)
+                throw linaccess::VbaRuntimeError(3251,"Changing arbitrary datasheet selection rectangles is unsupported");
+            if(number<1)throw linaccess::VbaRuntimeError(5,"Invalid datasheet selection position or dimension");
+            const auto visible=nativeVisibleSheetColumns(*grid);
+            auto rectangle=nativeSheetRectangle(*grid,false);
+            if(rectangle.height<1||rectangle.width<1)throw linaccess::VbaRuntimeError(3251,"No current cell-selection rectangle");
+            if(key=="seltop")rectangle.top=static_cast<int>(number);
+            else if(key=="selleft")rectangle.left=static_cast<int>(number);
+            else if(key=="selheight")rectangle.height=static_cast<int>(number);
+            else rectangle.width=static_cast<int>(number);
+            if(qint64(rectangle.top)+rectangle.height-1>preview.recordRows_.size()||
+                qint64(rectangle.left)+rectangle.width-1>visible.size()||
+                qint64(rectangle.height)*rectangle.width>1000000)
+                throw linaccess::VbaRuntimeError(5,"Datasheet selection exceeds its visible stored range");
+            // A VBA rectangle is independent of the previous keyboard
+            // Extend endpoint. Leave that mode while retaining exactly
+            // the new actual selection and the original active record.
+            if(preview.status_&&preview.status_->text()=="EXT")preview.status_->setText(extend.value("status").toString());
+            extend.insert("programmatic",true);extend.insert("history",QVariantList{});
+            extend.insert("rectTop",rectangle.top-1);extend.insert("rectLeft",rectangle.left-1);
+            extend.insert("rectHeight",rectangle.height);extend.insert("rectWidth",rectangle.width);
+            grid->setProperty("la_form_extend_selection",extend);
+            preview.syncFormDatasheetSelection();return;
         }
         if (key=="selheight") throw linaccess::VbaRuntimeError(438,"Changing record selection height unsupported");
         if (key=="recordsetclone") throw linaccess::VbaRuntimeError(383,"RecordsetClone is read-only");

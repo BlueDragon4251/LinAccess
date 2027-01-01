@@ -336,9 +336,20 @@ undoes the previous extension, and Esc or record navigation exits the
 mode. Ctrl+C copies the selected rectangle as cell text without treating
 it as a record selection. The actual original journal verifies a 2×2
 rectangle, exact four-cell copy, both undo steps, and exit/status
-restoration. Repeated F8 word/field/record/all escalation and editable
-cell-range actions are separate and not yet claimed. This is based on
-the [Access 2003 keyboard help](https://documentation.help/MS-Office-Access-2003/AccessKeyboardShortcuts.htm).
+restoration. A previously selected, focused read-only cell rectangle
+also accepts VBA SelTop, SelLeft, SelHeight and SelWidth changes within
+the actual stored and visible bounds. The native implementation leaves
+keyboard Extend mode while preserving the programmatic selection and
+current record. Out-of-bounds writes leave the previous rectangle intact;
+zero width/height clears it. Whole-column height and row-selector left
+restrictions remain enforced. The original journal verifies a moved 2×1
+rectangle and exact two-cell copy, plus the refusals. Unselected rectangle
+initialization, repeated F8 word/field/record/all escalation and editable
+cell-range actions remain separate. References:
+[Access 2003 keyboard help](https://documentation.help/MS-Office-Access-2003/AccessKeyboardShortcuts.htm),
+[SelHeight](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196575(v=office.11)),
+[SelTop](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196580(v=office.11))
+and [SelLeft](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196576(v=office.11)).
 Record/column selection Ctrl+C copies visible fields and headings
 as external text. A bounded complete
 ordinary direct-table range with uniquely resolved visible physical field

@@ -3514,6 +3514,34 @@ End Sub
     assert(root->member("SelHeight",{}).asNumber()==2);
     grid->setCurrentIndex(model->index(29998,0));QApplication::processEvents();
     assert(root->member("CurrentRecord",{}).asNumber()==29999&&root->member("SelHeight",{}).asNumber()==0&&extendStatus->text()!="EXT");
+
+    grid->setCurrentIndex(model->index(29999,0));QApplication::processEvents();grid->setFocus();
+    QTest::keyClick(grid,Qt::Key_F8);QTest::keyClick(grid,Qt::Key_Right);
+    assert(root->member("SelTop",{}).asNumber()==30000&&root->member("SelWidth",{}).asNumber()==2);
+    root->assign("SelHeight",VbaValue::longInteger(2));
+    assert(root->member("SelHeight",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==2);
+    root->assign("SelWidth",VbaValue::longInteger(1));
+    root->assign("SelTop",VbaValue::longInteger(29999));
+    root->assign("SelLeft",VbaValue::longInteger(2));
+    assert(root->member("SelTop",{}).asNumber()==29999&&root->member("SelLeft",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==1);
+    assert(grid->selectionModel()->isSelected(model->index(29998,1))&&grid->selectionModel()->isSelected(model->index(29999,1))&&grid->selectionModel()->selectedIndexes().size()==2);
+    assert(extendStatus->text()!="EXT");
+    QApplication::clipboard()->setText("old clipboard");QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text()==quote(model->data(model->index(29998,1),Qt::DisplayRole).toString())+"\r\n"+quote(model->data(model->index(29999,1),Qt::DisplayRole).toString()));
+    int selectionError=0;try{root->assign("SelTop",VbaValue::longInteger(59960));}catch(const VbaRuntimeError& failure){selectionError=failure.number;}
+    assert(selectionError!=0&&root->member("SelTop",{}).asNumber()==29999&&root->member("SelHeight",{}).asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==30000);
+    root->assign("SelHeight",VbaValue::longInteger(0));
+    assert(root->member("SelHeight",{}).asNumber()==0&&root->member("SelWidth",{}).asNumber()==0&&!preview.hasUnsavedChanges());
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier);
+    assert(root->member("SelHeight",{}).asNumber()==59960);
+    selectionError=0;try{root->assign("SelHeight",VbaValue::longInteger(2));}catch(const VbaRuntimeError& failure){selectionError=failure.number;}
+    assert(selectionError==3251&&root->member("SelHeight",{}).asNumber()==59960);
+    root->assign("SelHeight",VbaValue::longInteger(0));
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ShiftModifier);
+    assert(root->member("SelWidth",{}).asNumber()==2);
+    selectionError=0;try{root->assign("SelLeft",VbaValue::longInteger(2));}catch(const VbaRuntimeError& failure){selectionError=failure.number;}
+    assert(selectionError==3251&&root->member("SelWidth",{}).asNumber()==2);
+    root->assign("SelWidth",VbaValue::longInteger(0));
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
 }
