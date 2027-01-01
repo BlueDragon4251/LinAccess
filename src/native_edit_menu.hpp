@@ -19,6 +19,18 @@
 #include <QTextDocument>
 #include <memory>
 namespace linaccess {
+inline QTableView* nativeEditFocusedFormGrid(AccessFormPreview* form,QWidget* owner,QMenu* menu) {
+    if(!form)return nullptr;
+    auto* grid=form->findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    if(!grid||!grid->isVisible())return nullptr;
+    auto* focus=QApplication::focusWidget();
+    const auto* remembered=form->focusWidget();
+    const auto* menuBar=qobject_cast<QMainWindow*>(owner);
+    const bool menuFocus=!focus||focus==owner||focus==menu||
+        (menuBar&&focus==menuBar->menuBar())||(focus&&menu->isAncestorOf(focus));
+    return (focus==grid||focus==grid->viewport()||
+        (menuFocus&&(remembered==grid||remembered==grid->viewport())))?grid:nullptr;
+}
 inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
     std::function<QPointer<AccessFormPreview>()> activeForm={}) {
     auto* menu=bar->addMenu("&Bearbeiten"); menu->setObjectName("native-edit-menu");
@@ -44,7 +56,7 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
                 const auto form=activeForm?activeForm():QPointer<AccessFormPreview>{};
                 if(!form||form!=*formTarget)return;
                 const auto id=QByteArray(command.id);
-                const int code=id=="copy"?190:id=="paste"?191:id=="select-all"?109:0;
+                const int code=id=="copy"?190:id=="paste"?191:id=="select-all"?109:id=="undo"?292:0;
                 if(!code||!form->canRunFormDatasheetEditCommand(code))return;
                 try{form->runFormDatasheetEditCommand(code);}
                 catch(const VbaRuntimeError& error) {
@@ -64,20 +76,13 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
         auto* focus=QApplication::focusWidget();
         *formTarget=nullptr;
         if(const auto form=activeForm?activeForm():QPointer<AccessFormPreview>{}) {
-            auto* grid=form->findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
-            // A native form may have its own top-level window. Resolve the
-            // actual focused grid from the active project, not its ancestor
-            // relationship to the database window. Menu focus is transient.
-            const auto* remembered=form->focusWidget();
-            if(grid&&grid->isVisible()&&(focus==grid||focus==grid->viewport()||
-                ((!focus||focus==owner||focus==menu||qobject_cast<QMenuBar*>(focus)||menu->isAncestorOf(focus))&&
-                 (remembered==grid||remembered==grid->viewport())))) {
+            if(nativeEditFocusedFormGrid(form,owner,menu)) {
                 *formTarget=form;
                 *target=nullptr;
                 for(auto* action:menu->actions()) {
                     const auto id=action->objectName();
                     if(!id.startsWith("edit-"))continue;
-                    const int code=id=="edit-copy"?190:id=="edit-paste"?191:id=="edit-select-all"?109:0;
+                    const int code=id=="edit-copy"?190:id=="edit-paste"?191:id=="edit-select-all"?109:id=="edit-undo"?292:0;
                     action->setEnabled(code&&form->canRunFormDatasheetEditCommand(code));
                 }
                 return;

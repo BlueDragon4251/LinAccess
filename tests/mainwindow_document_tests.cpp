@@ -1728,6 +1728,14 @@ End Sub
     assert(readonlyModel->isReadOnly() && !readonlyModel->isDirty() && readonlyModel->index(0,0).data().toInt()==1 && readonlyView->currentIndex().row()==0);
     assert(mixed->executeProcedure("SortTableDescending",selectArguments).status==linaccess::VbaExecutionStatus::Completed);
     assert(readonlyModel->index(0,0).data().toInt()==2 && readonlyView->currentIndex().row()==1);
+    auto* readonlyRecords=window.findChild<QMenu*>("native-records-menu");
+    auto* readonlyAsc=readonlyRecords->findChild<QAction*>("native-sort-ascending");
+    auto* readonlyDesc=readonlyRecords->findChild<QAction*>("native-sort-descending");
+    assert(readonlyRecords&&readonlyAsc&&readonlyDesc);
+    assert(QMetaObject::invokeMethod(readonlyRecords,"aboutToShow",Qt::DirectConnection)&&readonlyAsc->isEnabled());
+    readonlyAsc->trigger();assert(readonlyModel->index(0,0).data().toInt()==1&&readonlyView->currentIndex().row()==0&&!readonlyModel->isDirty());
+    assert(QMetaObject::invokeMethod(readonlyRecords,"aboutToShow",Qt::DirectConnection)&&readonlyDesc->isEnabled());
+    readonlyDesc->trigger();assert(readonlyModel->index(0,0).data().toInt()==2&&readonlyView->currentIndex().row()==1&&!readonlyModel->isDirty());
     assert(unchanged.exec("SELECT value,flag FROM command_readonly WHERE id=1") && unchanged.next() && unchanged.value(0).toDouble()==1.25 && unchanged.value(1).toInt()==-1); unchanged.finish();
     assert(mixed->executeProcedure("AddTableRecord",selectArguments).errorNumber==2448 && !readonlyModel->isDirty());
     readonlyView->clearSelection();

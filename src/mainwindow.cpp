@@ -564,25 +564,48 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         printData->setEnabled(enabled); pdfData->setEnabled(enabled); previewData->setEnabled(enabled); setupData->setEnabled(enabled);
     });
     fileMenu->addAction("Beenden",this,[this] { close(); });
-    auto* editMenu=linaccess::addNativeEditMenu(menuBar(),this,[this]() -> QPointer<AccessFormPreview> {
+    const auto activeForm=[this]() -> QPointer<AccessFormPreview> {
         if(!db_.isOpen()||QApplication::activeModalWidget())return {};
         const auto* active=activePreviewDocument();
         for(const auto& candidate:AccessFormPreview::projectDocuments(db_))
             if(candidate&&candidate==active&&candidate->documentKind()==linaccess::AccessDocumentKind::Form)return candidate;
         return {};
-    });
+    };
+    auto* editMenu=linaccess::addNativeEditMenu(menuBar(),this,activeForm);
+    struct MenuDocumentTarget {bool formScope{};QPointer<AccessFormPreview> form;QPointer<QWidget> page;};
+    auto searchTarget=std::make_shared<MenuDocumentTarget>();
+    const auto invokeDataMenu=[this,activeForm](const std::shared_ptr<MenuDocumentTarget>& target,int code) {
+        if(target->formScope) {
+            const auto form=activeForm();
+            if(!form||form!=target->form||!form->canRunFormDatasheetEditCommand(code))return;
+            try{form->runFormDatasheetEditCommand(code);}
+            catch(const linaccess::VbaRuntimeError& error){statusBar()->showMessage(QString::fromUtf8(error.what())+" ("+QString::number(error.number)+")",10000);}
+            return;
+        }
+        if(target->page&&target->page==activeDataPage_&&tabs_->currentWidget()==target->page&&!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this))
+            (void)dispatchTableCommand(code);
+    };
     editMenu->addSeparator();
     auto* findTable=editMenu->addAction("&Suchen...\tStrg+F"); findTable->setObjectName("table-find"); findTable->setEnabled(false);
     auto* replaceTable=editMenu->addAction("&Ersetzen...\tStrg+H"); replaceTable->setObjectName("table-replace"); replaceTable->setEnabled(false);
-    connect(replaceTable,&QAction::triggered,this,[this] { (void)dispatchTableCommand(29); });
+    connect(replaceTable,&QAction::triggered,this,[invokeDataMenu,searchTarget] {invokeDataMenu(searchTarget,29);});
     auto* findNext=editMenu->addAction("&Weitersuchen\tUmschalt+F4"); findNext->setObjectName("table-find-next"); findNext->setEnabled(false);
-    connect(findTable,&QAction::triggered,this,[this] { (void)dispatchTableCommand(30); });
-    connect(findNext,&QAction::triggered,this,[this] { (void)dispatchTableCommand(341); });
-    connect(editMenu,&QMenu::aboutToShow,this,[this,findTable,findNext,replaceTable] {
+    connect(findTable,&QAction::triggered,this,[invokeDataMenu,searchTarget] {invokeDataMenu(searchTarget,30);});
+    connect(findNext,&QAction::triggered,this,[invokeDataMenu,searchTarget] {invokeDataMenu(searchTarget,341);});
+    connect(editMenu,&QMenu::aboutToShow,this,[this,editMenu,activeForm,searchTarget,findTable,findNext,replaceTable] {
+        *searchTarget={};
+        if(const auto form=activeForm();form&&linaccess::nativeEditFocusedFormGrid(form,this,editMenu)) {
+            searchTarget->formScope=true;searchTarget->form=form;
+            findTable->setEnabled(form->canRunFormDatasheetEditCommand(30));
+            replaceTable->setEnabled(form->canRunFormDatasheetEditCommand(29));
+            findNext->setEnabled(form->canRunFormDatasheetEditCommand(341));
+            return;
+        }
         linaccess::AccessTableView* view=nullptr;
         if(!activePreviewDocument() && AccessFormPreview::databaseWindowActive(this) && activeDataPage_ && tabs_->currentWidget()==activeDataPage_)
             for(auto* candidate:activeDataPage_->findChildren<QTableView*>()) if((view=dynamic_cast<linaccess::AccessTableView*>(candidate))) break;
         const auto* model=view ? qobject_cast<linaccess::AccessTableModel*>(view->model()) : nullptr;
+        if(view)searchTarget->page=activeDataPage_;
         bool textColumn=false;
         if(model) for(int column=0;column<model->columnCount();++column) if(!view->isColumnHidden(column) && model->isSearchableColumn(column)) { textColumn=true; break; }
         bool replaceColumn=false;
@@ -595,12 +618,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* viewMenu=menuBar()->addMenu("&Ansicht");viewMenu->setObjectName("native-view-menu");
     auto* formView=viewMenu->addAction("Formularansicht");formView->setObjectName("native-form-view");
     auto* datasheetView=viewMenu->addAction("Datenblattansicht");datasheetView->setObjectName("native-form-datasheet-view");
-    const auto activeForm=[this]() -> QPointer<AccessFormPreview> {
-        if(!db_.isOpen()||QApplication::activeModalWidget())return {};
-        const auto* active=activePreviewDocument();
-        for(const auto& candidate:AccessFormPreview::projectDocuments(db_))if(candidate&&candidate==active&&candidate->documentKind()==linaccess::AccessDocumentKind::Form)return candidate;
-        return {};
-    };
+
     auto* saveFormLayout=new QAction("Formular &speichern\tStrg+S",fileMenu);saveFormLayout->setObjectName("native-form-layout-save");fileMenu->insertAction(printData,saveFormLayout);
     const auto updateSaveFormLayout=[activeForm,saveFormLayout] {const auto form=activeForm();saveFormLayout->setEnabled(form&&form->canSaveFormDatasheetLayout());};
     updateSaveFormLayout();connect(fileMenu,&QMenu::aboutToShow,this,updateSaveFormLayout);
@@ -965,6 +983,28 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             classicStyle->setChecked(qApp->property("la_classic_style").toBool());
         }
     });
+    auto* recordsMenu=menuBar()->addMenu("Da&tensätze");recordsMenu->setObjectName("native-records-menu");
+    auto* sortMenu=recordsMenu->addMenu("Sortieren");
+    auto* ascending=sortMenu->addAction("Aufsteigend");ascending->setObjectName("native-sort-ascending");
+    auto* descending=sortMenu->addAction("Absteigend");descending->setObjectName("native-sort-descending");
+    auto sortTarget=std::make_shared<MenuDocumentTarget>();
+    ascending->setEnabled(false);descending->setEnabled(false);
+    const auto updateSort=[this,recordsMenu,activeForm,sortTarget,ascending,descending] {
+        *sortTarget={};bool enabled=false;
+        if(const auto form=activeForm();form&&linaccess::nativeEditFocusedFormGrid(form,this,recordsMenu)) {
+            sortTarget->formScope=true;sortTarget->form=form;enabled=form->canRunFormDatasheetEditCommand(163);
+        } else if(!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this)&&activeDataPage_&&
+            tabs_->currentWidget()==activeDataPage_&&!QApplication::activeModalWidget()) {
+            for(auto* candidate:activeDataPage_->findChildren<QTableView*>())if(auto* table=dynamic_cast<linaccess::AccessTableView*>(candidate)) {
+                if(table->model()&&table->currentIndex().isValid()){enabled=true;sortTarget->page=activeDataPage_;}
+                break;
+            }
+        }
+        ascending->setEnabled(enabled);descending->setEnabled(enabled);
+    };
+    connect(recordsMenu,&QMenu::aboutToShow,this,updateSort);
+    connect(ascending,&QAction::triggered,this,[invokeDataMenu,sortTarget]{invokeDataMenu(sortTarget,163);});
+    connect(descending,&QAction::triggered,this,[invokeDataMenu,sortTarget]{invokeDataMenu(sortTarget,164);});
     auto* toolsMenu=menuBar()->addMenu("E&xtras");
     auto* capabilities=toolsMenu->addAction("Kompatibilität und Ausführungsbeobachtungen…");capabilities->setObjectName("project-capabilities");connect(capabilities,&QAction::triggered,this,[this] {if(hasProject()) showNativeCapabilityReport(this,db_);});
     auto* startupOptions=toolsMenu->addAction("Projekt-Startoptionen...");startupOptions->setObjectName("native-project-startup");

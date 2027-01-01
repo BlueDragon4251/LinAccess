@@ -513,9 +513,23 @@ already selected supported record, column or field rectangle; Paste uses
 the same checked field buffer for a matching rectangle or an ordinary
 writable field. The temporarily focused menu does not change the selected
 record or authorize a different form. The existing supported Select All
-scope is preserved; the menu does not add unsupported form Cut, Delete or
-Undo operations. Text editors and table/query menus retain their existing
-routes. Menu paste does not save the record implicitly.
+scope is preserved. In a navigation-mode current form draft, Undo uses the
+existing form Undo event and record buffer; the same scoped operation is
+available through acCmdUndo (292). No new form Cut, Delete or Redo behavior
+is implied. Text editors and table/query menus retain their existing routes.
+Menu paste does not save the record implicitly.
+
+Find, Find Next and Replace in Bearbeiten route to the actual focused
+native form datasheet, preserving the selected source field and the
+existing typed search / writable text replacement validation. The
+Access 2003 Records > Sort submenu and acCmdSortAscending / Descending
+also route a stable selected bound TextBox on a complete direct table
+datasheet to the existing native OrderBy implementation. The actual
+current primary row remains selected after sorting; query overlays,
+linked subforms, transient editors, arbitrary ranges and unproved
+sources are not added to this command scope. See Microsoft's
+[Access 2003 OrderBy property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173175(v=office.11))
+and [Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)).
 
 ## Date/Time cells in the same record buffer
 

@@ -2656,7 +2656,8 @@ End Sub
         auto* editMenu=window.findChild<QMenu*>("native-edit-menu");
         auto* pasteAction=editMenu->findChild<QAction*>("edit-paste");
         auto* copyAction=editMenu->findChild<QAction*>("edit-copy");
-        assert(editMenu&&pasteAction&&copyAction);
+        auto* undoAction=editMenu->findChild<QAction*>("edit-undo");
+        assert(editMenu&&pasteAction&&copyAction&&undoAction);
         QApplication::setActiveWindow(form);grid->setFocus();QApplication::processEvents();assert(grid->hasFocus());
         QApplication::clipboard()->setText("menu draft");
         assert(QMetaObject::invokeMethod(editMenu,"aboutToShow",Qt::DirectConnection));
@@ -2664,7 +2665,8 @@ End Sub
         pasteAction->trigger();QApplication::processEvents();
         assert(form->hasUnsavedChanges()&&root->item("Note").asText()=="menu draft");
         assert(sql.exec("SELECT Note FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="second");sql.finish();
-        root->member("Undo",{});assert(!form->hasUnsavedChanges()&&root->item("Note").asText()=="second");
+        assert(QMetaObject::invokeMethod(editMenu,"aboutToShow",Qt::DirectConnection)&&undoAction->isEnabled());
+        undoAction->trigger();assert(!form->hasUnsavedChanges()&&root->item("Note").asText()=="second");
         QApplication::setActiveWindow(form);grid->setFocus();QApplication::processEvents();
         grid->setCurrentIndex(gridModel->index(1,1));QApplication::processEvents();
         QTest::keyClick(grid,Qt::Key_F8);QTest::keyClick(grid,Qt::Key_Right);
@@ -2680,7 +2682,46 @@ End Sub
         assert(QMetaObject::invokeMethod(editMenu,"aboutToShow",Qt::DirectConnection)&&pasteAction->isEnabled());
         pasteAction->trigger();assert(form->hasUnsavedChanges()&&root->item("Note").asText()=="menu range"&&root->item("Amount").kind==VbaValue::Kind::Currency&&root->item("Amount").currencyUnits==120000);
         assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="second"&&sql.value(1).toLongLong()==98765);sql.finish();
-        root->member("Undo",{});assert(!form->hasUnsavedChanges());
+        commands->member("RunCommand",{VbaValue::integer(292)});assert(!form->hasUnsavedChanges());
+        grid->setCurrentIndex(gridModel->index(1,1));QApplication::processEvents();
+        // Exercise the real Bearbeiten search and replacement actions.
+        auto* findAction=editMenu->findChild<QAction*>("table-find");
+        auto* againAction=editMenu->findChild<QAction*>("table-find-next");
+        auto* replaceAction=editMenu->findChild<QAction*>("table-replace");
+        assert(findAction&&againAction&&replaceAction);
+        assert(QMetaObject::invokeMethod(editMenu,"aboutToShow",Qt::DirectConnection)&&findAction->isEnabled()&&replaceAction->isEnabled());
+        findAction->trigger();QApplication::processEvents();
+        auto* search=form->findChild<QDialog*>("access-find-dialog");assert(search&&search->isVisible());
+        auto* field=search->findChild<QComboBox*>("access-find-field");assert(field&&field->currentData().toString()=="Note");
+        search->findChild<QLineEdit*>("access-find-text")->setText("e");
+        search->findChild<QComboBox*>("access-find-match")->setCurrentIndex(0);
+        search->findChild<QPushButton*>("access-find-next")->click();QApplication::processEvents();
+        const auto matched=root->item("ID").asNumber();assert(matched==1||matched==2);
+        search->reject();disposeStoredFormEvents();
+        QApplication::setActiveWindow(form);grid->setFocus();QApplication::processEvents();
+        assert(QMetaObject::invokeMethod(editMenu,"aboutToShow",Qt::DirectConnection)&&againAction->isEnabled());
+        againAction->trigger();assert(root->item("ID").asNumber()!=matched&&!form->hasUnsavedChanges());
+        grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
+        assert(QMetaObject::invokeMethod(editMenu,"aboutToShow",Qt::DirectConnection)&&replaceAction->isEnabled());
+        replaceAction->trigger();QApplication::processEvents();
+        auto* replace=form->findChild<QDialog*>("access-form-replace-dialog");assert(replace&&replace->isVisible());
+        auto* replaceField=replace->findChild<QComboBox*>("native-table-find-field");assert(replaceField&&replaceField->currentData().toInt()==1);
+        replace->reject();disposeStoredFormEvents();
+        QApplication::setActiveWindow(form);grid->setFocus();QApplication::processEvents();
+        grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();
+        // Access 2003 Records > Sort targets the actual selected source
+        // field, not the attached caption. Keep the physical current ID.
+        auto* records=window.findChild<QMenu*>("native-records-menu");
+        auto* desc=records->findChild<QAction*>("native-sort-descending");
+        auto* asc=records->findChild<QAction*>("native-sort-ascending");assert(records&&asc&&desc);
+        assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&desc->isEnabled());
+        desc->trigger();QApplication::processEvents();gridModel=grid->model();
+        assert(gridModel->data(gridModel->index(0,1)).toString()=="second"&&root->item("ID").asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==1);
+        QApplication::setActiveWindow(form);grid->setFocus();QApplication::processEvents();
+        grid->setCurrentIndex(gridModel->index(0,1));QApplication::processEvents();
+        commands->member("RunCommand",{VbaValue::integer(163)});gridModel=grid->model();
+        assert(gridModel->data(gridModel->index(0,1)).toString()=="navigator retained"&&root->item("ID").asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==2);
+        root->assign("OrderByOn",VbaValue::logical(false));gridModel=grid->model();
         grid->setCurrentIndex(gridModel->index(1,1));QApplication::processEvents();
         assert(gridModel->setData(gridModel->index(1,1),QString("unsaved"),Qt::EditRole)&&form->hasUnsavedChanges());
         const auto dirtyNote=root->member("Controls",{VbaValue::string("Note")}).object;

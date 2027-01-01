@@ -2668,6 +2668,14 @@ public:
         const auto error=commandDocument().pasteCurrentFormRectangle();
         if(error)throw linaccess::VbaRuntimeError(error,"Paste is unavailable or the selected form fields refused the clipboard");
     }
+    void undoDatasheetRecord() {
+        auto& document=commandDocument();
+        const auto* grid=document.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        const auto* focus=QApplication::focusWidget();
+        if(!grid||(focus!=grid&&focus!=grid->viewport())||!document.canRunFormDatasheetEditCommand(292))
+            throw linaccess::VbaRuntimeError(2046,"Undo requires a supported current form datasheet draft");
+        if(!document.undoFormEdit())throw linaccess::VbaRuntimeError(2501,"Form Undo cancelled");
+    }
     void zoomField() { if(!commandDocument().zoomFocusedText()) throw linaccess::VbaRuntimeError(2046,"Zoom is unavailable in the active control"); }
     void findRecords() { commandDocument().openFindDialog(); }
     void replaceRecords() { commandDocument().openReplaceDialog(); }
@@ -2676,6 +2684,10 @@ public:
         auto& document=commandDocument();
         if(document.layout_.kind!=linaccess::AccessDocumentKind::Form || !document.dataSourceAvailable_) throw linaccess::VbaRuntimeError(2046,"Sorting requires an active bound form");
         const auto* focus=QApplication::focusWidget();
+        if(const auto* grid=document.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+           grid&&grid->isVisible()&&(focus==grid||focus==grid->viewport())) {
+            document.sortCurrentFormDatasheet(descending);return;
+        }
         for(const auto& control:document.layout_.controls) {
             const auto* widget=document.controls_.value(control.name.toCaseFolded()).data();
             if(!widget || !focus || (widget!=focus && !widget->isAncestorOf(focus))) continue;
@@ -3087,6 +3099,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         else if (code==223) host.deleteCurrentRecord();
         else if (code==190) host.copyCurrentRecord();
         else if (code==191) host.pasteCurrentRectangle();
+        else if (code==292) host.undoDatasheetRecord();
         else if (code==38) host.pasteAppendRecord();
         else throw VbaRuntimeError(3251,"RunCommand option unsupported");
         return {};
@@ -8654,7 +8667,7 @@ QString formFindType(int column,const QStringList& names,const QMap<QString,QStr
     return transport.value(name.toCaseFolded(),direct?QString{}:projectedTypes.value(column));
 }
 }
-void AccessFormPreview::openFindDialog() {
+void AccessFormPreview::openFindDialog(bool menuTarget) {
     using linaccess::VbaRuntimeError;
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
     if(layout_.kind!=linaccess::AccessDocumentKind::Form || (!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)) || !dataSourceAvailable_ || dataTruncated_)
@@ -8696,7 +8709,7 @@ void AccessFormPreview::openFindDialog() {
     if(property("la_form_datasheet_active").toBool()&&!recordSelected_) {
         auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
         auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
-        if(grid&&model&&grid->isVisible()&&(focus==grid||focus==grid->viewport())&&!formDatasheetHasTransientEditor(*grid)) {
+        if(grid&&model&&grid->isVisible()&&(menuTarget||focus==grid||focus==grid->viewport())&&!formDatasheetHasTransientEditor(*grid)) {
             const auto selected=grid->currentIndex();
             if(selected.isValid()&&!grid->isColumnHidden(selected.column())&&
                (model->isNewRow(selected.row())?0:selected.row()+1)==currentRecordIndex_) {
@@ -9940,6 +9953,39 @@ void AccessFormPreview::keyPressEvent(QKeyEvent* event) {
 void AccessFormPreview::keyReleaseEvent(QKeyEvent* event) {
     if (!ownsKeyboardFocus() && dispatchKeyboardEvent(this,event)) event->accept(); else QDialog::keyReleaseEvent(event);
 }
+QString AccessFormPreview::currentFormDatasheetSortField() const {
+    // Limit this to an actual physical table row, one visible bound field,
+    // and a stable navigation-mode buffer. Explicit query/linked sorts or
+    // unproved column selections do not become silently different sources.
+    if(!canChangeFormDatasheetPresentation()||!directTable_||linkedSubform_||layout_.nativeQueryUpdateOnly||
+       dataTruncated_||recordSelected_||currentRecordIndex_<1||currentRecordIndex_>rowIds_.size()||
+       rowIds_.value(currentRecordIndex_-1).isNull())return {};
+    const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
+    const auto index=grid?grid->currentIndex():QModelIndex{};
+    if(!grid||!model||!grid->isVisible()||!index.isValid()||index.row()+1!=currentRecordIndex_||
+       grid->isColumnHidden(index.column())||grid->property("la_form_column_anchor").isValid()||
+       grid->property("la_form_extend_selection").isValid())return {};
+    const auto name=model->columnNames().value(index.column());
+    for(const auto& control:layout_.controls)if(control.name==name&&control.type=="TextBox") {
+        const int col=columnIndex(control.controlSource,dataColumns_);
+        if(col<0)return {};
+        const auto field=dataColumns_[col];
+        const auto type=dataTypes_.value(field.toCaseFolded());
+        if(type.isEmpty()||type.contains("BLOB",Qt::CaseInsensitive)||
+           linaccess::nativeFindFieldKind(type)==linaccess::NativeFindFieldKind::Unsupported)return {};
+        return field;
+    }
+    return {};
+}
+
+void AccessFormPreview::sortCurrentFormDatasheet(bool descending) {
+    auto field=currentFormDatasheetSortField();
+    if(field.isEmpty())throw linaccess::VbaRuntimeError(2046,"Sorting requires a stable bound datasheet field");
+    field.replace(']',"]]");
+    setOrderState('['+field+']'+(descending?" DESC":" ASC"),true);
+}
+
 bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
     const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
@@ -9951,6 +9997,23 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
     const bool columnSelected=grid->property("la_form_column_anchor").isValid();
     const bool selected=recordSelected_||columnSelected||rectangle.value("selected").toBool();
     const auto cell=grid->currentIndex();
+    if(command==292)return (dirty_||insertionStarted_)&&!loading_&&!navigating_&&!saving_;
+    if(command==163||command==164)return !currentFormDatasheetSortField().isEmpty();
+    if(command==30) {
+        if(dataTruncated_||(!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)))return false;
+        for(int column=0;column<dataColumns_.size();++column)
+            if(linaccess::nativeFindFieldKind(formFindType(column,dataColumns_,dataTypes_,dataColumnTypes_,directTable_))!=linaccess::NativeFindFieldKind::Unsupported)return true;
+        return false;
+    }
+    if(command==341)return !dataTruncated_&&!findState_.text.isEmpty();
+    if(command==29) {
+        if(!directTable_||dataTruncated_||!formDatasheetEditableCurrent()||currentRecordIndex_<1||recordSelected_)return false;
+        for(int col=0;col<model->columnCount();++col) {
+            const auto target=model->index(currentRecordIndex_-1,col);
+            if(!grid->isColumnHidden(col)&&model->plainTextColumn(target)&&(target.flags()&Qt::ItemIsEditable))return true;
+        }
+        return false;
+    }
     if(command==190)return selected&&grid->selectionModel()->hasSelection()&&!dirty_&&currentRecordIndex_>0&&currentRecordIndex_<=recordRows_.size();
     if(command==109) {
         const bool editable=property("la_form_datasheet_editable").toBool();
@@ -9984,6 +10047,12 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
 void AccessFormPreview::runFormDatasheetEditCommand(int command) {
     if(!canRunFormDatasheetEditCommand(command)||activePreviewDocument()!=this)
         throw linaccess::VbaRuntimeError(2046,"Form datasheet edit command is unavailable");
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    if(command==292){if(!undoFormEdit())throw linaccess::VbaRuntimeError(2501,"Form Undo cancelled");return;}
+    if(command==163||command==164){sortCurrentFormDatasheet(command==164);return;}
+    if(command==30){openFindDialog(true);return;}
+    if(command==29){openReplaceDialog();return;}
+    if(command==341){repeatFind(true);return;}
     if(command==190){copyCurrentRecord();return;}
     if(command==191) {
         const auto error=pasteCurrentFormRectangle(true);
