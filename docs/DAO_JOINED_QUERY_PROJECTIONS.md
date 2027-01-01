@@ -1,0 +1,48 @@
+# Checked DAO single-target inner-join dynasets
+
+A separate authored/inline DAO selection path can edit the explicitly projected
+fields of one physical, keyed target in a direct INNER JOIN. It requires a
+second distinct physical table with a single-field, unique primary key and a
+qualified equality to the target's matching native integer field. The initial
+scope permits qualified target `*` or an explicit qualified target-field list,
+including aliases, and physical target ordering. It refuses projection of the
+lookup table, self joins, ambiguous or nonunique join keys, computed projection,
+multiple/outer joins and unproven source identities. Form and query-grid
+updateability are not widened by this DAO-only adapter.
+
+The original selection is independently prepared to prove the exact ordered
+output names, declarations and physical origins. The writable cursor uses the
+real target row identity and a correlated physical lookup EXISTS predicate that
+is equivalent for the proved unique match. A target-only WHERE can be a checked
+conjunction of qualified ordinary integer fields and signed Long literals, or
+an explicitly declared, bound target predicate in the existing direct typed
+parameter grammar. No lookup-table predicate is inferred. The frozen opening
+predicate is checked at Update together with the observed original row values;
+a removed lookup match causes the existing optimistic-change refusal. Raw
+main-schema changes invalidate the physical write proof and require reopening.
+Ordinary read-only and derived snapshot paths prepare the original query.
+
+In this bounded scope the selected target fields support actual Edit/Update;
+AddNew and Delete remain explicitly unsupported for joined projections. The
+adapter does not invent an insertion membership rule or infer which related
+records Access would delete. No additional confirmation dialogs are introduced.
+The ordinary general Currency parameter binder still applies to joined queries;
+large direct Currency parameter values beyond its lossless range are refused
+rather than changing the separate single-table full-range proof. Previously
+imported named QueryDefs and their recovery/override paths remain unchanged.
+
+The DAO tests exercise aliased fields and hidden target identity, both target
+positions in the join, exact Currency values beyond Double precision written
+through the real target, clones and source-field metadata, original snapshot
+results, a target integer predicate and native Long/Text/Currency parameter
+queries, explicit replacement-QueryDef Requery and physical update. They also
+prove no unintended lookup or other target row is changed, optimistic rejection
+after the lookup match disappears, rejection after raw lookup schema alteration,
+and existing read-only behavior for nonunique, mixed-target and unsupported
+predicate shapes. Actual VBA uses the joined native cursor with Edit/Update.
+All rows are synthetic in the focused test.
+
+References: [DAO Recordset.Updatable](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-updatable-property-dao)
+and [Microsoft Access query editing](https://support.microsoft.com/en-us/access/edit-data-in-a-query).
+This is a scoped native implementation, not a Windows Access 11.0 join,
+collation, deletion or multi-table updateability oracle.

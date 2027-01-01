@@ -1191,6 +1191,63 @@ End Function)VBA","EditStarQuery",host);
     assert(sql.exec("SELECT score,label FROM query_edit_rows WHERE id=1") && sql.next() && sql.value(0).toInt()==12 && sql.value(1).toString()=="defined");sql.finish();
 }
 
+void testJoinedProjectionDynasets() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-joined-projection");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE write_join_rows(id INTEGER PRIMARY KEY,lookup_id INTEGER,label TEXT,amount CURRENCY_TICKS)"));
+    assert(sql.exec("CREATE TABLE join_lookup(id INTEGER PRIMARY KEY,name TEXT,other_key INTEGER)"));
+    assert(sql.exec("INSERT INTO write_join_rows VALUES(1,7,'one',9007199254740993),(2,7,'two',10000),(3,8,'three',30000),(4,NULL,'four',40000)"));
+    assert(sql.exec("INSERT INTO join_lookup VALUES(7,'seven',7),(9,'nine',7)"));sql.finish();
+    auto database=makeDaoDatabase(db);
+    const auto error=[](auto operation,int expected){int number=0;try{operation();}catch(const VbaRuntimeError& failure){number=failure.number;}assert(number==expected);};
+    const auto open=[&](const std::string& source,int mode=2){return database->member("OpenRecordset",{VbaValue::string(source),VbaValue::integer(static_cast<std::int16_t>(mode))}).object;};
+    const std::string source="SELECT t.label AS caption,t.amount AS total FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id ORDER BY t.id DESC";
+    const auto setParam=[](const std::shared_ptr<VbaObject>& q,const char* name,const VbaValue& value){q->member("Parameters",{VbaValue::string(name)}).object->assign("Value",value);};
+    auto money=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS price CURRENCY; SELECT t.id,t.amount FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id WHERE t.amount=price")}).object;
+    setParam(money,"price",VbaValue::currency(10000));auto moneyRows=money->member("OpenRecordset",{}).object;assert(moneyRows->member("Updatable",{}).truthy()&&moneyRows->item("id").asNumber()==2&&moneyRows->item("amount").currencyUnits==10000);moneyRows->member("Close",{});
+    auto moneyRead=money->member("OpenRecordset",{VbaValue::integer(4)}).object;assert(!moneyRead->member("Updatable",{}).truthy()&&moneyRead->item("id").asNumber()==2&&moneyRead->item("amount").currencyUnits==10000);moneyRead->member("Close",{});
+    auto rows=open(source);assert(rows->member("Updatable",{}).truthy()&&rows->item("caption").asText()=="two");
+    auto field=rows->member("Fields",{VbaValue::string("total")}).object;assert(field->member("SourceTable",{}).asText()=="write_join_rows"&&field->member("SourceField",{}).asText()=="amount"&&field->member("DataUpdatable",{}).truthy());
+    assert(rows->member("Fields",{}).object->member("Count",{}).asNumber()==2);
+    rows->member("Edit",{});rows->assignItem("total",VbaValue::currency(9007199254740995LL));rows->member("Update",{});
+    assert(sql.exec("SELECT id,amount FROM write_join_rows ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toLongLong()==9007199254740993LL&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toLongLong()==9007199254740995LL);sql.finish();
+    setParam(money,"price",VbaValue::currency(9007199254740995LL));error([&]{(void)money->member("OpenRecordset",{});},3251);
+    auto peer=rows->member("Clone",{}).object;peer->member("MoveFirst",{});peer->member("Edit",{});peer->assignItem("caption",VbaValue::string("two edited"));peer->member("Update",{});assert(rows->item("caption").asText()=="two edited");peer->member("Close",{});
+    auto snapshot=open(source,4);assert(!snapshot->member("Updatable",{}).truthy()&&snapshot->item("caption").asText()=="two edited"&&snapshot->item("total").currencyUnits==9007199254740995LL);snapshot->member("MoveNext",{});assert(snapshot->item("caption").asText()=="one");snapshot->member("MoveNext",{});assert(snapshot->member("EOF",{}).truthy());snapshot->member("Close",{});
+    error([&]{rows->member("Delete",{});},3251);error([&]{rows->member("AddNew",{});},3251);
+    rows->member("MoveNext",{});assert(rows->item("caption").asText()=="one");rows->member("Edit",{});rows->assignItem("caption",VbaValue::string("must not save"));
+    assert(sql.exec("DELETE FROM join_lookup WHERE id=7"));sql.finish();error([&]{rows->member("Update",{});},3197);rows->member("CancelUpdate",{});rows->member("Requery",{});assert(rows->member("EOF",{}).truthy()&&rows->member("BOF",{}).truthy());
+    assert(sql.exec("SELECT label FROM write_join_rows WHERE id=1")&&sql.next()&&sql.value(0).toString()=="one");sql.finish();
+    assert(sql.exec("INSERT INTO join_lookup VALUES(7,'seven',7)"));sql.finish();rows->member("Requery",{});assert(rows->item("caption").asText()=="two edited");rows->member("Close",{});
+    const std::string reversed="SELECT t.* FROM join_lookup AS u INNER JOIN write_join_rows AS t ON u.id=t.lookup_id ORDER BY t.id ASC";
+    auto definition=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string(reversed)}).object;auto right=definition->member("OpenRecordset",{}).object;
+    assert(right->member("Updatable",{}).truthy()&&right->item("id").asNumber()==1);right->member("Edit",{});right->assignItem("label",VbaValue::string("one edited"));right->member("Update",{});right->member("Close",{});
+    auto literal=open("SELECT t.id,t.label FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id WHERE t.id=1 AND t.lookup_id=7 ORDER BY t.id DESC");assert(literal->member("Updatable",{}).truthy()&&literal->item("id").asNumber()==1);literal->member("MoveNext",{});assert(literal->member("EOF",{}).truthy());literal->member("Close",{});
+    auto joinedParameters=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS wanted LONG, wantedLabel TEXT; SELECT t.id,t.label,t.amount FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id WHERE t.id>=wanted AND t.label=wantedLabel ORDER BY t.id ASC")}).object;
+    setParam(joinedParameters,"wanted",VbaValue::longInteger(1));setParam(joinedParameters,"wantedLabel",VbaValue::string("one edited"));auto paramRows=joinedParameters->member("OpenRecordset",{}).object;
+    assert(paramRows->member("Updatable",{}).truthy()&&paramRows->item("id").asNumber()==1);auto paramRead=joinedParameters->member("OpenRecordset",{VbaValue::integer(4)}).object;assert(!paramRead->member("Updatable",{}).truthy()&&paramRead->item("id").asNumber()==1);paramRead->member("Close",{});
+    setParam(joinedParameters,"wanted",VbaValue::longInteger(2));setParam(joinedParameters,"wantedLabel",VbaValue::string("two edited"));paramRows->member("Requery",{});assert(paramRows->item("id").asNumber()==1);
+    paramRows->member("Requery",{VbaValue::reference(joinedParameters)});assert(paramRows->item("id").asNumber()==2&&paramRows->item("amount").currencyUnits==9007199254740995LL);
+    paramRows->member("Edit",{});paramRows->assignItem("amount",VbaValue::currency(9007199254740997LL));paramRows->member("Update",{});paramRows->member("Close",{});
+    for(const std::string source2:{"SELECT t.id,u.name FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id","SELECT t.id FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.other_key","SELECT t.id FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id WHERE u.name='seven'","SELECT t.id FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id WHERE t.label='one edited'","SELECT id FROM write_join_rows WHERE id=3"}) {
+        auto check=open(source2);const bool direct=source2=="SELECT id FROM write_join_rows WHERE id=3";assert(check->member("Updatable",{}).truthy()==direct);check->member("Close",{});
+    }
+    Host host(db);const auto result=executeVbaProcedure(R"VBA(Sub EditJoined()
+Dim r As DAO.Recordset
+Set r=CurrentDb.OpenRecordset("SELECT t.id,t.label FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id ORDER BY t.id")
+If Not r.Updatable Then Err.Raise 5
+r.Edit
+r!label="VBA joined"
+r.Update
+r.Close
+End Sub
+)VBA","EditJoined",host);assert(result.status==VbaExecutionStatus::Completed);
+    assert(sql.exec("SELECT id,label,amount FROM write_join_rows ORDER BY id")&&sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toString()=="VBA joined"&&sql.value(2).toLongLong()==9007199254740993LL&&sql.next()&&sql.value(0).toInt()==2&&sql.value(1).toString()=="two edited"&&sql.value(2).toLongLong()==9007199254740997LL&&sql.next()&&sql.value(0).toInt()==3&&sql.value(1).toString()=="three"&&sql.next()&&sql.value(0).toInt()==4&&!sql.next());sql.finish();
+    assert(sql.exec("SELECT id,name FROM join_lookup ORDER BY id")&&sql.next()&&sql.value(0).toInt()==7&&sql.value(1).toString()=="seven"&&sql.next()&&sql.value(0).toInt()==9&&sql.value(1).toString()=="nine"&&!sql.next());sql.finish();
+    auto guard=open(source);guard->member("Edit",{});guard->assignItem("caption",VbaValue::string("stale joined write"));assert(sql.exec("ALTER TABLE join_lookup RENAME COLUMN id TO code"));sql.finish();error([&]{guard->member("Update",{});},3420);guard->member("CancelUpdate",{});guard->member("Close",{});
+    assert(sql.exec("SELECT label FROM write_join_rows WHERE id=2")&&sql.next()&&sql.value(0).toString()=="two edited");sql.finish();
+}
+
 void testEditableParameterizedQueryDef() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-editable-parameters");db.setDatabaseName(":memory:");assert(db.open());
@@ -1573,6 +1630,7 @@ void testOwnedQueryDefs() {
     testLosslessCurrencyTypeChanges();
     testRecordsetCopyQueryDef();
     testEditableParameterizedQueryDef();
+    testJoinedProjectionDynasets();
     auto db=QSqlDatabase::addDatabase("QSQLITE","owned-querydef-sql"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE records(value INTEGER)"));

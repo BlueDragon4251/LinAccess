@@ -90,3 +90,7 @@ argument. The native scope does not yet recreate a cursor from different SQL
 or a different record source, nor change an existing cursor's write policy.
 Requery with replacement parameters on an actively shared clone is still
 refused. These boundaries are explicit, not a complete Access 11.0 oracle.
+
+A separate [checked joined projection](DAO_JOINED_QUERY_PROJECTIONS.md) now
+covers target-only Edit/Update for an independently proved INNER JOIN.
+Its limitations are distinct from the ordinary single-table projection lane.

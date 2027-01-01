@@ -2,6 +2,7 @@
 #include <QThread>
 #include "artifact_execution_observer.hpp"
 #include "access_query.hpp"
+#include "native_joined_query.hpp"
 #include "native_physical_table_filter.hpp"
 #include "native_sql_class_like.hpp"
 #include "access_autonumber.hpp"
@@ -5604,6 +5605,110 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
     if(projection) *projection=mapped;
     return table;
 }
+// Separate DAO-only proof. Do not broaden the single-table editor used by
+// native forms and datasheets until their joined write/lifetime rules are proven.
+QString editableAccessJoinedQueryTable(QSqlDatabase db,const QString& source,QString* filter,QVector<QPair<int,Qt::SortOrder>>* sort,QVector<AccessQueryColumn>* projection,const QMap<QString,QVariant>* parameters) {
+    if(!filter||!sort||!projection)throw VbaRuntimeError(3251,"Joined query requires an explicit physical mapping");
+    const auto plan=compileAccessQuery(source);
+    if((!plan.parameters.isEmpty()&&!parameters)||!plan.makeTable.isEmpty()||plan.topLimit||plan.topPercent||plan.hiddenRank||plan.deferredDistinctRow)
+        throw VbaRuntimeError(3251,"Joined query source shape unsupported");
+    QVector<qsizetype> offsets;auto tokens=tokenize(source,false,false,&offsets);normalizeRelationNames(tokens);auto bodyEnd=source.size();
+    if(!tokens.isEmpty()&&symbol(tokens.last(),";")){bodyEnd=offsets.last();tokens.removeLast();offsets.removeLast();}
+    if(offsets.size()!=tokens.size())throw VbaRuntimeError(3251,"Joined source token identity unavailable");
+    if(tokens.size()>4096)throw VbaRuntimeError(3251,"Joined query proof exceeds its native bound");
+    qsizetype at=0;
+    const auto fold=[](QString value){for(auto& ch:value)if(ch>=QChar('A')&&ch<=QChar('Z'))ch=QChar(ch.unicode()+('a'-'A'));return value;};
+    const auto word=[&](const char* value){return at<tokens.size()&&tokens[at].kind==Token::Word&&tokens[at].value.compare(QLatin1String(value),Qt::CaseInsensitive)==0;};
+    const auto punct=[&](const char* value){return at<tokens.size()&&symbol(tokens[at],value);};
+    const auto take=[&](const char* value){if(!word(value))throw VbaRuntimeError(3251,"Joined query grammar unsupported");++at;};
+    const auto takePunct=[&](const char* value){if(!punct(value))throw VbaRuntimeError(3251,"Joined query qualifier or expression unsupported");++at;};
+    const auto name=[&](){if(at>=tokens.size()||(tokens[at].kind!=Token::Word&&tokens[at].kind!=Token::Identifier))throw VbaRuntimeError(3251,"Joined query identifier unavailable");const auto value=tokens[at++].value;if(value.isEmpty()||value.contains(']')||value.contains(QChar::Null)||value.contains('\n')||value.contains('\r'))throw VbaRuntimeError(3251,"Joined query identifier unsupported");return value;};
+    const auto bracket=[](const QString& value){return '['+value+']';};
+    struct Field{QString relation,column,alias;bool star{};};
+    const auto field=[&](bool allowStar){Field result;result.relation=name();takePunct(".");if(allowStar&&punct("*")){++at;result.star=true;}else result.column=name();return result;};
+    QString preamble;
+    if(word("PARAMETERS")) {
+        if(plan.parameters.isEmpty())throw VbaRuntimeError(3251,"Joined parameter declarations unavailable");
+        while(at<tokens.size()&&!punct(";"))++at;takePunct(";");if(!word("SELECT"))throw VbaRuntimeError(3251,"Joined parameter source unavailable");
+        preamble=source.left(offsets[at]);
+    } else if(!plan.parameters.isEmpty())throw VbaRuntimeError(3251,"Joined bound parameters require declared source");
+    take("SELECT");QVector<Field> fields;
+    do {
+        if(fields.size()>=2000)throw VbaRuntimeError(3251,"Joined query projection exceeds native bound");
+        auto item=field(true);if(word("AS")){if(item.star)throw VbaRuntimeError(3251,"Joined star alias unavailable");++at;item.alias=name();}fields.append(item);
+        if(!punct(","))break;if(item.star)throw VbaRuntimeError(3251,"Joined star requires a single target projection");++at;
+    }while(at<tokens.size());
+    if(fields.isEmpty()||(fields.size()>1&&fields.last().star))throw VbaRuntimeError(3251,"Joined projection is unavailable");
+    const auto targetQualifier=fields.first().relation;for(const auto& item:fields)if(fold(item.relation)!=fold(targetQualifier))throw VbaRuntimeError(3251,"Joined projection must select only one qualified target table");
+    take("FROM");int sourceDepth=0;while(punct("(")){++at;if(++sourceDepth>8)throw VbaRuntimeError(3251,"Joined source nesting unsupported");}
+    struct Relation{QString table,alias;QString qualifier()const{return alias.isEmpty()?table:alias;}};
+    const auto relation=[&](){Relation result;result.table=name();if(word("AS")){++at;result.alias=name();}return result;};
+    const auto left=relation();take("INNER");take("JOIN");const auto right=relation();
+    if(fold(left.table)==fold(right.table)||fold(left.qualifier())==fold(right.qualifier()))throw VbaRuntimeError(3251,"Self or ambiguous joined projection unsupported");
+    const bool targetLeft=fold(targetQualifier)==fold(left.qualifier());if(!targetLeft&&fold(targetQualifier)!=fold(right.qualifier()))throw VbaRuntimeError(3251,"Joined target qualifier unavailable");
+    const auto targetRelation=targetLeft?left:right,lookupRelation=targetLeft?right:left;
+    take("ON");int conditionDepth=0;while(punct("(")){++at;if(++conditionDepth>8)throw VbaRuntimeError(3251,"Joined condition nesting unsupported");}
+    const auto a=field(false);takePunct("=");const auto b=field(false);
+    while(conditionDepth>0){takePunct(")");--conditionDepth;}while(sourceDepth>0){takePunct(")");--sourceDepth;}
+    const bool direct=fold(a.relation)==fold(targetRelation.qualifier())&&fold(b.relation)==fold(lookupRelation.qualifier());
+    if(!direct&&!(fold(b.relation)==fold(targetRelation.qualifier())&&fold(a.relation)==fold(lookupRelation.qualifier())))throw VbaRuntimeError(3251,"Joined condition must compare the two qualified fields");
+    const auto targetKey=direct?a.column:b.column,lookupKey=direct?b.column:a.column;
+    QStringList projected;for(const auto& item:fields)projected.append(bracket(targetRelation.qualifier())+"."+(item.star?QString("*"):bracket(item.column))+(item.alias.isEmpty()?QString{}:" AS "+bracket(item.alias)));
+    QString single=preamble+"SELECT "+projected.join(',')+" FROM "+bracket(targetRelation.table)+(targetRelation.alias.isEmpty()?QString{}:" AS "+bracket(targetRelation.alias));
+    QStringList integerPredicates;bool hasWhere=false;
+    if(word("WHERE")) {
+        ++at;const auto begin=at;hasWhere=true;
+        if(plan.parameters.isEmpty()) {
+            // Literal WHERE scope is a conjunction of direct target Long
+            // comparisons. Typed parameter predicates use the independent
+            // existing field/type proof instead.
+            do {
+                const auto item=field(false);if(fold(item.relation)!=fold(targetRelation.qualifier()))throw VbaRuntimeError(3251,"Joined WHERE requires a target field");
+                if(at>=tokens.size()||tokens[at].kind!=Token::Other||!QSet<QString>{"=","<>","<",">","<=",">="}.contains(tokens[at].value))throw VbaRuntimeError(3251,"Joined WHERE requires a direct integer comparison");++at;
+                QString literal;if(punct("+")||punct("-"))literal=tokens[at++].value;
+                static const QRegularExpression digits("^[0-9]+$");if(at>=tokens.size()||tokens[at].kind!=Token::Other||!digits.match(tokens[at].value).hasMatch())throw VbaRuntimeError(3251,"Joined WHERE requires a signed Long literal");literal+=tokens[at++].value;
+                bool valid=false;const auto value=literal.toLongLong(&valid);if(!valid||value<std::numeric_limits<qint32>::min()||value>std::numeric_limits<qint32>::max())throw VbaRuntimeError(3251,"Joined WHERE literal exceeds Long range");
+                integerPredicates.append(item.column);if(!word("AND"))break;++at;
+            }while(at<tokens.size());
+        } else {
+            int depth=0;for(;at<tokens.size();++at){if(punct("("))++depth;else if(punct(")")){if(--depth<0)throw VbaRuntimeError(3251,"Joined WHERE parentheses invalid");}else if(depth==0&&word("ORDER"))break;}
+            if(depth)throw VbaRuntimeError(3251,"Joined WHERE parentheses invalid");
+        }
+        if(at==begin||begin>=offsets.size())throw VbaRuntimeError(3251,"Joined WHERE missing predicate");
+        const auto end=at<offsets.size()?offsets[at]:bodyEnd;if(end<=offsets[begin])throw VbaRuntimeError(3251,"Joined WHERE source identity unavailable");
+        single+=" WHERE "+source.mid(offsets[begin],end-offsets[begin])+"\n";
+    } else if(!plan.parameters.isEmpty())throw VbaRuntimeError(3251,"Joined parameters require a target WHERE predicate");
+    if(word("ORDER")){
+        ++at;take("BY");QStringList terms;
+        do {const auto item=field(false);if(fold(item.relation)!=fold(targetRelation.qualifier()))throw VbaRuntimeError(3251,"Joined ordering must identify target fields");QString term=bracket(targetRelation.qualifier())+"."+bracket(item.column);if(word("ASC")||word("DESC"))term+=" "+tokens[at++].value.toUpper();terms.append(term);if(!punct(","))break;++at;}while(at<tokens.size());
+        if(terms.isEmpty())throw VbaRuntimeError(3251,"Joined ordering unavailable");single+=" ORDER BY "+terms.join(',');
+    }
+    if(at!=tokens.size())throw VbaRuntimeError(3251,"Additional joined predicates or relations are not supported");
+    QString base;QVector<QPair<int,Qt::SortOrder>> ordering;QVector<AccessQueryColumn> mapping;
+    const auto target=editableAccessQueryTable(db,single,&base,&ordering,&mapping,parameters);
+    const auto lookup=editableAccessQueryTable(db,"SELECT * FROM "+bracket(lookupRelation.table));
+    if(base.isEmpty()==hasWhere||fold(target)==fold(lookup)||mapping.isEmpty())throw VbaRuntimeError(3251,"Joined physical source proof unavailable");
+    const auto primary=db.primaryIndex(lookup);const auto targetSchema=db.record(target),lookupSchema=db.record(lookup);
+    if(primary.count()!=1||fold(primary.fieldName(0))!=fold(lookupKey))throw VbaRuntimeError(3251,"Joined lookup key must be its unique single-field primary key");
+    QString targetField,lookupField;for(int i=0;i<targetSchema.count();++i)if(fold(targetSchema.fieldName(i))==fold(targetKey))targetField=targetSchema.fieldName(i);
+    for(int i=0;i<lookupSchema.count();++i)if(fold(lookupSchema.fieldName(i))==fold(lookupKey))lookupField=lookupSchema.fieldName(i);
+    const auto targetTypes=sqliteColumnTypes(db,target),lookupTypes=sqliteColumnTypes(db,lookup);
+    const auto targetType=targetTypes.value(targetField.toCaseFolded()),lookupType=lookupTypes.value(lookupField.toCaseFolded());
+    static const QSet<QString> integers{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","BIGINT"};
+    if(targetField.isEmpty()||lookupField.isEmpty()||targetType!=lookupType||!integers.contains(targetType))throw VbaRuntimeError(3251,"Joined keys require the same native integer type");
+    for(const auto& item:integerPredicates){QString actual;for(int i=0;i<targetSchema.count();++i)if(fold(targetSchema.fieldName(i))==fold(item))actual=targetSchema.fieldName(i);if(actual.isEmpty()||!integers.contains(targetTypes.value(actual.toCaseFolded())))throw VbaRuntimeError(3251,"Joined literal predicate requires a native integer target field");}
+    QStringList expectedNames;QVector<QString> expectedTypes;QVector<QPair<QString,QString>> expectedOrigins;
+    for(const auto& item:mapping){const auto physical=targetSchema.fieldName(item.column);expectedNames.append(item.alias.isEmpty()?physical:item.alias);expectedTypes.append(targetTypes.value(physical.toCaseFolded()));expectedOrigins.append({target,physical});}
+    QVector<QString> preparedTypes;QVector<QPair<QString,QString>> origins;
+    if(accessQueryColumns(db,plan,&preparedTypes,&origins)!=expectedNames||preparedTypes!=expectedTypes||origins!=expectedOrigins)
+        throw VbaRuntimeError(3251,"Joined query output identity unavailable or changed");
+    QString memberAlias="__la_join_member";while(fold(memberAlias)==fold(target)||fold(memberAlias)==fold(lookup))memberAlias+='_';
+    const auto membership="EXISTS(SELECT 1 FROM main."+identifier(lookup)+" AS "+identifier(memberAlias)+" WHERE "+identifier(memberAlias)+"."+identifier(lookupField)+" = "+identifier(target)+"."+identifier(targetField)+")";
+    const auto predicate=base.isEmpty()?membership:"("+base+") AND ("+membership+")";
+    QSqlQuery check(db);if(!check.prepare("SELECT 1 FROM main."+identifier(target)+" WHERE ("+predicate+")"))throw VbaRuntimeError(3251,"Joined current-row membership unavailable");
+    *filter=predicate;*sort=ordering;*projection=mapping;return target;
+}
+
 QString checkedAccessNamedFilter(QSqlDatabase db,const QString& source,const QString& expectedTable) {
     // A named filter is not a new RecordSource. Accept an exact direct
     // SELECT [table].* FROM table WHERE ... with an independently checked

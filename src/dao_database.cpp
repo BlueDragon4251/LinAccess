@@ -19,6 +19,7 @@
 #include "access_table_import.hpp"
 #include "vba_qt_value.hpp"
 #include "access_query.hpp"
+#include "native_joined_query.hpp"
 #include "jet_sql_functions.hpp"
 #include "sqlite_execution.hpp"
 #include "csv.hpp"
@@ -1176,7 +1177,7 @@ public:
         if (key=="fields") return VbaArgumentSignature{{"Index"},0};
         return {};
     }
-    Recordset(QSqlDatabase db, QString source, bool snapshot, QMap<QString,QVariant> bindings = {},AccessQueryPlan plan={},int cursorKind=0,bool requestedReadOnly=false,std::optional<qlonglong> formRow={},bool formAdd=false,const QMap<QString,QVariant>* authorParameters=nullptr,const QMap<QString,QVariant>* exactReadParameters=nullptr)
+    Recordset(QSqlDatabase db, QString source, bool snapshot, QMap<QString,QVariant> bindings = {},AccessQueryPlan plan={},int cursorKind=0,bool requestedReadOnly=false,std::optional<qlonglong> formRow={},bool formAdd=false,const QMap<QString,QVariant>* authorParameters=nullptr,const QMap<QString,QVariant>* exactReadParameters=nullptr,bool allowJoinedProjection=false)
         : db_(std::move(db)), source_(std::move(source)), bindings_(std::move(bindings)), readOnly_(snapshot || cursorKind==8 || requestedReadOnly),strictReadOnly_(cursorKind==8 || requestedReadOnly), recordsetType_(cursorKind ? cursorKind : snapshot ? 4 : 2),queryPlan_(std::move(plan)) {
         if(exactReadParameters)exactReadParameters_=*exactReadParameters;
         data_->workspace=workspaceState(db_); data_->rollbackRevision=data_->workspace->rollbackRevision;
@@ -1190,14 +1191,19 @@ public:
                 // opening parameter values into checked physical SQL literals.
                 // Keep that original predicate for Edit, Delete and Requery;
                 // changing the originating QueryDef must not retarget a cursor.
-                const auto target=editableAccessQueryTable(db_,queryPlan_.source,&predicate,&ordering,&projection,boundAuthorQuery?authorParameters:nullptr);
-                if(boundAuthorQuery&&predicate.isEmpty())throw VbaRuntimeError(3251,"DAO: Editable parameter predicate unavailable");
+                QString target;bool joined=false;
+                try{target=editableAccessQueryTable(db_,queryPlan_.source,&predicate,&ordering,&projection,boundAuthorQuery?authorParameters:nullptr);}
+                catch(const VbaRuntimeError& error){
+                    if(error.number!=3251||!allowJoinedProjection||(!queryPlan_.parameters.isEmpty()&&!boundAuthorQuery)||readOnly_)throw;
+                    target=editableAccessJoinedQueryTable(db_,queryPlan_.source,&predicate,&ordering,&projection,boundAuthorQuery?authorParameters:nullptr);joined=true;
+                }
+                if((boundAuthorQuery||joined)&&predicate.isEmpty())throw VbaRuntimeError(3251,"DAO: Editable query predicate unavailable");
                 (void)physicalRowIdentity(db_,target);(void)readTableSchemaColumns(db_,target);
                 const auto schema=db_.record(target);QStringList terms,fields,names;
                 for(const auto& field:projection) {const auto physical=schema.fieldName(field.column);fields.append(physical);names.append(field.alias.isEmpty() ? physical : field.alias);}
                 for(const auto& item:ordering) terms.append(quote(schema.fieldName(item.first))+(item.second==Qt::DescendingOrder ? " DESC" : " ASC"));
-                if(boundAuthorQuery)authorSchemaVersion_=boundParameterSchemaVersion(db_);
-                source_=target;table_=true;queryBased_=true;queryWhere_=predicate;queryOrdering_=terms;queryProjection_=fields;queryOutputNames_=names;
+                if(boundAuthorQuery||joined)authorSchemaVersion_=boundParameterSchemaVersion(db_);
+                source_=target;table_=true;queryBased_=true;joinedProjection_=joined;queryWhere_=predicate;queryOrdering_=terms;queryProjection_=fields;queryOutputNames_=names;
             } catch(const VbaRuntimeError& failure) {
                 // A successfully bound query can have a type conversion or
                 // expression outside the narrower physical-write proof. Keep
@@ -1444,7 +1450,7 @@ public:
     void checkPhysicalSource() const {
         if(!table_) return;
         if(authorSchemaVersion_&&*authorSchemaVersion_!=boundParameterSchemaVersion(db_))
-            throw VbaRuntimeError(3420,"DAO: Parameterized physical source schema changed; reopen the Recordset");
+            throw VbaRuntimeError(3420,"DAO: Checked query source schema changed; reopen the Recordset");
         QSqlQuery query(db_);query.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view')");query.addBindValue(source_);
         if(!query.exec()) queryFailure(query);
         if(query.next()) throw VbaRuntimeError(3251,"DAO: Physical main table source is shadowed by TEMP");query.finish();
@@ -1754,6 +1760,7 @@ public:
         if (key == "cancelupdate") { pending_.clear(); editObservation_.reset(); changed_.clear(); chunkFields_.clear(); mode_ = Mode::Browse; return {}; }
         if (key == "update") { update(); return {}; }
         if (key == "delete") {
+            if(joinedProjection_)throw VbaRuntimeError(3251,"DAO: Joined record deletion target is not yet validated");
             checkPhysicalSource();
             require(!readOnly_ && mode_ == Mode::Browse, "DAO: Cannot delete this Recordset");
             current();
@@ -2057,7 +2064,7 @@ private:
     struct CloneTag {};
     Recordset(const Recordset& source,CloneTag)
         : data_(source.data_),db_(source.db_),source_(source.source_),openingName_(source.openingName_),bindings_(source.bindings_),
-          table_(source.table_),readOnly_(source.readOnly_),strictReadOnly_(source.strictReadOnly_),frozen_(source.frozen_),queryBased_(source.queryBased_),recordsetType_(source.recordsetType_),tableGeneration_(source.tableGeneration_),authorSchemaVersion_(source.authorSchemaVersion_),indexName_(source.indexName_),position_(-1),queryPlan_(source.queryPlan_),exactReadParameters_(source.exactReadParameters_),queryDefinitionSource_(source.queryDefinitionSource_),filter_(source.filter_),sort_(source.sort_),queryWhere_(source.queryWhere_),queryOrdering_(source.queryOrdering_),queryProjection_(source.queryProjection_),queryOutputNames_(source.queryOutputNames_) {
+          table_(source.table_),readOnly_(source.readOnly_),strictReadOnly_(source.strictReadOnly_),frozen_(source.frozen_),queryBased_(source.queryBased_),joinedProjection_(source.joinedProjection_),recordsetType_(source.recordsetType_),tableGeneration_(source.tableGeneration_),authorSchemaVersion_(source.authorSchemaVersion_),indexName_(source.indexName_),position_(-1),queryPlan_(source.queryPlan_),exactReadParameters_(source.exactReadParameters_),queryDefinitionSource_(source.queryDefinitionSource_),filter_(source.filter_),sort_(source.sort_),queryWhere_(source.queryWhere_),queryOrdering_(source.queryOrdering_),queryProjection_(source.queryProjection_),queryOutputNames_(source.queryOutputNames_) {
         cloneCounted_=true; ++data_->workspace->clones;
         data_->cursors.insert(this);
     }
@@ -2504,7 +2511,7 @@ private:
     QString source_,indexName_;
     std::optional<QString> openingName_;
     QMap<QString,QVariant> bindings_;
-    bool table_{}, readOnly_{}, strictReadOnly_{}, closed_{}, frozen_{},noMatch_{},cloneCounted_{},queryBased_{},catalogued_{};
+    bool table_{}, readOnly_{}, strictReadOnly_{}, closed_{}, frozen_{},noMatch_{},cloneCounted_{},queryBased_{},joinedProjection_{},catalogued_{};
     std::optional<int> recordsetType_; // Opening kind, independent of write capability; unknown for host-only frozen adapters.
     std::optional<quint64> tableGeneration_;
     std::optional<qlonglong> authorSchemaVersion_;
@@ -3027,7 +3034,7 @@ public:
                 (void)checkedBoundParameterReadPlan(db_,executionPlan,executionValues);
                 exactValues=&executionValues;
             }
-            auto cursor=std::make_shared<Recordset>(db_,executionPlan.sql,mode==4,bindings,executionPlan,mode,readOnly,std::nullopt,false,editableValues,exactValues);
+            auto cursor=std::make_shared<Recordset>(db_,executionPlan.sql,mode==4,bindings,executionPlan,mode,readOnly,std::nullopt,false,editableValues,exactValues,authored&&!readOnly&&mode==2);
             cursor->retainQueryDefinition(source_);
             cursor->retainOpeningName(name_.isEmpty() ? source_.left(256) : name_);
             return cursor->registerNativeCursor();
@@ -3534,7 +3541,7 @@ void Recordset::requeryWithDefinition(const VbaValue& definition) {
         for(auto it=replacement->data_->types.cbegin();it!=replacement->data_->types.cend();++it)if(!seen.contains(it.key()))return false;
         return true;
     };
-    if(replacement->source_!=source_||replacement->table_!=table_||replacement->queryBased_!=queryBased_||replacement->readOnly_!=readOnly_||replacement->strictReadOnly_!=strictReadOnly_||
+    if(replacement->source_!=source_||replacement->table_!=table_||replacement->queryBased_!=queryBased_||replacement->joinedProjection_!=joinedProjection_||replacement->readOnly_!=readOnly_||replacement->strictReadOnly_!=strictReadOnly_||
        replacement->recordsetType_!=recordsetType_||replacement->tableGeneration_!=tableGeneration_||replacement->authorSchemaVersion_!=authorSchemaVersion_||
        replacement->queryProjection_!=queryProjection_||replacement->queryOutputNames_!=queryOutputNames_||replacement->queryOrdering_!=queryOrdering_||
        replacement->data_->columns!=data_->columns||!sameReadTypes()||replacement->data_->fieldOrigins!=data_->fieldOrigins||
@@ -7069,10 +7076,11 @@ public:
             const bool readOnly=nativeRecordsetReadOnly(args,2,mode);
             if (db_.tables().contains(source,Qt::CaseInsensitive)) {if(mode==1 && !physical) throw VbaRuntimeError(3251,"DAO: Table-type Recordset requires a physical main user table");return std::make_shared<Recordset>(db_,source,mode==4,QMap<QString,QVariant>{},AccessQueryPlan{},mode,readOnly)->registerNativeCursor();}
             if(mode==1) throw VbaRuntimeError(3251,"DAO: Table-type Recordset requires a physical table");
-            const auto sql = (source.trimmed().startsWith("SELECT ",Qt::CaseInsensitive) || source.trimmed().startsWith("TRANSFORM ",Qt::CaseInsensitive)) ? source : accessQuerySource(db_,source);
+            const bool inlineQuery=source.trimmed().startsWith("SELECT ",Qt::CaseInsensitive)||source.trimmed().startsWith("TRANSFORM ",Qt::CaseInsensitive);bool ownedQuery=false;
+            const auto sql=inlineQuery?source:accessQuerySource(db_,source,nullptr,&ownedQuery);
             const auto plan = compileAccessQuery(sql);
             require(plan.sql.trimmed().startsWith("SELECT ",Qt::CaseInsensitive),"DAO: SELECT required");
-            auto cursor=std::make_shared<Recordset>(db_,plan.sql,mode==4,bindAccessQueryParameters(plan,{}),plan,mode,readOnly);
+            auto cursor=std::make_shared<Recordset>(db_,plan.sql,mode==4,bindAccessQueryParameters(plan,{}),plan,mode,readOnly,std::nullopt,false,nullptr,nullptr,(inlineQuery||ownedQuery)&&!readOnly&&mode==2&&plan.parameters.isEmpty());
             cursor->retainOpeningName(source==sql ? source.left(256) : source);
             return cursor->registerNativeCursor();
         }
