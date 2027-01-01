@@ -10197,7 +10197,9 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     const auto* mime=QApplication::clipboard()->mimeData();
                     auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());const auto cell=grid->currentIndex();
                     if(mime&&mime->hasText()&&!mime->hasFormat(linaccess::nativeGridMime)&&!mime->hasFormat(linaccess::nativeRecordMime)&&
-                        model&&cell.isValid()&&currentRecordIndex_>0&&cell.row()+1==currentRecordIndex_&&
+                        model&&cell.isValid()&&
+                        ((currentRecordIndex_>0&&cell.row()+1==currentRecordIndex_)||
+                         (currentRecordIndex_==0&&model->isNewRow(cell.row())))&&
                         (model->flags(cell)&Qt::ItemIsEditable)&&model->navigationPasteColumn(cell)) {
                         const auto text=mime->text();
                         if(text.isValidUtf16()&&!text.contains(QChar::Null)&&!text.contains('\t')&&!text.contains('\r')&&!text.contains('\n')) {

@@ -1618,12 +1618,24 @@ End
     auto selectNew=[&]{grid->setCurrentIndex(model->index(model->rowCount()-1,1));QApplication::processEvents();assert(root->member("NewRecord",{}).truthy()&&grid->isVisible());};
     auto editNew=[&](const QString& text){selectNew();grid->setFocus();QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));editor->selectAll();QTest::keyClicks(editor,text);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(preview.hasUnsavedChanges()&&root->member("NewRecord",{}).truthy()&&grid->isVisible()&&model->data(model->index(model->rowCount()-1,1)).toString()==text);};
     selectNew();assert(!preview.hasUnsavedChanges()&&root->item("Note").asText()=="default"&&root->item("Other").asText()=="other"&&model->data(model->index(1,1)).toString()=="default"&&count()==1);
+    QApplication::clipboard()->setText("pasted");grid->setFocus();
+    QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&root->member("NewRecord",{}).truthy()&&model->data(model->index(1,1)).toString()=="pasted"&&count()==1&&root->item("Other").asText()=="other");
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&root->member("NewRecord",{}).truthy()&&model->data(model->index(1,1)).toString()=="default"&&count()==1);
     editNew("draft");assert(count()==1);root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&root->member("NewRecord",{}).truthy()&&model->data(model->index(1,1)).toString()=="default"&&count()==1);
     editNew("too-long!");grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();assert(root->member("NewRecord",{}).truthy()&&preview.hasUnsavedChanges()&&grid->currentIndex().row()==1&&count()==1);root->member("Undo",{});
     editNew("added");assert(count()==1);grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();assert(!root->member("NewRecord",{}).truthy()&&!preview.hasUnsavedChanges()&&count()==2&&model->rowCount()==3&&model->headerData(2,Qt::Vertical).toString()=="*");
     assert(q.exec("SELECT ID,Note,Other FROM AddRows WHERE Note='added'")&&q.next()&&q.value(0).toLongLong()==2&&q.value(2).toString()=="other");q.finish();
     selectNew();grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();assert(count()==2&&!preview.hasUnsavedChanges());
     root->assign("AllowEdits",VbaValue::logical(false));assert(grid->isVisible()&&!(model->flags(model->index(0,1))&Qt::ItemIsEditable)&&(model->flags(model->index(2,1))&Qt::ItemIsEditable));
+    selectNew();grid->setFocus();QApplication::clipboard()->setText("one\ttwo");
+    QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&root->member("NewRecord",{}).truthy()&&count()==2);
+    QApplication::clipboard()->setText("addonly");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&root->member("NewRecord",{}).truthy()&&count()==2);
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&root->item("Note").asText()=="default"&&count()==2);
     editNew("third");auto* save=preview.findChild<QPushButton*>("access-save-record");assert(save&&save->isEnabled());QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(count()==3&&!preview.hasUnsavedChanges()&&!root->member("NewRecord",{}).truthy()&&model->rowCount()==4);
     root->assign("AllowAdditions",VbaValue::logical(false));assert(grid->isVisible()&&model->rowCount()==3&&!(model->flags(model->index(0,1))&Qt::ItemIsEditable));
     root->assign("AllowEdits",VbaValue::logical(true));assert(grid->isVisible()&&model->rowCount()==3&&(model->flags(model->index(0,1))&Qt::ItemIsEditable));
@@ -2003,8 +2015,20 @@ End
     edit(1,"2026-12-29 08:09:10");root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&model->data(model->index(1,1)).toString()==display(second));
     edit(1,QString());assert(preview.hasUnsavedChanges()&&root->item("Stamp").kind==VbaValue::Kind::Null&&model->data(model->index(1,1)).toString().isEmpty());
     auto* save=preview.findChild<QPushButton*>("access-save-record");QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(2).isNull());
-    const QString added="2027-01-05 13:12:11";edit(model->rowCount()-1,added);assert(root->member("NewRecord",{}).truthy()&&preview.hasUnsavedChanges());
+    grid->setCurrentIndex(model->index(model->rowCount()-1,1));grid->setFocus();QApplication::processEvents();
+    assert(root->member("NewRecord",{}).truthy()&&!preview.hasUnsavedChanges());
+    QApplication::clipboard()->setText("31.02.2027");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&model->data(grid->currentIndex(),Qt::EditRole).toString()=="31.02.2027");
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&root->member("NewRecord",{}).truthy());
+    const QString added="2027-01-05 13:12:11";
+    QApplication::clipboard()->setText("05.01.2027 13:12:11");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(root->member("NewRecord",{}).truthy()&&preview.hasUnsavedChanges()&&root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Note").asText()=="new");
     QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(3).toString()==added&&model->rowCount()==4);
+    // Keep the existing F2/new-record regression independent of paste.
+    edit(model->rowCount()-1,added);assert(root->member("NewRecord",{}).truthy()&&preview.hasUnsavedChanges());
+    QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&physical(4).toString()==added&&model->rowCount()==5);
     assert(preview.close());QLocale::setDefault(previousLocale);
 }
 

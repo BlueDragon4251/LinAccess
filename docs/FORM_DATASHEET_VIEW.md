@@ -391,7 +391,7 @@ behavior and imported writable query forms remain outside this lane.
 
 ## Paste into a selected text, number or date field
 
-Ctrl+V in navigation mode on a supported editable stored TextBox cell
+Ctrl+V in navigation mode on a supported editable TextBox cell
 accepts single-line clipboard text through the existing cell edit and
 control validation pipeline, including the already supported numeric,
 Currency and Date/Time fields. The physical record remains unchanged
@@ -409,6 +409,11 @@ invalid amounts, Byte overflow, invalid calendar dates and invalid times.
 Manual unmasked Date/Time field input uses the existing proved regional
 date order and a checked numeric time before the same physical date
 codec; the date mask and programmatic VBA assignment paths are unchanged.
+The current virtual new-record slot also accepts this same single-field
+paste. Native tests verify text and regional Date/Time drafts, restoring
+literal defaults with Escape without inserting a record, a valid saved
+date with a generated ID, an invalid date draft, and add-only editing.
+The multi-cell clipboard block remains outside this single-field path.
 Multi-cell paste and eventful native grid presentation remain separate. See
 [Access 2003 copy data](https://documentation.help/MS-Office-Access-2003/acdecCopyMoveDataS.htm).
 
