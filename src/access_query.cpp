@@ -5234,6 +5234,7 @@ static QString checkedAccessFilterText(const QString& criteria) {
     for(const auto& token:tokenize(value)) if(symbol(token,";") || (token.kind==Token::Word && forbidden.contains(token.value.toUpper()))) throw VbaRuntimeError(3251,"Filter subqueries and additional clauses are unsupported");
     return value;
 }
+void validateAccessFilterText(const QString& criteria) { (void)checkedAccessFilterText(criteria); }
 static QString checkedFilterPredicate(const AccessQueryPlan& plan) {
     const auto tokens=tokenize(plan.sql,true);
     if(tokens.size()<6 || tokens[4].kind!=Token::Word || tokens[4].value.compare("WHERE",Qt::CaseInsensitive)!=0 || !plan.parameters.isEmpty() || !plan.makeTable.isEmpty()) throw VbaRuntimeError(3251,"Filter expression could not be compiled");

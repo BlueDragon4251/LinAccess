@@ -179,7 +179,7 @@ bool nativeDataFilterReady(QWidget* page) {
     }
     return dynamic_cast<linaccess::AccessQueryModel*>(view->model())&&!page->property("la_datasheet_query_source").toString().isEmpty();
 }
-QString nativeDataSelectionFilter(QWidget* page) {
+QString nativeDataSelectionFilter(QWidget* page,bool exclude=false) {
     if(!nativeDataFilterReady(page))return {};
     auto* view=nativeDataFilterView(page);const auto cell=view->currentIndex();
     if(!cell.isValid()||view->isColumnHidden(cell.column())||view->isRowHidden(cell.row())||!view->selectionModel())return {};
@@ -199,12 +199,12 @@ QString nativeDataSelectionFilter(QWidget* page) {
             field=columns.value(cell.column());type=model->fieldSqlType(cell.column());raw=model->data(cell,Qt::EditRole);
         }
         if(std::count_if(columns.cbegin(),columns.cend(),[&](const auto& name){return name.compare(field,Qt::CaseInsensitive)==0;})!=1)return {};
-        return linaccess::nativeSelectionFilterCriterion(field,type,raw,page->property("la_datasheet_filter").toString());
+        return linaccess::nativeSelectionFilterCriterion(field,type,raw,page->property("la_datasheet_filter").toString(),exclude);
     }catch(const std::exception&){return {};}
 }
 bool canRunNativeDataFilterCommand(QWidget* page,int command) {
     if(!nativeDataFilterReady(page))return false;
-    if(command==208)return !nativeDataSelectionFilter(page).isEmpty();
+    if(command==208||command==277)return !nativeDataSelectionFilter(page,command==277).isEmpty();
     const auto filter=page->property("la_datasheet_filter").toString();
     auto* table=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
     const auto* model=table?qobject_cast<linaccess::AccessTableModel*>(table->model()):nullptr;
@@ -648,7 +648,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         }
         if(target->page&&target->page==activeDataPage_&&tabs_->currentWidget()==target->page&&!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this)) {
             const auto result=dispatchTableCommand(code);
-            if((code==208||code==93||code==144)&&result.value("error").toInt())
+            if((code==208||code==277||code==93||code==144)&&result.value("error").toInt())
                 statusBar()->showMessage(result.value("description").toString()+" ("+result.value("error").toString()+")",10000);
         }
     };
@@ -1056,6 +1056,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* descending=sortMenu->addAction("Absteigend");descending->setObjectName("native-sort-descending");
     auto* filterMenu=recordsMenu->addMenu("Filter");
     auto* filterSelection=filterMenu->addAction("Auswahlbasierter Filter");filterSelection->setObjectName("native-filter-selection");
+    auto* filterExclude=filterMenu->addAction("Auswahlausschließender Filter");filterExclude->setObjectName("native-filter-exclude-selection");
     auto* applyFilter=recordsMenu->addAction("Filter/Sortierung anwenden");applyFilter->setObjectName("native-filter-apply");
     auto* removeFilter=recordsMenu->addAction("Filter/Sortierung entfernen");removeFilter->setObjectName("native-filter-remove");
     auto* gotoMenu=recordsMenu->addMenu("Gehe zu");
@@ -1068,7 +1069,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* saveRecord=recordsMenu->addAction("Datensatz speichern");saveRecord->setObjectName("native-record-save");
     auto* deleteRecord=recordsMenu->addAction("Datensatz löschen");deleteRecord->setObjectName("native-record-delete");
     auto recordTarget=std::make_shared<MenuDocumentTarget>();
-    const QVector<QPair<QAction*,int>> recordCommands{{ascending,163},{descending,164},{filterSelection,208},{applyFilter,93},{removeFilter,144},{first,67},{previous,66},{next,65},{last,68},
+    const QVector<QPair<QAction*,int>> recordCommands{{ascending,163},{descending,164},{filterSelection,208},{filterExclude,277},{applyFilter,93},{removeFilter,144},{first,67},{previous,66},{next,65},{last,68},
         {newRecord,28},{saveRecord,97},{deleteRecord,223}};
     for(const auto& item:recordCommands)item.first->setEnabled(false);
     const auto updateRecords=[this,recordsMenu,activeDataForm,recordTarget,recordCommands] {
@@ -1085,7 +1086,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                     const auto cell=table->currentIndex();const bool valid=cell.isValid();
                     for(const auto& item:recordCommands) {
                         const int code=item.second;bool enabled=false;
-                        if(code==208||code==93||code==144)enabled=canRunNativeDataFilterCommand(activeDataPage_,code);
+                        if(code==208||code==277||code==93||code==144)enabled=canRunNativeDataFilterCommand(activeDataPage_,code);
                         else if(code==163||code==164)enabled=valid;
                         else if(code==67||code==68)enabled=model->rowCount()>0;
                         else if(code==66)enabled=valid&&cell.row()>0;
@@ -1101,7 +1102,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             if(!recordTarget->page&&nativeDataFilterReady(activeDataPage_)) {
                 recordTarget->page=activeDataPage_;
                 for(const auto& item:recordCommands)
-                    if(item.second==208||item.second==93||item.second==144)
+                    if(item.second==208||item.second==277||item.second==93||item.second==144)
                         item.first->setEnabled(canRunNativeDataFilterCommand(activeDataPage_,item.second));
             }
         }
@@ -1549,12 +1550,12 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
     const QPointer<QWidget> page=activeDataPage_;
     if(!db_.isOpen() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return {};
     if(QApplication::activeModalWidget()) return tableCommandFailure(2046,"Tabellenbefehl ist durch ein modales Fenster blockiert.");
-    if(command==208||command==93||command==144) {
+    if(command==208||command==277||command==93||command==144) {
         if(!canRunNativeDataFilterCommand(page,command))return tableCommandFailure(2046,"Filterbefehl ist für diese Auswahl nicht verfügbar.");
         auto* table=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
         const auto* model=table?qobject_cast<linaccess::AccessTableModel*>(table->model()):nullptr;
-        if(command==208) {
-            const auto criteria=nativeDataSelectionFilter(page);
+        if(command==208||command==277) {
+            const auto criteria=nativeDataSelectionFilter(page,command==277);
             if(criteria.isEmpty())return tableCommandFailure(2046,"Kein unterstützter vollständiger Feldwert ausgewählt.");
             return filterDatasheetInternal(criteria,false,{});
         }
@@ -1884,7 +1885,10 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
             }
         } else {
             if(requestedSort)return tableCommandFailure(3251,"Abfrage-Sortierungswechsel nicht unterstützt.");
-            (void)linaccess::accessWhereClause(filter);
+            // The read-only query controller compiles against the actual
+            // typed output projection. An untyped SELECT * preflight
+            // incorrectly rejects exact Decimal criteria.
+            linaccess::validateAccessFilterText(filter);
             const auto source=page->property("la_datasheet_query_source").toString();if(source.isEmpty() || !dynamic_cast<linaccess::AccessQueryModel*>(view->model())) return tableCommandFailure(3251,"Abfragequelle ist nicht verfügbar.");
             verifyNamedTarget();
             auto replacement=std::make_unique<linaccess::AccessQueryModel>();++queryExecutionDepth_;const auto finished=qScopeGuard([self] {if(self) --self->queryExecutionDepth_;});replacement->executeFiltered(db_,source,page->property("la_datasheet_query_parameters").toMap(),filter);if(!alive()) return tableCommandFailure(2501,"Abfrage wurde beim Filtern geschlossen.");

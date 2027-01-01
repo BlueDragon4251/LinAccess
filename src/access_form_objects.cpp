@@ -4,6 +4,7 @@
 #include "access_date_entry.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
+#include "native_physical_table_filter.hpp"
 #include "native_report_grouping.hpp"
 #include "native_source_view.hpp"
 #include "native_stored_form.hpp"
@@ -4004,12 +4005,12 @@ linaccess::VbaValue nativeProjectRepaintObject(QSqlDatabase database,QWidget* ow
 linaccess::VbaValue nativeProjectApplyFilter(QSqlDatabase database,QWidget* owner,const std::vector<linaccess::VbaValue>& args,bool clear,AccessFormPreview* caller) {
     using linaccess::VbaValue;using linaccess::VbaRuntimeError;auto guard=nativeDocumentProjectGuard(database,owner);guard();if(args.size()>(clear ? 0 : 2)) throw VbaRuntimeError(450,"Invalid filter command argument count");
     const auto argument=[&](std::size_t index) {if(index>=args.size() || args[index].kind==VbaValue::Kind::Missing || args[index].kind==VbaValue::Kind::Empty) return QString{};if(args[index].kind==VbaValue::Kind::Null) throw VbaRuntimeError(94,"Invalid Null filter argument");return QString::fromStdString(linaccess::coerceVbaModuleValue(args[index],"string").asText());};
-    const auto named=argument(0);const auto criteria=argument(1).trimmed();if(!clear && criteria.isEmpty()&&named.trimmed().isEmpty()) throw VbaRuntimeError(5,"ApplyFilter requires a filter name or condition");(void)linaccess::accessWhereClause(criteria);
+    const auto named=argument(0);const auto criteria=argument(1).trimmed();if(!clear && criteria.isEmpty()&&named.trimmed().isEmpty()) throw VbaRuntimeError(5,"ApplyFilter requires a filter name or condition");linaccess::validateAccessFilterText(criteria);
     enterNativeUiExecution();const auto leave=qScopeGuard([] {leaveNativeUiExecution();});QPointer<AccessFormPreview> selected;
     if(caller && caller->property("la_bound_event_name").toString().endsWith("_Open",Qt::CaseInsensitive)) selected=caller;
     if(!selected) for(const auto& document:nativeLoadedProjectDocuments(database,owner)) if(document && document==activePreviewDocument()) selected=document;
     if(!selected && caller && !AccessFormPreview::databaseWindowActive()) selected=caller;
-    if(selected) {auto form=std::dynamic_pointer_cast<PreviewFormObject>(makePreviewFormObject(*selected));if(!form) throw VbaRuntimeError(2450,"Native filter document is unavailable");form->applyNativeFilter(criteria,clear,named);guard();return VbaValue::empty();}
+    if(selected) {(void)linaccess::accessWhereClause(criteria);auto form=std::dynamic_pointer_cast<PreviewFormObject>(makePreviewFormObject(*selected));if(!form) throw VbaRuntimeError(2450,"Native filter document is unavailable");form->applyNativeFilter(criteria,clear,named);guard();return VbaValue::empty();}
     QWidget* project=nullptr;for(auto* widget=owner;widget;widget=widget->parentWidget()) if(qobject_cast<QMainWindow*>(widget)) {project=widget;break;}
     QVariantMap result;
     const bool invoked=project && (named.trimmed().isEmpty()

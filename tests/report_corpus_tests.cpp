@@ -3669,6 +3669,11 @@ void verifyOriginalEmbeddedJournalFocus(QSqlDatabase db,const QDir& directory,co
     commands->member("RunCommand",{VbaValue::integer(144)});QApplication::processEvents();
     assert(!childRoot->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==59960);
     childRoot->assign("Filter",VbaValue::string(""));
+    grid->setCurrentIndex(grid->model()->index(29999,1));grid->setFocus();QApplication::processEvents();
+    assert(childRoot->item("ID").asNumber()==anchor&&childRoot->item("Summe").kind==VbaValue::Kind::Null);
+    commands->member("RunCommand",{VbaValue::integer(277)});QApplication::processEvents();
+    assert(childRoot->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==59960-nullCount&&childRoot->item("Summe").kind==VbaValue::Kind::Currency);
+    commands->member("RunCommand",{VbaValue::integer(144)});QApplication::processEvents();assert(grid->model()->rowCount()==59960);childRoot->assign("Filter",VbaValue::string(""));
     assert(filterCheck.exec("SELECT ID,Summe FROM tblJournal WHERE Summe IS NOT NULL ORDER BY ID DESC LIMIT 1")&&filterCheck.next());const auto currencyId=filterCheck.value(0).toLongLong(),currency=filterCheck.value(1).toLongLong();filterCheck.finish();
     assert(filterCheck.prepare("SELECT count(*) FROM tblJournal WHERE ID>?"));filterCheck.addBindValue(currencyId);assert(filterCheck.exec()&&filterCheck.next());const auto currencyIndex=filterCheck.value(0).toInt();filterCheck.finish();
     assert(filterCheck.prepare("SELECT count(*) FROM tblJournal WHERE Summe=?"));filterCheck.addBindValue(currency);assert(filterCheck.exec()&&filterCheck.next());const auto currencyCount=filterCheck.value(0).toInt();filterCheck.finish();
@@ -3679,6 +3684,11 @@ void verifyOriginalEmbeddedJournalFocus(QSqlDatabase db,const QDir& directory,co
     assert(childRoot->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==currencyCount&&childRoot->item("Summe").currencyUnits==currency);
     commands->member("RunCommand",{VbaValue::integer(144)});QApplication::processEvents();
     assert(!childRoot->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==59960);childRoot->assign("Filter",VbaValue::string(""));
+    grid->setCurrentIndex(grid->model()->index(currencyIndex,1));grid->setFocus();QApplication::processEvents();
+    assert(childRoot->item("ID").asNumber()==currencyId);
+    commands->member("RunCommand",{VbaValue::integer(277)});QApplication::processEvents();
+    assert(childRoot->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==59960-nullCount-currencyCount&&childRoot->item("Summe").kind==VbaValue::Kind::Currency&&childRoot->item("Summe").currencyUnits!=currency);
+    commands->member("RunCommand",{VbaValue::integer(144)});QApplication::processEvents();assert(grid->model()->rowCount()==59960);childRoot->assign("Filter",VbaValue::string(""));
     assert(!parentRoot->member("FilterOn",{}).truthy()&&parentRoot->member("Tag",{}).asText()==parentTag&&!parent.hasUnsavedChanges()&&!child->hasUnsavedChanges());
     grid->setCurrentIndex(grid->model()->index(29999,1));grid->setFocus();QApplication::processEvents();assert(childRoot->item("ID").asNumber()==anchor);
     // Default navigation follows the actual focused datasheet, while the

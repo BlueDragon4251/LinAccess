@@ -207,5 +207,12 @@ The Access 2003 [RunCommand reference](https://learn.microsoft.com/en-us/previou
 [Filter event reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211380(v=office.11))
 and [FilterOn reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195884(v=office.11))
 describe the commands and filter criteria. Partial text/range selection,
-excluding-selection, a simultaneous sort, other field types, table/query
-menu routes and the complete event/persistence oracle remain open.
+a simultaneous form sort, editable-query projections and the complete
+event/persistence oracle remain open.
+
+Whole-field selection and excluding selection now share the checked typed
+predicate construction used by physical table and read-only query views
+(see [DATASHEET_FILTER_RUNTIME.md](DATASHEET_FILTER_RUNTIME.md)). Actual
+original journal tests verify both the Null and exact Currency exclusion
+counts without touching the parent or physical rows. Date, Boolean, Decimal,
+legacy Currency and finite roundtrip numeric representations remain typed.

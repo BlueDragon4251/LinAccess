@@ -114,3 +114,20 @@ read-only status, and never rewrites data. Apply/Remove Filter/Sort commands
 removed and can be reapplied together with its filter using the existing
 checked read pipeline. This excludes editable-query projections, partial
 text selections and the full Windows Access event/persistence oracle.
+
+The checked whole-value selection lane also includes date/time values at
+canonical second precision, Yes/No, exact Decimal, proven legacy Currency,
+and finite Single/Double values that retain their native representation.
+Filter Excluding Selection (Access 2003 acCmdFilterExcludingSelection, 277)
+uses the typed not-equal predicate for a non-null selected value and Is Not
+Null for a selected Null. A Null in a non-null comparison remains unknown,
+not an empty string or zero. These are native SQL whole-field semantics;
+partial text selection and exhaustive Windows 2003 UI parity remain open.
+
+Read-only query criteria use the common lexical boundary (including the
+existing prohibition of subqueries and multiple statements), then bind
+against the actual query output. The former untyped SELECT-star preflight
+rejected otherwise valid exact Decimal filters before this typed controller
+could run. Both direct DoCmd.ApplyFilter and the selection menu now use
+the actual typed query result. Form/report and named-filter preflight
+boundaries are not claimed as expanded by this change.

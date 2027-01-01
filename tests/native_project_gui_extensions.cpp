@@ -17,6 +17,8 @@
 #include "access_form_objects.hpp"
 #include "access_table_view.hpp"
 #include "dao_database.hpp"
+#include "vba_decimal.hpp"
+#include "vba_qt_value.hpp"
 #include "access_query.hpp"
 #include <QComboBox>
 #include <QItemSelectionModel>
@@ -210,6 +212,106 @@ void testNativeTypedSelectionFilters(MainWindow& window,QSqlDatabase db) {
     commands->member("Close",{VbaValue::integer(1),VbaValue::string("Typed selection readonly")});
     assert(sql.exec("SELECT count(*),sum(amount=12345),sum(amount IS NULL),sum(amount=9007199254740992),sum(amount=9007199254740993) FROM typed_filter_rows")&&sql.next()&&sql.value(0).toInt()==6&&sql.value(1).toInt()==2&&sql.value(2).toInt()==1&&sql.value(3).toInt()==1&&sql.value(4).toInt()==1);sql.finish();
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='Typed selection readonly'"));assert(sql.exec("DROP TABLE typed_filter_rows"));sql.finish();
+}
+
+void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    // Use the real native designer's Decimal declaration instead of
+    // synthesizing unverified field precision/scale metadata.
+    auto dao=makeDaoDatabase(db);auto table=dao->member("CreateTableDef",{VbaValue::string("typed_selection_values")}).object;
+    const auto fields=table->member("Fields",{}).object;
+    for(const auto& item:std::vector<std::pair<std::string,int>>{{"id",4},{"stamp",8},{"flag",1},{"singlev",6},{"doublev",7},{"money",5}}) {
+        fields->member("Append",{table->member("CreateField",{VbaValue::string(item.first),VbaValue::integer(item.second)})});
+    }
+    appendDesignerDecimalField(table,"precise",28,4,false);
+    auto index=table->member("CreateIndex",{VbaValue::string("PrimaryKey")}).object;index->assign("Primary",VbaValue::logical(true));index->member("Fields",{}).object->member("Append",{index->member("CreateField",{VbaValue::string("id")})});table->member("Indexes",{}).object->member("Append",{VbaValue::reference(index)});
+    dao->member("TableDefs",{}).object->member("Append",{VbaValue::reference(table)});
+    const auto types=sqliteColumnTypes(db,"typed_selection_values");
+    QSqlQuery sql(db);assert(sql.prepare("INSERT INTO typed_selection_values(id,stamp,flag,singlev,doublev,money,precise) VALUES(?,?,?,?,?,?,?)"));
+    for(int row=1;row<=3;++row) {
+        sql.bindValue(0,row);
+        if(row==3)for(int col=1;col<7;++col)sql.bindValue(col,QVariant{});
+        else {
+            sql.bindValue(1,row==1?"2004-02-29 12:34:56":"2004-02-29 12:34:57");sql.bindValue(2,row==1?-1:0);
+            sql.bindValue(3,row==1?static_cast<double>(0.1f):static_cast<double>(0.2f));
+            sql.bindValue(4,row==1?0.1:0.10000000000000002);
+            sql.bindValue(5,sqlFieldValue(VbaValue::currency(row==1?12345:12346),types.value("money")));
+            sql.bindValue(6,sqlDecimalFieldValue(decimalLiteral(row==1?"9007199254740993.0001":"9007199254740993.0002"),28,4));
+        }
+        assert(sql.exec());
+    }sql.finish();
+    const auto digest=[&] {
+        assert(sql.exec("SELECT * FROM typed_selection_values ORDER BY id"));QVector<QVariantList> rows;
+        while(sql.next()){QVariantList row;for(int i=0;i<sql.record().count();++i)row.append(sql.value(i));rows.append(row);}sql.finish();return rows;
+    };
+    const auto before=digest();assert(before.size()==3);
+    NativeStandardModuleHost host(&window,db,[]{});auto commands=host.applicationObject()->member("DoCmd",{}).object;
+    commands->member("OpenTable",{VbaValue::string("typed_selection_values")});
+    auto* tabs=window.findChild<QTabWidget*>();auto* page=tabs->currentWidget();auto* view=page->findChild<QTableView*>();auto* model=qobject_cast<AccessTableModel*>(view->model());assert(model&&model->rowCount()==3);
+    auto* records=window.findChild<QMenu*>("native-records-menu");assert(records);
+    auto* filter=records->findChild<QAction*>("native-filter-selection");auto* exclude=records->findChild<QAction*>("native-filter-exclude-selection");auto* remove=records->findChild<QAction*>("native-filter-remove");assert(filter&&exclude&&remove);
+    const auto refresh=[&]{assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    const auto select=[&](int id,int col){
+        for(int r=0;r<view->model()->rowCount();++r)if(view->model()->index(r,0).data().toInt()==id){
+            const auto cell=view->model()->index(r,col);view->setCurrentIndex(cell);view->selectionModel()->select(cell,QItemSelectionModel::ClearAndSelect);QApplication::setActiveWindow(&window);view->setFocus();QApplication::processEvents();return;
+        }assert(false);
+    };
+    for(int col=1;col<7;++col) {
+        select(1,col);refresh();assert(filter->isEnabled()&&exclude->isEnabled());filter->trigger();QApplication::processEvents();
+        assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==1);refresh();assert(remove->isEnabled());remove->trigger();
+        select(1,col);refresh();exclude->trigger();QApplication::processEvents();
+        assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==2);commands->member("RunCommand",{VbaValue::integer(144)});
+        select(3,col);refresh();filter->trigger();QApplication::processEvents();assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==3);commands->member("RunCommand",{VbaValue::integer(144)});
+        select(3,col);refresh();exclude->trigger();QApplication::processEvents();assert(view->model()->rowCount()==2);
+        commands->member("RunCommand",{VbaValue::integer(144)});assert(view->model()->rowCount()==3);
+    }
+    assert(!model->isDirty()&&digest()==before);commands->member("Close",{VbaValue::integer(0),VbaValue::string("typed_selection_values")});
+    // Read-only query result transports exact Decimal as canonical text,
+    // yet the menu must still form an exact typed predicate.
+    sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue("Typed value kinds readonly");
+    sql.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql","SELECT id,stamp,precise FROM typed_selection_values ORDER BY id"}}).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    commands->member("OpenQuery",{VbaValue::string("Typed value kinds readonly"),VbaValue::integer(0),VbaValue::integer(2)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view&&view->model()->rowCount()==3);
+    commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[precise] = CDec('9007199254740993.0001')")});
+    assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==1);
+    commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==3);
+    select(1,2);refresh();assert(filter->isEnabled());filter->trigger();assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==1);
+    commands->member("RunCommand",{VbaValue::integer(144)});select(1,1);refresh();assert(exclude->isEnabled());exclude->trigger();assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==2);
+    commands->member("RunCommand",{VbaValue::integer(144)});commands->member("Close",{VbaValue::integer(1),VbaValue::string("Typed value kinds readonly")});
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="typed_selection_values"
+AllowEdits =NotDefault
+AllowAdditions =NotDefault
+AllowDeletions =NotDefault
+Begin Section
+Begin TextBox
+Name ="stamp"
+ControlSource ="stamp"
+ColumnOrder =1
+ColumnWidth =1800
+End
+Begin TextBox
+Name ="precise"
+ControlSource ="precise"
+ColumnOrder =2
+ColumnWidth =1800
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Typed selection form",source,{},db,&window);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto formCommands=makePreviewApplicationObject(preview)->member("DoCmd",{}).object;
+    auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->rowCount()==3);
+    grid->setCurrentIndex(grid->model()->index(0,1));grid->setFocus();QApplication::processEvents();assert(preview.canRunFormDatasheetEditCommand(208));
+    formCommands->member("RunCommand",{VbaValue::integer(208)});assert(grid->model()->rowCount()==1&&root->item("id").asNumber()==1);
+    formCommands->member("RunCommand",{VbaValue::integer(144)});
+    grid->setCurrentIndex(grid->model()->index(0,0));grid->setFocus();QApplication::processEvents();
+    assert(preview.canRunFormDatasheetEditCommand(277));assert(executeVbaProcedure("Sub ExcludeDate()\nDoCmd.RunCommand acCmdFilterExcludingSelection\nEnd Sub","ExcludeDate",host).status==VbaExecutionStatus::Completed);
+    assert(grid->model()->rowCount()==1&&root->item("id").asNumber()==2);
+    formCommands->member("RunCommand",{VbaValue::integer(144)});assert(grid->model()->rowCount()==3&&!preview.hasUnsavedChanges()&&preview.close()&&digest()==before);
+    assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='Typed value kinds readonly'"));sql.finish();
+    dao->member("TableDefs",{}).object->member("Delete",{VbaValue::string("typed_selection_values")});
 }
 
 void testNativeProjectFilters(MainWindow& window,QSqlDatabase db) {
@@ -1096,6 +1198,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     phase("native control commands and form record fields");
     testNativeProjectFilters(window,db);
     testNativeTypedSelectionFilters(window,db);phase("typed physical table and read-only query selection filters");
+    testNativeSelectionValueKinds(window,db);phase("typed value selection and exclusion");
     testNativeWindowStateCommands(window,db);
     testNativeMoveSize(window,db);
     testNativeMacroContinuations(window,db);

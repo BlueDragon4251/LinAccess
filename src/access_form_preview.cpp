@@ -3122,7 +3122,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         else if (code==190) host.copyCurrentRecord();
         else if (code==191) host.pasteCurrentRectangle();
         else if (code==292) host.undoDatasheetRecord();
-        else if (code==208||code==93||code==144) host.filterDatasheetSelection(code);
+        else if (code==208||code==277||code==93||code==144) host.filterDatasheetSelection(code);
         else if (code==38) host.pasteAppendRecord();
         else throw VbaRuntimeError(3251,"RunCommand option unsupported");
         return {};
@@ -10118,7 +10118,7 @@ bool AccessFormPreview::supportsFormDatasheetFilterCommand() const {
         (directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions&&readOnlyFindDatasheet(*this)));
 }
 
-QString AccessFormPreview::currentFormDatasheetFilterCriterion() const {
+QString AccessFormPreview::currentFormDatasheetFilterCriterion(bool exclude) const {
     if(!supportsFormDatasheetFilterCommand()||recordSelected_||
        currentRecordIndex_<1||currentRecordIndex_>recordRows_.size())return {};
     const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
@@ -10145,15 +10145,15 @@ QString AccessFormPreview::currentFormDatasheetFilterCriterion() const {
             if(!type.isEmpty()&&type!=physicalType)return {};
             type=physicalType;
         }catch(const std::exception&){return {};}
-        return linaccess::nativeSelectionFilterCriterion(field,type,recordRows_[currentRecordIndex_-1].value(col),filterOn_?filter_:QString{});
+        return linaccess::nativeSelectionFilterCriterion(field,type,recordRows_[currentRecordIndex_-1].value(col),filterOn_?filter_:QString{},exclude);
     }
     return {};
 }
 
 void AccessFormPreview::runFormDatasheetFilterCommand(int command) {
     if(!supportsFormDatasheetFilterCommand())throw linaccess::VbaRuntimeError(2046,"Selection filter unavailable");
-    if(command==208) {
-        const auto criteria=currentFormDatasheetFilterCriterion();
+    if(command==208||command==277) {
+        const auto criteria=currentFormDatasheetFilterCriterion(command==277);
         if(criteria.isEmpty())throw linaccess::VbaRuntimeError(2046,"Choose a supported complete bound field to filter");
         setFilterState(criteria,true);
     } else if(command==93&&!filterOn_&&!filter_.trimmed().isEmpty())setFilterState(filter_,true);
@@ -10194,7 +10194,7 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
         return true;
     }
     if(command==163||command==164)return !currentFormDatasheetSortField().isEmpty();
-    if(command==208)return !currentFormDatasheetFilterCriterion().isEmpty();
+    if(command==208||command==277)return !currentFormDatasheetFilterCriterion(command==277).isEmpty();
     if(command==93||command==144)return supportsFormDatasheetFilterCommand()&&
         (command==93?!filterOn_&&!filter_.trimmed().isEmpty():filterOn_);
     if(command==30) {
@@ -10285,7 +10285,7 @@ void AccessFormPreview::runFormDatasheetEditCommand(int command) {
     if(command==97){if(!saveRecord())throw linaccess::VbaRuntimeError(2501,"Record save cancelled");return;}
     if(command==223){deleteCurrentRecord();return;}
     if(command==163||command==164){sortCurrentFormDatasheet(command==164);return;}
-    if(command==208||command==93||command==144){runFormDatasheetFilterCommand(command);return;}
+    if(command==208||command==277||command==93||command==144){runFormDatasheetFilterCommand(command);return;}
     if(command==30){openFindDialog(true);return;}
     if(command==29){openReplaceDialog();return;}
     if(command==341){repeatFind(true);return;}
