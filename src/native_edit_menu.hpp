@@ -32,11 +32,26 @@ inline QTableView* nativeEditFocusedFormGrid(AccessFormPreview* form,QWidget* ow
     return (focus==grid||focus==grid->viewport()||
         (menuFocus&&(remembered==grid||remembered==grid->viewport())))?grid:nullptr;
 }
+inline QLineEdit* nativeEditFocusedFormText(AccessFormPreview* form,QWidget* owner,QMenu* menu) {
+    if(!form)return nullptr;
+    auto* focus=QApplication::focusWidget();
+    if(auto* editor=form->clipboardTextEditor(focus))return editor;
+    const auto* main=qobject_cast<QMainWindow*>(owner);
+    const bool menuFocus=!focus||focus==owner||focus==menu||
+        (main&&focus==main->menuBar())||(focus&&menu->isAncestorOf(focus));
+    if(!menuFocus)return nullptr;
+    // A validated active form may be a separate top-level window.
+    // MainWindow::isAncestorOf() intentionally cannot establish that scope.
+    if(auto* editor=form->clipboardTextEditor(form->focusWidget()))return editor;
+    return form->window()?form->clipboardTextEditor(form->window()->focusWidget()):nullptr;
+}
 inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
     std::function<QPointer<AccessFormPreview>()> activeForm={}) {
     auto* menu=bar->addMenu("&Bearbeiten"); menu->setObjectName("native-edit-menu");
     auto target=std::make_shared<QPointer<QWidget>>();
     auto formTarget=std::make_shared<QPointer<AccessFormPreview>>();
+    struct FormTextTarget {bool selected{};QPointer<QLineEdit> editor;};
+    auto formText=std::make_shared<FormTextTarget>();
     struct Command { const char* id; const char* label; Qt::Key key; Qt::KeyboardModifiers modifiers; };
     const Command commands[]{
         {"undo","&Rückgängig\tStrg+Z",Qt::Key_Z,Qt::ControlModifier},
@@ -53,7 +68,21 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
         auto* action=menu->addAction(QString::fromUtf8(command.label));
         action->setObjectName("edit-"+QString::fromLatin1(command.id)); action->setEnabled(false);
         // Display shortcuts without capturing the controls' actual key routing.
-        QObject::connect(action,&QAction::triggered,menu,[owner,target,formTarget,activeForm,command] {
+        QObject::connect(action,&QAction::triggered,menu,[owner,menu,target,formTarget,formText,activeForm,command] {
+            if(formText->selected) {
+                const auto form=activeForm?activeForm():QPointer<AccessFormPreview>{};
+                auto* editor=formText->editor.data();
+                if(!form||form!=*formTarget||!editor||nativeEditFocusedFormText(form,owner,menu)!=editor)return;
+                const auto id=QByteArray(command.id);
+                const int code=id=="cut"?189:id=="copy"?190:id=="paste"?191:0;
+                if(!code||!form->canRunFormTextEditCommand(code,editor))return;
+                try{form->runFormTextEditCommand(code,editor);}
+                catch(const VbaRuntimeError& error) {
+                    if(auto* main=qobject_cast<QMainWindow*>(owner))main->statusBar()->showMessage(
+                        QString("Formularbefehl nicht durchgeführt (%1).").arg(error.number),10000);
+                }
+                return;
+            }
             if(*formTarget) {
                 const auto form=activeForm?activeForm():QPointer<AccessFormPreview>{};
                 if(!form||form!=*formTarget)return;
@@ -78,10 +107,20 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
             if(receiver) { QKeyEvent release(QEvent::KeyRelease,command.key,command.modifiers); QApplication::sendEvent(receiver,&release); }
         });
     }
-    QObject::connect(menu,&QMenu::aboutToShow,menu,[owner,menu,target,formTarget,activeForm] {
+    QObject::connect(menu,&QMenu::aboutToShow,menu,[owner,menu,target,formTarget,formText,activeForm] {
         auto* focus=QApplication::focusWidget();
-        *formTarget=nullptr;
+        *formTarget=nullptr;formText->selected=false;formText->editor=nullptr;
         if(const auto form=activeForm?activeForm():QPointer<AccessFormPreview>{}) {
+            if(auto* editor=nativeEditFocusedFormText(form,owner,menu)) {
+                *formTarget=form;*target=nullptr;formText->selected=true;formText->editor=editor;
+                for(auto* action:menu->actions()) {
+                    const auto id=action->objectName();
+                    if(!id.startsWith("edit-"))continue;
+                    const int code=id=="edit-cut"?189:id=="edit-copy"?190:id=="edit-paste"?191:0;
+                    action->setEnabled(code&&form->canRunFormTextEditCommand(code,editor));
+                }
+                return;
+            }
             if(nativeEditFocusedFormGrid(form,owner,menu)) {
                 *formTarget=form;
                 *target=nullptr;

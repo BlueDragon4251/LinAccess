@@ -75,6 +75,9 @@ public:
     AccessFormPreview* focusedReadOnlyDatasheetChild(QWidget* focus) const;
     bool canRunFormDatasheetEditCommand(int command) const;
     void runFormDatasheetEditCommand(int command);
+    QLineEdit* clipboardTextEditor(QWidget* candidate) const;
+    bool canRunFormTextEditCommand(int command,QLineEdit* editor) const;
+    void runFormTextEditCommand(int command,QLineEdit* editor);
     bool canRunFormDatasheetFormatCommand(int command) const;
     void runFormDatasheetFormatCommand(int command);
     bool canSaveFormDatasheetLayout() const;
@@ -183,7 +186,7 @@ private:
     void selectAllFormRecordsForCommand();
     void deleteCurrentRecord();
     void copyCurrentRecord();
-    QLineEdit* focusedClipboardTextEditor() const;
+    int editFormTextSelection(int command,QLineEdit* editor);
     int cutFocusedFormText();
     int pasteCurrentFormRectangle(bool menuTarget=false);
     void pasteAppendRecord();

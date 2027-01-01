@@ -56,3 +56,12 @@ In a bound normal form, Dirty and Change execute in the native draft;
 BeforeUpdate and AfterUpdate execute on ordinary record save. No selection,
 read-only or masked editors are refused without modifying the clipboard.
 This does not establish general Access range-cut or clipboard format parity.
+
+The main Edit menu also resolves an active form's independently owned text
+editor, including the actual F2 datasheet cell editor. These Copy, Cut and
+Paste actions use that editor's checked native buffer, not the table or
+parent form's selected record. The captured editor must still belong to the
+active document at invocation; a changed focus, closed editor, masked
+selection or read-only write does not redirect an operation. Tests compare
+the exact clipboard and uncommitted text against unchanged physical rows
+in both normal Form View and the transient datasheet editor.

@@ -10233,9 +10233,9 @@ void AccessFormPreview::runFormDatasheetEditCommand(int command) {
     throw linaccess::VbaRuntimeError(2046,"Unsupported form datasheet edit command");
 }
 
-QLineEdit* AccessFormPreview::focusedClipboardTextEditor() const {
+QLineEdit* AccessFormPreview::clipboardTextEditor(QWidget* candidate) const {
     if(closed_||closing_||openCancelled_)return nullptr;
-    auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+    auto* editor=qobject_cast<QLineEdit*>(candidate);
     if(!editor||!isAncestorOf(editor)||!editor->isVisible())return nullptr;
     for(auto it=controls_.cbegin();it!=controls_.cend();++it)
         if(it.value().data()==editor)return editor;
@@ -10247,33 +10247,42 @@ QLineEdit* AccessFormPreview::focusedClipboardTextEditor() const {
     return nullptr;
 }
 
-int AccessFormPreview::cutFocusedFormText() {
-    auto* editor=focusedClipboardTextEditor();
-    if(!editor||editor->isReadOnly()||!editor->isEnabled()||
-       editor->echoMode()!=QLineEdit::Normal||!editor->hasSelectedText())return 2046;
-    // Keep the text editor's own native edit buffer and field event path.
-    // No implicit SaveRecord or record-range deletion is performed.
+bool AccessFormPreview::canRunFormTextEditCommand(int command,QLineEdit* editor) const {
+    if(!editor||clipboardTextEditor(editor)!=editor||!editor->isEnabled())return false;
+    if(command==189||command==190)
+        return editor->echoMode()==QLineEdit::Normal&&editor->hasSelectedText()&&(command==190||!editor->isReadOnly());
+    const auto* mime=QApplication::clipboard()->mimeData();
+    return command==191&&!editor->isReadOnly()&&mime&&mime->hasText()&&mime->text().isValidUtf16()&&!mime->text().contains(QChar::Null);
+}
+
+int AccessFormPreview::editFormTextSelection(int command,QLineEdit* editor) {
+    if(!canRunFormTextEditCommand(command,editor))return 2046;
+    // The real editor owns its text change and Access bound-control
+    // notifications; this command must not bypass or duplicate them.
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     const QPointer<AccessFormPreview> guarded=this;
-    editor->cut();
+    if(command==189)editor->cut();
+    else if(command==190)editor->copy();
+    else editor->paste();
     return guarded&&!closed_&&!openCancelled_?0:2501;
+}
+
+void AccessFormPreview::runFormTextEditCommand(int command,QLineEdit* editor) {
+    if(activePreviewDocument()!=this)throw linaccess::VbaRuntimeError(2046,"Form text editor is not active");
+    const auto error=editFormTextSelection(command,editor);
+    if(error)throw linaccess::VbaRuntimeError(error,"Form text editor command is unavailable");
+}
+
+int AccessFormPreview::cutFocusedFormText() {
+    return editFormTextSelection(189,clipboardTextEditor(QApplication::focusWidget()));
 }
 
 int AccessFormPreview::pasteCurrentFormRectangle(bool menuTarget) {
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     if(closed_||closing_||openCancelled_)return 2046;
     const auto* focus=QApplication::focusWidget();
-    if(auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());!menuTarget&&editor&&isAncestorOf(editor)) {
-        const auto* mime=QApplication::clipboard()->mimeData();
-        if(focusedClipboardTextEditor()!=editor||editor->isReadOnly()||!editor->isEnabled()||!mime||!mime->hasText()||
-            !mime->text().isValidUtf16()||mime->text().contains(QChar::Null))return 2046;
-        // The real editor owns its text change and Access bound-control
-        // notifications; this command must not bypass or duplicate them.
-        ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
-        const QPointer<AccessFormPreview> guarded=this;
-        editor->paste();
-        return guarded&&!closed_&&!openCancelled_?0:2501;
-    }
+    if(auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());!menuTarget&&editor&&isAncestorOf(editor))
+        return editFormTextSelection(191,editor);
     if(!grid||!grid->isVisible()||!property("la_form_datasheet_active").toBool()||
         !grid->selectionModel()||formDatasheetHasTransientEditor(*grid)||(!menuTarget&&focus!=grid&&focus!=grid->viewport()))return 2046;
     const auto pasteRect=grid->property("la_form_extend_selection").toMap();

@@ -2542,6 +2542,23 @@ void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db,const std::fun
     {
         auto form=current();const auto root=makePreviewFormObject(*form);
         assert(root->member("DefaultView",{}).asNumber()==2&&root->member("CurrentView",{}).asNumber()==1&&!form->findChild<QTableView*>("access-form-datasheet"));
+        // Actual top-level form text controls are not MainWindow descendants.
+        // Capture their exact active ownership instead of routing elsewhere.
+        auto* note=form->findChild<QLineEdit*>("access-control-Note");auto* amount=form->findChild<QLineEdit*>("access-control-Amount");
+        auto* edit=window.findChild<QMenu*>("native-edit-menu");assert(note&&amount&&edit);
+        auto* copy=edit->findChild<QAction*>("edit-copy");auto* cut=edit->findChild<QAction*>("edit-cut");auto* paste=edit->findChild<QAction*>("edit-paste");assert(copy&&cut&&paste);
+        const auto refresh=[&]{assert(QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection));};
+        const auto original=read();const auto text=note->text();assert(text==original.first&&text.size()>2);
+        QApplication::setActiveWindow(form);note->setFocus();note->setSelection(0,2);QApplication::processEvents();assert(note->hasFocus());
+        refresh();assert(copy->isEnabled()&&cut->isEnabled());copy->trigger();assert(QApplication::clipboard()->text()==text.left(2));
+        refresh();amount->setFocus();QApplication::processEvents();assert(amount->hasFocus());cut->trigger();
+        assert(note->text()==text&&read()==original&&!form->hasUnsavedChanges()&&QApplication::clipboard()->text()==text.left(2));
+        note->setFocus();note->setSelection(0,2);QApplication::processEvents();note->setEchoMode(QLineEdit::Password);refresh();
+        assert(!copy->isEnabled()&&!cut->isEnabled());note->setEchoMode(QLineEdit::Normal);
+        note->setSelection(0,2);refresh();assert(cut->isEnabled());cut->trigger();
+        assert(note->text()==text.mid(2)&&form->hasUnsavedChanges()&&read()==original&&QApplication::clipboard()->text()==text.left(2));
+        refresh();assert(paste->isEnabled());paste->trigger();assert(note->text()==text&&read()==original);
+        root->member("Undo",{});assert(!form->hasUnsavedChanges()&&read()==original);
         // Live view switching is a separate, not yet implemented command.
         int error=0;try{commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});}catch(const VbaRuntimeError& failure){error=failure.number;}
         assert(error==3251&&current()==form&&root->member("CurrentView",{}).asNumber()==1);
@@ -2554,6 +2571,18 @@ void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db,const std::fun
         assert(root->member("DefaultView",{}).asNumber()==2&&root->member("CurrentView",{}).asNumber()==2);
         auto* grid=form->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
         auto* model=grid->model();grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();
+        // The F2 editor lives in the grid, but it is not the selected
+        // rectangular data range. Menu commands must use its actual draft.
+        QApplication::setActiveWindow(form);grid->setFocus();QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+        auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+        auto* menu=window.findChild<QMenu*>("native-edit-menu");auto* copy=menu->findChild<QAction*>("edit-copy");auto* cut=menu->findChild<QAction*>("edit-cut");auto* paste=menu->findChild<QAction*>("edit-paste");assert(menu&&copy&&cut&&paste);
+        const auto refresh=[&]{assert(QMetaObject::invokeMethod(menu,"aboutToShow",Qt::DirectConnection));};
+        const auto old=read();const auto text=editor->text();assert(text==old.first&&text.size()>2);
+        editor->setSelection(0,2);refresh();assert(copy->isEnabled()&&cut->isEnabled());copy->trigger();assert(QApplication::clipboard()->text()==text.left(2));cut->trigger();
+        assert(editor->text()==text.mid(2)&&read()==old);
+        refresh();assert(paste->isEnabled());paste->trigger();assert(editor->text()==text&&read()==old);
+        QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();assert(grid->isVisible()&&!form->hasUnsavedChanges()&&read()==old);
+        model=grid->model();grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();
         assert(model->setData(model->index(0,1),QString("opened from VBA"),Qt::EditRole));
         QTest::mouseClick(form->findChild<QPushButton*>("access-save-record"),Qt::LeftButton);QApplication::processEvents();
         assert(!form->hasUnsavedChanges()&&read().first=="opened from VBA");
