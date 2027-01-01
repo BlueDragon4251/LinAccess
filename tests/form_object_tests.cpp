@@ -1103,6 +1103,41 @@ void testNativeFloatingContinuousRows() {
     QLocale::setDefault(oldLocale);
 }
 
+void testNativeExactDecimalContinuousRows() {
+    using namespace linaccess;
+    const auto oldLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-decimal-continuous");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));q.finish();
+    const auto schema=parseMdbSchema("CREATE TABLE `DecimalContinuous`\n(\n`ID` INT NOT NULL,\n`Amount` NUMERIC(28,4),\n`Note` VARCHAR(30)\n);\nALTER TABLE `DecimalContinuous` ADD PRIMARY KEY (`ID`);\n");
+    importAccessTable(db,"technical-decimal-continuous","DecimalContinuous",schema,parseCsvDetailed("ID,Amount,Note\n1,9007199254740993.0001,keep one\n2,-1.25,keep two\n"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));q.finish();
+    NativeFormOptions options{true,false,false,false};options.defaultView=1;
+    const QString name="Exact Decimal continuous";
+    const QJsonObject definition{{"table","DecimalContinuous"},{"fields",QJsonArray{"Amount"}},{"form_options",options.definition()},
+        {"field_formats",QJsonObject{{"amount","General Number"}}}};
+    (void)nativeStoredForm(name,definition,db);(void)storeNativeDesign(db,"form",name,definition,std::nullopt);
+    QMainWindow parent;parent.show();auto stored=loadNativeStoredForm(db,name);assert(stored);
+    auto preview=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db,&parent);
+    assert(preview);preview->resize(900,690);QApplication::setActiveWindow(preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(*preview);
+    auto* list=preview->findChild<QListView*>("access-form-continuous");auto* amount=preview->findChild<QLineEdit*>("access-control-Amount");
+    assert(list&&list->isVisible()&&list->model()->rowCount()==2&&amount&&amount->isVisible()&&!amount->isReadOnly()&&amount->parentWidget()==list->viewport());
+    const auto row=[&](int id){assert(q.prepare("SELECT Amount,Note FROM DecimalContinuous WHERE ID=?"));q.addBindValue(id);assert(q.exec()&&q.next());const QVariantList values{q.value(0),q.value(1)};assert(!q.next());q.finish();return values;};
+    const auto first=row(1),second=row(2);assert(root->item("Amount").kind==VbaValue::Kind::Decimal&&root->item("Amount").text=="9007199254740993.0001");
+    const auto edit=[&](const QString& value){amount->setFocus(Qt::OtherFocusReason);QApplication::processEvents();assert(QApplication::focusWidget()==amount);amount->selectAll();if(value.isEmpty())QTest::keyClick(amount,Qt::Key_Backspace);else QTest::keyClicks(amount,value);QApplication::processEvents();};
+    const auto save=[&]{QTest::keyClick(amount,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();};
+    edit("1,00001");save();assert(preview->hasUnsavedChanges()&&QApplication::focusWidget()==amount&&row(1)==first);
+    edit("-999999999999999999999999,9999");save();
+    const auto saved=row(1);assert(!preview->hasUnsavedChanges()&&qtFieldText(saved[0],"DECIMAL_EXACT")=="-999999999999999999999999.9999"&&saved[0].metaType().id()==QMetaType::QByteArray&&saved[1]==first[1]&&row(2)==second);
+    const auto a=list->visualRect(list->model()->index(0,0)),b=list->visualRect(list->model()->index(1,0));
+    const auto point=amount->geometry().center()+b.topLeft()-a.topLeft();assert(list->viewport()->rect().contains(point));
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,point);QApplication::processEvents();assert(root->member("CurrentRecord",{}).asNumber()==2&&QApplication::focusWidget()==amount);
+    edit("9007199254740993,0002");QTest::keyClick(amount,Qt::Key_Escape);QApplication::processEvents();assert(!preview->hasUnsavedChanges()&&row(2)==second);
+    edit(QString());save();assert(!preview->hasUnsavedChanges()&&row(2)[0].isNull()&&row(2)[1]==second[1]&&row(1)==saved&&preview->close());
+    QLocale::setDefault(oldLocale);
+}
+
 void testNativeAddableContinuousRows() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-addable-continuous");
@@ -3907,6 +3942,7 @@ void testFormObjects() {
     testNativeEditableContinuousExistingRows();
     testNativeTypedContinuousExistingRows();
     testNativeFloatingContinuousRows();
+    testNativeExactDecimalContinuousRows();
     testNativeAddableContinuousRows();
     testNativeContinuousDataEntry();
     testNativeContinuousRecordSelectorDelete();

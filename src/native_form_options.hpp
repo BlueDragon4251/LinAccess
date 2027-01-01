@@ -5,14 +5,14 @@
 
 namespace linaccess {
 // Shared authoring/runtime boundary for actual continuous TextBox input.
-// Proven Jet integer and floating subtypes, Currency and DateTime use
-// the existing typed form conversion path.
-inline bool nativeContinuousWritableField(const QString& type,const QString& format) {
+// Proven Jet integer and floating subtypes, Currency, exact Decimal
+// and DateTime use the existing typed form conversion path.
+inline bool nativeContinuousWritableField(const QString& type,const QString& format,bool decimalProven=false) {
     const auto storage=type.toUpper(),mask=format.toCaseFolded();
     const bool plain=storage=="TEXT"||storage.startsWith("VARCHAR")||storage.startsWith("CHAR")||storage=="CLOB";
     if(plain)return format.isEmpty();
     if(storage=="INTEGER1"||storage=="INTEGER2"||storage=="INTEGER4"||storage=="CURRENCY_TICKS"||
-       storage=="CURRENCY_REAL"||storage=="SINGLE_REAL"||storage=="REAL"||storage=="DOUBLE")
+       storage=="CURRENCY_REAL"||storage=="SINGLE_REAL"||storage=="REAL"||storage=="DOUBLE"||(storage=="DECIMAL_EXACT"&&decimalProven))
         return mask.isEmpty()||mask=="general number"||mask=="fixed"||mask=="standard"||mask=="currency";
     if(storage=="DATETIME"||storage=="DATE")return mask.isEmpty()||mask=="general date";
     return false;

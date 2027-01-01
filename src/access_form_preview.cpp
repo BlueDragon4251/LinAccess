@@ -187,10 +187,10 @@ bool datasheetFloatingNumeric(const QString& type) {
 }
 bool continuousTypedNumeric(const QString& type) {
     return type=="INTEGER1"||type=="INTEGER2"||type=="INTEGER4"||type=="CURRENCY_TICKS"||
-           type=="CURRENCY_REAL"||datasheetFloatingNumeric(type);
+           type=="CURRENCY_REAL"||type=="DECIMAL_EXACT"||datasheetFloatingNumeric(type);
 }
 bool datasheetTypedNumeric(const QString& type) {
-    return continuousTypedNumeric(type)||type=="DECIMAL_EXACT";
+    return continuousTypedNumeric(type);
 }
 QString datasheetTypedText(const QVariant& raw,const QString& type) {
     if(raw.isNull())return {};
@@ -1399,7 +1399,8 @@ QMap<QString,linaccess::NativeReportLookup> datasheetComboProofs(QSqlDatabase db
 std::optional<ContinuousFormPresentation> continuousFormPresentation(
         const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,const QMap<QString,QString>& dataTypes,
         const QVector<QString>& columnTypes,const QVector<QVariantList>& rows,const QMap<QString,QPointer<QWidget>>& widgets,
-        const std::function<QColor(qint32)>& resolve,bool editableProof=false,const QSet<QString>& protectedFields={},QSqlDatabase database={}) {
+        const std::function<QColor(qint32)>& resolve,bool editableProof=false,const QSet<QString>& protectedFields={},QSqlDatabase database={},
+        const QMap<QString,QPair<int,int>>& decimalShapes={}) {
     // Flat read-only presentation or a proven existing physical-table
     // record with actual TextBox widgets. No calculated/write aliases.
     // Access 11 disables Delete Record for existing rows if AllowEdits
@@ -1491,12 +1492,14 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
                 // conversion as the established datasheet lane. Locked
                 // and generated controls retain their native widgets.
                 const bool writable=!control.locked&&!protectedFields.contains(dataColumns[field].toCaseFolded());
-                if(writable&&!part.checkbox&&!part.combo&&!linaccess::nativeContinuousWritableField(type,control.format))return {};
-                if(writable&&!part.checkbox&&!part.combo&&(type=="CURRENCY_REAL"||datasheetFloatingNumeric(type))) {
+                const auto shape=decimalShapes.constFind(dataColumns[field].toCaseFolded());
+                if(writable&&!part.checkbox&&!part.combo&&!linaccess::nativeContinuousWritableField(type,control.format,shape!=decimalShapes.cend()))return {};
+                if(writable&&!part.checkbox&&!part.combo&&(type=="CURRENCY_REAL"||type=="DECIMAL_EXACT"||datasheetFloatingNumeric(type))) {
                     // Passive rows are display projections, not editors.
                     // Independently verify the newly writable raw storage
                     // without changing the model's readonly presentation flags.
                     FormDatasheetModel::Column checked;checked.field=field;checked.type=type;checked.editable=true;
+                    if(type=="DECIMAL_EXACT"){if(shape==decimalShapes.cend())return {};checked.decimalShape=*shape;}
                     if(!formDatasheetValuesSupported({checked},rows))return {};
                 }
                 part.controlName=control.name;
@@ -4891,7 +4894,7 @@ bool AccessFormPreview::canRenderContinuousForm() const {
     if(!editable&&(dirty_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()))return false;
     try {
         const auto generated=editable?protectedFormFields():QSet<QString>{};
-        return continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);},editable,generated,db_).has_value();
+        return continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);},editable,generated,db_,formDatasheetDecimalShapes(db_,physicalFormTable_,dataTypes_,editable&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_)).has_value();
     }catch(const std::exception&){return false;}
 }
 
@@ -5046,7 +5049,7 @@ void AccessFormPreview::refreshContinuousForm() {
     if(openingFormView_!=1||!canRenderContinuousForm()){fallback();return;}
     const bool editable=continuousFormEditableCurrent();
     const auto generated=editable?protectedFormFields():QSet<QString>{};
-    auto projection=continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);},editable,generated,db_);
+    auto projection=continuousFormPresentation(layout_,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_,controls_,[](qint32 c){return resolveOleColor(c);},editable,generated,db_,formDatasheetDecimalShapes(db_,physicalFormTable_,dataTypes_,editable&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_));
     if(!projection){fallback();return;}
     const bool sizeChanged=delegate->presentation.rowSize!=projection->rowSize;
     projection->dirty=dirty_;projection->recordSelected=recordSelected_;

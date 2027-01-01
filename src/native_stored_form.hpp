@@ -599,13 +599,14 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
             throw VbaRuntimeError(3251,"Feldereignisse sind in bearbeitbaren Endlosformularen noch nicht unterstützt.");
         const auto generated=generatedAccessColumns(database,table);
         const auto types=sqliteColumnTypes(database,table);
+        const auto decimalShapes=types.values().contains("DECIMAL_EXACT")?nativeTableDecimalTypes(database,table):QMap<QString,QPair<int,int>>{};
         for(const auto& field:names) {
             const auto key=field.toCaseFolded(),type=types.value(key).toUpper();
             const auto properties=boundOptions.value(key).toObject();
             if(type.isEmpty()||type.contains("BLOB")||type.contains("BINARY")||type.contains("OBJECT")||
                properties.value("enabled")==QJsonValue(false)||!properties.value("input_mask").toString().isEmpty()||
-               (!generated.contains(key)&&!properties.value("locked").toBool()&&!nativeContinuousWritableField(type,formats.value(key).toString())))
-                throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare unterstützen bestehende Text-, Ganzzahl-, Währungs- und Datumsfelder mit geprüften Formaten sowie gesperrte Werte.");
+               (!generated.contains(key)&&!properties.value("locked").toBool()&&!nativeContinuousWritableField(type,formats.value(key).toString(),decimalShapes.contains(key))))
+                throw VbaRuntimeError(3251,"Bearbeitbare Endlosformulare unterstützen Text-, Ganzzahl-, Gleitkomma-, Währungs-, exakte Decimal- und Datumsfelder mit geprüften Formaten sowie gesperrte Werte.");
         }
     }
     const auto& precisionFieldTypes=sourceFieldTypes;
