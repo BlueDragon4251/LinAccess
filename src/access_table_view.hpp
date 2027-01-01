@@ -78,11 +78,12 @@ public:
             if(self) self->replaceCurrentText(std::move(arguments),std::move(value));
             return self ? self->findMessage_ : QString{};
         };
-        QPointer<QDialog> dialog=nativeTableFindDialog(this,columns,typedHints,initial,[self](NativeTableFindArguments arguments) {
+        QPointer<QDialog> dialog=nativeTableFindDialog(this,columns,typedHints,initial,[self,replacing=replace](NativeTableFindArguments arguments) {
             if(!self) return QString{};
             try {
                 auto* model=qobject_cast<AccessTableModel*>(self->model());
-                if(model && !arguments.formatted && !arguments.wildcards && arguments.column>=0 && !model->isTextColumn(arguments.column)) {
+                if(!replacing)arguments.value=nativeDialogBlankValue(arguments.text,arguments.mode,arguments.formatted,arguments.wildcards);
+                if(!arguments.value&&model && !arguments.formatted && !arguments.wildcards && arguments.column>=0 && !model->isTextColumn(arguments.column)) {
                     arguments.value=nativeFindInput(arguments.text,model->fieldSqlType(arguments.column));
                     arguments.text=nativeFindValueText(*arguments.value); arguments.mode=1;
                 }
@@ -249,7 +250,7 @@ public:
         if(!self || !typed) return -1;
         QVector<int> columns;
         for(const int column:visibleModelColumns())
-            if((arguments.column<0 || arguments.column==column) && !isColumnHidden(column) && (arguments.formatted ? typed->isSearchableColumn(column) && nativeFindFieldKind(typed->fieldSqlType(column))!=NativeFindFieldKind::Boolean : arguments.value ? nativeFindSupports(*arguments.value,typed->fieldSqlType(column)) : typed->isTextColumn(column))) columns.push_back(column);
+            if((arguments.column<0 || arguments.column==column) && !isColumnHidden(column) && (arguments.formatted ? typed->isSearchableColumn(column) && nativeFindFieldKind(typed->fieldSqlType(column))!=NativeFindFieldKind::Boolean : arguments.value ? nativeFindSupports(*arguments.value,typed->fieldSqlType(column))&&(!nativeBlankFindValue(*arguments.value)||arguments.column>=0||typed->isTextColumn(column)) : typed->isTextColumn(column))) columns.push_back(column);
         if(columns.isEmpty()) return fail(3265,"Das Suchfeld ist nicht verfügbar.");
         constexpr qint64 cellLimit=1000000;
         while(typed->canFetchMore()) {
@@ -276,11 +277,15 @@ public:
                 if((arguments.formatted || arguments.wildcards) && clock.hasExpired(5000)) return fail(3035,"Formatierte Suche überschreitet ihr Zeitlimit.");
                 const auto candidate=typed->index(row,column);
                 const auto value=candidate.data(Qt::EditRole);
-                if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && typed->fieldSqlType(column)!="DECIMAL_EXACT")) continue;
-                if(arguments.formatted) (void)typed->formattedText(candidate); // Validate actual type/mask; never search error placeholders.
-                const auto text=arguments.formatted ? nativeVisibleFindText(*this,candidate) : value.toString();
-                const bool matches=arguments.value ? nativeFindEqual(qtFieldValue(value,typed->fieldSqlType(column)),*arguments.value)
-                    : nativeFindTextMatches(text,arguments.text,arguments.mode,arguments.sensitive,arguments.wildcards);
+                bool matches=false;
+                if(arguments.value&&nativeBlankFindValue(*arguments.value)) matches=nativeBlankFindMatches(value,*arguments.value);
+                else {
+                    if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && typed->fieldSqlType(column)!="DECIMAL_EXACT")) continue;
+                    if(arguments.formatted) (void)typed->formattedText(candidate); // Validate actual type/mask; never search error placeholders.
+                    const auto text=arguments.formatted ? nativeVisibleFindText(*this,candidate) : value.toString();
+                    matches=arguments.value ? nativeFindEqual(qtFieldValue(value,typed->fieldSqlType(column)),*arguments.value)
+                        : nativeFindTextMatches(text,arguments.text,arguments.mode,arguments.sensitive,arguments.wildcards);
+                }
                 if(matches) {
                     setCurrentIndex(candidate);
                     if(!self || !typed) return -1;

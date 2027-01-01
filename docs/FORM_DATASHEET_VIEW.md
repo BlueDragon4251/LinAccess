@@ -1540,3 +1540,18 @@ fields, excluding keys. Duplicate underlying field names are not
 replaced twice. A native test verifies same-row progression, repeat Find
 after closing the dialog, actual single and bulk writes, and untouched
 hidden matching physical data.
+
+
+## Find actual Null and zero-length text
+
+The Access 2003 Find What tokens Null and Is Null denote a stored Null,
+and two adjacent quotation marks denote stored zero-length text, when
+the user selects unformatted whole-field literal matching. Other match
+modes retain ordinary literal text search. Table, read-only query result,
+normal form and native form datasheet Find dialogs now distinguish these
+values, including a proven numeric field containing Null. Tests use
+different physical Null, zero-length text, literal Null and quotation-mark
+rows and verify unchanged data. The ordinary VBA string FindRecord path
+is not silently reinterpreted as a UI token. Blank-value replacement and
+formatted Null-display searching remain separate work.
+[Access 2003 Help: Find or replace a value in a field](https://documentation.help/MS-Office-Access-2003/acdecFindingDataS.htm).

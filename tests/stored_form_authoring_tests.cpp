@@ -1894,6 +1894,73 @@ End
     assert(q.exec("SELECT Note,Other,Hidden FROM native_form_view_replace_scope ORDER BY ID")&&q.next()&&q.value(0).toString()=="beta"&&q.value(1).toString()=="chosen"&&q.value(2).toString()=="alpha"&&q.next()&&q.value(0).toString()=="beta"&&q.value(1).toString()=="beta"&&q.value(2).toString()=="alpha"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&q.value(2).toString()=="alpha"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_view_replace_scope"));
 }
 
+void testNativeBlankFind(QSqlDatabase db,const QString& surface) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_blank_find(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Qty INTEGER4)"));
+    assert(q.exec("INSERT INTO native_blank_find VALUES(1,'Null',7),(2,NULL,8),(3,'',NULL),(4,'\"\"',9)"));q.finish();
+    const auto physical=[&] {
+        assert(q.exec("SELECT Note,Qty FROM native_blank_find ORDER BY ID")&&q.next()&&q.value(0).toString()=="Null"&&q.value(1).toInt()==7&&
+        q.next()&&q.value(0).isNull()&&q.value(1).toInt()==8&&q.next()&&!q.value(0).isNull()&&q.value(0).toString().isEmpty()&&q.value(1).isNull()&&
+        q.next()&&q.value(0).toString()=="\"\""&&q.value(1).toInt()==9&&!q.next());q.finish();
+    };
+    if(surface=="form"||surface=="form-sheet") {
+        QByteArray source=R"FORM(Begin Form
+RecordSource ="native_blank_find"
+DefaultView =0
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =1
+ColumnWidth =2400
+Width =3000
+Height =500
+TabIndex =0
+End
+Begin TextBox
+Name ="Qty"
+ControlSource ="Qty"
+ColumnOrder =2
+ColumnWidth =2400
+Top =600
+Width =3000
+Height =500
+TabIndex =1
+End
+End
+End
+)FORM";
+        if(surface=="form-sheet")source.replace("DefaultView =0","DefaultView =2");
+        AccessFormPreview form("Find Null and zero-length",source,{},db);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();auto root=makePreviewFormObject(form);
+        QWidget* focus=form.findChild<QLineEdit*>("access-control-Note");
+        if(surface=="form-sheet"){auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());grid->setCurrentIndex(grid->model()->index(0,0));focus=grid;}
+        assert(focus&&focus->isVisible());focus->setFocus();QApplication::processEvents();QTest::keyClick(focus,Qt::Key_F,Qt::ControlModifier);QApplication::processEvents();
+        auto* dialog=form.findChild<QDialog*>("access-find-dialog");assert(dialog&&dialog->isVisible());auto* field=dialog->findChild<QComboBox*>("access-find-field");auto* match=dialog->findChild<QComboBox*>("access-find-match");auto* text=dialog->findChild<QLineEdit*>("access-find-text");auto* next=dialog->findChild<QPushButton*>("access-find-next");assert(field&&match&&text&&next);
+        field->setCurrentIndex(field->findData(QString("Note")));match->setCurrentIndex(1);text->setText("Null");next->click();assert(root->member("CurrentRecord",{}).asNumber()==2&&root->item("Note").kind==VbaValue::Kind::Null);
+        text->setText("Is Null");next->click();assert(root->member("CurrentRecord",{}).asNumber()==2);
+        text->setText("\"\"");next->click();assert(root->member("CurrentRecord",{}).asNumber()==3&&root->item("Note").kind==VbaValue::Kind::Text&&root->item("Note").asText().empty());
+        field->setCurrentIndex(field->findData(QString("Qty")));match->setCurrentIndex(1);text->setText("Null");next->click();assert(root->member("CurrentRecord",{}).asNumber()==3&&root->item("Qty").kind==VbaValue::Kind::Null);
+        field->setCurrentIndex(field->findData(QString("Note")));match->setCurrentIndex(0);text->setText("Null");next->click();assert(root->member("CurrentRecord",{}).asNumber()==1&&root->item("Note").asText()=="Null");
+        dialog->reject();assert(!form.hasUnsavedChanges()&&form.close());physical();
+    } else {
+        AccessTableModel records(nullptr,db);records.setTable("native_blank_find");records.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(records.select());
+        AccessQueryModel results;results.execute(db,"SELECT Note,Qty FROM native_blank_find ORDER BY ID");
+        AccessTableView table;NativeQueryView query;
+        QTableView* view=nullptr;int note=0,qty=1;
+        if(surface=="table"){table.setModel(&records);view=&table;note=1;qty=2;table.setCurrentIndex(records.index(0,note));table.show();assert(table.openFindDialog());}
+        else {query.setModel(&results);view=&query;query.setCurrentIndex(results.index(0,note));query.show();assert(query.openFindDialog());}
+        auto* dialog=view->findChild<QDialog*>("native-table-find-dialog");assert(dialog&&dialog->isVisible());
+        auto* field=dialog->findChild<QComboBox*>("native-table-find-field");auto* match=dialog->findChild<QComboBox*>("native-table-find-match");auto* text=dialog->findChild<QLineEdit*>("native-table-find-text");auto* next=dialog->findChild<QPushButton*>("native-table-find-next");assert(field&&match&&text&&next);
+        field->setCurrentIndex(field->findData(note));match->setCurrentIndex(1);text->setText("Null");next->click();assert(view->currentIndex()==view->model()->index(1,note));
+        text->setText("Is Null");next->click();assert(view->currentIndex()==view->model()->index(1,note));
+        text->setText("\"\"");next->click();assert(view->currentIndex()==view->model()->index(2,note));
+        field->setCurrentIndex(field->findData(qty));match->setCurrentIndex(1);text->setText("Null");next->click();assert(view->currentIndex()==view->model()->index(2,qty));
+        field->setCurrentIndex(field->findData(note));match->setCurrentIndex(0);text->setText("Null");next->click();assert(view->currentIndex()==view->model()->index(0,note));
+        dialog->reject();assert(!records.isDirty());physical();
+    }
+    assert(q.exec("DROP TABLE native_blank_find"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -3119,6 +3186,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormViewReplaceAll(db);
     testNativeFormReplaceScopeGrid(db);
     testNativeFormReplaceScopeView(db);
+    for(const auto& surface:QStringList{"form","form-sheet","table","query"})testNativeBlankFind(db,surface);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

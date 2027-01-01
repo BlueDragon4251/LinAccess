@@ -83,7 +83,8 @@ public:
             try {
                 auto* result=dynamic_cast<AccessQueryModel*>(self->model());
                 if(!result) throw VbaRuntimeError(2046,"Abfrageergebnis wurde geschlossen.");
-                if(!arguments.formatted && !arguments.wildcards && arguments.column>=0 && !nativeFindTextType(result->fieldSqlType(arguments.column))) {
+                arguments.value=nativeDialogBlankValue(arguments.text,arguments.mode,arguments.formatted,arguments.wildcards);
+                if(!arguments.value&&!arguments.formatted && !arguments.wildcards && arguments.column>=0 && !nativeFindTextType(result->fieldSqlType(arguments.column))) {
                     arguments.value=nativeFindInput(arguments.text,result->fieldSqlType(arguments.column));
                     arguments.text=nativeFindValueText(*arguments.value); arguments.mode=1;
                 }
@@ -119,7 +120,7 @@ public:
         QVector<int> columns;
         for(int column=0;column<result->columnCount();++column)
             if((arguments.column<0 || arguments.column==column) && !isColumnHidden(column)
-                && (arguments.formatted || (arguments.value ? nativeFindSupports(*arguments.value,result->fieldSqlType(column)) : nativeFindTextType(result->fieldSqlType(column))))) columns.push_back(column);
+                && (arguments.formatted || (arguments.value ? nativeFindSupports(*arguments.value,result->fieldSqlType(column))&&(!nativeBlankFindValue(*arguments.value)||arguments.column>=0||nativeFindTextType(result->fieldSqlType(column))) : nativeFindTextType(result->fieldSqlType(column))))) columns.push_back(column);
         if(columns.isEmpty()) throw VbaRuntimeError(3265,"Suchfeld ist nicht verfügbar oder sein Typ nicht nachgewiesen.");
         if(static_cast<qint64>(result->rowCount())*columns.size()>1000000) throw VbaRuntimeError(3251,"Suchumfang überschreitet die native Grenze.");
         if(findArguments_.text!=arguments.text || findArguments_.column!=arguments.column || findArguments_.mode!=arguments.mode
@@ -139,11 +140,15 @@ public:
             for(int column:columns) {
                 if((arguments.formatted || arguments.wildcards) && clock.hasExpired(5000)) throw VbaRuntimeError(3035,"Formatierte Suche überschreitet ihr Zeitlimit.");
                 const auto candidate=result->index(row,column); const auto value=candidate.data(Qt::EditRole);
-                if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && result->fieldSqlType(column)!="DECIMAL_EXACT")) continue;
-                if(arguments.formatted) (void)result->clipboardText(candidate); // Reject undecodable typed/binary cells.
-                const auto text=arguments.formatted ? nativeVisibleFindText(*this,candidate) : value.toString();
-                const bool matches=arguments.value ? nativeFindEqual(qtFieldValue(value,result->fieldSqlType(column)),*arguments.value)
-                    : nativeFindTextMatches(text,arguments.text,arguments.mode,arguments.sensitive,arguments.wildcards);
+                bool matches=false;
+                if(arguments.value&&nativeBlankFindValue(*arguments.value)) matches=nativeBlankFindMatches(value,*arguments.value);
+                else {
+                    if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && result->fieldSqlType(column)!="DECIMAL_EXACT")) continue;
+                    if(arguments.formatted) (void)result->clipboardText(candidate); // Reject undecodable typed/binary cells.
+                    const auto text=arguments.formatted ? nativeVisibleFindText(*this,candidate) : value.toString();
+                    matches=arguments.value ? nativeFindEqual(qtFieldValue(value,result->fieldSqlType(column)),*arguments.value)
+                        : nativeFindTextMatches(text,arguments.text,arguments.mode,arguments.sensitive,arguments.wildcards);
+                }
                 if(matches) {
                     setCurrentIndex(candidate);
                     if(!self || !result || self->model()!=result) return 0;

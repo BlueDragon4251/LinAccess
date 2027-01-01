@@ -8603,9 +8603,10 @@ void AccessFormPreview::openFindDialog() {
         try {
             const auto field=scope->currentData().toString();
             const auto type=formFindType(columnIndex(field,self->dataColumns_),self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_);
-            std::optional<linaccess::VbaValue> sought;
-            if(!formatted->isChecked() && !wildcards->isChecked() && !field.isEmpty() && !linaccess::nativeFindTextType(type)) sought=linaccess::nativeFindInput(query->text(),type);
-            const auto text=sought ? linaccess::nativeFindValueText(*sought) : query->text();
+            const auto blank=linaccess::nativeDialogBlankValue(query->text(),match->currentIndex(),formatted->isChecked(),wildcards->isChecked());
+            auto sought=blank;
+            if(!sought&&!formatted->isChecked() && !wildcards->isChecked() && !field.isEmpty() && !linaccess::nativeFindTextType(type)) sought=linaccess::nativeFindInput(query->text(),type);
+            const auto text=sought&&!blank ? linaccess::nativeFindValueText(*sought) : query->text();
             const auto message=self->findNextRecord(text,field,match->currentIndex(),sensitive->isChecked(),0,false,direction->currentData().toInt(),sought,formatted->isChecked(),field==initialField ? initialControl : QString{},wildcards->isChecked());
             if(guarded) result->setText(message);
         } catch(const std::exception& error) { if(guarded) result->setText(QString::fromUtf8(error.what())); }
@@ -9131,7 +9132,7 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
         }
     } else if(!formatted) for(int column=0;column<self->dataColumns_.size();++column) {
         const auto& name=self->dataColumns_[column];const auto type=formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_);
-        if((field.isEmpty() || name.compare(field,Qt::CaseInsensitive)==0) && (sought ? linaccess::nativeFindSupports(*sought,type) : linaccess::nativeFindTextType(type))) columns<<column;
+        if((field.isEmpty() || name.compare(field,Qt::CaseInsensitive)==0) && (sought ? linaccess::nativeFindSupports(*sought,type)&&(!linaccess::nativeBlankFindValue(*sought)||!field.isEmpty()||linaccess::nativeFindTextType(type)) : linaccess::nativeFindTextType(type))) columns<<column;
     }
     if(!allowedFields.isEmpty()) {
         QSet<int> visibleNow;
@@ -9201,6 +9202,11 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
                     const auto pending=self->getFieldValue(control.name.toStdString()); editedValue=pending;
                     value=pending.kind==linaccess::VbaValue::Kind::Null ? QVariant{} : QVariant(QString::fromStdString(pending.asText())); break;
                 }
+            }
+            if(sought&&linaccess::nativeBlankFindValue(*sought)) {
+                const bool matches=editedValue?linaccess::nativeFindEqual(*editedValue,*sought):linaccess::nativeBlankFindMatches(value,*sought);
+                if(matches){found=row;foundField=self->dataColumns_[column];break;}
+                continue;
             }
             if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_)!="DECIMAL_EXACT")) continue;
             auto candidate=value.toString();

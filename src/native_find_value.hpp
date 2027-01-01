@@ -33,7 +33,23 @@ inline NativeFindFieldKind nativeFindFieldKind(const QString& sqlType) {
     if(type.contains("INT") || type.contains("REAL") || type.contains("FLOA") || type.contains("DOUB") || type.contains("NUM") || type.contains("DEC")) return NativeFindFieldKind::Number;
     return NativeFindFieldKind::Unsupported;
 }
+inline std::optional<VbaValue> nativeDialogBlankValue(const QString& text,int mode,bool formatted,bool wildcards) {
+    // Access 2003 Find What syntax, not a reinterpretation of arbitrary
+    // literal VBA FindRecord strings. Only unformatted whole-field search.
+    if(mode!=1||formatted||wildcards)return {};
+    if(text.compare("Null",Qt::CaseInsensitive)==0||text.compare("Is Null",Qt::CaseInsensitive)==0)return VbaValue{};
+    if(text=="\"\"")return VbaValue::string("");
+    return {};
+}
+inline bool nativeBlankFindValue(const VbaValue& value) {
+    return value.kind==VbaValue::Kind::Null||(value.kind==VbaValue::Kind::Text&&value.text.empty());
+}
+inline bool nativeBlankFindMatches(const QVariant& raw,const VbaValue& sought) {
+    if(sought.kind==VbaValue::Kind::Null)return raw.isNull();
+    return !raw.isNull()&&raw.metaType().id()==QMetaType::QString&&raw.toString().isEmpty();
+}
 inline bool nativeFindSupports(const VbaValue& sought,const QString& sqlType) {
+    if(sought.kind==VbaValue::Kind::Null)return nativeFindFieldKind(sqlType)!=NativeFindFieldKind::Unsupported;
     switch(nativeFindFieldKind(sqlType)) {
         case NativeFindFieldKind::Decimal:return sought.kind==VbaValue::Kind::Decimal;
         case NativeFindFieldKind::Text:return sought.kind==VbaValue::Kind::Text;
@@ -62,7 +78,7 @@ inline VbaValue normalizeNativeFindValue(const VbaValue& sought) {
     if(sought.kind==VbaValue::Kind::Date)
         return qtFieldValue(sqlFieldValue(sought,"DATETIME"),"DATETIME");
     if(sought.kind==VbaValue::Kind::Decimal) return convertDecimal(sought);
-    if(sought.kind==VbaValue::Kind::Text || sought.kind==VbaValue::Kind::Currency || sought.kind==VbaValue::Kind::Boolean) return sought;
+    if(sought.kind==VbaValue::Kind::Null || sought.kind==VbaValue::Kind::Text || sought.kind==VbaValue::Kind::Currency || sought.kind==VbaValue::Kind::Boolean) return sought;
     throw VbaRuntimeError(3251,"FindRecord value subtype is not implemented");
 }
 inline VbaValue nativeFindInput(const QString& text,const QString& sqlType) {
@@ -71,8 +87,10 @@ inline VbaValue nativeFindInput(const QString& text,const QString& sqlType) {
     return normalizeNativeFindValue(value);
 }
 inline bool nativeFindEqual(const VbaValue& candidate,const VbaValue& sought) {
+    if(sought.kind==VbaValue::Kind::Null)return candidate.kind==VbaValue::Kind::Null;
     if(candidate.kind==VbaValue::Kind::Null) return false;
     if(candidate.kind!=sought.kind) throw VbaRuntimeError(13,"FindRecord field/value subtype mismatch");
+    if(sought.kind==VbaValue::Kind::Text&&sought.text.empty())return candidate.text.empty();
     if(sought.kind==VbaValue::Kind::Decimal) return decimalSqlKey(candidate)==decimalSqlKey(sought);
     if(sought.kind==VbaValue::Kind::Currency) return candidate.currencyUnits==sought.currencyUnits;
     if(sought.kind==VbaValue::Kind::Boolean) return candidate.boolean==sought.boolean;
@@ -88,6 +106,7 @@ inline QString nativeFindValueText(const VbaValue& value) {
         : QString::fromStdString(value.asText());
 }
 inline QVariantMap nativeFindValuePayload(const VbaValue& input) {
+    if(input.kind==VbaValue::Kind::Null)throw VbaRuntimeError(3251,"FindRecord value subtype is not implemented");
     const auto value=normalizeNativeFindValue(input);
     QVariantMap result{{"kind",static_cast<int>(value.kind)}};
     if(value.kind==VbaValue::Kind::Number || value.kind==VbaValue::Kind::Date) result.insert("number",value.number);
