@@ -10835,7 +10835,18 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
     // Access 2003's Filter For field is part of the bound control's
     // shortcut menu, not a second filter editor or a record write.
     if(event->type()==QEvent::ContextMenu&&activePreviewDocument()==this) {
-        auto* editor=qobject_cast<QLineEdit*>(watched);const int col=normalFormFilterColumn(editor);
+        auto* editor=qobject_cast<QLineEdit*>(watched);int col=normalFormFilterColumn(editor);
+        QTableView* sheet=nullptr;
+        if(col<0&&directTable_&&surface=="access-form-datasheet-viewport") {
+            auto* candidate=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+            auto* rightClick=static_cast<QContextMenuEvent*>(event);
+            if(candidate&&watched==candidate->viewport()&&candidate->isVisible()&&
+               (rightClick->reason()!=QContextMenuEvent::Mouse||candidate->indexAt(rightClick->pos())==candidate->currentIndex())&&
+               !currentFormDatasheetFilterCriterion(false).isEmpty()) {
+                const auto proof=datasheetUserFilterContext(candidate);col=columnIndex(proof.value("field").toString(),dataColumns_);
+                if(col>=0)sheet=candidate;
+            }
+        }
         if(col>=0&&currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()&&!rowIds_[currentRecordIndex_-1].isNull()) {
             const auto type=formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true).toUpper();
             int daoType=0;switch(linaccess::nativeFindFieldKind(type)) {
@@ -10850,38 +10861,48 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     break;
                 default:break;
             }
-            const auto context=normalFormSearchContext(editor);
+            const auto context=sheet?datasheetUserFilterContext(sheet):normalFormSearchContext(editor);
             if(daoType&&!context.isEmpty()) {
-                const QPointer<QLineEdit> target=editor;
+                const QPointer<QLineEdit> target=editor;const QPointer<QTableView> grid=sheet;
                 const QPointer<AccessFormPreview> document=this;
-                auto* menu=editor->createStandardContextMenu();menu->setParent(editor,menu->windowFlags());menu->setAttribute(Qt::WA_DeleteOnClose);menu->setObjectName("access-form-filter-context");menu->addSeparator();
+                // Parent a grid popup to the form, not the table: its input
+                // must never be confused with a transient cell editor.
+                auto* menu=sheet?new QMenu(this):editor->createStandardContextMenu();menu->setParent(sheet?static_cast<QWidget*>(this):editor,menu->windowFlags());menu->setAttribute(Qt::WA_DeleteOnClose);menu->setObjectName("access-form-filter-context");if(!sheet)menu->addSeparator();
                 const QPointer<QMenu> popup=menu;auto recorded=std::make_shared<QVariantMap>(context);
-                const auto valid=[this,target,document,recorded]{return document&&target&&activePreviewDocument()==this&&normalFormFilterColumn(target)>=0&&normalFormSearchContext(target)==*recorded;};
+                const auto capture=[this,target,grid,document]{if(!document)return QVariantMap{};return grid?datasheetUserFilterContext(grid):target?normalFormSearchContext(target):QVariantMap{};};
+                const auto valid=[this,target,grid,document,recorded,capture]{return document&&activePreviewDocument()==this&&
+                    (grid?(supportsFormDatasheetFilterCommand()&&!currentFormDatasheetFilterCriterion(false).isEmpty()):target&&normalFormFilterColumn(target)>=0)&&capture()==*recorded;};
                 for(const auto& item:QVector<QPair<int,QString>>{{208,"Auswahlbasierter Filter"},{277,"Auswahlausschließender Filter"},{144,"Filter/Sortierung entfernen"}}) {
-                    auto* action=menu->addAction(item.second);action->setEnabled(canRunFormTextFilterCommand(item.first,editor));
+                    auto* action=menu->addAction(item.second);action->setEnabled(sheet?canRunFormDatasheetEditCommand(item.first):canRunFormTextFilterCommand(item.first,editor));
                     action->setObjectName("access-context-filter-"+QString::number(item.first));
-                    connect(action,&QAction::triggered,this,[this,valid,target,command=item.first] {
-                        if(!valid())return;try{runFormTextFilterCommand(command,target);}catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Filter nicht angewendet ("+QString::number(error.number)+").");}
+                    connect(action,&QAction::triggered,this,[this,valid,target,grid,command=item.first] {
+                        if(!valid())return;try{if(grid)runFormDatasheetEditCommand(command);else runFormTextFilterCommand(command,target);}catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Filter nicht angewendet ("+QString::number(error.number)+").");}
                     });
                 }
                 auto* entry=new QWidgetAction(menu);auto* row=new QWidget(menu);auto* layout=new QHBoxLayout(row);layout->setContentsMargins(8,3,8,3);
                 auto* label=new QLabel("Filtern nach:",row);auto* input=new AccessFilterForInput(row);input->setObjectName("access-form-filter-for-input");input->setAccessibleName("Filtern nach");input->setMaxLength(8192);label->setBuddy(input);layout->addWidget(label);layout->addWidget(input);entry->setDefaultWidget(row);menu->addAction(entry);
                 const QPointer<AccessFilterForInput> expression=input;
-                input->submit=[this,valid,target,document,popup,expression,recorded,daoType](bool close) {
+                input->submit=[this,valid,target,grid,document,popup,expression,recorded,capture,daoType](bool close) {
                     if(!document||!popup||!expression)return;
                     if(!valid()){popup->close();return;}
                     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
                     try {
-                        const int column=normalFormFilterColumn(target);if(column<0)throw linaccess::VbaRuntimeError(2046,"Filter For field unavailable");
+                        const int column=grid?columnIndex(recorded->value("field").toString(),dataColumns_):normalFormFilterColumn(target);if(column<0)throw linaccess::VbaRuntimeError(2046,"Filter For field unavailable");
                         const auto criterion=QString::fromStdString(linaccess::nativeBuildCriteria({linaccess::VbaValue::string(dataColumns_[column].toStdString()),linaccess::VbaValue::integer(daoType),linaccess::VbaValue::string(expression->text().toStdString())}).asText());
                         const auto proposed=filterOn_&&!filter_.trimmed().isEmpty()?"("+filter_+") AND ("+criterion+")":criterion;
                         if(proposed.size()>32768)throw linaccess::VbaRuntimeError(3251,"Filter criteria too large");
                         if(!layout_.events.value("onapplyfilter").trimmed().isEmpty())
-                            runUserFilterEventCommand(208,proposed,[this,target]{return target?normalFormSearchContext(target):QVariantMap{};},target);
+                            runUserFilterEventCommand(208,proposed,capture,target);
                         else {setFilterState(proposed,true);setProperty("la_form_removed_filter_sort",QVariant{});}
                         if(!document||!popup||!expression)return;
-                        if(close||!target||closed_){popup->close();return;}
-                        *recorded=normalFormSearchContext(target);if(recorded->isEmpty()){popup->close();return;}
+                        if(grid&&!closed_&&!openCancelled_&&currentRecordIndex_>0) {
+                            if(auto* live=dynamic_cast<FormDatasheetModel*>(grid->model())) {
+                                const int column=live->columnNames().indexOf(recorded->value("control").toString());
+                                if(column>=0&&!grid->isColumnHidden(column)) {const auto cell=live->index(currentRecordIndex_-1,column);if(cell.isValid()){grid->setCurrentIndex(cell);grid->scrollTo(cell);}}
+                            }
+                        }
+                        if(close||(!target&&!grid)||closed_){popup->close();return;}
+                        *recorded=capture();if(recorded->isEmpty()){popup->close();return;}
                         expression->clear();expression->setFocus();
                     }catch(const linaccess::VbaRuntimeError& error) {
                         if(document&&status_)status_->setText("Filter nicht angewendet ("+QString::number(error.number)+").");

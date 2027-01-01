@@ -2489,6 +2489,14 @@ End Sub
     sheetRoot->assign("Caption",VbaValue::string("deny"));refreshSheet();remove->trigger();assert(count()==2&&sheetRoot->member("OrderByOn",{}).truthy()&&sheetRoot->member("FilterOn",{}).truthy());
     sheetRoot->assign("Caption",VbaValue::string("allow"));refreshSheet();remove->trigger();assert(count()==3&&!sheetRoot->member("OrderByOn",{}).truthy()&&!sheetRoot->member("FilterOn",{}).truthy()&&sheetRoot->item("ID").asNumber()==3);
     refreshSheet();assert(reapply->isEnabled());reapply->trigger();assert(count()==2&&sheetRoot->member("OrderByOn",{}).truthy()&&sheetRoot->member("FilterOn",{}).truthy()&&grid->currentIndex().column()==noteColumn);
+    // The same real selected grid field admits Filter For input. Keep the
+    // selected column and bound procedure when the criterion reloads rows.
+    sheetRoot->assign("Caption",VbaValue::string("allow"));refreshSheet();remove->trigger();assert(count()==3);
+    const auto contextMenu=[&]{refreshSheet();grid->scrollTo(grid->currentIndex());QApplication::processEvents();const auto pos=grid->visualRect(grid->currentIndex()).center();QContextMenuEvent event(QContextMenuEvent::Mouse,pos,grid->viewport()->mapToGlobal(pos));QApplication::sendEvent(grid->viewport(),&event);QApplication::processEvents();auto* menu=sheet->findChild<QMenu*>("access-form-filter-context");assert(menu&&menu->isVisible());return QPointer<QMenu>(menu);};
+    const auto inputOf=[&](QMenu* menu){auto* input=menu->findChild<QLineEdit*>("access-form-filter-for-input");assert(input&&input->isVisible());QTest::mouseClick(input,Qt::LeftButton);QApplication::processEvents();assert(input->hasFocus());return QPointer<QLineEdit>(input);};
+    grid->setCurrentIndex(grid->model()->index(0,noteColumn));sheetRoot->assign("Caption",VbaValue::string("deny"));auto popup=contextMenu();auto input=inputOf(popup);input->setText("same");QTest::keyClick(input,Qt::Key_Return);QApplication::processEvents();assert((!popup||!popup->isVisible())&&count()==3&&!sheetRoot->member("FilterOn",{}).truthy()&&sheetRoot->member("Tag",{}).asText()=="1");disposeStoredFormEvents();
+    sheetRoot->assign("Caption",VbaValue::string("allow"));popup=contextMenu();input=inputOf(popup);input->setText("same");QTest::keyClick(input,Qt::Key_Tab);QApplication::processEvents();assert(popup&&popup->isVisible()&&input&&input->hasFocus()&&count()==2&&grid->currentIndex().column()==noteColumn);
+    input->setText("s*");QTest::keyClick(input,Qt::Key_Return);QApplication::processEvents();assert((!popup||!popup->isVisible())&&count()==2&&sheetRoot->member("FilterOn",{}).truthy()&&grid->currentIndex().column()==noteColumn);disposeStoredFormEvents();
     assert(sheet->close());disposeStoredFormEvents();
     // Explicitly suppress the same saved procedure using the real designer.
     auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);QTreeWidgetItem* entry=nullptr;
@@ -2981,6 +2989,14 @@ End Sub
         assert(executeVbaProcedure("Sub UnfilterSelection()\nDoCmd.RunCommand acCmdRemoveFilterSort\nEnd Sub","UnfilterSelection",host).status==VbaExecutionStatus::Completed);
         assert(!root->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==3&&read()==physical);
         root->assign("Filter",VbaValue::string(""));
+        // Actual native authored Currency context filter: the captured
+        // field/row must still match when the popup entry is submitted.
+        grid->setCurrentIndex(grid->model()->index(1,2));grid->setFocus();QApplication::processEvents();
+        const auto currencyPopup=[&]{grid->scrollTo(grid->currentIndex());QApplication::processEvents();const auto pos=grid->visualRect(grid->currentIndex()).center();QContextMenuEvent e(QContextMenuEvent::Mouse,pos,grid->viewport()->mapToGlobal(pos));QApplication::sendEvent(grid->viewport(),&e);QApplication::processEvents();auto* menu=form->findChild<QMenu*>("access-form-filter-context");assert(menu&&menu->isVisible());return QPointer<QMenu>(menu);};
+        auto popup=currencyPopup();QPointer<QLineEdit> criterion=popup->findChild<QLineEdit*>("access-form-filter-for-input");assert(criterion);QTest::mouseClick(criterion,Qt::LeftButton);criterion->setText("9.8765");
+        grid->setCurrentIndex(grid->model()->index(0,1));QApplication::processEvents();if(criterion&&popup&&popup->isVisible())QTest::keyClick(criterion,Qt::Key_Return);QApplication::processEvents();assert((!popup||!popup->isVisible())&&!root->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==3);disposeStoredFormEvents();
+        grid->setCurrentIndex(grid->model()->index(1,2));grid->setFocus();QApplication::processEvents();popup=currencyPopup();criterion=popup->findChild<QLineEdit*>("access-form-filter-for-input");assert(criterion);QTest::mouseClick(criterion,Qt::LeftButton);criterion->setText("9.8765");QTest::keyClick(criterion,Qt::Key_Return);QApplication::processEvents();assert((!popup||!popup->isVisible())&&root->member("FilterOn",{}).truthy()&&root->item("Amount").currencyUnits==98765&&root->item("ID").asNumber()==2&&grid->currentIndex().column()==2&&grid->model()->rowCount()==2&&read()==physical);disposeStoredFormEvents();
+        grid->setFocus();updateFilter();assert(removeFilter->isEnabled());removeFilter->trigger();QApplication::processEvents();assert(grid->model()->rowCount()==3&&!root->member("FilterOn",{}).truthy());root->assign("Filter",VbaValue::string(""));
         grid->setCurrentIndex(grid->model()->index(1,1));grid->setFocus();QApplication::processEvents();
         // Exercise the real Bearbeiten search and replacement actions.
         auto* findAction=editMenu->findChild<QAction*>("table-find");
