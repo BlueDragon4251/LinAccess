@@ -13,12 +13,16 @@ updateability are not widened by this DAO-only adapter.
 The original selection is independently prepared to prove the exact ordered
 output names, declarations and physical origins. The writable cursor uses the
 real target row identity and a correlated physical lookup EXISTS predicate that
-is equivalent for the proved unique match. A target-only WHERE can be a checked
-conjunction of qualified ordinary integer fields and signed Long literals, or
-an explicitly declared, bound target predicate in the existing direct typed
-parameter grammar. No lookup-table predicate is inferred. The frozen opening
-predicate is checked at Update together with the observed original row values;
-a removed lookup match causes the existing optimistic-change refusal. Raw
+is equivalent for the proved unique match. A literal WHERE may be a conjunction
+of qualified ordinary integer/Long comparisons and direct text equality or
+inequality on the target and lookup tables. Independently proved target criteria
+remain outside the EXISTS and lookup criteria become part of it. An explicitly
+declared, bound predicate may use the existing direct typed parameter grammar
+on either single qualified side. Mixed parameter sides, cross-source OR and
+unproven LIKE or computed predicates remain outside this proof. The frozen
+opening predicate is checked at Update together with the observed original row
+values; a removed lookup match or a changed qualifying lookup value causes the
+existing optimistic-change refusal. Raw
 main-schema changes invalidate the physical write proof and require reopening.
 Ordinary read-only and derived snapshot paths prepare the original query.
 
@@ -37,9 +41,12 @@ through the real target, clones and source-field metadata, original snapshot
 results, a target integer predicate and native Long/Text/Currency parameter
 queries, explicit replacement-QueryDef Requery and physical update. They also
 prove no unintended lookup or other target row is changed, optimistic rejection
-after the lookup match disappears, rejection after raw lookup schema alteration,
-and existing read-only behavior for nonunique, mixed-target and unsupported
-predicate shapes. Actual VBA uses the joined native cursor with Edit/Update.
+after the lookup match disappears or its filtered value changes, rejection after
+raw lookup schema alteration, and existing read-only behavior for nonunique,
+mixed-target and unsupported predicate shapes. The additional lookup tests
+cover mixed literal criteria, target text criteria, actual single-side typed
+lookup parameters, snapshot equivalence and explicit Requery with changed
+values. Actual VBA uses the joined native cursor with Edit/Update.
 All rows are synthetic in the focused test.
 
 References: [DAO Recordset.Updatable](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-updatable-property-dao)
