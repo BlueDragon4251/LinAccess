@@ -1,3 +1,4 @@
+#include <QStandardItemModel>
 #include <QHeaderView>
 #include <algorithm>
 #include "native_project_gui_extensions.hpp"
@@ -2384,6 +2385,51 @@ End Sub
     assert(!form);
 }
 
+void exerciseAuthoredApplyFilter(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_authored_apply_filter(ID INTEGER PRIMARY KEY,Note TEXT)"));assert(q.exec("INSERT INTO native_authored_apply_filter VALUES(1,'same'),(2,'other'),(3,'same')"));q.finish();
+    const QString name="Native authored ApplyFilter";
+    const QString code=R"VBA(Private Sub Form_ApplyFilter(Cancel As Integer, ApplyType As Integer)
+Me.Tag=CStr(ApplyType)
+If Me.Caption="deny" Then Cancel=True
+End Sub
+)VBA";
+    QAction* create=nullptr;for(auto* action:window.findChild<QToolBar*>()->actions())if(action->text()=="+ Formular")create=action;assert(create);
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText(name);designer->findChild<QComboBox*>("native-form-source")->setCurrentText("native_authored_apply_filter");designer->findChild<QPlainTextEdit*>("native-form-vba")->setPlainText(code);
+        QTimer::singleShot(0,designer,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-event-editor");
+            auto* event=dialog->findChild<QComboBox*>("native-form-event-event");auto* mode=dialog->findChild<QComboBox*>("native-form-event-mode");assert(event&&mode&&event->findText("OnApplyFilter")>=0);event->setCurrentText("OnApplyFilter");
+            auto* model=qobject_cast<QStandardItemModel*>(mode->model());assert(model&&mode->currentIndex()==0&&!model->item(1)->isEnabled()&&!model->item(2)->isEnabled());mode->setCurrentIndex(3);
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-form-event-bindings")->click();designer->findChild<QPushButton*>("native-form-save")->click();
+    });create->trigger();
+    const auto definition=[&]{assert(q.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?"));q.addBindValue(name);assert(q.exec()&&q.next());const auto value=QJsonDocument::fromJson(q.value(0).toByteArray()).object();q.finish();return value;};
+    const auto original=definition();assert(original.value("events").toObject().value("OnApplyFilter")=="[Event Procedure]");
+    auto automatic=original;automatic.remove("events");assert(parseAccessFormLayout(QString::fromUtf8(nativeStoredForm(name,automatic,db).layout)).events.value("onapplyfilter")=="[Event Procedure]");
+    for(const auto& bad:{QString("SomeMacro"),QString("=SomeFunction()")}) {auto invalid=original;invalid.insert("events",QJsonObject{{"OnApplyFilter",bad}});int error=0;try{(void)nativeStoredForm(name,invalid,db);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);}
+    auto stored=loadNativeStoredForm(db,name);assert(stored&&parseAccessFormLayout(QString::fromUtf8(stored->layout)).events.value("onapplyfilter")=="[Event Procedure]");
+    auto* records=window.findChild<QMenu*>("native-records-menu");assert(records);auto* select=records->findChild<QAction*>("native-filter-selection");auto* remove=records->findChild<QAction*>("native-filter-remove");assert(select&&remove);
+    const auto open=[&](const NativeStoredForm& value){auto* form=AccessFormPreview::showDocument(AccessDocumentKind::Form,value.name,value.layout,value.code,db,&window);assert(form);form->show();QApplication::setActiveWindow(form);QApplication::processEvents();return form;};
+    const auto refresh=[&](AccessFormPreview* form){QApplication::setActiveWindow(form);auto* note=form->findChild<QLineEdit*>("access-control-Note");assert(note&&note->isVisible());note->setFocus();note->deselect();QApplication::processEvents();assert(note->hasFocus()&&QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    {auto* form=open(*stored);auto root=makePreviewFormObject(*form);const auto count=[&]{return root->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+     root->assign("Caption",VbaValue::string("deny"));refresh(form);assert(select->isEnabled());select->trigger();assert(count()==3&&!root->member("FilterOn",{}).truthy()&&root->member("Tag",{}).asText()=="1");
+     root->assign("Caption",VbaValue::string("allow"));refresh(form);select->trigger();assert(count()==2&&root->member("FilterOn",{}).truthy());refresh(form);remove->trigger();assert(count()==3&&root->member("Tag",{}).asText()=="0");assert(form->close());disposeStoredFormEvents();}
+    // Explicitly suppress the same saved procedure using the real designer.
+    auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);QTreeWidgetItem* entry=nullptr;
+    for(auto* item:explorer->findItems(name,Qt::MatchExactly|Qt::MatchRecursive,0))if(item->data(0,Qt::UserRole).toString()=="form")entry=item;
+    assert(entry);explorer->setCurrentItem(entry);auto* view=window.findChild<QMenu*>("native-view-menu");auto* edit=window.findChild<QAction*>("native-form-edit");assert(view&&edit&&QMetaObject::invokeMethod(view,"aboutToShow",Qt::DirectConnection)&&edit->isEnabled());
+    QTimer::singleShot(0,&window,[&]{auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        QTimer::singleShot(0,designer,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-event-editor");auto* event=dialog->findChild<QComboBox*>("native-form-event-event");auto* mode=dialog->findChild<QComboBox*>("native-form-event-mode");event->setCurrentText("OnApplyFilter");assert(mode->currentIndex()==3);mode->setCurrentIndex(4);dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();});
+        designer->findChild<QPushButton*>("native-form-event-bindings")->click();designer->findChild<QPushButton*>("native-form-save")->click();designer->reject();
+    });edit->trigger();
+    const auto disabled=definition();assert(disabled.value("events").toObject().contains("OnApplyFilter")&&disabled.value("events").toObject().value("OnApplyFilter").toString().isEmpty());
+    stored=loadNativeStoredForm(db,name);assert(stored&&parseAccessFormLayout(QString::fromUtf8(stored->layout)).events.value("onapplyfilter").isEmpty());
+    {auto* form=open(*stored);auto root=makePreviewFormObject(*form);root->assign("Caption",VbaValue::string("deny"));refresh(form);select->trigger();assert(root->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber()==2&&root->member("Tag",{}).asText().empty());assert(form->close());disposeStoredFormEvents();}
+    assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);assert(q.exec("SELECT ID,Note FROM native_authored_apply_filter ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="same"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="other"&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="same"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_authored_apply_filter"));q.finish();
+}
+
 void exerciseAuthoredKeysAndDeletion(MainWindow& window,QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery sql(db);
@@ -3725,6 +3771,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db,const std::function<v
     exerciseAuthoredDatasheet(window,db,phase);phase("authored form record menu actions");
     exerciseEmbeddedDatasheetMenus(window,db);phase("embedded form menu actions and navigation");
     exerciseFormResize(db);
+    exerciseAuthoredApplyFilter(window,db);phase("authored ApplyFilter event binding and runtime");
     exerciseAuthoredKeysAndDeletion(window,db);
     exerciseAuthoredCalendarDefaults(window,db);
     phase("authored form keys, deletion and calendar defaults");

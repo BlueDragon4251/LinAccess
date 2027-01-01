@@ -3,13 +3,13 @@
 #include <QMap>
 namespace linaccess {
 inline const QStringList& nativeFormMacroEvents() {
-    static const QStringList events{"OnOpen","OnLoad","OnResize","OnCurrent","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnUndo","OnError","OnDblClick","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"};return events;
+    static const QStringList events{"OnOpen","OnLoad","OnResize","OnCurrent","OnApplyFilter","OnActivate","OnDeactivate","OnUnload","OnClose","BeforeInsert","AfterInsert","BeforeUpdate","AfterUpdate","OnDirty","OnUndo","OnError","OnDblClick","OnTimer","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"};return events;
 }
 inline const QStringList& nativeFieldMacroEvents() {
     static const QStringList events{"OnClick","OnDblClick","OnChange","OnGotFocus","OnLostFocus","OnExit","OnEnter","OnDirty","OnUndo","BeforeUpdate","AfterUpdate","OnMouseDown","OnMouseUp","OnMouseMove","OnKeyDown","OnKeyPress","OnKeyUp"};return events;
 }
 inline bool nativeProcedureOnlyEvent(const QString& name) {
-    return QStringList{"OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"}.contains(name,Qt::CaseInsensitive);
+    return QStringList{"OnApplyFilter","OnDelete","BeforeDelConfirm","AfterDelConfirm","OnKeyDown","OnKeyPress","OnKeyUp"}.contains(name,Qt::CaseInsensitive);
 }
 inline QMap<QString,QString> nativeEventOverrides(const QJsonValue& value,const QStringList& allowed) {
     if(value.isUndefined()) return {};
