@@ -87,8 +87,10 @@ void AccessFormPreview::navigateFormRecord(int action,int offset) {
 }
 
 void AccessFormPreview::clearRecordSelection() {
-    if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))
+    if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)) {
         grid->setProperty("la_form_record_tail",QVariant{});
+        grid->setProperty("la_form_record_all",QVariant{});
+    }
     if (!recordSelected_) return;
     recordSelected_=false; recordSelector_->setStyleSheet({});updateRecordMarker();syncFormDatasheetSelection();
 }
@@ -108,7 +110,10 @@ void AccessFormPreview::selectCurrentRecordForCommand() {
     else if(marker&&marker->isVisible()&&(marker->hasFocus()||recordSelector_->isHidden()))marker->setFocus(Qt::OtherFocusReason);
     else if(recordSelector_->isVisible())recordSelector_->setFocus(Qt::OtherFocusReason);
     else setFocus(Qt::OtherFocusReason);
-    if(grid)grid->setProperty("la_form_record_tail",QVariant{});
+    if(grid) {
+        grid->setProperty("la_form_record_tail",QVariant{});
+        grid->setProperty("la_form_record_all",QVariant{});
+    }
     recordSelected_=true;
     recordSelector_->setStyleSheet("QComboBox { background-color: palette(highlight); color: palette(highlighted-text); }");
     updateRecordMarker();syncFormDatasheetSelection();

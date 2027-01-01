@@ -25,7 +25,11 @@ wird nicht bearbeitet.
   einen zusammenhängenden Datensatzbereich; Strg+C kopiert die sichtbaren
   Felder der markierten Zeilen als Text mit Feldnamen. Drei Originalzeilen,
   Verkleinern der Auswahl, Rand und Abwahl sind geprüft. Mehrfachänderungen
-  und Mehrfachlöschungen sind damit nicht nachgewiesen.
+  und Mehrfachlöschungen sind damit nicht nachgewiesen. Strg+A,
+  Strg+Umschalt+Leertaste und `DoCmd.RunCommand acCmdSelectAllRecords`
+  markieren das vollständige Originaljournal. Der Text der 59.960 sichtbaren
+  Datensätze wurde kopiert und mit der Anzeige verglichen; die Datenbank
+  bleibt unverändert.
 - Dezimalkomma bei der Preiseingabe: der eingegebene Preis wird korrekt
   als Währungswert berechnet. Das **vollständige Speichern** der Preis-
   oder Mengenänderung ist noch nicht bestätigt.

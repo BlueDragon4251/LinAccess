@@ -2627,6 +2627,22 @@ public:
         document->saveFormDatasheetLayout();
     }
     void selectCurrentRecord() { commandDocument().selectCurrentRecordForCommand(); }
+    void selectAllFormRecords() {
+        auto& document=commandDocument();
+        auto* grid=document.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+        if(!grid||!model||!grid->isVisible()||!document.property("la_form_datasheet_active").toBool()||
+            document.property("la_form_datasheet_editable").toBool()||
+            (document.directTable_&&(document.layout_.allowEdits||document.layout_.allowAdditions||document.layout_.allowDeletions))||
+            document.dirty_||document.dataTruncated_||formDatasheetHasTransientEditor(*grid)||
+            document.recordRows_.isEmpty()||model->rowCount()!=document.recordRows_.size()||model->columnCount()<1)
+            throw linaccess::VbaRuntimeError(3251,"Select all requires a complete read-only form datasheet");
+        if(qint64(model->rowCount())*model->columnCount()>1000000)
+            throw linaccess::VbaRuntimeError(3035,"Form datasheet selection exceeds its native cell limit");
+        document.selectCurrentRecordForCommand();
+        grid->setProperty("la_form_record_all",true);
+        document.syncFormDatasheetSelection();
+    }
     void deleteCurrentRecord() { commandDocument().deleteCurrentRecord(); }
     void copyCurrentRecord() { commandDocument().copyCurrentRecord(); }
     void pasteAppendRecord() { commandDocument().pasteAppendRecord(); }
@@ -3045,6 +3061,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         else if (code>=65 && code<=68) { const int actions[]{1,0,2,3}; host.gotoRecord(actions[code-65]); }
         else if (code==97) host.saveRecord();
         else if (code==50) host.selectCurrentRecord();
+        else if (code==109) host.selectAllFormRecords();
         else if (code==223) host.deleteCurrentRecord();
         else if (code==190) host.copyCurrentRecord();
         else if (code==38) host.pasteAppendRecord();
@@ -5081,8 +5098,10 @@ void AccessFormPreview::syncFormDatasheetSelection() {
     if(recordSelected_&&currentRecordIndex_>0) {
         grid->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
         const auto tail=grid->property("la_form_record_tail");
-        if(tail.isValid()&&!property("la_form_datasheet_editable").toBool()&&tail.toInt()>=0&&tail.toInt()<recordRows_.size()) {
-            const int first=qMin(row,tail.toInt()),last=qMax(row,tail.toInt());
+        const bool all=grid->property("la_form_record_all").toBool();
+        if((all||tail.isValid())&&!property("la_form_datasheet_editable").toBool()&&
+            (all||(tail.toInt()>=0&&tail.toInt()<recordRows_.size()))) {
+            const int first=all?0:qMin(row,tail.toInt()),last=all?int(recordRows_.size())-1:qMax(row,tail.toInt());
             grid->selectionModel()->select(QItemSelection(grid->model()->index(first,0),grid->model()->index(last,grid->model()->columnCount()-1)),QItemSelectionModel::ClearAndSelect);
         }
         grid->viewport()->update();
@@ -5199,6 +5218,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     setProperty("la_form_datasheet_editable",editableTable);
     if(changed) {
         grid->setProperty("la_form_record_tail",QVariant{});
+        grid->setProperty("la_form_record_all",QVariant{});
         cancelRowGesture();
         grid->setProperty("la_form_header_serial",grid->property("la_form_header_serial").toULongLong()+1);
         grid->setProperty("la_form_pending_gesture",QVariant{});grid->horizontalHeader()->viewport()->setProperty("la_form_header_gesture",QVariant{});
@@ -10048,6 +10068,15 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             if(watched==grid&&event->type()==QEvent::KeyPress) {
                 auto* key=static_cast<QKeyEvent*>(event);
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+                // Access 2003: Ctrl+A or Ctrl+Shift+Space selects
+                // all records when the complete read-only sheet owns focus.
+                if(((key->key()==Qt::Key_A&&modifiers==Qt::ControlModifier)||
+                    (key->key()==Qt::Key_Space&&modifiers==(Qt::ControlModifier|Qt::ShiftModifier)))&&
+                    !formDatasheetHasTransientEditor(*grid)&&!property("la_form_datasheet_editable").toBool()) {
+                    try {(void)dispatchPreviewDocumentCommand(*this,"runcommand",{linaccess::VbaValue::numeric(109)});}
+                    catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText(QString("Datensätze nicht markiert (%1).").arg(error.number));}
+                    key->accept();return true;
+                }
                 // Access 2003: Shift+Space toggles the current record;
                 // Shift+Up/Down extends an existing record selection.
                 if(key->key()==Qt::Key_Space&&modifiers==Qt::ShiftModifier&&!formDatasheetHasTransientEditor(*grid)) {
@@ -10069,6 +10098,10 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     !dirty_&&!dataTruncated_&&currentRecordIndex_>0&&currentRecordIndex_<=recordRows_.size()) {
                     // Anchor the actual current record. The selected endpoint
                     // is view state, not record navigation or a dirty buffer.
+                    // A select-all has no directional endpoint. Retain the
+                    // full selection until a separately defined navigation
+                    // or record-selection command changes it.
+                    if(grid->property("la_form_record_all").toBool()){key->accept();return true;}
                     const int anchor=currentRecordIndex_-1;
                     const auto previous=grid->property("la_form_record_tail");
                     const int end=qBound(0,(previous.isValid()?previous.toInt():anchor)+(key->key()==Qt::Key_Down?1:-1),int(recordRows_.size())-1);

@@ -3298,6 +3298,12 @@ If Screen.ActiveDatasheet.SelTop <> 59960 Then Err.Raise 5
 If Screen.ActiveDatasheet.SelHeight <> 0 Then Err.Raise 5
 If Screen.ActiveDatasheet.SelWidth <> 0 Then Err.Raise 5
 End Sub
+Sub SelectJournal()
+DoCmd.RunCommand acCmdSelectAllRecords
+If Screen.ActiveDatasheet.SelTop <> 1 Then Err.Raise 5
+If Screen.ActiveDatasheet.SelHeight <> 59960 Then Err.Raise 5
+If Screen.ActiveDatasheet.SelWidth <> 2 Then Err.Raise 5
+End Sub
 )VBA";
     AccessFormPreview caller("original journal focus caller","Begin Form\nEnd\n",code,db);
     for(const auto& expected:QStringList{"Bezeichnung","Summe"}) {
@@ -3409,6 +3415,30 @@ End Sub
     QTest::keyClick(grid,Qt::Key_Up,Qt::ShiftModifier);
     QTest::keyClick(grid,Qt::Key_Escape);
     assert(root->member("SelHeight",{}).asNumber()==0&&root->member("SelWidth",{}).asNumber()==0&&!preview.hasUnsavedChanges());
+
+    grid->setCurrentIndex(model->index(29999,1));QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==30000);
+    QTest::keyClick(grid,Qt::Key_A,Qt::ControlModifier);
+    assert(root->member("SelTop",{}).asNumber()==1&&root->member("SelLeft",{}).asNumber()==1&&root->member("SelHeight",{}).asNumber()==59960&&root->member("SelWidth",{}).asNumber()==2);
+    assert(grid->selectionModel()->isSelected(model->index(0,0))&&grid->selectionModel()->isSelected(model->index(59959,1)));
+    assert(root->member("CurrentRecord",{}).asNumber()==30000);
+    QString expectedAll="Bezeichnung\tSumme";
+    for(int row=0;row<model->rowCount();++row)
+        expectedAll+='\n'+quote(model->data(model->index(row,0),Qt::DisplayRole).toString())+'\t'+quote(model->data(model->index(row,1),Qt::DisplayRole).toString());
+    QApplication::clipboard()->setText("old clipboard");
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text()==expectedAll&&root->member("SelHeight",{}).asNumber()==59960);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    assert(root->member("SelHeight",{}).asNumber()==0);
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier|Qt::ShiftModifier);
+    assert(root->member("SelHeight",{}).asNumber()==59960&&grid->selectionModel()->isSelected(model->index(0,1)));
+    QTest::keyClick(grid,Qt::Key_Escape);
+    assert(root->member("SelHeight",{}).asNumber()==0&&!preview.hasUnsavedChanges());
+    std::vector<VbaValue> noArguments;const auto selectedAll=caller.executeProcedure("SelectJournal",noArguments);
+    assert(selectedAll.status==VbaExecutionStatus::Completed);
+    assert(root->member("SelHeight",{}).asNumber()==59960);
+    grid->setCurrentIndex(model->index(29998,1));QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==29999&&root->member("SelHeight",{}).asNumber()==0&&!preview.hasUnsavedChanges());
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
 }
