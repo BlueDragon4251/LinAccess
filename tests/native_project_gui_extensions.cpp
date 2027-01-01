@@ -311,6 +311,14 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db,const std:
             // silently conflicting. Multiple distinct keys are valid.
             field(3)->setCurrentIndex(field(3)->findData(0));sort(3)->setCurrentIndex(sort(3)->findData(int(Qt::AscendingOrder)));submit->click();assert(dialog->isVisible());
             sort(3)->setCurrentIndex(sort(3)->findData(-1));field(3)->setCurrentIndex(field(3)->findData(-1));
+            // Save writes a real query definition, not the live table filter.
+            auto* saveQuery=dialog->findChild<QPushButton*>("advanced-save-query");auto* loadQuery=dialog->findChild<QPushButton*>("advanced-load-query");assert(saveQuery&&loadQuery);
+            const auto answerName=[&]{QTimer::singleShot(0,&window,[&]{auto* prompt=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(prompt);prompt->setTextValue("Advanced typed filter");prompt->accept();});};
+            answerName();saveQuery->click();assert(dialog->isVisible()&&view->model()->rowCount()==3&&page->property("la_datasheet_filter").toString().isEmpty()&&digest()==before);
+            const auto savedSql=accessQuerySource(db,"Advanced typed filter");assert(savedSql.startsWith("SELECT * FROM")&&savedSql.contains("ORDER BY")&&savedSql.contains("WHERE"));
+            criterion(0,0)->setText(">999");answerName();saveQuery->click();assert(accessQuerySource(db,"Advanced typed filter")==savedSql);
+            QTimer::singleShot(0,&window,[&]{auto* prompt=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(prompt&&prompt->comboBoxItems().contains("Advanced typed filter"));prompt->setTextValue("Advanced typed filter");prompt->accept();});
+            loadQuery->click();assert(dialog->isVisible()&&criterion(0,0)->text()==">1.2345"&&criterion(2,1)->text()=="1"&&view->model()->rowCount()==3);
         }else {
             assert(field(0)->currentData().toInt()==5&&criterion(0,0)->text()==">1.2345"&&field(1)->currentData().toInt()==2&&criterion(1,0)->text()=="False");
             assert(field(2)->currentData().toInt()==0&&sort(2)->currentData().toInt()==int(Qt::DescendingOrder)&&criterion(2,1)->text()=="1");criterion(2,1)->setText("3");
@@ -326,6 +334,10 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db,const std:
     commands->member("RunCommand",{VbaValue::integer(144)});assert(displayed()==QSet<int>({1,2,3}));
     commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[id]=1")});refresh();assert(!advanced->isEnabled());commands->member("RunCommand",{VbaValue::integer(144)});
     assert(!model->isDirty()&&digest()==before);commands->member("Close",{VbaValue::integer(0),VbaValue::string("typed_selection_values")});
+    commands->member("OpenQuery",{VbaValue::string("Advanced typed filter"),VbaValue::integer(0),VbaValue::integer(2)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view&&view->model()->columnCount()==7&&view->model()->rowCount()==2);
+    assert(view->model()->index(0,0).data().toInt()==2&&view->model()->index(1,0).data().toInt()==1&&digest()==before);
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("Advanced typed filter")});
     // Actual tied records demonstrate that the second ordering key is
     // used, not just stored as metadata next to the first sort.
     assert(sql.exec("CREATE TABLE advanced_order_rows(id INTEGER PRIMARY KEY,bucket INTEGER,val INTEGER)"));
