@@ -2632,16 +2632,19 @@ public:
         auto& document=commandDocument();
         auto* grid=document.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
         auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+        const bool editable=document.property("la_form_datasheet_editable").toBool();
+        const bool editableRange=document.property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(document.layout_);
         if(!grid||!model||!grid->isVisible()||!document.property("la_form_datasheet_active").toBool()||
-            document.property("la_form_datasheet_editable").toBool()||
-            (document.directTable_&&(document.layout_.allowEdits||document.layout_.allowAdditions||document.layout_.allowDeletions))||
+            ((editable||(document.directTable_&&(document.layout_.allowEdits||document.layout_.allowAdditions||document.layout_.allowDeletions)))&&!editableRange)||
             document.dirty_||document.dataTruncated_||formDatasheetHasTransientEditor(*grid)||
-            document.recordRows_.isEmpty()||model->rowCount()!=document.recordRows_.size()||model->columnCount()<1)
-            throw linaccess::VbaRuntimeError(3251,"Select all requires a complete read-only form datasheet");
-        if(qint64(model->rowCount())*model->columnCount()>1000000)
+            document.recordRows_.isEmpty()||model->rowCount()!=document.recordRows_.size()+(editableRange&&model->isNewRow(document.recordRows_.size())?1:0)||model->columnCount()<1)
+            throw linaccess::VbaRuntimeError(3251,"Select all requires a complete supported form datasheet");
+        if(qint64(document.recordRows_.size())*model->columnCount()>1000000)
             throw linaccess::VbaRuntimeError(3035,"Form datasheet selection exceeds its native cell limit");
         document.selectCurrentRecordForCommand();
-        grid->setProperty("la_form_record_all",true);
+        // Only stored records are selected; the optional virtual new-row
+        // slot is never part of a clipboard or deletion command.
+        grid->setProperty("la_form_record_all",document.recordRows_.size()>1?QVariant(true):QVariant{});
         document.syncFormDatasheetSelection();
     }
     void deleteCurrentRecord() { commandDocument().deleteCurrentRecord(); }
@@ -10074,10 +10077,11 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                 auto* key=static_cast<QKeyEvent*>(event);
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
                 // Access 2003: Ctrl+A or Ctrl+Shift+Space selects
-                // all records when the complete read-only sheet owns focus.
+                // all stored records when a complete supported sheet owns focus.
                 if(((key->key()==Qt::Key_A&&modifiers==Qt::ControlModifier)||
                     (key->key()==Qt::Key_Space&&modifiers==(Qt::ControlModifier|Qt::ShiftModifier)))&&
-                    !formDatasheetHasTransientEditor(*grid)&&!property("la_form_datasheet_editable").toBool()) {
+                    !formDatasheetHasTransientEditor(*grid)&&
+                    (!property("la_form_datasheet_editable").toBool()||property("la_form_multi_delete_capable").toBool())) {
                     try {(void)dispatchPreviewDocumentCommand(*this,"runcommand",{linaccess::VbaValue::numeric(109)});}
                     catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText(QString("Datensätze nicht markiert (%1).").arg(error.number));}
                     key->accept();return true;

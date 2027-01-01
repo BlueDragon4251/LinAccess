@@ -315,10 +315,11 @@ record selections, blocked dirty navigation and the empty result.
 Read-only form datasheets now support adjacent full-record keyboard ranges
 and complete Select All on the proved rowset (including the original
 59,960-row Kassa journal). The bounded event-free direct table lane
-also supports adjacent persisted-record ranges. Shift+Space marks a
-record, Shift+Up/Down extends or reduces the range, and Ctrl+C copies
-visible fields and headings as external text. The new-record slot is
-excluded. The actual selection is reflected in SelTop/SelHeight/SelWidth.
+also supports adjacent persisted-record ranges and selecting all stored
+records via Ctrl+A, Ctrl+Shift+Space or acCmdSelectAllRecords. Shift+Space
+marks a record, Shift+Up/Down extends or reduces the range, and Ctrl+C
+copies visible fields and headings as external text. The virtual new-record
+slot is excluded even when the complete stored rowset is selected and deleted. The actual selection is reflected in SelTop/SelHeight/SelWidth.
 The editable range Delete/RunCommand uses one transaction with exact
 observed physical values and identity per selected row. A conflict or
 foreign-key restriction on a later selected row rolls back earlier deletes.

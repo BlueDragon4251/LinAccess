@@ -1718,6 +1718,33 @@ End
     assert(q.exec("DROP TRIGGER DeleteSideEffect"));q.finish();
     selectLastTwo();QTest::keyClick(grid,Qt::Key_Delete);QApplication::processEvents();
     assert(dialogs==2&&ids()==remaining&&count()==1&&!preview.hasUnsavedChanges());
+
+    assert(q.exec("INSERT INTO DeleteRows VALUES(6,'six'),(7,'seven')"));q.finish();
+    root->member("Requery",{});QApplication::processEvents();grid->setFocus();
+    grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();
+    assert(root->item("ID").asNumber()==6&&model->rowCount()==4);
+    QTest::keyClick(grid,Qt::Key_A,Qt::ControlModifier);
+    assert(root->member("SelTop",{}).asNumber()==1&&root->member("SelHeight",{}).asNumber()==3&&root->member("SelWidth",{}).asNumber()==2);
+    assert(grid->selectionModel()->selectedIndexes().size()==6&&!grid->selectionModel()->isSelected(model->index(3,0))&&root->item("ID").asNumber()==6);
+    QApplication::clipboard()->setText("old clipboard");QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text()=="ID\tNote\n3\tthird\n6\tsix\n7\tseven");
+    QTest::keyClick(grid,Qt::Key_Escape);assert(root->member("SelHeight",{}).asNumber()==0);
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier|Qt::ShiftModifier);
+    assert(root->member("SelHeight",{}).asNumber()==3);
+    QTest::keyClick(grid,Qt::Key_Escape);assert(root->member("SelHeight",{}).asNumber()==0);
+    commands->member("RunCommand",{VbaValue::numeric(109)});
+    assert(root->member("SelHeight",{}).asNumber()==3);
+    QTest::keyClick(grid,Qt::Key_Delete);QApplication::processEvents();
+    assert(dialogs==2&&count()==0&&model->rowCount()==1&&root->member("NewRecord",{}).truthy()&&!preview.hasUnsavedChanges());
+    grid->setFocus();QTest::keyClick(grid,Qt::Key_A,Qt::ControlModifier);
+    assert(root->member("SelHeight",{}).asNumber()==0&&count()==0);
+    // A single stored row still takes the existing ordinary record path.
+    assert(q.exec("INSERT INTO DeleteRows VALUES(8,'only')"));q.finish();
+    root->member("Requery",{});QApplication::processEvents();grid->setCurrentIndex(model->index(0,1));grid->setFocus();
+    QTest::keyClick(grid,Qt::Key_A,Qt::ControlModifier);
+    assert(root->member("SelHeight",{}).asNumber()==1&&root->item("ID").asNumber()==8&&!grid->selectionModel()->isSelected(model->index(1,0)));
+    QTest::keyClick(grid,Qt::Key_Delete);QApplication::processEvents();
+    assert(dialogs==2&&count()==0&&model->rowCount()==1&&root->member("NewRecord",{}).truthy());
     responder.stop();assert(preview.close());setNativeWarningsEnabled(previousWarnings);
 }
 
