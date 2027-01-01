@@ -1527,5 +1527,16 @@ for the selected visible field set (primary-key fields excluded from
 bulk). The actual test checks same-record field progression, repeat Find
 after closing the dialog, single replacement, then bulk across the two
 visible fields, with a matching hidden physical field left untouched.
-Ordinary Form View all-field scope and exact Access 11 search ordering
-beyond the tested native lane remain separate work.
+Exact Access 11 search ordering beyond the tested native lane remains
+separate work.
+
+
+Ordinary Form View also supports the visible writable plain-text field
+scope. Find highlights the actual matching bound TextBox selection
+without stealing the modeless dialog's focus. Single Replace uses the
+proved current matching record and field; the event-free normal bulk
+lane uses the same bounded physical plan for the visible eligible
+fields, excluding keys. Duplicate underlying field names are not
+replaced twice. A native test verifies same-row progression, repeat Find
+after closing the dialog, actual single and bulk writes, and untouched
+hidden matching physical data.

@@ -1669,7 +1669,7 @@ End Sub
     auto* dialog=form.findChild<QDialog*>("access-form-replace-dialog");assert(dialog&&dialog->isVisible());
     auto* field=dialog->findChild<QComboBox*>("native-table-find-field");auto* query=dialog->findChild<QLineEdit*>("native-table-find-text");
     auto* replacement=dialog->findChild<QLineEdit*>("native-table-replace-with");auto* next=dialog->findChild<QPushButton*>("native-table-find-next");
-    auto* replace=dialog->findChild<QPushButton*>("native-table-replace-current");assert(field&&query&&replacement&&next&&replace&&field->currentText()=="Note"&&field->count()==2&&field->findData(-1)<0&&!dialog->findChild<QPushButton*>("native-table-replace-all"));
+    auto* replace=dialog->findChild<QPushButton*>("native-table-replace-current");assert(field&&query&&replacement&&next&&replace&&field->currentText()=="Note"&&field->count()==3&&field->findData(-1)>=0&&!dialog->findChild<QPushButton*>("native-table-replace-all"));
     query->setText("second");replacement->setText("updated");next->click();assert(root->member("CurrentRecord",{}).asNumber()==2);replace->click();QApplication::processEvents();
     assert(root->item("Note").asText()=="updated"&&!form.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DCBA");
     assert(q.exec("SELECT Note,Other FROM native_form_view_replace WHERE ID=2")&&q.next()&&q.value(0).toString()=="updated"&&q.value(1).toString()=="target"&&!q.next());q.finish();
@@ -1837,6 +1837,61 @@ End
     next->click();assert(grid->currentIndex()==grid->model()->index(1,note)&&result->text().contains("Keine"));
     dialog->reject();assert(form.close());
     assert(q.exec("SELECT Note,Other,Hidden FROM native_form_replace_scope ORDER BY ID")&&q.next()&&q.value(0).toString()=="beta"&&q.value(1).toString()=="chosen"&&q.value(2).toString()=="alpha"&&q.next()&&q.value(0).toString()=="beta"&&q.value(1).toString()=="beta"&&q.value(2).toString()=="alpha"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&q.value(2).toString()=="alpha"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_replace_scope"));
+}
+
+void testNativeFormReplaceScopeView(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_form_view_replace_scope(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Other TEXT, Hidden TEXT)"));assert(q.exec("INSERT INTO native_form_view_replace_scope VALUES(1,'alpha','alpha','alpha'),(2,'alpha','alpha','alpha'),(3,'third','another','alpha')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_form_view_replace_scope"
+DefaultView =0
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =1
+ColumnWidth =2400
+Width =3000
+Height =500
+TabIndex =0
+End
+Begin TextBox
+Name ="Other"
+ControlSource ="Other"
+ColumnOrder =2
+ColumnWidth =2400
+Top =600
+Width =3000
+Height =500
+TabIndex =1
+End
+End
+End
+)FORM";
+    AccessFormPreview form("Find form datasheet",source,{},db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto root=makePreviewFormObject(form);auto* note=form.findChild<QLineEdit*>("access-control-Note");auto* other=form.findChild<QLineEdit*>("access-control-Other");assert(note&&other&&note->isVisible()&&other->isVisible());
+    note->setFocus();QApplication::processEvents();QTest::keyClick(note,Qt::Key_H,Qt::ControlModifier);QApplication::processEvents();
+    auto* dialog=form.findChild<QDialog*>("access-form-replace-dialog");assert(dialog&&dialog->isVisible());
+    auto* field=dialog->findChild<QComboBox*>("native-table-find-field");auto* match=dialog->findChild<QComboBox*>("native-table-find-match");
+    auto* query=dialog->findChild<QLineEdit*>("native-table-find-text");auto* replacement=dialog->findChild<QLineEdit*>("native-table-replace-with");
+    auto* next=dialog->findChild<QPushButton*>("native-table-find-next");auto* replace=dialog->findChild<QPushButton*>("native-table-replace-current");
+    auto* all=dialog->findChild<QPushButton*>("native-table-replace-all");assert(field&&match&&query&&replacement&&next&&replace&&all&&field->count()==3&&field->findData(-1)>=0);
+    field->setCurrentIndex(field->findData(-1));match->setCurrentIndex(1);query->setText("alpha");replacement->setText("chosen");
+    next->click();assert(root->member("CurrentRecord",{}).asNumber()==1&&note->selectedText()=="alpha");
+    next->click();assert(root->member("CurrentRecord",{}).asNumber()==1&&other->selectedText()=="alpha");
+    replace->click();assert(root->item("Note").asText()=="alpha"&&root->item("Other").asText()=="chosen"&&!form.hasUnsavedChanges());
+    dialog->reject();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);QApplication::setActiveWindow(&form);note->setFocus();QApplication::processEvents();QTest::keyClick(note,Qt::Key_F4,Qt::ShiftModifier);
+    assert(root->member("CurrentRecord",{}).asNumber()==2&&note->selectedText()=="alpha");
+    QTest::keyClick(note,Qt::Key_H,Qt::ControlModifier);QApplication::processEvents();dialog=form.findChild<QDialog*>("access-form-replace-dialog");assert(dialog&&dialog->isVisible());
+    field=dialog->findChild<QComboBox*>("native-table-find-field");query=dialog->findChild<QLineEdit*>("native-table-find-text");
+    match=dialog->findChild<QComboBox*>("native-table-find-match");replacement=dialog->findChild<QLineEdit*>("native-table-replace-with");all=dialog->findChild<QPushButton*>("native-table-replace-all");next=dialog->findChild<QPushButton*>("native-table-find-next");
+    auto* result=dialog->findChild<QLabel*>("native-table-find-result");
+    assert(field&&query&&match&&replacement&&all&&next&&result);
+    field->setCurrentIndex(field->findData(-1));match->setCurrentIndex(1);query->setText("alpha");replacement->setText("beta");all->click();
+    assert(!form.hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==2&&root->item("Note").asText()=="beta"&&result->text().contains("3"));
+    next->click();assert(root->member("CurrentRecord",{}).asNumber()==2&&result->text().contains("Keine"));
+    dialog->reject();assert(form.close());
+    assert(q.exec("SELECT Note,Other,Hidden FROM native_form_view_replace_scope ORDER BY ID")&&q.next()&&q.value(0).toString()=="beta"&&q.value(1).toString()=="chosen"&&q.value(2).toString()=="alpha"&&q.next()&&q.value(0).toString()=="beta"&&q.value(1).toString()=="beta"&&q.value(2).toString()=="alpha"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&q.value(2).toString()=="alpha"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_view_replace_scope"));
 }
 
 void testDatasheetCheckBoxes(QSqlDatabase db) {
@@ -3063,6 +3118,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormReplaceAllGrid(db);
     testNativeFormViewReplaceAll(db);
     testNativeFormReplaceScopeGrid(db);
+    testNativeFormReplaceScopeView(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));
