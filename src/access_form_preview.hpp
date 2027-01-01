@@ -158,7 +158,8 @@ private:
     void syncFormDatasheetSelection();
     void positionFormDatasheetLookupEditor();
     void refreshExistingRecords(bool currentOnly=false);
-    void setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof={});
+    void setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof={},
+        const std::optional<ReadOnlySortAnchor>& anchor=std::nullopt);
     void applyUserFilterPolicy();
     void setDataEntryState(bool enabled);
     void setRecordsetTypeState(int mode);
@@ -218,6 +219,8 @@ private:
     bool supportsFormDatasheetFilterCommand() const;
     QString currentFormDatasheetFilterCriterion(bool exclude=false) const;
     void runFormDatasheetFilterCommand(int command);
+    QPair<bool,bool> savedFormFilterSortState() const;
+    void changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor);
     void sortCurrentFormDatasheet(bool descending);
     QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false,QStringList allowedFields={});
     void repeatFind(bool requireValidation=false);

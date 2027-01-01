@@ -6604,7 +6604,7 @@ void AccessFormPreview::applyUserFilterPolicy() {
         disabled ? "Filtern ist für dieses Formular deaktiviert." : QString{});
 }
 
-void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof) {
+void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof,const std::optional<ReadOnlySortAnchor>& anchor) {
     if(pendingNamedFilter_ && pendingNamedFilter_->fromCaller &&
        (!enabled || filter!=pendingNamedFilter_->filter))
         throw linaccess::VbaRuntimeError(3251,"Conflicting opening filter with caller-named selection");
@@ -6627,11 +6627,11 @@ void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const 
         if(afterSaveProof)afterSaveProof();
         const auto oldFilter=filter_; const bool oldEnabled=filterOn_; const auto oldIndex=currentRecordIndex_;
         const auto oldId=oldIndex>0 && oldIndex<=rowIds_.size() ? rowIds_[oldIndex-1] : QVariant{};
-        filter_=filter; filterOn_=enabled; loadRecords();
-        if (!dataSourceAvailable_) {
-            const auto number=dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146;
-            filter_=oldFilter; filterOn_=oldEnabled; loadRecords();
-            if (dataSourceAvailable_) {
+        filter_=filter; filterOn_=enabled; const bool restored=loadRecords(anchor);
+        if (!dataSourceAvailable_||!restored) {
+            const auto number=dataSourceErrorNumber_ ? dataSourceErrorNumber_ : !restored?2501:3146;
+            filter_=oldFilter; filterOn_=oldEnabled; (void)loadRecords(anchor);
+            if (dataSourceAvailable_&&!anchor) {
                 const auto index=oldIndex==0 ? 0 : !oldId.isNull() ? rowIds_.indexOf(oldId)+1 : qMin(oldIndex,recordSelector_->count()-1);
                 const QSignalBlocker blocked(recordSelector_); recordSelector_->setCurrentIndex(qMax(0,index)); currentRecordIndex_=qMax(0,index); loadRecord();
             }
@@ -9999,8 +9999,10 @@ void AccessFormPreview::keyReleaseEvent(QKeyEvent* event) {
 std::optional<AccessFormPreview::ReadOnlySortAnchor> AccessFormPreview::readOnlyQuerySortAnchor() const {
     // This reuses the already checked single-table projection grammar for
     // read-only row identity only. It must not enable writes or synthesize
-    // a key for joined, parameterized, filtered or eventful sources.
-    if(directTable_||layout_.nativeQueryUpdateOnly||linkedSubform_||recordParameters_||filterOn_||
+    // a key for joined, parameterized or eventful sources. An active
+    // filter can only narrow the same independently proved projection;
+    // verify the selected primary key in the actual filtered rows too.
+    if(directTable_||layout_.nativeQueryUpdateOnly||linkedSubform_||recordParameters_||
        layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions||!layout_.events.isEmpty()||
        layout_.timerInterval>0||dataTruncated_||!dataSourceAvailable_||!readOnlyFindDatasheet(*this)||
        currentRecordIndex_<1||currentRecordIndex_>recordRows_.size())return std::nullopt;
@@ -10110,11 +10112,11 @@ AccessFormPreview* AccessFormPreview::focusedReadOnlyDatasheetChild(QWidget* foc
 
 bool AccessFormPreview::supportsFormDatasheetFilterCommand() const {
     // Limit this menu command to clean, complete, ordinary datasheets.
-    // The full Access ApplyFilter/Filter event and combined sort pipeline
-    // remains separate from the existing typed Filter property controller.
+    // The complete Access ApplyFilter/Filter event pipeline remains
+    // separate from the existing typed Filter property controller.
     return canChangeFormDatasheetPresentation()&&layout_.allowFilters&&!linkedSubform_&&
         !layout_.nativeQueryUpdateOnly&&!layout_.dataEntry&&!recordParameters_&&!pendingNamedFilter_&&
-        !dataTruncated_&&!orderByOn_&&layout_.events.isEmpty()&&layout_.timerInterval==0&&
+        !dataTruncated_&&layout_.events.isEmpty()&&layout_.timerInterval==0&&
         (directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions&&readOnlyFindDatasheet(*this)));
 }
 
@@ -10150,15 +10152,77 @@ QString AccessFormPreview::currentFormDatasheetFilterCriterion(bool exclude) con
     return {};
 }
 
+QPair<bool,bool> AccessFormPreview::savedFormFilterSortState() const {
+    const auto previous=property("la_form_removed_filter_sort").toMap();
+    if(previous.contains("filter_on")&&previous.contains("order_on")&&
+       previous.value("filter").toString()==filter_&&previous.value("order").toString()==orderBy_)
+        return {previous.value("filter_on").toBool(),previous.value("order_on").toBool()};
+    return {!filter_.trimmed().isEmpty(),!orderBy_.trimmed().isEmpty()};
+}
+
+void AccessFormPreview::changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor) {
+    using linaccess::VbaRuntimeError;
+    if(!supportsFormDatasheetFilterCommand()||changingFilter_||changingOrder_||
+       (filterEnabled&&filter_.trimmed().isEmpty())||(sortEnabled&&orderBy_.trimmed().isEmpty()))
+        throw VbaRuntimeError(2046,"Filter/sort overlay unavailable");
+    if(sortEnabled)(void)linaccess::accessOrderByClause(orderBy_,dataColumns_,directTable_?
+        linaccess::accessDirectOrderQualifier(db_,layout_.recordSource.trimmed(),dataColumns_):QString{});
+    const auto previousFilter=filterOn_,previousOrder=orderByOn_;
+    if(previousFilter==filterEnabled&&previousOrder==sortEnabled)return;
+    const auto previousIndex=currentRecordIndex_;
+    const auto previousId=previousIndex>0&&previousIndex<=rowIds_.size()?rowIds_[previousIndex-1]:QVariant{};
+    const auto previousAnchor=directTable_?std::optional<ReadOnlySortAnchor>{}:readOnlyQuerySortAnchor();
+    const auto anchor=preserveAnchor?previousAnchor:std::optional<ReadOnlySortAnchor>{};
+    QScopedValueRollback<bool> changingFilter(changingFilter_,true),changingOrder(changingOrder_,true);
+    if(!saveRecord())throw VbaRuntimeError(2501,"Filter/sort change cancelled");
+    // The two user overlays form one read of the same original source.
+    // No intermediate query, save or Current event is used to clear one.
+    filterOn_=filterEnabled;orderByOn_=sortEnabled;
+    const bool restored=loadRecords(anchor);
+    if(!dataSourceAvailable_||!restored) {
+        const auto error=dataSourceErrorNumber_?dataSourceErrorNumber_:!restored?2501:3146;
+        filterOn_=previousFilter;orderByOn_=previousOrder;(void)loadRecords(previousAnchor);
+        if(dataSourceAvailable_&&!previousAnchor) {
+            const int index=previousIndex==0?0:!previousId.isNull()?rowIds_.indexOf(previousId)+1:qMin(previousIndex,recordSelector_->count()-1);
+            const QSignalBlocker blocked(recordSelector_);recordSelector_->setCurrentIndex(qMax(0,index));currentRecordIndex_=qMax(0,index);loadRecord();
+        }
+        throw VbaRuntimeError(error,"Filter/sort execution failed");
+    }
+    const QSignalBlocker textBlocked(filterEditor_),toggleBlocked(filterToggle_);
+    filterEditor_->setText(filter_);filterToggle_->setChecked(filterOn_);
+    if(opened_&&initialCurrentDispatched_)(void)formEvent("OnCurrent","Form_Current");
+}
+
 void AccessFormPreview::runFormDatasheetFilterCommand(int command) {
     if(!supportsFormDatasheetFilterCommand())throw linaccess::VbaRuntimeError(2046,"Selection filter unavailable");
+    const QPointer<QTableView> grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+    const auto selected=model?model->columnNames().value(grid->currentIndex().column()):QString{};
     if(command==208||command==277) {
         const auto criteria=currentFormDatasheetFilterCriterion(command==277);
         if(criteria.isEmpty())throw linaccess::VbaRuntimeError(2046,"Choose a supported complete bound field to filter");
-        setFilterState(criteria,true);
-    } else if(command==93&&!filterOn_&&!filter_.trimmed().isEmpty())setFilterState(filter_,true);
-    else if(command==144&&filterOn_)setFilterState(filter_,false);
-    else throw linaccess::VbaRuntimeError(2046,"Filter command unavailable");
+        // Equality keeps the selected source row; exclusion intentionally
+        // removes it. Reapplying an old filter need not include today's row.
+        const auto anchor=command==208&&!directTable_?readOnlyQuerySortAnchor():std::optional<ReadOnlySortAnchor>{};
+        setFilterState(criteria,true,{},anchor);
+        setProperty("la_form_removed_filter_sort",QVariant{});
+    } else if(command==93&&!filterOn_&&!orderByOn_) {
+        const auto [filterEnabled,sortEnabled]=savedFormFilterSortState();
+        if(!filterEnabled&&!sortEnabled)throw linaccess::VbaRuntimeError(2046,"No saved filter/sort criteria");
+        changeFormDatasheetFilterSort(filterEnabled,sortEnabled,!filterEnabled);
+    } else if(command==144&&(filterOn_||orderByOn_)) {
+        const QVariantMap previous{{"filter",filter_},{"order",orderBy_},{"filter_on",filterOn_},{"order_on",orderByOn_}};
+        changeFormDatasheetFilterSort(false,false,true);
+        setProperty("la_form_removed_filter_sort",previous);
+    } else throw linaccess::VbaRuntimeError(2046,"Filter command unavailable");
+    if(!closed_&&!openCancelled_&&grid&&currentRecordIndex_>=1&&!selected.isEmpty())
+        if(auto* live=dynamic_cast<FormDatasheetModel*>(grid->model())) {
+            const int column=live->columnNames().indexOf(selected);
+            if(column>=0&&!grid->isColumnHidden(column)) {
+                const auto cell=live->index(currentRecordIndex_-1,column);
+                if(cell.isValid()){grid->setCurrentIndex(cell);grid->scrollTo(cell);}
+            }
+        }
 }
 
 bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
@@ -10195,8 +10259,12 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
     }
     if(command==163||command==164)return !currentFormDatasheetSortField().isEmpty();
     if(command==208||command==277)return !currentFormDatasheetFilterCriterion(command==277).isEmpty();
-    if(command==93||command==144)return supportsFormDatasheetFilterCommand()&&
-        (command==93?!filterOn_&&!filter_.trimmed().isEmpty():filterOn_);
+    if(command==93||command==144) {
+        if(!supportsFormDatasheetFilterCommand())return false;
+        if(command==144)return filterOn_||orderByOn_;
+        const auto [filterEnabled,sortEnabled]=savedFormFilterSortState();
+        return !filterOn_&&!orderByOn_&&(filterEnabled||sortEnabled);
+    }
     if(command==30) {
         if(dataTruncated_||(!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)))return false;
         for(int column=0;column<dataColumns_.size();++column)

@@ -2365,7 +2365,16 @@ public:
     bool isNativeType(std::string_view type) const override { return type==(report_ ? "access.report" : "access.form"); }
     void applyNativeFilter(const QString& criteria,bool clear,const QString& named={}) {
         auto& preview=checked();if(report_ && (clear || preview.property("la_bound_event_name").toString().compare("report_open",Qt::CaseInsensitive)!=0)) throw linaccess::VbaRuntimeError(2046,"Report filters require the actual Open event");
-        if(named.trimmed().isEmpty()){preview.setFilterState(clear ? preview.filter_ : criteria,!clear);(void)checked();return;}
+        if(named.trimmed().isEmpty()){
+            // A proven physical form knows its exact field domains before
+            // the normal save/validation boundary. Avoid an untyped SELECT *
+            // preflight that would reject an otherwise valid Decimal test.
+            if(!report_&&preview.directTable_&&!preview.layout_.nativeQueryUpdateOnly&&!preview.linkedSubform_&&preview.dataSourceAvailable_)
+                (void)linaccess::accessPhysicalTableWhereClause(preview.db_,preview.physicalFormTable_,preview.dataColumns_,preview.dataTypes_,criteria);
+            else (void)linaccess::accessWhereClause(criteria);
+            preview.setFilterState(clear ? preview.filter_ : criteria,!clear);(void)checked();return;
+        }
+        (void)linaccess::accessWhereClause(criteria);
         if(clear||preview.linkedSubform_||(!report_&&!preview.dataSourceAvailable_))
             throw linaccess::VbaRuntimeError(3251,"Named filters require a complete physical document source");
         if(report_ && (preview.opened_ || !preview.property("la_bound_event_active").toBool()))
@@ -4010,7 +4019,7 @@ linaccess::VbaValue nativeProjectApplyFilter(QSqlDatabase database,QWidget* owne
     if(caller && caller->property("la_bound_event_name").toString().endsWith("_Open",Qt::CaseInsensitive)) selected=caller;
     if(!selected) for(const auto& document:nativeLoadedProjectDocuments(database,owner)) if(document && document==activePreviewDocument()) selected=document;
     if(!selected && caller && !AccessFormPreview::databaseWindowActive()) selected=caller;
-    if(selected) {(void)linaccess::accessWhereClause(criteria);auto form=std::dynamic_pointer_cast<PreviewFormObject>(makePreviewFormObject(*selected));if(!form) throw VbaRuntimeError(2450,"Native filter document is unavailable");form->applyNativeFilter(criteria,clear,named);guard();return VbaValue::empty();}
+    if(selected) {auto form=std::dynamic_pointer_cast<PreviewFormObject>(makePreviewFormObject(*selected));if(!form) throw VbaRuntimeError(2450,"Native filter document is unavailable");form->applyNativeFilter(criteria,clear,named);guard();return VbaValue::empty();}
     QWidget* project=nullptr;for(auto* widget=owner;widget;widget=widget->parentWidget()) if(qobject_cast<QMainWindow*>(widget)) {project=widget;break;}
     QVariantMap result;
     const bool invoked=project && (named.trimmed().isEmpty()

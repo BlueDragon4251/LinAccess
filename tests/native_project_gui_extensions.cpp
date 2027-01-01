@@ -303,6 +303,9 @@ End
     AccessFormPreview preview("Typed selection form",source,{},db,&window);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
     auto root=makePreviewFormObject(preview);auto formCommands=makePreviewApplicationObject(preview)->member("DoCmd",{}).object;
     auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->rowCount()==3);
+    formCommands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[precise] = CDec('9007199254740993.0001')")});
+    assert(grid->model()->rowCount()==1&&root->item("id").asNumber()==1);
+    formCommands->member("ShowAllRecords",{});assert(grid->model()->rowCount()==3);
     grid->setCurrentIndex(grid->model()->index(0,1));grid->setFocus();QApplication::processEvents();assert(preview.canRunFormDatasheetEditCommand(208));
     formCommands->member("RunCommand",{VbaValue::integer(208)});assert(grid->model()->rowCount()==1&&root->item("id").asNumber()==1);
     formCommands->member("RunCommand",{VbaValue::integer(144)});

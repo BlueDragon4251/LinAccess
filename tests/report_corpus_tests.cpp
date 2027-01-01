@@ -3719,6 +3719,22 @@ void verifyOriginalEmbeddedJournalFocus(QSqlDatabase db,const QDir& directory,co
     commands->member("RunCommand",{VbaValue::integer(164)});QApplication::processEvents();
     assert(childRoot->item("ID").asNumber()==anchor&&childRoot->member("OrderByOn",{}).truthy()&&grid->currentIndex().column()==1&&
         parentRoot->member("OrderBy",{}).asText()==parentOrder&&parentRoot->member("Tag",{}).asText()==parentTag);
+    // Filtering the already sorted original field and sorting that
+    // filtered sheet keep the actual selected physical key. Removing both
+    // overlays restores the complete journal; reapply restores the pair.
+    commands->member("RunCommand",{VbaValue::integer(208)});QApplication::processEvents();
+    assert(childRoot->member("FilterOn",{}).truthy()&&childRoot->member("OrderByOn",{}).truthy()&&grid->model()->rowCount()==nullCount&&childRoot->item("ID").asNumber()==anchor&&grid->currentIndex().column()==1);
+    grid->setFocus();QApplication::processEvents();
+    commands->member("RunCommand",{VbaValue::integer(163)});QApplication::processEvents();
+    assert(childRoot->item("ID").asNumber()==anchor&&childRoot->member("FilterOn",{}).truthy()&&childRoot->member("OrderByOn",{}).truthy()&&grid->model()->rowCount()==nullCount);
+    commands->member("RunCommand",{VbaValue::integer(144)});QApplication::processEvents();
+    assert(!childRoot->member("FilterOn",{}).truthy()&&!childRoot->member("OrderByOn",{}).truthy()&&grid->model()->rowCount()==59960&&childRoot->item("ID").asNumber()==anchor);
+    commands->member("RunCommand",{VbaValue::integer(93)});QApplication::processEvents();
+    assert(childRoot->member("FilterOn",{}).truthy()&&childRoot->member("OrderByOn",{}).truthy()&&grid->model()->rowCount()==nullCount);
+    commands->member("RunCommand",{VbaValue::integer(144)});QApplication::processEvents();assert(grid->model()->rowCount()==59960&&!childRoot->member("FilterOn",{}).truthy()&&!childRoot->member("OrderByOn",{}).truthy());
+    childRoot->assign("Filter",VbaValue::string(""));grid->setCurrentIndex(grid->model()->index(29999,1));grid->setFocus();QApplication::processEvents();
+    assert(childRoot->item("ID").asNumber()==anchor);commands->member("RunCommand",{VbaValue::integer(164)});QApplication::processEvents();
+    assert(childRoot->item("ID").asNumber()==anchor&&childRoot->member("OrderByOn",{}).truthy()&&parentRoot->member("OrderBy",{}).asText()==parentOrder&&parentRoot->member("Tag",{}).asText()==parentTag&&!parent.hasUnsavedChanges()&&!child->hasUnsavedChanges());
     // Find an actual unique, literal original journal label. No protected
     // contents are printed; compare with the independent physical ID.
     QSqlQuery check(db);

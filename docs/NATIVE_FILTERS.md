@@ -207,8 +207,8 @@ The Access 2003 [RunCommand reference](https://learn.microsoft.com/en-us/previou
 [Filter event reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211380(v=office.11))
 and [FilterOn reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195884(v=office.11))
 describe the commands and filter criteria. Partial text/range selection,
-a simultaneous form sort, editable-query projections and the complete
-event/persistence oracle remain open.
+editable-query projections and the complete event/persistence oracle
+remain open.
 
 Whole-field selection and excluding selection now share the checked typed
 predicate construction used by physical table and read-only query views
@@ -216,3 +216,21 @@ predicate construction used by physical table and read-only query views
 original journal tests verify both the Null and exact Currency exclusion
 counts without touching the parent or physical rows. Date, Boolean, Decimal,
 legacy Currency and finite roundtrip numeric representations remain typed.
+
+## Combined clean form filter and sort
+
+Selection filters can now be applied while a supported direct or read-only
+form datasheet is sorted. Sorted read-only results re-prove the selected
+single physical key even when already filtered. Equality retains the
+selected physical row, and exclusion may remove it. Remove Filter/Sort
+clears both active flags in one controlled reload; Apply Filter/Sort
+restores the previously active pair of retained criteria. Reapply can
+exclude the then-current row. Failed reloads restore the prior overlay and
+known selected identity. The actual original journal and native authored
+form exercises compare the complete result and selected key.
+
+Direct physical-form DoCmd.ApplyFilter now validates the predicate with
+the actual proven typed fields before the existing save boundary. An
+untyped preflight no longer rejects otherwise valid Decimal criteria in
+that specific context. Other named/query/report contexts and the full
+Access event/reference sequence are not expanded by this change.

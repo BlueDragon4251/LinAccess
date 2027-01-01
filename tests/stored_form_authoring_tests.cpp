@@ -2770,6 +2770,21 @@ End Sub
         assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&desc->isEnabled());
         desc->trigger();QApplication::processEvents();gridModel=grid->model();
         assert(gridModel->data(gridModel->index(0,1)).toString()=="second"&&root->item("ID").asNumber()==2&&root->member("CurrentRecord",{}).asNumber()==1);
+        // Combine the actual active sort with selection filtering, clear
+        // both overlays in one reload, then reapply the same saved pair.
+        QApplication::setActiveWindow(form);grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,1));QApplication::processEvents();
+        const auto sortedMenu=[&]{assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+        auto* selection=records->findChild<QAction*>("native-filter-selection");auto* removeBoth=records->findChild<QAction*>("native-filter-remove");auto* applyBoth=records->findChild<QAction*>("native-filter-apply");assert(selection&&removeBoth&&applyBoth);
+        sortedMenu();assert(selection->isEnabled());selection->trigger();QApplication::processEvents();
+        assert(root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&grid->model()->rowCount()==2&&root->item("ID").asNumber()==2);
+        sortedMenu();assert(removeBoth->isEnabled());removeBoth->trigger();QApplication::processEvents();
+        assert(!root->member("FilterOn",{}).truthy()&&!root->member("OrderByOn",{}).truthy()&&grid->model()->rowCount()==3&&root->item("ID").asNumber()==2);
+        sortedMenu();assert(applyBoth->isEnabled());applyBoth->trigger();QApplication::processEvents();
+        assert(root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&grid->model()->rowCount()==2&&root->item("ID").asNumber()==2);
+        sortedMenu();removeBoth->trigger();assert(!root->member("FilterOn",{}).truthy()&&!root->member("OrderByOn",{}).truthy()&&grid->model()->rowCount()==3);
+        root->assign("Filter",VbaValue::string(""));grid->setCurrentIndex(grid->model()->index(1,1));grid->setFocus();QApplication::processEvents();
+        sortedMenu();assert(desc->isEnabled());desc->trigger();QApplication::processEvents();gridModel=grid->model();
+        assert(root->item("ID").asNumber()==2&&root->member("OrderByOn",{}).truthy()&&gridModel->data(gridModel->index(0,1)).toString()=="second");
         QApplication::setActiveWindow(form);grid->setFocus();QApplication::processEvents();
         grid->setCurrentIndex(gridModel->index(0,1));QApplication::processEvents();
         commands->member("RunCommand",{VbaValue::integer(163)});gridModel=grid->model();
