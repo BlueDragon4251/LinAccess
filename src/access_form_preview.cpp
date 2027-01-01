@@ -9992,24 +9992,70 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
         };
         const auto selecting=watched->property("la_form_header_selection_drag").toMap();
         if(!selecting.isEmpty()) {
-            const auto stop=[&]{watched->setProperty("la_form_header_selection_drag",QVariant{});};
+            auto* guide=header->viewport()->findChild<QRubberBand*>("access-form-column-move-guide",Qt::FindDirectChildrenOnly);
+            const auto stop=[&]{watched->setProperty("la_form_header_selection_drag",QVariant{});if(guide)guide->hide();};
+            const auto stable=[&] {
+                return canSelectColumns()&&currentRecordIndex_==selecting.value("record").toInt()&&
+                    header->offset()==selecting.value("offset").toInt()&&
+                    grid->property("la_form_header_serial").toULongLong()==selecting.value("serial").toULongLong()&&
+                    grid->property("la_form_column_anchor").isValid()&&
+                    grid->property("la_form_column_anchor").toInt()==selecting.value("anchor").toInt();
+            };
+            const auto block=selecting.value("blockMove").toBool();
+            const auto blockStart=qMin(selecting.value("anchor").toInt(),selecting.value("tail").toInt());
+            const auto blockEnd=qMax(selecting.value("anchor").toInt(),selecting.value("tail").toInt());
+            const auto dropBoundary=[&](const QPoint& point) {
+                // Commit only a fully visible, canonical header order.
+                if(!stable()||!header->sectionsMovable()||!header->viewport()->rect().contains(point)||
+                    grid->property("la_form_column_tail").toInt()!=selecting.value("tail").toInt()||
+                    model->columnNames()!=selecting.value("names").toStringList()||blockStart<0||blockEnd>=header->count())return -1;
+                for(int i=0;i<header->count();++i)if(header->logicalIndex(i)!=i||grid->isColumnHidden(i))return -1;
+                const int logical=header->logicalIndexAt(point);if(logical<0)return -1;
+                const int boundary=logical+(point.x()>=header->sectionViewportPosition(logical)+header->sectionSize(logical)/2?1:0);
+                return boundary>=blockStart&&boundary<=blockEnd+1?-1:boundary;
+            };
             if(event->type()==QEvent::Hide||event->type()==QEvent::UngrabMouse||event->type()==QEvent::Leave||
                 event->type()==QEvent::MouseButtonPress||event->type()==QEvent::MouseButtonDblClick)stop();
             else if(event->type()==QEvent::MouseButtonRelease) {
                 const auto* mouse=static_cast<QMouseEvent*>(event);
-                if(mouse->button()==Qt::LeftButton){stop();event->accept();return true;}
+                if(mouse->button()==Qt::LeftButton) {
+                    const int boundary=block&&selecting.value("moved").toBool()?dropBoundary(mouse->position().toPoint()):-1;
+                    stop();
+                    if(boundary>=0)try {
+                        auto candidate=layout_;auto names=model->columnNames();
+                        const auto selected=names.value(grid->currentIndex().column());
+                        const auto count=blockEnd-blockStart+1;const auto moving=names.mid(blockStart,count);
+                        for(int i=0;i<count;++i)names.removeAt(blockStart);
+                        const int insertion=boundary>blockEnd?boundary-count:boundary;
+                        if(insertion<0||insertion>names.size())throw linaccess::VbaRuntimeError(3251,"Invalid column block insertion");
+                        for(int i=0;i<moving.size();++i)names.insert(insertion+i,moving[i]);
+                        for(int i=0;i<names.size();++i) {
+                            auto field=std::find_if(candidate.controls.begin(),candidate.controls.end(),[&](const auto& entry){return entry.name==names[i];});
+                            if(field==candidate.controls.end())throw linaccess::VbaRuntimeError(3251,"Datasheet order evidence changed");
+                            field->datasheetColumnOrder=i+1;
+                        }
+                        commitFormDatasheetColumns(std::move(candidate),selected);
+                    }catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText("Spaltenansicht nicht geändert ("+QString::number(error.number)+").");}
+                    event->accept();return true;
+                }
             } else if(event->type()==QEvent::MouseMove) {
                 const auto* mouse=static_cast<QMouseEvent*>(event);
-                if(!canSelectColumns()||!mouse->buttons().testFlag(Qt::LeftButton)||
-                   currentRecordIndex_!=selecting.value("record").toInt()||header->offset()!=selecting.value("offset").toInt()||
-                   grid->property("la_form_header_serial").toULongLong()!=selecting.value("serial").toULongLong()||
-                   !grid->property("la_form_column_anchor").isValid()||
-                   grid->property("la_form_column_anchor").toInt()!=selecting.value("anchor").toInt())stop();
-                else if(!selecting.value("blockMove").toBool()) {
+                if(!stable()||!mouse->buttons().testFlag(Qt::LeftButton))stop();
+                else if(!block) {
                     const int end=rankOf(header->logicalIndexAt(mouse->position().toPoint()));
                     if(end>=0&&qint64(qAbs(end-selecting.value("anchor").toInt())+1)*recordRows_.size()<=1000000) {
                         grid->setProperty("la_form_column_tail",end);syncFormDatasheetSelection();
                     }
+                } else {
+                    auto gesture=selecting;
+                    if((mouse->position().toPoint()-selecting.value("origin").toPoint()).manhattanLength()>=QApplication::startDragDistance())gesture.insert("moved",true);
+                    watched->setProperty("la_form_header_selection_drag",gesture);
+                    const int boundary=gesture.value("moved").toBool()?dropBoundary(mouse->position().toPoint()):-1;
+                    if(boundary>=0) {
+                        if(!guide){guide=new QRubberBand(QRubberBand::Line,header->viewport());guide->setObjectName("access-form-column-move-guide");guide->setAttribute(Qt::WA_TransparentForMouseEvents);}
+                        const int x=boundary==header->count()?header->sectionViewportPosition(boundary-1)+header->sectionSize(boundary-1):header->sectionViewportPosition(boundary);
+                        guide->setGeometry(qBound(0,x,qMax(0,header->viewport()->width()-2)),0,2,header->viewport()->height());guide->show();guide->raise();
+                    } else if(guide)guide->hide();
                 }
                 event->accept();return true;
             }
@@ -10033,9 +10079,9 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                 const auto oldAnchor=grid->property("la_form_column_anchor");const int tail=grid->property("la_form_column_tail").toInt();
                 const bool already=oldAnchor.isValid()&&rank>=qMin(oldAnchor.toInt(),tail)&&rank<=qMax(oldAnchor.toInt(),tail);
                 if(already&&oldAnchor.toInt()!=tail) {
-                    // Moving a multi-column block is not yet a proved
-                    // layout operation. Never reorder just one member.
-                    watched->setProperty("la_form_header_selection_drag",QVariantMap{{"anchor",oldAnchor},{"record",currentRecordIndex_},{"offset",header->offset()},{"serial",serial},{"blockMove",true}});
+                    // The second drag moves the contiguous selected block
+                    // as a single checked presentation operation, not a row write.
+                    watched->setProperty("la_form_header_selection_drag",QVariantMap{{"anchor",oldAnchor},{"tail",tail},{"record",currentRecordIndex_},{"offset",header->offset()},{"serial",serial},{"blockMove",true},{"names",names},{"origin",pick},{"moved",false}});
                     event->accept();return true;
                 }
                 if(!already) {

@@ -1854,6 +1854,79 @@ End
 }
 
 
+void testNativeMultiColumnHeaderMove() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-multi-column-header-move");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE HeaderRows(ID INTEGER PRIMARY KEY AUTOINCREMENT,A TEXT,B TEXT,C TEXT,D TEXT)"));
+    assert(q.exec("INSERT INTO HeaderRows(A,B,C,D) VALUES('a1','b1','c1','d1'),('a2','b2','c2','d2')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="HeaderRows"
+Begin Section
+Begin TextBox
+Name ="A"
+ControlSource ="A"
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="B"
+ControlSource ="B"
+ColumnOrder =2
+ColumnWidth =1050
+End
+Begin TextBox
+Name ="C"
+ControlSource ="C"
+ColumnOrder =3
+ColumnWidth =1200
+End
+Begin TextBox
+Name ="D"
+ControlSource ="D"
+ColumnOrder =4
+ColumnWidth =1350
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Move selected columns",source,{},db);preview.resize(900,600);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->columnCount()==4);
+    auto* header=grid->horizontalHeader();auto* surface=header->viewport();
+    const auto names=[&] {QStringList result;for(int n=0;n<grid->model()->columnCount();++n)result.append(grid->model()->headerData(n,Qt::Horizontal,Qt::UserRole).toString());return result;};
+    const auto point=[&](int n,int fraction){return QPoint(header->sectionViewportPosition(n)+header->sectionSize(n)*fraction/4,surface->height()/2);};
+    const auto press=[&](int n){QTest::mousePress(surface,Qt::LeftButton,Qt::NoModifier,point(n,2));};
+    const auto move=[&](const QPoint& where){QMouseEvent e(QEvent::MouseMove,QPointF(where),QPointF(surface->mapToGlobal(where)),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(surface,&e);};
+    const auto release=[&](const QPoint& where){QTest::mouseRelease(surface,Qt::LeftButton,Qt::NoModifier,where);QApplication::processEvents();};
+    const QStringList initial{"A","B","C","D"};assert(names()==initial&&header->sectionsMovable());
+    const auto original=[&]{assert(q.exec("SELECT A,B,C,D FROM HeaderRows ORDER BY ID"));for(int i=1;i<=2;++i){assert(q.next());for(int c=0;c<4;++c)assert(q.value(c).toString()==QString(QChar('a'+c))+QString::number(i));}assert(!q.next());q.finish();};
+    grid->setCurrentIndex(grid->model()->index(1,0));grid->setFocus();QApplication::processEvents();
+    press(1);move(point(2,2));release(point(2,2));
+    assert(root->member("SelLeft",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==2);
+    press(2);move(point(1,2));release(point(1,2));assert(names()==initial&&root->member("SelWidth",{}).asNumber()==2); // drop inside selected block
+    press(2);move(point(3,3));assert(names()==initial);
+    auto* guide=surface->findChild<QWidget*>("access-form-column-move-guide");assert(guide&&guide->isVisible());
+    release(point(3,3));assert(!guide->isVisible());
+    const QStringList moved{"A","D","B","C"};
+    assert(names()==moved&&root->member("CurrentRecord",{}).asNumber()==2&&!preview.hasUnsavedChanges());
+    assert(grid->columnWidth(0)==60&&grid->columnWidth(1)==90&&grid->columnWidth(2)==70&&grid->columnWidth(3)==80);
+    for(int i=0;i<moved.size();++i)assert(root->objectMember(moved[i].toStdString(),{}).object->member("ColumnOrder",{}).asNumber()==i+1);
+    original();
+    // Select the relocated block and drag it to the left half of D.
+    QTest::keyClick(grid,Qt::Key_Escape);
+    press(2);move(point(3,2));release(point(3,2));assert(root->member("SelWidth",{}).asNumber()==2);
+    press(2);move(point(1,1));release(point(1,1));
+    assert(names()==initial&&root->member("CurrentRecord",{}).asNumber()==2&&!preview.hasUnsavedChanges());
+    const auto d=root->objectMember("D",{}).object;d->assign("ColumnHidden",VbaValue::logical(true));QApplication::processEvents();
+    assert((names()==QStringList{"A","B","C"})&&!header->sectionsMovable());
+    press(1);move(point(2,2));release(point(2,2));assert(root->member("SelWidth",{}).asNumber()==2);
+    press(1);move(point(0,1));release(point(0,1));
+    assert((names()==QStringList{"A","B","C"})&&root->member("CurrentRecord",{}).asNumber()==2&&!preview.hasUnsavedChanges());
+    d->assign("ColumnHidden",VbaValue::logical(false));QApplication::processEvents();
+    assert(names()==initial&&header->sectionsMovable());
+    original();assert(preview.close());
+}
+
 void testNativeTypedFormRangeClipboard() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-typed-form-range-clipboard");db.setDatabaseName(":memory:");assert(db.open());
@@ -3221,6 +3294,7 @@ void testFormObjects() {
     testNativeDeletableFormDatasheet();
     testNativeMultipleDeleteFormDatasheet();
     testNativeTypedFormRangeClipboard();
+    testNativeMultiColumnHeaderMove();
     testNativeDateFormDatasheet();
     testNativePartialQueryDatasheet();
     testNativeNumericFormDatasheet();

@@ -351,12 +351,16 @@ resize-grip click or double-click remains separate. Dragging from an
 unselected header now extends or shrinks the contiguous visible column
 selection, without changing column order, including a return to the
 starting column. A subsequent drag of an already selected single column
-uses the existing checked reordering path. Moving a selected multi-column
-block is not yet supported; it must not reorder only one member. The
-editable and snapshot tests verify real header selection and clipboard
-values, and the editable test verifies selection during dragging, exact
-typed range copy, unchanged width/order, and the multi-column move
-refusal. The original Access 2003 help distinguishes selection and moving
+uses the existing checked reordering path. A subsequent drag of a selected
+contiguous multi-column block moves the whole block in its original order,
+using a visible insertion guide and one checked presentation commit on
+release. A drop into the existing block changes nothing. Hidden columns
+or an unproved visible header order refuse movement instead of inferring
+their position. The editable and snapshot tests verify real header
+selection and clipboard values; four-field native tests additionally
+verify movement in both directions, guide visibility, exact column order
+and widths, unchanged record and physical data, and refusal with a hidden
+column. The original Access 2003 help distinguishes selection and moving
 a previously selected column: [Move a column (MDB)](https://documentation.help/MS-Office-Access-2003/achowMoveFieldsInTablesDesignViewS.htm).
 In both the complete read-only navigation lane and the bounded ordinary
 editable direct-table lane, F8 also opens the Extend state (EXT indicator),
