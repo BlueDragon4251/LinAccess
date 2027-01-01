@@ -8720,7 +8720,8 @@ void AccessFormPreview::openFindDialog(bool menuTarget,QLineEdit* normalEditor) 
     if(layout_.kind!=linaccess::AccessDocumentKind::Form || (!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)) || !dataSourceAvailable_ || dataTruncated_)
         throw VbaRuntimeError(3251,"Die Suche ist für diese Datenquelle nicht verfügbar.");
     const QPointer<QLineEdit> requestedEditor=normalEditor;
-    if(normalEditor&&(activePreviewDocument()!=this||normalFormRecordColumn(normalEditor)<0))
+    const auto requestedContext=normalEditor?normalFormSearchContext(normalEditor):QVariantMap{};
+    if(normalEditor&&(activePreviewDocument()!=this||requestedContext.isEmpty()))
         throw VbaRuntimeError(2046,"The selected form field is no longer available");
     const auto requestedText=requestedEditor?requestedEditor->selectedText():QString{};
     QString activeSelectedText,activeSelectedControl;
@@ -8745,7 +8746,7 @@ void AccessFormPreview::openFindDialog(bool menuTarget,QLineEdit* normalEditor) 
         }
     }
     if(!commitControls() || closed_ || openCancelled_) return;
-    if(normalEditor&&(!requestedEditor||activePreviewDocument()!=this||normalFormRecordColumn(requestedEditor)<0))return;
+    if(normalEditor&&(!requestedEditor||activePreviewDocument()!=this||normalFormSearchContext(requestedEditor)!=requestedContext))return;
     if(findDialog_ && findDialog_->isVisible()) { findDialog_->raise(); findDialog_->activateWindow(); return; }
     QStringList searchFields; QMap<QString,QString> typedHints;
     for(int col=0;col<dataColumns_.size();++col) {
@@ -8867,12 +8868,13 @@ void AccessFormPreview::openReplaceDialog(QLineEdit* normalEditor) {
            !layout_.allowEdits||currentRecordIndex_<1||recordSelected_||!subforms_.isEmpty()||linkedSubform_)
             throw VbaRuntimeError(2046,"Ersetzen erfordert ein bearbeitbares gebundenes Formular.");
         QPointer<AccessFormPreview> self(this);
-        if(normalEditor&&(activePreviewDocument()!=this||normalFormRecordColumn(normalEditor)<0))
+        const auto requestedContext=normalEditor?normalFormSearchContext(normalEditor):QVariantMap{};
+        if(normalEditor&&(activePreviewDocument()!=this||requestedContext.isEmpty()))
             throw VbaRuntimeError(2046,"The selected form field is no longer available");
         QPointer<QLineEdit> focus=normalEditor?normalEditor:qobject_cast<QLineEdit*>(QApplication::focusWidget());
         const auto initialText=focus&&focus->echoMode()==QLineEdit::Normal?focus->selectedText():QString{};
         if(!commitControls()||closed_||openCancelled_)return;
-        if(normalEditor&&(!focus||activePreviewDocument()!=this||normalFormRecordColumn(focus)<0))return;
+        if(normalEditor&&(!focus||activePreviewDocument()!=this||normalFormSearchContext(focus)!=requestedContext))return;
         if(auto* existing=findChild<QDialog*>("access-form-replace-dialog",Qt::FindDirectChildrenOnly);existing&&existing->isVisible()) {
             if(existing->property("la_replace_view")=="form"){existing->raise();existing->activateWindow();return;}
             existing->reject();
@@ -10394,23 +10396,16 @@ QLineEdit* AccessFormPreview::clipboardTextEditor(QWidget* candidate) const {
     return nullptr;
 }
 
-int AccessFormPreview::normalFormRecordColumn(QLineEdit* editor) const {
-    // Ordinary direct physical single Form View only. The eventful and
-    // editable-query paths need their own Access reference sequence.
+int AccessFormPreview::normalFormSearchColumn(QLineEdit* editor) const {
+    // The existing Find/Replace controller supports direct, single-record
+    // Form View and already dispatches normal control validation events.
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||openingFormView_!=0||
        property("la_form_datasheet_active").toBool()||!directTable_||!dataSourceAvailable_||
        !subforms_.isEmpty()||linkedSubform_||layout_.nativeQueryUpdateOnly||layout_.dataEntry||recordParameters_||pendingNamedFilter_||
-       dataTruncated_||!linaccess::nativeFormRangeEventFree(layout_,true)||layout_.timerInterval>0||closed_||closing_||openCancelled_||loading_||navigating_||
+       dataTruncated_||layout_.timerInterval>0||closed_||closing_||openCancelled_||loading_||navigating_||
        recordCommandRunning_||formRecordsetEditor_||saving_||recordSelected_||!editor||clipboardTextEditor(editor)!=editor||!editor->isEnabled()||
        editor->echoMode()!=QLineEdit::Normal||!editor->inputMask().isEmpty()||
        (QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this))return -1;
-    // Native authored forms include ordinary unbound New/Save buttons.
-    // Their Click is not invoked by a focused field's filter command.
-    // Other button callbacks, including focus changes, remain excluded.
-    for(const auto& c:layout_.controls)if(c.type=="CommandButton"&&c.controlSource.trimmed().isEmpty())
-        for(const auto* binding:{&c.onChange,&c.onUndo,&c.onDirty,&c.onGotFocus,&c.onLostFocus,&c.onExit,&c.onEnter,
-            &c.onNotInList,&c.afterUpdate,&c.beforeUpdate,&c.onDblClick,&c.onKeyDown,&c.onKeyPress,&c.onKeyUp,&c.onMouseDown,&c.onMouseUp,&c.onMouseMove})
-            if(!binding->trimmed().isEmpty())return -1;
     for(const auto& control:layout_.controls)if(control.type=="TextBox"&&controls_.value(control.name.toCaseFolded()).data()==editor) {
         const int col=columnIndex(control.controlSource,dataColumns_);
         if(col<0||std::count_if(dataColumns_.cbegin(),dataColumns_.cend(),[&](const auto& other){return other.compare(dataColumns_[col],Qt::CaseInsensitive)==0;})!=1)return -1;
@@ -10419,6 +10414,26 @@ int AccessFormPreview::normalFormRecordColumn(QLineEdit* editor) const {
         return col;
     }
     return -1;
+}
+
+QVariantMap AccessFormPreview::normalFormSearchContext(QLineEdit* editor) const {
+    const int column=normalFormSearchColumn(editor);if(column<0)return {};
+    const auto rowId=currentRecordIndex_>=1&&currentRecordIndex_<=rowIds_.size()?rowIds_[currentRecordIndex_-1]:QVariant{};
+    return {{"source",layout_.recordSource},{"table",physicalFormTable_},{"identity",recordIdentity_},{"field",dataColumns_[column]},
+        {"type",dataTypes_.value(dataColumns_[column].toCaseFolded())},{"record",currentRecordIndex_},{"rowId",rowId},{"schema",loadedPhysicalSchemaVersion_}};
+}
+
+int AccessFormPreview::normalFormRecordColumn(QLineEdit* editor) const {
+    const int column=normalFormSearchColumn(editor);
+    if(column<0||!linaccess::nativeFormRangeEventFree(layout_,true))return -1;
+    // Native authored forms include ordinary unbound New/Save buttons.
+    // Their Click is not invoked by a focused field's filter command.
+    // Other button callbacks, including focus changes, remain excluded.
+    for(const auto& c:layout_.controls)if(c.type=="CommandButton"&&c.controlSource.trimmed().isEmpty())
+        for(const auto* binding:{&c.onChange,&c.onUndo,&c.onDirty,&c.onGotFocus,&c.onLostFocus,&c.onExit,&c.onEnter,
+            &c.onNotInList,&c.afterUpdate,&c.beforeUpdate,&c.onDblClick,&c.onKeyDown,&c.onKeyPress,&c.onKeyUp,&c.onMouseDown,&c.onMouseUp,&c.onMouseMove})
+            if(!binding->trimmed().isEmpty())return -1;
+    return column;
 }
 
 int AccessFormPreview::normalFormFilterColumn(QLineEdit* editor) const {
@@ -10468,7 +10483,8 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
 }
 
 bool AccessFormPreview::canRunFormTextRecordCommand(int command,QLineEdit* editor) const {
-    const int column=normalFormRecordColumn(editor);if(column<0)return false;
+    const bool search=command==29||command==30||command==341;
+    const int column=search?normalFormSearchColumn(editor):normalFormRecordColumn(editor);if(column<0)return false;
     if(command==208||command==277||command==93||command==144)return canRunFormTextFilterCommand(command,editor);
     const int rows=recordRows_.size();
     const bool current=currentRecordIndex_>=1&&currentRecordIndex_<=rows&&currentRecordIndex_<=rowIds_.size()&&!rowIds_.value(currentRecordIndex_-1).isNull();

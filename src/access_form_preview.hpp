@@ -225,6 +225,8 @@ private:
     void runFormDatasheetFilterCommand(int command);
     QPair<bool,bool> savedFormFilterSortState() const;
     void changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor=nullptr);
+    int normalFormSearchColumn(QLineEdit* editor) const;
+    QVariantMap normalFormSearchContext(QLineEdit* editor) const;
     int normalFormRecordColumn(QLineEdit* editor) const;
     int normalFormFilterColumn(QLineEdit* editor) const;
     QString normalFormSelectionFilterCriterion(QLineEdit* editor,bool exclude) const;

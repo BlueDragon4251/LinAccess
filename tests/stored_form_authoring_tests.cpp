@@ -1617,7 +1617,7 @@ End
     assert(q.exec("SELECT Note,Other FROM native_form_replace_grid ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()=="updated"&&q.value(1).toString()=="target"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_replace_grid"));
 }
 
-void testNativeFormViewReplace(QSqlDatabase db) {
+void testNativeFormViewReplace(MainWindow& window,QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);assert(q.exec("CREATE TABLE native_form_view_replace(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT CHECK(Note <> 'blocked'), Other TEXT)"));assert(q.exec("INSERT INTO native_form_view_replace VALUES(1,'first','one'),(2,'second','target'),(3,'third','another')"));q.finish();
     const QByteArray source=R"FORM(Begin Form
@@ -1681,7 +1681,26 @@ End Sub
     QApplication::setActiveWindow(&form);note->setFocus();QApplication::processEvents();QTest::keyClick(note,Qt::Key_Escape);if(form.hasUnsavedChanges())QTest::keyClick(note,Qt::Key_Escape);
     assert(!form.hasUnsavedChanges()&&root->item("Note").asText()=="updated");
     assert(form.close());
-    assert(q.exec("SELECT Note,Other FROM native_form_view_replace ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()=="updated"&&q.value(1).toString()=="target"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_view_replace"));
+    assert(q.exec("SELECT Note,Other FROM native_form_view_replace ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()=="updated"&&q.value(1).toString()=="target"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&!q.next());q.finish();
+    // Same eventful direct Form View source through an actual project-owned
+    // window and its main Edit menu. Retain the prior keyboard test intact.
+    auto* menuForm=AccessFormPreview::showDocument(AccessDocumentKind::Form,"Eventful normal form menu",source,code,db,&window);assert(menuForm);
+    menuForm->show();QApplication::setActiveWindow(menuForm);QApplication::processEvents();auto menuRoot=makePreviewFormObject(*menuForm);
+    auto* menuNote=menuForm->findChild<QLineEdit*>("access-control-Note");auto* menuOther=menuForm->findChild<QLineEdit*>("access-control-Other");assert(menuNote&&menuOther);
+    auto* edit=window.findChild<QMenu*>("native-edit-menu");auto* findAction=edit->findChild<QAction*>("table-find");auto* replaceAction=edit->findChild<QAction*>("table-replace");assert(edit&&findAction&&replaceAction);
+    const auto refresh=[&]{QApplication::setActiveWindow(menuForm);menuNote->setFocus();QApplication::processEvents();assert(menuNote->hasFocus()&&QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection));};
+    refresh();menuNote->selectAll();assert(QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection)&&findAction->isEnabled()&&replaceAction->isEnabled());
+    auto* records=window.findChild<QMenu*>("native-records-menu");assert(records&&QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));assert(!records->findChild<QAction*>("native-filter-selection")->isEnabled());
+    refresh();menuNote->selectAll();findAction->trigger();QApplication::processEvents();auto* find=menuForm->findChild<QDialog*>("access-find-dialog");assert(find&&find->isVisible());
+    auto* findText=find->findChild<QLineEdit*>("access-find-text");auto* findField=find->findChild<QComboBox*>("access-find-field");auto* findButton=find->findChild<QPushButton*>("access-find-next");assert(findText&&findField&&findButton&&findText->text()=="first"&&findField->currentData()=="Note");
+    findText->setText("updated");findButton->click();assert(menuRoot->item("Note").asText()=="updated");find->reject();disposeStoredFormEvents();
+    refresh();menuNote->selectAll();replaceAction->trigger();QApplication::processEvents();auto* replacementDialog=menuForm->findChild<QDialog*>("access-form-replace-dialog");assert(replacementDialog&&replacementDialog->isVisible());
+    auto* replaceText=replacementDialog->findChild<QLineEdit*>("native-table-find-text");auto* replaceWith=replacementDialog->findChild<QLineEdit*>("native-table-replace-with");auto* current=replacementDialog->findChild<QPushButton*>("native-table-replace-current");assert(replaceText&&replaceWith&&current&&replaceText->text()=="updated");
+    replaceWith->setText("menu-updated");current->click();QApplication::processEvents();assert(menuRoot->item("Note").asText()=="menu-updated"&&menuRoot->member("Tag",{}).asText()=="DCBA"&&!menuForm->hasUnsavedChanges());
+    assert(q.exec("SELECT Note,Other FROM native_form_view_replace WHERE ID=2")&&q.next()&&q.value(0).toString()=="menu-updated"&&q.value(1).toString()=="target"&&!q.next());q.finish();
+    replaceText->setText("menu-updated");replaceWith->setText("blocked");current->click();assert(menuForm->hasUnsavedChanges());assert(q.exec("SELECT Note FROM native_form_view_replace WHERE ID=2")&&q.next()&&q.value(0).toString()=="menu-updated"&&!q.next());q.finish();
+    replacementDialog->reject();disposeStoredFormEvents();refresh();QTest::keyClick(menuNote,Qt::Key_Escape);if(menuForm->hasUnsavedChanges())QTest::keyClick(menuNote,Qt::Key_Escape);assert(!menuForm->hasUnsavedChanges()&&menuRoot->item("Note").asText()=="menu-updated");
+    assert(menuForm->close());disposeStoredFormEvents();assert(q.exec("SELECT Note,Other FROM native_form_view_replace ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()=="menu-updated"&&q.value(1).toString()=="target"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_view_replace"));
 }
 
 void testNativeFormReplaceAllGrid(QSqlDatabase db) {
@@ -3646,7 +3665,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db,const std::function<v
     testNativeFormattedFormFindGrid(db);
     testNativeActiveFormFindGrid(db);
     testNativeFormReplaceGrid(db);
-    testNativeFormViewReplace(db);
+    testNativeFormViewReplace(window,db);
     testNativeFormReplaceAllGrid(db);
     testNativeFormViewReplaceAll(db);
     testNativeFormReplaceScopeGrid(db);
