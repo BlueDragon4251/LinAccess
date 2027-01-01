@@ -329,9 +329,18 @@ actual current record, reports its real SelTop/Left/Height/Width, and
 copies only the selected visible columns with headings. The original
 Kassa journal's 59,960 rendered amounts were copied and checked, including
 range extension/shrink and cancellation via Ctrl+Space, Esc, SelWidth=0
-or navigation. The source rows remained unchanged. This is not a claim
-of arbitrary editable cell selection or F8 Extend mode. Ctrl+C copies
-visible fields and headings as external text. A bounded complete
+or navigation. The source rows remained unchanged. In the complete
+read-only navigation lane, F8 also opens the Extend state (EXT indicator),
+plain arrow keys extend the actual visible cell rectangle, Shift+F8
+undoes the previous extension, and Esc or record navigation exits the
+mode. Ctrl+C copies the selected rectangle as cell text without treating
+it as a record selection. The actual original journal verifies a 2×2
+rectangle, exact four-cell copy, both undo steps, and exit/status
+restoration. Repeated F8 word/field/record/all escalation and editable
+cell-range actions are separate and not yet claimed. This is based on
+the [Access 2003 keyboard help](https://documentation.help/MS-Office-Access-2003/AccessKeyboardShortcuts.htm).
+Record/column selection Ctrl+C copies visible fields and headings
+as external text. A bounded complete
 ordinary direct-table range with uniquely resolved visible physical field
 names also carries the existing native typed grid clipboard. A renamed
 TextBox is resolved through its proved direct ControlSource, so clipboard

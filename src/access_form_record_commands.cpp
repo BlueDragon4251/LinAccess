@@ -9,6 +9,7 @@
 #include <QToolButton>
 #include <QTableView>
 #include <QHeaderView>
+#include <QLabel>
 #include <QListView>
 #include <QMessageBox>
 #include <QScopedValueRollback>
@@ -89,16 +90,20 @@ void AccessFormPreview::navigateFormRecord(int action,int offset) {
 }
 
 void AccessFormPreview::clearRecordSelection() {
-    bool columnSelected=false;
+    bool columnSelected=false,extendActive=false;
     if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)) {
         columnSelected=grid->property("la_form_column_anchor").isValid();
+        const auto extend=grid->property("la_form_extend_selection").toMap();
+        extendActive=!extend.isEmpty();
+        if(extendActive&&status_&&status_->text()=="EXT")status_->setText(extend.value("status").toString());
+        grid->setProperty("la_form_extend_selection",QVariant{});
         grid->setProperty("la_form_column_anchor",QVariant{});
         grid->setProperty("la_form_column_tail",QVariant{});
         grid->setProperty("la_form_record_tail",QVariant{});
         grid->setProperty("la_form_record_all",QVariant{});
         grid->verticalHeader()->viewport()->setProperty("la_form_record_drag",QVariant{});
     }
-    if (!recordSelected_) {if(columnSelected)syncFormDatasheetSelection();return;}
+    if (!recordSelected_) {if(columnSelected||extendActive)syncFormDatasheetSelection();return;}
     recordSelected_=false; recordSelector_->setStyleSheet({});updateRecordMarker();syncFormDatasheetSelection();
 }
 void AccessFormPreview::selectCurrentRecordForCommand() {
@@ -118,6 +123,7 @@ void AccessFormPreview::selectCurrentRecordForCommand() {
     else if(recordSelector_->isVisible())recordSelector_->setFocus(Qt::OtherFocusReason);
     else setFocus(Qt::OtherFocusReason);
     if(grid) {
+        if(grid->property("la_form_extend_selection").isValid())clearRecordSelection();
         grid->setProperty("la_form_column_anchor",QVariant{});
         grid->setProperty("la_form_column_tail",QVariant{});
         grid->setProperty("la_form_record_tail",QVariant{});

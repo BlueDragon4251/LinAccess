@@ -3485,6 +3485,35 @@ End Sub
     QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier);
     grid->setCurrentIndex(model->index(29998,1));QApplication::processEvents();
     assert(root->member("CurrentRecord",{}).asNumber()==29999&&root->member("SelHeight",{}).asNumber()==0);
+
+    grid->setCurrentIndex(model->index(29999,0));QApplication::processEvents();grid->setFocus();
+    auto* extendStatus=preview.findChild<QLabel*>("access-record-status");assert(extendStatus);
+    const auto previousStatus=extendStatus->text();
+    QTest::keyClick(grid,Qt::Key_F8);assert(extendStatus->text()=="EXT");
+    QTest::keyClick(grid,Qt::Key_Right);
+    assert(root->member("SelTop",{}).asNumber()==30000&&root->member("SelLeft",{}).asNumber()==1&&root->member("SelHeight",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_Down);
+    assert(root->member("SelTop",{}).asNumber()==30000&&root->member("SelHeight",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==2&&grid->selectionModel()->selectedIndexes().size()==4);
+    QString expectedCells;
+    for(int row=29999;row<=30000;++row) {
+        if(row>29999)expectedCells+="\r\n";
+        expectedCells+=quote(model->data(model->index(row,0),Qt::DisplayRole).toString())+'\t'+quote(model->data(model->index(row,1),Qt::DisplayRole).toString());
+    }
+    QApplication::clipboard()->setText("old clipboard");QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text()==expectedCells&&root->member("SelHeight",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_F8,Qt::ShiftModifier);
+    assert(root->member("SelHeight",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_F8,Qt::ShiftModifier);
+    assert(root->member("SelHeight",{}).asNumber()==0&&extendStatus->text()=="EXT");
+    QTest::keyClick(grid,Qt::Key_Right);
+    assert(root->member("SelWidth",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    assert(root->member("CurrentRecord",{}).asNumber()==30000&&root->member("SelHeight",{}).asNumber()==0&&root->member("SelWidth",{}).asNumber()==0&&!preview.hasUnsavedChanges());
+    assert(extendStatus->text()==previousStatus);
+    QTest::keyClick(grid,Qt::Key_F8);QTest::keyClick(grid,Qt::Key_Down);
+    assert(root->member("SelHeight",{}).asNumber()==2);
+    grid->setCurrentIndex(model->index(29998,0));QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==29999&&root->member("SelHeight",{}).asNumber()==0&&extendStatus->text()!="EXT");
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
 }

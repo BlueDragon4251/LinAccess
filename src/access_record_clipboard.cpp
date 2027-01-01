@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include "jet_sql_functions.hpp"
 #include "native_grid_mime.hpp"
+#include "native_grid_clipboard.hpp"
 #include "sqlite_execution.hpp"
 #include "vba_qt_value.hpp"
 #include <QApplication>
@@ -41,6 +42,17 @@ void AccessFormPreview::copyCurrentRecord() {
     if (recordCommandRunning_) throw VbaRuntimeError(2046,"Copy during record command unavailable");
     auto* datasheet=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     const bool columnSelected=datasheet&&datasheet->property("la_form_column_anchor").isValid();
+    const auto extend=datasheet?datasheet->property("la_form_extend_selection").toMap():QVariantMap{};
+    if(extend.value("selected").toBool()) {
+        if(!datasheet||!property("la_form_datasheet_active").toBool()||property("la_form_datasheet_editable").toBool()||
+            recordSelected_||columnSelected||dirty_||dataTruncated_||currentRecordIndex_!=extend.value("row").toInt()+1)
+            throw VbaRuntimeError(3251,"Unproven Extend selection");
+        const auto text=linaccess::nativeGridClipboardText(*datasheet,[&](const QModelIndex& cell) {
+            if(datasheet->model()->data(cell,Qt::CheckStateRole).isValid())throw VbaRuntimeError(3251,"Unsupported Extend clipboard field");
+            return datasheet->model()->data(cell,Qt::DisplayRole).toString();
+        });
+        QApplication::clipboard()->setText(text);return;
+    }
     if (!recordSelected_&&!columnSelected) {
         auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());
         if (editor && isAncestorOf(editor)) { editor->copy(); return; }
