@@ -39,6 +39,7 @@
 #include "native_selection_filter.hpp"
 #include "native_filter_criteria_window.hpp"
 #include "native_advanced_filter_window.hpp"
+#include "native_advanced_query_store.hpp"
 #include "native_filter_for_input.hpp"
 #include <QWidgetAction>
 #include "native_input_box.hpp"
@@ -1866,61 +1867,11 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
                    page->property("la_datasheet_filter").toString()!=initial||model->nativeSortOrdering()!=order||editableSourceSchema(db_,name)!=schema||schemaVersion()!=version)
                     throw VbaRuntimeError(3420,"Advanced filter source changed");
             };
-            QVariantList fieldProof;for(const auto& field:fields)fieldProof.append(QVariantMap{{"name",field.name},{"column",field.column},{"type",field.type},{"sortable",field.sortable}});
-            const auto fieldJson=QJsonArray::fromVariantList(fieldProof);
-            const auto sqlFor=[&](const NativeAdvancedFilterResult& result) {
-                const auto quoted=[](QString field){field.replace(']',"]]");return "["+field+"]";};
-                auto sql=QString("SELECT * FROM ")+quoted(name);
-                if(!result.filter.isEmpty())sql+=" WHERE "+result.filter;
-                QStringList terms;for(const auto& key:result.sort) {
-                    const auto field=record.fieldName(key.first);if(field.isEmpty())throw VbaRuntimeError(3420,"Saved query sort field unavailable");
-                    terms.append(quoted(field)+(key.second==Qt::DescendingOrder?" DESC":" ASC"));
-                }
-                if(!terms.isEmpty())sql+=" ORDER BY "+terms.join(", ");
-                const auto plan=compileAccessQuery(sql);
-                QStringList names;for(int i=0;i<record.count();++i)names.append(record.fieldName(i));
-                if(!plan.parameters.isEmpty()||accessQueryColumns(db_,plan)!=names)throw VbaRuntimeError(3251,"Saved query projection cannot be verified");
-                return sql;
-            };
-            const auto readGrid=[&](const QString& queryName) {
-                QSqlQuery query(db_);query.prepare("SELECT definition FROM main._la_objects WHERE kind='query' AND name=?");query.addBindValue(queryName);
-                if(!query.exec()||!query.next())throw VbaRuntimeError(3265,"Saved advanced query unavailable");
-                const auto definition=QJsonDocument::fromJson(query.value(0).toByteArray()).object();query.finish();const auto meta=definition.value("advanced_filter_grid").toObject();
-                if(meta.value("version").toInt()!=1||meta.value("table").toString()!=name||meta.value("schema").toString()!=schema||meta.value("fields").toArray()!=fieldJson)
-                    throw VbaRuntimeError(3420,"Saved advanced query source changed");
-                const auto compiled=compileNativeAdvancedColumns(fields,meta.value("columns").toArray().toVariantList());
-                const auto expected=sqlFor(compiled);
-                if(definition.value("sql").toString()!=expected||accessQuerySource(db_,queryName)!=expected)throw VbaRuntimeError(3420,"Saved query SQL does not match the grid");
-                return compiled.columns;
-            };
-            bool savedAny=false;
-            NativeAdvancedFilterIO io;
-            io.save=[&](QWidget* dialog,const NativeAdvancedFilterResult& result){
-                prove();const auto sql=sqlFor(result);bool accepted=false;
-                const auto queryName=QInputDialog::getText(dialog,"Als Abfrage speichern","Abfragename",QLineEdit::Normal,{},&accepted).trimmed();
-                if(!accepted)return false;prove();
-                if(queryName.isEmpty())throw VbaRuntimeError(5,"Query name required");
-                const auto savepoint="la_save_advanced_query_"+QUuid::createUuid().toString(QUuid::Id128);
-                QSqlQuery q(db_);if(!q.exec("SAVEPOINT "+savepoint))throw VbaRuntimeError(3146,"Cannot begin advanced query save");
-                bool committed=false;const auto rollback=qScopeGuard([&]{if(!committed){q.exec("ROLLBACK TO "+savepoint);q.exec("RELEASE "+savepoint);}});
-                (void)makeDaoDatabase(db_)->member("CreateQueryDef",{VbaValue::string(queryName.toStdString()),VbaValue::string(sql.toStdString())});
-                QJsonObject meta{{"version",1},{"table",name},{"schema",schema},{"fields",fieldJson},{"columns",QJsonArray::fromVariantList(result.columns)}};
-                QJsonObject definition{{"sql",sql},{"advanced_filter_grid",meta}};
-                q.prepare("UPDATE main._la_objects SET definition=? WHERE kind='query' AND name=?");
-                q.addBindValue(QString::fromUtf8(QJsonDocument(definition).toJson(QJsonDocument::Compact)));q.addBindValue(queryName);
-                if(!q.exec()||q.numRowsAffected()!=1)throw VbaRuntimeError(3146,"Cannot save native advanced grid");q.finish();
-                if(readGrid(queryName)!=result.columns)throw VbaRuntimeError(3420,"Advanced query grid did not round-trip");
-                prove();if(!q.exec("RELEASE "+savepoint))throw VbaRuntimeError(3146,"Cannot finalize advanced query save");
-                committed=true;savedAny=true;return true;
-            };
-            io.load=[&](QWidget* dialog)->std::optional<QVariantList>{
-                prove();QSqlQuery q(db_);if(!q.exec("SELECT name FROM main._la_objects WHERE kind='query' ORDER BY name"))throw VbaRuntimeError(3146,"Cannot list saved queries");
-                QStringList candidates;while(q.next())candidates.append(q.value(0).toString());q.finish();QStringList available;
-                for(const auto& candidate:candidates)try{(void)readGrid(candidate);available.append(candidate);}catch(const VbaRuntimeError&){}
-                if(available.isEmpty())throw VbaRuntimeError(3265,"No matching native advanced query");
-                bool accepted=false;const auto selected=QInputDialog::getItem(dialog,"Aus Abfrage laden","Abfrage",available,0,false,&accepted);
-                if(!accepted)return std::nullopt;prove();return readGrid(selected);
-            };
+            QStringList recordFields;for(int i=0;i<record.count();++i)recordFields.append(record.fieldName(i));
+            NativeAdvancedTableQueryStore store(db_,name,schema,recordFields,fields,prove);
+            bool savedAny=false;NativeAdvancedFilterIO io;
+            io.save=[&](QWidget* dialog,const NativeAdvancedFilterResult& result){const bool saved=store.save(dialog,result);savedAny|=saved;return saved;};
+            io.load=[&](QWidget* dialog){return store.load(dialog);};
             const auto result=nativeAdvancedFilterWindow(this,name,fields,saved,false,io);
             if(savedAny&&self)refreshExplorer();
             if(!result.applied)return {{ "handled",true},{"error",0}};
@@ -3254,6 +3205,10 @@ bool MainWindow::saveObject(const QString& kind, const QString& name, const QJso
     return true;
 }
 
+bool MainWindow::refreshNativeQueryCatalog(const QString& connection,const QString& path) {
+    if(!db_.isOpen()||db_.connectionName()!=connection||db_.databaseName()!=path)return false;
+    refreshExplorer();return true;
+}
 void MainWindow::refreshExplorer() {
     const auto* previous=explorer_->currentItem();const bool sameProject=explorer_->property("la_explorer_project_generation")==property("la_project_generation");
     const auto previousKind=previous && sameProject ? previous->data(0,Qt::UserRole).toString() : QString{};

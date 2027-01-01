@@ -62,6 +62,7 @@
 #include "native_build_criteria.hpp"
 #include "native_filter_criteria_window.hpp"
 #include "native_advanced_filter_window.hpp"
+#include "native_advanced_query_store.hpp"
 #include "native_filter_for_input.hpp"
 #include <QContextMenuEvent>
 #include <QMenu>
@@ -10322,7 +10323,26 @@ void AccessFormPreview::runFormAdvancedCriteria(QLineEdit* normalEditor) {
         fields.append({field,col,nativeCriteriaDaoType(type),true});
     }
     const bool boundApply=!layout_.events.value("onapplyfilter").trimmed().isEmpty();
-    const auto result=nativeAdvancedFilterWindow(this,formName_,fields,entries,boundApply);
+    // A direct MDB-style physical form creates a query of its actual
+    // RecordSource, never of the controls' formatted presentation.
+    QSqlQuery schema(db_);schema.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");schema.addBindValue(physicalFormTable_);
+    if(!schema.exec()||!schema.next())throw VbaRuntimeError(3420,"Advanced form query table unavailable");
+    const auto schemaText=schema.value(0).toString();schema.finish();
+    QStringList physicalFields;const auto record=db_.record(physicalFormTable_);for(int i=0;i<record.count();++i)physicalFields.append(record.fieldName(i));
+    if(physicalFields!=dataColumns_)throw VbaRuntimeError(3251,"Advanced form physical projection changed");
+    const auto prove=[&]{if(capture()!=before)throw VbaRuntimeError(3420,"Advanced form query source changed");};
+    QPointer<QWidget> projectOwner;for(auto* parent=parentWidget();parent;parent=parent->parentWidget())if(qobject_cast<QMainWindow*>(parent)){projectOwner=parent;break;}
+    const auto projectGeneration=projectOwner?projectOwner->property("la_project_generation"):QVariant{};
+    const auto proveQuery=[&] {
+        prove();if(projectOwner&&projectOwner->property("la_project_generation")!=projectGeneration)throw VbaRuntimeError(3420,"Advanced form query project changed");
+    };
+    NativeAdvancedTableQueryStore store(db_,physicalFormTable_,schemaText,physicalFields,fields,proveQuery);
+    bool savedAny=false;NativeAdvancedFilterIO io;
+    io.save=[&](QWidget* dialog,const NativeAdvancedFilterResult& draft){const bool saved=store.save(dialog,draft);savedAny|=saved;return saved;};
+    io.load=[&](QWidget* dialog){return store.load(dialog);};
+    const auto result=nativeAdvancedFilterWindow(this,formName_,fields,entries,boundApply,io);
+    if(savedAny&&projectOwner&&projectOwner->property("la_project_generation")==projectGeneration)
+        (void)QMetaObject::invokeMethod(projectOwner,"refreshNativeQueryCatalog",Qt::DirectConnection,Q_ARG(QString,db_.connectionName()),Q_ARG(QString,db_.databaseName()));
     if(capture()!=before)throw VbaRuntimeError(3420,"Advanced form filter source changed");
     if(!result.applied) {
         if(boundApply)(void)prepareUserFilterEvent(result.valid?result.filter:initialFilter,2,capture);
