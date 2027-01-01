@@ -635,6 +635,82 @@ End Sub
     assert(unknown.close());peer.close();db.close();
 }
 
+
+static void testNativeJoinedQueryRecordsetEdit() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("joined-query-form.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-joined-form");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","native-joined-form-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("CREATE TABLE join_form_rows(id INTEGER PRIMARY KEY,lookup_id INTEGER,note TEXT,amount CURRENCY_TICKS)"));
+    assert(sql.exec("CREATE TABLE join_form_lookup(id INTEGER PRIMARY KEY,enabled INTEGER,fee CURRENCY_TICKS)"));
+    assert(sql.exec("INSERT INTO join_form_rows VALUES(1,7,'one',9007199254740993),(2,8,'two',10000),(3,9,'excluded',30000),(4,10,'missing',40000)"));
+    assert(sql.exec("INSERT INTO join_form_lookup VALUES(7,1,-9223372036854775808),(8,1,10000),(9,0,10000)"));sql.finish();
+    const QString select="SELECT t.id AS [Key],t.note AS [Label],t.amount AS [Cost] FROM join_form_rows AS t INNER JOIN join_form_lookup AS u ON t.lookup_id=u.id WHERE u.enabled=1 ORDER BY t.id DESC";
+    const QJsonArray fields{"Key","Label","Cost"};
+    const auto packetFor=[&](const QString& name,const QString& source,const QJsonArray& columns){return nativeStoredForm(name,QJsonObject{{"table",source},{"fields",columns},{"form_options",NativeFormOptions{true,false,false,false}.definition()}},db);};
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Joined form expected %d, got %d",expected,actual);assert(actual==expected);};
+    const auto verify=[&](int id,const QString& note,qint64 amount){
+        assert(other.prepare("SELECT note,amount FROM join_form_rows WHERE id=?"));other.addBindValue(id);assert(other.exec()&&other.next()&&other.value(0).toString()==note&&other.value(1).toLongLong()==amount);other.finish();
+    };
+    auto dao=makeDaoDatabase(db);
+    auto query=dao->member("CreateQueryDef",{VbaValue::string("JoinedFormQuery"),VbaValue::string(select.toStdString())}).object;
+    const auto packet=packetFor("Actual joined native form","JoinedFormQuery",fields);
+    const QByteArray code=R"VBA(Sub EditJoinedForm()
+Dim r As DAO.Recordset
+Set r=Me.Recordset
+r.Edit
+r!Label="VBA joined form"
+r.Update
+End Sub
+)VBA";
+    assert(nativeFormWritableQuery(db,"JoinedFormQuery")&&!nativeFormUnfilteredQuery(db,"JoinedFormQuery"));
+    assert(!nativeFormWritableQuery(db,"SELECT t.id,u.enabled FROM join_form_rows AS t INNER JOIN join_form_lookup AS u ON t.lookup_id=u.id"));
+    {
+        AccessFormPreview form(packet.name,packet.layout,code,db);form.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object,clone=root->member("RecordsetClone",{}).object;
+        assert(form.hasDataSource()&&live->member("RecordCount",{}).asNumber()==2&&clone->member("Updatable",{}).truthy());
+        assert(root->item("Key").asNumber()==2);
+        live->member("FindFirst",{VbaValue::string("Key=1")});clone->member("FindFirst",{VbaValue::string("Key=2")});
+        assert(root->item("Key").asNumber()==1&&clone->item("Key").asNumber()==2);
+        error(3251,[&]{live->member("AddNew",{});});error(2046,[&]{live->member("Delete",{});});
+        auto* editor=form.findChild<QLineEdit*>("access-control-Label");assert(editor&&!editor->isReadOnly());editor->setFocus();editor->selectAll();QTest::keyClicks(editor,"native form saved");
+        root->assign("Dirty",VbaValue::logical(false));verify(1,"native form saved",9007199254740993LL);
+        live->member("Edit",{});live->assignItem("Cost",VbaValue::currency(9007199254740995LL));live->member("Update",{});verify(1,"native form saved",9007199254740995LL);
+        std::vector<VbaValue> none;assert(form.executeProcedure("EditJoinedForm",none).status==VbaExecutionStatus::Completed);
+        verify(1,"VBA joined form",9007199254740995LL);
+        clone->member("Edit",{});clone->assignItem("Label",VbaValue::string("independent clone"));clone->member("Update",{});verify(2,"independent clone",10000);
+        assert(root->item("Key").asNumber()==1&&clone->item("Key").asNumber()==2);
+        live->member("Edit",{});live->assignItem("Label",VbaValue::string("stale lookup"));
+        assert(other.exec("UPDATE join_form_lookup SET enabled=0 WHERE id=7"));other.finish();
+        bool excluded=false;try{live->member("Update",{});}catch(const VbaRuntimeError& failure){excluded=failure.number==3251&&QString::fromUtf8(failure.what()).contains("membership");}assert(excluded);live->member("CancelUpdate",{});verify(1,"VBA joined form",9007199254740995LL);
+        root->member("Requery",{});assert(live->member("RecordCount",{}).asNumber()==1&&root->item("Key").asNumber()==2);
+        assert(other.exec("UPDATE join_form_lookup SET enabled=1 WHERE id=7"));other.finish();root->member("Requery",{});
+        live->member("FindFirst",{VbaValue::string("Key=1")});live->member("Edit",{});live->assignItem("Label",VbaValue::string("changed query"));
+        auto changedSelect=select;changedSelect.replace("DESC","ASC");query->assign("SQL",VbaValue::string(changedSelect.toStdString()));error(3420,[&]{live->member("Update",{});});live->member("CancelUpdate",{});verify(1,"VBA joined form",9007199254740995LL);
+        query->assign("SQL",VbaValue::string(select.toStdString()));root->member("Requery",{});clone->member("Close",{});assert(form.close());
+    }
+    {
+        const auto complete=packetFor("Complete joined projection","SELECT t.* FROM join_form_rows AS t INNER JOIN join_form_lookup AS u ON t.lookup_id=u.id WHERE u.enabled=1",QJsonArray{"id","lookup_id","note","amount"});
+        AccessFormPreview form(complete.name,complete.layout,complete.code,db);form.show();QApplication::processEvents();auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object;
+        assert(form.hasDataSource());root->assign("Filter",VbaValue::string("id=1"));root->assign("FilterOn",VbaValue::logical(true));assert(root->item("id").asNumber()==1&&live->member("RecordCount",{}).asNumber()==1);
+        live->member("Edit",{});live->assignItem("note",VbaValue::string("actual joined filter"));live->member("Update",{});verify(1,"actual joined filter",9007199254740995LL);
+        assert(form.close());
+    }
+    const QString parameterized="PARAMETERS price Currency, wantedFee Currency; SELECT t.id AS [Key],t.note AS [Label],t.amount AS [Cost] FROM join_form_rows AS t INNER JOIN join_form_lookup AS u ON t.lookup_id=u.id WHERE t.amount=price AND u.fee=wantedFee ORDER BY t.id";
+    const auto paramPacket=packetFor("Joined exact parameter form",parameterized,fields);
+    const auto plan=compileAccessQuery(parameterized);
+    NativeDocumentParameters params{plan.source,{{"price",QStringLiteral("900719925474.0995")},{"wantedfee",QStringLiteral("-922337203685477.5808")}}};
+    {
+        AccessFormPreview form(paramPacket.name,paramPacket.layout,paramPacket.code,db,nullptr,false,{}, {},0,-1,{},params);
+        form.show();QApplication::processEvents();auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object;
+        assert(form.hasDataSource()&&live->member("RecordCount",{}).asNumber()==1&&root->item("Key").asNumber()==1&&root->item("Cost").currencyUnits==9007199254740995LL);
+        live->member("Edit",{});live->assignItem("Label",VbaValue::string("exact parameter edit"));live->member("Update",{});verify(1,"exact parameter edit",9007199254740995LL);assert(form.close());
+    }
+    verify(2,"independent clone",10000);verify(3,"excluded",30000);verify(4,"missing",40000);
+    assert(other.exec("SELECT COUNT(*) FROM join_form_lookup")&&other.next()&&other.value(0).toInt()==3);other.finish();
+    peer.close();db.close();
+}
 static void testNativeLiveQueryRecordsetEdit() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("live-query-edit.sqlite");
@@ -2148,6 +2224,7 @@ int main(int argc,char** argv) {
     testNativeLiveRecordsetDelete();
     testNativeLiveRecordsetBinary();
     testNativeLiveQueryRecordsetEdit();
+    testNativeJoinedQueryRecordsetEdit();
     testNativeParameterizedQueryRecordsetEdit();
     testNativeWritableQueryClone();
     testNativeFullQueryRecordsetLifecycle();

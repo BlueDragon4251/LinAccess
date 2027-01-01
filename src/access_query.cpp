@@ -5605,8 +5605,8 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
     if(projection) *projection=mapped;
     return table;
 }
-// Separate DAO-only proof. Do not broaden the single-table editor used by
-// native forms and datasheets until their joined write/lifetime rules are proven.
+// Separate physical target proof for DAO and explicitly authored normal
+// form edits. The ordinary single-table datasheet editor is unchanged.
 QString editableAccessJoinedQueryTable(QSqlDatabase db,const QString& source,QString* filter,QVector<QPair<int,Qt::SortOrder>>* sort,QVector<AccessQueryColumn>* projection,const QMap<QString,QVariant>* parameters) {
     if(!filter||!sort||!projection)throw VbaRuntimeError(3251,"Joined query requires an explicit physical mapping");
     const auto plan=compileAccessQuery(source);

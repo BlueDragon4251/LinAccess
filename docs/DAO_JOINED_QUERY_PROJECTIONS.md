@@ -7,8 +7,9 @@ qualified equality to the target's matching native integer field. The initial
 scope permits qualified target `*` or an explicit qualified target-field list,
 including aliases, and physical target ordering. It refuses projection of the
 lookup table, self joins, ambiguous or nonunique join keys, computed projection,
-multiple/outer joins and unproven source identities. Form and query-grid
-updateability are not widened by this DAO-only adapter.
+multiple/outer joins and unproven source identities. The same proof is reused by explicit existing-row native normal forms
+(see [native query form design](NATIVE_QUERY_FORM_DESIGN.md)); query-result
+grid updateability remains unchanged.
 
 The original selection is independently prepared to prove the exact ordered
 output names, declarations and physical origins. The writable cursor uses the

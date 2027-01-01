@@ -45,3 +45,28 @@ its bounded calculated fields, INNER/LEFT joins and grouping. See
 VISUAL_QUERY_DESIGNER.md for exact limits. Matching design metadata persists with
 the form and participates in form-level undo/redo. It does not add writable
 query forms or parameter binding.
+
+## Existing-row native normal forms over a checked INNER JOIN
+
+Explicitly authored native forms may select the qualified fields of one
+physical keyed target joined to a distinct table with the independently
+proved unique lookup key. The physical mapping still requires every target
+primary-key field in the projection. The form loads the checked target
+identity with the original join membership predicate, not an editable
+materialized approximation of the joined result. The target's observed
+raw values and lookup eligibility are checked when saving. The existing
+query-form permissions, frozen parameter values and current-row checks apply
+to normal control saves, live Recordset and independently positioned
+RecordsetClone edits. Joined additions, deletion, DataEntry, mixed-target
+projection, arbitrary joins, named-filter opening and existing filtered
+query datasheet write limitations remain separate. Existing read-only
+single-table sort/selection eligibility is unchanged.
+
+Tests use an actual native saved query and authored form with a separate
+physical lookup table. They exercise keyboard editing and saved field values,
+exact Currency, actual VBA, independent clone position, stale membership
+and saved definition changes, and a complete unaliased projection with an
+additional form filter. A separate form uses typed Currency parameters on
+both sides of the join, including the signed minimum. No source fixture is
+altered and no Access 11.0 form-event or multi-table editing equivalence is
+inferred.

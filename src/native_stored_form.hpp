@@ -5,6 +5,7 @@
 #include "native_form_controls.hpp"
 #include "native_row_source_type.hpp"
 #include "access_query.hpp"
+#include "native_joined_query.hpp"
 #include "access_table_import.hpp"
 #include "access_autonumber.hpp"
 #include "native_source_view.hpp"
@@ -183,14 +184,15 @@ inline bool nativeFormWritableTable(QSqlDatabase database,const QString& source)
 
 struct NativeFormQueryWriteProof {
     QString sql,table,predicate,ordering;
-    QStringList physicalFields,visibleFields;
-    bool completeUnaliased{},parameterized{};
+    QStringList physicalFields,visibleFields,physicalSortFields;
+    bool completeUnaliased{},parameterized{},joined{};
     QString parameterSource;
     qint64 schemaVersion{};
 };
-// Reuse the checked DAO/datasheet single-source physical projection grammar. Do not
-// treat an arbitrary temp query view, joined projection or ACE archive as
-// an edit target. Only explicit native form authoring enables this proof.
+// Reuse the checked single-source and single-target INNER JOIN physical
+// projection proofs. Only explicit native form authoring enables this
+// existing-row write adapter; arbitrary joined/mixed projections and
+// temporary views are not themselves a physical write target.
 inline NativeFormQueryWriteProof nativeFormQueryWriteProof(QSqlDatabase db,const QString& source,const QMap<QString,QVariant>* parameterValues=nullptr) {
     if(source.trimmed().isEmpty() || db.tables(QSql::Tables).contains(source,Qt::CaseInsensitive))
         throw VbaRuntimeError(3251,"Form query edit source must be a saved or inline selection");
@@ -207,7 +209,13 @@ inline NativeFormQueryWriteProof nativeFormQueryWriteProof(QSqlDatabase db,const
         parameterValues=&prepareOnly;
     }
     QVector<QPair<int,Qt::SortOrder>> order;QVector<AccessQueryColumn> projection;
-    proof.table=editableAccessQueryTable(db,proof.sql,&proof.predicate,&order,&projection,proof.parameterized?parameterValues:nullptr);
+    try{proof.table=editableAccessQueryTable(db,proof.sql,&proof.predicate,&order,&projection,proof.parameterized?parameterValues:nullptr);}
+    catch(const VbaRuntimeError& error) {
+        if(error.number!=3251)throw;
+        proof.table=editableAccessJoinedQueryTable(db,proof.sql,&proof.predicate,&order,&projection,proof.parameterized?parameterValues:nullptr);
+        if(proof.predicate.isEmpty())throw VbaRuntimeError(3251,"Joined form requires the checked lookup membership predicate");
+        proof.joined=true;
+    }
     const auto columns=db.record(proof.table);QStringList clauses;
     proof.completeUnaliased=projection.size()==columns.count();
     QSet<QString> projectedPhysical;
@@ -226,7 +234,10 @@ inline NativeFormQueryWriteProof nativeFormQueryWriteProof(QSqlDatabase db,const
     for(const auto& item:order) {
         // Partial/aliased projections may expose an output alias with the
         // same name as a different physical sort column. Qualify it.
-        const auto field=(proof.completeUnaliased?QString{}:quote(proof.table)+'.')+quote(columns.fieldName(item.first));
+        const auto physical=columns.fieldName(item.first);
+        if(physical.isEmpty())throw VbaRuntimeError(3251,"Form query sort field unavailable");
+        proof.physicalSortFields.append(physical);
+        const auto field=(proof.completeUnaliased?QString{}:quote(proof.table)+'.')+quote(physical);
         clauses.append(field+(item.second==Qt::DescendingOrder?" DESC":" ASC"));
     }
     if(!clauses.isEmpty()) proof.ordering=" ORDER BY "+clauses.join(',');

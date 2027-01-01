@@ -1995,14 +1995,10 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::makeRecordsetRowEditorA
         (void)linaccess::accessOrderByClause(orderBy_,dataColumns_,directEntryOrder?layout_.recordSource.trimmed():QString{},&visibleSortFields);
         for(const auto& name:visibleSortFields)stableSortFields.append(physicalFormField(name));
     } else if(layout_.nativeQueryUpdateOnly&&!queryWriteOrdering_.isEmpty()) {
-        QVector<QPair<int,Qt::SortOrder>> sort;QVector<linaccess::AccessQueryColumn> projection;QString predicate;
-        const auto table=linaccess::editableAccessQueryTable(db_,queryWriteSql_,&predicate,&sort,&projection,recordParameters_?&recordParameters_->values:nullptr);
-        if(table!=physicalFormTable_||predicate!=queryWritePredicate_)throw VbaRuntimeError(3420,"Form query sort source changed");
-        const auto schema=db_.record(table);
-        for(const auto& item:sort) {
-            if(item.first<0||item.first>=schema.count())throw VbaRuntimeError(3251,"Form query sort field unavailable");
-            stableSortFields.append(schema.fieldName(item.first));
-        }
+        const auto proof=linaccess::nativeFormQueryWriteProof(db_,queryWriteSql_,recordParameters_?&recordParameters_->values:nullptr);
+        if(proof.table!=physicalFormTable_||proof.predicate!=queryWritePredicate_||proof.ordering!=queryWriteOrdering_)
+            throw VbaRuntimeError(3420,"Form query sort source changed");
+        stableSortFields=proof.physicalSortFields;
     }
     QStringList protectedFields;
     if(linkedSubform_) {
@@ -6554,7 +6550,7 @@ QString AccessFormPreview::checkedDocumentNamedFilterTarget(QString* recordSql) 
         // Require its full unaliased physical projection, not an arbitrary
         // result, and do not invent caller bindings for parameters.
         const auto proof=linaccess::nativeFormQueryWriteProof(db_,source);
-        if(!proof.completeUnaliased || proof.parameterized || recordParameters_)
+        if(proof.joined || !proof.completeUnaliased || proof.parameterized || recordParameters_)
             throw linaccess::VbaRuntimeError(3251,"Named query form filter requires a complete unparameterized original projection");
         if(layout_.dataEntry && (!layout_.nativeQueryFullWrites || !proof.predicate.isEmpty() ||
            !layout_.allowAdditions || layout_.recordsetType==2 || !linaccess::nativeFormWritableTable(db_,proof.table)))
@@ -10067,7 +10063,7 @@ std::optional<AccessFormPreview::ReadOnlySortAnchor> AccessFormPreview::readOnly
        currentRecordIndex_<1||currentRecordIndex_>recordRows_.size())return std::nullopt;
     try {
         const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed());
-        if(proof.parameterized||proof.visibleFields.size()!=dataColumns_.size())return std::nullopt;
+        if(proof.joined||proof.parameterized||proof.visibleFields.size()!=dataColumns_.size())return std::nullopt;
         for(int i=0;i<dataColumns_.size();++i)
             if(proof.visibleFields[i].compare(dataColumns_[i],Qt::CaseInsensitive)!=0)return std::nullopt;
         const auto primary=db_.primaryIndex(proof.table);
@@ -10120,7 +10116,7 @@ QString AccessFormPreview::currentFormDatasheetSortField() const {
             // This only authorizes the order operation; no value is
             // retyped and no writable query lane is opened.
             const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed());
-            if(col>=proof.physicalFields.size()||proof.visibleFields.value(col).compare(field,Qt::CaseInsensitive)!=0)return {};
+            if(proof.joined||col>=proof.physicalFields.size()||proof.visibleFields.value(col).compare(field,Qt::CaseInsensitive)!=0)return {};
             type=linaccess::sqliteColumnTypes(db_,proof.table).value(proof.physicalFields[col].toCaseFolded());
         }catch(const std::exception&){return {};}
         if(type.isEmpty()||type.contains("BLOB",Qt::CaseInsensitive)||
@@ -10219,7 +10215,7 @@ QString AccessFormPreview::currentFormDatasheetFilterCriterion(bool exclude) con
             // Check the unchanged original single-table projection even
             // when a previous selection filter is already enabled.
             const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed());
-            if(proof.parameterized||proof.visibleFields.size()!=dataColumns_.size()||proof.physicalFields.size()!=dataColumns_.size())return {};
+            if(proof.joined||proof.parameterized||proof.visibleFields.size()!=dataColumns_.size()||proof.physicalFields.size()!=dataColumns_.size())return {};
             for(int i=0;i<dataColumns_.size();++i)
                 if(proof.visibleFields[i].compare(dataColumns_[i],Qt::CaseInsensitive)!=0)return {};
             const auto physicalType=linaccess::sqliteColumnTypes(db_,proof.table).value(proof.physicalFields[col].toCaseFolded()).toUpper();
