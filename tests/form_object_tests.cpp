@@ -892,7 +892,7 @@ void testNativeEditableContinuousExistingRows() {
     const QString name="Editable continuous";
     NativeFormOptions options{true,false,false,false};options.defaultView=1;
     const QJsonObject definition{{"table","EditRows"},{"fields",QJsonArray{"ID","Note","Detail"}},{"caption","Editable rows"},{"form_options",options.definition()}};
-    assert(query.exec("CREATE TABLE UnsupportedNumericRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Amount REAL)"));query.finish();
+    assert(query.exec("CREATE TABLE UnsupportedNumericRows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Amount DECIMAL_EXACT)"));query.finish();
     const QJsonObject unsupported{{"table","UnsupportedNumericRows"},{"fields",QJsonArray{"ID","Amount"}},{"caption","Unsupported writable numeric"},{"form_options",options.definition()}};
     int rejected=0;try{(void)nativeStoredForm("Numeric continuous",unsupported,db);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
     auto entryOnly=options;entryOnly.dataEntry=true;entryOnly.additions=true;rejected=0;try{validateNativeFormOptions(entryOnly,true,NativeSourceView{"ID>0",{},true,false},false,false,false,true);}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3251);
@@ -1053,6 +1053,54 @@ void testNativeTypedContinuousExistingRows() {
     edit(stamp,QString());QTest::keyClick(stamp,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
     const auto nulled=physical(2);assert(!preview->hasUnsavedChanges()&&nulled[0]==second[0]&&nulled[1]==second[1]&&nulled[2]==second[2]&&nulled[3].isNull()&&nulled[4].isNull()&&nulled[5]==second[5]&&physical(1)==saved);
     assert(preview->close());QLocale::setDefault(oldLocale);
+}
+
+void testNativeFloatingContinuousRows() {
+    using namespace linaccess;
+    const auto oldLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-floating-continuous");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE FloatContinuous(ID INTEGER PRIMARY KEY AUTOINCREMENT, Flt SINGLE_REAL, Wide REAL, Legacy CURRENCY_REAL, Note TEXT)"));
+    assert(q.exec("INSERT INTO FloatContinuous(Flt,Wide,Legacy,Note) VALUES(1.25,1.2345678901234567,12.3456,'keep one'),(2.5,2.25,-1.25,'keep two')"));q.finish();
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY AUTOINCREMENT, source_sha256 TEXT NOT NULL, source_filename TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, format TEXT NOT NULL, detail TEXT NOT NULL, source_bytes BLOB, UNIQUE(source_sha256,kind,name,format))"));q.finish();
+    NativeFormOptions options{true,false,false,false};options.defaultView=1;
+    const QString name="Floating continuous";
+    const QJsonObject definition{{"table","FloatContinuous"},{"fields",QJsonArray{"ID","Flt","Wide","Legacy"}},{"form_options",options.definition()},
+        {"field_formats",QJsonObject{{"wide","General Number"},{"legacy","Currency"}}}};
+    (void)nativeStoredForm(name,definition,db);(void)storeNativeDesign(db,"form",name,definition,std::nullopt);
+    QMainWindow parent;parent.show();const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    auto preview=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db,&parent);
+    assert(preview);preview->resize(900,690);QApplication::setActiveWindow(preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(*preview);
+    auto* list=preview->findChild<QListView*>("access-form-continuous");assert(list&&list->isVisible()&&list->model()->rowCount()==2);
+    auto* flt=preview->findChild<QLineEdit*>("access-control-Flt");
+    auto* wide=preview->findChild<QLineEdit*>("access-control-Wide");
+    auto* legacy=preview->findChild<QLineEdit*>("access-control-Legacy");
+    for(auto* field:{flt,wide,legacy})assert(field&&field->isVisible()&&!field->isReadOnly()&&field->parentWidget()==list->viewport());
+    const auto row=[&](int id){assert(q.prepare("SELECT Flt,Wide,Legacy,Note FROM FloatContinuous WHERE ID=?"));q.addBindValue(id);assert(q.exec()&&q.next());QVariantList result;for(int i=0;i<4;++i)result.append(q.value(i));assert(!q.next());q.finish();return result;};
+    const auto first=row(1),second=row(2);
+    const auto edit=[&](QLineEdit* field,const QString& text){field->setFocus(Qt::OtherFocusReason);QApplication::processEvents();assert(QApplication::focusWidget()==field);field->selectAll();if(text.isEmpty())QTest::keyClick(field,Qt::Key_Backspace);else QTest::keyClicks(field,text);QApplication::processEvents();};
+    const auto tab=[&](QLineEdit* field){QTest::keyClick(field,Qt::Key_Tab);QApplication::processEvents();};
+    edit(flt,"3.5e38");tab(flt);assert(QApplication::focusWidget()==flt&&preview->hasUnsavedChanges()&&row(1)==first);
+    edit(flt,"1,00000011920928955078125");tab(flt);
+    const double precise=static_cast<double>(static_cast<float>(1.00000011920928955078125));
+    assert(QApplication::focusWidget()==wide&&root->item("Flt").numericType==VbaValue::NumericType::Single&&root->item("Flt").number==precise);
+    edit(wide,"1234567890,1234567");tab(wide);assert(QApplication::focusWidget()==legacy&&root->item("Wide").number==1234567890.1234567&&row(1)==first);
+    edit(legacy,"-1234,5678");QTest::keyClick(legacy,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    const auto saved=row(1);assert(!preview->hasUnsavedChanges()&&saved[0].toDouble()==precise&&saved[1].toDouble()==1234567890.1234567&&qtFieldValue(saved[2],"CURRENCY_REAL").currencyUnits==-12345678&&saved[3]==first[3]&&row(2)==second);
+    const auto firstRect=list->visualRect(list->model()->index(0,0)),secondRect=list->visualRect(list->model()->index(1,0));
+    const auto secondField=wide->geometry().center()+secondRect.topLeft()-firstRect.topLeft();assert(list->viewport()->rect().contains(secondField));
+    QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,secondField);QApplication::processEvents();assert(root->member("CurrentRecord",{}).asNumber()==2&&QApplication::focusWidget()==wide);
+    edit(wide,"1e309");QTest::keyClick(wide,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(preview->hasUnsavedChanges()&&row(2)==second);QTest::keyClick(wide,Qt::Key_Escape);QApplication::processEvents();assert(!preview->hasUnsavedChanges()&&row(2)==second);
+    edit(wide,QString());QTest::keyClick(wide,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(row(2)[1].isNull()&&row(1)==saved&&!preview->hasUnsavedChanges()&&preview->close());
+    assert(q.exec("UPDATE FloatContinuous SET Flt=1.2345678901234567 WHERE ID=1"));q.finish();
+    const auto invalidRow=row(1);bool refused=false;
+    try{AccessFormPreview invalid("Noncanonical continuous",stored->layout,stored->code,db);}
+    catch(const VbaRuntimeError& error){refused=error.number==3251;}
+    assert(refused&&row(1)==invalidRow);
+    QLocale::setDefault(oldLocale);
 }
 
 void testNativeAddableContinuousRows() {
@@ -3858,6 +3906,7 @@ void testFormObjects() {
     testNativeContinuousStaticBands();
     testNativeEditableContinuousExistingRows();
     testNativeTypedContinuousExistingRows();
+    testNativeFloatingContinuousRows();
     testNativeAddableContinuousRows();
     testNativeContinuousDataEntry();
     testNativeContinuousRecordSelectorDelete();

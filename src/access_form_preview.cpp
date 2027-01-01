@@ -182,14 +182,15 @@ private:
 };
 // A projection of the form's already loaded recordset, not a second query
 // or an independent editing model. Data is kept in its original native types.
-bool continuousTypedNumeric(const QString& type) {
-    return type=="INTEGER1"||type=="INTEGER2"||type=="INTEGER4"||type=="CURRENCY_TICKS";
-}
 bool datasheetFloatingNumeric(const QString& type) {
     return type=="SINGLE_REAL"||type=="REAL"||type=="DOUBLE";
 }
+bool continuousTypedNumeric(const QString& type) {
+    return type=="INTEGER1"||type=="INTEGER2"||type=="INTEGER4"||type=="CURRENCY_TICKS"||
+           type=="CURRENCY_REAL"||datasheetFloatingNumeric(type);
+}
 bool datasheetTypedNumeric(const QString& type) {
-    return continuousTypedNumeric(type)||type=="CURRENCY_REAL"||type=="DECIMAL_EXACT"||datasheetFloatingNumeric(type);
+    return continuousTypedNumeric(type)||type=="DECIMAL_EXACT";
 }
 QString datasheetTypedText(const QVariant& raw,const QString& type) {
     if(raw.isNull())return {};
@@ -1491,6 +1492,13 @@ std::optional<ContinuousFormPresentation> continuousFormPresentation(
                 // and generated controls retain their native widgets.
                 const bool writable=!control.locked&&!protectedFields.contains(dataColumns[field].toCaseFolded());
                 if(writable&&!part.checkbox&&!part.combo&&!linaccess::nativeContinuousWritableField(type,control.format))return {};
+                if(writable&&!part.checkbox&&!part.combo&&(type=="CURRENCY_REAL"||datasheetFloatingNumeric(type))) {
+                    // Passive rows are display projections, not editors.
+                    // Independently verify the newly writable raw storage
+                    // without changing the model's readonly presentation flags.
+                    FormDatasheetModel::Column checked;checked.field=field;checked.type=type;checked.editable=true;
+                    if(!formDatasheetValuesSupported({checked},rows))return {};
+                }
                 part.controlName=control.name;
             }
             part.column=result.columns.size();part.foreground=control.foreColor?resolve(*control.foreColor):widget->palette().color(QPalette::Text);
